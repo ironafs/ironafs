@@ -19,6 +19,8 @@ use crate::Error;
 use crate::fixture::{self, Fixture};
 use crate::metadata::Workspace;
 
+mod purpose_grants;
+
 #[cfg(test)]
 mod tests;
 
@@ -31,20 +33,19 @@ const ALGORITHM_SOURCE: &str = "src/fixture_algorithm.rs";
 const LIBRARY: &str = "mod fixture_algorithm;\npub mod fixture_purpose_one;\n";
 const PURPOSE_IMPORTS: &str = "use ironafs_crypto::fixture_purpose_one::*; use ironafs_crypto::r#fixture_purpose_one as w; fn f() { ironafs_crypto::fixture_purpose_one::digest(); }";
 const FIXTURE_FUZZ: &str = "[package]\nname = \"fixture-fuzz\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[[bin]]\nname = \"fixture_digest\"\npath = \"src/main.rs\"\n";
-const FIXTURE_GRANTS: &[Grant<'_>] = &[
-    Grant {
-        manifest: "crates/ironafs-crypto/Cargo.toml",
-        target: "it",
-        kind: "test",
-        root: "crates/ironafs-crypto/tests/it/main.rs",
-    },
-    Grant {
-        manifest: "fuzz/Cargo.toml",
-        target: "fixture_digest",
-        kind: "bin",
-        root: "fuzz/src/main.rs",
-    },
-];
+const IT_GRANT: Grant<'_> = Grant {
+    manifest: "crates/ironafs-crypto/Cargo.toml",
+    target: "it",
+    kind: "test",
+    root: "crates/ironafs-crypto/tests/it/main.rs",
+};
+const FUZZ_GRANT: Grant<'_> = Grant {
+    manifest: "fuzz/Cargo.toml",
+    target: "fixture_digest",
+    kind: "bin",
+    root: "fuzz/src/main.rs",
+};
+const FIXTURE_GRANTS: &[Grant<'_>] = &[IT_GRANT, FUZZ_GRANT];
 const FIRST_PURPOSE: Purpose<'_> = Purpose {
     module: "fixture_purpose_one",
     file: "crates/ironafs-crypto/src/fixture_purpose_one.rs",
@@ -53,12 +54,15 @@ const FIRST_PURPOSE: Purpose<'_> = Purpose {
     production: Some("crates/xtask/src/owner.rs"),
     tests: FIXTURE_GRANTS,
 };
+const FIRST_ALGORITHM: Algorithm<'_> = Algorithm {
+    module: "fixture_algorithm",
+    file: "crates/ironafs-crypto/src/fixture_algorithm.rs",
+    prerequisites: &[],
+};
 const FIXTURE_TABLE: Purposes<'_> = Purposes {
     purposes: &[FIRST_PURPOSE],
-    algorithms: &[Algorithm {
-        module: "fixture_algorithm",
-        file: "crates/ironafs-crypto/src/fixture_algorithm.rs",
-    }],
+    algorithms: &[FIRST_ALGORITHM],
+    joint_tests: &[],
 };
 const TWO_PURPOSES: Purposes<'_> = Purposes {
     purposes: &[
@@ -73,6 +77,7 @@ const TWO_PURPOSES: Purposes<'_> = Purposes {
         },
     ],
     algorithms: FIXTURE_TABLE.algorithms,
+    joint_tests: &[],
 };
 
 fn purpose_fixture() -> Fixture {
@@ -1379,7 +1384,7 @@ fn run_purpose_fixtures(dir: &Path, output: &mut dyn Write) -> Result<(), Error>
         }
         return Err(Error::self_test_findings(CHECK, plant.case, &findings));
     }
-    Ok(())
+    purpose_grants::run(dir, output)
 }
 
 fn fixture_symlink(source: &Path, link: &Path) -> Result<(), Error> {
@@ -1706,6 +1711,30 @@ const CASES: &[Case] = &[
         }],
     },
     Case {
+        name: "B12: ironafs-crypto on a normal OS dependency",
+        plant: |fixture| fixture.depend("ironafs-crypto", "ironafs-os"),
+        expect: &[
+            |found| is_edge(found, "ironafs-crypto", "ironafs-os", Rule::PureOnNonPure),
+            |found| is_edge(found, "ironafs-cache", "ironafs-os", Rule::PureOnNonPure),
+            |found| is_edge(found, "ironafs-proto", "ironafs-os", Rule::PureOnNonPure),
+            |found| is_edge(found, "ironafs-rx", "ironafs-os", Rule::PureOnNonPure),
+            |found| is_edge(found, "ironafs-rxkad", "ironafs-os", Rule::PureOnNonPure),
+            |found| is_edge(found, "ironafs-client", "ironafs-os", Rule::CoreOnDriver),
+        ],
+    },
+    Case {
+        name: "B11: a shipped normal dependency on test support",
+        plant: |fixture| fixture.depend("ironafsd", "ironafs-test-support"),
+        expect: &[|found| {
+            is_edge(
+                found,
+                "ironafsd",
+                "ironafs-test-support",
+                Rule::ShippedOnTestOnly,
+            )
+        }],
+    },
+    Case {
         name: "an unclassified workspace crate",
         plant: |fixture| fixture.add_crate("ironafs-new", &[]),
         expect: &[|found| matches!(found, Violation::Unclassified(name) if name == "ironafs-new")],
@@ -1817,7 +1846,7 @@ const CASES: &[Case] = &[
         expect: &[|found| is_edge(found, "ironafsd", "ironafs-sim", Rule::ShippedOnTestOnly)],
     },
     Case {
-        name: "a build dependency on ironafs-test-support",
+        name: "B11: a build dependency on ironafs-test-support",
         plant: |fixture| {
             fixture.manifest_tail(
                 "ironafsd",
@@ -3338,9 +3367,9 @@ struct Control {
 
 const CONTROLS: &[Control] = &[
     Control {
-        name: "ironafs-crypto on a development dependency",
+        name: "B12: ironafs-crypto on development dependencies",
         plant: |fixture| {
-            fixture.manifest_tail("ironafs-crypto", "[dev-dependencies]\nironafs-test-support = { path = \"../ironafs-test-support\" }\n");
+            fixture.manifest_tail("ironafs-crypto", "[dev-dependencies]\nironafs-test-support = { path = \"../ironafs-test-support\" }\nironafs-os = { path = \"../ironafs-os\" }\n");
         },
     },
     Control {

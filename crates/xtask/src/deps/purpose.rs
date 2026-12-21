@@ -137,53 +137,102 @@ pub(crate) struct Purpose<'a> {
     pub(crate) tests: &'a [Grant<'a>],
 }
 
+/// One test target shared by two named purposes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct JointGrant<'a> {
+    pub(crate) members: [&'a str; 2],
+    pub(crate) grant: Grant<'a>,
+}
+
 /// A private algorithm word and its module's repository-relative file.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Algorithm<'a> {
     pub(crate) module: &'a str,
     pub(crate) file: &'a str,
+    /// Other private modules that this algorithm file may name.
+    pub(crate) prerequisites: &'a [&'a str],
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "each slice names its table entries"
+)]
 pub(crate) struct Purposes<'a> {
     pub(crate) purposes: &'a [Purpose<'a>],
     pub(crate) algorithms: &'a [Algorithm<'a>],
+    pub(crate) joint_tests: &'a [JointGrant<'a>],
 }
 
 impl Purposes<'_> {
     pub(crate) const NONE: Purposes<'static> = Purposes {
         purposes: &[],
         algorithms: &[],
+        joint_tests: &[],
     };
+
+    fn grants<'a>(&'a self, purpose: &'a Purpose<'_>) -> impl Iterator<Item = &'a Grant<'a>> {
+        purpose.tests.iter().chain(
+            self.joint_tests
+                .iter()
+                .filter(|joint| joint.members.contains(&purpose.module))
+                .map(|joint| &joint.grant),
+        )
+    }
 }
 
 pub(super) const PURPOSES: Purposes<'static> = Purposes {
-    purposes: &[Purpose {
-        module: "ipc_schema_sha256",
-        file: "crates/ironafs-crypto/src/ipc_schema_sha256.rs",
-        algorithms: &["sha256"],
-        storage: &[("Hasher", "state")],
-        // TODO(#95): the generator's digest file under crates/xtask/src/.
-        production: None,
-        tests: &[
-            Grant {
+    purposes: &[
+        Purpose {
+            module: "ipc_schema_sha256",
+            file: "crates/ironafs-crypto/src/ipc_schema_sha256.rs",
+            algorithms: &["sha256"],
+            storage: &[("Hasher", "state")],
+            // TODO(#95): the generator's digest file under crates/xtask/src/.
+            production: None,
+            tests: &[],
+        },
+        Purpose {
+            module: "opaque_reference_hmac",
+            file: "crates/ironafs-crypto/src/opaque_reference_hmac.rs",
+            algorithms: &["hmac256"],
+            storage: &[("Key", "storage"), ("Computation", "core")],
+            production: None,
+            tests: &[],
+        },
+    ],
+    algorithms: &[
+        Algorithm {
+            module: "sha256",
+            file: "crates/ironafs-crypto/src/sha256.rs",
+            prerequisites: &[],
+        },
+        Algorithm {
+            module: "hmac256",
+            file: "crates/ironafs-crypto/src/hmac256.rs",
+            prerequisites: &["sha256"],
+        },
+    ],
+    joint_tests: &[
+        JointGrant {
+            members: ["ipc_schema_sha256", "opaque_reference_hmac"],
+            grant: Grant {
                 manifest: "crates/ironafs-crypto/Cargo.toml",
                 target: "it",
                 kind: "test",
                 root: "crates/ironafs-crypto/tests/it/main.rs",
             },
-            Grant {
+        },
+        JointGrant {
+            members: ["ipc_schema_sha256", "opaque_reference_hmac"],
+            grant: Grant {
                 manifest: "fuzz/Cargo.toml",
                 target: "ironafs-crypto_sha256_split",
                 kind: "bin",
                 root: "fuzz/fuzz_targets/ironafs-crypto_sha256_split.rs",
             },
-        ],
-    }],
-    algorithms: &[Algorithm {
-        module: "sha256",
-        file: "crates/ironafs-crypto/src/sha256.rs",
-    }],
+        },
+    ],
 };
 
 fn table_names(source: &walk::Source, word: &str) -> bool {
@@ -229,10 +278,10 @@ fn table_names(source: &walk::Source, word: &str) -> bool {
     })
 }
 
-fn stale_allowances(
+fn stale_allowances<'a>(
     workspace: &Workspace,
     inventory: &walk::Inventory,
-    purposes: &Purposes<'_>,
+    purposes: &Purposes<'a>,
     production: bool,
 ) -> Vec<Finding> {
     let table = workspace.root.join(TABLE);
@@ -240,6 +289,31 @@ fn stale_allowances(
     let mut purpose_files = BTreeSet::new();
     let mut production_files = BTreeSet::new();
     let mut grants = BTreeSet::new();
+    let mut check_grant = |grant: &Grant<'a>, found: &mut Vec<Finding>| {
+        if !grants.insert((grant.manifest, grant.target, grant.kind, grant.root)) {
+            found.push(Finding::new(
+                workspace,
+                "Z2",
+                &table,
+                0,
+                format!("shared target grant {}", grant.target),
+            ));
+        }
+        if production
+            && !inventory
+                .targets
+                .iter()
+                .any(|target| grant.matches(workspace, target))
+        {
+            found.push(Finding::new(
+                workspace,
+                "Z1",
+                &table,
+                0,
+                format!("target grant {} has no target", grant.target),
+            ));
+        }
+    };
     for purpose in purposes.purposes {
         if !purpose_files.insert(purpose.file) {
             found.push(Finding::new(
@@ -262,29 +336,7 @@ fn stale_allowances(
             ));
         }
         for grant in purpose.tests {
-            if !grants.insert((grant.manifest, grant.target, grant.kind, grant.root)) {
-                found.push(Finding::new(
-                    workspace,
-                    "Z2",
-                    &table,
-                    0,
-                    format!("shared target grant {}", grant.target),
-                ));
-            }
-            if production
-                && !inventory
-                    .targets
-                    .iter()
-                    .any(|target| grant.matches(workspace, target))
-            {
-                found.push(Finding::new(
-                    workspace,
-                    "Z1",
-                    &table,
-                    0,
-                    format!("target grant {} has no target", grant.target),
-                ));
-            }
+            check_grant(grant, &mut found);
         }
         if production && let Some(file) = purpose.production {
             let file = workspace.root.join(file);
@@ -302,6 +354,9 @@ fn stale_allowances(
                 ));
             }
         }
+    }
+    for joint in purposes.joint_tests {
+        check_grant(&joint.grant, &mut found);
     }
     if production {
         let files = purposes
@@ -321,7 +376,65 @@ fn stale_allowances(
             }
         }
     }
+    check_relationships(workspace, purposes, &table, &mut found);
     found
+}
+
+fn check_relationships(
+    workspace: &Workspace,
+    purposes: &Purposes<'_>,
+    table: &Path,
+    found: &mut Vec<Finding>,
+) {
+    for joint in purposes.joint_tests {
+        let [first, second] = joint.members;
+        if first == second
+            || joint.members.iter().any(|member| {
+                purposes
+                    .purposes
+                    .iter()
+                    .filter(|purpose| purpose.module == *member)
+                    .count()
+                    != 1
+            })
+        {
+            found.push(Finding::new(
+                workspace,
+                "Z2",
+                table,
+                0,
+                format!(
+                    "invalid joint target grant {}: members must name two distinct purposes",
+                    joint.grant.target
+                ),
+            ));
+        }
+    }
+    for algorithm in purposes.algorithms {
+        let mut seen = BTreeSet::new();
+        for &name in algorithm.prerequisites {
+            if name == algorithm.module
+                || !seen.insert(name)
+                || purposes
+                    .algorithms
+                    .iter()
+                    .filter(|row| row.module == name)
+                    .count()
+                    != 1
+            {
+                found.push(Finding::new(
+                    workspace,
+                    "Z2",
+                    table,
+                    0,
+                    format!(
+                        "invalid prerequisite {name} for algorithm {}",
+                        algorithm.module
+                    ),
+                ));
+            }
+        }
+    }
 }
 
 fn owns_file(target: &walk::TargetWalk, path: &Path) -> bool {
@@ -381,7 +494,10 @@ pub(super) fn check_table(
     purposes: &Purposes<'_>,
     production: bool,
 ) -> Result<Vec<Finding>, Error> {
-    if purposes.purposes.is_empty() && purposes.algorithms.is_empty() {
+    if purposes.purposes.is_empty()
+        && purposes.algorithms.is_empty()
+        && purposes.joint_tests.is_empty()
+    {
         return Ok(Vec::new());
     }
     let (inventory, mut findings) = walk::inventory(workspace)?;
@@ -485,7 +601,7 @@ impl Grant<'_> {
     }
 }
 
-const TABLE: &str = "crates/xtask/src/deps/purpose.rs";
+pub(super) const TABLE: &str = "crates/xtask/src/deps/purpose.rs";
 
 #[expect(
     clippy::too_many_lines,
@@ -505,9 +621,8 @@ fn naming(
         let granted = purposes.purposes.iter().any(|purpose| {
             inventory.targets.iter().any(|target| {
                 target.files.contains(path)
-                    && purpose
-                        .tests
-                        .iter()
+                    && purposes
+                        .grants(purpose)
                         .any(|grant| grant.matches(workspace, target))
             })
         });
@@ -527,7 +642,7 @@ fn naming(
         );
     }
     for purpose in purposes.purposes {
-        check_names(workspace, inventory, purpose, crypto, findings)?;
+        check_names(workspace, inventory, purposes, purpose, crypto, findings)?;
         let file = workspace.root.join(purpose.file);
         protected(
             workspace,
@@ -610,6 +725,13 @@ fn naming(
                     .filter(|purpose| purpose.algorithms.contains(&algorithm.module))
                     .map(|purpose| workspace.root.join(purpose.file)),
             );
+            allowed.extend(
+                purposes
+                    .algorithms
+                    .iter()
+                    .filter(|user| user.prerequisites.contains(&algorithm.module))
+                    .map(|user| workspace.root.join(user.file)),
+            );
             library_word(
                 workspace,
                 inventory,
@@ -627,6 +749,7 @@ fn naming(
 fn allowed_word(
     workspace: &Workspace,
     inventory: &walk::Inventory,
+    purposes: &Purposes<'_>,
     purpose: &Purpose<'_>,
     crypto: Option<&walk::TargetWalk>,
     path: &Path,
@@ -646,9 +769,8 @@ fn allowed_word(
         .iter()
         .filter(|target| target.files.contains(path))
     {
-        if purpose
-            .tests
-            .iter()
+        if purposes
+            .grants(purpose)
             .any(|grant| grant.matches(workspace, target))
         {
             allowed = true;
@@ -691,6 +813,7 @@ fn source_mentions(source: &[u8], word: &str) -> bool {
 fn check_names(
     workspace: &Workspace,
     inventory: &walk::Inventory,
+    purposes: &Purposes<'_>,
     purpose: &Purpose<'_>,
     crypto: Option<&walk::TargetWalk>,
     findings: &mut Vec<Finding>,
@@ -701,7 +824,7 @@ fn check_names(
         .chain(inventory.sources.keys())
         .collect();
     for path in paths {
-        if let Some(rule) = allowed_word(workspace, inventory, purpose, crypto, path) {
+        if let Some(rule) = allowed_word(workspace, inventory, purposes, purpose, crypto, path) {
             let bytes = fs::read(path).map_err(Error::path_io("read purpose name scope", path))?;
             if source_mentions(&bytes, purpose.module) {
                 findings.push(Finding::new(
@@ -715,7 +838,7 @@ fn check_names(
         }
     }
     for edge in inventory.targets.iter().flat_map(|target| &target.data) {
-        if allowed_word(workspace, inventory, purpose, crypto, &edge.from).is_some() {
+        if allowed_word(workspace, inventory, purposes, purpose, crypto, &edge.from).is_some() {
             let bytes =
                 fs::read(&edge.to).map_err(Error::path_io("read purpose data", &edge.to))?;
             if source_mentions(&bytes, purpose.module) {

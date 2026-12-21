@@ -21,5 +21,8 @@ ironafs-time.workspace = true
 [dev-dependencies]
 ironafs-test-support.workspace = true
 
+[target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dev-dependencies]
+ironafs-os.workspace = true
+
 [lints]
 workspace = true

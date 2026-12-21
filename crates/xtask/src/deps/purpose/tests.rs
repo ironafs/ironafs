@@ -802,7 +802,9 @@ fn stale_allowances_reject_missing_production_entries_and_shared_grants() {
         algorithms: &[Algorithm {
             module: "fixture_algorithm",
             file: "missing-algorithm.rs",
+            prerequisites: &[],
         }],
+        joint_tests: &[],
     };
     let production = super::stale_allowances(&workspace, &inventory, &table, true);
     let fixture = super::stale_allowances(&workspace, &inventory, &table, false);
@@ -928,4 +930,115 @@ fn walk_limits_standard_library_names_in_build_scripts() {
     }
     let tokens = tokens_with_strings("use std::ffi::OsString; use std::process::ExitCode; fn f() { std::env::var_os(\"TARGET\"); }").unwrap();
     assert_eq!(source_violations(&tokens, true), []);
+}
+
+#[test]
+fn joint_only_table_rejects_unresolved_members() {
+    use super::{Finding, Grant, JointGrant, Purposes};
+    use crate::fixture::{self, Fixture};
+
+    let dir = fixture::test_dir("purpose-joint-only").unwrap();
+    fixture::with_fresh_dir(&dir, "purpose-joint-only", |root| {
+        let mut fixture = Fixture::default();
+        fixture.add_crate("xtask", &[]);
+        let workspace = fixture.load(root, "check-deps", "B08/joint-only")?;
+        fixture::git(&workspace.root, &["init", "-q"])?;
+        let table = Purposes {
+            joint_tests: &[JointGrant {
+                members: ["first", "second"],
+                grant: Grant {
+                    manifest: "Cargo.toml",
+                    target: "it",
+                    kind: "test",
+                    root: "tests/it.rs",
+                },
+            }],
+            ..Purposes::NONE
+        };
+        let findings = super::check_table(&workspace, &table, false)?;
+        assert_eq!(
+            findings,
+            [Finding::new(
+                &workspace,
+                "Z2",
+                &workspace.root.join(super::TABLE),
+                0,
+                "invalid joint target grant it: members must name two distinct purposes",
+            )],
+            "B08: joint-only table must reach validation outside production mode"
+        );
+        assert_eq!(super::check_table(&workspace, &Purposes::NONE, false)?, []);
+        Ok(())
+    })
+    .unwrap();
+    fixture::remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn production_table_pins_the_two_purposes_and_joint_targets() {
+    use super::{Algorithm, Grant, JointGrant, PURPOSES, Purpose};
+
+    let schema = concat!("ipc_schema_", "sha256");
+    let reference = concat!("opaque_reference_", "hmac");
+    let schema_file = concat!("crates/ironafs-crypto/src/ipc_schema_", "sha256.rs");
+    let reference_file = concat!("crates/ironafs-crypto/src/opaque_reference_", "hmac.rs");
+    assert_eq!(
+        PURPOSES.purposes,
+        [
+            Purpose {
+                module: schema,
+                file: schema_file,
+                algorithms: &["sha256"],
+                storage: &[("Hasher", "state")],
+                production: None,
+                tests: &[],
+            },
+            Purpose {
+                module: reference,
+                file: reference_file,
+                algorithms: &["hmac256"],
+                storage: &[("Key", "storage"), ("Computation", "core")],
+                production: None,
+                tests: &[],
+            },
+        ]
+    );
+    assert_eq!(
+        PURPOSES.algorithms,
+        [
+            Algorithm {
+                module: "sha256",
+                file: "crates/ironafs-crypto/src/sha256.rs",
+                prerequisites: &[],
+            },
+            Algorithm {
+                module: "hmac256",
+                file: "crates/ironafs-crypto/src/hmac256.rs",
+                prerequisites: &["sha256"],
+            },
+        ]
+    );
+    assert_eq!(
+        PURPOSES.joint_tests,
+        [
+            JointGrant {
+                members: [schema, reference],
+                grant: Grant {
+                    manifest: "crates/ironafs-crypto/Cargo.toml",
+                    target: "it",
+                    kind: "test",
+                    root: "crates/ironafs-crypto/tests/it/main.rs",
+                },
+            },
+            JointGrant {
+                members: [schema, reference],
+                grant: Grant {
+                    manifest: "fuzz/Cargo.toml",
+                    target: "ironafs-crypto_sha256_split",
+                    kind: "bin",
+                    root: "fuzz/fuzz_targets/ironafs-crypto_sha256_split.rs",
+                },
+            },
+        ]
+    );
 }

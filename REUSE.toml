@@ -16,6 +16,7 @@ path = [
   ".claude/skills/**/SKILL.md",
   ".github/pull_request_template.md",
   "crates/xtask/tests/fixtures/trailers/*.txt",
+  "crates/ironafs-crypto/tests/fixtures/vectors/hmac_seeded.txt",
   "crates/ironafs-crypto/tests/fixtures/vectors/sha256_fixed.txt",
   "crates/ironafs-crypto/tests/fixtures/vectors/sha256_seeded.txt",
   "crates/ironafs-sim/tests/fixtures/golden/**",
@@ -31,3 +32,21 @@ path = [
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Adrian Ana <adrian@adrianana.com>"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = ["crates/ironafs-crypto/src/hmac256/rfc4231.rs"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Copyright (C) The Internet Society (2005)."
+SPDX-License-Identifier = "LicenseRef-RFC4231-Values"
+
+[[annotations]]
+path = ["crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Project Wycheproof"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = ["crates/ironafs-crypto/tests/conformance/ietf-rfc4231/NOTICE"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Copyright (C) The Internet Society (2005)."
+SPDX-License-Identifier = "LicenseRef-RFC4231-Values"
