@@ -494,3 +494,69 @@ Manual and other rows:
 - Manual crates/ironafs-test-support/src/lib.rs: adds `pub mod wipe;` in alphabetical order beside `timing` and `wire`; compared existing module exports in `ironafs-test-support/src/lib.rs`; consistent.
 - Manual fuzz/decoders.tsv: updates the `ironafs-crypto` crate and `ironafs-crypto_sha256_split` property descriptions to note both SHA-256 and HMAC-SHA-256 share the 4,096-byte split property; compared neighboring rows and `fuzz/registry.rs` schema; consistent.
 - Manual fuzz/fuzz_targets/ironafs-crypto_sha256_split.rs: updates the module doc comment to reflect both SHA-256 and HMAC-SHA-256; harness continues to include `sha256_split_invariants.rs` via `#[path]` and call `check_input(input)`; compared sibling fuzz targets; consistent.
+
+## Planted variants and compiler probes
+
+Specification §10.5's M1 to M7 and M5K are the planted variants of the
+design's D6.5. Each ran on a disposable copy of the tree, in debug and
+release, at T7 (`388421fd`) and again at T8 (`42e3a935`); the clean copy
+passed before and after each plant. W01 to W13 are the tests in
+`crates/ironafs-crypto/tests/it/wipe.rs` (W12 in `src/hmac256/tests.rs`).
+
+| Plant | What it changes | Rejected by |
+|---|---|---|
+| M1 | Omits the inner-pad wipe | W03–W07 (one missing event); W12 |
+| M2 | Omits the outer-state wipe | W03–W07 (three missing events); W12 |
+| M3 | Omits the caller-slice wipe on acceptance, and separately on refusal | W02 and W09 (acceptance); W01 and W09 (refusal) |
+| M4a | Wipes the inner pad twice in place of the outer pad | W03–W07 (overlap); W12 (outer pad address) |
+| M4b | Wipes the inner state twice in place of the outer state | W03–W07 (three overlaps); W12 |
+| M4c | Both substitutions | W03–W07 (four overlaps); W12 |
+| M5 | Wipes a fresh 64-byte array in place of the inner pad | W12 (address); W03 passes, as designed |
+| M5K | Wipes a fresh 32-byte array in place of the key | W12 (address); W02 passes, as designed |
+| M6 | Binds a no-op to the checking wiper | W02 and the 8-, 32- and 64-byte read-back checks; W13 confirms the comparator rejects it |
+| M7 | Omits the byte-count field's wipe, and separately swaps the state wipe order | W03 and W12 (omission); W12 (swap) |
+
+The comparator's own controls are the `comparator_*` tests in
+`tests/it/wipe/trace/tests.rs`. T8 also planted, and its tests rejected:
+the W08 length caps at 96 and 95 bytes (a cap that refuses the prefix,
+one that accepts the extra byte, and wrappers that swallow or replace
+`TooLong`); the SHA limit and finalisation defects; the omission of each
+key width's last byte; and hashing a 64-byte key or truncating a 65-byte
+one.
+
+Compiler refusal probes, each a snippet built against the crate at T3
+(`c55a9c21`); T8 repeated the owned array, `Clone`, storage field,
+equality and verify probes. A positive control compiled construction,
+updates, finish and access to the reference. These were refused: an
+owned key array passed to `Key::new` (E0308); `Clone`, `Copy` and
+`Default` on `Key`, `Computation` and `Reference` (E0277); a key byte
+accessor (E0599); the key's storage field (E0616); `==` on `Reference`
+(E0369); and a verification function, as a call (E0425) and as an import
+(E0432).
+
+## Code review
+
+Pinned clones of the branch, reading only, remotes removed.
+
+| Seat | Served model, effort, route | Range | Verdict | Findings |
+|---|---|---|---|---|
+| First code seat | `glm:glm-5.4`, high, GLM lane | `50859e62..91cf5a86` | PASS | 1 minor |
+| Security seat | `gemini:gemini-4-neon-high`, high, Antigravity CLI, repository access | `50859e62..b6ab2f6e` | PASS (uncalibrated on IronAFS) | none |
+
+- First seat's minor (kind: consistency): the HMAC steps cited no
+  standard and the edition rows E78 and E79 were pending. Fixed at
+  `2ac37c7a` (comments citing RFC 2104 §2 and FIPS 198-1 §4; the edition
+  checks recorded). Nothing else changed in code.
+- The security seat read the change after that fix, at `b6ab2f6e`.
+
+## Whole-change read (step 8)
+
+A fresh `glm:glm-5.4` session (effort high, reading only) read the full
+substantive diff. Pins: target base `50859e62`, pull request head
+`b6ab2f6e`, candidate squash tree
+`15ce16450c3e0d5c83a2f83c2e977eea611bfcfd`. Verdict PASS, two minors
+(kind: consistency): the specification's compiler probes and its M1 to
+M7 had no record a reader could find. Both are recorded above, in this
+record only. The specification and the code did not change, so the
+read covers the candidate: the later commit is review-only bookkeeping
+(ADR 0002).
