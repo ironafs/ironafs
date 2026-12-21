@@ -149,8 +149,7 @@ pub(crate) fn opening_comments(source: &str) -> Result<Vec<String>, LexError> {
     let mut lexer = start(source, Literals::Drop)?;
     let mut comments = Vec::new();
     while let Some(next) = lexer.at(0) {
-        if is_whitespace(next) {
-            lexer.advance();
+        if lexer.skip_whitespace(next)? {
             continue;
         }
         let from = lexer.position;
@@ -167,7 +166,8 @@ pub(crate) fn opening_comments(source: &str) -> Result<Vec<String>, LexError> {
 /// # Errors
 ///
 /// Returns the line of an unterminated comment or literal, a literal with
-/// a suffix, a shebang line, or a frontmatter fence.
+/// a suffix, whitespace outside Rust's pattern whitespace, a shebang line,
+/// or a frontmatter fence.
 pub(crate) fn tokens(source: &str) -> Result<Vec<Token>, LexError> {
     Ok(lex(source, Literals::Drop)?.tokens)
 }
@@ -270,17 +270,24 @@ fn start(source: &str, literals: Literals) -> Result<Lexer, LexError> {
     Ok(lexer)
 }
 
-/// Includes Rust's pattern whitespace while retaining Unicode whitespace
-/// already accepted by the source reader.
+/// Rust's lexical `Pattern_White_Space` set.
 pub(crate) fn is_whitespace(next: char) -> bool {
-    next.is_whitespace() || matches!(next, '\u{200e}' | '\u{200f}')
+    matches!(
+        next,
+        '\t'..='\r' | ' ' | '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// Whitespace for doc text and conservative word boundaries.
+pub(crate) fn is_text_whitespace(next: char) -> bool {
+    next.is_whitespace() || is_whitespace(next)
 }
 
 /// Whether `next` could be part of an identifier: `_`, an ASCII letter or
 /// digit, or any character outside ASCII but whitespace. Wider than the
 /// compiler's rule, so the reader fails closed.
 pub(crate) fn identifier_like(next: char) -> bool {
-    next == '_' || next.is_ascii_alphanumeric() || (!next.is_ascii() && !is_whitespace(next))
+    next == '_' || next.is_ascii_alphanumeric() || (!next.is_ascii() && !is_text_whitespace(next))
 }
 
 struct Lexer {
@@ -310,6 +317,20 @@ impl Lexer {
         Some(next)
     }
 
+    fn skip_whitespace(&mut self, next: char) -> Result<bool, LexError> {
+        if is_whitespace(next) {
+            self.advance();
+            Ok(true)
+        } else if next.is_whitespace() {
+            Err(LexError {
+                line: self.line,
+                reason: "Unicode whitespace outside Rust's Pattern_White_Space",
+            })
+        } else {
+            Ok(false)
+        }
+    }
+
     fn push(&mut self, kind: TokenKind, line: usize) {
         self.tokens.push(Token {
             kind,
@@ -320,19 +341,27 @@ impl Lexer {
         });
     }
 
-    /// Refuses a shebang line: `#!` at the start of the file not followed,
-    /// after whitespace, by `[`. The compiler skips such a line unread, so
-    /// a quote in it would start a literal here and not there. An inner
-    /// attribute with a comment before its `[` is refused too.
-    fn shebang(&self) -> Result<(), LexError> {
+    /// Refuses a shebang line, which the compiler skips unread. After an
+    /// initial `#!`, skip whitespace and ordinary comments to look for `[`.
+    /// Doc comments are tokens in that lookahead.
+    fn shebang(&mut self) -> Result<(), LexError> {
         if self.at(0) != Some('#') || self.at(1) != Some('!') {
             return Ok(());
         }
-        let mut offset = 2;
-        while self.at(offset).is_some_and(is_whitespace) {
-            offset += 1;
+        let (position, line) = (self.position, self.line);
+        self.position += 2;
+        loop {
+            while self.at(0).is_some_and(is_whitespace) {
+                self.advance();
+            }
+            if self.is_doc_comment() || !self.comment().is_ok_and(|skipped| skipped) {
+                break;
+            }
         }
-        if self.at(offset) == Some('[') {
+        let is_attribute = self.at(0) == Some('[');
+        self.position = position;
+        self.line = line;
+        if is_attribute {
             Ok(())
         } else {
             Err(LexError {
@@ -393,15 +422,23 @@ impl Lexer {
         Ok(chars.iter().collect())
     }
 
+    fn is_doc_comment(&self) -> bool {
+        match (self.at(0), self.at(1), self.at(2)) {
+            (Some('/'), Some('/' | '*'), Some('!')) => true,
+            (Some('/'), Some('/'), Some('/')) => self.at(3) != Some('/'),
+            (Some('/'), Some('*'), Some('*')) => !matches!(self.at(3), Some('*' | '/')),
+            _ => false,
+        }
+    }
+
     /// Consumes one complete line or nested block comment, if present.
     fn comment(&mut self) -> Result<bool, LexError> {
         let line = self.line;
+        let doc = self.docs.is_some() && self.is_doc_comment();
         match (self.at(0), self.at(1)) {
             (Some('/'), Some('/')) => {
                 let start = self.position;
                 let inner = self.at(2) == Some('!');
-                let doc = self.docs.is_some()
-                    && (inner || (self.at(2) == Some('/') && self.at(3) != Some('/')));
                 let text_start = self.position + 3;
                 while self.at(0).is_some_and(|next| next != '\n') {
                     self.advance();
@@ -419,8 +456,6 @@ impl Lexer {
                 }
             }
             (Some('/'), Some('*')) => {
-                let doc =
-                    self.at(2) == Some('!') || (self.at(2) == Some('*') && self.at(3) != Some('/'));
                 self.block_comment()?;
                 if doc && let Some(docs) = &mut self.docs {
                     docs.push(DocComment::Block { line });
@@ -452,8 +487,8 @@ impl Lexer {
                 }
                 next if next == '_' || next.is_alphanumeric() => self.word(line)?,
                 next => {
-                    self.advance();
-                    if !is_whitespace(next) {
+                    if !self.skip_whitespace(next)? {
+                        self.advance();
                         self.push(TokenKind::Punct(next), line);
                     }
                 }

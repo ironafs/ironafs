@@ -349,6 +349,24 @@ fn doc_rules_treat_rust_directional_marks_as_whitespace() {
 }
 
 #[test]
+fn doc_rules_keep_nonpattern_whitespace_as_a_text_boundary() {
+    for (text, rule) in [
+        ("/// include\u{a0}!(\"fixture.rs\");", "X3"),
+        ("/// #[\u{a0}/* note */ path = \"fixture.rs\"]", "X3"),
+        ("/// fixture_purpose_one\u{a0}text", "X2"),
+    ] {
+        let source = super::walk::Source {
+            tokens: tokens_with_strings(text).unwrap(),
+            text: text.to_owned(),
+        };
+        assert_eq!(
+            super::walk::doc_violations(&source, &["fixture_purpose_one"]),
+            [Site { line: 1, rule }]
+        );
+    }
+}
+
+#[test]
 fn algorithm_descendants_reject_foreign_impls_nested_items_traits_and_macros() {
     for (source, rule) in [
         ("impl crate::EntropySource for [u8; 32] {}", "G8"),

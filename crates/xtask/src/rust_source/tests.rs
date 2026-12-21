@@ -22,6 +22,7 @@ let b = r#"/*! literal */"#;
 /**/
 /** outer /* nested */ */
 /*! inner */
+/*** ordinary */
 "##;
     assert_eq!(
         doc_comments(source).unwrap(),
@@ -542,12 +543,71 @@ fn tokens_treat_rust_directional_marks_as_whitespace() {
 }
 
 #[test]
+fn tokens_reject_nonpattern_unicode_whitespace() {
+    let extras = [
+        '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}',
+        '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{202f}',
+        '\u{205f}', '\u{3000}',
+    ];
+    let expected_shebang = LexError {
+        line: 1,
+        reason: "a shebang line, which the compiler skips unread",
+    };
+    let expected_space = LexError {
+        line: 1,
+        reason: "Unicode whitespace outside Rust's Pattern_White_Space",
+    };
+    let mut mismatches = Vec::new();
+    for space in extras {
+        let source = format!("#!{space}[\"\npub fn fixture() {{}}\n//\"]\n");
+        if tokens(&source).as_ref().err() != Some(&expected_shebang) {
+            mismatches.push(format!("shebang with U+{:04X}", u32::from(space)));
+        }
+        if tokens(&format!("fn{space}fixture() {{}}")).as_ref().err() != Some(&expected_space) {
+            mismatches.push(format!("U+{:04X} in code", u32::from(space)));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "not refused as expected: {mismatches:?}"
+    );
+    assert_eq!(
+        super::opening_comments("\u{a0}// fixture"),
+        Err(expected_space)
+    );
+}
+
+#[test]
+fn tokens_accept_pattern_whitespace_and_allow_other_spaces_in_literals_and_comments() {
+    for space in [
+        '\t', '\n', '\x0b', '\x0c', '\r', ' ', '\u{85}', '\u{200e}', '\u{200f}', '\u{2028}',
+        '\u{2029}',
+    ] {
+        assert_eq!(idents(&format!("a{space}b")), ["a", "b"]);
+        assert_eq!(idents(&format!("#!{space}[no_std]")), ["no_std"]);
+    }
+    let source = "// \u{a0}\n/* \u{a0} */ \"\u{a0}\" '\u{a0}'";
+    assert_eq!(
+        tokens_with_strings(source)
+            .unwrap()
+            .into_iter()
+            .map(|token| token.kind)
+            .collect::<Vec<_>>(),
+        [TokenKind::Str("\u{a0}".into())]
+    );
+}
+
+#[test]
 fn tokens_refuse_a_shebang_line() {
     for source in [
         "#!/usr/bin/env run\nfn main() {}",
         "#! \"\nfn main() {}",
         "\u{feff}#!/bin/x \"\n",
-        "#!/*c*/[no_std]",
+        "#!/// doc\n[no_std]",
+        "#!//! doc\n[no_std]",
+        "#!/** doc */[no_std]",
+        "#!/*! doc */[no_std]",
+        "#!/* opened on the shebang\nfn fixture() {}",
     ] {
         assert_eq!(
             tokens(source),
@@ -597,6 +657,12 @@ fn tokens_read_an_inner_attribute_at_the_start_and_a_leading_byte_order_mark() {
     for source in [
         "#![no_std]",
         "#!  [no_std]",
+        "#!/* ordinary */[no_std]",
+        "#!/* outer\n/* nested */ */[no_std]",
+        "#!/**/[no_std]",
+        "#!/*** ordinary */[no_std]",
+        "#!// ordinary\n[no_std]",
+        "#!//// ordinary\n[no_std]",
         "\u{feff}#![no_std]",
         "\u{feff}fn f() {}",
     ] {
@@ -615,6 +681,9 @@ fn tokens_read_an_inner_attribute_at_the_start_and_a_leading_byte_order_mark() {
             .map(|token| &token.kind),
         Some(&TokenKind::Punct('#'))
     );
+    let lexed = tokens("#!/* first\n/* nested */ */\n[no_std]").unwrap();
+    assert_eq!(lexed.first().map(|token| token.line), Some(1));
+    assert_eq!(lexed.last().map(|token| token.line), Some(3));
 }
 
 #[test]
