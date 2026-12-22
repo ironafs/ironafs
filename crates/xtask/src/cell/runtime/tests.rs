@@ -1,22 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for choosing the container engine, isolating it from the host's
-//! registry credentials, and reporting a failed step; and the `FakeRun`
+//! Tests for refusing another container engine, isolating the engine from
+//! the host's registry credentials, ending it at its deadline, and
+//! reporting a failed step; and the `FakeRun`
 //! double and the helpers the other cell modules' tests share.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 #[cfg(unix)]
-use super::collect;
+use super::{Countdown, collect};
 use super::{
-    Engine, EngineRun, OUTPUT_LIMIT, Ran, Run, Step, checked_output, read_capped, require_success,
-    run_bytes, run_step, with_input, within_limit,
+    ENGINE_VARIABLES, EngineRun, OUTPUT_LIMIT, Ran, Run, Step, check_engine, checked_output,
+    read_capped, require_success, run_bytes, run_step, with_input, within_limit,
 };
 use crate::cell::Failure;
 use crate::cell::definition::{Definition, parse};
@@ -30,6 +32,11 @@ use crate::cell::state::RunDir;
 #[derive(Debug, Default)]
 pub(in crate::cell) struct FakeRun {
     pub(in crate::cell) steps: Vec<Step>,
+    /// Each time limit started ([`Run::allow`]), with how many steps had
+    /// run before it.
+    pub(in crate::cell) limits: Vec<(usize, Duration)>,
+    /// The steps at which the time limit ends ([`FakeRun::stall`]).
+    stalled: BTreeSet<&'static str>,
     scripted: BTreeMap<&'static str, VecDeque<Ran>>,
     responders: BTreeMap<&'static str, fn(&Step) -> Ran>,
     strict: bool,
@@ -65,6 +72,12 @@ impl FakeRun {
         for name in names {
             self.script(name, ok(b""));
         }
+    }
+
+    /// Has the time limit end at the next step called `name`, as a hanging
+    /// engine makes it.
+    pub(in crate::cell) fn stall(&mut self, name: &'static str) {
+        self.stalled.insert(name);
     }
 
     /// The names of the steps run, in order.
@@ -125,6 +138,9 @@ impl Run for FakeRun {
             self.read.insert(step.name, fs::read(path).ok());
         }
         self.steps.push(step.clone());
+        if self.stalled.remove(step.name) {
+            return Err(Failure::Deadline(step.name));
+        }
         let scripted = self
             .scripted
             .get_mut(step.name)
@@ -136,6 +152,10 @@ impl Run for FakeRun {
             None if self.strict => panic!("unscripted step {}: {:?}", step.name, step.args),
             None => Ok(ok(b"")),
         }
+    }
+
+    fn allow(&mut self, limit: Duration) {
+        self.limits.push((self.steps.len(), limit));
     }
 }
 
@@ -156,6 +176,10 @@ pub(in crate::cell) struct SharedRun(pub(in crate::cell) Rc<RefCell<FakeRun>>);
 impl Run for SharedRun {
     fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
         self.0.borrow_mut().run(step)
+    }
+
+    fn allow(&mut self, limit: Duration) {
+        self.0.borrow_mut().allow(limit);
     }
 }
 
@@ -201,6 +225,13 @@ pub(in crate::cell) fn failed(code: i32, stderr: &[u8]) -> Ran {
 /// cell's tests share.
 pub(in crate::cell) fn committed() -> String {
     include_str!("../../../cell/pins.txt").to_owned()
+}
+
+/// The committed pin file's entries with only the required packages, the
+/// ones the index, print-URIs and dpkg-query fixtures list
+/// (`short_pins_are_the_committed_pins_with_fewer_packages`).
+pub(in crate::cell) fn short_pins() -> String {
+    include_str!("../../../tests/fixtures/cell/pins-short.txt").to_owned()
 }
 
 /// The committed pin file, parsed.
@@ -272,47 +303,19 @@ fn lenient_fake_run_lets_an_unscripted_step_succeed() {
 }
 
 #[test]
-fn engine_absent_reports_not_found() {
+fn check_engine_docker_absent_reports_not_found() {
     assert_eq!(
-        Engine::choose(None, |_| false),
-        Err(Failure::EngineNotFound("docker or podman on PATH"))
+        check_engine(|_| false, |name| name == "podman"),
+        Err(Failure::EngineNotFound("docker on PATH"))
     );
+    assert_eq!(check_engine(|_| false, |name| name == "docker"), Ok(()));
 }
 
 #[test]
-fn engine_default_prefers_docker_then_podman() {
-    assert_eq!(Engine::choose(None, |_| true), Ok(Engine::Docker));
+fn check_engine_names_every_variable_set() {
     assert_eq!(
-        Engine::choose(None, |name| name == "podman"),
-        Ok(Engine::Podman)
-    );
-}
-
-#[test]
-fn engine_override_podman_is_chosen_even_if_docker_on_path() {
-    assert_eq!(
-        Engine::choose(Some(OsStr::new("podman")), |_| true),
-        Ok(Engine::Podman)
-    );
-}
-
-#[test]
-fn engine_override_absent_from_path_reports_not_found() {
-    assert_eq!(
-        Engine::choose(Some(OsStr::new("podman")), |name| name == "docker"),
-        Err(Failure::EngineNotFound(
-            "podman on PATH (IRONAFS_CELL_ENGINE)"
-        ))
-    );
-}
-
-#[test]
-fn engine_override_unknown_value_reports_not_found() {
-    assert_eq!(
-        Engine::choose(Some(OsStr::new("nerdctl")), |_| true),
-        Err(Failure::EngineNotFound(
-            "IRONAFS_CELL_ENGINE set to docker or podman"
-        ))
+        check_engine(|_| true, |_| panic!("looked for an engine")),
+        Err(Failure::EngineVariables(ENGINE_VARIABLES.to_vec()))
     );
 }
 
@@ -320,14 +323,14 @@ fn engine_override_unknown_value_reports_not_found() {
 fn engine_command_sets_empty_docker_config() {
     let dir = crate::fixture::test_dir("cell-engine").unwrap();
 
-    let engine = EngineRun::new(Engine::Podman, &dir).unwrap();
+    let engine = EngineRun::new(&dir, LONG).unwrap();
     let step = Step::new("version", ["version"]);
     let command = engine.command(&step);
 
     let envs: BTreeMap<&OsStr, Option<&OsStr>> = command.get_envs().collect();
     let config = dir.join("engine").join("docker-config");
     let auth = dir.join("engine").join("registry-auth.json");
-    assert_eq!(command.get_program(), "podman");
+    assert_eq!(command.get_program(), "docker");
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
         [OsStr::new("version")]
@@ -535,13 +538,26 @@ fn output_over_the_step_limit_is_refused() {
     assert_eq!(run.run(&step), Ok(ok(b"1234")));
 }
 
+/// A time limit no step here reaches.
+const LONG: Duration = Duration::from_secs(600);
+
 /// Runs `script` under the host's `sh` as a started engine would be, and
 /// collects it for a step whose output limit is 16 bytes.
 #[cfg(unix)]
 fn collect_sh(script: &str) -> Result<Ran, Failure> {
+    collect_sh_within(LONG, script, std::process::Stdio::null())
+}
+
+/// [`collect_sh`] within `limit`, with `stdin` as the script's input.
+#[cfg(unix)]
+fn collect_sh_within(
+    limit: Duration,
+    script: &str,
+    stdin: std::process::Stdio,
+) -> Result<Ran, Failure> {
     let child = crate::Command::new("sh")
         .args(["-c", script])
-        .stdin(std::process::Stdio::null())
+        .stdin(stdin)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -550,7 +566,7 @@ fn collect_sh(script: &str) -> Result<Ran, Failure> {
         limit: 16,
         ..Step::new("print", ["exec"])
     };
-    collect(child, &step, "sh")
+    collect(child, &step, &Countdown::new(limit))
 }
 
 #[cfg(unix)]
@@ -580,6 +596,54 @@ fn collect_output_up_to_the_limit_on_both_streams_is_kept() {
             stderr: b"0000000000000002".to_vec(),
         })
     );
+}
+
+/// A time limit a step that hangs reaches soon. No test needs a step to
+/// end before it.
+#[cfg(unix)]
+const SHORT: Duration = Duration::from_millis(100);
+
+#[cfg(unix)]
+#[test]
+fn collect_hanging_engine_is_ended_at_the_deadline() {
+    let (mut watched, input) = std::io::pipe().unwrap();
+
+    let result = collect_sh_within(SHORT, "exec sleep 50", input.into());
+
+    assert_eq!(result, Err(Failure::Deadline("print")));
+    // Only the process held the pipe's other end: its end is read once
+    // the process is gone.
+    assert_eq!(std::io::Read::read(&mut watched, &mut [0]).unwrap(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_stops_waiting_for_a_process_that_keeps_the_output_open() {
+    // The shell ends at once. What it leaves holds both streams until the
+    // test ends its input.
+    let (input, hold) = std::io::pipe().unwrap();
+    let result = collect_sh_within(SHORT, "exec 3<&0; read line <&3 & exit 0", input.into());
+
+    assert_eq!(result, Err(Failure::Deadline("print")));
+    drop(hold);
+}
+
+#[test]
+fn engine_run_starts_no_step_once_its_time_is_over() {
+    let dir = crate::fixture::test_dir("cell-engine-over").unwrap();
+    let mut engine = EngineRun::new(&dir, Duration::ZERO).unwrap();
+    while !engine.countdown.over() {
+        std::thread::yield_now();
+    }
+
+    // No engine is looked for: a missing one would be reported.
+    assert_eq!(
+        engine.run(&Step::new("start builder", ["--version"])),
+        Err(Failure::Deadline("start builder"))
+    );
+    engine.allow(LONG);
+    assert!(!engine.countdown.over());
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Kind, Object, RunDir, State, Unknown, down, teardown};
 use crate::cell::Failure;
+use crate::cell::runtime::CLEAN_UP_LIMIT;
 use crate::cell::runtime::tests::{FakeRun, failed, ok, os};
 use crate::files::Disk;
 use crate::files::tests::{Call, Fault, Faults};
@@ -117,6 +118,26 @@ fn teardown_other_failure_is_reported_and_rest_still_run() {
         }
     );
     assert!(!dir.root.join("keys").exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn teardown_gives_each_removal_its_own_share_of_the_clean_up_limit() {
+    let target = target("deadline");
+    let (dir, state) = recorded(&target, four_objects());
+    let mut run = FakeRun::default();
+    run.stall("remove container");
+
+    let result = teardown(&mut run, &dir, &state);
+
+    assert_eq!(
+        result,
+        Err(Failure::Teardown(vec![Failure::Deadline(
+            "remove container"
+        )]))
+    );
+    let share = CLEAN_UP_LIMIT / 4;
+    assert_eq!(run.limits, [(0, share), (1, share), (2, share), (3, share)]);
     fs::remove_dir_all(&target).unwrap();
 }
 

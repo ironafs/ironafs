@@ -9,10 +9,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::runtime::ENGINE_VARIABLES;
 use super::runtime::tests::{
-    FakeRun, SharedRun, committed, committed_definition, failed, no_such_image, ok,
+    FakeRun, SharedRun, committed, committed_definition, failed, no_such_image, ok, short_pins,
 };
-use super::{Failure, archive, ca, dispatch, finish, install, pin_command};
+use super::{Failure, archive, ca, dispatch, finish, host_engine, install, pin_command};
 use crate::Error;
 use crate::args::CellCommand;
 use crate::cell::archive::tests::{
@@ -314,13 +315,13 @@ fn workspace(scratch: &Path, pins: Option<&str>) -> Workspace {
 /// The comment that marks the synthetic pin file.
 const SYNTHETIC_NOTE: &str = "# A synthetic workspace's pin file, for the dispatch tests.";
 
-/// A pin file no checkout holds: the committed one with the fixture
+/// A pin file no checkout holds: the short one with the fixture
 /// snapshot's release, which the scripted engine verifies, and
 /// [`SYNTHETIC_NOTE`] before the cell line.
 fn synthetic_pins() -> String {
     let release =
         |definition: &Definition| format!("snapshot-release {}", definition.snapshot.release);
-    let text = committed();
+    let text = short_pins();
     let committed_release = release(&committed_definition());
     let cell = "\ncell test.ironafs.invalid ";
     assert_eq!(text.matches(&committed_release).count(), 1);
@@ -410,6 +411,34 @@ fn dispatch_pin_reports_a_missing_pin_file_at_the_workspace_root() {
             .join("pins.txt")
     );
     fs::remove_dir_all(&scratch).unwrap();
+}
+
+#[test]
+fn dispatch_pin_refuses_each_engine_variable_before_it_writes_or_looks_for_an_engine() {
+    for name in ENGINE_VARIABLES {
+        let scratch = crate::fixture::test_dir(&format!("cell-dispatch-{name}")).unwrap();
+        let workspace = workspace(&scratch, Some(&committed()));
+
+        let result = dispatch(
+            CellCommand::Pin,
+            &workspace,
+            || host_engine(|other| other == name, |_| panic!("looked for an engine")),
+            &mut Vec::new(),
+        );
+
+        let Err(Error::Cell(failure)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(failure, Failure::EngineVariables(vec![name]));
+        assert_eq!(
+            failure.to_string(),
+            format!(
+                "the cell uses docker on the local socket and refuses to run with these set: {name}"
+            )
+        );
+        assert_eq!(fs::read_dir(&workspace.target_dir).unwrap().count(), 0);
+        fs::remove_dir_all(&scratch).unwrap();
+    }
 }
 
 /// The failure of an engine that does not start, in the cleanup tests.

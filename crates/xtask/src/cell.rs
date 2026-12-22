@@ -21,6 +21,14 @@ mod index;
     )
 )]
 mod install;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "TODO(#269): `cell smoke` creates and removes the cell's objects"
+    )
+)]
+mod owned;
 mod pin;
 mod runtime;
 pub(crate) use runtime::read_capped;
@@ -29,12 +37,13 @@ mod state;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::args::CellCommand;
 use crate::files::Staging;
 use crate::metadata::{self, Workspace};
 use crate::{Error, check, files};
-use runtime::{Engine, EngineRun, Run};
+use runtime::{EngineRun, Run};
 use state::{RunDir, State};
 
 use ca::CaError;
@@ -53,6 +62,11 @@ pub(crate) enum Failure {
     Definition(Vec<DefinitionError>),
     /// No container engine to run the cell on; names what was looked for.
     EngineNotFound(&'static str),
+    /// Environment variables that would choose another engine are set;
+    /// their names, never their values.
+    EngineVariables(Vec<&'static str>),
+    /// The time limit ended while a step ran, or before it could start.
+    Deadline(&'static str),
     /// An engine step ran and failed.
     Step {
         name: &'static str,
@@ -111,6 +125,16 @@ pub(crate) enum Failure {
     /// Teardown could not remove everything; each failure is listed, and
     /// what was not removed stays recorded.
     Teardown(Vec<Failure>),
+    /// The engine shows this name or id without the run's own label, so it
+    /// is not the run's: it is neither used nor removed.
+    NotOwned(String),
+    /// The engine still knows this id after the object was removed.
+    NotRemoved(String),
+    /// Committing the image was cut short, and an image has no name to
+    /// find it by.
+    ImageLost,
+    /// Removing what the run created failed; each failure is listed.
+    CleanUp(Vec<Failure>),
     /// A command failed, and so did the teardown after it.
     AndTeardown {
         failure: Box<Failure>,
@@ -151,6 +175,17 @@ impl fmt::Display for Failure {
             }
             Self::EngineNotFound(wanted) => {
                 write!(formatter, "no container engine: wanted {wanted}")
+            }
+            Self::EngineVariables(names) => write!(
+                formatter,
+                "the cell uses docker on the local socket and refuses to run with these set: {}",
+                names.join(", ")
+            ),
+            Self::Deadline(step) => {
+                write!(
+                    formatter,
+                    "the time limit ended at step {step}, which was stopped"
+                )
             }
             Self::Step { name, code, detail } => {
                 match code {
@@ -234,6 +269,23 @@ impl fmt::Display for Failure {
                     .iter()
                     .try_for_each(|failure| write!(formatter, "\n  {failure}"))
             }
+            Self::NotOwned(object) => write!(
+                formatter,
+                "{object} does not carry this run's label, so it was not used or removed"
+            ),
+            Self::NotRemoved(id) => {
+                write!(formatter, "the engine still knows {id} after its removal")
+            }
+            Self::ImageLost => write!(
+                formatter,
+                "the commit was cut short, so an image of this run may remain"
+            ),
+            Self::CleanUp(failures) => {
+                write!(formatter, "the clean-up had {} failures:", failures.len())?;
+                failures
+                    .iter()
+                    .try_for_each(|failure| write!(formatter, "\n  {failure}"))
+            }
             Self::AndTeardown { failure, teardown } => {
                 write!(formatter, "{failure}\nthen teardown failed: {teardown}")
             }
@@ -267,7 +319,8 @@ fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Resul
 /// workspace cannot be read or the output cannot be written.
 pub(super) fn run(command: CellCommand, output: &mut impl Write) -> Result<(), Error> {
     let workspace = metadata::load(None, &[])?;
-    dispatch(command, &workspace, host_engine, output)
+    let engine = || host_engine(|name| std::env::var_os(name).is_some(), check::in_path);
+    dispatch(command, &workspace, engine, output)
 }
 
 /// Runs `command` in `workspace` on the engine `engine` chooses, writing
@@ -293,18 +346,24 @@ fn dispatch<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
     }
 }
 
-/// Chooses the host's container engine ([`Engine::choose`]), and returns
-/// how to start it in a run directory.
+/// The time `cell pin` may take before its teardown. Its containers for
+/// the other architecture run under emulation, so it is generous; how long
+/// a run takes there is not measured.
+const PIN_LIMIT: Duration = Duration::from_hours(1);
+
+/// Checks that the host may run a cell command on its container engine
+/// ([`runtime::check_engine`]), and returns how to start the engine in a
+/// run directory. It writes nothing and starts nothing itself.
 ///
 /// # Errors
 ///
-/// Returns [`Failure::EngineNotFound`] if no engine is found.
-fn host_engine() -> Result<impl FnOnce(&Path) -> Result<EngineRun, Failure>, Failure> {
-    let engine = Engine::choose(
-        std::env::var_os(runtime::ENGINE_VARIABLE).as_deref(),
-        check::in_path,
-    )?;
-    Ok(move |dir: &Path| EngineRun::new(engine, dir))
+/// As [`runtime::check_engine`].
+fn host_engine(
+    is_set: impl Fn(&str) -> bool,
+    on_path: impl Fn(&str) -> bool,
+) -> Result<impl FnOnce(&Path) -> Result<EngineRun, Failure>, Failure> {
+    runtime::check_engine(is_set, on_path)?;
+    Ok(|dir: &Path| EngineRun::new(dir, PIN_LIMIT))
 }
 
 /// `cell pin`: resolves the closure and returns the new pin file, which

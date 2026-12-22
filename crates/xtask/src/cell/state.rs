@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::runtime::{Run, Step, require_success};
+use super::runtime::{Run, Step, clean_up_share, require_success};
 use super::{Failure, finish};
 use crate::files::{self, Disk, Staging};
 
@@ -419,7 +419,8 @@ impl State {
 
 /// Removes a run's objects: containers, then networks, then images, each
 /// kind in the reverse of the order recorded. An object already gone counts
-/// as removed. Every removal is tried, whatever failed before it. An image
+/// as removed. Every removal is tried, whatever failed before it, each in
+/// its share of the clean-up's time limit ([`clean_up_share`]). An image
 /// whose owner is unknown is never removed: it is reported, and stays
 /// recorded.
 ///
@@ -441,7 +442,9 @@ pub(crate) fn teardown<S: Staging + Clone>(
     let mut order: Vec<&Object> = state.objects.iter().rev().collect();
     // A stable sort, so each pass keeps the reverse of the order recorded.
     order.sort_by_key(|object| object.kind().pass());
+    let share = clean_up_share(order.len());
     for object in order {
+        run.allow(share);
         if let Err(failure) = object.remove(run) {
             failures.push(failure);
             remaining.push(object.clone());

@@ -5,9 +5,9 @@
 
 use ironafs_test_support::{Property, Source};
 
-use super::{Arch, CaPin, DefinitionError, Digest, PackagePin, parse};
+use super::{Arch, CaPin, DefinitionError, Digest, PackagePin, REQUIRED, parse};
 use crate::cell::index::tests::any_digest;
-use crate::cell::runtime::tests::{committed, committed_definition, without_lines};
+use crate::cell::runtime::tests::{committed, committed_definition, short_pins, without_lines};
 
 const FILESERVER: &str = "openafs-fileserver";
 
@@ -214,13 +214,50 @@ fn parse_bracketed_option_reports_insecure_option() {
 }
 
 #[test]
+fn committed_pins_hold_the_closure_of_each_architecture() {
+    let packages = committed_definition().packages;
+
+    for arch in Arch::ALL {
+        assert_eq!(packages.iter().filter(|pin| pin.arch == arch).count(), 49);
+    }
+    // The two architecture-independent packages are written once.
+    let lines = |prefix| {
+        committed()
+            .lines()
+            .filter(|l| l.starts_with(prefix))
+            .count()
+    };
+    assert_eq!((lines("package "), lines("package all ")), (96, 2));
+}
+
+#[test]
+fn short_pins_are_the_committed_pins_with_fewer_packages() {
+    let entries = |text: &str, packages: bool| -> Vec<String> {
+        text.lines()
+            .filter(|line| !line.starts_with('#') && !line.is_empty())
+            .filter(|line| line.starts_with("package ") == packages)
+            .map(str::to_owned)
+            .collect()
+    };
+    let (short, full) = (short_pins(), committed());
+
+    assert_eq!(entries(&short, false), entries(&full, false));
+    let packages = entries(&short, true);
+    let committed_packages = entries(&full, true);
+    assert_eq!(packages.len(), REQUIRED.len() * Arch::ALL.len());
+    for line in packages {
+        assert!(committed_packages.contains(&line), "{line}");
+    }
+}
+
+#[test]
 fn parse_missing_arm64_pin_reports_missing_arch() {
     let text = without_lines(
-        &without_lines(&committed(), "image-platform arm64 "),
+        &without_lines(&short_pins(), "image-platform arm64 "),
         "package arm64 ",
     );
     // The arm64 platform and its seven packages.
-    assert_eq!(committed().lines().count() - text.lines().count(), 8);
+    assert_eq!(short_pins().lines().count() - text.lines().count(), 8);
 
     assert_eq!(
         errors(&text),

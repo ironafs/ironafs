@@ -4,19 +4,47 @@
 //! The container engine the cell runs on, driven as a child process, and
 //! kept from every registry credential on the host.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
+use std::time::Duration;
 
 use super::Failure;
 use crate::Command;
 
-/// The environment variable that picks the engine: `docker` or `podman`.
-pub(crate) const ENGINE_VARIABLE: &str = "IRONAFS_CELL_ENGINE";
+/// The engine's program name: the cell uses Docker, on the local socket.
+const ENGINE: &str = "docker";
+
+/// The environment variables that would choose another engine, another
+/// configuration or another machine's engine (test cell specification,
+/// section 3, check 4). A cell command refuses to start with one set.
+pub(crate) const ENGINE_VARIABLES: [&str; 6] = [
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+    "IRONAFS_CELL_ENGINE",
+];
+
+/// The time a run's clean-up may take, all its steps together, whatever
+/// the run itself used up.
+pub(crate) const CLEAN_UP_LIMIT: Duration = Duration::from_mins(5);
+
+/// The part of [`CLEAN_UP_LIMIT`] each of `objects` gets, so one removal
+/// that hangs leaves the others their time.
+pub(crate) fn clean_up_share(objects: usize) -> Duration {
+    u32::try_from(objects)
+        .ok()
+        .and_then(|objects| CLEAN_UP_LIMIT.checked_div(objects))
+        .unwrap_or_default()
+}
 
 /// How many lines of a failed step's error output are reported.
 const DETAIL_LINES: usize = 20;
@@ -31,13 +59,6 @@ pub(crate) const OUTPUT_LIMIT: usize = 16 << 20;
 #[cfg(test)]
 pub(super) mod tests;
 
-/// A container engine with a Docker-compatible command line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Engine {
-    Docker,
-    Podman,
-}
-
 /// One engine invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Step {
@@ -49,14 +70,8 @@ pub(crate) struct Step {
     /// A step that handles key material: its output is never reported.
     pub(crate) secret: bool,
     /// The most bytes the step may print on each of its streams. At the
-    /// first byte past it on either stream, killing the engine process is
-    /// tried, whether or not it succeeds, and no more of that stream is
-    /// kept. The step's result waits until the input writer and both
-    /// stream readers end, which needs every holder of the engine's pipes
-    /// to close them: a process the engine started that keeps one open
-    /// keeps the step waiting. Then the step fails with
-    /// [`Failure::OutputLimit`], unless waiting for the engine fails
-    /// first, which is reported instead.
+    /// first byte past it on either stream the engine process is killed
+    /// and the step fails with [`Failure::OutputLimit`].
     pub(crate) limit: usize,
 }
 
@@ -75,53 +90,41 @@ pub(crate) trait Run {
     ///
     /// # Errors
     ///
-    /// Returns a failure if the step cannot be started, and
-    /// [`Failure::OutputLimit`] if it prints more than its
-    /// [`Step::limit`] on either stream; a step that runs and fails is a
-    /// [`Ran`] without `success`.
+    /// Returns a failure if the step cannot be started,
+    /// [`Failure::Deadline`] if the time limit ([`Run::allow`]) is over
+    /// before the step ends or starts, and [`Failure::OutputLimit`] if it
+    /// prints more than its [`Step::limit`] on either stream; a step that
+    /// runs and fails is a [`Ran`] without `success`.
     fn run(&mut self, step: &Step) -> Result<Ran, Failure>;
+
+    /// Starts a new time limit in place of the last: all the steps run
+    /// from now on share `limit`.
+    fn allow(&mut self, limit: Duration);
 }
 
-impl Engine {
-    /// Picks the engine: the one `env_override` names, otherwise Docker,
-    /// then Podman, whichever `on_path` finds first.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Failure::EngineNotFound`] if the override names neither
-    /// engine, or the engine wanted is not on `PATH`.
-    pub(crate) fn choose(
-        env_override: Option<&OsStr>,
-        on_path: impl Fn(&str) -> bool,
-    ) -> Result<Self, Failure> {
-        let Some(value) = env_override else {
-            return [Self::Docker, Self::Podman]
-                .into_iter()
-                .find(|engine| on_path(engine.program()))
-                .ok_or(Failure::EngineNotFound("docker or podman on PATH"));
-        };
-        let (engine, wanted) = match value.to_str() {
-            Some("docker") => (Self::Docker, "docker on PATH (IRONAFS_CELL_ENGINE)"),
-            Some("podman") => (Self::Podman, "podman on PATH (IRONAFS_CELL_ENGINE)"),
-            _ => {
-                return Err(Failure::EngineNotFound(
-                    "IRONAFS_CELL_ENGINE set to docker or podman",
-                ));
-            }
-        };
-        if on_path(engine.program()) {
-            Ok(engine)
-        } else {
-            Err(Failure::EngineNotFound(wanted))
-        }
+/// Refuses every one of [`ENGINE_VARIABLES`] that `is_set` finds set, to
+/// whatever value, and then requires the engine where `on_path` looks.
+///
+/// # Errors
+///
+/// Returns [`Failure::EngineVariables`] naming each variable that is set,
+/// never its value, and [`Failure::EngineNotFound`] if the engine is not
+/// on `PATH`.
+pub(crate) fn check_engine(
+    is_set: impl Fn(&str) -> bool,
+    on_path: impl Fn(&str) -> bool,
+) -> Result<(), Failure> {
+    let set: Vec<&str> = ENGINE_VARIABLES
+        .into_iter()
+        .filter(|name| is_set(name))
+        .collect();
+    if !set.is_empty() {
+        return Err(Failure::EngineVariables(set));
     }
-
-    /// The engine's program name.
-    pub(crate) const fn program(self) -> &'static str {
-        match self {
-            Self::Docker => "docker",
-            Self::Podman => "podman",
-        }
+    if on_path(ENGINE) {
+        Ok(())
+    } else {
+        Err(Failure::EngineNotFound("docker on PATH"))
     }
 }
 
@@ -142,25 +145,26 @@ impl Step {
 /// anonymous.
 ///
 /// Docker reads credentials and credential helpers from the `config.json`
-/// in `DOCKER_CONFIG`, and Podman from `REGISTRY_AUTH_FILE` (falling back
-/// to Docker's file). Each step gets an empty directory and an empty
-/// credential file instead, and `DOCKER_AUTH_CONFIG` is removed. `DOCKER_HOST`
-/// is kept, so a rootless Podman or a remote engine socket still works.
+/// in `DOCKER_CONFIG`; Podman, which a `docker` command may stand for,
+/// reads them from `REGISTRY_AUTH_FILE` (falling back to Docker's file).
+/// Each step gets an empty directory and an empty credential file instead,
+/// and `DOCKER_AUTH_CONFIG` is removed.
 #[derive(Debug)]
 pub(crate) struct EngineRun {
-    engine: Engine,
+    countdown: Countdown,
     config: PathBuf,
     auth: PathBuf,
 }
 
 impl EngineRun {
     /// Writes the empty configuration directory and credential file under
-    /// `dir/engine/`.
+    /// `dir/engine/`, and starts the steps' time limit, `limit`
+    /// ([`Run::allow`]).
     ///
     /// # Errors
     ///
     /// Returns [`Failure::Io`] if either cannot be written.
-    pub(crate) fn new(engine: Engine, dir: &Path) -> Result<Self, Failure> {
+    pub(crate) fn new(dir: &Path, limit: Duration) -> Result<Self, Failure> {
         let config = dir.join("engine").join("docker-config");
         let auth = dir.join("engine").join("registry-auth.json");
         fs::create_dir_all(&config)
@@ -170,7 +174,7 @@ impl EngineRun {
             &auth,
         ))?;
         Ok(Self {
-            engine,
+            countdown: Countdown::new(limit),
             config,
             auth,
         })
@@ -178,7 +182,7 @@ impl EngineRun {
 
     /// The engine command for `step`, with the credential isolation set.
     pub(crate) fn command(&self, step: &Step) -> Command {
-        let mut command = Command::new(self.engine.program());
+        let mut command = Command::new(ENGINE);
         command
             .args(&step.args)
             .env("DOCKER_CONFIG", &self.config)
@@ -190,7 +194,9 @@ impl EngineRun {
 
 impl Run for EngineRun {
     fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
-        let program = self.engine.program();
+        if self.countdown.over() {
+            return Err(Failure::Deadline(step.name));
+        }
         let child = self
             .command(step)
             .stdin(if step.stdin.is_some() {
@@ -203,88 +209,147 @@ impl Run for EngineRun {
             .spawn()
             .map_err(|error| {
                 if error.kind() == io::ErrorKind::NotFound {
-                    Failure::EngineNotFound("docker or podman on PATH")
+                    Failure::EngineNotFound("docker on PATH")
                 } else {
-                    Failure::io("start the container engine", Path::new(program))(error)
+                    Failure::io("start the container engine", Path::new(ENGINE))(error)
                 }
             })?;
-        collect(child, step, program)
+        collect(child, step, &self.countdown)
     }
+
+    fn allow(&mut self, limit: Duration) {
+        self.countdown = Countdown::new(limit);
+    }
+}
+
+/// A time limit that runs out by itself. A thread waits for it, so no
+/// clock is read (coding standards rule 7).
+#[derive(Debug)]
+struct Countdown {
+    over: Arc<AtomicBool>,
+    /// Never sent on: dropped with the countdown, it ends the thread.
+    _running: mpsc::Sender<()>,
+}
+
+impl Countdown {
+    fn new(limit: Duration) -> Self {
+        let over = Arc::new(AtomicBool::new(false));
+        let (running, stopped) = mpsc::channel::<()>();
+        let ends = Arc::clone(&over);
+        thread::spawn(move || {
+            if stopped.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+                ends.store(true, Ordering::Relaxed);
+            }
+        });
+        Self {
+            over,
+            _running: running,
+        }
+    }
+
+    fn over(&self) -> bool {
+        self.over.load(Ordering::Relaxed)
+    }
+}
+
+/// How often a step that waits looks at its time limit.
+const TICK: Duration = Duration::from_millis(10);
+
+/// What one of a step's three pipes came to.
+enum Part {
+    Written(io::Result<()>),
+    Out(io::Result<Option<Vec<u8>>>),
+    Err(io::Result<Option<Vec<u8>>>),
 }
 
 /// Feeds a started engine `child` the input of `step` and reads both of
 /// its output streams, each capped at the step's limit, then waits for
-/// it. `program` names the engine in errors.
+/// it. If that fails, or `countdown` is over first, it kills the engine
+/// process and waits for nothing more: not for another process that still
+/// holds one of the pipes open, whose thread is left behind.
 ///
 /// # Errors
 ///
-/// Returns [`Failure::OutputLimit`] if either stream passes the step's
-/// limit, and [`Failure::Io`] if a stream cannot be read or the child
-/// waited for.
-fn collect(mut child: Child, step: &Step, program: &str) -> Result<Ran, Failure> {
-    let pipe = child.stdin.take();
-    let stdout = child.stdout.take();
+/// Returns [`Failure::Deadline`] if the time limit ends first,
+/// [`Failure::OutputLimit`] if either stream passes the step's limit, and
+/// [`Failure::Io`] if a stream cannot be read or the child waited for.
+fn collect(mut child: Child, step: &Step, countdown: &Countdown) -> Result<Ran, Failure> {
+    let ran = finished(&mut child, step, countdown);
+    if ran.is_err() {
+        // The failure is reported already; the second call only collects
+        // the ended process, without waiting for it.
+        let _ = child.kill();
+        let _ = child.try_wait();
+    }
+    ran
+}
+
+/// [`collect`], leaving the child as it is on a failure.
+fn finished(child: &mut Child, step: &Step, countdown: &Countdown) -> Result<Ran, Failure> {
+    let failed = |operation| Failure::io(operation, Path::new(ENGINE));
+    // The input and each output stream have their own thread, so a step
+    // that fills one pipe before reading all its input cannot deadlock.
+    let (send, parts) = mpsc::channel();
+    let limit = step.limit;
+    let (pipe, input, done) = (child.stdin.take(), step.stdin.clone(), send.clone());
+    thread::spawn(move || {
+        let written = match (pipe, input) {
+            (Some(mut pipe), Some(input)) => pipe.write_all(&input),
+            _ => Ok(()),
+        };
+        done.send(Part::Written(written))
+    });
+    let (stdout, done) = (child.stdout.take(), send.clone());
+    thread::spawn(move || done.send(Part::Out(read_capped(stdout, limit, || ()))));
     let stderr = child.stderr.take();
-    let child = Mutex::new(child);
-    // A stream past the step's limit tries to kill the engine process at
-    // once, ignoring whether that succeeds, and no more of that stream is
-    // held. All three threads are then joined, so any process still holding
-    // one of the engine's pipes open delays the result until it closes it.
-    let end = || {
-        if let Ok(mut child) = child.lock() {
-            let _ = child.kill();
+    thread::spawn(move || send.send(Part::Err(read_capped(stderr, limit, || ()))));
+
+    let read = |read: io::Result<_>| {
+        let read = read.map_err(failed("read the container engine's output"))?;
+        within_limit(step, read)
+    };
+    let (mut written, mut stdout, mut stderr) = (None, None, None);
+    let (written, stdout, stderr) = loop {
+        match parts.recv_timeout(TICK) {
+            Ok(Part::Written(result)) => written = Some(result),
+            Ok(Part::Out(result)) => stdout = Some(read(result)?),
+            Ok(Part::Err(result)) => stderr = Some(read(result)?),
+            Err(_) if countdown.over() => return Err(Failure::Deadline(step.name)),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                let error = io::Error::other("a thread on one of its pipes panicked");
+                return Err(failed("read the container engine's output")(error));
+            }
+        }
+        if let (Some(written), Some(stdout), Some(stderr)) =
+            (&mut written, &mut stdout, &mut stderr)
+        {
+            break (
+                std::mem::replace(written, Ok(())),
+                std::mem::take(stdout),
+                std::mem::take(stderr),
+            );
         }
     };
-    // The input and each output stream have their own thread, so a
-    // step that fills one pipe before reading all its input cannot
-    // deadlock.
-    let (written, out, err) = thread::scope(|scope| {
-        let writer = scope.spawn(|| match (pipe, step.stdin.as_deref()) {
-            (Some(mut pipe), Some(input)) => pipe.write_all(input),
-            _ => Ok(()),
-        });
-        let out = scope.spawn(|| read_capped(stdout, step.limit, end));
-        let err = scope.spawn(|| read_capped(stderr, step.limit, end));
-        (writer.join(), out.join(), err.join())
-    });
-    let read = |joined: thread::Result<io::Result<Option<Vec<u8>>>>| match joined {
-        Ok(Ok(read)) => within_limit(step, read),
-        Ok(Err(error)) => Err(Failure::io(
-            "read the container engine's output",
-            Path::new(program),
-        )(error)),
-        Err(_) => Err(Failure::Io {
-            operation: "read the container engine's output",
-            path: PathBuf::from(program),
-            error: "the reader thread panicked".to_owned(),
-        }),
+    let status = loop {
+        let status = child
+            .try_wait()
+            .map_err(failed("wait for the container engine"))?;
+        if let Some(status) = status {
+            break status;
+        }
+        if countdown.over() {
+            return Err(Failure::Deadline(step.name));
+        }
+        thread::sleep(TICK);
     };
-    let (stdout, stderr) = (read(out), read(err));
-    let status = child
-        .into_inner()
-        .map_err(|_| Failure::Io {
-            operation: "wait for the container engine",
-            path: PathBuf::from(program),
-            error: "a reader thread panicked holding the engine".to_owned(),
-        })?
-        .wait()
-        .map_err(Failure::io(
-            "wait for the container engine",
-            Path::new(program),
-        ))?;
     let ran = Ran {
         success: status.success(),
         code: status.code(),
-        stdout: stdout?,
-        stderr: stderr?,
+        stdout,
+        stderr,
     };
-    Ok(with_input(
-        ran,
-        match written {
-            Ok(result) => result.map_err(|error| error.to_string()),
-            Err(_) => Err("the writer thread panicked".to_owned()),
-        },
-    ))
+    Ok(with_input(ran, written.map_err(|error| error.to_string())))
 }
 
 /// Folds the result of writing a step's input into what the step returned.

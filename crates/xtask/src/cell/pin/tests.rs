@@ -22,7 +22,7 @@ use crate::cell::index::tests::any_digest;
 use crate::cell::install::PACKAGE_LIMIT;
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{
-    FakeRun, committed, failed, no_such_image, ok, os, run_dir, without_lines,
+    FakeRun, failed, no_such_image, ok, os, run_dir, short_pins, without_lines,
 };
 use crate::cell::state::{State, teardown};
 use crate::files::tests::{Fault, Faults};
@@ -73,7 +73,7 @@ pub(in crate::cell) fn script_pin(
     }
 }
 
-/// Pins the committed definition against an engine that resolves the
+/// Pins the fixture definition against an engine that resolves the
 /// fixtures' closure, printed as `amd64` and `arm64`, and renders the pin
 /// file.
 #[track_caller]
@@ -96,9 +96,9 @@ fn pin_once(name: &str, amd64: &str, arm64: &str) -> String {
     render(&without_packages(), &packages)
 }
 
-/// The committed pin file with its package lines removed.
+/// The short pin file with its package lines removed.
 fn without_packages() -> String {
-    without_lines(&committed(), "package ")
+    without_lines(&short_pins(), "package ")
 }
 
 #[test]
@@ -734,9 +734,9 @@ fn pin_output_is_sorted_and_stable() {
     let second = pin_once("stable-2", AMD64, &arm64_reversed());
 
     assert_eq!(first, second);
-    // The fixtures hold exactly the committed closure, so the committed
-    // file is reproduced byte for byte.
-    assert_eq!(first, committed());
+    // The fixtures hold exactly the short pin file's packages, so that file
+    // is reproduced byte for byte.
+    assert_eq!(first, short_pins());
 }
 
 #[test]
@@ -748,8 +748,8 @@ fn pin_md5_rows_resolve_to_the_same_pins() {
         &as_md5(ARM64, |index| index % 2 == 1),
     );
 
-    assert_eq!(md5, committed());
-    assert_eq!(mixed, committed());
+    assert_eq!(md5, short_pins());
+    assert_eq!(mixed, short_pins());
 }
 
 #[test]
@@ -821,7 +821,7 @@ fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
 #[test]
 fn render_keeps_every_other_line_and_places_packages_once() {
     let definition = fixture_definition();
-    let text = committed().replace(
+    let text = short_pins().replace(
         "cell test.ironafs.invalid",
         "# a note\ncell test.ironafs.invalid",
     );
@@ -837,7 +837,7 @@ fn render_with_no_package_lines_appends_them() {
 
     assert_eq!(
         render(&without_packages(), &definition.packages),
-        committed()
+        short_pins()
     );
 }
 
@@ -886,7 +886,7 @@ fn render_writes_every_line_it_keeps_with_a_newline_ending() {
     let terminated = format!("{}# last\n", without_packages());
     let unterminated = format!("{}# last", without_packages());
 
-    assert_eq!(render(&crlf, &definition.packages), committed());
+    assert_eq!(render(&crlf, &definition.packages), short_pins());
     assert_eq!(
         render(&unterminated, &definition.packages),
         render(&terminated, &definition.packages)

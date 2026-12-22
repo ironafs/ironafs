@@ -1,0 +1,345 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Tests for the names, labels and ids of what a run creates, and for
+//! removing exactly that.
+
+use super::{Owned, RunId};
+use crate::cell::Failure;
+use crate::cell::runtime::tests::{FakeRun, failed, ok, os};
+use crate::cell::runtime::{CLEAN_UP_LIMIT, Ran, Step};
+
+/// The test run's id, as names and labels show it.
+pub(in crate::cell) const RUN: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+
+/// Engine ids, as the engine prints them.
+pub(in crate::cell) const BUILDER: &str =
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const NETWORK: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+pub(in crate::cell) const CHECK: &str =
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+pub(in crate::cell) const IMAGE: &str =
+    "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+
+/// A record of the test run with nothing created yet.
+pub(in crate::cell) fn owned() -> Owned {
+    Owned::new(RunId([0x5a; 16]))
+}
+
+/// The engine's answer to a creation that returned `id`.
+pub(in crate::cell) fn created(id: &str) -> Ran {
+    ok(format!("{id}\n").as_bytes())
+}
+
+/// The engine's JSON for the image `id` labelled with `run`.
+pub(in crate::cell) fn image_json(id: &str, run: &str) -> Ran {
+    ok(
+        format!(r#"{{"Id":"{id}","Config":{{"Labels":{{"org.ironafs.cell.run":"{run}"}}}}}}"#)
+            .as_bytes(),
+    )
+}
+
+/// Answers a look at `step`'s last argument: the engine has no such object.
+pub(in crate::cell) fn absent(step: &Step) -> Ran {
+    let asked = step.args.last().unwrap().to_str().unwrap();
+    failed(1, format!("error: no such object: {asked}\n").as_bytes())
+}
+
+/// An engine on which the run made a builder, a network, an image from the
+/// builder and a container from the image, and which forgets what it
+/// removes.
+fn four_made() -> (FakeRun, Owned) {
+    let mut run = FakeRun::strict();
+    run.script("start builder", created(BUILDER));
+    run.script("create network", created(NETWORK));
+    run.script("commit image", created(IMAGE));
+    run.script("image's label", image_json(IMAGE, RUN));
+    run.script("start check", created(CHECK));
+    run.respond("look for removed id", absent);
+    let mut owned = owned();
+    let builder = owned
+        .container(&mut run, "start builder", "builder", &["-e", "A=b"], "base")
+        .unwrap();
+    assert_eq!(builder, BUILDER);
+    assert_eq!(owned.network(&mut run), Ok(NETWORK.to_owned()));
+    assert_eq!(owned.commit(&mut run, &builder), Ok(IMAGE.to_owned()));
+    assert_eq!(
+        owned.container(&mut run, "start check", "check", &[], IMAGE),
+        Ok(CHECK.to_owned())
+    );
+    (run, owned)
+}
+
+#[test]
+fn run_id_is_128_bits_of_its_source() {
+    let bits: Vec<u8> = (0..16).collect();
+
+    assert_eq!(
+        RunId::draw(&*bits).unwrap().to_string(),
+        "000102030405060708090a0b0c0d0e0f"
+    );
+    assert!(RunId::draw(&bits[..15]).is_err());
+}
+
+#[test]
+fn random_run_ids_differ_and_need_the_system_source() {
+    if cfg!(unix) {
+        assert_ne!(RunId::random().unwrap(), RunId::random().unwrap());
+    } else {
+        assert!(matches!(RunId::random(), Err(Failure::Io { .. })));
+    }
+}
+
+#[test]
+fn created_objects_carry_the_run_id_and_are_never_pulled() {
+    let (run, _) = four_made();
+    let label = format!("org.ironafs.cell.run={RUN}");
+    let name = |role: &str| format!("ironafs-cell-{RUN}-{role}");
+
+    assert_eq!(
+        run.step("start builder").args,
+        os(&[
+            "run",
+            "-d",
+            "--pull=never",
+            "--name",
+            &name("builder"),
+            "--label",
+            &label,
+            "-e",
+            "A=b",
+            "base",
+            "sleep",
+            "1800",
+        ])
+    );
+    assert_eq!(
+        run.step("create network").args,
+        os(&[
+            "network",
+            "create",
+            "--internal",
+            "--label",
+            &label,
+            &name("net")
+        ])
+    );
+    assert_eq!(
+        run.step("commit image").args,
+        os(&["commit", "--change", &format!("LABEL {label}"), BUILDER])
+    );
+    assert_eq!(
+        run.step("image's label").args,
+        os(&["image", "inspect", "-f", "{{json .}}", IMAGE])
+    );
+}
+
+#[test]
+fn creation_answers_other_than_one_id_are_refused() {
+    let upper = BUILDER.to_uppercase();
+    let two = format!("{BUILDER}\n{BUILDER}");
+    for answer in [
+        "",
+        BUILDER.strip_prefix('b').unwrap(),
+        &upper,
+        &two,
+        IMAGE,
+        "WARNING: x",
+    ] {
+        let mut run = FakeRun::strict();
+        run.script("start builder", created(answer));
+
+        assert_eq!(
+            owned().container(&mut run, "start builder", "builder", &[], "base"),
+            Err(Failure::UnexpectedOutput {
+                step: "start builder",
+                line: 1
+            }),
+            "{answer}"
+        );
+    }
+    let mut run = FakeRun::strict();
+    run.script("commit image", created(BUILDER));
+    assert_eq!(
+        owned().commit(&mut run, BUILDER),
+        Err(Failure::UnexpectedOutput {
+            step: "commit image",
+            line: 1
+        })
+    );
+}
+
+#[test]
+fn commit_refuses_an_image_without_this_runs_label_or_under_another_id() {
+    let other = IMAGE.replace('d', "0");
+    for shown in [
+        image_json(IMAGE, "00000000000000000000000000000000"),
+        image_json(IMAGE, ""),
+        image_json(&other, RUN),
+        ok(format!(r#"{{"Id":"{IMAGE}","Config":{{"Labels":null}}}}"#).as_bytes()),
+    ] {
+        let mut run = FakeRun::strict();
+        run.script("commit image", created(IMAGE));
+        run.script("image's label", shown);
+
+        assert_eq!(
+            owned().commit(&mut run, BUILDER),
+            Err(Failure::NotOwned(IMAGE.to_owned()))
+        );
+    }
+}
+
+#[test]
+fn remove_takes_each_object_by_its_id_and_asks_for_it_again() {
+    let (mut run, owned) = four_made();
+    run.script_ok(&["remove container"; 2]);
+    run.script_ok(&["remove network", "remove image"]);
+
+    assert_eq!(owned.remove(&mut run), Ok(()));
+
+    let look = |id| os(&["inspect", "-f", "{{.Id}}", id]);
+    let args: Vec<_> = run.steps[5..]
+        .iter()
+        .map(|step| step.args.clone())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            os(&["rm", "-f", "-v", CHECK]),
+            look(CHECK),
+            os(&["rm", "-f", "-v", BUILDER]),
+            look(BUILDER),
+            os(&["network", "rm", NETWORK]),
+            look(NETWORK),
+            os(&["rmi", IMAGE]),
+            look(IMAGE),
+        ]
+    );
+    assert_eq!(run.unused(), Vec::<&str>::new());
+}
+
+#[test]
+fn remove_reports_every_failure_and_still_tries_the_rest() {
+    let (mut run, owned) = four_made();
+    // The first container's removal hangs and the second's fails; the
+    // network's says it worked, but the engine still knows the network.
+    run.stall("remove container");
+    run.script("remove container", failed(1, b"device busy\n"));
+    run.script_ok(&["remove network", "remove image"]);
+    run.script("look for removed id", created(NETWORK));
+
+    assert_eq!(
+        owned.remove(&mut run),
+        Err(Failure::CleanUp(vec![
+            Failure::Deadline("remove container"),
+            Failure::Step {
+                name: "remove container",
+                code: Some(1),
+                detail: "device busy".to_owned(),
+            },
+            Failure::NotRemoved(NETWORK.to_owned()),
+        ]))
+    );
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    let share = CLEAN_UP_LIMIT / 4;
+    assert_eq!(run.limits, [(5, share), (6, share), (7, share), (9, share)]);
+}
+
+/// Has the creation of a container and of a network cut short, and
+/// answers the look for each by its name with `shown`.
+fn cut_short(shown: impl Fn(&str) -> Ran) -> (FakeRun, Result<(), Failure>) {
+    let mut run = FakeRun::strict();
+    run.stall("start builder");
+    run.stall("create network");
+    run.respond("look for removed id", absent);
+    let mut owned = owned();
+    assert_eq!(
+        owned.container(&mut run, "start builder", "builder", &[], "base"),
+        Err(Failure::Deadline("start builder"))
+    );
+    assert_eq!(
+        owned.network(&mut run),
+        Err(Failure::Deadline("create network"))
+    );
+    for name in ["builder", "net"] {
+        run.script("look for name", shown(name));
+    }
+    run.script_ok(&["remove container", "remove network"]);
+    let removed = owned.remove(&mut run);
+    assert_eq!(
+        run.step("look for name").args,
+        os(&[
+            "inspect",
+            "-f",
+            "{{json .}}",
+            &format!("ironafs-cell-{RUN}-builder")
+        ])
+    );
+    (run, removed)
+}
+
+/// The engine's JSON for the container or network `role`, labelled `run`.
+fn labelled(role: &str, run: &str) -> Ran {
+    let labels = format!(r#""Labels":{{"org.ironafs.cell.run":"{run}"}}"#);
+    ok(if role == "net" {
+        format!(r#"{{"Id":"{NETWORK}",{labels}}}"#)
+    } else {
+        format!(r#"{{"Id":"{BUILDER}","Config":{{{labels}}}}}"#)
+    }
+    .as_bytes())
+}
+
+#[test]
+fn remove_finds_an_object_without_an_id_by_its_name_and_label() {
+    let (run, removed) = cut_short(|role| labelled(role, RUN));
+
+    assert_eq!(removed, Ok(()));
+    assert_eq!(
+        run.removals(),
+        [
+            os(&["rm", "-f", "-v", BUILDER]),
+            os(&["network", "rm", NETWORK])
+        ]
+    );
+}
+
+#[test]
+fn remove_keeps_and_reports_our_name_under_another_label() {
+    let (run, removed) = cut_short(|role| labelled(role, "00000000000000000000000000000000"));
+
+    let kept = |role| Failure::NotOwned(format!("ironafs-cell-{RUN}-{role}"));
+    assert_eq!(
+        removed,
+        Err(Failure::CleanUp(vec![kept("builder"), kept("net")]))
+    );
+    assert_eq!(run.removals(), Vec::<Vec<std::ffi::OsString>>::new());
+}
+
+#[test]
+fn remove_passes_a_creation_that_left_nothing() {
+    let (run, removed) = cut_short(|role| {
+        failed(
+            1,
+            format!("error: no such object: ironafs-cell-{RUN}-{role}\n").as_bytes(),
+        )
+    });
+
+    assert_eq!(removed, Ok(()));
+    assert_eq!(run.removals(), Vec::<Vec<std::ffi::OsString>>::new());
+}
+
+#[test]
+fn remove_reports_an_image_whose_commit_was_cut_short() {
+    let mut run = FakeRun::strict();
+    run.stall("commit image");
+    let mut owned = owned();
+    assert_eq!(
+        owned.commit(&mut run, BUILDER),
+        Err(Failure::Deadline("commit image"))
+    );
+
+    assert_eq!(
+        owned.remove(&mut run),
+        Err(Failure::CleanUp(vec![Failure::ImageLost]))
+    );
+}

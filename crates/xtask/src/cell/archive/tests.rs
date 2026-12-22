@@ -20,11 +20,11 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::ca::CaError;
-use crate::cell::definition::{Arch, Definition, Digest};
+use crate::cell::definition::{Arch, Definition, Digest, parse};
 use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
 use crate::cell::runtime::tests::{
-    FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir,
+    FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir, short_pins,
 };
 use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{Object, RunDir, State, Unknown, down, teardown};
@@ -86,7 +86,7 @@ const OTHER_RELEASE: &[u8] =
     include_bytes!("../../../tests/fixtures/cell/release-trixie-other.txt");
 
 /// The fixture snapshot's `Packages` indexes: the pinned CA package and
-/// the packages the pin file lists, a partial set rather than the
+/// the packages the short pin file lists, a partial set rather than the
 /// resolved closure, each record written out in the file. Each
 /// record's MD5 is synthetic, the first half of its SHA-256.
 pub(in crate::cell) const AMD64_PACKAGES: &str =
@@ -184,10 +184,10 @@ pub(in crate::cell) fn amd64_index() -> Index {
     parse_packages(packages(Arch::Amd64).as_bytes()).unwrap()
 }
 
-/// The committed pins, with the fixture snapshot's release pinned in place
+/// The short pin file, with the fixture snapshot's release pinned in place
 /// of the real snapshot's.
 pub(in crate::cell) fn fixture_definition() -> Definition {
-    let mut definition = committed_definition();
+    let mut definition = parse(&short_pins()).unwrap();
     definition.snapshot.release = Digest::parse_hex(RELEASE_SHA256).unwrap();
     definition
 }
