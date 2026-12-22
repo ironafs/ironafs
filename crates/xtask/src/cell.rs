@@ -55,7 +55,44 @@ use pin::BindError;
 #[cfg(test)]
 mod tests;
 
-/// Why a cell command stopped.
+/// The most bytes a failure shows of one text the engine or a container
+/// printed: a line, or the message that quotes it.
+const TEXT_LIMIT: usize = 4096;
+
+/// The most violations of the pins a failure lists.
+const LISTED: usize = 20;
+
+/// Whether `ch` is shown as it is: not a control character, a
+/// bidirectional control or another character with no glyph of its own.
+fn is_plain(ch: char) -> bool {
+    matches!(ch, '\'' | '"' | '\\') || ch.escape_debug().len() == 1
+}
+
+/// Text the engine or a container printed, as every [`Failure`] shows it:
+/// each character that is not plain ([`is_plain`]) escaped, and past
+/// [`TEXT_LIMIT`] bytes cut, which the text then says.
+struct EngineText<'a>(&'a str);
+
+impl fmt::Display for EngineText<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (shown, cut) = self.0.split_at(self.0.floor_char_boundary(TEXT_LIMIT));
+        for ch in shown.chars() {
+            if is_plain(ch) {
+                write!(formatter, "{ch}")?;
+            } else {
+                write!(formatter, "{}", ch.escape_debug())?;
+            }
+        }
+        if cut.is_empty() {
+            return Ok(());
+        }
+        let (shown, whole) = (shown.len(), self.0.len());
+        write!(formatter, " (cut: the first {shown} of {whole} bytes)")
+    }
+}
+
+/// Why a cell command stopped. A variant keeps what a step printed as it
+/// was; only [`fmt::Display`] makes it safe to show ([`EngineText`]).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
     /// The pin file has errors, each listed.
@@ -202,12 +239,16 @@ impl fmt::Display for Failure {
                     Some(code) => write!(formatter, "step {name} failed with exit code {code}"),
                     None => write!(formatter, "step {name} was ended by a signal"),
                 }?;
-                write!(formatter, ":\n{detail}")
+                write!(formatter, ":")?;
+                detail
+                    .split('\n')
+                    .try_for_each(|line| write!(formatter, "\n{}", EngineText(line)))
             }
             Self::AptReported { step, line } => write!(
                 formatter,
                 "step {step} reported an unverified source, an error, a warning or a notice: \
-                 {line}"
+                 {}",
+                EngineText(line)
             ),
             Self::OtherSources(sources) if sources.is_empty() => write!(
                 formatter,
@@ -215,11 +256,13 @@ impl fmt::Display for Failure {
             ),
             Self::OtherSources(sources) => write!(
                 formatter,
-                "the builder has apt sources it must not have at this step: {sources:?}"
+                "the builder has apt sources it must not have at this step: {}",
+                EngineText(&format!("{sources:?}"))
             ),
-            Self::AptConfig(line) => write!(
+            Self::AptConfig(key) => write!(
                 formatter,
-                "the image's apt configuration weakens the archive's checks: {line}"
+                "the image's apt configuration weakens the archive's checks: {}",
+                EngineText(key)
             ),
             Self::AptUnset(name) => write!(
                 formatter,
@@ -228,21 +271,25 @@ impl fmt::Display for Failure {
             ),
             Self::NotRegular(paths) => write!(
                 formatter,
-                "the download holds links or files that are not regular: {paths:?}"
+                "the download holds links or files that are not regular: {}",
+                EngineText(&format!("{paths:?}"))
             ),
-            Self::Ca(error) => write!(formatter, "{error}"),
-            Self::Index(error) => write!(formatter, "{error}"),
-            Self::Bind(error) => write!(formatter, "{error}"),
-            Self::Stderr { step, line } => {
-                write!(formatter, "step {step} printed on its error stream: {line}")
-            }
+            Self::Ca(error) => write!(formatter, "{}", EngineText(&error.to_string())),
+            Self::Index(error) => write!(formatter, "{}", EngineText(&error.to_string())),
+            Self::Bind(error) => write!(formatter, "{}", EngineText(&error.to_string())),
+            Self::Stderr { step, line } => write!(
+                formatter,
+                "step {step} printed on its error stream: {}",
+                EngineText(line)
+            ),
             Self::WrongPlatform {
                 image,
                 wanted,
                 found,
             } => write!(
                 formatter,
-                "the engine already holds {image} for platform {found:?}, not {wanted}"
+                "the engine already holds {image} for platform \"{}\", not {wanted}",
+                EngineText(found)
             ),
             Self::OwnerUnknown(image) => write!(
                 formatter,
@@ -256,9 +303,13 @@ impl fmt::Display for Failure {
                     "the install differs from the pins or the base image in {} ways:",
                     violations.len()
                 )?;
-                violations
-                    .iter()
-                    .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+                violations.iter().take(LISTED).try_for_each(|violation| {
+                    write!(formatter, "\n  {}", EngineText(&violation.to_string()))
+                })?;
+                match violations.len().saturating_sub(LISTED) {
+                    0 => Ok(()),
+                    more => write!(formatter, "\n  and {more} more"),
+                }
             }
             Self::OutputLimit { step, limit } => {
                 write!(formatter, "step {step} printed more than {limit} bytes")
@@ -286,7 +337,8 @@ impl fmt::Display for Failure {
             }
             Self::NotStopped(state) => write!(
                 formatter,
-                "the builder is not stopped, so it was not committed; its state: {state:?}"
+                "the builder is not stopped, so it was not committed; its state: \"{}\"",
+                EngineText(state)
             ),
             Self::ImageLost => write!(
                 formatter,

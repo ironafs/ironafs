@@ -22,7 +22,6 @@
 use std::ffi::OsString;
 use std::fmt;
 
-use super::Failure;
 use super::archive::{
     CELL_SOURCES, Measured, apt_lists, check_apt, every_entry, fresh_download_dir, measure_staged,
     prepare_owned, require_apt_config, require_sources, stage,
@@ -31,7 +30,8 @@ use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin};
 use super::index::Index;
 use super::owned::Owned;
-use super::runtime::{Run, Step, checked_output, run_step};
+use super::runtime::{Run, Step, checked_output, run_bytes, run_step};
+use super::{Failure, is_plain};
 
 #[cfg(test)]
 mod tests;
@@ -283,6 +283,13 @@ rm -rf ",
 /// [`Row`], with a tab between them (steps 37 and 47).
 const QUERY_FORMAT: &str = "${Package}\\t${Version}\\t${Architecture}\\t${Status}\\n";
 
+/// The most bytes read of a package listing.
+const LISTING_LIMIT: usize = 256 << 10;
+
+/// The most bytes read of the builder's state, one short line, or of the
+/// engine's error in its place.
+const STATE_LIMIT: usize = 4 << 10;
+
 /// The status of a package that is wholly installed.
 const INSTALLED: &str = "install ok installed";
 
@@ -323,14 +330,16 @@ impl fmt::Display for Row {
 /// # Errors
 ///
 /// Returns [`Failure::UnexpectedOutput`] naming `step` for a line that is
-/// not a [`Row`]'s four fields, each with text.
+/// not a [`Row`]'s four fields, each with text and all of it plain
+/// ([`is_plain`]).
 pub(crate) fn parse_dpkg_query(step: &'static str, text: &str) -> Result<Vec<Row>, Failure> {
-    text.lines()
+    let plain = |field: &&str| !field.is_empty() && field.chars().all(is_plain);
+    text.split_terminator('\n')
         .enumerate()
         .map(|(index, line)| {
             let fields: Vec<&str> = line.split('\t').collect();
             match fields.as_slice() {
-                [package, version, arch, status] if !fields.contains(&"") => Ok(Row {
+                [package, version, arch, status] if fields.iter().all(plain) => Ok(Row {
                     package: (*package).to_owned(),
                     version: (*version).to_owned(),
                     arch: (*arch).to_owned(),
@@ -358,10 +367,13 @@ fn list_packages(
     step: &'static str,
     container: &str,
 ) -> Result<Vec<Row>, Failure> {
-    let query = Step::new(
-        step,
-        ["exec", container, "dpkg-query", "-W", "-f", QUERY_FORMAT],
-    );
+    let query = Step {
+        limit: LISTING_LIMIT,
+        ..Step::new(
+            step,
+            ["exec", container, "dpkg-query", "-W", "-f", QUERY_FORMAT],
+        )
+    };
     parse_dpkg_query(step, &checked_output(run, &query)?)
 }
 
@@ -508,17 +520,27 @@ pub(crate) fn compare_installed(
 ///
 /// # Errors
 ///
-/// Returns [`Failure::NotStopped`] for any other state, and the failed step
-/// otherwise.
+/// Returns [`Failure::NotStopped`] for any other state,
+/// [`Failure::UnexpectedOutput`] for a state that is not one line of plain
+/// text ([`is_plain`]), and the failed step otherwise.
 fn stop(run: &mut impl Run, container: &str) -> Result<(), Failure> {
     run_step(
         run,
         &Step::new("stop builder", ["stop", "-t", "5", container]),
     )?;
     let format = "{{.State.Status}} {{.State.Running}} {{.State.Pid}}";
-    let inspect = Step::new("builder's state", ["inspect", "-f", format, container]);
-    let shown = run_step(run, &inspect)?;
-    let state = shown.strip_suffix('\n').unwrap_or(&shown);
+    let inspect = Step {
+        limit: STATE_LIMIT,
+        ..Step::new("builder's state", ["inspect", "-f", format, container])
+    };
+    let shown = run_bytes(run, &inspect)?;
+    let state = str::from_utf8(shown.strip_suffix(b"\n").unwrap_or(&shown))
+        .ok()
+        .filter(|state| state.chars().all(is_plain))
+        .ok_or(Failure::UnexpectedOutput {
+            step: inspect.name,
+            line: 1,
+        })?;
     if state == "exited false 0" {
         Ok(())
     } else {
@@ -559,6 +581,9 @@ fn left_behind(
 /// Installs `arch`'s pins into a builder container, stops it, commits it to
 /// an image with no name, and returns the image's id once a container
 /// started from that id, with no network, shows the right package table.
+/// It performs steps 3 to 6 of section 4 of the test cell specification
+/// (`docs/specs/test-cell.md`), after the pull and the builder's start of
+/// step 2; step 2's check 7 is not made here.
 ///
 /// [`prepare_owned`] returns the snapshot's signed index, verified in code, and
 /// every pin must be listed in it. The packages are downloaded through

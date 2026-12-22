@@ -263,6 +263,32 @@ fn remove_takes_each_object_by_its_id_and_asks_for_it_again() {
 }
 
 #[test]
+fn remove_takes_the_engines_words_for_a_missing_image_for_an_image_only() {
+    let words = |step: &Step| {
+        let asked = step.args.last().unwrap().to_str().unwrap();
+        failed(1, format!("Error: No such image: {asked}\n").as_bytes())
+    };
+    let (mut run, owned) = four_made();
+    run.script_ok(&["remove container"; 2]);
+    run.script_ok(&["remove network", "remove image"]);
+    run.respond("look for removed id", words);
+
+    let still_asked = |id: &str| Failure::Step {
+        name: "look for removed id",
+        code: Some(1),
+        detail: format!("Error: No such image: {id}"),
+    };
+    assert_eq!(
+        owned.remove(&mut run),
+        Err(Failure::CleanUp(vec![
+            still_asked(CHECK),
+            still_asked(BUILDER),
+            still_asked(NETWORK),
+        ]))
+    );
+}
+
+#[test]
 fn remove_reports_every_failure_and_still_tries_the_rest() {
     let (mut run, owned) = four_made();
     // The first container's removal hangs and the second's fails; the

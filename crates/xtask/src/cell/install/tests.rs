@@ -456,25 +456,29 @@ fn parse_dpkg_query_reads_back_every_row() {
         });
 }
 
-/// The ways [`parse_dpkg_query_refuses_a_line_without_four_fields`] spoils
+/// The ways [`parse_dpkg_query_refuses_a_line_that_is_not_four_plain_fields`] spoils
 /// a line, in the order its generator picks them.
-const ROW_REFUSALS: [&str; 5] = [
+const ROW_REFUSALS: [&str; 8] = [
     "a missing field",
     "an empty field",
     "a fifth field",
     "an empty fifth field",
     "a space for a tab",
+    "a terminal control",
+    "a bidirectional control",
+    "a carriage return at the end",
 ];
 
 #[test]
-fn parse_dpkg_query_refuses_a_line_without_four_fields() {
+fn parse_dpkg_query_refuses_a_line_that_is_not_four_plain_fields() {
     refuses_a_spoilt_line(
-        "parse_dpkg_query: a line without four fields is refused",
+        "parse_dpkg_query: a line that is not four plain fields is refused",
         &ROW_REFUSALS,
         |source| table_rows(source).1,
         |source, line, kind| {
             let mut fields: Vec<&str> = line.split('\t').collect();
             let field = source.usize_in(0..=3);
+            let spoilt;
             match kind {
                 0 => {
                     fields.remove(field);
@@ -482,6 +486,12 @@ fn parse_dpkg_query_refuses_a_line_without_four_fields() {
                 1 => fields[field] = "",
                 2 => fields.push("x"),
                 3 => fields.push(""),
+                5 | 6 => {
+                    let control = if kind == 5 { '\u{1b}' } else { '\u{202e}' };
+                    spoilt = format!("{}{control}", fields[field]);
+                    fields[field] = &spoilt;
+                }
+                7 => return format!("{line}\r"),
                 _ => return line.replacen('\t', " ", 1),
             }
             fields.join("\t")
@@ -636,6 +646,60 @@ fn install_builder_not_shown_as_stopped_commits_nothing() {
 
         assert_eq!(result, Err(Failure::NotStopped(state.to_owned())));
         stopped_after(&run, "builder's state");
+    }
+}
+
+#[test]
+fn install_builder_state_that_is_not_one_plain_line_is_refused() {
+    for state in [
+        &b"exited false 0\r\n"[..],
+        b"exited false 0\n\n",
+        b"exited\nfalse 0\n",
+        b"exited \x1b[2Jfalse 0\n",
+        "exited \u{202e}false 0\n".as_bytes(),
+        b"exited \xff 0\n",
+    ] {
+        let definition = fixture_definition();
+        let mut run = FakeRun::strict();
+        script_until_download(&mut run, &definition);
+        script_clean_after_staging(&mut run, &definition, Some("builder's state"));
+        run.script("builder's state", ok(state));
+
+        let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+
+        assert_eq!(
+            result,
+            Err(Failure::UnexpectedOutput {
+                step: "builder's state",
+                line: 1,
+            })
+        );
+        stopped_after(&run, "builder's state");
+    }
+}
+
+#[test]
+fn install_listing_or_state_over_its_limit_stops_there() {
+    for (step, limit) in [
+        ("list base packages", 256 << 10),
+        ("builder's state", 4 << 10),
+        ("list installed packages", 256 << 10),
+    ] {
+        let long = ok(&vec![b'x'; limit + 1]);
+        let definition = fixture_definition();
+        let mut run = FakeRun::strict();
+        if step == "list base packages" {
+            script_until_download_with(&mut run, &definition, long, ok(b""));
+        } else {
+            script_until_download(&mut run, &definition);
+            script_clean_after_staging(&mut run, &definition, Some(step));
+            run.script(step, long);
+        }
+
+        let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+
+        assert_eq!(result, Err(Failure::OutputLimit { step, limit }));
+        stopped_after(&run, step);
     }
 }
 

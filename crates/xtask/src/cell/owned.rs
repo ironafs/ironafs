@@ -18,7 +18,7 @@ use std::path::Path;
 use super::Failure;
 use super::definition::Digest;
 use super::runtime::{Ran, Run, Step, require_success, run_step};
-use super::state::{Kind, remove_each};
+use super::state::{Kind, image_absent, remove_each};
 use crate::json::{self, Value};
 
 #[cfg(test)]
@@ -200,7 +200,7 @@ impl Owned {
         };
         run_step(run, &object.kind.removal(&id, true))?;
         let gone = Step::new("look for removed id", ["inspect", "-f", "{{.Id}}", &id]);
-        match look(run, &gone, &id)? {
+        match look(run, &gone, object.kind, &id)? {
             None => Ok(()),
             Some(_) => Err(Failure::NotRemoved(id)),
         }
@@ -210,7 +210,7 @@ impl Owned {
     /// if the engine has one and it carries this run's label.
     fn find(&self, run: &mut impl Run, kind: Kind, name: &str) -> Result<Option<String>, Failure> {
         let step = Step::new("look for name", ["inspect", "-f", "{{json .}}", name]);
-        let Some(ran) = look(run, &step, name)? else {
+        let Some(ran) = look(run, &step, kind, name)? else {
             return Ok(None);
         };
         let shown = String::from_utf8_lossy(&ran.stdout);
@@ -296,22 +296,23 @@ fn engine_id(kind: Kind, text: &str) -> Option<&str> {
     Digest::parse_hex(digits).map(|_| text)
 }
 
-/// Runs `step`, an `inspect` of `asked`, and returns what it printed, or
-/// `None` if it failed saying that the engine has no such object (step
-/// 258, a name). The same words for an id are not measured; any others are
-/// a failure.
+/// Runs `step`, an `inspect` of `asked`, an object of `kind`, and returns
+/// what it printed, or `None` if it failed saying that the engine has no
+/// such object (step 258, a name) or, of an image, no such image
+/// ([`image_absent`]). The words for an id are not measured; any others
+/// are a failure.
 ///
 /// # Errors
 ///
 /// Returns the failed step.
-fn look(run: &mut impl Run, step: &Step, asked: &str) -> Result<Option<Ran>, Failure> {
+fn look(run: &mut impl Run, step: &Step, kind: Kind, asked: &str) -> Result<Option<Ran>, Failure> {
     let ran = run.run(step)?;
     let stderr = String::from_utf8_lossy(&ran.stderr).to_lowercase();
-    if !ran.success
-        && stderr
-            .trim_end()
-            .ends_with(&format!("no such object: {asked}"))
-    {
+    let no_object = stderr
+        .trim_end()
+        .ends_with(&format!("no such object: {asked}"));
+    let no_image = matches!(kind, Kind::Image | Kind::Pulled) && image_absent(&ran.stderr);
+    if !ran.success && (no_object || no_image) {
         return Ok(None);
     }
     require_success(step, &ran)?;
