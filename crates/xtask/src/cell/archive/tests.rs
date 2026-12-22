@@ -2003,6 +2003,7 @@ pub(in crate::cell) fn dump_text(lines: &[String]) -> String {
 /// Checks the property `name`: `parse` refuses a text of `good` lines, and
 /// names the line, once `spoil` has spoilt one of them in the way of
 /// `refusals` whose position it is given.
+#[track_caller]
 pub(in crate::cell) fn refuses_a_spoilt_line<T: PartialEq + std::fmt::Debug>(
     name: &str,
     refusals: &[&'static str],

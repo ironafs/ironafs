@@ -911,6 +911,27 @@ fn install_listing_not_utf8_or_with_error_output_is_refused() {
 }
 
 #[test]
+fn install_listings_that_differ_only_in_a_bad_byte_return_no_image() {
+    // Read as replacement characters, the two rows would be equal.
+    let spoilt = |byte: u8| ok(&[OK.as_bytes(), b"lib", &[byte], b"\t1\tall\tx\n"].concat());
+    let definition = fixture_definition();
+    let mut run = FakeRun::strict();
+    script_until_download_with(&mut run, &definition, spoilt(0xfe), ok(b""));
+    run.script_ok(&["stage packages"]);
+    script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
+    run.script("list installed packages", spoilt(0xff));
+
+    assert_eq!(
+        install(&mut run, &definition, Arch::Amd64, &mut owned()),
+        Err(Failure::UnexpectedOutput {
+            step: "list base packages",
+            line: OK.lines().count() + 1,
+        })
+    );
+    stopped_after(&run, "list base packages");
+}
+
+#[test]
 fn install_unreadable_installed_listing_reports_its_step_and_line() {
     let definition = fixture_definition();
     let mut run = FakeRun::strict();
