@@ -155,5 +155,9 @@ issue. A specification with an open question on its layout is not frozen.
 
 ## 14. Review
 
-Link the review record in `docs/reviews/`. No rounds or findings are
-written here.
+**L2.** Replace these instructions with links to the applicable records
+in `docs/reviews/` under [README](README.md), L1. Include the records
+that establish coverage of each reviewed version. Use one link per
+line, for example `[Review record](../reviews/YYYY-MM-DD-subject.md)`.
+Leave this section empty on a new draft with no record yet. Put no
+rounds, attribution, findings or dispositions here.

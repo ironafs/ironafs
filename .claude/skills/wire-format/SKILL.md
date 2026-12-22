@@ -33,7 +33,13 @@ follows this skill. Coding standards rules 1–3 and 9 apply too.
 - **Reserved fields stay reserved.** They are never repurposed. A new meaning
   needs a new field or a version.
 
-## Every format change carries, in the same commit
+## What every format change requires
+
+Review the spec (item 1) before writing the code. Subject to T2's
+exceptions in `docs/specs/README.md`, the exact spec revision and
+applicable format version must already be `reviewed` or `frozen` on
+`main` with the qualifying record (T5, P8). Land the code and items
+2–5 together in one later commit.
 
 1. **The spec** in `docs/specs/`: layout, field types and order, caps,
    tolerance decisions, and the sources it rests on (ADRs 0001 and 0007:
@@ -64,5 +70,8 @@ A cache or other format that later versions must read:
 - starts with a magic value and a version;
 - states, in its spec, whether older versions are decoded or dropped and
   rebuilt;
-- is listed as frozen in `docs/specs/README.md`, which the first frozen format
-  creates. Changing a frozen layout is class R.
+- is frozen by the owner's decision after class R review of the whole
+  format. In the same pull request, date the `frozen` status for the
+  version on the spec's status line, mirror the full status in the index
+  and add its row to the frozen formats table in `docs/specs/README.md`
+  (I1). Changing a frozen format follows the class R rules in “Freezing”.

@@ -103,17 +103,28 @@ The status line is the first line after the title, with a date.
 
 | Status | Meaning | What may change |
 |---|---|---|
-| `draft` | Being written. Nothing rests on it. | Anything |
-| `reviewed` | Passed the review its class requires, and was merged | Any part, by a pull request of the same class and review |
+| `draft` | Being written or still awaiting promotion under T1. Nothing rests on it. | Anything |
+| `reviewed` | Passed the applicable review and landed under T1. | Any part, by a pull request of the same class and review. For a later wording fix that changes no requirement see P6c. |
 | `frozen` | A format IronAFS promises to keep. Formats only. | Nothing in the frozen layout. A new version is added beside it (below). A versionless read-only format changes only by accepting more input, or by correcting an implementation that accepted input outside its specification ("Freezing", below). |
 | `superseded by <spec>` | Replaced. Kept for the versions that used it. | Only the status line and links |
 
 Rules:
 
-- A specification is `draft` until its review record exists in
-  `docs/reviews/` and its row is in the index above.
-- Code that implements a `draft` specification does not merge, except a
-  spike that says so and is not shipped.
+- **T1.** The maintainer's controller promotes a `draft` specification
+  revision or individual format version to `reviewed` when an
+  owner-approved pull request squash-merges its dated status, matching
+  index row and Review links to `main`. The linked records must establish
+  T3–T4 on the substantive text that lands. The promoting pull request
+  may supply its own qualifying record in that squash. Apply the
+  reviewer procedure below to the proposed squash and check what lands.
+  A stopped, partial, stale or missing required review leaves that
+  revision `draft`. Neither a record nor a matching row promotes it.
+- **T2.** Code implementing a `draft` specification does not merge.
+  Check the revision and its evidence on `main` under T5. The hold
+  leaves three exceptions intact (owner update on #41). ADR-backed
+  merges may proceed unless their code implements a draft specification.
+  Records and specification text may merge. A spike may merge if it
+  declares itself and ships nothing. Every independent gate still applies.
 - `frozen` applies per format version, not per file. A file may hold a
   frozen version 1 and a draft version 2. The status line names each.
   A versionless read-only format ("Formats IronAFS defines", below) is
@@ -128,6 +139,501 @@ Rules:
   released version reads or writes its format.
 - A specification of the kind `behaviour` or `procedure` is never frozen.
   It stays `reviewed` and changes by its class.
+
+### Evidence for a status change
+
+**T3. Review the specification itself.** Apply "Review class per kind"
+and [workflow](../workflow.md) §§1–3. Take the highest applicable class.
+Protocols, security mechanisms, untrusted decoders and unfrozen formats
+start at S. Behaviour involving tokens, authorisation, callbacks, the
+cache, locking, concurrency or shutdown starts at S, as do procedures
+on trust, keys or updates. Other behaviour and procedures start at P.
+Freezing or changing a frozen format takes R under "Freezing". A pure
+wording fix supplies no review of the contract. The class E wording
+exception in "Freezing" remains as written.
+
+- **T3a.** At P require the first review and non-author review of
+  the written contract before code. At S and R require the non-author
+  design review before code, the first review of the specification,
+  a second distinct non-author family for tokens, the wire or cache
+  coherency, and the security review. R also needs the owner's decision.
+  Check each role's explicit scope. Require an explicit security verdict
+  even if its eligible family also held another role. One read counts for
+  compatible roles only if it meets each requirement. Preserve §2's
+  author exclusions, first-seat order, distinctness, security eligibility,
+  tier precedence and stop rule. A strongest-row seat cannot run lower.
+  Check the served model and effort under workflow §§2 and 4. The
+  pull request keeps all other class requirements under §§1–2, including
+  the reproducing test for S and R where there is a failure to reproduce.
+- **T3b.** Require a conclusive PASS for each required role covering the
+  revision. Resolve findings under §3 step 7, including any required
+  independent ruling and fix verification. Meet every explicit condition
+  for leaving draft, including those outside the file. Keep the pull
+  request's own class checks and §3 step 8, including any whole-change
+  read. A passing review of code, an earlier design alone or a trailer
+  cannot supply a missing verdict on the specification.
+
+**T4. Pin what passed.** Link the records in `docs/reviews/` that
+together establish coverage. New evidence records the repository path,
+the format and version where applicable, the SHA-256 of the reviewed
+substantive bytes under B1–B5, the seats and their scopes and verdicts,
+and the disposition of each finding. Bind each verdict to its input
+and show how the coverage reaches the final substantive digest. Include
+the evidence for any permitted differences. This must be verifiable
+from a clean clone of `main` after branch deletion.
+
+- **T4a.** A record can identify the bytes in its own squash by path,
+  version and digest. It need not predict that commit's id. A later
+  check uses the landed record and the bytes in the history of `main`.
+- **T4b.** For a pre-rule branch pin the promotion record may cite
+  landed evidence tying the passing verdict to the exact substantive
+  bytes at a reachable `main` revision. Give that commit, path, version
+  if any, evidence location and recomputed digest. A landed record
+  explicitly identifying the file as reviewed through the exact text
+  in its own squash can supply the tie only at the squash that first
+  added that record with the statement. For a statement added later
+  about its own landing, prove which squash introduced that statement
+  and which exact text it covers under P5a. An unchanged copy in a
+  descendant cannot move the verdict forward. A branch id alone, coexistence
+  in a commit or a digest computed later without that tie cannot.
+  The promotion record must point to evidence independent of its
+  own claim about the old verdict.
+
+**T5. Check the consumer separately.** Before merging dependent code
+identify every revision and format version it implements. Subject to
+T2, require the revision already `reviewed` or `frozen` with its
+qualifying record on the target `main`. For a superseded revision
+check the prior contract for the versions that used it under P4 and
+P8. Check new reliance against the replacement. A combined
+specification and code candidate cannot supply that proof from its own
+unmerged squash. Preserve specification-before-code requirements and
+all separate source, observation, capture, test-cell, implementation,
+freeze and release gates. Passing a status check clears only that check.
+
+### Which bytes the review covers
+
+**B1.** Start with the exact specification blob at the pinned path.
+Use bytes in order, beginning at offset zero. Keep line endings, spaces,
+spelling, comments and the final byte. Use no checkout, rendering,
+Unicode conversion or whitespace folding. For each identity take the
+SHA-256 of the concatenation left after B2–B4. Keep live citations in
+this digest as reviewed. B5 tells how to compare a later citation.
+
+**B2.** In the unique status paragraph after the title omit just the
+validated dated status value or list described in P3, after `Status: `
+through the last byte of the last value. Use the original byte span
+including any wraps inside that list. Keep the prefix, following
+punctuation, issue reference, qualifications and all continuation
+text outside the list, including its line endings. Match the
+omitted identities, labels and dates separately against the index and
+evidence. Never omit the kind, class, reason, version rules or title.
+
+**B3.** Keep the unique terminal `## 14. Review` heading and its line
+ending. Require a real heading outside examples, comments and fences.
+In the result omit only the checked L1 list and blank lines after the
+heading. No policy, gate or requirement may occur even in a label.
+On the old side a documented repair may also remove an
+obsolete no-record notice, link introductions or duplicated review
+bookkeeping (attribution, rounds, result and pointers to findings).
+Check each removal at its source. A finding, condition or restriction
+must survive at the named governing location with the same force.
+Never discard a requirement or the sole statement of a gate. Extra
+prose in the resulting section cannot be excluded as a link.
+
+**B4.** For separate format versions, identify in the record the full
+numbered sections exclusive to each other version. Omit
+only those sections, from the first byte of the heading to just before
+the next heading of equal or higher level, or the end of the file.
+Count only real headings outside examples, comments and fences when
+finding either boundary. Refuse an ambiguous boundary.
+Check the map against the version provisions and the previous map.
+Keep the subject version and all shared text, including interactions
+between versions. Unassigned text is shared. A new section for another
+version cannot take over previously covered text. A changed boundary,
+shared rule or uncertain attribution needs proof of coverage for every
+affected version. Do not infer a version from an example or a release.
+
+**B5.** Between review and promotion allow only the following edits
+without new substantive review. Each needs recorded approval and an
+exact before and after comparison showing that meaning is preserved.
+
+- **B5a.** Set the dated status for the named unit and mirror it in
+  its row. Add or repair the corresponding record links under B3.
+  The index is checked separately. Nothing in another cell can excuse
+  a change in the specification.
+- **B5b.** In a live, descriptive reference made stale by a promotion,
+  replace just `draft` with `reviewed` and, if present, its status date
+  with the matching new date. Identify the target path and version.
+  Prove the old value from the target in the citing text's reviewed
+  tree U and the new value from that target in the resulting tree V
+  (P6). Use M and T only when they are those trees. Preserve the
+  evidence for U under B5c if its branch will disappear. Keep any
+  locator, historical citation, example, condition, quoted text,
+  rule or evidence date untouched. If the reference selects a
+  revision or affects meaning it is substantive. For comparison restore
+  just these approved tokens to their reviewed bytes. Never replace
+  every occurrence of a word.
+- **B5c.** Record the old and new blob identities, exact changes by
+  location and value, reason, approval and applicable section map.
+  Use the pinned plan where one is required. Give the evidence in
+  the landed records or cite the exact reachable inputs there. Check
+  each intervening change. If a branch will disappear, preserve any
+  needed before bytes and their locations in the record. For other
+  changes establish review through the changed bytes under T3–T4,
+  including verified fixes. An approval cannot extend this list.
+  P6c checks later editorial squashes separately.
+
+### Reviewer procedure
+
+**P1. Pin the question.** Record whether the check is for a proposed
+promotion, a landed status or dependent code. Pin the full target main
+commit M. For a candidate pin its base M, head H and exact proposed
+squash tree T independently. Verify the proposed result against the
+intended changes on M. For a landed check use the tree of the named
+commit on main and identify the squash that made each claim. Use a
+complete local history. Check the current main pin against the target
+supplied for review. A local branch name alone cannot establish it.
+In the commands substitute full object ids and
+literal repository paths for the capitalised arguments. Use the
+supplied pinned main commit in place of a moving ref for a historical
+check, after proving reachability. Use the current target for code.
+
+    git --no-replace-objects rev-parse --verify 'refs/heads/main^{commit}'
+    git --no-replace-objects rev-parse --verify 'M^{commit}'
+    git --no-replace-objects rev-parse --verify 'H^{commit}'
+    git --no-replace-objects rev-parse --verify 'T^{tree}'
+    git --no-replace-objects merge-base --is-ancestor A M
+    git --no-replace-objects diff --no-ext-diff --no-textconv --no-renames --name-status M T --
+
+A is any claimed historical main commit. Check the recorded main lineage
+and approval for each landing. Ancestry exit 0 admits that input, 1
+refuses it and other failures are unreadable. Do not use H in place of
+T. Omit candidate-only reads in a landed check. Accept these pins only
+for this question. Refuse wrong or moved pins and repeat on refresh.
+
+**P1a.** At every step accept means continue for that scope. Refuse a
+disproved or absent requirement. A failed required read, a truncated
+result or bytes that cannot be parsed as required are **unreadable**.
+Record that outcome and refuse. Check each command's exit independently,
+including each pipeline stage. Use a shell that exposes both statuses.
+Except for specified comparison results require exit 0 and the expected
+output. An absent path proved by a complete listing is a refusal when
+required. Failure to obtain the listing is unreadable. Continue other
+readable rows for the report. No later success clears a refusal.
+
+**P2. Establish the inventory.** For each tree X under test, including
+M for code, first read any submitted inventory directly by path with
+the second command below, before any listing of its directory. A failed
+read is unreadable under P1a. Read the complete entries and the index.
+Compare by path with the base and the planned additions, removals and
+moves. Account for each difference. Read a listed blob with the second
+command wherever these steps call for a file.
+
+    git --no-replace-objects ls-tree -r --full-tree X -- docs/specs/
+    git --no-replace-objects cat-file blob X:PATH
+
+Require regular tracked blobs, never links or submodules. Require both
+the index and the template. Exclude just
+`docs/specs/README.md` and `docs/specs/template.md` from the specification
+set. Identify every other entry by full path under "Naming and
+numbering". Refuse an unexpected type, duplicate, empty set or
+unaccounted difference. Parse the entire top index table, including
+all five cells of every row. Resolve each Spec link to one exact path.
+Require exactly one row per path and no extras. Check any submitted
+inventory the same way, expanding per-version rows under P3. Compare
+the actual names even when the counts match. Accept only a complete
+set. An unparseable entry or table is unreadable.
+
+**P3. Match each row.** Read every file as UTF-8 and inspect the title,
+first nonblank paragraph after it and following Kind and Class paragraph.
+Read wrapped text through the end of its paragraph. After the literal
+`Status: ` prefix, for parsing and index comparison only, read a wrap
+(LF or CRLF plus any indentation spaces) between tokens as one space.
+Never split a token. Keep the original offsets for B2. Require one
+unambiguous declaration of each. Match I1. Derive all format identities
+from the specification and reconcile them one for one with the status
+values. A single unambiguous unit can omit its label. For several, give
+the format if needed and the version before each value, separating
+entries with ` / `, as in `v1 frozen (2026-11-21) / v2 draft (2026-12-21)`.
+Use the same labels in the row and records. Compare the title text
+after `# ` with the link text and the exact basename with its target.
+Read the declared kind and class independently of any explanation.
+Check Implements against the decisions and items the file names.
+
+**P3a.** After `Status: ` read each label where needed, then `draft`,
+`reviewed`, `frozen` or `superseded by <spec>`. Here `<spec>` is the
+exact basename of the replacement specification in the same directory,
+matching `[a-z0-9]+(-[a-z0-9]+)*\.md` in full. Check its index entry.
+Read one space and a real calendar date `(YYYY-MM-DD)`. For a versionless
+read-only freeze also read ` at COMMIT` with the full baseline id in
+place of COMMIT. Consume a complete value before looking for ` / `
+and the next entry. Dots in basenames and versions are part of their
+tokens. Only after the final complete value may a sentence stop, a
+comma introducing a qualification or the paragraph end terminate the
+list. Reject a second status assertion, stray version, unknown
+state or missing field. Malformed or undated text that cannot be
+parsed is unreadable. Refuse conflicting declarations, a mismatched
+cell (date included), an unaccounted version or a class below the
+applicable minimum. Accept well-formed matches one unit at a time.
+
+**P4. Follow Review links.** Read §14 under L1. List the records in
+X and inspect the actual targets there, using P2's blob read. Find
+earlier versions, relevant amendments and any contrary or stopping
+evidence in the history leading to M and the proposed diff. Inspect
+the full relevant records, including later dispositions. Reconcile
+each link and scope with the records for that path and version. Never
+search all refs for a missing target.
+
+    git --no-replace-objects ls-tree -r --full-tree X -- docs/reviews/
+    git --no-replace-objects log --format=%H M -- PATH
+    git --no-replace-objects diff --no-ext-diff --no-textconv --no-renames M T -- PATH
+
+Repeat the history read for the specification, index and relevant
+records. Include the records directory in the history search. Account
+for changed, renamed and removed records and earlier names of the
+specification. Read the record at the cited reachable commit when a
+path has been reused. Require direct relative links to regular record
+blobs with the exact spelling listed in X. Refuse missing required
+links, dangling targets and redirects outside the records directory.
+For reviewed, frozen or superseded claims also refuse non-link prose
+and concealed contrary evidence. P5 tests coverage for the named unit.
+
+**P4a.** A new draft without a record needs no link. A matching draft
+with a linked stopped review is valid. On a draft report non-link
+prose or a no-record notice as a defect under P9. The wording alone
+does not refuse the draft or inventory. Still check every present
+link. If an applicable record exists and its required link is missing,
+report that separate failure even when a notice denies its existence.
+Record missing evidence and gates without demanding a PASS. Skip
+P5–P7 for the draft. No draft grants reliance.
+
+**P4b.** For a frozen unit check its own R review under P5–P7. Keep
+the baseline, extension and table checks under "Freezing" and "The
+index". For a superseded unit locate the last status immediately
+before replacement in the history of the same path and version.
+Check retention and that only status and links changed. Apply P5–P7
+to any prior reviewed or frozen claim at that revision, including
+the freeze checks where applicable. A prior draft stays unqualified.
+Refuse breaches. Record the prior result separately for P8.
+
+**P5. Prove scope and seats.** For each reviewed claim, including one
+retained across an edit, derive the class and required roles under T3
+from the content. List the authors of retained work and designs. Check
+independence and assignment against workflow §2. Check the record's
+attestation of the run, served model and effort against the applicable
+tier and pin under §§2 and 4. A lower tier or a void run cannot count.
+Make a line for each required role giving the path, version, scope, pin,
+verdict, later fixes and evidence location. Reject any missing or
+different identity even if the digest matches. Follow each role from
+the full reviewed scope through its amendments in order. An earlier
+PASS cannot override a later unresolved stop, failure or incomplete
+required check. Where a seat gives a complete PASS with a finding,
+decide the finding's disposition at P7. Count a replacement review
+only if its coverage and resolution of earlier findings are shown.
+Refuse a missing, ineligible, stopped, partial, inconclusive or failing
+role. A PASS on a fix alone cannot replace an absent original review.
+For an old branch pin require T4b and verify the cited landing by P1,
+P2 and P5a. Refuse a tie that depends on recovering the branch. Accept
+only a complete chain for this identity.
+
+**P5a.** For an own-squash assertion identify the introducing main
+commit A from the record's history under P4. Check it on the first
+parent history of M. Inspect the change at A and read the record
+and specification there. RECORD is the exact record path.
+
+    git --no-replace-objects log --first-parent --format='%H %P' M
+    git --no-replace-objects diff-tree --root --no-commit-id -p --no-ext-diff --no-textconv --no-renames A -- RECORD
+
+For the record's own squash require its addition there with the
+statement. For a later statement explicitly covering its own squash
+require the change there to introduce that assertion. Check the parent
+where one exists, tracing earlier names, moves and copies. For a root
+compare with the empty tree. Refuse an inherited assertion, a mere
+rewording or an ambiguous origin. If evidence names a different exact
+commit, verify that explicit tie instead. Start P6 at the proven
+revision, then account for every change through the proposed result.
+
+**P6. Recompute the bytes.** Check each qualifying landing at its
+own tree under P6–P6b. For separate, later class E corrections use
+P6c before deciding the current status. For the reviewed input, every
+claimed bridge and the result, read the blobs, check B1–B5 against the actual
+changes and compare with the approved edit list. Compare the original
+and resulting bytes at each retained interval in order. Use this diff
+where both objects are available. U is the tree of the reviewed input
+for this comparison. V is the tree of its result. For B5b read the
+referenced file and index at both pins too.
+
+    git --no-replace-objects diff --no-ext-diff --no-textconv --no-color --no-renames --full-index U V -- PATH
+
+For a new record covering its own squash, check its digest directly on
+that tree. For an older landing, recompute there first. Require the
+recorded coverage of every intervening substantive change, including
+what each fix changed and its verification. Recheck against the final
+tree even if a prior inventory passed.
+
+**P6a.** Use this read-only SHA-256 command on each input. Supply one
+argument `start:end:` for each B2–B4 omission and `start:end:hex` for
+each B5b reversal, in increasing non-overlapping order. Replace RANGES
+with these arguments, or omit it for an unsliced hash. Offsets count
+bytes from zero, end exclusive. Hex is the exact old token in
+lower-case byte pairs. Use a separate range for each changed word or
+date. First run without ranges to see line starts as byte offsets.
+Mark the boundaries against the full blob. Check every
+printed range, its bytes in hexadecimal and its position against the
+source and approved comparison. No arbitrary exclusions or substitutions count.
+
+    git --no-replace-objects cat-file blob X:PATH |
+    perl -MDigest::SHA=sha256_hex -e '
+      use strict; use warnings; binmode STDIN; binmode STDOUT;
+      my ($b,$n,$s) = ("",0,"");
+      while (1) {
+        my $r = read(STDIN,my $part,65536);
+        die "read" unless defined $r;
+        last unless $r;
+        $b .= $part;
+      }
+      die "empty" unless length $b;
+      print "blob ",length($b)," ",sha256_hex($b),"\n";
+      unless (@ARGV) {
+        my $line = 1;
+        print "line 1 at 0\n";
+        while ($b =~ /\n(?=.)/sg) {
+          print "line ",++$line," at ",pos($b),"\n";
+        }
+      }
+      for (@ARGV) {
+        /\A([0-9]+):([0-9]+):((?:[0-9a-f]{2})*)\z/ or die "range";
+        my ($a,$z,$h) = ($1,$2,$3);
+        die "bounds" unless $n <= $a && $a < $z && $z <= length $b;
+        $s .= substr($b,$n,$a-$n);
+        print "at ",length($s)," $_ hex ",unpack("H*",substr($b,$a,$z-$a)),"\n";
+        $s .= pack("H*",$h);
+        $n = $z;
+      }
+      $s .= substr($b,$n);
+      die "empty" unless length $s;
+      print "covered ",length($s)," ",sha256_hex($s),"\n";
+    ' RANGES
+
+**P6b.** The first hash covers the full blob. The last covers B1's
+bytes. Preserve the range list with the result. Use no B5b reversals
+on the original. Compare like for like on the result, restoring the
+approved old tokens for that pin only. Check the locations as well as
+the hashes so that moving text across an omitted boundary cannot pass.
+Refuse a wrong digest, unsupported range, unapproved edit, different
+meaning or unexplained gap. An unreadable input or hash output refuses
+under P1a. Accept only proven coverage of what lands.
+
+**P6c. Later wording corrections.** First prove the reviewed or frozen
+contract and original digest at the qualifying landing A under P5–P7.
+Locate A in P5a's first-parent log of M. Require one parent for A
+unless it is the root. List the entire interval without a path filter.
+
+    git --no-replace-objects log --first-parent --reverse --format='%H %P' A..M
+
+Start at A. Require each listed commit C to have exactly one parent,
+the preceding commit, and finish at M. An empty interval requires A = M.
+For every C in that order run the first command below. For every change
+to PATH or the index file read the approved message and whole diff with
+the next two commands. Account for every touch of PATH and every change
+to its index or frozen rows, including reversions, regardless of class.
+
+    git --no-replace-objects diff --no-ext-diff --no-textconv --no-renames --name-status C^ C -- PATH docs/specs/README.md
+    git --no-replace-objects log -1 --format=%B C
+    git --no-replace-objects diff --no-ext-diff --no-textconv --no-color --no-renames --full-index C^ C --
+
+Let D(X) be P6a's covered SHA-256 for this path and unit at X. Recheck
+B2–B4 ranges on each blob. Keep the actual words and use no B5b
+reversals in D. Verify any B5b comparison separately under P6b.
+Start with D(A). For each C touching PATH or its rows recompute and
+report D(C^) and D(C). Require D(C^) to equal D(A) for the first such
+C and the previous D(C) thereafter. Advance to D(C) only after checking
+that change under the rules below. Require the result to equal a fresh
+D(M) even if no change was found. Refuse a gap, duplicate, broken
+lineage, digest mismatch or unproved change. Apply P1a to failed reads.
+
+For a proposed correction check the proposed message and append the
+whole M-to-T diff as the last change. Apply the same checks from D(M)
+through D(T) and compare the result with a fresh D(T). At landing
+verify the squash has sole parent M and tree T and repeat under P9.
+
+    git --no-replace-objects diff --no-ext-diff --no-textconv --no-color --no-renames --full-index M T --
+
+For a non-editorial change require its own proof under B1–B5 and
+P5–P7, including coverage of any substantive change to the unit.
+For a class E squash check the classification, owner's reread and
+link checks under workflow §§1–2. Refuse an editorial squash that
+edits status, kind, class, B4 boundaries or section assignments,
+Review links, index rows or frozen rows, even if D is unchanged.
+Verify every hunk in context against the prior contract. A class
+trailer alone proves nothing. For formats check the explanation
+required by "Freezing".
+
+If a claimed wording fix changes or leaves uncertain any claim,
+requirement, gate, review evidence, behaviour, format byte or accepted
+input, refuse the proposed correction and any reviewed or frozen claim
+for the result. If landed, those bytes lack qualifying review. Record
+the unit as `draft` under T1 and refuse reliance until the applicable
+class review and any freeze rules are satisfied. The earlier frozen
+promise still holds.
+
+Accept a wording correction only after explaining how it preserves the
+contract and completing the chain. Only then keep the established status,
+class and original review pin. A class E change needs no new review seat
+or seat record. Never mask these edits in P6a or credit the old verdict
+with the new bytes. This check cannot bridge a difference between review
+and promotion.
+
+**P7. Check closure.** Reconcile every finding with its disposition
+and evidence under workflow §3 step 7 and ADR 0002. Check the fix
+scope, any recorded own-minor exception, refutations, judgements,
+round permissions and required step 8 reads. Read the specification,
+its sources and open questions, the edition register, governing
+decisions, owner conditions and relevant records for explicit draft
+exit conditions. Cite each and its satisfaction or record that there
+are none. For example, E77 requires the updates and errata check before
+the events specification leaves draft. Refuse an unresolved finding,
+missing required verification or unmet exit condition. List separate
+consumer gates with their sources even on acceptance.
+
+**P8. Check dependent code.** Run this step once for a code proposal.
+Read the proposed change against M. Identify what the code actually
+implements, including partial implementations. Test T2's exceptions
+against the contents. Apply each exception only to the work it covers.
+For an ADR-backed change judge draft dependence on M, before the
+proposed squash. A missing revision on M cannot qualify by appearing
+in T. For each dependency outside an exception run P2–P7 on M itself.
+Match the exact path, version, substantive revision and qualifying
+evidence used by the code to what is already there, accounting for
+any P6c corrections. For a superseded unit require evidence that
+the use is for a version that used it and that P4b proves the prior
+review or freeze for the retained contract. Refuse new reliance on
+superseded text. For new uses verify that the code implements the
+qualifying replacement on M. Check the candidate too for changes
+that affect the dependency. Refuse the code if the only qualifying
+bundle is in T, a different version passed or any applicable gate is
+unmet. Recheck the cited sources and working decisions, ADR 0004 C6
+points 3–4, missing and unverified facts, capture requirements and
+ADR 0006 test 14 where applicable. Carry the #41 conditions on #90
+and #92. Record any exception with its evidence. Accept only for the
+checked dependencies and gates.
+
+**P9. Reconcile and report.** List the pins, command statuses, decisive
+evidence, status decision, separate code decision if applicable and
+outstanding gates for each path and version. Compare the completed
+results one for one with P2 and P3. Refuse any omission, duplicate,
+extra, unreadable input or failed requirement in the checked scope.
+Report the inventory result separately from individual permissions.
+List P4a prose and notice defects separately. They do not fail a
+draft verdict or the inventory. A missing required or broken link
+remains a refusal.
+An unrelated draft's lack of passing review holds only work depending
+on it. Never use an incomplete inventory to claim a complete check.
+Accept a complete valid draft as draft. Accept a qualifying candidate
+only as ready on this check. Promotion takes effect at T1. On landing,
+compare the squash with the approved candidate and repeat on main.
+If the base or head moves refresh the pins, checks and applicable
+reviews under workflow §3 step 8.
 
 ## How a specification cites ADR decisions
 
@@ -783,10 +1289,18 @@ record) takes the class of its highest part, or is split.
 | Any other `procedure` specification | P | Admins follow it |
 | A wording fix that changes no requirement | E | Nothing the project claims changes |
 
-The seats for each class are in [docs/workflow.md](../workflow.md) §2. A
-specification is reviewed before the code written from it, and the review
-record goes in `docs/reviews/`. A specification's own file carries no
-review rounds, only a link to its record.
+The seats for each class are in [docs/workflow.md](../workflow.md) §2.
+Review a specification before the code written from it.
+
+**L1.** Put review records in `docs/reviews/`. In the specification's
+Review section link the applicable records, including amendments and
+any record needed to establish T4. Use local links of the form
+`[Review record](../reviews/YYYY-MM-DD-subject.md)`. Use one link per
+line, optionally preceded by `- ` and followed by a final stop. Use
+plain labels identifying only the record, scope or stage. Keep rounds,
+attribution, findings and dispositions in the records. An empty
+section is allowed on a draft with no record yet.
+A link reports where the review is recorded, whatever its result.
 
 ## What every specification contains
 
@@ -797,15 +1311,18 @@ issue in an open question, and no reviewer or model attribution.
 
 ## The index
 
-The table at the top lists every specification, in alphabetical order by
-title. A specification's pull request adds or updates its row.
+**I1.** The table at the top lists every specification once, in
+alphabetical order by title. Its pull request adds or updates its row.
+Match by exact file path, including for a draft.
 
-- **Spec:** the title, linked to the file.
-- **Kind:** protocol, format, behaviour or procedure.
-- **Class:** the class it was reviewed at.
-- **Status:** as on its status line, with the date.
-- **Implements:** the ADR decisions and specification items it carries
-  out.
+- **Spec** gives the title linked to the file.
+- **Kind** gives the declared protocol, format, behaviour or procedure.
+- **Class** gives the applicable class declared for review on a draft
+  and the class established by review for a reviewed specification.
+- **Status** repeats the full dated value or list on the status line,
+  including each format version and any required baseline commit.
+- **Implements** identifies the ADR decisions and specification items
+  the specification carries out.
 
 The frozen formats table gains a row in the pull request that freezes a
 format. The magic value and version in the row are the bytes in the
