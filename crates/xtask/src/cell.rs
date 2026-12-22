@@ -140,7 +140,7 @@ pub(crate) enum Failure {
     /// Removing what the run created failed; each failure is listed.
     CleanUp(Vec<Failure>),
     /// A command failed, and so did the teardown after it; or a step did,
-    /// and so did ending its engine process.
+    /// and so did ending its engine client.
     AndTeardown {
         failure: Box<Failure>,
         teardown: Box<Failure>,
@@ -289,7 +289,7 @@ impl fmt::Display for Failure {
                 write_each(formatter, failures)
             }
             Self::AndTeardown { failure, teardown } => {
-                write!(formatter, "{failure}\nthen teardown failed: {teardown}")
+                write!(formatter, "{failure}\nthen cleaning up failed: {teardown}")
             }
             Self::Io {
                 operation,
