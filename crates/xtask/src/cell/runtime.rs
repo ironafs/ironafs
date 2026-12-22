@@ -8,14 +8,14 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use super::{Failure, finish};
+use super::Failure;
 use crate::Command;
 
 /// The engine's program name: the cell uses Docker, on the local socket.
@@ -255,6 +255,16 @@ impl Countdown {
 /// How often a step that waits looks at its time limit.
 const TICK: Duration = Duration::from_millis(10);
 
+/// How long a step may wait before it looks at `countdown` again: once the
+/// time is over, not at all, so only what is there already is taken.
+fn next_wait(countdown: &Countdown) -> Duration {
+    if countdown.over() {
+        Duration::ZERO
+    } else {
+        TICK
+    }
+}
+
 /// What one of a step's three pipes came to.
 enum Part {
     Written(io::Result<()>),
@@ -274,22 +284,34 @@ enum Part {
 /// [`Failure::OutputLimit`] if either stream passes the step's limit, and
 /// [`Failure::Io`] if a stream cannot be read or the child waited for. If
 /// the child then cannot be killed and is not shown to have ended, that is
-/// reported with it ([`finish`]).
+/// reported with it ([`after_kill`]).
 fn collect(mut child: Child, step: &Step, countdown: &Countdown) -> Result<Ran, Failure> {
-    let ran = finished(&mut child, step, countdown);
-    if ran.is_err() {
+    finished(&mut child, step, countdown).map_err(|failure| {
         let killed = child.kill();
         // This collects the ended process, without waiting for it.
-        let ended = matches!(child.try_wait(), Ok(Some(_)));
-        if let Err(error) = killed
-            && !ended
-        {
-            let operation = "end the container engine, which may still run,";
-            let running = Failure::io(operation, Path::new(ENGINE))(error);
-            return finish(ran, Err(running));
+        after_kill(failure, killed, &child.try_wait())
+    })
+}
+
+/// The failure to report for a step that ended with `failure`, once its
+/// engine client was killed, with the result `killed`, and then `seen`: a
+/// client that could not be killed and is not shown to have ended is
+/// reported too.
+fn after_kill(
+    failure: Failure,
+    killed: io::Result<()>,
+    seen: &io::Result<Option<ExitStatus>>,
+) -> Failure {
+    match (killed, seen) {
+        (Ok(()), _) | (Err(_), Ok(Some(_))) => failure,
+        (Err(error), Ok(None) | Err(_)) => {
+            let operation = "end the engine client, which may still run,";
+            Failure::AndTeardown {
+                failure: Box::new(failure),
+                teardown: Box::new(Failure::io(operation, Path::new(ENGINE))(error)),
+            }
         }
     }
-    ran
 }
 
 /// [`collect`], leaving the child as it is on a failure.
@@ -318,13 +340,7 @@ fn finished(child: &mut Child, step: &Step, countdown: &Countdown) -> Result<Ran
     };
     let (mut written, mut stdout, mut stderr) = (None, None, None);
     let (written, stdout, stderr) = loop {
-        // Once the time is over, only what is there already is taken.
-        let wait = if countdown.over() {
-            Duration::ZERO
-        } else {
-            TICK
-        };
-        match parts.recv_timeout(wait) {
+        match parts.recv_timeout(next_wait(countdown)) {
             Ok(Part::Written(result)) => written = Some(result),
             Ok(Part::Out(result)) => stdout = Some(read(result)?),
             Ok(Part::Err(result)) => stderr = Some(read(result)?),

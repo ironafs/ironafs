@@ -15,10 +15,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 #[cfg(unix)]
-use super::{Countdown, collect};
+use super::collect;
 use super::{
-    EngineRun, OUTPUT_LIMIT, Ran, Run, Step, check_engine, checked_output, read_capped,
-    require_success, run_bytes, run_step, with_input, within_limit,
+    Countdown, EngineRun, OUTPUT_LIMIT, Ran, Run, Step, TICK, after_kill, check_engine,
+    checked_output, next_wait, read_capped, require_success, run_bytes, run_step, with_input,
+    within_limit,
 };
 use crate::cell::Failure;
 use crate::cell::definition::{Definition, parse};
@@ -654,6 +655,32 @@ fn collect_waits_no_further_for_an_open_pipe_once_its_time_is_over() {
     );
 
     assert_eq!(result, Err(Failure::Deadline("print")));
+}
+
+#[test]
+fn next_wait_is_nothing_once_the_time_is_over() {
+    assert_eq!(next_wait(&Countdown::new(LONG)), TICK);
+    assert_eq!(next_wait(&Countdown::new(Duration::ZERO)), Duration::ZERO);
+}
+
+#[test]
+fn after_kill_reports_a_client_that_is_not_shown_to_have_ended() {
+    let error = || std::io::Error::other("denied");
+    let ended = || Ok(Some(std::process::ExitStatus::default()));
+    let original = || Failure::Deadline("start builder");
+    let both = "the time limit expired at step start builder\nthen cleaning up failed: end the \
+                engine client, which may still run, at docker: denied";
+    for seen in [Ok(None), Err(std::io::Error::other("unknown"))] {
+        let failure = after_kill(original(), Err(error()), &seen);
+        assert!(
+            matches!(&failure, Failure::AndTeardown { failure, .. } if **failure == original())
+        );
+        assert_eq!(failure.to_string(), both);
+    }
+    assert_eq!(after_kill(original(), Err(error()), &ended()), original());
+    for seen in [Ok(None), ended()] {
+        assert_eq!(after_kill(original(), Ok(()), &seen), original());
+    }
 }
 
 #[test]
