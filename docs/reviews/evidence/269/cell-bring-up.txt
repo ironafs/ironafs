@@ -16,6 +16,12 @@ the machine:
 
 === note
 variant: none
+the host's boot id:
+  | <BOOT-ID>
+  (no newline at the end)
+
+=== note
+variant: none
 version 1.8.13.2, where a server gives it alone, is shown as:
   | other-1
   (no newline at the end)

@@ -65,7 +65,7 @@ synthetic, with no key and no real client. No traffic was captured.
 |---|---|---|
 | Harness commit, never merged | `57443038` | `b92611d3` |
 | Order of start | All servers together | The database servers, a wait until both were ready, then the file servers |
-| Set-ups | Default privileges; the same with a random key; seccomp off; `--privileged` | Default privileges; seccomp off; `--privileged`; no key in any |
+| Set-ups | Default privileges; the same with an attempted random-key installation; seccomp off; `--privileged` | Default privileges; seccomp off; `--privileged`; no key in any |
 | Entries here | [first run](cell-bring-up-first-run.txt) | [corrected run](cell-bring-up.txt) |
 | SHA-256 of the complete record | `3effe961ddb0698050820d2b791b3e596865a779c946e814c6a15302726d3ad8` | `015751342a25651bcbe1619e09815401567709e7d0978642007be0c025677428` |
 
@@ -112,7 +112,7 @@ default route, which the harness removed first.
 
 Public SHA-256 digests:
 
-    722497c42717b293f2523f2c4fde0c1f765f2e426214f28266ff66bc96d23116  cell-bring-up.txt
+    2485272d51b2e158449b211125b6f99fc7a0811a46eb43ab8797b87a0d71fad2  cell-bring-up.txt
     264978bdcb3ac6794e9e211398348a0186071a8642fa7c6d371803ad2b5e849e  cell-bring-up-first-run.txt
 
 ## Install isolation, measured earlier for #269
