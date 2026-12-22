@@ -17,8 +17,8 @@ use std::time::Duration;
 #[cfg(unix)]
 use super::{Countdown, collect};
 use super::{
-    ENGINE_VARIABLES, EngineRun, OUTPUT_LIMIT, Ran, Run, Step, check_engine, checked_output,
-    read_capped, require_success, run_bytes, run_step, with_input, within_limit,
+    EngineRun, OUTPUT_LIMIT, Ran, Run, Step, check_engine, checked_output, read_capped,
+    require_success, run_bytes, run_step, with_input, within_limit,
 };
 use crate::cell::Failure;
 use crate::cell::definition::{Definition, parse};
@@ -162,6 +162,11 @@ impl Run for FakeRun {
 /// The names of the steps teardown runs, one per kind of object it
 /// removes.
 const TEARDOWN_STEPS: [&str; 3] = ["remove container", "remove network", "remove image"];
+
+/// The arguments of each of `steps`, in order.
+pub(in crate::cell) fn args(steps: &[Step]) -> Vec<Vec<OsString>> {
+    steps.iter().map(|step| step.args.clone()).collect()
+}
 
 /// `args` as a step's arguments.
 pub(in crate::cell) fn os(args: &[&str]) -> Vec<OsString> {
@@ -313,9 +318,17 @@ fn check_engine_docker_absent_reports_not_found() {
 
 #[test]
 fn check_engine_names_every_variable_set() {
+    // The names as the test cell specification's check 4 lists them.
     assert_eq!(
         check_engine(|_| true, |_| panic!("looked for an engine")),
-        Err(Failure::EngineVariables(ENGINE_VARIABLES.to_vec()))
+        Err(Failure::EngineVariables(vec![
+            "DOCKER_HOST",
+            "DOCKER_CONTEXT",
+            "DOCKER_CONFIG",
+            "DOCKER_TLS_VERIFY",
+            "DOCKER_CERT_PATH",
+            "IRONAFS_CELL_ENGINE",
+        ]))
     );
 }
 
@@ -606,14 +619,16 @@ const SHORT: Duration = Duration::from_millis(100);
 #[cfg(unix)]
 #[test]
 fn collect_hanging_engine_is_ended_at_the_deadline() {
-    let (mut watched, input) = std::io::pipe().unwrap();
+    // The process reads until the test closes `held`, which it never does.
+    let (mut held, input) = std::os::unix::net::UnixStream::pair().unwrap();
+    let input = std::os::fd::OwnedFd::from(input);
 
-    let result = collect_sh_within(SHORT, "exec sleep 50", input.into());
+    let result = collect_sh_within(SHORT, "exec cat", input.into());
 
     assert_eq!(result, Err(Failure::Deadline("print")));
-    // Only the process held the pipe's other end: its end is read once
-    // the process is gone.
-    assert_eq!(std::io::Read::read(&mut watched, &mut [0]).unwrap(), 0);
+    // Only the process holds the other end: this read ends once the
+    // process is gone, and never if it was left running.
+    assert_eq!(std::io::Read::read(&mut held, &mut [0]).unwrap(), 0);
 }
 
 #[cfg(unix)]
@@ -632,17 +647,16 @@ fn collect_stops_waiting_for_a_process_that_keeps_the_output_open() {
 fn engine_run_starts_no_step_once_its_time_is_over() {
     let dir = crate::fixture::test_dir("cell-engine-over").unwrap();
     let mut engine = EngineRun::new(&dir, Duration::ZERO).unwrap();
-    while !engine.countdown.over() {
-        std::thread::yield_now();
-    }
+    let step = Step::new("start builder", ["--version"]);
 
     // No engine is looked for: a missing one would be reported.
-    assert_eq!(
-        engine.run(&Step::new("start builder", ["--version"])),
-        Err(Failure::Deadline("start builder"))
-    );
+    assert!(engine.countdown.over());
+    assert_eq!(engine.run(&step), Err(Failure::Deadline("start builder")));
     engine.allow(LONG);
     assert!(!engine.countdown.over());
+    engine.allow(Duration::ZERO);
+    assert!(engine.countdown.over());
+    assert_eq!(engine.run(&step), Err(Failure::Deadline("start builder")));
     fs::remove_dir_all(&dir).unwrap();
 }
 

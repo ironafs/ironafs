@@ -6,7 +6,7 @@
 
 use super::{Owned, RunId};
 use crate::cell::Failure;
-use crate::cell::runtime::tests::{FakeRun, failed, ok, os};
+use crate::cell::runtime::tests::{FakeRun, args, failed, ok, os};
 use crate::cell::runtime::{CLEAN_UP_LIMIT, Ran, Step};
 
 /// The test run's id, as names and labels show it.
@@ -31,29 +31,39 @@ pub(in crate::cell) fn created(id: &str) -> Ran {
     ok(format!("{id}\n").as_bytes())
 }
 
-/// The engine's JSON for the image `id` labelled with `run`.
-pub(in crate::cell) fn image_json(id: &str, run: &str) -> Ran {
+/// The name the test run gives its object for `role`.
+fn name(role: &str) -> String {
+    format!("ironafs-cell-{RUN}-{role}")
+}
+
+/// The engine's JSON for the container or image `id` labelled with `run`.
+pub(in crate::cell) fn config_json(id: &str, run: &str) -> Ran {
     ok(
         format!(r#"{{"Id":"{id}","Config":{{"Labels":{{"org.ironafs.cell.run":"{run}"}}}}}}"#)
             .as_bytes(),
     )
 }
 
+/// The engine's answer that it has no object `asked`.
+fn no_such_object(asked: &str) -> Ran {
+    failed(1, format!("error: no such object: {asked}\n").as_bytes())
+}
+
 /// Answers a look at `step`'s last argument: the engine has no such object.
 pub(in crate::cell) fn absent(step: &Step) -> Ran {
-    let asked = step.args.last().unwrap().to_str().unwrap();
-    failed(1, format!("error: no such object: {asked}\n").as_bytes())
+    no_such_object(step.args.last().unwrap().to_str().unwrap())
 }
 
 /// An engine on which the run made a builder, a network, an image from the
 /// builder and a container from the image, and which forgets what it
 /// removes.
+#[track_caller]
 fn four_made() -> (FakeRun, Owned) {
     let mut run = FakeRun::strict();
     run.script("start builder", created(BUILDER));
     run.script("create network", created(NETWORK));
     run.script("commit image", created(IMAGE));
-    run.script("image's label", image_json(IMAGE, RUN));
+    run.script("image's label", config_json(IMAGE, RUN));
     run.script("start check", created(CHECK));
     run.respond("look for removed id", absent);
     let mut owned = owned();
@@ -78,7 +88,10 @@ fn run_id_is_128_bits_of_its_source() {
         RunId::draw(&*bits).unwrap().to_string(),
         "000102030405060708090a0b0c0d0e0f"
     );
-    assert!(RunId::draw(&bits[..15]).is_err());
+    assert_eq!(
+        RunId::draw(&bits[..15]).unwrap_err().kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
 }
 
 #[test]
@@ -94,7 +107,6 @@ fn random_run_ids_differ_and_need_the_system_source() {
 fn created_objects_carry_the_run_id_and_are_never_pulled() {
     let (run, _) = four_made();
     let label = format!("org.ironafs.cell.run={RUN}");
-    let name = |role: &str| format!("ironafs-cell-{RUN}-{role}");
 
     assert_eq!(
         run.step("start builder").args,
@@ -173,19 +185,26 @@ fn creation_answers_other_than_one_id_are_refused() {
 fn commit_refuses_an_image_without_this_runs_label_or_under_another_id() {
     let other = IMAGE.replace('d', "0");
     for shown in [
-        image_json(IMAGE, "00000000000000000000000000000000"),
-        image_json(IMAGE, ""),
-        image_json(&other, RUN),
+        config_json(IMAGE, "00000000000000000000000000000000"),
+        config_json(IMAGE, ""),
+        config_json(&other, RUN),
         ok(format!(r#"{{"Id":"{IMAGE}","Config":{{"Labels":null}}}}"#).as_bytes()),
     ] {
         let mut run = FakeRun::strict();
         run.script("commit image", created(IMAGE));
         run.script("image's label", shown);
 
+        let mut owned = owned();
         assert_eq!(
-            owned().commit(&mut run, BUILDER),
+            owned.commit(&mut run, BUILDER),
             Err(Failure::NotOwned(IMAGE.to_owned()))
         );
+        // It is not shown to be the run's, so it is reported, not removed.
+        assert_eq!(
+            owned.remove(&mut run),
+            Err(Failure::CleanUp(vec![Failure::ImageLost]))
+        );
+        assert_eq!(run.removals(), Vec::<Vec<std::ffi::OsString>>::new());
     }
 }
 
@@ -198,12 +217,8 @@ fn remove_takes_each_object_by_its_id_and_asks_for_it_again() {
     assert_eq!(owned.remove(&mut run), Ok(()));
 
     let look = |id| os(&["inspect", "-f", "{{.Id}}", id]);
-    let args: Vec<_> = run.steps[5..]
-        .iter()
-        .map(|step| step.args.clone())
-        .collect();
     assert_eq!(
-        args,
+        args(&run.steps[5..]),
         [
             os(&["rm", "-f", "-v", CHECK]),
             look(CHECK),
@@ -247,6 +262,7 @@ fn remove_reports_every_failure_and_still_tries_the_rest() {
 
 /// Has the creation of a container and of a network cut short, and
 /// answers the look for each by its name with `shown`.
+#[track_caller]
 fn cut_short(shown: impl Fn(&str) -> Ran) -> (FakeRun, Result<(), Failure>) {
     let mut run = FakeRun::strict();
     run.stall("start builder");
@@ -261,32 +277,26 @@ fn cut_short(shown: impl Fn(&str) -> Ran) -> (FakeRun, Result<(), Failure>) {
         owned.network(&mut run),
         Err(Failure::Deadline("create network"))
     );
-    for name in ["builder", "net"] {
-        run.script("look for name", shown(name));
+    for role in ["builder", "net"] {
+        run.script("look for name", shown(role));
     }
     run.script_ok(&["remove container", "remove network"]);
     let removed = owned.remove(&mut run);
     assert_eq!(
         run.step("look for name").args,
-        os(&[
-            "inspect",
-            "-f",
-            "{{json .}}",
-            &format!("ironafs-cell-{RUN}-builder")
-        ])
+        os(&["inspect", "-f", "{{json .}}", &name("builder")])
     );
     (run, removed)
 }
 
 /// The engine's JSON for the container or network `role`, labelled `run`.
 fn labelled(role: &str, run: &str) -> Ran {
-    let labels = format!(r#""Labels":{{"org.ironafs.cell.run":"{run}"}}"#);
-    ok(if role == "net" {
-        format!(r#"{{"Id":"{NETWORK}",{labels}}}"#)
+    if role == "net" {
+        let labels = format!(r#"{{"org.ironafs.cell.run":"{run}"}}"#);
+        ok(format!(r#"{{"Id":"{NETWORK}","Labels":{labels}}}"#).as_bytes())
     } else {
-        format!(r#"{{"Id":"{BUILDER}","Config":{{{labels}}}}}"#)
+        config_json(BUILDER, run)
     }
-    .as_bytes())
 }
 
 #[test]
@@ -307,7 +317,7 @@ fn remove_finds_an_object_without_an_id_by_its_name_and_label() {
 fn remove_keeps_and_reports_our_name_under_another_label() {
     let (run, removed) = cut_short(|role| labelled(role, "00000000000000000000000000000000"));
 
-    let kept = |role| Failure::NotOwned(format!("ironafs-cell-{RUN}-{role}"));
+    let kept = |role| Failure::NotOwned(name(role));
     assert_eq!(
         removed,
         Err(Failure::CleanUp(vec![kept("builder"), kept("net")]))
@@ -317,12 +327,7 @@ fn remove_keeps_and_reports_our_name_under_another_label() {
 
 #[test]
 fn remove_passes_a_creation_that_left_nothing() {
-    let (run, removed) = cut_short(|role| {
-        failed(
-            1,
-            format!("error: no such object: ironafs-cell-{RUN}-{role}\n").as_bytes(),
-        )
-    });
+    let (run, removed) = cut_short(|role| no_such_object(&name(role)));
 
     assert_eq!(removed, Ok(()));
     assert_eq!(run.removals(), Vec::<Vec<std::ffi::OsString>>::new());

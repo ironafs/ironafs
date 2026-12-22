@@ -130,8 +130,8 @@ pub(crate) enum Failure {
     NotOwned(String),
     /// The engine still knows this id after the object was removed.
     NotRemoved(String),
-    /// Committing the image was cut short, and an image has no name to
-    /// find it by.
+    /// Committing the image was cut short, or the engine did not show the
+    /// committed image to be the run's; an image has no name to find it by.
     ImageLost,
     /// Removing what the run created failed; each failure is listed.
     CleanUp(Vec<Failure>),
@@ -182,10 +182,7 @@ impl fmt::Display for Failure {
                 names.join(", ")
             ),
             Self::Deadline(step) => {
-                write!(
-                    formatter,
-                    "the time limit ended at step {step}, which was stopped"
-                )
+                write!(formatter, "the time limit expired at step {step}")
             }
             Self::Step { name, code, detail } => {
                 match code {
@@ -265,9 +262,7 @@ impl fmt::Display for Failure {
                     "teardown left {} failures; what was not removed stays recorded in the run directory:",
                     failures.len()
                 )?;
-                failures
-                    .iter()
-                    .try_for_each(|failure| write!(formatter, "\n  {failure}"))
+                write_each(formatter, failures)
             }
             Self::NotOwned(object) => write!(
                 formatter,
@@ -278,13 +273,11 @@ impl fmt::Display for Failure {
             }
             Self::ImageLost => write!(
                 formatter,
-                "the commit was cut short, so an image of this run may remain"
+                "the run's image could not be identified, so one may remain"
             ),
             Self::CleanUp(failures) => {
                 write!(formatter, "the clean-up had {} failures:", failures.len())?;
-                failures
-                    .iter()
-                    .try_for_each(|failure| write!(formatter, "\n  {failure}"))
+                write_each(formatter, failures)
             }
             Self::AndTeardown { failure, teardown } => {
                 write!(formatter, "{failure}\nthen teardown failed: {teardown}")
@@ -296,6 +289,13 @@ impl fmt::Display for Failure {
             } => write!(formatter, "{operation} at {}: {error}", path.display()),
         }
     }
+}
+
+/// Writes each of `failures` on its own line, indented.
+fn write_each(formatter: &mut fmt::Formatter<'_>, failures: &[Failure]) -> fmt::Result {
+    failures
+        .iter()
+        .try_for_each(|failure| write!(formatter, "\n  {failure}"))
 }
 
 /// Combines a command's result with its teardown's: both failures are kept

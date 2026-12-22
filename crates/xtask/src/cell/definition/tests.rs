@@ -221,13 +221,9 @@ fn committed_pins_hold_the_closure_of_each_architecture() {
         assert_eq!(packages.iter().filter(|pin| pin.arch == arch).count(), 49);
     }
     // The two architecture-independent packages are written once.
-    let lines = |prefix| {
-        committed()
-            .lines()
-            .filter(|l| l.starts_with(prefix))
-            .count()
-    };
-    assert_eq!((lines("package "), lines("package all ")), (96, 2));
+    let text = committed();
+    assert_eq!(lines_of(&text, "package ").len(), 96);
+    assert_eq!(lines_of(&text, "package all ").len(), 2);
 }
 
 #[test]

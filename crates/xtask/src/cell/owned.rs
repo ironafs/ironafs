@@ -17,7 +17,8 @@ use std::path::Path;
 
 use super::Failure;
 use super::definition::Digest;
-use super::runtime::{Run, Step, clean_up_share, require_success, run_step};
+use super::runtime::{Ran, Run, Step, require_success, run_step};
+use super::state::{Kind, remove_each};
 use crate::json::{self, Value};
 
 #[cfg(test)]
@@ -58,34 +59,14 @@ impl fmt::Display for RunId {
     }
 }
 
-/// A kind of object, in the order removed: nothing goes while something
-/// made from it remains.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
-    Container,
-    Network,
-    Image,
-}
-
-impl Kind {
-    /// The step that removes the object with the engine's id `id` (steps
-    /// 49, 118 and 260).
-    fn removal(self, id: &str) -> Step {
-        match self {
-            Self::Container => Step::new("remove container", ["rm", "-f", "-v", id]),
-            Self::Network => Step::new("remove network", ["network", "rm", id]),
-            Self::Image => Step::new("remove image", ["rmi", id]),
-        }
-    }
-}
-
 /// One object the run began to create.
 #[derive(Debug)]
 struct Object {
     kind: Kind,
     /// Its name; an image has none.
     name: Option<String>,
-    /// The engine's id for it, once the engine returned one.
+    /// The engine's id for it, once the engine returned one; none for an
+    /// image not shown to be the run's.
     id: Option<String>,
 }
 
@@ -160,7 +141,7 @@ impl Owned {
     /// # Errors
     ///
     /// As [`Owned::container`], and [`Failure::NotOwned`] if the image has
-    /// another id or label.
+    /// another id or label: its id is then forgotten, so it is not removed.
     pub(crate) fn commit(
         &mut self,
         run: &mut impl Run,
@@ -174,32 +155,31 @@ impl Owned {
             ["image", "inspect", "-f", "{{json .}}", &id],
         );
         let shown = run_step(run, &inspect)?;
-        if self.labelled(Kind::Image, &inspect, &shown)?.as_deref() == Some(&id) {
-            Ok(id)
-        } else {
-            Err(Failure::NotOwned(id))
+        let found = self.labelled(Kind::Image, &inspect, &shown);
+        if matches!(&found, Ok(Some(found)) if *found == id) {
+            return Ok(id);
         }
+        if let Some(image) = self.objects.last_mut() {
+            image.id = None;
+        }
+        found.and(Err(Failure::NotOwned(id)))
     }
 
-    /// Removes everything the run began to create: containers, then
-    /// networks, then images, each kind in the reverse of the order made.
-    /// Every removal is tried, whatever failed before it, each in its
-    /// share of the clean-up's time limit ([`clean_up_share`]).
+    /// Removes everything the run began to create ([`remove_each`]).
     ///
     /// # Errors
     ///
     /// Returns [`Failure::CleanUp`] listing every failure.
     pub(crate) fn remove(&self, run: &mut impl Run) -> Result<(), Failure> {
-        let mut order: Vec<&Object> = self.objects.iter().rev().collect();
-        order.sort_by_key(|object| object.kind);
-        let share = clean_up_share(order.len());
-        let mut failures = Vec::new();
-        for object in order {
-            run.allow(share);
-            if let Err(failure) = self.remove_one(run, object) {
-                failures.push(failure);
-            }
-        }
+        let failures: Vec<Failure> = remove_each(
+            run,
+            &self.objects,
+            |object| object.kind,
+            |run, object| self.remove_one(run, object),
+        )
+        .into_iter()
+        .map(|(_, failure)| failure)
+        .collect();
         if failures.is_empty() {
             Ok(())
         } else {
@@ -208,7 +188,7 @@ impl Owned {
     }
 
     /// Removes `object` by the engine's id for it, and requires the engine
-    /// to know that id no more.
+    /// to know that id no more (steps 49, 118 and 260).
     fn remove_one(&self, run: &mut impl Run, object: &Object) -> Result<(), Failure> {
         let id = match (&object.id, &object.name) {
             (Some(id), _) => id.clone(),
@@ -218,25 +198,21 @@ impl Owned {
                 None => return Ok(()),
             },
         };
-        run_step(run, &object.kind.removal(&id))?;
+        run_step(run, &object.kind.removal(&id, true))?;
         let gone = Step::new("look for removed id", ["inspect", "-f", "{{.Id}}", &id]);
-        let ran = run.run(&gone)?;
-        if absent(&ran.stderr, &id) && !ran.success {
-            return Ok(());
+        match look(run, &gone, &id)? {
+            None => Ok(()),
+            Some(_) => Err(Failure::NotRemoved(id)),
         }
-        require_success(&gone, &ran)?;
-        Err(Failure::NotRemoved(id))
     }
 
     /// The id of the object called `name`, whose creation returned none,
     /// if the engine has one and it carries this run's label.
     fn find(&self, run: &mut impl Run, kind: Kind, name: &str) -> Result<Option<String>, Failure> {
         let step = Step::new("look for name", ["inspect", "-f", "{{json .}}", name]);
-        let ran = run.run(&step)?;
-        if !ran.success && absent(&ran.stderr, name) {
+        let Some(ran) = look(run, &step, name)? else {
             return Ok(None);
-        }
-        require_success(&step, &ran)?;
+        };
         let shown = String::from_utf8_lossy(&ran.stdout);
         self.labelled(kind, &step, &shown)?
             .map(Some)
@@ -263,7 +239,7 @@ impl Owned {
             .ok_or_else(unexpected)?;
         let labels = match kind {
             Kind::Network => object.get("Labels"),
-            Kind::Container | Kind::Image => {
+            Kind::Container | Kind::Image | Kind::Pulled => {
                 object.get("Config").and_then(|config| config.get("Labels"))
             }
         };
@@ -314,18 +290,30 @@ impl Owned {
 /// digits, after `sha256:` for an image.
 fn engine_id(kind: Kind, text: &str) -> Option<&str> {
     let digits = match kind {
-        Kind::Image => text.strip_prefix("sha256:")?,
+        Kind::Image | Kind::Pulled => text.strip_prefix("sha256:")?,
         Kind::Container | Kind::Network => text,
     };
     Digest::parse_hex(digits).map(|_| text)
 }
 
-/// Whether a failed `inspect` of `asked` says, in `stderr`, that the
-/// engine has no such object (step 258, a name). The same words for an id
-/// are not measured; any others fail the clean-up.
-fn absent(stderr: &[u8], asked: &str) -> bool {
-    String::from_utf8_lossy(stderr)
-        .to_lowercase()
-        .trim_end()
-        .ends_with(&format!("no such object: {asked}"))
+/// Runs `step`, an `inspect` of `asked`, and returns what it printed, or
+/// `None` if it failed saying that the engine has no such object (step
+/// 258, a name). The same words for an id are not measured; any others are
+/// a failure.
+///
+/// # Errors
+///
+/// Returns the failed step.
+fn look(run: &mut impl Run, step: &Step, asked: &str) -> Result<Option<Ran>, Failure> {
+    let ran = run.run(step)?;
+    let stderr = String::from_utf8_lossy(&ran.stderr).to_lowercase();
+    if !ran.success
+        && stderr
+            .trim_end()
+            .ends_with(&format!("no such object: {asked}"))
+    {
+        return Ok(None);
+    }
+    require_success(step, &ran)?;
+    Ok(Some(ran))
 }

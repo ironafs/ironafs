@@ -233,7 +233,7 @@ struct Countdown {
 
 impl Countdown {
     fn new(limit: Duration) -> Self {
-        let over = Arc::new(AtomicBool::new(false));
+        let over = Arc::new(AtomicBool::new(limit.is_zero()));
         let (running, stopped) = mpsc::channel::<()>();
         let ends = Arc::clone(&over);
         thread::spawn(move || {

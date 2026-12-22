@@ -4,14 +4,13 @@
 //! Tests for the run directory, the record of created objects, and
 //! teardown from that record alone.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{Kind, Object, RunDir, State, Unknown, down, teardown};
 use crate::cell::Failure;
 use crate::cell::runtime::CLEAN_UP_LIMIT;
-use crate::cell::runtime::tests::{FakeRun, failed, ok, os};
+use crate::cell::runtime::tests::{FakeRun, args, failed, ok, os};
 use crate::files::Disk;
 use crate::files::tests::{Call, Fault, Faults};
 
@@ -32,10 +31,6 @@ fn recorded(target: &Path, objects: Vec<Object>) -> (RunDir, State) {
     (dir, state)
 }
 
-fn args(run: &FakeRun) -> Vec<Vec<OsString>> {
-    run.steps.iter().map(|step| step.args.clone()).collect()
-}
-
 fn four_objects() -> Vec<Object> {
     vec![
         Object::Image("i".to_owned()),
@@ -54,7 +49,7 @@ fn teardown_removes_in_reverse_order() {
     teardown(&mut run, &dir, &state).unwrap();
 
     assert_eq!(
-        args(&run),
+        args(&run.steps),
         vec![
             os(&["rm", "-f", "c2"]),
             os(&["rm", "-f", "c1"]),
@@ -362,7 +357,7 @@ fn teardown_keeps_and_reports_an_image_whose_owner_is_unknown() {
     // Everything else is removed and the keys go; the base image is never
     // named to the engine, and stays recorded as it was.
     assert_eq!(
-        args(&run),
+        args(&run.steps),
         vec![os(&["rm", "-f", "c"]), os(&["rmi", "ironafs-cell:r1"])]
     );
     assert!(!dir.root.join("keys").exists());
@@ -390,7 +385,7 @@ fn teardown_removes_a_derived_image_before_the_base_it_was_made_from() {
     teardown(&mut run, &dir, &state).unwrap();
 
     assert_eq!(
-        args(&run),
+        args(&run.steps),
         vec![
             os(&["rm", "-f", "c"]),
             os(&["rmi", "ironafs-cell:r1"]),
@@ -458,7 +453,7 @@ fn down_forgets_an_image_of_unknown_owner_only_when_told() {
         Ok(Some("r1".to_owned()))
     );
     assert!(!dir.root.exists());
-    assert_eq!(args(&run), vec![os(&["rm", "-f", "c"])]);
+    assert_eq!(args(&run.steps), vec![os(&["rm", "-f", "c"])]);
     assert_eq!(down(&mut run, &target, Unknown::Forget), Ok(None));
     assert_eq!(run.unused(), Vec::<&str>::new());
     fs::remove_dir_all(&target).unwrap();
@@ -543,7 +538,7 @@ fn teardown_removes_containers_then_networks_then_images_each_in_reverse() {
     teardown(&mut run, &dir, &state).unwrap();
 
     assert_eq!(
-        args(&run),
+        args(&run.steps),
         vec![
             os(&["rm", "-f", "c2"]),
             os(&["rm", "-f", "c1"]),
@@ -862,7 +857,10 @@ fn record_write_failure_after_a_prefix_leaves_bytes_reload_memory_and_teardown_a
     let mut run = FakeRun::strict();
     run.script_ok(&["remove container", "remove image"]);
     assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
-    assert_eq!(args(&run), [os(&["rm", "-f", "c"]), os(&["rmi", BASE])]);
+    assert_eq!(
+        args(&run.steps),
+        [os(&["rm", "-f", "c"]), os(&["rmi", BASE])]
+    );
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
 }

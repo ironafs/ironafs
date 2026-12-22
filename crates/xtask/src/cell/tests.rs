@@ -80,6 +80,14 @@ fn teardown_failure_names_no_command_that_does_not_exist() {
 }
 
 #[test]
+fn deadline_failure_does_not_say_the_step_had_started() {
+    assert_eq!(
+        Failure::Deadline("pull image").to_string(),
+        "the time limit expired at step pull image"
+    );
+}
+
+#[test]
 fn missing_cell_source_is_reported_as_missing() {
     assert_eq!(
         Failure::OtherSources(vec![]).to_string(),
