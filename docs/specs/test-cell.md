@@ -74,10 +74,10 @@ writes a file or calls the engine. A refusal there leaves nothing behind.
 2. The mark is a regular file, not a link, owned by root and writable only
    by root. It holds this boot's id. Both ids must be well-formed UUIDs, so
    two empty readings never match. `[OWN; Q1: MISSING]`
-3. It is not itself inside a container (`/.dockerenv`,
-   `/run/.containerenv`). A tool that replays hosted jobs on a laptop runs
-   them in a container that holds the laptop's engine socket.
-   `[OWN; Q2: MISSING]`
+3. Neither `/.dockerenv` nor `/run/.containerenv` exists: it is not inside
+   a container that has one of them. The threat assumed is a tool that
+   replays hosted jobs on a laptop, in a container given the laptop's engine
+   socket. `[OWN; Q2: MISSING]`
 4. None of these variables is set: `DOCKER_HOST`, `DOCKER_CONTEXT`,
    `DOCKER_CONFIG`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`,
    `IRONAFS_CELL_ENGINE`. It never clears one and goes on. It uses Docker on
@@ -105,9 +105,10 @@ configuration, and only now calls the engine:
 boot, and the engine shares its kernel. **What it cannot prove:** that the
 machine is really disposable, holds no secret, has no login agent forwarded
 to it, or cannot reach a private network. Root can mark a laptop by hand.
-Some container tools leave neither of the two files of check 3. Leftovers of
-an earlier killed run on the same machine are not looked for: the machine is
-single-use. The checks stop accidents, not a determined owner.
+A container that has neither of the two files of check 3 is not noticed.
+Leftovers of an earlier killed run on the same machine are not looked for:
+the machine is single-use. The checks stop accidents, not a determined
+owner.
 
 ## 4. The flow
 
@@ -165,10 +166,10 @@ and the run may reach its deadline.
 **Privileges.** Containers get the engine's defaults, and no option adds to
 them. All four servers started and answered with these (steps 71 to 93). The
 machine stays the boundary either way. **Keys.** There is none; a set-up
-with a key was not measured. The servers run in their documented
+with a key was not measured. The servers run in their
 no-authorization mode, and did so without a key (steps 71 to 93; the server
-directories held no key file, steps 105 and 107). Every container on the
-private network is then an administrator, and so is the host. That is
+directories held no key file, steps 105 and 107). The design treats every
+container on the private network, and the host, as an administrator. That is
 acceptable only because both belong to the run.
 
 **Time limits.** Every engine call has a deadline enforced by the command on
@@ -287,8 +288,9 @@ signed, is refused until its hash is reviewed.
 ## 10. Cases that must fail, and the one that must pass
 
 Each id is one refusal or failure that a test claims (testing.md §5.2.8,
-N1). R1 to R11 hold for `cell smoke` and for `cell pin`, and their tests
-show that the engine was never called.
+N1). R1 to R14 hold for `cell smoke` and for `cell pin`. For R1 to R11, and
+for the refused run of R14, their tests show that the engine was never
+called.
 
 | Id | Case | Required result |
 |---|---|---|
@@ -299,7 +301,7 @@ show that the engine was never called.
 | R5 | Mark owned by root but writable by group or others | Refused |
 | R6 | Mark that is a link | Refused |
 | R7 | Mark that is not a regular file | Refused |
-| R8 | Inside a container | Refused |
+| R8 | `/.dockerenv` or `/run/.containerenv` present, each on its own | Refused |
 | R9 | macOS | Refused |
 | R10 | Windows | Refused |
 | R11 | Any variable of check 4 set, each on its own | Refused |
@@ -377,7 +379,7 @@ documented freshness bound changes." Also when any trigger of §11 fires.
 |---|---|---|---|
 | T1 | OBSERVED (EXECUTED) | Bring-up measurement, 2026-12-22, commit `b92611d3`: Debian's OpenAFS 1.8.13.2-1 packages in containers, Ubuntu 24.04 x86_64, Docker 29.1.3, no real client. [Entries](../reviews/evidence/269/cell-bring-up.txt), [what was run](../reviews/evidence/269/README.md#bring-up-measurement-of-the-test-cell) | §3 to §5, §8 |
 | T2 | OBSERVED (EXECUTED) | The first run, 2026-12-22, commit `57443038`, same kind of machine. [Entries](../reviews/evidence/269/cell-bring-up-first-run.txt) | §4, §7 |
-| T3 | DECISION | [ADR 0004](../adr/0004-architecture-2-os-layers.md), L40, points 1 and 2 | §1, §12 |
+| T3 | DECISION | [ADR 0004](../adr/0004-architecture-2-os-layers.md), L40, points 1 and 2 | §1, §4, §12 |
 | T4 | DECISION | [ADR 0009](../adr/0009-bind-macos-cell-host-guard-to-directory-descriptors.md), decision 5 (Firm) | §11 |
 | T5 | OWN | The choices: the machine check, the order of the checks, ownership, the record, the limits. The platform facts they rest on are T1, T2 or Q1 to Q5 | §2 to §11 |
 

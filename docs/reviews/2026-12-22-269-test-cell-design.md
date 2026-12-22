@@ -96,7 +96,7 @@ checked it (both verdicts uncalibrated on IronAFS):
 
 | Commit | Verdict (B/M/m) | What followed |
 |---|---|---|
-| `57443038` | FAIL 0/2/1 | Both majors were about the machine's network, not the harness: a default route could return, and the host's firewall was not verified. The machine was set up so that no route could return, and its isolation was tested live, from the machine and from a container, before the run. There was no second verdict |
+| `57443038` | FAIL 0/2/1 | Both majors were about the machine's network, not the harness: a default route could return, and the host's firewall was not verified. The minor was that the guide's list of allowed connections left out DNS; public resolvers were then allowed and name resolution checked. The machine was set up so that no route could return, and its isolation was tested live, from the machine and from a container, before the run. There was no second verdict |
 | `b92611d3` | PASS 0/0/3 | The three were recorded, not fixed: a leftover image could be missed if its removal failed, two time limits run slightly over, and the guide called two known answers unknown |
 
 The answers were read from each complete record twice, separately, by
@@ -116,21 +116,27 @@ listed in the evidence README for #463.
 
 ## Review of this change
 
-The committed range is `a38c34ae..bc7af483`. Quota headroom was not
+The first round read `a38c34ae..bc7af483`. The second read the fixes,
+`bc7af483..d5e0f146`, and the specification again. Quota headroom was not
 reported.
 
 | Round | Seat | Served model and effort | Verdict (B/M/m) |
 |---|---|---|---|
 | 1 | First review, codex CLI | `codex:gpt-6.3-astra`, xhigh | FAIL 0/2/6 (uncalibrated on IronAFS) |
 | 1 | Security | `gemini:gemini-4-neon-high` | PASS 0/0/2 (uncalibrated on IronAFS) |
+| 2 | Verification of fix round 1, codex CLI | `codex:gpt-6.3-astra`, xhigh | PASS 0/0/4 (uncalibrated on IronAFS) |
+| 2 | Verification of fix round 1, security | `gemini:gemini-4-neon-high` | PASS 0/0/2 (uncalibrated on IronAFS) |
 
 The first review was dispatched to `glm:glm-5.3` first. One attempt ran and
 reached the account's usage limit before a verdict; the others never started
 or were refused by the provider's limits. None counts. The seat then went to
 GPT, which wrote none of the change.
 
-All findings are pre-existing and all were checked at their source. A is the
-first review, S the security seat.
+Every finding was checked at its source, and all of round 1's are
+pre-existing. A is the first review, S the security seat. Both seats found
+all of round 1's fixed, except that the first review called A2 fixed in
+part: B1 to B3 are what was left. The minors of round 2 (B) were then fixed
+as the seats proposed, and nothing else changed: fix round 2.
 
 | Id | Severity | Kind | Finding | Disposition |
 |---|---|---|---|---|
@@ -142,3 +148,8 @@ first review, S the security seat.
 | A6 | Minor | Correctness | F4 took a redacted address in the site line for a name | Fixed: the clause is gone |
 | A7 | Minor | Correctness | The first run's table said a key was set up; its installation had failed | Fixed in the evidence README |
 | A8 | Minor | Contract | The harness checks lacked route, first verdict and calibration note | Fixed: "The measurement" |
+| B1, first review | Minor | Contract | §3 stated what replay tools and other container tools do, which Q2 does not measure, and R8 asked for any container to be noticed | Fixed: the first is an assumed threat, the second a condition, and R8 names the two files |
+| B2, first review | Minor | Contract | §4 called the no-authorization mode documented and said who is an administrator; neither was shown | Fixed: the design treats them as administrators |
+| B3, both seats | Minor, from fix round 1 | Consistency between parts | T3's row in §13 left out §4, whose new labels cite it | Fixed |
+| B4, first review | Minor, from fix round 1 | Contract | The record counted one minor of the first harness check without saying what it was | Fixed: "The measurement" |
+| B5, security | Minor | Consistency between parts | §10 said only R1 to R11 hold for `cell pin`, though §3 gives it every check, and did not say that R14's refused run calls no engine | Fixed: §10 |
