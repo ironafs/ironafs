@@ -135,7 +135,8 @@ pub(crate) enum Failure {
     ImageLost,
     /// Removing what the run created failed; each failure is listed.
     CleanUp(Vec<Failure>),
-    /// A command failed, and so did the teardown after it.
+    /// A command failed, and so did the teardown after it; or a step did,
+    /// and so did ending its engine process.
     AndTeardown {
         failure: Box<Failure>,
         teardown: Box<Failure>,

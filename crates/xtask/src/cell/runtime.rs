@@ -15,7 +15,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use super::Failure;
+use super::{Failure, finish};
 use crate::Command;
 
 /// The engine's program name: the cell uses Docker, on the local socket.
@@ -272,14 +272,22 @@ enum Part {
 ///
 /// Returns [`Failure::Deadline`] if the time limit ends first,
 /// [`Failure::OutputLimit`] if either stream passes the step's limit, and
-/// [`Failure::Io`] if a stream cannot be read or the child waited for.
+/// [`Failure::Io`] if a stream cannot be read or the child waited for. If
+/// the child then cannot be killed and is not shown to have ended, that is
+/// reported with it ([`finish`]).
 fn collect(mut child: Child, step: &Step, countdown: &Countdown) -> Result<Ran, Failure> {
     let ran = finished(&mut child, step, countdown);
     if ran.is_err() {
-        // The failure is reported already; the second call only collects
-        // the ended process, without waiting for it.
-        let _ = child.kill();
-        let _ = child.try_wait();
+        let killed = child.kill();
+        // This collects the ended process, without waiting for it.
+        let ended = matches!(child.try_wait(), Ok(Some(_)));
+        if let Err(error) = killed
+            && !ended
+        {
+            let operation = "end the container engine, which may still run,";
+            let running = Failure::io(operation, Path::new(ENGINE))(error);
+            return finish(ran, Err(running));
+        }
     }
     ran
 }
@@ -310,7 +318,13 @@ fn finished(child: &mut Child, step: &Step, countdown: &Countdown) -> Result<Ran
     };
     let (mut written, mut stdout, mut stderr) = (None, None, None);
     let (written, stdout, stderr) = loop {
-        match parts.recv_timeout(TICK) {
+        // Once the time is over, only what is there already is taken.
+        let wait = if countdown.over() {
+            Duration::ZERO
+        } else {
+            TICK
+        };
+        match parts.recv_timeout(wait) {
             Ok(Part::Written(result)) => written = Some(result),
             Ok(Part::Out(result)) => stdout = Some(read(result)?),
             Ok(Part::Err(result)) => stderr = Some(read(result)?),

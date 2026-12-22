@@ -209,6 +209,35 @@ fn commit_refuses_an_image_without_this_runs_label_or_under_another_id() {
 }
 
 #[test]
+fn commit_whose_image_inspection_fails_keeps_the_id_for_the_removal() {
+    for cut_short in [true, false] {
+        let mut run = FakeRun::strict();
+        run.script("commit image", created(IMAGE));
+        if cut_short {
+            run.stall("image's label");
+        } else {
+            run.script("image's label", failed(1, b"cannot connect\n"));
+        }
+        run.script_ok(&["remove image"]);
+        run.respond("look for removed id", absent);
+
+        let mut owned = owned();
+        let expected = if cut_short {
+            Failure::Deadline("image's label")
+        } else {
+            Failure::Step {
+                name: "image's label",
+                code: Some(1),
+                detail: "cannot connect".to_owned(),
+            }
+        };
+        assert_eq!(owned.commit(&mut run, BUILDER), Err(expected));
+        assert_eq!(owned.remove(&mut run), Ok(()));
+        assert_eq!(run.removals(), [os(&["rmi", IMAGE])]);
+    }
+}
+
+#[test]
 fn remove_takes_each_object_by_its_id_and_asks_for_it_again() {
     let (mut run, owned) = four_made();
     run.script_ok(&["remove container"; 2]);

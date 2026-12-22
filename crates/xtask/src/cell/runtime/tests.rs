@@ -643,6 +643,19 @@ fn collect_stops_waiting_for_a_process_that_keeps_the_output_open() {
     drop(hold);
 }
 
+#[cfg(unix)]
+#[test]
+fn collect_waits_no_further_for_an_open_pipe_once_its_time_is_over() {
+    // Only the error stream stays open, and it would end by itself.
+    let result = collect_sh_within(
+        Duration::ZERO,
+        "exec sleep 5 >&-",
+        std::process::Stdio::null(),
+    );
+
+    assert_eq!(result, Err(Failure::Deadline("print")));
+}
+
 #[test]
 fn engine_run_starts_no_step_once_its_time_is_over() {
     let dir = crate::fixture::test_dir("cell-engine-over").unwrap();
