@@ -18,7 +18,7 @@ use std::path::Path;
 use super::Failure;
 use super::definition::Digest;
 use super::runtime::{Ran, Run, Step, require_success, run_step};
-use super::state::{Kind, image_absent, remove_each};
+use super::state::{Kind, remove_each};
 use crate::json::{self, Value};
 
 #[cfg(test)]
@@ -297,10 +297,11 @@ fn engine_id(kind: Kind, text: &str) -> Option<&str> {
 }
 
 /// Runs `step`, an `inspect` of `asked`, an object of `kind`, and returns
-/// what it printed, or `None` if it failed saying that the engine has no
-/// such object (step 258, a name) or, of an image, no such image
-/// ([`image_absent`]). The words for an id are not measured; any others
-/// are a failure.
+/// what it printed, or `None` if it failed and its error output ends by
+/// saying that the engine has no such object as `asked` (step 258, a name)
+/// or, of an image, no such image, in Docker's words or in Podman's. The
+/// words for an id, and all those for an image, are not measured; any
+/// others, or the same about another object, are a failure.
 ///
 /// # Errors
 ///
@@ -308,10 +309,10 @@ fn engine_id(kind: Kind, text: &str) -> Option<&str> {
 fn look(run: &mut impl Run, step: &Step, kind: Kind, asked: &str) -> Result<Option<Ran>, Failure> {
     let ran = run.run(step)?;
     let stderr = String::from_utf8_lossy(&ran.stderr).to_lowercase();
-    let no_object = stderr
-        .trim_end()
-        .ends_with(&format!("no such object: {asked}"));
-    let no_image = matches!(kind, Kind::Image | Kind::Pulled) && image_absent(&ran.stderr);
+    let says = |words: String| stderr.trim_end().ends_with(&words);
+    let no_object = says(format!("no such object: {asked}"));
+    let no_image = matches!(kind, Kind::Image | Kind::Pulled)
+        && (says(format!("no such image: {asked}")) || says(format!("{asked}: image not known")));
     if !ran.success && (no_object || no_image) {
         return Ok(None);
     }

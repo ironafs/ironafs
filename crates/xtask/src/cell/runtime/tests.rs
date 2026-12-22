@@ -398,14 +398,18 @@ fn require_success_public_step_keeps_last_20_lines_and_says_so() {
         (20, lines(1, 20)),
         (25, format!("(the last 20 of 25 lines)\n{}", lines(6, 25))),
     ] {
-        assert_eq!(
-            require_success(&step, &failed(100, lines(1, printed).as_bytes())),
-            Err(Failure::Step {
-                name: "apt-get update",
-                code: Some(100),
-                detail,
-            })
-        );
+        for end in ["", "\n"] {
+            let stderr = lines(1, printed) + end;
+            assert_eq!(
+                require_success(&step, &failed(100, stderr.as_bytes())),
+                Err(Failure::Step {
+                    name: "apt-get update",
+                    code: Some(100),
+                    detail: detail.clone(),
+                }),
+                "{printed} lines ending {end:?}"
+            );
+        }
     }
 }
 
