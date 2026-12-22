@@ -573,9 +573,11 @@ If a claimed wording fix changes or leaves uncertain any claim,
 requirement, gate, review evidence, behaviour, format byte or accepted
 input, refuse the proposed correction and any reviewed or frozen claim
 for the result. If landed, those bytes lack qualifying review. Record
-the unit as `draft` under T1 and refuse reliance until the applicable
-class review and any freeze rules are satisfied. The earlier frozen
-promise still holds.
+the resulting revision of a `reviewed` unit as `draft` under T1.
+For a `frozen` unit, keep the version `frozen` for its layout promise
+and mark the edited bytes unreviewed. In both cases, refuse reliance
+on the edited bytes until the applicable class review and any freeze
+rules are satisfied.
 
 Accept a wording correction only after explaining how it preserves the
 contract and completing the chain. Only then keep the established status,
