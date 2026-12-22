@@ -233,7 +233,38 @@ before any verdict. It does not count.
 - The reader also noted, as already recorded above, that G02's
   markerless bootstrap and M-1 are stated correctly.
 
-The fix changes one rule, so a fresh whole-change read follows on the
-new head. `main` moved to `82b566a0` after this read, by a change to
-the local IPC specifications only, which this change neither touches
-nor relies on.
+The fix changed one rule, so the whole-change read was repeated.
+
+**Second read, EXECUTED (2026-12-21).** A fresh `glm:glm-5.4` session
+(high, read-only GLM lane, uncalibrated on IronAFS) read the whole
+change on the new head. Its gate line confirmed the served model; it
+ran 79 turns and echoed its check code. Three earlier launches were
+refused by the provider's rate limit before anything was read. They do
+not count.
+
+- Pins: target base `82b566a0711c40b75b33c5f398e125aacce4d6d6`, pull
+  request head `f542b55ef0113476c84dbdd91c64a5ca796d6502`, candidate
+  squash tree `b4b4a6606ba163d6c5ae993da11c277f9d981db9` (the head merged
+  onto that base).
+- Files read: the specification and this record in full; the README diff
+  and parts of its rules; the quoted ADR 0004 rules; seams §5.5 and Q18,
+  config-syntax §5.7, config-schema §5.2.2, testing §5.2.7–5.2.8 and
+  `main`'s local-ipc §4 and §5.1.3 in part; the random source in
+  `ironafs-crypto` in part.
+- Not read or not checked: the events, opaque-reference and
+  volume-incarnation specifications; workflow beyond §3 step 8; the seven
+  golden CRC trailers, which it could not recompute; the plan ids; and
+  the design digests, which are outside the repository.
+- Verdict: PASS with two minors, both pre-existing, both consistency
+  between parts. Both hold.
+  - T19 left out the run-time reads that G18 says to account for there.
+    T19 now counts them.
+  - This section said the change does not rely on the local IPC
+    specifications. It relies on `local-ipc.md` §4 (Instance id) and
+    §5.1.3 point 4. `main` moved from `05b46b54` to `82b566a0` by a change
+    to those specifications. Both sections are byte-identical at the two
+    commits, so the contract this change relies on did not change.
+
+These are recorded fixes of this seat's own minor findings (ADR 0002).
+The T19 edit adds no requirement beyond G18's own sentence, so the read
+is carried forward to the head that holds them.
