@@ -120,8 +120,8 @@ Rules:
   A stopped, partial, stale or missing required review leaves that
   revision `draft`. Neither a record nor a matching row promotes it.
 - **T2.** Code implementing a `draft` specification does not merge.
-  Check the revision and its evidence on `main` under T5. The hold
-  leaves three exceptions intact (owner update on #41). ADR-backed
+  Check the revision and its evidence on `main` under T5. Only the next
+  three exceptions apply to this hold (owner update on #41). ADR-backed
   merges may proceed unless their code implements a draft specification.
   Records and specification text may merge. A spike may merge if it
   declares itself and ships nothing. Every independent gate still applies.
@@ -162,7 +162,7 @@ exception in "Freezing" remains as written.
   compatible roles only if it meets each requirement. Preserve §2's
   author exclusions, first-seat order, distinctness, security eligibility,
   tier precedence and stop rule. A strongest-row seat cannot run lower.
-  Check the served model and effort under workflow §§2 and 4. The
+  Check the served model and effort under workflow §§2 and 4 as in P5. The
   pull request keeps all other class requirements under §§1–2, including
   the reproducing test for S and R where there is a failure to reproduce.
 - **T3b.** Require a conclusive PASS for each required role covering the
@@ -296,7 +296,17 @@ supplied for review. A local branch name alone cannot establish it.
 In the commands substitute full object ids and
 literal repository paths for the capitalised arguments. Use the
 supplied pinned main commit in place of a moving ref for a historical
-check, after proving reachability. Use the current target for code.
+check, after checking it as A against the target M below. Use the
+current target for code.
+
+For a candidate, before reading T run
+`git --no-replace-objects merge-base M H`. If the result differs
+from M, prepare a disposable repository with both complete histories.
+Only there run `git --no-replace-objects merge-tree --write-tree M H`
+to reproduce the proposed tree. Require exit 0 and the exact id pinned
+as T. Refuse a conflict (exit 1) or a different tree. Treat any other
+failure to reproduce T as unreadable under P1a and refuse.
+Continue the read-only checks in the disposable repository.
 
     git --no-replace-objects rev-parse --verify 'refs/heads/main^{commit}'
     git --no-replace-objects rev-parse --verify 'M^{commit}'
@@ -305,11 +315,13 @@ check, after proving reachability. Use the current target for code.
     git --no-replace-objects merge-base --is-ancestor A M
     git --no-replace-objects diff --no-ext-diff --no-textconv --no-renames --name-status M T --
 
-A is any claimed historical main commit. Check the recorded main lineage
-and approval for each landing. Ancestry exit 0 admits that input, 1
-refuses it and other failures are unreadable. Do not use H in place of
-T. Omit candidate-only reads in a landed check. Accept these pins only
-for this question. Refuse wrong or moved pins and repeat on refresh.
+A is any claimed historical main commit. Require ancestry exit 0 and
+A in the first column of P5a's unfiltered first-parent log of M.
+Refuse exit 1 or absence from that chain. Other failures are unreadable.
+Check the recorded lineage and approval for each landing. Do not use H
+in place of T. Omit candidate-only reads in a landed check. Accept these
+pins only for this question. Refuse wrong or moved pins and repeat on
+refresh.
 
 **P1a.** At every step accept means continue for that scope. Refuse a
 disproved or absent requirement. A failed required read, a truncated
@@ -419,9 +431,12 @@ Refuse breaches. Record the prior result separately for P8.
 **P5. Prove scope and seats.** For each reviewed claim, including one
 retained across an edit, derive the class and required roles under T3
 from the content. List the authors of retained work and designs. Check
-independence and assignment against workflow §2. Check the record's
-attestation of the run, served model and effort against the applicable
-tier and pin under §§2 and 4. A lower tier or a void run cannot count.
+independence and assignment against workflow §2. For each run read
+`docs/workflow.md` on main at the time of the run (P1, P2). Check the
+attested run, served model and effort against the tier and pin then in
+force under §§2 and 4, including any applicable owner routing choice
+stated with its date in the record. Keep T3a's tier precedence. Never
+apply a later table retroactively. A lower tier or a void run cannot count.
 Make a line for each required role giving the path, version, scope, pin,
 verdict, later fixes and evidence location. Reject any missing or
 different identity even if the digest matches. Follow each role from
@@ -454,14 +469,14 @@ commit, verify that explicit tie instead. Start P6 at the proven
 revision, then account for every change through the proposed result.
 
 **P6. Recompute the bytes.** Check each qualifying landing at its
-own tree under P6–P6b. For separate, later class E corrections use
-P6c before deciding the current status. For the reviewed input, every
-claimed bridge and the result, read the blobs, check B1–B5 against the actual
-changes and compare with the approved edit list. Compare the original
-and resulting bytes at each retained interval in order. Use this diff
-where both objects are available. U is the tree of the reviewed input
-for this comparison. V is the tree of its result. For B5b read the
-referenced file and index at both pins too.
+own tree under P6–P6b. For later wording fixes or edits confined to
+another version use P6c before deciding the current status. For the
+reviewed input, every claimed bridge and the result, read the blobs,
+check B1–B5 against the changes and compare with the approved edit
+list. Compare the original and resulting bytes at each retained
+interval in order. Use this diff where both objects are available.
+U is the tree of the reviewed input for this comparison. V is the tree
+of its result. For B5b read the referenced file and index at both pins too.
 
     git --no-replace-objects diff --no-ext-diff --no-textconv --no-color --no-renames --full-index U V -- PATH
 
@@ -524,7 +539,7 @@ Refuse a wrong digest, unsupported range, unapproved edit, different
 meaning or unexplained gap. An unreadable input or hash output refuses
 under P1a. Accept only proven coverage of what lands.
 
-**P6c. Later wording corrections.** First prove the reviewed or frozen
+**P6c. Later edits.** First prove the reviewed or frozen
 contract and original digest at the qualifying landing A under P5–P7.
 Locate A in P5a's first-parent log of M. Require one parent for A
 unless it is the root. List the entire interval without a path filter.
@@ -552,16 +567,21 @@ that change under the rules below. Require the result to equal a fresh
 D(M) even if no change was found. Refuse a gap, duplicate, broken
 lineage, digest mismatch or unproved change. Apply P1a to failed reads.
 
-For a proposed correction check the proposed message and append the
+For a proposed edit check the proposed message and append the
 whole M-to-T diff as the last change. Apply the same checks from D(M)
 through D(T) and compare the result with a fresh D(T). At landing
 verify the squash has sole parent M and tree T and repeat under P9.
 
     git --no-replace-objects diff --no-ext-diff --no-textconv --no-color --no-renames --full-index M T --
 
-For a non-editorial change require its own proof under B1–B5 and
-P5–P7, including coverage of any substantive change to the unit.
-For a class E squash check the classification, owner's reread and
+For a non-editorial change, no new review of this unit is needed if
+both blobs and the diff prove under B2–B4 that every edit to the file
+lies outside this unit's covered bytes, its section map is unchanged
+and D is identical. Otherwise require proof under B1–B5 and P5–P7
+through the changed bytes. In either case check the metadata and each
+affected unit under its own rules.
+
+For every class E squash check the classification, owner's reread and
 link checks under workflow §§1–2. Refuse an editorial squash that
 edits status, kind, class, B4 boundaries or section assignments,
 Review links, index rows or frozen rows, even if D is unchanged.
@@ -571,20 +591,21 @@ required by "Freezing".
 
 If a claimed wording fix changes or leaves uncertain any claim,
 requirement, gate, review evidence, behaviour, format byte or accepted
-input, refuse the proposed correction and any reviewed or frozen claim
-for the result. If landed, those bytes lack qualifying review. Record
-the resulting revision of a `reviewed` unit as `draft` under T1.
-For a `frozen` unit, keep the version `frozen` for its layout promise
-and mark the edited bytes unreviewed. In both cases, refuse reliance
+input, refuse the correction and any claim of review for the edited
+bytes. If landed on a `reviewed` unit, report the resulting revision
+as `draft` under T1. A `frozen` version stays `frozen`. Its contract
+remains the bytes last proven. Reject any claim that the edited bytes
+state that contract. Report them as unreviewed under P9 and leave the
+status line and frozen row unchanged. In both cases refuse reliance
 on the edited bytes until the applicable class review and any freeze
 rules are satisfied.
 
 Accept a wording correction only after explaining how it preserves the
-contract and completing the chain. Only then keep the established status,
-class and original review pin. A class E change needs no new review seat
-or seat record. Never mask these edits in P6a or credit the old verdict
-with the new bytes. This check cannot bridge a difference between review
-and promotion.
+contract and completing the chain. For an accepted correction keep the
+established status, class and original review pin. A class E change
+needs no new review seat or seat record. Never mask these edits in P6a
+or credit the old verdict with the new bytes. This check cannot bridge
+a difference between review and promotion.
 
 **P7. Check closure.** Reconcile every finding with its disposition
 and evidence under workflow §3 step 7 and ADR 0002. Check the fix
@@ -616,9 +637,13 @@ that affect the dependency. Refuse the code if the only qualifying
 bundle is in T, a different version passed or any applicable gate is
 unmet. Recheck the cited sources and working decisions, ADR 0004 C6
 points 3–4, missing and unverified facts, capture requirements and
-ADR 0006 test 14 where applicable. Carry the #41 conditions on #90
-and #92. Record any exception with its evidence. Accept only for the
-checked dependencies and gates.
+ADR 0006 test 14 where applicable. Under the #41 owner update, #90
+can start only after #55's capture-backed revision of `rx.md` and
+completion of ADR 0006 test 14 at the test cell, including every
+mandatory trial and the keepalive receipt. #65 blocks #92 because
+the STATFS decision in #92 requires #65's Q9 evidence. Record any
+exception with its evidence. Accept only for the checked dependencies
+and gates.
 
 **P9. Reconcile and report.** List the pins, command statuses, decisive
 evidence, status decision, separate code decision if applicable and
