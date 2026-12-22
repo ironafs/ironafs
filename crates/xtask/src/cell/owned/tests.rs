@@ -288,6 +288,57 @@ fn remove_takes_the_engines_words_for_a_missing_image_for_an_image_only() {
     );
 }
 
+/// Removes the four objects [`four_made`] made, on an engine that answers
+/// the look for the removed image with exit code 1 and `words`, and knows
+/// none of the others.
+#[track_caller]
+fn remove_when_the_look_for_the_image_says(words: &str) -> Result<(), Failure> {
+    let (mut run, owned) = four_made();
+    run.script_ok(&["remove container"; 2]);
+    run.script_ok(&["remove network", "remove image"]);
+    for id in [CHECK, BUILDER, NETWORK] {
+        run.script("look for removed id", no_such_object(id));
+    }
+    run.script("look for removed id", failed(1, words.as_bytes()));
+
+    let removed = owned.remove(&mut run);
+
+    assert_eq!(run.steps.last().unwrap().args.last().unwrap(), IMAGE);
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    removed
+}
+
+#[test]
+fn remove_takes_either_engines_words_about_the_removed_image() {
+    for words in [
+        format!("Error: No such image: {IMAGE}\n"),
+        format!("Error: {IMAGE}: image not known\n"),
+    ] {
+        assert_eq!(remove_when_the_look_for_the_image_says(&words), Ok(()));
+    }
+}
+
+#[test]
+fn remove_is_not_confirmed_by_words_about_another_image_or_before_another_error() {
+    let other = format!("sha256:{}", "0".repeat(64));
+    for words in [
+        format!("Error: No such image: {other}"),
+        format!("Error: {other}: image not known"),
+        format!("Error: No such image: {IMAGE}\nError: the engine stopped"),
+        format!("Error: {IMAGE}: image not known\nError: the engine stopped"),
+    ] {
+        assert_eq!(
+            remove_when_the_look_for_the_image_says(&words),
+            Err(Failure::CleanUp(vec![Failure::Step {
+                name: "look for removed id",
+                code: Some(1),
+                detail: words.clone(),
+            }])),
+            "{words}"
+        );
+    }
+}
+
 #[test]
 fn remove_reports_every_failure_and_still_tries_the_rest() {
     let (mut run, owned) = four_made();
