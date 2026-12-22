@@ -396,7 +396,7 @@ pub(crate) fn with_input(mut ran: Ran, written: Result<(), String>) -> Ran {
 /// # Errors
 ///
 /// Returns [`Failure::Step`] with the last lines of the step's error
-/// output, or none of it for a secret step.
+/// output, saying so if there were more, or none of it for a secret step.
 pub(crate) fn require_success(step: &Step, ran: &Ran) -> Result<(), Failure> {
     if ran.success {
         return Ok(());
@@ -406,10 +406,14 @@ pub(crate) fn require_success(step: &Step, ran: &Ran) -> Result<(), Failure> {
     } else {
         let stderr = String::from_utf8_lossy(&ran.stderr);
         let lines: Vec<&str> = stderr.lines().collect();
-        let tail = lines
-            .get(lines.len().saturating_sub(DETAIL_LINES)..)
-            .unwrap_or_default();
-        tail.join("\n")
+        match lines.len().checked_sub(DETAIL_LINES) {
+            None | Some(0) => lines.join("\n"),
+            Some(cut) => format!(
+                "(the last {DETAIL_LINES} of {} lines)\n{}",
+                lines.len(),
+                lines.get(cut..).unwrap_or_default().join("\n")
+            ),
+        }
     };
     Err(Failure::Step {
         name: step.name,

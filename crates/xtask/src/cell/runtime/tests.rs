@@ -388,19 +388,25 @@ fn require_success_secret_step_withholds_output() {
 }
 
 #[test]
-fn require_success_public_step_keeps_last_20_lines() {
-    let stderr = (1..=25).fold(String::new(), |text, line| text + &format!("line {line}\n"));
+fn require_success_public_step_keeps_last_20_lines_and_says_so() {
+    let lines = |from: usize, to: usize| {
+        let lines: Vec<String> = (from..=to).map(|line| format!("line {line}")).collect();
+        lines.join("\n")
+    };
     let step = Step::new("apt-get update", ["exec"]);
-
-    let expected: Vec<String> = (6..=25).map(|line| format!("line {line}")).collect();
-    assert_eq!(
-        require_success(&step, &failed(100, stderr.as_bytes())),
-        Err(Failure::Step {
-            name: "apt-get update",
-            code: Some(100),
-            detail: expected.join("\n"),
-        })
-    );
+    for (printed, detail) in [
+        (20, lines(1, 20)),
+        (25, format!("(the last 20 of 25 lines)\n{}", lines(6, 25))),
+    ] {
+        assert_eq!(
+            require_success(&step, &failed(100, lines(1, printed).as_bytes())),
+            Err(Failure::Step {
+                name: "apt-get update",
+                code: Some(100),
+                detail,
+            })
+        );
+    }
 }
 
 #[test]
