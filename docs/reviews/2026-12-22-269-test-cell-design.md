@@ -117,8 +117,8 @@ listed in the evidence README for #463.
 ## Review of this change
 
 The first round read `a38c34ae..bc7af483`. The second read the fixes,
-`bc7af483..d5e0f146`, and the specification again. Quota headroom was not
-reported.
+`bc7af483..d5e0f146`, and the specification again. The third read fix round
+2, `d5e0f146..f2ef58e5`. Quota headroom was not reported.
 
 | Round | Seat | Served model and effort | Verdict (B/M/m) |
 |---|---|---|---|
@@ -126,17 +126,22 @@ reported.
 | 1 | Security | `gemini:gemini-4-neon-high` | PASS 0/0/2 (uncalibrated on IronAFS) |
 | 2 | Verification of fix round 1, codex CLI | `codex:gpt-6.3-astra`, xhigh | PASS 0/0/4 (uncalibrated on IronAFS) |
 | 2 | Verification of fix round 1, security | `gemini:gemini-4-neon-high` | PASS 0/0/2 (uncalibrated on IronAFS) |
+| 3 | Verification of fix round 2, codex CLI | `codex:gpt-6.3-astra`, xhigh | PASS 0/0/0 (uncalibrated on IronAFS) |
+| 3 | Verification of fix round 2, security | `gemini:gemini-4-neon-high` | PASS 0/0/1 (uncalibrated on IronAFS) |
+| Whole change | Fresh session, below | `glm:glm-5.3`, high | PASS 0/0/0 (uncalibrated on IronAFS) |
 
 The first review was dispatched to `glm:glm-5.3` first. One attempt ran and
 reached the account's usage limit before a verdict; the others never started
 or were refused by the provider's limits. None counts. The seat then went to
 GPT, which wrote none of the change.
 
-Every finding was checked at its source, and all of round 1's are
-pre-existing. A is the first review, S the security seat. Both seats found
+Every finding was checked at its source. Origin is pre-existing unless the
+row says otherwise. A is the first review, S the security seat. Both seats found
 all of round 1's fixed, except that the first review called A2 fixed in
 part: B1 to B3 are what was left. The minors of round 2 (B) were then fixed
-as the seats proposed, and nothing else changed: fix round 2.
+as the seats proposed, and nothing else changed: fix round 2. Round 3's one
+minor was about this record, which had called every finding of round 1
+pre-existing; the sentence on origin above replaces that.
 
 | Id | Severity | Kind | Finding | Disposition |
 |---|---|---|---|---|
@@ -153,3 +158,24 @@ as the seats proposed, and nothing else changed: fix round 2.
 | B3, both seats | Minor, from fix round 1 | Consistency between parts | T3's row in §13 left out §4, whose new labels cite it | Fixed |
 | B4, first review | Minor, from fix round 1 | Contract | The record counted one minor of the first harness check without saying what it was | Fixed: "The measurement" |
 | B5, security | Minor | Consistency between parts | §10 said only R1 to R11 hold for `cell pin`, though §3 gives it every check, and did not say that R14's refused run calls no engine | Fixed: §10 |
+
+### Whole-change read
+
+Two fix rounds were completed, so a seat that wrote none of the change read
+all of it in a fresh session (`docs/workflow.md` §3, step 8).
+
+- Target base: `a38c34ae37403885fa2736870c2415de35bb3344`.
+- Pull request head: `f2ef58e5069a63fb45a6cc22ebc6ff63620c2d88`.
+- Squash tree: `9a8653bdcbce3ee3cefd14791d1630b8922c93ac`.
+- Read: every changed file, with the evidence steps the specification
+  cites, ADR 0004, ADR 0009, `docs/workflow.md` and
+  `docs/reviews/README.md` where the change relies on them.
+- Verdict: PASS, no finding.
+- Not checked by the seat: the digests in the evidence README, because it
+  could run no hashing command. The controller recomputed all four and they
+  match. The complete records are private, so the seat took their contents
+  on this record's word.
+
+The commit after that head changes this record only: round 3, this section
+and the sentence on origin. The specification, testing.md and the evidence
+are the bytes that were read, so the read still covers the change.
