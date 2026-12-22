@@ -95,7 +95,7 @@ local-ipc-windows.md.
    | Connections in handshake per caller key: `AwaitHello` and `AwaitBinding` on every operating system (on Windows from the capture), and `Closing` or `Draining` entered from one of them without ever being `Open` | 4 | 16 | close without reading further |
    | Open connections per caller key | 16 | 64 | `HelloReply` `BUSY`, then close |
    | Listening pipe instances (Windows) | 2 | 8 | n/a: the daemon never creates more |
-   | Handshake deadline: from accept until first Open or first enqueue cutoff (D1/D2, 5.6.4) | 5 s | 30 s | close; no reply |
+   | Handshake deadline: from accept until first Open or first cutoff `c` (D1/D2/O3, 5.6.4) | 5 s | 30 s | close; no reply |
    | Frame deadline: first observed byte through last observed read or discard byte, with incomplete-frame parking under D5 (5.6.4) | 10 s | 60 s | close |
    | Write deadline: output waiting with no observed positive write progress for this long (D5) | 30 s | 300 s | close under C1 or D3. O5/S8 govern cancellation |
    | Closing deadline: from entering `Closing` until the connection is closed | 5 s | 30 s | close, whatever is still queued |
@@ -235,7 +235,7 @@ account at the capture (5.4, point 2).
      more from the connection but a `CANCEL` (5.6.4, rule 1), so a
      client is refused at most as fast as it reads its refusals. The
      next frame therefore starts at the right byte on every path.
-   - **A binding request refused before admission** at 5.4, points 9a,
+   - **A binding request refused in AwaitBinding** at 5.4, points 9a,
      10 or 11 also discards exactly its remaining body in that fixed
      buffer. B3/F3 (5.6.4, rule 4) check cutoff before appending the
      reserved refusal and entering Closing. It acquires no request
@@ -245,8 +245,8 @@ account at the capture (5.4, point 2).
      row's decode charge, bytes and heap requests (5.2, point 7). If it
      fails, the applicable pre-admission refusal above offers `Busy`.
      Success installs Pending before decode. For binding apply B3/B4
-     at admission. For other rows rule 3 of 5.6.4 checks expiry before
-     handoff after the body checks. The largest such
+     at admission, before any body read. Rule 3 of 5.6.4 checks
+     expiry after the body checks and before handoff. The largest such
      reservation an endpoint can make is R (5.2, point 9), which the
      generator emits.
    - **An admitted `NOTICE`** reserves its body bytes and its row's
@@ -318,10 +318,12 @@ account at the capture (5.4, point 2).
    - **No `PART` after its reply.** The step that appends a request's
      terminal `REPLY`, from whichever path completed its slot, marks the
      request's reply as queued, under the output lock. A `PART`'s append
-     step checks cutoff and that mark under the output lock. If either
-     bars the append, the part is not
-     appended, its charge is released (its buffer zeroed if the row is
-     secret-bearing, 5.5, point 7), and the handler stops as at a
+     step runs O3/O4 and the S rows under O2's locks (5.6.4, rule 4)
+     even with room in the queue. Check cutoff and the mark in that
+     hold. Either bars the append, as does expiry on any Pending slot
+     or a Claimed outcome-unknown slot. If barred, zero any
+     secret-bearing buffer (5.5, point 7), then release the part's
+     charge. The handler stops as at a
      cancellation point. So every `PART` is queued before its request's
      `REPLY` or not at all (local-ipc.md, 5.6.3, rule 2), whichever path
      completed the slot and whenever the handler last checked for
@@ -742,7 +744,8 @@ applied to the IPC endpoints; the mechanisms are `[OWN]`.
 
    - **Before handoff**, after local-ipc.md §5.4 point 12's checks, run O3/O4.
      Use S1/S2/S6 for a Pending non-binding slot, or S12 if already Completed.
-     For an admitted binding use the shared output/slot lock once and
+     A binding settled at admission skips the body checks and handoff.
+     For a binding that reaches this step use the shared lock once and
      B1/B2/B4/B7. Only a check that leaves the slot Pending with no cutoff and
      no expiry proceeds to the existing immediate executor offer. Every other
      result leaves the request unoffered, including a close before d and an
@@ -836,8 +839,10 @@ applied to the IPC endpoints; the mechanisms are `[OWN]`.
    Valid budget cuts in streaming work retain the row's declared early-end
    form. At every competing terminal offer S1–S12 decide the result first. A
    selection of 19 or U uses the common framework error even for a stream with
-   a declared RESULT_OK early end. Every PART append checks cutoff and the
-   terminal-queued mark under the output lock. Stopping stream production
+   a declared RESULT_OK early end. Every PART append attempt takes O2's
+   slot and output locks and runs O3/O4 as a check, even without a wait.
+   A cutoff, the terminal-queued mark or expiry under S2/S11 bars the
+   append in that hold (5.2.1, rule 4). Stopping stream production
    conveys no new authority to change the claimed mutation.
 
    **Hello and binding slots**
@@ -855,7 +860,7 @@ applied to the IPC endpoints; the mechanisms are `[OWN]`.
    | B1 | Binding event or affected binding, cutoff in effect | If Pending, close cause gives Completed(closed) with no intent. Expiry gives Completed(19) with T intent suppressed by F1. If absent or Completed, leave it so and create no intent. No validation, application or opening. Drop unused Prepare data when safe. Connection follows C/D. Applies in Closing, immediate Closed and a later release path through existing owners. |
    | B2 | No cutoff, Completed binding or a delayed event for that slot after Open | Preserve settlement, state and slot. No new intent or handshake release. A fresh connection event still uses O3/C. |
    | B3 | AwaitBinding, no slot, no cutoff, one matching binding REQUEST | After local-ipc.md §5.4 point 8 apply the existing one-binding-request gate before catalogue checks, including during a permitted read-ahead. Any other legal-envelope frame goes to C4/NotBound. For an eligible request, a point 9a refusal, point 10 refusal or failure of the **combined body + decode + T** reservation at point 11 has no slot. Consume exactly its remaining body by the existing bounded discard rule, then under O2/O3 use the connection reserve F3 and D2 if still live. If a connection deadline or close wins during discard, C applies with no new reply. On successful combined reservation, install Pending before body decode. If d is already due, B4 applies at admission. Exclude any second binding request while the first is in flight. |
-   | B4 | AwaitBinding, Pending, no cutoff, expiry | Completed(19), intent from T, then D2. No validation or apply. Covers timer, opening, handoff and dequeue. Each binding slot observation checks this before a normal binding action. |
+   | B4 | AwaitBinding, Pending, no cutoff, expiry | Completed(19), intent from T, then D2. No validation or apply. Covers admission, timer, opening, handoff and dequeue. At admission skip the body read and decode. Each binding slot observation checks this before a normal binding action. |
    | B5 | AwaitBinding, Pending, no cutoff or expiry, pre-worker terminal or Prepare refuses | Completed(failure), intent from T, then D2. Covers an unknown critical extension, full executor, working-set reservation failure and a read-only negative verdict. Fatal dispositions were C4. |
    | B6 | AwaitBinding, Pending, no cutoff or expiry, Prepare succeeded, serialized opening | Validate the prepared capability identity against live registration and revocation, mount/root, and target availability. A refusal is Completed(validation code), intent from T, then D2. On success consume the capability and insert the prepared registration entry, complete the slot with success, append its encoded successful reply from W, then enter Open and take D1. All in O2's one hold. No step after successful validation in this success branch can allocate, wait on a peer, or fail. |
    | B7 | AwaitBinding, no cutoff, no preceding B action due | Retain state and existing slot. Before opening, the handler only reads, allocates within its acquired W and prepares its verdict, fully initialized entry and encoded success frame including queue entry. A positive verdict authorizes B6 validation only. The generator rejects an outcome-unknown binding row or a binding row of any kind other than plain request. Binding has no ordinary claim. Only B6 applies, bounded to one registration entry and with no I/O, callbacks or external wait. The endpoint specification must establish these prerequisites. |
@@ -1282,40 +1287,13 @@ second-family pass on the same text, and their quotes keep that
 text's line numbers. A **blocker** (B) is a major:
 implementation (issue #95) must not start on the sections it names until
 it is closed by a reviewed change to this specification. An **open
-item** (M) is a minor, recorded and not gating. B2 and B5 are in
-local-ipc.md, 13.1; where they name a place in this part, that place is
-gated too.
+item** (M) is a minor, recorded and not gating. The open blocker in
+local-ipc.md, 13.1 (B5), also gates the places it names in this part.
 
 - **B1. The result slot when a claimed, outcome-unknown handler returns
-  after close, and when expiry and close coincide.** Parts:
-  local-ipc-resources.md, 5.6.4, rule 4; local-ipc.md, 5.6.3, rule 3.
-  Quoted from the review, without its label:
-
-  > Defect: Completed is absorbing. On a live connection, a result
-  > offered at or after the deadline on a claimed outcome-unknown
-  > row correctly yields outcome unknown regardless of timer
-  > delivery. Once the connection is Closing, the new blanket rule
-  > redirects that handler's result to the close row. That row
-  > leaves completion to the handler, whose result has just been
-  > redirected. The rule also gives no precedence when it observes
-  > both expiry and close.
-  >
-  > Consequence: A worker can return with its slot still Claimed.
-  > Implementations can also disagree on the selected terminal outcome
-  > when expiry and close coincide.
-  >
-  > Fix asked: Specify the terminal transition for a claimed
-  > outcome-unknown handler returning after close, with wire output
-  > suppressed. Define expiry and close precedence under the slot lock.
-  > Test both orderings with the timer held back, and make 5.6.3 refer
-  > to the transition table for the first-cause rule.
-
-  Closes with: a terminal transition for that case with wire output
-  suppressed, a stated precedence between expiry and close under the
-  slot's lock, 5.6.3, rule 3 referring to the table for the first-cause
-  rule, and tests of both orders with the timer held back.
-  Gated until then: 5.6.4, rule 4 and every handler's use of the commit
-  claim; 5.6.3, rule 3.
+  after close, and when expiry and close coincide.** Closed in 5.6.4,
+  rule 4 (O2 to O5, S8, S10 to S12, F1 and F4) and local-ipc.md,
+  5.6.3, rule 3. See R1 to R4 in 10.5. B1's gate is lifted.
 
 - **B3. The client's reservation failures against its one failure
   transition.** Parts: local-ipc-resources.md, 5.4, point 19;
@@ -1551,5 +1529,5 @@ Reviewed in five rounds on 2026-11-21 by two non-author families, and
 not converged: one seat passed and one did not. The rounds, every
 finding and the decision to stop are in [the review
 record](../reviews/2026-11-21-m2a-62-local-ipc.md). Open here: blockers
-B1, B3, B4, B6, B7 and B8 and open items M2 and M3 (13.1); B2 and B5
-also name places in this part. This specification stays `draft`.
+B3, B4, B6, B7 and B8 and open items M2 and M3 (13.1). B5 also
+names places in this part. This specification stays `draft`.

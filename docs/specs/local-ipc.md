@@ -777,8 +777,10 @@ In [local-ipc-resources.md](local-ipc-resources.md), 5.2.1.
    - 0xFFFF0000 to 0xFFFFFFFF are test numbers (point 8).
    - A catalogue row states: its number, its name, its kind (request,
      streaming request, event or notice), the version that introduced
-     it, its body types, and its cap table. A request row may be marked
-     a **binding row** (5.4, point 6) and may set a request deadline
+     it, its body types, and its cap table. A request row, plain or
+     streaming, may be marked **outcome-unknown** (5.6.3, rule 4).
+     A request row may be marked a **binding row** (5.4, point 6)
+     and may set a request deadline
      below the configured one; a streaming row states `parts_max` and
      `stream_bytes_max` (5.2, point 11); a notice row states its
      overload rule, `drop` or `fatal` (5.2.1, rule 2); an event row
@@ -800,7 +802,9 @@ In [local-ipc-resources.md](local-ipc-resources.md), 5.2.1.
    given to anything else. The definition set lists reserved and retired
    numbers, and the generator refuses their reuse (5.6.1, point 3).
 5. **Error codes** (`IpcError.code`) form one registry shared by both
-   endpoints, so the two share one generated error type `[OWN]`:
+   endpoints, so the two share one generated error type `[OWN]`.
+   For each code the registry gives its introducing version on each
+   endpoint that defines it (5.3.2, point 7).
 
    | Range | Owner |
    |---|---|
@@ -939,7 +943,8 @@ free.
    - a. `REQUEST`: a number with no row of kind request or streaming
      request, or a row newer than the chosen version: `UnknownMessage`
      as its reply on Open. A row the endpoint reserves and does not
-     serve gives `NotSupported`. Exceeding the requests-in-flight
+     serve gives `NotSupported`. In Open a binding row of the chosen
+     version also gives `NotSupported`. Exceeding the requests-in-flight
      budget of the connection or its caller key gives `TooManyRequests`.
      On Open these refusals keep the connection. For an eligible
      binding request after point 6's gate, use B3/F3/D2.
@@ -968,6 +973,8 @@ free.
       `NOTICE` is discarded and follows its row's overload rule. For
       a binding request this reservation is B3's combined body, decode
       and terminal capacity. Success installs Pending before decode.
+      For binding, apply O2 to O4 at admission. On cutoff (B1) or
+      live expiry (B4), stop here without reading or decoding the body.
     - Then it reads exactly `length` − 16 bytes under the frame deadline
       and decodes them with the row's generated decoder: xdr.md 5.4 in
       full; each `version` field (5.1.7, point 2); the aggregate
@@ -1283,7 +1290,8 @@ free.
      in checked arithmetic, 0 with no such row. It computes each body's
      decode charge (5.2, point 7), and emits them all.
 4. **What each definition declares** `[OWN]`, in the generator's
-   notation: per catalogue row, the facts of 5.3.3, point 2, a
+   notation: per catalogue row, the facts of 5.3.3, point 2,
+   a request's outcome-unknown mark (5.6.3, rule 4), a
    streaming row's one early-end form (5.5, point 6) and an event row's
    delivery class (5.2.1, rule 4) included; per
    extension tag, its number, the types it may appear in, its critical
@@ -1291,7 +1299,9 @@ free.
    advisory, and the type of its value (5.1.7, point 8); per enumeration
    field, whether it is open; per body, whether it is secret-bearing
    and, daemon to client, who may receive it; per variable item, its cap
-   name and value; per message, its memory budget.
+   name and value; per message, its memory budget. For each error code
+   declare its introducing version on each endpoint that defines it
+   (5.3.3, point 5).
 5. **Output is checked in** under `crates/ironafs-ipc/src/generated/`
    `[OWN]`. `cargo xtask ipc-gen` writes it; `cargo xtask ipc-gen
    --check` regenerates in memory and fails on any difference;
@@ -1358,10 +1368,11 @@ the next state and reply without a second deadline test.
 | `AwaitHello` | silent Hello refusal, peer close or stop | Closed (C3/C2) or Closing (C5) | no reply or notice |
 | `AwaitHello` | funded Hello refusal or accepted Hello, with no prior or same-step cutoff | Closing, Open or AwaitBinding | B0 appends the HelloReply first. Refusal takes D2. Acceptance takes D1 for Open or retains time and places in AwaitBinding |
 | `AwaitBinding`, with or without a slot | first due connection deadline, observed peer close, fatal disposition or stop | Closed (C1/C2) or Closing (C4/C5) | C1/C2 permit no new write. Only C4 may append a notice. B1 settles any Pending binding in the same hold, with no binding reply. An absent slot stays absent |
-| `AwaitBinding` | first matching binding REQUEST | AwaitBinding, or Closing on live refusal | B3 installs Pending before decode, or finishes the bounded discard then queues the reserved refusal under D2. If already due at admission, B4 queues 19 from T then D2 |
+| `AwaitBinding` | first matching binding REQUEST | AwaitBinding, or Closing on live refusal | B3 installs Pending before decode, or finishes the bounded discard then queues the reserved refusal under D2. If d is due at admission, B4 queues 19 from T then D2 without a body read |
 | `AwaitBinding` | other legal-envelope frame, including a second binding REQUEST | Closing | C4, `NotBound`, then B1. A failed envelope check keeps its own fatal code |
 | `AwaitBinding` | pre-handoff, full-queue refusal, dequeue, timer, preparation or opening | as B4/B5/B6/B7 | B4 appends 19 from T then D2. B5 or a B6 validation refusal appends its failure from T then D2. B6 success consumes and inserts once, completes, appends success from W, enters Open and takes D1. B7 preserves state without publication |
 | `Open` after binding | delayed event on the completed binding | as C, otherwise Open | B2 preserves settlement, with B1 at cutoff. No second handshake release or reply |
+| `Open` | new REQUEST for a binding row of the chosen version | as C, otherwise Open | 5.4, points 9a and 11. Discard the body and reply `NotSupported` from the connection reserve. No new slot or handler |
 | `Open` | non-binding request, cancellation or handler return | as C, otherwise Open | 5.4, points 7 to 14 for admission. For an admitted slot S1 to S12 supply outcome and F1 governs publication. An unknown or late `CANCEL` id gets no reply |
 | `Open` | live `NOTICE` | Open on consumption | no reply. A fatal disposition goes to C4 |
 | `Open` | first fatal disposition, observed peer close, stop or connection deadline | Closing (C4/C5) or Closed (C2/C1) | O5 dispatches once. C4 alone may add the last notice |
@@ -1388,7 +1399,9 @@ The rows for the Windows states (`PreAttestation`, `Draining`) are in
 2. **Parts of one request** arrive in order, all before its reply. A
    streaming row declares its early-end form (5.5, point 6). S5/S8/S11
    and F1/F2 select the terminal result before its encoder. A `PART`
-   checks cutoff and the terminal-queued mark under the output lock.
+   append runs the slot check under O2 to O4 even with room in the
+   queue. Cutoff, the terminal-queued mark or expiry under S2/S11
+   bars the append (5.2.1, rule 4).
 3. **Cancel, deadline, close or result.** The first-cause rule and all
    claim and completion decisions are O2 to O5 and the S/B tables of
    [5.6.4, rule 4](local-ipc-resources.md#server-transitions)
@@ -1459,7 +1472,7 @@ through xdr.md's bounded cursor.
    | 8 | `ExtensionOrder` | tags out of order or duplicated | fatal | none changed |
    | 9 | `ExtensionFlagMismatch` | a known tag with the wrong critical bit | fatal | none changed |
    | 10 | `UnknownMessage` | a number with no row, or newer than the chosen version | open for a `REQUEST` (its body discarded, 5.2.1, rule 2); fatal for a `NOTICE` | none changed |
-   | 11 | `NotSupported` | a reserved row the endpoint does not serve, or a secret-bearing row before its gate has passed (5.5, point 6) | open for a `REQUEST`; fatal for a `NOTICE` | none changed |
+   | 11 | `NotSupported` | a reserved row the endpoint does not serve, a request in Open for a binding row of the chosen version (5.4, point 9a), or a secret-bearing row before its gate has passed (5.5, point 6) | open for a `REQUEST`; fatal for a `NOTICE` | none changed |
    | 12 | `UnknownCriticalExtension` | N41, point 4 | open | none: checked before the handler |
    | 13 | `TooManyRequests` | the requests-in-flight budget | open | none changed |
    | 14 | `Busy` | a reservation failed (5.2.1), or the executor's queue was full (5.6.4, rule 3). Retryable | open | none changed |
@@ -1810,9 +1823,10 @@ appended output.
 | B9. Prior cutoff or prior Open | Present a delayed prepared success after fatal Closing, after deadline Closed, and after successful Open. The first two never validate or open, and keep the cutoff instant. Existing output drains only under D3. In the third the original entry and successful slot persist and no second release, apply or reply occurs. With a new due frame deadline after Open, process C1 while preserving that result. |
 | B10. Two preparations, one capability | Two connections within their caller budget prepare concurrently against one capability. Neither changes registration. Serialized validation allows one consumption and insertion. Its W reply is appended before Open, mutation count 1. The other gets its validation refusal from its T then Closing. Also exercise no matching capability, revoked capability, wrong mount/root and target already bound. No consumption or registration on refusal. A read-only negative verdict causes zero validation calls. |
 | B11. Pre-admission refusal | Use an otherwise eligible request separately for NotSupported, TooManyRequests, authorization refusal and failure of the atomic body/decode/T reservation (Busy). Expect no slot or T, no application, exactly its unread body discarded in bounded chunks, one reserved reply, then Closing with no notice. Check the discard owner and wipe before reuse. Repeat with a connection deadline during discard. No refusal append or further read. |
-| B12. Admitted failure | After combined reservation succeeds, exercise UnknownCriticalExtension, full executor and failed handler W reservation, then expiry at handoff and when removed from the queue. Selected error/19 uses the admitted T, even when a worker never starts. Each appended frame takes its funded entry in both accounts. With cutoff recorded, if d ≤ c then O4 ranks expiry first and B1 suppresses the 19 intent. If c < d then O4 ranks close first and the affected slot becomes Completed(closed) with no intent and zero F1 suppression. The unused T returns exactly once when safe in both cases, even for an admitted slot with no worker. Only actually acquired places are returned. Decode/fatal extension dispositions go through C4, complete any Pending slot within the same binding/output hold, and draw any notice from the separate connection reserve. |
+| B12. Admitted failure | After combined reservation succeeds, exercise UnknownCriticalExtension, full executor and failed handler W reservation, then expiry at handoff and when removed from the queue. Selected error/19 uses the admitted T, even when a worker never starts. Each appended frame takes its funded entry in both accounts. With cutoff recorded, if d ≤ c then O4 ranks expiry first and B1 suppresses the 19 intent. If c < d then O4 ranks close first and the affected slot becomes Completed(closed) with no intent and zero F1 suppression. The unused T returns exactly once when safe in both cases, even for an admitted slot with no worker. Only actually acquired places are returned. For fatal decode or extension errors, C4 uses the separate connection reserve for any notice. O5 settles only this Pending binding in the same hold. In Open, dispatch once on unlock to each other slot Pending or Claimed at cutoff (R7). |
 | B12a. Binding handoff and full executor | With a funded Pending binding, no cutoff and the timer held, reach d at the pre-handoff check. Under the shared lock taken once, B4 appends 19 from T then D2 enters Closing, with zero executor offers. On a live control before d the full executor receives and refuses one offer. If the refusal step is still live before d, B5 appends Busy from T then D2 enters Closing. If d arrives first with no cutoff, B4 appends 19 instead. Exercise both cutoff orders and equality from the preceding row, once when the pre-handoff check sees the cutoff (zero offers), and once when the full-queue refusal step first sees it (one refused offer). Neither appends a new reply at cutoff. Deliver a delayed full-queue refusal after the binding deadline step already completed the slot. It retains that outcome and creates no second intent. All paths here have zero handler starts, settlement-lock acquisitions, validations and applications. |
-| B13. Gate and generator | Before successful binding, a valid CANCEL, NOTICE, non-binding request, or second binding request has the fatal NotBound disposition. Repeat with a permitted envelope read-ahead. A frame already rejected by the envelope checks keeps that disposition. Observe no PART, EVENT, early Open or cross-connection registration. The generator rejects the same binding definition marked outcome-unknown or streaming. Passing control uses a plain request without that attribute. |
+| B12b. Expiry at binding admission | Hold timers and reach d at B3's successful combined reservation with no cutoff. Supply a malformed body, then repeat with the body withheld. B4 appends 19 from T and D2 enters Closing without a notice. Expect zero body reads, decodes or executor offers. F5 returns the unused body and decode charges once in both accounts. |
+| B13. Gate and generator | Before successful binding, a valid CANCEL, NOTICE, non-binding request, or second binding request has the fatal NotBound disposition. Repeat with a permitted envelope read-ahead. A frame already rejected by the envelope checks keeps that disposition. Observe no PART, EVENT, early Open or cross-connection registration. The generator rejects the same binding definition marked outcome-unknown or streaming. Passing control uses a plain request without that attribute. In Open send another binding REQUEST with a fresh id. Discard exactly its body and reply NotSupported from the reserve. Expect no new slot, body decode, handler or registration change. Stay Open. A CANCEL for that id has no effect. |
 | B14. Open budget | At the caller's open limit, concurrent Hello/binding does not overbook. An accepted connection holds its already acquired open-per-caller place through AwaitBinding. A cutoff between that admission decision and Hello publication suppresses the entire success path. Check release of the place once. |
 
 For every row above compare the 5.6.2 state-table cell to the **same
@@ -1831,7 +1845,7 @@ checked client publications as wire outcomes (5.4, point 20).
 |---|---|
 | W1. Same row, both wire phases | Negotiate draft 1.0, then synthetic 1.1, with the same outcome-unknown row. Keep connection live and publish the checked result at the client before its own later deadline. In each version, d before successful claim yields 19, zero mutations and definitive no-effect. Claim before d with expiry first yields U, possibly applied, and one F4 count on return. Assert common error body, contract zero and the fixed diagnostic constant for each outcome. For that outcome, changing synthetic request data can change only the protocol metadata that §7 point 2 defines. Only U triggers the unknown-outcome action here. The test reads the stand-in mutation counter independently of the client guarantee. |
 | W2. Minor-only test code | A separate synthetic 1.1-only test definition contains an auxiliary optional test error `0xFFFF0101` with a declared first minor of 1.1. Inspect both fixture definitions: absent in 1.0, present in 1.1, distinct from 19 and U. Exercise the same test operation on a 1.1 daemon: with 1.0 negotiated its common base path returns its 1.0-defined response, never the test code; with 1.1 negotiated and the 1.1 feature active it emits that exact code. This is a test-only value in §5.3.3 point 8's reserved test range. Neither production numbering nor U's allocation is involved. |
-| W3. Streaming | On a synthetic outcome-unknown stream declaring a RESULT_OK budget-cut form, run pre-claim expiry and post-claim expiry on a live connection. Each uses RESULT_ERROR with 19/21 respectively. A genuine part/byte-budget cut before d uses the row's declared form. A blocked PART followed by CANCEL or expiry after claim cannot override the winning slot transition or initiate more mutation. No PART follows a queued terminal. |
+| W3. Streaming | On a synthetic outcome-unknown stream declaring a RESULT_OK budget-cut form, run pre-claim expiry and post-claim expiry on a live connection. Each uses RESULT_ERROR with 19/21 respectively. A genuine part/byte-budget cut before d uses the row's declared form. A blocked PART followed by CANCEL or expiry after claim cannot override the winning slot transition or initiate more mutation. No PART follows a queued terminal. With timers held and output space available, attempt a PART at and after d in separate Pending and Claimed runs. Expect 19 while Pending and U while Claimed, with no PART in either case. Separately, try at a frame or write deadline before d. C1 closes immediately with no append. In each case zero any secret-bearing PART buffer before releasing its charge. |
 | W4. Publication boundary | Let the client's absolute deadline be 50. At 49 publish a validated 19/U and assert its wire guarantee once. At 50 before any terminal envelope arrives observe local unknown once, one failure transition, then route the later matching terminal envelope to the drain. At 50 with the matching envelope already offered but not accepted, give **that same envelope** to failure routing, count one notification, one failure transition and one consumed terminal with zero future terminal required. With envelope accepted at 48, expire at 50 before complete body, or after validation at 49 before publication. Both give one unknown notification, no new CANCEL, no checked-code publication, and one owner of the same terminal and remaining storage. Repeated timer, delivery or connection-end events cannot notify again. Preserve the existing envelope checks and borrow boundary while checking each disposition. |
 | W5. Recovery and encoding | End the connection before a mutating reply, verify one state inquiry before assuming the effect and no automatic repeat of the mutation. For U/local unknown use the action declared by that synthetic row; for a checked published 19 observe no unknown-outcome action. A state inquiry can show current state without reconstructing the original reply. For each deadline outcome compare the common error encoder with the row's RESULT_ERROR arm for equal fields, including the largest legal body with that code's fixed text. Check the shared ErrorReplyBody bounds of 18,140 body, 18,156 with envelope and 18,160 framed bytes, and rejection above the bounds. An unrecognized test code displays its number and constant text without inferred recovery. |
 | W6. Handshake | On adapter, check a single exact client version and a byte-equal whole-set digest on the daemon. A different version or multi-version range yields VERSION_MISMATCH; matching version and different digest yields SCHEMA_MISMATCH. On the client verify daemon singleton range equal to its own version, matching chosen version and byte-equal reply digest. Vary each independently; on failed check no request is sent. Passing controls use intact version/digest on the same checked connection. A control endpoint with different whole-set digests and a shared version still negotiates normally, with diagnostic readout. |
@@ -1960,40 +1974,14 @@ record](../reviews/2026-11-21-m2a-62-local-ipc.md)). The items below
 were still open at its last round. A **blocker** (B) is a major:
 implementation (issue #95) must not start on the sections it names until
 it is closed by a reviewed change to this specification. An **open
-item** (M) is a minor, recorded and not gating. B1, B3, B4 and B6 to
+item** (M) is a minor, recorded and not gating. B3, B4 and B6 to
 B8 are in local-ipc-resources.md, 13.1; where they name a place in
 this part, that place is gated too.
 
-- **B2. The binding step when both deadlines have passed, and a binding
-  handler that must claim.** Parts: local-ipc.md, 5.4, point 6 and
-  5.6.2; local-ipc-resources.md, 5.6.4, rule 4.
-  Quoted from the review, without its label:
-
-  > Defect: The ordered checks correctly handle an expired request
-  > with a live handshake and a Pending slot. The state table still
-  > says to answer DeadlineExceeded for a passed request deadline
-  > even when the handshake deadline has also passed and the ordered
-  > check suppresses the result. The opening step also requires
-  > Pending, while a binding handler that changes state must claim
-  > under the general mutation rule.
-  >
-  > Consequence: The prose and table give different wire outcomes when
-  > both deadlines have passed. A binding handler that follows the
-  > commit-claim rule can report success from Claimed, a state the
-  > opening step cannot accept and has no failure branch for.
-  >
-  > Fix asked: Have the table use the ordered opening step's exact reply
-  > behavior. Specify whether binding checks remain read-only until the
-  > serialized opening step or how a claimed binding is arbitrated.
-  > Cover both expired deadlines and the chosen binding commit path in
-  > acceptance cases.
-
-  Closes with: the state table giving exactly the opening step's reply
-  in every case, and a decision on whether binding checks stay read-only
-  until the opening step or how a Claimed binding slot is arbitrated,
-  with acceptance cases for both.
-  Gated until then: 5.4, point 6, the `AwaitBinding` rows of 5.6.2, and
-  so the adapter endpoint.
+- **B2. Binding deadlines and the binding commit.** Closed in 5.4,
+  point 6, 5.6.1, point 3, 5.6.2 and local-ipc-resources.md, 5.6.4,
+  rule 4 (O2 to O5 and B1 to B7). See the opening cases and B8 to B14
+  in 10.5. B2's gate is lifted.
 
 - **B5. The secret gate in the ordered frame checks, and one predicate
   for the Windows prefix rule.** Parts: local-ipc.md, 5.4, points 9 and
@@ -2033,6 +2021,6 @@ this part, that place is gated too.
 Reviewed in five rounds on 2026-11-21 by two non-author families, and
 not converged: one seat passed and one did not. The rounds, every
 finding and the decision to stop are in [the review
-record](../reviews/2026-11-21-m2a-62-local-ipc.md). Open here: blockers
-B2 and B5 (13.1), and Q6; B1, B3 and B8 also name places in this
+record](../reviews/2026-11-21-m2a-62-local-ipc.md). Blocker B5 (13.1)
+and Q6 remain open here. B3, B4 and B8 also name places in this
 part. This specification stays `draft`.

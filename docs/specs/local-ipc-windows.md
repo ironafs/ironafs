@@ -92,6 +92,9 @@ Point 10 of the list that local-ipc.md, 5.2 starts:
 
       The [server transitions](local-ipc-resources.md#server-transitions),
       D1/D3/D4 and F5, use these same instance and handshake places.
+      For a connection that never opened, D2 retires the handshake
+      deadline at the first cutoff. Its handshake places stay held
+      until release, including through `Closing` and `Draining`.
 
       **Handoffs** `[OWN]`. Two counts are kept, both under the
       admission lock. **Live handles** is every instance from its
