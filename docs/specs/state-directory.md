@@ -579,7 +579,8 @@ The index cannot recreate any generation.
 2. **G17.** Start from a recovered table. Check the pending operation,
    including G21–G24 for reset, and that `h+1` fits. Under the writer
    reserve a durable audit intent before any durable effect. Obtain
-   G15's draw before any table write. Let `s=h+1`. Perform exactly
+   G15's draw only after that intent is admitted, and before any table
+   write. Let `s=h+1`. Perform exactly
    these steps. Each replacement requires a separate W1–W3. For
    W4, W7 and G21 use `D(R)` to install one complete evidence image
    R. Run `W(Ea,R)` then `W(Eb,R)` with identical bytes and stop

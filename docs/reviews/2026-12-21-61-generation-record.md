@@ -209,11 +209,31 @@ is the only later commit, and it is Markdown too.
 
 ## Whole-change read (step 8)
 
-**MISSING — PENDING.** Step 8 requires a fresh required-seat read of
-the whole candidate. The design history has three numbered change
-sets, including the owner-directed second evidence copy, and the
-change has completed two corrective rounds. The target base is
-`05b46b5415a3a195630829db13dfda3968367bd1`. The pull request head,
-candidate squash tree, files read by that seat and verdict remain
-pending. The draft stays gated until that read and the applicable
-merge checks are complete.
+**EXECUTED (2026-12-21).** Step 8 applies because the change completed
+two corrective rounds. A fresh `glm:glm-5.4` session (high, read-only
+GLM lane, uncalibrated on IronAFS) read the whole change. Its gate line
+confirmed the served model; it ran 46 turns and echoed its check code.
+A first launch of this read started without its brief and was stopped
+before any verdict. It does not count.
+
+- Pins: target base `05b46b5415a3a195630829db13dfda3968367bd1`, pull
+  request head `ec5d1825b5a0b1aadcff330db4274c1a46c36ad1`, candidate
+  squash tree `500b6e5cf68e75f637f732547d6f6bee39172967`.
+- Files read: the specification and this record in full; the README
+  diff; the ADR 0004 rules the specification quotes (S4, C27, C29, C40,
+  O9, O10, O32, O50, N2, N8, N11, N14, N26, N27) in part; seams §5.5 and
+  Q18, config-syntax §5.7, testing §5.2.7–5.2.8 and workflow §3 step 8
+  in part.
+- Verdict: PASS with one minor. G17 ordered the audit intent before
+  any durable effect and the draw before any table write, but did not
+  order the draw after the admitted intent, which T06 requires. Fixed
+  with the reviewer's wording: G17 now obtains the draw only after the
+  intent is admitted. Origin: pre-existing; kind: consistency between
+  parts.
+- The reader also noted, as already recorded above, that G02's
+  markerless bootstrap and M-1 are stated correctly.
+
+The fix changes one rule, so a fresh whole-change read follows on the
+new head. `main` moved to `82b566a0` after this read, by a change to
+the local IPC specifications only, which this change neither touches
+nor relies on.
