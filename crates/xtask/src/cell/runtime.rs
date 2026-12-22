@@ -306,10 +306,7 @@ fn after_kill(
         (Ok(()), _) | (Err(_), Ok(Some(_))) => failure,
         (Err(error), Ok(None) | Err(_)) => {
             let operation = "end the engine client, which may still run,";
-            Failure::AndTeardown {
-                failure: Box::new(failure),
-                teardown: Box::new(Failure::io(operation, Path::new(ENGINE))(error)),
-            }
+            failure.and_teardown(Failure::io(operation, Path::new(ENGINE))(error))
         }
     }
 }

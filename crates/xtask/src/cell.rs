@@ -162,6 +162,14 @@ impl Failure {
             error: error.to_string(),
         }
     }
+
+    /// This failure, with `teardown`, the one of the clean-up after it.
+    fn and_teardown(self, teardown: Self) -> Self {
+        Self::AndTeardown {
+            failure: Box::new(self),
+            teardown: Box::new(teardown),
+        }
+    }
 }
 
 impl fmt::Display for Failure {
@@ -313,10 +321,7 @@ fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Resul
     match (result, teardown) {
         (Ok(value), Ok(())) => Ok(value),
         (Err(failure), Ok(())) | (Ok(_), Err(failure)) => Err(failure),
-        (Err(failure), Err(teardown)) => Err(Failure::AndTeardown {
-            failure: Box::new(failure),
-            teardown: Box::new(teardown),
-        }),
+        (Err(failure), Err(teardown)) => Err(failure.and_teardown(teardown)),
     }
 }
 
