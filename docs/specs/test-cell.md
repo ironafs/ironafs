@@ -1,0 +1,342 @@
+<!-- SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com> -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# The disposable test cell
+
+Status: reviewed (2026-12-22). Raised in issue #269.
+
+Kind: behaviour. Class: S: it sets what the test cell may be trusted for.
+Implements ADR 0004, L40, point 1 (Working); section 12 quotes it. Read
+against `main` at `a38c34ae`. The command does not exist yet.
+
+The sections follow the reviewed design, not the order of the
+[template](template.md): the design was written and reviewed as one
+argument. The template's parts are here under other numbers: what it
+implements and its limits in 12, the specification in 3 to 7, security in 2
+and 8, tests in 11, sources in 13. It defines no bytes and decodes no peer
+input, so layout, caps, versions and arithmetic do not apply.
+
+**Evidence.** "Step N" is an entry in the [record of the bring-up
+measurement](../reviews/evidence/269/cell-bring-up.txt) at commit
+`b92611d3`: measured once, Ubuntu 24.04 x86_64, Docker 29.1.3. "First run,
+step N" is [the run before
+it](../reviews/evidence/269/cell-bring-up-first-run.txt), at commit
+`57443038`, on the same kind of machine. Both used main's installer. What
+neither shows is listed in §8.
+
+## 1. What it is for
+
+IronAFS needs a real AFS server to be tested against. One command,
+`cargo xtask cell smoke`, installs the pinned Debian 13 packages into a
+container image, starts a database server and a fileserver from it, asks
+them questions from a third container, and removes everything. It runs as
+one process. It has no option to keep, name, push or reuse a cell. The
+Kerberos server, a second fileserver, seeded volumes and replicas come later
+under #353, on the same rules.
+
+## 2. What could be harmed, and by whom
+
+| At risk | By what | What protects it |
+|---|---|---|
+| The test result | A wrong package version; a server that is not ready or answers wrongly; our own mistakes | Pinned hashes, the check of the finished image, a fixed start order, answers that only this run can give (§5) |
+| A developer's computer: files, credentials, home network | A bad package running as root; our clean-up removing the wrong thing | The command refuses to run there (§3); it removes only what it can prove it made (§6) |
+| The hosted runner and its read-only token | The same bad package | The runner is destroyed after the job. The token can only read a public repository. The job has no secret |
+| Later jobs | Anything left behind | The command caches, uploads and reuses nothing, and no workflow restores a cache. A bad package could still write to the hosted cache service (§10) |
+
+Someone who can already run code on the machine, or who controls its
+container engine, is outside this design. The host, the engine, the running
+builder and the pinned base image, with its tools and keyring, are trusted
+as they are.
+
+## 3. The boundary: a single-use machine
+
+The machine is the boundary, not the container. It is a Linux virtual
+machine that holds nothing of value and is destroyed afterwards. **To mark
+it,** root writes `/run/ironafs-cell-machine`, containing the kernel's boot
+id. On a hosted runner a job step writes it, only when `RUNNER_ENVIRONMENT`
+is `github-hosted`. On any other machine the script that creates the virtual
+machine writes it. `/run` is emptied at boot, so the mark dies with the
+boot.
+
+**Every cell command that uses the engine makes these checks, at one shared
+entry: `cell smoke` and today's `cell pin`.** The first five come before it
+writes a file or calls the engine. A refusal there leaves nothing behind.
+
+1. It was built for Linux. On macOS and Windows it refuses at once.
+2. The mark is a regular file, not a link, owned by root and writable only
+   by root. It holds this boot's id. Both ids must be well-formed UUIDs, so
+   two empty readings never match.
+3. It is not itself inside a container (`/.dockerenv`,
+   `/run/.containerenv`). A tool that replays hosted jobs on a laptop runs
+   them in a container that holds the laptop's engine socket.
+4. None of these variables is set: `DOCKER_HOST`, `DOCKER_CONTEXT`,
+   `DOCKER_CONFIG`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`,
+   `IRONAFS_CELL_ENGINE`. It never clears one and goes on. It uses Docker on
+   the local socket.
+5. It takes an exclusive lock on the mark and holds it until it exits:
+   `flock` on the file opened for reading, which needs no right to write it.
+
+Then it creates its private run directory with an empty engine
+configuration, and only now calls the engine:
+
+6. The version call names the server as Docker. This refuses Podman, also
+   behind a `docker` command; Podman was not measured. The name was not
+   recorded in the measurement (step 1 shows versions only), so PR 3 must
+   first record what Docker prints. A refusal removes the run directory.
+7. The builder container reports the same boot id as the host, before any
+   package is fetched. A container on the local engine does (steps 39 and
+   46). That a remote engine reports another one is expected, not measured.
+   By now the base image is pulled and the builder runs: a refusal removes
+   the builder and the run directory, and leaves the base image.
+
+**What this proves:** someone with root marked this machine during this
+boot, and the engine shares its kernel. **What it cannot prove:** that the
+machine is really disposable, holds no secret, has no login agent forwarded
+to it, or cannot reach a private network. Root can mark a laptop by hand.
+Some container tools leave neither of the two files of check 3. Leftovers of
+an earlier killed run on the same machine are not looked for: the machine is
+single-use. The checks stop accidents, not a determined owner.
+
+## 4. The flow
+
+1. Make checks 1 to 5 of §3. Draw a run id of 128 random bits. Create the
+   private run directory and make check 6.
+2. Pull the base image by its pinned digest, start the builder, and make
+   check 7.
+3. Run the existing installer: the dated snapshot's release must match its
+   pinned hash; every package must match its size in the signed index and
+   its pinned SHA-256; exactly those checked files are installed. The
+   installer no longer commits an image itself, as it does today from the
+   running builder, under a name.
+4. Stop the builder. Check that the engine reports it stopped:
+   `exited false 0` (step 41). Commit it, untagged, with the run id as a
+   label.
+5. Take the image id **from the commit's own output**, which is that id
+   alone (step 42). Check that the image with that id carries this run's
+   label (step 43). From here on the image is only ever named by that id,
+   with pulling disabled; it starts by it (step 45).
+6. Start a container from the id with no network, and check the installed
+   packages (§5).
+7. Create a private network with no route out. Start three containers on it
+   from the same id: database server, fileserver, client. Publish no port.
+   Overwrite the packaged cell settings in all three, so that no real cell's
+   name or address remains.
+8. Start the services and ask the questions of §5, in this order.
+   **Databases first:** in the database container, `bosserver`, then
+   `ptserver` and `vlserver`. **Then wait** until both answer with a version
+   and both coordinators, on ports 7002 and 7003, say "I am sync site" and
+   "Recovery state 1f"; the first alone is not enough, since it was already
+   said at recovery state 0 (step 76). **Only then the file servers:** in
+   the file container, `bosserver` and the file servers, with
+   `/vicepa/AlwaysAttach` in place. `bosserver` is started detached (steps
+   71 and 80), so its call returns at once.
+9. Remove what the run created (§6). Exit with success only if every check
+   and every removal succeeded. **After any failure** past the first created
+   object, the command prints the diagnostics of §7 and removes every object
+   made so far. If that fails too, both failures are reported.
+
+**Why the order matters.** A fileserver registers its address as it starts.
+When both containers' servers started together, that call failed and
+start-up also waited 30 seconds for the protection server (the fileserver's
+log: first run, step 102). `vos listaddrs` then printed nothing and exited
+with 0, in every set-up and both rounds (first run, steps 83, 93, 149, 159,
+212, 222, 275 and 285). With the databases ready first it showed the
+fileserver at the first try, three times out of three (steps 89, 157 and
+225). The order was the change between the runs that bears on this; it is
+the likely cause, not a proven one. Asking again helps when registration is
+slow. If it failed, the server retries at an interval that was not measured,
+and the run may reach its deadline.
+
+**Privileges.** Containers get the engine's defaults, and no option adds to
+them. All four servers started and answered with these (steps 71 to 93). The
+machine stays the boundary either way. **Keys.** There is none; a set-up
+with a key was not measured. The servers run in their documented
+no-authorization mode, and did so without a key (steps 71 to 93; the server
+directories held no key file, steps 105 and 107). Every container on the
+private network is then an administrator, and so is the host. That is
+acceptable only because both belong to the run.
+
+**Time limits.** Every engine call has a deadline enforced by the command on
+the host, never longer than what is left of the whole run. At the deadline
+the command ends the engine client and stops waiting, even if another
+process still holds its output open. The limit inside a container (steps 74
+to 93) stays as a second one: a stopped server gives no answer at all, not
+an error (step 111). Diagnostics and clean-up after the run have a limit of
+their own, so a run that used up its time is still cleaned up. Each
+container's main process ends by itself after 30 minutes, and the run's
+limit and the clean-up's together are shorter than that. As a guide, the
+databases were ready after 4.3 seconds, and from the first server's start to
+the last answer took about 8 (steps 71 to 93).
+
+## 5. What is checked, and when
+
+| When | Check | On failure |
+|---|---|---|
+| Before any package is fetched | The checks of §3 | Refuse; remove what was made |
+| Before install | Release hash, index signature, package sizes and hashes | Stop; nothing is installed |
+| Before commit | The builder is stopped (step 41) | Stop; no image |
+| After commit, before any service | In the committed image: each pinned package has exactly one row, with its pinned version and architecture and the status `install ok installed`; the base image's other packages are unchanged; nothing else is installed (steps 37 and 47: 78 packages, then 127) | Stop; no service starts |
+| Databases ready | `ptserver` and `vlserver` each answer with a non-empty `AFS version:` line, which is recorded; both coordinators are the sync site with recovery state 1f (steps 74 to 79) | Fail at the deadline; no file server starts |
+| File servers ready | `fileserver` and `volserver` answer the same way (steps 86 and 87); **the set of addresses in `vos listaddrs` is exactly this fileserver's** (step 89). An empty answer is asked again until the deadline | Fail at the deadline |
+| Right answers | The client creates a volume whose name was drawn at random for this run, on this fileserver. The database then lists that name, and its site line names this fileserver, by the container's own name or its address; the rest of that answer is not compared. The fileserver lists the volume too (steps 90 to 92). A second random name, never created, must be reported as absent: `VLDB: no such entry` and exit 255 (step 93) | Fail: a server answered wrongly |
+| End | The engine no longer knows any recorded id | Fail, and list what remains |
+
+The random name makes a stale or foreign server fail. The absent name makes
+a server that agrees with everything fail. A tool's exit status alone is
+never enough, as the empty `vos listaddrs` shows: its output must hold the
+expected values. An expected value is itself checked first: an address must
+parse as IPv4 and an engine id must be 64 hex digits, after `sha256:` for an
+image, so empty never equals empty. The package table, not a server's
+answer, proves the version.
+
+## 6. Ownership of everything created
+
+- These rules are `cell smoke`'s; `cell pin` still removes by name (#333).
+  Every container and network name contains the run id, and each of them and
+  the image, which has no name, carries it as a label. The random id means
+  two checkouts, or a reused process number, cannot share a name.
+- The process keeps the list: the name before an object is created, the id
+  once the engine returns it. The design relies on no copy on disk.
+- Removal is by engine id only. If there is no id, because creation failed
+  or was cut short, the object is looked up by its name and removed only if
+  its label holds this run's id. Otherwise it is reported and kept. A name
+  alone never allows a removal. The image has no name: if its commit is cut
+  short, one may stay that cannot be found, and the run fails and says so.
+- After removal, the engine is asked for each id and must answer that there
+  is no such object.
+- The base image is never removed. It is pinned by digest, so a copy left
+  behind is the same bytes. If the process is killed, its objects stay.
+  There is no recovery command: destroy the machine.
+
+## 7. What each run records
+
+Each entry is printed to the job log **as it completes**, so a run that is
+cut short still shows how far it came. First come the date, source revision,
+SHA-256 of the pin file, base image digest, snapshot date, operating system,
+kernel, architecture and engine version. Then come every installed package
+with version, architecture and SHA-256, and the image id. Then comes each
+question, its captured output, exit status and time, and the result of each
+removal.
+
+**On a failed run**, before anything is removed: each container's state and
+exit code, and the servers' logs. The first run's cause was visible only in
+such a log (first run, step 102). The logs of a container that has already
+stopped may be out of reach; its state and exit code then remain. The
+addresses shown belong to the run's own containers. The cell has no key, so
+none can be printed; servers with keys (#353) need their own rule first. A
+run used as evidence for a protocol fact has this record copied into the
+repository with the finding, because job logs expire.
+
+## 8. What is not claimed
+
+- That Debian's packages are honest. A package that matches its pinned hash
+  runs as root here, during install and afterwards.
+- That the committed image equals the sum of its packages. An install
+  script, or a process it leaves running, can write in the builder until the
+  builder stops. Only the package table is checked, and with the image's own
+  tools: that catches a mistake, not a hostile script.
+- That installation is isolated from the network, that the download cannot
+  fill the disk, or that odd paths and package-manager settings inside the
+  throwaway builder are confined.
+- That a container holds back a hostile server (the single-use machine does
+  that), or that the cell is safe to share, keep running, or expose.
+- **What was not measured:** servers with a key, and authentication; arm64;
+  Ubuntu 26.04; hosted runners; another Docker version, Podman or a remote
+  engine; the deadlines on engine calls; a real client, IronAFS's or any
+  other; reading or writing file contents; the checks of §3 and the command
+  itself; and servers on a machine that has a default route, because the
+  measurement removed it first. A venue on which the command has not passed
+  is MISSING.
+
+**Changing the pins.** The pull request shows the old and new snapshot date,
+release hash and image digests; the generated list and how it was
+reproduced; and which packages changed and why. A non-author family checks
+the hashes against the signed index. A different release, even if validly
+signed, is refused until its hash is reviewed.
+
+## 9. Protections dropped from the earlier design
+
+| Dropped | Why it is not needed here |
+|---|---|
+| Guarded run directory, `latest` lock and handoff journal | Nobody else uses the machine, and one process does everything. A private directory, one lock and a random id remain |
+| Separate trust file with approved signers | The exact release hash is pinned, so no other signed release is accepted anyway |
+| Exporting and matching the image across engine storage types | Only the id this run's own commit returned is started; nothing is looked up |
+| Disk quota during update; path and package-manager guards inside the builder | A full disk fails the job, and each file is still capped. The builder is thrown away, and what it installs is checked by hash |
+| Installing without a network, and a full file inventory of the image | The same packages run as root straight afterwards, so this would delay a bad package by a minute |
+
+## 10. When the parked work comes back
+
+Any one of these stops this design from being enough. The parked issue
+(#463) must be settled first:
+
+1. An image is kept, pushed, cached, or used by another run, or any workflow
+   in this repository restores a cache.
+2. The machine holds a secret or a token that can write.
+3. The machine is shared or long-lived, or a cell stays up after the command
+   ends.
+4. A package comes from outside the signed Debian snapshot.
+5. The macOS cell guard is built (ADR 0009, decision 5): it needs the
+   guarded directory, the `latest` lock and the handoff record.
+
+## 11. Cases that must fail, and the one that must pass
+
+| Case | Required result |
+|---|---|
+| No mark; mark from an earlier boot, or not a UUID; mark not owned by root, or a link; inside a container; macOS. Each for `cell smoke` and `cell pin` | Refused, and the test shows the engine was never called |
+| Any variable of check 4 set | Refused, engine never called |
+| The server is not Docker, or the builder reports another boot id | Refused before any package is fetched; what was made is gone |
+| Second run while one is active | Second refused; the first finishes |
+| Wrong package hash | Stops before install |
+| Wrong version, wrong architecture, second row, or half-installed status | Stops before any service starts |
+| Builder still running at commit | Stops; no image |
+| An older cell image is present under any name | Never started |
+| Object with our name but another label | Reported and kept |
+| An engine call hangs, or a process keeps its output open | Ends at the deadline, and still cleans up |
+| A failure at any step after the first object is created | Every object made so far is removed; a failed removal is reported beside the first failure |
+| Server never answers; a coordinator never reaches recovery state 1f; `vos listaddrs` stays empty with exit 0, or shows another address | Fails within the deadline, and still cleans up |
+| Server answers without a version or without the new volume, or claims the absent one exists; an expected address or id is empty | Fails |
+| A removal fails | The run fails, even if every answer was right |
+| **Clean run on a marked machine** | **Passes, with a full record and nothing left but the base image** |
+
+## 12. What this implements
+
+ADR 0004, L40 (**Working**), point 1:
+
+> 1. **Test cell:** a disposable Debian 13 fixture with OpenAFS 1.8.13.2
+>    (Debian package 1.8.13.2-1) file, volume and database services
+>    ([fileserver package](https://packages.debian.org/trixie/openafs-fileserver),
+>    [database package](https://packages.debian.org/trixie/openafs-dbserver))
+>    and MIT Kerberos 1.21.3 (package 1.21.3-5+deb13u1,
+>    [KDC package](https://packages.debian.org/trixie/krb5-kdc)). The image
+>    and exact package builds are pinned. Built and run under ADR 0001's
+>    test-tool rule.
+
+| Part of the point | Kept by | Shown by |
+|---|---|---|
+| Disposable | §3, §4 step 9, §6 | §11: the refusals, the clean-up cases and the clean run |
+| The file, volume and database services at that build | §4 steps 3 to 8, §5 | §11: wrong version, no version, the clean run |
+| "The image and exact package builds are pinned" | The base image by digest, every package by version and SHA-256 (§4 steps 2 and 3, §5). The finished image is built in the run and is not pinned: it is started only by the id its own commit returned | §11: wrong package hash, wrong version, an older image under any name |
+| MIT Kerberos | Not here: #353 (§1) | — |
+
+L40's points 2 to 6, and ADR 0004's O48, are not implemented here. Point 2's
+lasting guest needs #463 first (§10, trigger 3).
+
+Revisit if, from L40: "the maintained OpenAFS 1.8 line moves on (the fixture
+follows it, and the minimum tested patch level is published), or a layer's
+documented freshness bound changes." Also when any trigger of §10 fires.
+
+## 13. Sources
+
+| Id | Kind | Source, date, locator | Used in |
+|---|---|---|---|
+| T1 | OBSERVED | Bring-up measurement, 2026-12-22, commit `b92611d3`: Debian's OpenAFS 1.8.13.2-1 packages in containers, Ubuntu 24.04 x86_64, Docker 29.1.3, no real client. [Entries](../reviews/evidence/269/cell-bring-up.txt), [what was run](../reviews/evidence/269/README.md#bring-up-measurement-of-the-test-cell) | §3 to §5, §8 |
+| T2 | OBSERVED | The first run, 2026-12-22, commit `57443038`, same kind of machine. [Entries](../reviews/evidence/269/cell-bring-up-first-run.txt) | §4, §7 |
+| T3 | DECISION | [ADR 0004](../adr/0004-architecture-2-os-layers.md), L40, points 1 and 2 | §1, §12 |
+| T4 | DECISION | [ADR 0009](../adr/0009-bind-macos-cell-host-guard-to-directory-descriptors.md), decision 5 | §10 |
+| T5 | OWN | Everything else: the machine check, the order of the checks, ownership, the record, the limits. The reasons stand beside each | §2 to §11 |
+
+No other implementation's source was read for this.
+
+## 14. Review
+
+[Review record](../reviews/2026-12-22-269-test-cell-design.md).

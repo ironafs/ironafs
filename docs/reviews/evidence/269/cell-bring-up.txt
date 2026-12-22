@@ -1,0 +1,1606 @@
+SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Bring-up measurement of the test cell: the record that "step N" names.
+Entries copied from the complete record; README.md beside this file says
+which were left out and why. Addresses were replaced by the harness as it
+ran: db, fs and client are the run's own containers, other-N another
+address. <BOOT-ID> is one value throughout. Blanks at line ends are gone.
+Times are milliseconds since the start.
+
+=== note
+variant: none
+the machine:
+  | "Ubuntu 24.04.5 LTS", kernel 6.8.0-155-generic, x86_64
+  (no newline at the end)
+
+=== note
+variant: none
+version 1.8.13.2, where a server gives it alone, is shown as:
+  | other-1
+  (no newline at the end)
+
+=== step 1: engine version
+variant: none
+container: none
+try: 1
+command: docker version --format "client {{.Client.Version}}, server {{.Server.Version}}"
+started: 0
+took: 20
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | client 29.1.3, server 29.1.3
+stderr: empty
+
+=== step 2: engine settings
+variant: none
+container: none
+try: 1
+command: docker info --format "runtime {{.DefaultRuntime}}, storage {{.Driver}}, cgroup {{.CgroupVersion}}, {{.NCPU}} CPUs, {{.MemTotal}} bytes of memory, {{json .SecurityOptions}}"
+started: 20
+took: 20
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | runtime runc, storage overlayfs, cgroup 2, 2 CPUs, 4106088448 bytes of memory, ["name=apparmor","name=seccomp,profile=builtin","name=cgroupns"]
+stderr: empty
+
+=== step 37: packages in the base image
+variant: none
+container: a new one
+try: 1
+command: docker run --rm --pull=never --network none --label org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94 docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 timeout -k 5 20 dpkg-query -W -f "${Package}\\t${Version}\\t${Architecture}\\t${Status}\\n"
+started: 35250
+took: 290
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | apt	3.0.4	amd64	install ok installed
+  | base-files	13.8+deb13u7	amd64	install ok installed
+  | base-passwd	3.6.7	amd64	install ok installed
+  | bash	5.2.37-2+b10	amd64	install ok installed
+  | bsdutils	1:2.41.5-0+deb13u1	amd64	install ok installed
+  | coreutils	9.7-3	amd64	install ok installed
+  | dash	0.5.12-12	amd64	install ok installed
+  | debconf	1.5.91	all	install ok installed
+  | debian-archive-keyring	2025.1	all	install ok installed
+  | debianutils	5.23.2	amd64	install ok installed
+  | diffutils	1:3.10-4	amd64	install ok installed
+  | dpkg	1.22.22	amd64	install ok installed
+  | findutils	4.10.0-3	amd64	install ok installed
+  | gcc-14-base	14.2.0-19	amd64	install ok installed
+  | grep	3.11-4	amd64	install ok installed
+  | gzip	1.13-1+deb13u1	amd64	install ok installed
+  | hostname	3.25	amd64	install ok installed
+  | init-system-helpers	1.69~deb13u1	all	install ok installed
+  | libacl1	2.3.2-2+b1	amd64	install ok installed
+  | libapt-pkg7.0	3.0.4	amd64	install ok installed
+  | libattr1	1:2.5.2-3	amd64	install ok installed
+  | libaudit-common	1:4.0.2-2+deb13u1	all	install ok installed
+  | libaudit1	1:4.0.2-2+deb13u1	amd64	install ok installed
+  | libblkid1	2.41.5-0+deb13u1	amd64	install ok installed
+  | libbsd0	0.12.2-2	amd64	install ok installed
+  | libbz2-1.0	1.0.8-6	amd64	install ok installed
+  | libc-bin	2.41-12+deb13u4	amd64	install ok installed
+  | libc6	2.41-12+deb13u4	amd64	install ok installed
+  | libcap-ng0	0.8.5-4+b1	amd64	install ok installed
+  | libcap2	1:2.75-10+deb13u1+b3	amd64	install ok installed
+  | libcrypt1	1:4.4.38-1	amd64	install ok installed
+  | libdb5.3t64	5.3.28+dfsg2-9	amd64	install ok installed
+  | libdebconfclient0	0.280	amd64	install ok installed
+  | libgcc-s1	14.2.0-19	amd64	install ok installed
+  | libgmp10	2:6.3.0+dfsg-3	amd64	install ok installed
+  | libhogweed6t64	3.10.1-1	amd64	install ok installed
+  | liblastlog2-2	2.41.5-0+deb13u1	amd64	install ok installed
+  | liblz4-1	1.10.0-4	amd64	install ok installed
+  | liblzma5	5.8.1-1+deb13u2	amd64	install ok installed
+  | libmd0	1.1.0-2+b1	amd64	install ok installed
+  | libmount1	2.41.5-0+deb13u1	amd64	install ok installed
+  | libnettle8t64	3.10.1-1	amd64	install ok installed
+  | libpam-modules	1.7.0-5	amd64	install ok installed
+  | libpam-modules-bin	1.7.0-5	amd64	install ok installed
+  | libpam-runtime	1.7.0-5	all	install ok installed
+  | libpam0g	1.7.0-5	amd64	install ok installed
+  | libpcre2-8-0	10.46-1~deb13u3	amd64	install ok installed
+  | libseccomp2	2.6.0-2	amd64	install ok installed
+  | libselinux1	3.8.1-1	amd64	install ok installed
+  | libsemanage-common	3.8.1-1	all	install ok installed
+  | libsemanage2	3.8.1-1	amd64	install ok installed
+  | libsepol2	3.8.1-1	amd64	install ok installed
+  | libsmartcols1	2.41.5-0+deb13u1	amd64	install ok installed
+  | libsqlite3-0	3.46.1-7+deb13u2	amd64	install ok installed
+  | libssl3t64	3.5.7-1~deb13u3	amd64	install ok installed
+  | libstdc++6	14.2.0-19	amd64	install ok installed
+  | libsystemd0	257.13-1~deb13u1	amd64	install ok installed
+  | libtinfo6	6.5+20250216-2	amd64	install ok installed
+  | libudev1	257.13-1~deb13u1	amd64	install ok installed
+  | libuuid1	2.41.5-0+deb13u1	amd64	install ok installed
+  | libxxhash0	0.8.3-2	amd64	install ok installed
+  | libzstd1	1.5.7+dfsg-1	amd64	install ok installed
+  | login	1:4.16.0-2+really2.41.5-0+deb13u1	amd64	install ok installed
+  | login.defs	1:4.17.4-2	all	install ok installed
+  | mawk	other-708-1	amd64	install ok installed
+  | mount	2.41.5-0+deb13u1	amd64	install ok installed
+  | ncurses-base	6.5+20250216-2	all	install ok installed
+  | ncurses-bin	6.5+20250216-2	amd64	install ok installed
+  | openssl-provider-legacy	3.5.7-1~deb13u3	amd64	install ok installed
+  | passwd	1:4.17.4-2	amd64	install ok installed
+  | perl-base	5.40.1-6+deb13u1	amd64	install ok installed
+  | sed	4.9-2+deb13u1	amd64	install ok installed
+  | sqv	1.3.0-3+b2	amd64	install ok installed
+  | sysvinit-utils	3.14-4	amd64	install ok installed
+  | tar	1.35+dfsg-3.1	amd64	install ok installed
+  | tzdata	2026f-0+deb13u1	all	install ok installed
+  | util-linux	2.41.5-0+deb13u1	amd64	install ok installed
+  | zlib1g	1:1.3.dfsg+really1.3.1-1+b1	amd64	install ok installed
+stderr: empty
+
+=== step 38: find builder
+variant: none
+container: builder
+try: 1
+command: docker inspect -f "{{.Id}}" ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-builder
+started: 35540
+took: 10
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | 418c99d8c7caac0bc6f0ac459494fc3d00bd9e52339d4c80c7aa1a11d0d1025a
+stderr: empty
+
+=== step 39: boot id in the builder
+variant: none
+container: builder
+try: 1
+command: docker exec 418c99d8c7caac0bc6f0ac459494fc3d00bd9e52339d4c80c7aa1a11d0d1025a timeout -k 5 20 cat /proc/sys/kernel/random/boot_id
+started: 35550
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | <BOOT-ID>
+stderr: empty
+
+=== step 40: stop builder
+variant: none
+container: builder
+try: 1
+command: docker stop -t 5 418c99d8c7caac0bc6f0ac459494fc3d00bd9e52339d4c80c7aa1a11d0d1025a
+started: 35610
+took: 5110
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | 418c99d8c7caac0bc6f0ac459494fc3d00bd9e52339d4c80c7aa1a11d0d1025a
+stderr: empty
+
+=== step 41: builder's state
+variant: none
+container: builder
+try: 1
+command: docker inspect -f "{{.State.Status}} {{.State.Running}} {{.State.Pid}}" 418c99d8c7caac0bc6f0ac459494fc3d00bd9e52339d4c80c7aa1a11d0d1025a
+started: 40720
+took: 10
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | exited false 0
+stderr: empty
+
+=== step 42: commit the stopped builder
+variant: none
+container: builder
+try: 1
+command: docker commit --change "LABEL org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94" 418c99d8c7caac0bc6f0ac459494fc3d00bd9e52339d4c80c7aa1a11d0d1025a
+started: 40730
+took: 3750
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc
+stderr: empty
+
+=== step 43: image's id, labels and volumes
+variant: none
+container: none
+try: 1
+command: docker image inspect -f "{{json .}}" sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc
+started: 44480
+took: 30
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | {"Id":"sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc","RepoTags":[],"RepoDigests":[],"Created":"2026-12-22T07:59:31.241177225Z","Config":{"Env":["DEBIAN_FRONTEND=noninteractive","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],"Cmd":["sleep","infinity"],"Labels":{"org.ironafs.cell.run":"9fd1c2909334f434a7777b4e9cd61c94"}},"Architecture":"amd64","Os":"linux","Size":79267859,"RootFS":{"Type":"layers","Layers":["sha256:f487d0da9ce0cd3b17ddb89deff39644274b08f2ff71e321a9e0e476ec2d46fe","sha256:cce16cc463d8759066df20f18d76c418cfc19686c7c87be947a92b71105e53e3"]},"Metadata":{"LastTagTime":"2026-12-22T07:59:32.058498673Z"},"Descriptor":{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc","size":750}}
+stderr: empty
+
+=== step 44: find the saved image by its label
+variant: none
+container: none
+try: 1
+command: docker image ls -aq --no-trunc --filter label=org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94
+started: 44510
+took: 30
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc
+stderr: empty
+
+=== note
+variant: none
+the run's label on the saved image:
+  | in its settings: yes; found by the clean-up's search: yes
+
+=== step 45: start the image
+variant: none
+container: a new one
+try: 1
+command: docker run --rm --pull=never --network none --label org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94 sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc timeout -k 5 20 true
+started: 44540
+took: 330
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 46: boot id in the image
+variant: none
+container: a new one
+try: 1
+command: docker run --rm --pull=never --network none --label org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94 sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc timeout -k 5 20 cat /proc/sys/kernel/random/boot_id
+started: 44870
+took: 210
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | <BOOT-ID>
+stderr: empty
+
+=== step 47: packages in the image
+variant: none
+container: a new one
+try: 1
+command: docker run --rm --pull=never --network none --label org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94 sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc timeout -k 5 20 dpkg-query -W -f "${Package}\\t${Version}\\t${Architecture}\\t${Status}\\n"
+started: 45080
+took: 180
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | apt	3.0.4	amd64	install ok installed
+  | base-files	13.8+deb13u7	amd64	install ok installed
+  | base-passwd	3.6.7	amd64	install ok installed
+  | bash	5.2.37-2+b10	amd64	install ok installed
+  | bind9-host	1:9.20.26-1~deb13u1	amd64	install ok installed
+  | bind9-libs	1:9.20.26-1~deb13u1	amd64	install ok installed
+  | bsdutils	1:2.41.5-0+deb13u1	amd64	install ok installed
+  | coreutils	9.7-3	amd64	install ok installed
+  | dash	0.5.12-12	amd64	install ok installed
+  | debconf	1.5.91	all	install ok installed
+  | debian-archive-keyring	2025.1	all	install ok installed
+  | debianutils	5.23.2	amd64	install ok installed
+  | diffutils	1:3.10-4	amd64	install ok installed
+  | dpkg	1.22.22	amd64	install ok installed
+  | findutils	4.10.0-3	amd64	install ok installed
+  | gcc-14-base	14.2.0-19	amd64	install ok installed
+  | grep	3.11-4	amd64	install ok installed
+  | gzip	1.13-1+deb13u1	amd64	install ok installed
+  | hostname	3.25	amd64	install ok installed
+  | init-system-helpers	1.69~deb13u1	all	install ok installed
+  | krb5-admin-server	1.21.3-5+deb13u1	amd64	install ok installed
+  | krb5-config	2.7	all	install ok installed
+  | krb5-kdc	1.21.3-5+deb13u1	amd64	install ok installed
+  | krb5-user	1.21.3-5+deb13u1	amd64	install ok installed
+  | libacl1	2.3.2-2+b1	amd64	install ok installed
+  | libapt-pkg7.0	3.0.4	amd64	install ok installed
+  | libasn1-8t64-heimdal	7.8.git20221117.28daf24+dfsg-9+deb13u1	amd64	install ok installed
+  | libattr1	1:2.5.2-3	amd64	install ok installed
+  | libaudit-common	1:4.0.2-2+deb13u1	all	install ok installed
+  | libaudit1	1:4.0.2-2+deb13u1	amd64	install ok installed
+  | libblkid1	2.41.5-0+deb13u1	amd64	install ok installed
+  | libbsd0	0.12.2-2	amd64	install ok installed
+  | libbz2-1.0	1.0.8-6	amd64	install ok installed
+  | libc-bin	2.41-12+deb13u4	amd64	install ok installed
+  | libc6	2.41-12+deb13u4	amd64	install ok installed
+  | libcap-ng0	0.8.5-4+b1	amd64	install ok installed
+  | libcap2	1:2.75-10+deb13u1+b3	amd64	install ok installed
+  | libcom-err2	1.47.2-3+b12	amd64	install ok installed
+  | libcrypt1	1:4.4.38-1	amd64	install ok installed
+  | libdb5.3t64	5.3.28+dfsg2-9	amd64	install ok installed
+  | libdebconfclient0	0.280	amd64	install ok installed
+  | libev4t64	1:4.33-2.1+b1	amd64	install ok installed
+  | libfstrm0	0.6.1-1+b3	amd64	install ok installed
+  | libgcc-s1	14.2.0-19	amd64	install ok installed
+  | libgdbm-compat4t64	1.24-2	amd64	install ok installed
+  | libgdbm6t64	1.24-2	amd64	install ok installed
+  | libgmp10	2:6.3.0+dfsg-3	amd64	install ok installed
+  | libgssapi-krb5-2	1.21.3-5+deb13u1	amd64	install ok installed
+  | libgssrpc4t64	1.21.3-5+deb13u1	amd64	install ok installed
+  | libhcrypto5t64-heimdal	7.8.git20221117.28daf24+dfsg-9+deb13u1	amd64	install ok installed
+  | libheimbase1t64-heimdal	7.8.git20221117.28daf24+dfsg-9+deb13u1	amd64	install ok installed
+  | libhogweed6t64	3.10.1-1	amd64	install ok installed
+  | libhx509-5t64-heimdal	7.8.git20221117.28daf24+dfsg-9+deb13u1	amd64	install ok installed
+  | libidn2-0	2.3.8-2	amd64	install ok installed
+  | libjemalloc2	5.3.0-3	amd64	install ok installed
+  | libjson-c5	0.18+ds-1	amd64	install ok installed
+  | libk5crypto3	1.21.3-5+deb13u1	amd64	install ok installed
+  | libkadm5clnt-mit12	1.21.3-5+deb13u1	amd64	install ok installed
+  | libkadm5srv-mit12	1.21.3-5+deb13u1	amd64	install ok installed
+  | libkdb5-10t64	1.21.3-5+deb13u1	amd64	install ok installed
+  | libkeyutils1	1.6.3-6	amd64	install ok installed
+  | libkrb5-26t64-heimdal	7.8.git20221117.28daf24+dfsg-9+deb13u1	amd64	install ok installed
+  | libkrb5-3	1.21.3-5+deb13u1	amd64	install ok installed
+  | libkrb5support0	1.21.3-5+deb13u1	amd64	install ok installed
+  | liblastlog2-2	2.41.5-0+deb13u1	amd64	install ok installed
+  | liblmdb0	0.9.31-1+b2	amd64	install ok installed
+  | liblz4-1	1.10.0-4	amd64	install ok installed
+  | liblzma5	5.8.1-1+deb13u2	amd64	install ok installed
+  | libmaxminddb0	1.12.2-1	amd64	install ok installed
+  | libmd0	1.1.0-2+b1	amd64	install ok installed
+  | libmount1	2.41.5-0+deb13u1	amd64	install ok installed
+  | libncurses6	6.5+20250216-2	amd64	install ok installed
+  | libnettle8t64	3.10.1-1	amd64	install ok installed
+  | libnghttp2-14	1.64.0-1.1+deb13u1	amd64	install ok installed
+  | libpam-modules	1.7.0-5	amd64	install ok installed
+  | libpam-modules-bin	1.7.0-5	amd64	install ok installed
+  | libpam-runtime	1.7.0-5	all	install ok installed
+  | libpam0g	1.7.0-5	amd64	install ok installed
+  | libpcre2-8-0	10.46-1~deb13u3	amd64	install ok installed
+  | libperl5.40	5.40.1-6+deb13u1	amd64	install ok installed
+  | libprotobuf-c1	1.5.1-1	amd64	install ok installed
+  | libroken19t64-heimdal	7.8.git20221117.28daf24+dfsg-9+deb13u1	amd64	install ok installed
+  | libseccomp2	2.6.0-2	amd64	install ok installed
+  | libselinux1	3.8.1-1	amd64	install ok installed
+  | libsemanage-common	3.8.1-1	all	install ok installed
+  | libsemanage2	3.8.1-1	amd64	install ok installed
+  | libsepol2	3.8.1-1	amd64	install ok installed
+  | libsmartcols1	2.41.5-0+deb13u1	amd64	install ok installed
+  | libsqlite3-0	3.46.1-7+deb13u2	amd64	install ok installed
+  | libss2	1.47.2-3+b12	amd64	install ok installed
+  | libssl3t64	3.5.7-1~deb13u3	amd64	install ok installed
+  | libstdc++6	14.2.0-19	amd64	install ok installed
+  | libsystemd0	257.13-1~deb13u1	amd64	install ok installed
+  | libtinfo6	6.5+20250216-2	amd64	install ok installed
+  | libudev1	257.13-1~deb13u1	amd64	install ok installed
+  | libunistring5	1.3-2	amd64	install ok installed
+  | liburcu8t64	0.15.2-2	amd64	install ok installed
+  | libuuid1	2.41.5-0+deb13u1	amd64	install ok installed
+  | libuv1t64	1.50.0-2	amd64	install ok installed
+  | libverto-libev1t64	0.3.1-1.2+b2	amd64	install ok installed
+  | libverto1t64	0.3.1-1.2+b2	amd64	install ok installed
+  | libwind0t64-heimdal	7.8.git20221117.28daf24+dfsg-9+deb13u1	amd64	install ok installed
+  | libxml2	2.12.7+dfsg+really2.9.14-2.1+deb13u3	amd64	install ok installed
+  | libxxhash0	0.8.3-2	amd64	install ok installed
+  | libzstd1	1.5.7+dfsg-1	amd64	install ok installed
+  | login	1:4.16.0-2+really2.41.5-0+deb13u1	amd64	install ok installed
+  | login.defs	1:4.17.4-2	all	install ok installed
+  | mawk	other-708-1	amd64	install ok installed
+  | mount	2.41.5-0+deb13u1	amd64	install ok installed
+  | ncurses-base	6.5+20250216-2	all	install ok installed
+  | ncurses-bin	6.5+20250216-2	amd64	install ok installed
+  | openafs-client	1.8.13.2-1	amd64	install ok installed
+  | openafs-dbserver	1.8.13.2-1	amd64	install ok installed
+  | openafs-fileserver	1.8.13.2-1	amd64	install ok installed
+  | openafs-krb5	1.8.13.2-1	amd64	install ok installed
+  | openssl-provider-legacy	3.5.7-1~deb13u3	amd64	install ok installed
+  | passwd	1:4.17.4-2	amd64	install ok installed
+  | perl	5.40.1-6+deb13u1	amd64	install ok installed
+  | perl-base	5.40.1-6+deb13u1	amd64	install ok installed
+  | perl-modules-5.40	5.40.1-6+deb13u1	all	install ok installed
+  | sed	4.9-2+deb13u1	amd64	install ok installed
+  | sqv	1.3.0-3+b2	amd64	install ok installed
+  | sysvinit-utils	3.14-4	amd64	install ok installed
+  | tar	1.35+dfsg-3.1	amd64	install ok installed
+  | tzdata	2026f-0+deb13u1	all	install ok installed
+  | util-linux	2.41.5-0+deb13u1	amd64	install ok installed
+  | zlib1g	1:1.3.dfsg+really1.3.1-1+b1	amd64	install ok installed
+stderr: empty
+
+=== step 48: find programs
+variant: none
+container: a new one
+try: 1
+command: docker run --rm --pull=never --network none --label org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94 sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc timeout -k 5 20 sh -c "PATH=$PATH:/usr/lib/openafs\nfor name; do command -v \"$name\" || echo \"missing $name\"; done\n" sh bosserver bos ptserver vlserver fileserver volserver salvager rxdebug udebug vos timeout
+started: 45260
+took: 170
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | /usr/sbin/bosserver
+  | /usr/bin/bos
+  | /usr/lib/openafs/ptserver
+  | /usr/lib/openafs/vlserver
+  | /usr/lib/openafs/fileserver
+  | /usr/lib/openafs/volserver
+  | /usr/lib/openafs/salvager
+  | /usr/bin/rxdebug
+  | /usr/bin/udebug
+  | /usr/bin/vos
+  | /usr/bin/timeout
+stderr: empty
+
+=== step 49: remove container by id
+variant: none
+container: builder
+try: 1
+command: docker rm -f -v 418c99d8c7caac0bc6f0ac459494fc3d00bd9e52339d4c80c7aa1a11d0d1025a
+started: 45430
+took: 100
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | 418c99d8c7caac0bc6f0ac459494fc3d00bd9e52339d4c80c7aa1a11d0d1025a
+stderr: empty
+
+=== step 50: create network
+variant: default privileges and no key
+container: none
+try: 1
+command: docker network create --internal --label org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94 ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-0-net
+started: 45530
+took: 40
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | 0586d83ae233e17dd35816329e5041e9af5b10d37efb72569f3bdb0f04d0cad7
+stderr: empty
+
+=== step 51: start database container
+variant: default privileges and no key
+container: a new one
+try: 1
+command: docker run -d --pull=never --network 0586d83ae233e17dd35816329e5041e9af5b10d37efb72569f3bdb0f04d0cad7 --name ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-0-db --label org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94 sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc sleep 3600
+started: 45570
+took: 190
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | 84487f6b05bd3505188aeb8918050d57be5df7692e6bd89da8e45bbcd57b2e60
+stderr: empty
+
+=== step 52: start file container
+variant: default privileges and no key
+container: a new one
+try: 1
+command: docker run -d --pull=never --network 0586d83ae233e17dd35816329e5041e9af5b10d37efb72569f3bdb0f04d0cad7 --name ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-0-fs --label org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94 sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc sleep 3600
+started: 45760
+took: 150
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8
+stderr: empty
+
+=== step 53: start client container
+variant: default privileges and no key
+container: a new one
+try: 1
+command: docker run -d --pull=never --network 0586d83ae233e17dd35816329e5041e9af5b10d37efb72569f3bdb0f04d0cad7 --name ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-0-client --label org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94 sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc sleep 3600
+started: 45910
+took: 150
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71
+stderr: empty
+
+=== step 60: name the cell
+variant: default privileges and no key
+container: db
+try: 1
+command: docker exec 84487f6b05bd3505188aeb8918050d57be5df7692e6bd89da8e45bbcd57b2e60 timeout -k 5 20 sh -c "set -eu\nmkdir -p /etc/openafs/server\nfor dir in /etc/openafs /etc/openafs/server; do\n    rm -f -- \"$dir/ThisCell\" \"$dir/CellServDB\"\n    printf '%s\\n' \"$1\" > \"$dir/ThisCell\"\n    printf '>%s\\n%s #db\\n' \"$1\" \"$2\" > \"$dir/CellServDB\"\ndone\n" sh test.ironafs.invalid db
+started: 46270
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 61: name the cell
+variant: default privileges and no key
+container: fs
+try: 1
+command: docker exec aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8 timeout -k 5 20 sh -c "set -eu\nmkdir -p /etc/openafs/server\nfor dir in /etc/openafs /etc/openafs/server; do\n    rm -f -- \"$dir/ThisCell\" \"$dir/CellServDB\"\n    printf '%s\\n' \"$1\" > \"$dir/ThisCell\"\n    printf '>%s\\n%s #db\\n' \"$1\" \"$2\" > \"$dir/CellServDB\"\ndone\n" sh test.ironafs.invalid db
+started: 46330
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 62: name the cell
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 sh -c "set -eu\nmkdir -p /etc/openafs/server\nfor dir in /etc/openafs /etc/openafs/server; do\n    rm -f -- \"$dir/ThisCell\" \"$dir/CellServDB\"\n    printf '%s\\n' \"$1\" > \"$dir/ThisCell\"\n    printf '>%s\\n%s #db\\n' \"$1\" \"$2\" > \"$dir/CellServDB\"\ndone\n" sh test.ironafs.invalid db
+started: 46390
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 68: server directory
+variant: default privileges and no key
+container: db
+try: 1
+command: docker exec 84487f6b05bd3505188aeb8918050d57be5df7692e6bd89da8e45bbcd57b2e60 timeout -k 5 20 sh -c "ls -la /etc/openafs/server"
+started: 46450
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | total 20
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:59 .
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:59 ..
+  | -rw-r--r-- 1 root root   37 Dec 22 07:59 CellServDB
+  | -rw-r--r-- 1 root root   21 Dec 22 07:59 ThisCell
+stderr: empty
+
+=== step 69: server directory
+variant: default privileges and no key
+container: fs
+try: 1
+command: docker exec aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8 timeout -k 5 20 sh -c "ls -la /etc/openafs/server"
+started: 46510
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | total 20
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:59 .
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:59 ..
+  | -rw-r--r-- 1 root root   37 Dec 22 07:59 CellServDB
+  | -rw-r--r-- 1 root root   21 Dec 22 07:59 ThisCell
+stderr: empty
+
+=== step 70: prepare partition
+variant: default privileges and no key
+container: fs
+try: 1
+command: docker exec aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8 timeout -k 5 20 sh -c "mkdir -p /vicepa && touch /vicepa/AlwaysAttach"
+started: 46560
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 71: start bosserver
+variant: default privileges and no key
+container: db
+try: 1
+command: docker exec -d 84487f6b05bd3505188aeb8918050d57be5df7692e6bd89da8e45bbcd57b2e60 sh -c "exec \"$0\" -noauth -nofork >/tmp/bosserver.console 2>&1" /usr/sbin/bosserver
+started: 46620
+took: 50
+ended: exit 0
+time limit: none of its own
+input: none
+stdout: empty
+stderr: empty
+
+=== step 72: create ptserver
+variant: default privileges and no key
+container: db
+try: 1
+command: docker exec 84487f6b05bd3505188aeb8918050d57be5df7692e6bd89da8e45bbcd57b2e60 timeout -k 5 20 /usr/bin/bos create -server db -instance ptserver -type simple -cmd /usr/lib/openafs/ptserver -cell test.ironafs.invalid -noauth
+started: 46670
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 73: create vlserver
+variant: default privileges and no key
+container: db
+try: 1
+command: docker exec 84487f6b05bd3505188aeb8918050d57be5df7692e6bd89da8e45bbcd57b2e60 timeout -k 5 20 /usr/bin/bos create -server db -instance vlserver -type simple -cmd /usr/lib/openafs/vlserver -cell test.ironafs.invalid -noauth
+started: 46730
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 74: wait for ptserver
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/rxdebug db 7002 -version
+started: 46780
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Trying db (port 7002):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+stderr: empty
+
+=== step 75: wait for vlserver
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/rxdebug db 7003 -version
+started: 46840
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Trying db (port 7003):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+stderr: empty
+
+=== step 76: wait for ptserver's coordinator
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/udebug db 7002
+started: 46890
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Host's addresses are: db
+  | Host's db time is Tue Dec 22 07:59:34 2026
+  | Local time is Tue Dec 22 07:59:34 2026 (time differential 0 secs)
+  | Last yes vote for db was 0 secs ago (sync site);
+  | Last vote started 0 secs ago (at Tue Dec 22 07:59:34 2026)
+  | Local db version is 1.1
+  | I am sync site forever (1 server)
+  | Recovery state 0
+  | The last trans I handled was 1797926374.0
+  | Sync site's db version is 1.1
+  | 0 locked pages, 0 of them for write
+  | Last time a new db version was labelled was:
+  | 	 0 secs ago (at Tue Dec 22 07:59:34 2026)
+stderr: empty
+
+=== step 77: wait for ptserver's coordinator
+variant: default privileges and no key
+container: client
+try: 2
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/udebug db 7002
+started: 48950
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Host's addresses are: db
+  | Host's db time is Tue Dec 22 07:59:36 2026
+  | Local time is Tue Dec 22 07:59:36 2026 (time differential 0 secs)
+  | Last yes vote for db was 0 secs ago (sync site);
+  | Last vote started 0 secs ago (at Tue Dec 22 07:59:36 2026)
+  | Local db version is 1.1
+  | I am sync site forever (1 server)
+  | Recovery state 0
+  | The last trans I handled was 1797926374.0
+  | Sync site's db version is 1.1
+  | 0 locked pages, 0 of them for write
+  | Last time a new db version was labelled was:
+  | 	 2 secs ago (at Tue Dec 22 07:59:34 2026)
+stderr: empty
+
+=== step 78: wait for ptserver's coordinator
+variant: default privileges and no key
+container: client
+try: 3
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/udebug db 7002
+started: 51000
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Host's addresses are: db
+  | Host's db time is Tue Dec 22 07:59:38 2026
+  | Local time is Tue Dec 22 07:59:38 2026 (time differential 0 secs)
+  | Last yes vote for db was 0 secs ago (sync site);
+  | Last vote started 0 secs ago (at Tue Dec 22 07:59:38 2026)
+  | Local db version is 2.1
+  | I am sync site forever (1 server)
+  | Recovery state 1f
+  | The last trans I handled was 1797926374.0
+  | Sync site's db version is 2.1
+  | 0 locked pages, 0 of them for write
+  | Last time a new db version was labelled was:
+  | 	 4 secs ago (at Tue Dec 22 07:59:34 2026)
+stderr: empty
+
+=== step 79: wait for vlserver's coordinator
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/udebug db 7003
+started: 51060
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Host's addresses are: db
+  | Host's db time is Tue Dec 22 07:59:38 2026
+  | Local time is Tue Dec 22 07:59:38 2026 (time differential 0 secs)
+  | Last yes vote for db was 0 secs ago (sync site);
+  | Last vote started 0 secs ago (at Tue Dec 22 07:59:38 2026)
+  | Local db version is 2.1
+  | I am sync site forever (1 server)
+  | Recovery state 1f
+  | The last trans I handled was 1797926374.0
+  | Sync site's db version is 2.1
+  | 0 locked pages, 0 of them for write
+  | Last time a new db version was labelled was:
+  | 	 4 secs ago (at Tue Dec 22 07:59:34 2026)
+stderr: empty
+
+=== note
+variant: default privileges and no key
+the database servers before the file server:
+  | ready after 4340 ms
+
+=== step 80: start bosserver
+variant: default privileges and no key
+container: fs
+try: 1
+command: docker exec -d aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8 sh -c "exec \"$0\" -noauth -nofork >/tmp/bosserver.console 2>&1" /usr/sbin/bosserver
+started: 51120
+took: 50
+ended: exit 0
+time limit: none of its own
+input: none
+stdout: empty
+stderr: empty
+
+=== step 81: create fileserver
+variant: default privileges and no key
+container: fs
+try: 1
+command: docker exec aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8 timeout -k 5 20 /usr/bin/bos create -server fs -instance fs -type fs -cmd /usr/lib/openafs/fileserver /usr/lib/openafs/volserver /usr/lib/openafs/salvager -cell test.ironafs.invalid -noauth
+started: 51170
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 82: servers' processes
+variant: default privileges and no key
+container: db
+try: 1
+command: docker exec 84487f6b05bd3505188aeb8918050d57be5df7692e6bd89da8e45bbcd57b2e60 timeout -k 5 20 sh -c "grep -H . /proc/[0-9]*/comm"
+started: 51220
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | /proc/1/comm:sleep
+  | /proc/33/comm:bosserver
+  | /proc/46/comm:ptserver
+  | /proc/69/comm:vlserver
+  | /proc/90/comm:timeout
+  | /proc/96/comm:sh
+stderr: empty
+
+=== step 83: servers' processes
+variant: default privileges and no key
+container: fs
+try: 1
+command: docker exec aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8 timeout -k 5 20 sh -c "grep -H . /proc/[0-9]*/comm"
+started: 51280
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | /proc/1/comm:sleep
+  | /proc/42/comm:bosserver
+  | /proc/55/comm:fileserver
+  | /proc/56/comm:volserver
+  | /proc/75/comm:timeout
+  | /proc/80/comm:sh
+stderr: empty
+
+=== step 84: version of ptserver
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/rxdebug db 7002 -version
+started: 51330
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Trying db (port 7002):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+stderr: empty
+
+=== step 85: version of vlserver
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/rxdebug db 7003 -version
+started: 51390
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Trying db (port 7003):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+stderr: empty
+
+=== step 86: version of fileserver
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/rxdebug fs 7000 -version
+started: 51440
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Trying fs (port 7000):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+stderr: empty
+
+=== step 87: version of volserver
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/rxdebug fs 7005 -version
+started: 51490
+took: 3060
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Trying fs (port 7005):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+stderr: empty
+
+=== step 88: coordinator
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/udebug db 7003
+started: 54550
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Host's addresses are: db
+  | Host's db time is Tue Dec 22 07:59:42 2026
+  | Local time is Tue Dec 22 07:59:42 2026 (time differential 0 secs)
+  | Last yes vote for db was 0 secs ago (sync site);
+  | Last vote started 0 secs ago (at Tue Dec 22 07:59:42 2026)
+  | Local db version is 1797926374.3
+  | I am sync site forever (1 server)
+  | Recovery state 1f
+  | The last trans I handled was 1797926374.6
+  | Sync site's db version is 1797926374.3
+  | 0 locked pages, 0 of them for write
+  | Last time a new db version was labelled was:
+  | 	 8 secs ago (at Tue Dec 22 07:59:34 2026)
+stderr: empty
+
+=== step 89: fileserver's registration
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 54610
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | fs
+stderr: empty
+
+=== step 90: create volume
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/vos create fs a t.eb377b565e7700b8 -cell test.ironafs.invalid -noauth -noresolve
+started: 54670
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Volume 536870912 created on partition /vicepa of fs
+stderr: empty
+
+=== step 91: database's answer for the volume
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/vos examine t.eb377b565e7700b8 -cell test.ironafs.invalid -noauth -noresolve
+started: 54730
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | t.eb377b565e7700b8                536870912 RW          2 K  On-line
+  |     ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-0-fs.ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-0-net /vicepa
+  |     RWrite  536870912 ROnly          0 Backup          0
+  |     MaxQuota       5000 K
+  |     Creation    Tue Dec 22 07:59:42 2026
+  |     Copy        Tue Dec 22 07:59:42 2026
+  |     Backup      Never
+  |     Last Update Tue Dec 22 07:59:42 2026
+  |     0 accesses in the past day (i.e., vnode references)
+  |
+  |     RWrite: 536870912
+  |     number of sites -> 1
+  |        server fs partition /vicepa RW Site
+stderr: empty
+
+=== step 92: fileserver's answer for the volume
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/vos listvol fs a -cell test.ironafs.invalid -noauth -noresolve
+started: 54790
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Total number of volumes on server fs partition /vicepa: 1
+  | t.eb377b565e7700b8                536870912 RW          2 K On-line
+  |
+  | Total volumes onLine 1 ; Total volumes offLine 0 ; Total busy 0
+  |
+stderr: empty
+
+=== step 93: a volume never made
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/vos examine t.7a71eaa59230e3c3 -cell test.ironafs.invalid -noauth -noresolve
+started: 54840
+took: 50
+ended: exit 255
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr:
+  | VLDB: no such entry
+
+=== step 99: fileserver's registration
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 85160
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | fs
+stderr: empty
+
+=== step 100: database's answer for the volume
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/vos examine t.eb377b565e7700b8 -cell test.ironafs.invalid -noauth -noresolve
+started: 85210
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | t.eb377b565e7700b8                536870912 RW          2 K  On-line
+  |     ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-0-fs.ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-0-net /vicepa
+  |     RWrite  536870912 ROnly          0 Backup          0
+  |     MaxQuota       5000 K
+  |     Creation    Tue Dec 22 07:59:42 2026
+  |     Copy        Tue Dec 22 07:59:42 2026
+  |     Backup      Never
+  |     Last Update Tue Dec 22 07:59:42 2026
+  |     0 accesses in the past day (i.e., vnode references)
+  |
+  |     RWrite: 536870912
+  |     number of sites -> 1
+  |        server fs partition /vicepa RW Site
+stderr: empty
+
+=== step 101: fileserver's answer for the volume
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/vos listvol fs a -cell test.ironafs.invalid -noauth -noresolve
+started: 85270
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Total number of volumes on server fs partition /vicepa: 1
+  | t.eb377b565e7700b8                536870912 RW          2 K On-line
+  |
+  | Total volumes onLine 1 ; Total volumes offLine 0 ; Total busy 0
+  |
+stderr: empty
+
+=== step 102: a volume never made
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/vos examine t.7a71eaa59230e3c3 -cell test.ironafs.invalid -noauth -noresolve
+started: 85320
+took: 60
+ended: exit 255
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr:
+  | VLDB: no such entry
+
+=== step 105: server directory
+variant: default privileges and no key
+container: db
+try: 1
+command: docker exec 84487f6b05bd3505188aeb8918050d57be5df7692e6bd89da8e45bbcd57b2e60 timeout -k 5 20 sh -c "ls -la /etc/openafs/server"
+started: 85480
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | total 20
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:59 .
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:59 ..
+  | -rw-r--r-- 1 root root   37 Dec 22 07:59 CellServDB
+  | -rw-r--r-- 1 root root   21 Dec 22 07:59 ThisCell
+stderr: empty
+
+=== step 107: server directory
+variant: default privileges and no key
+container: fs
+try: 1
+command: docker exec aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8 timeout -k 5 20 sh -c "ls -la /etc/openafs/server"
+started: 85600
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | total 20
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:59 .
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:59 ..
+  | -rw-r--r-- 1 root root   37 Dec 22 07:59 CellServDB
+  | -rw-r--r-- 1 root root   21 Dec 22 07:59 ThisCell
+stderr: empty
+
+=== step 109: stop the fileserver
+variant: default privileges and no key
+container: fs
+try: 1
+command: docker stop -t 5 aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8
+started: 85720
+took: 5100
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8
+stderr: empty
+
+=== step 110: fileserver's state
+variant: default privileges and no key
+container: fs
+try: 1
+command: docker inspect -f "{{.State.Status}}" aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8
+started: 90820
+took: 20
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | exited
+stderr: empty
+
+=== step 111: version of the stopped fileserver
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/rxdebug fs 7000 -version
+started: 90840
+took: 20050
+ended: exit 124
+time limit: 20 s, reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 112: version of a running server
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71 timeout -k 5 20 /usr/bin/rxdebug db 7003 -version
+started: 110890
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Trying db (port 7003):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+stderr: empty
+
+=== step 115: remove container by id
+variant: default privileges and no key
+container: db
+try: 1
+command: docker rm -f -v 84487f6b05bd3505188aeb8918050d57be5df7692e6bd89da8e45bbcd57b2e60
+started: 110950
+took: 110
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | 84487f6b05bd3505188aeb8918050d57be5df7692e6bd89da8e45bbcd57b2e60
+stderr: empty
+
+=== step 116: remove container by id
+variant: default privileges and no key
+container: fs
+try: 1
+command: docker rm -f -v aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8
+started: 111060
+took: 20
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | aa183c235568806a09412bda36171762216f1d214bd6b11cf2d00fb43305d6e8
+stderr: empty
+
+=== step 117: remove container by id
+variant: default privileges and no key
+container: client
+try: 1
+command: docker rm -f -v 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71
+started: 111080
+took: 90
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | 2235b25de8f1963b85adae81e8fde657185e951886d7aa69ad20c6cbfea10f71
+stderr: empty
+
+=== step 118: remove network by id
+variant: default privileges and no key
+container: none
+try: 1
+command: docker network rm 0586d83ae233e17dd35816329e5041e9af5b10d37efb72569f3bdb0f04d0cad7
+started: 111170
+took: 50
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | 0586d83ae233e17dd35816329e5041e9af5b10d37efb72569f3bdb0f04d0cad7
+stderr: empty
+
+=== note
+variant: seccomp=unconfined and no key
+the database servers before the file server:
+  | ready after 4330 ms
+
+=== step 157: fileserver's registration
+variant: seccomp=unconfined and no key
+container: client
+try: 1
+command: docker exec b5fa78840679e8e25637e8ab71f01b3036e8fe56c75b7468d8a30b52a6073909 timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 120060
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | fs
+stderr: empty
+
+=== step 158: create volume
+variant: seccomp=unconfined and no key
+container: client
+try: 1
+command: docker exec b5fa78840679e8e25637e8ab71f01b3036e8fe56c75b7468d8a30b52a6073909 timeout -k 5 20 /usr/bin/vos create fs a t.eb377b565e7700b8 -cell test.ironafs.invalid -noauth -noresolve
+started: 120110
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Volume 536870912 created on partition /vicepa of fs
+stderr: empty
+
+=== step 159: database's answer for the volume
+variant: seccomp=unconfined and no key
+container: client
+try: 1
+command: docker exec b5fa78840679e8e25637e8ab71f01b3036e8fe56c75b7468d8a30b52a6073909 timeout -k 5 20 /usr/bin/vos examine t.eb377b565e7700b8 -cell test.ironafs.invalid -noauth -noresolve
+started: 120170
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | t.eb377b565e7700b8                536870912 RW          2 K  On-line
+  |     ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-1-fs.ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-1-net /vicepa
+  |     RWrite  536870912 ROnly          0 Backup          0
+  |     MaxQuota       5000 K
+  |     Creation    Tue Dec 22 08:00:47 2026
+  |     Copy        Tue Dec 22 08:00:47 2026
+  |     Backup      Never
+  |     Last Update Tue Dec 22 08:00:47 2026
+  |     0 accesses in the past day (i.e., vnode references)
+  |
+  |     RWrite: 536870912
+  |     number of sites -> 1
+  |        server fs partition /vicepa RW Site
+stderr: empty
+
+=== step 160: fileserver's answer for the volume
+variant: seccomp=unconfined and no key
+container: client
+try: 1
+command: docker exec b5fa78840679e8e25637e8ab71f01b3036e8fe56c75b7468d8a30b52a6073909 timeout -k 5 20 /usr/bin/vos listvol fs a -cell test.ironafs.invalid -noauth -noresolve
+started: 120230
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Total number of volumes on server fs partition /vicepa: 1
+  | t.eb377b565e7700b8                536870912 RW          2 K On-line
+  |
+  | Total volumes onLine 1 ; Total volumes offLine 0 ; Total busy 0
+  |
+stderr: empty
+
+=== step 161: a volume never made
+variant: seccomp=unconfined and no key
+container: client
+try: 1
+command: docker exec b5fa78840679e8e25637e8ab71f01b3036e8fe56c75b7468d8a30b52a6073909 timeout -k 5 20 /usr/bin/vos examine t.7a71eaa59230e3c3 -cell test.ironafs.invalid -noauth -noresolve
+started: 120280
+took: 60
+ended: exit 255
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr:
+  | VLDB: no such entry
+
+=== note
+variant: --privileged and no key
+the database servers before the file server:
+  | ready after 4320 ms
+
+=== step 225: fileserver's registration
+variant: --privileged and no key
+container: client
+try: 1
+command: docker exec be11b21213c0e148de9281cd7b7c61952d9276bbe6f35c10971ba22627dbac86 timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 185470
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | fs
+stderr: empty
+
+=== step 226: create volume
+variant: --privileged and no key
+container: client
+try: 1
+command: docker exec be11b21213c0e148de9281cd7b7c61952d9276bbe6f35c10971ba22627dbac86 timeout -k 5 20 /usr/bin/vos create fs a t.eb377b565e7700b8 -cell test.ironafs.invalid -noauth -noresolve
+started: 185530
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Volume 536870912 created on partition /vicepa of fs
+stderr: empty
+
+=== step 227: database's answer for the volume
+variant: --privileged and no key
+container: client
+try: 1
+command: docker exec be11b21213c0e148de9281cd7b7c61952d9276bbe6f35c10971ba22627dbac86 timeout -k 5 20 /usr/bin/vos examine t.eb377b565e7700b8 -cell test.ironafs.invalid -noauth -noresolve
+started: 185590
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | t.eb377b565e7700b8                536870912 RW          2 K  On-line
+  |     ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-2-fs.ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-2-net /vicepa
+  |     RWrite  536870912 ROnly          0 Backup          0
+  |     MaxQuota       5000 K
+  |     Creation    Tue Dec 22 08:01:53 2026
+  |     Copy        Tue Dec 22 08:01:53 2026
+  |     Backup      Never
+  |     Last Update Tue Dec 22 08:01:53 2026
+  |     0 accesses in the past day (i.e., vnode references)
+  |
+  |     RWrite: 536870912
+  |     number of sites -> 1
+  |        server fs partition /vicepa RW Site
+stderr: empty
+
+=== step 228: fileserver's answer for the volume
+variant: --privileged and no key
+container: client
+try: 1
+command: docker exec be11b21213c0e148de9281cd7b7c61952d9276bbe6f35c10971ba22627dbac86 timeout -k 5 20 /usr/bin/vos listvol fs a -cell test.ironafs.invalid -noauth -noresolve
+started: 185650
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | Total number of volumes on server fs partition /vicepa: 1
+  | t.eb377b565e7700b8                536870912 RW          2 K On-line
+  |
+  | Total volumes onLine 1 ; Total volumes offLine 0 ; Total busy 0
+  |
+stderr: empty
+
+=== step 229: a volume never made
+variant: --privileged and no key
+container: client
+try: 1
+command: docker exec be11b21213c0e148de9281cd7b7c61952d9276bbe6f35c10971ba22627dbac86 timeout -k 5 20 /usr/bin/vos examine t.7a71eaa59230e3c3 -cell test.ironafs.invalid -noauth -noresolve
+started: 185700
+took: 60
+ended: exit 255
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr:
+  | VLDB: no such entry
+
+=== step 255: list containers
+variant: none
+container: none
+try: 1
+command: docker ps -aq --no-trunc --filter label=org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94
+started: 242000
+took: 10
+ended: exit 0
+time limit: none of its own
+input: none
+stdout: empty
+stderr: empty
+
+=== step 256: list networks
+variant: none
+container: none
+try: 1
+command: docker network ls -q --no-trunc --filter label=org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94
+started: 242010
+took: 20
+ended: exit 0
+time limit: none of its own
+input: none
+stdout: empty
+stderr: empty
+
+=== step 257: list images
+variant: none
+container: none
+try: 1
+command: docker image ls -aq --no-trunc --filter label=org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94
+started: 242030
+took: 30
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc
+stderr: empty
+
+=== step 258: find builder
+variant: none
+container: builder
+try: 1
+command: docker inspect -f "{{.Id}}" ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-builder
+started: 242060
+took: 30
+ended: exit 1
+time limit: none of its own
+input: none
+stdout:
+  |
+stderr:
+  | error: no such object: ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-builder
+
+=== step 259: find installed image
+variant: none
+container: none
+try: 1
+command: docker image inspect -f "{{.Id}}" ironafs-cell:9fd1c2909334f434a7777b4e9cd61c94
+started: 242090
+took: 20
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | sha256:cf430547f113cf159ff2db2046053de7eea5969c6b23f2ecb083df2ac0b0b3c8
+stderr: empty
+
+=== step 260: remove image by id
+variant: none
+container: none
+try: 1
+command: docker rmi sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc
+started: 242110
+took: 20
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | Deleted: sha256:81f94982049cd137ba42b70d20f60193ebfe54138fca24eab7139ca4ce4a86bc
+stderr: empty
+
+=== step 261: remove image by id
+variant: none
+container: none
+try: 1
+command: docker rmi sha256:cf430547f113cf159ff2db2046053de7eea5969c6b23f2ecb083df2ac0b0b3c8
+started: 242130
+took: 200
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | Untagged: ironafs-cell:9fd1c2909334f434a7777b4e9cd61c94
+  | Deleted: sha256:cf430547f113cf159ff2db2046053de7eea5969c6b23f2ecb083df2ac0b0b3c8
+stderr: empty
+
+=== step 262: remove container
+variant: none
+container: builder
+try: 1
+command: docker rm -f ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-builder
+started: 242330
+took: 20
+ended: exit 0
+time limit: none of its own
+input: none
+stdout: empty
+stderr:
+  | Error response from daemon: No such container: ironafs-cell-9fd1c2909334f434a7777b4e9cd61c94-builder
+
+=== step 263: remove image
+variant: none
+container: none
+try: 1
+command: docker rmi ironafs-cell:9fd1c2909334f434a7777b4e9cd61c94
+started: 242350
+took: 10
+ended: exit 1
+time limit: none of its own
+input: none
+stdout: empty
+stderr:
+  | Error response from daemon: No such image: ironafs-cell:9fd1c2909334f434a7777b4e9cd61c94
+
+=== step 264: remove image
+variant: none
+container: none
+try: 1
+command: docker rmi docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+started: 242360
+took: 270
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | Untagged: debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+  | Deleted: sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+stderr: empty
+
+=== step 265: list containers
+variant: none
+container: none
+try: 1
+command: docker ps -aq --no-trunc --filter label=org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94
+started: 242630
+took: 20
+ended: exit 0
+time limit: none of its own
+input: none
+stdout: empty
+stderr: empty
+
+=== step 266: list networks
+variant: none
+container: none
+try: 1
+command: docker network ls -q --no-trunc --filter label=org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94
+started: 242650
+took: 10
+ended: exit 0
+time limit: none of its own
+input: none
+stdout: empty
+stderr: empty
+
+=== step 267: list images
+variant: none
+container: none
+try: 1
+command: docker image ls -aq --no-trunc --filter label=org.ironafs.cell.run=9fd1c2909334f434a7777b4e9cd61c94
+started: 242660
+took: 10
+ended: exit 0
+time limit: none of its own
+input: none
+stdout: empty
+stderr: empty
+
+=== note
+variant: none
+remaining containers of this run:
+  | 0 []
+  (no newline at the end)
+
+=== note
+variant: none
+remaining networks of this run:
+  | 0 []
+  (no newline at the end)
+
+=== note
+variant: none
+remaining images of this run:
+  | 0 []
+  (no newline at the end)

@@ -1026,9 +1026,16 @@ by nature.
    long campaign builds; that cost is accepted until a private place to
    keep it exists, because a carried corpus on hosted runners is readable
    by pull requests]`.
-7. **Third-party test servers** (O48, point 1) are pinned by image digest,
-   and the `xtask` command re-verifies the digest at every start, so a
-   replaced or poisoned image fails closed.
+7. **Third-party test servers** (O48, point 1) run from an image built in
+   the same run. Its base image is pinned by digest and pulled and started
+   only by that digest, which the container engine enforces. Every package
+   it adds is pinned by version and SHA-256. The `xtask` command checks the
+   package hashes before installing, checks the installed packages in the
+   committed image, and starts servers only by the image id that this run's
+   commit returned. The image is never kept, pushed, cached or used by
+   another run, and the command refuses a machine that is not marked as
+   single-use. A replaced base image or package therefore fails closed. A
+   pinned package that misbehaves while installing is not detected.
 8. **Build caches.** Warnings are denied in CI through Cargo's
    `CARGO_BUILD_WARNINGS=deny` (rule 6), never through compiler flags
    (`RUSTFLAGS`) added only in CI, so CI builds what a developer builds;
@@ -1254,7 +1261,8 @@ build each part (10.6). Each has its paired passing case.
 - `unclassified_failure_is_restricted`,
   `listed_test_panic_without_record_is_restricted`;
 - `fault_feature_absent_in_shipped_build`;
-- `server_image_digest_mismatch_fails`;
+- `server_package_hash_mismatch_fails`,
+  `server_from_other_image_id_fails`;
 - the `--self-test` of every new `xtask` command.
 
 ### 10.1 Golden vectors
