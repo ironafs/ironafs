@@ -74,6 +74,8 @@ which need the machine check, the lock, `cell smoke` and its services.
   container behind. Its output equals the committed `pins.txt` byte for byte. It
   makes every `package` line anew from the signed snapshot index; the base
   image, snapshot and certificate lines are its input.
+- EXECUTED, 2026-12-22: the check §8 asks of a non-author family when pins
+  change, "Signed index check" below. All 96 package lines match.
 - **No other command was run on a container engine.** Tests use a scripted
   engine, and for the deadlines ordinary child processes.
 
@@ -84,9 +86,7 @@ MISSING, each meant to fail closed:
 - what an engine does when its client is killed during a create or a commit;
 - `--platform` together with `--pull=never`;
 - the package listing's error output through `exec`;
-- the deadlines on a real engine;
-- the 96 pinned hashes against the live signed index. No review here made
-  that check, which §8 asks of a non-author family when pins change.
+- the deadlines on a real engine.
 
 **For later:** when `cell smoke` lands, a run's limit and its clean-up's
 together must stay under the 30 minutes its containers sleep. `cell pin`'s
@@ -109,6 +109,7 @@ code reviews at this pin, and stays on for its other seats
 | 3 | Fix round 2 | `gemini:gemini-4-neon-high`, high, Antigravity CLI | `cb697015..fef42f57` | PASS 0/0/0 (uncalibrated on IronAFS) |
 | 3 | Fix round 2, consistency | `codex:gpt-6.3-astra`, xhigh, codex CLI | same | PASS 0/0/1 (uncalibrated on IronAFS) |
 | 4 | Fix round 3, W4 only | `codex:gpt-6.3-astra`, xhigh, codex CLI | `fef42f57..6e0ef8cc` | PASS 0/0/0 (uncalibrated on IronAFS) |
+| Signed index | Package list and its comment only, below | `codex:gpt-6.3-astra`, xhigh, codex CLI | `pins.txt` at `8d2ce6cf`, the same bytes as at `6e0ef8cc` | PASS 0/0/0 (uncalibrated on IronAFS) |
 | Whole change | Fresh session, below | `glm:glm-5.3`, high, GLM lane | `fa028778..6e0ef8cc` | PASS 0/0/2 |
 
 ### Findings
@@ -154,6 +155,34 @@ After review round 3 no confirmed correctness finding is open. G3 is the one
 contract finding carried forward, to `cell smoke`. Review round 3's one finding came
 from fix round 2; round 4 found nothing. The kinds narrowed to a repeated test set-up.
 
+### Signed index check
+
+A fresh `gpt-6.3-astra` session wrote its own checker and ran it without
+network access. The controller had downloaded `InRelease` and both
+`Packages.xz` files of snapshot `20261120T023438Z`, and Debian's archive keys
+from `ftp-master.debian.org`, over HTTPS.
+
+- Signatures: three, all good, by the bookworm and trixie archive signing keys
+  and the trixie stable release key. The primary fingerprints end
+  `B7C5D7D6350947F8`, `225629DF75B188BD` and `762F67A0B2C39DE4`.
+- The verified release text has the pinned `snapshot-release` digest once one
+  final newline, which `gpgv` writes and the pinned form does not have, is
+  removed.
+- Both index files have the size and SHA-256 that text gives.
+- 96 of 96 package lines match on version, architecture, SHA-256 and file
+  name, the two shared ones in both indexes. The `ca-package` line matches
+  too.
+- Against the base, 82 package lines are added, none is removed or changed, and
+  no other line but the comment differs.
+- The comment: the counts, the exact versions and the pinning are true. The
+  index cannot show that the list is the full closure. That rests on the
+  `cell pin` run above.
+- The checker reported a changed hash, a changed version and a changed file
+  name, each planted in a copy.
+
+Limits: no independent source for the keys was used, and no package file was
+downloaded.
+
 ### Whole-change read
 
 Two fix rounds were completed, so a fresh `glm:glm-5.3` session (high, 114
@@ -175,7 +204,10 @@ turns) read the whole change ([workflow](../workflow.md) §3, step 8).
      ends as a missed deadline, not as a panic. Recorded: it fails closed,
      and the seat asked for no fix.
 
-This record is added after that head. The code is the bytes that were read.
+**Why the read still covers the final head.** Every commit after `6e0ef8cc`
+changes only this record, which ADR 0002 allows without a new review. The code,
+the tests, the package list and the target base are the bytes that were read.
+The final squash tree differs from the one above by this file alone.
 
 ## Consistency pass
 
