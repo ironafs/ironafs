@@ -2000,6 +2000,44 @@ pub(in crate::cell) fn dump_text(lines: &[String]) -> String {
         .fold(String::new(), |text, line| text + line + "\n")
 }
 
+/// Checks the property `name`: `parse` refuses a text of `good` lines, and
+/// names the line, once `spoil` has spoilt one of them in the way of
+/// `refusals` whose position it is given.
+pub(in crate::cell) fn refuses_a_spoilt_line<T: PartialEq + std::fmt::Debug>(
+    name: &str,
+    refusals: &[&'static str],
+    good: impl Fn(&mut Source) -> Vec<String>,
+    spoil: impl Fn(&mut Source, &str, usize) -> String,
+    parse: impl Fn(&'static str, &str) -> Result<T, Failure>,
+) {
+    let mut property = Property::new(name).require_label("after a good line", 64);
+    for label in refusals {
+        property = property.require_label(label, 10);
+    }
+    property.check(
+        |source| {
+            let mut lines = good(source);
+            let at = source.usize_in(0..=lines.len() - 1);
+            if at > 0 {
+                source.mark_label("after a good line");
+            }
+            let kind = source.usize_in(0..=refusals.len() - 1);
+            source.mark_label(refusals[kind]);
+            lines[at] = spoil(source, &lines[at], kind);
+            (lines, at + 1)
+        },
+        |(lines, line)| {
+            assert_eq!(
+                parse("m", &dump_text(lines)),
+                Err(Failure::UnexpectedOutput {
+                    step: "m",
+                    line: *line
+                })
+            );
+        },
+    );
+}
+
 #[test]
 fn check_apt_config_accepts_a_dump_that_keeps_every_check() {
     Property::new("check_apt_config: a dump that keeps every check is accepted")
@@ -2224,41 +2262,23 @@ const MEASURED_REFUSALS: [&str; 6] = [
 
 #[test]
 fn parse_measured_refuses_a_line_that_is_not_a_measurement() {
-    let mut property = Property::new("parse_measured: a line that is not a measurement is refused")
-        .require_label("after a good line", 64);
-    for label in MEASURED_REFUSALS {
-        property = property.require_label(label, 10);
-    }
-    property.check(
-        |source| {
-            let (_, mut lines) = measurements(source);
-            let at = source.usize_in(0..=lines.len() - 1);
-            if at > 0 {
-                source.mark_label("after a good line");
-            }
-            let (size, rest) = lines[at].split_once(' ').unwrap();
+    refuses_a_spoilt_line(
+        "parse_measured: a line that is not a measurement is refused",
+        &MEASURED_REFUSALS,
+        |source| measurements(source).1,
+        |_, line, kind| {
+            let (size, rest) = line.split_once(' ').unwrap();
             let (digest, path) = rest.split_once("  ").unwrap();
-            let kind = source.usize_in(0..=5);
-            source.mark_label(MEASURED_REFUSALS[kind]);
-            lines[at] = match kind {
+            match kind {
                 0 => format!("x{size} {digest}  {path}"),
                 1 => format!("-1 {digest}  {path}"),
                 2 => format!("{size} {}  {path}", digest.get(1..).unwrap()),
                 3 => format!("{size} g{}  {path}", digest.get(1..).unwrap()),
                 4 => format!("{size} {digest} {path}"),
                 _ => format!("{size} {digest}  /run/ironafs-cell-packages/"),
-            };
-            (lines, at + 1)
+            }
         },
-        |(lines, line)| {
-            assert_eq!(
-                parse_measured("m", &dump_text(lines)),
-                Err(Failure::UnexpectedOutput {
-                    step: "m",
-                    line: *line
-                })
-            );
-        },
+        parse_measured,
     );
 }
 

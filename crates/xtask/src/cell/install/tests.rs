@@ -15,7 +15,8 @@ use super::{
 };
 use crate::cell::archive::tests::{
     AMD64_PACKAGES, BASE as BASE_IMAGE, DUMP, TRUST_STEPS, amd64_index, dump_text,
-    fixture_definition, key_of, script_cold_start, script_trust, stopped_after,
+    fixture_definition, key_of, refuses_a_spoilt_line, script_cold_start, script_trust,
+    stopped_after,
 };
 #[cfg(unix)]
 use crate::cell::archive::tests::{run_script, scratch_with};
@@ -457,70 +458,56 @@ fn parse_dpkg_query_reads_back_every_row() {
 
 /// The ways [`parse_dpkg_query_refuses_a_line_without_four_fields`] spoils
 /// a line, in the order its generator picks them.
-const ROW_REFUSALS: [&str; 4] = [
+const ROW_REFUSALS: [&str; 5] = [
     "a missing field",
     "an empty field",
     "a fifth field",
+    "an empty fifth field",
     "a space for a tab",
 ];
 
 #[test]
 fn parse_dpkg_query_refuses_a_line_without_four_fields() {
-    let mut property = Property::new("parse_dpkg_query: a line without four fields is refused")
-        .require_label("after a good line", 64);
-    for label in ROW_REFUSALS {
-        property = property.require_label(label, 10);
-    }
-    property.check(
-        |source| {
-            let (_, mut lines) = table_rows(source);
-            let at = source.usize_in(0..=lines.len() - 1);
-            if at > 0 {
-                source.mark_label("after a good line");
-            }
-            let mut fields: Vec<&str> = lines[at].split('\t').collect();
+    refuses_a_spoilt_line(
+        "parse_dpkg_query: a line without four fields is refused",
+        &ROW_REFUSALS,
+        |source| table_rows(source).1,
+        |source, line, kind| {
+            let mut fields: Vec<&str> = line.split('\t').collect();
             let field = source.usize_in(0..=3);
-            let kind = source.usize_in(0..=3);
-            source.mark_label(ROW_REFUSALS[kind]);
-            lines[at] = match kind {
+            match kind {
                 0 => {
                     fields.remove(field);
-                    fields.join("\t")
                 }
-                1 => {
-                    fields[field] = "";
-                    fields.join("\t")
-                }
-                2 => fields.join("\t") + "\tx",
-                _ => lines[at].replacen('\t', " ", 1),
-            };
-            (lines, at + 1)
+                1 => fields[field] = "",
+                2 => fields.push("x"),
+                3 => fields.push(""),
+                _ => return line.replacen('\t', " ", 1),
+            }
+            fields.join("\t")
         },
-        |(lines, line)| {
-            assert_eq!(
-                parse_dpkg_query("q", &dump_text(lines)),
-                Err(Failure::UnexpectedOutput {
-                    step: "q",
-                    line: *line
-                })
-            );
-        },
+        parse_dpkg_query,
     );
 }
 
 /// Scripts the steps up to the download, a clean prepare against the
-/// fixture snapshot's amd64 index and the base listing, and the download's
-/// result `download`.
-fn script_until_download_with(run: &mut FakeRun, definition: &Definition, download: Ran) {
+/// fixture snapshot's amd64 index, the base listing's result `base` and the
+/// download's result `download`.
+fn script_until_download_with(
+    run: &mut FakeRun,
+    definition: &Definition,
+    base: Ran,
+    download: Ran,
+) {
     script_cold_start(run);
     script_trust(run, definition, Arch::Amd64);
-    run.script("list base packages", ok(BASE.as_bytes()));
+    run.script("list base packages", base);
     run.script("apt-get download", download);
 }
 
 /// Scripts the steps up to and including a clean download and its staging.
 fn script_until_download(run: &mut FakeRun, definition: &Definition) {
-    script_until_download_with(run, definition, ok(b""));
+    script_until_download_with(run, definition, ok(BASE.as_bytes()), ok(b""));
     run.script_ok(&["stage packages"]);
 }
 
@@ -889,28 +876,38 @@ fn install_trust_data_left_behind_stops_before_dpkg() {
 }
 
 #[test]
-fn install_listing_that_is_not_utf8_is_refused() {
-    // The base image's row and the image's differ in a byte that is not
-    // UTF-8, so neither may be read as a replacement character.
-    let spoilt = |byte: u8| ok(&[OK.as_bytes(), b"lib", &[byte], b"\t1\tall\tx\n"].concat());
-    let definition = fixture_definition();
-    let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
-    script_trust(&mut run, &definition, Arch::Amd64);
-    run.script("list base packages", spoilt(0xfe));
-    run.script("apt-get download", ok(b""));
-    run.script_ok(&["stage packages"]);
-    script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
-    run.script("list installed packages", spoilt(0xff));
-
-    assert_eq!(
-        install(&mut run, &definition, Arch::Amd64, &mut owned()),
-        Err(Failure::UnexpectedOutput {
-            step: "list base packages",
+fn install_listing_not_utf8_or_with_error_output_is_refused() {
+    let not_utf8 = ok(&[OK.as_bytes(), b"lib\xff\t1\tall\tx\n"].concat());
+    let warned = Ran {
+        stderr: b"dpkg-query: warning: first\nsecond\n".to_vec(),
+        ..ok(OK.as_bytes())
+    };
+    for step in ["list base packages", "list installed packages"] {
+        let unreadable = Failure::UnexpectedOutput {
+            step,
             line: OK.lines().count() + 1,
-        })
-    );
-    stopped_after(&run, "list base packages");
+        };
+        let printed = Failure::Stderr {
+            step,
+            line: "dpkg-query: warning: first".to_owned(),
+        };
+        for (listing, refusal) in [(&not_utf8, unreadable), (&warned, printed)] {
+            let definition = fixture_definition();
+            let mut run = FakeRun::strict();
+            if step == "list base packages" {
+                script_until_download_with(&mut run, &definition, listing.clone(), ok(b""));
+            } else {
+                script_until_download(&mut run, &definition);
+                script_clean_after_staging(&mut run, &definition, Some(step));
+                run.script(step, listing.clone());
+            }
+
+            let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+
+            assert_eq!(result, Err(refusal));
+            stopped_after(&run, step);
+        }
+    }
 }
 
 #[test]
@@ -1037,7 +1034,7 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
                 ok(text.as_bytes())
             };
             let mut run = FakeRun::strict();
-            script_until_download_with(&mut run, &definition, ran);
+            script_until_download_with(&mut run, &definition, ok(BASE.as_bytes()), ran);
 
             let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
@@ -1135,7 +1132,7 @@ fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
 fn install_download_holding_a_link_is_refused_before_measuring() {
     let definition = fixture_definition();
     let mut run = FakeRun::strict();
-    script_until_download_with(&mut run, &definition, ok(b""));
+    script_until_download_with(&mut run, &definition, ok(BASE.as_bytes()), ok(b""));
     run.script(
         "stage packages",
         ok(b"/var/cache/cell/krb5-kdc_1.21.3-5+deb13u1_amd64.deb\n"),
