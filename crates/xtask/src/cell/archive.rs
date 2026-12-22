@@ -884,12 +884,19 @@ fn platform_line(stdout: &[u8]) -> Option<&str> {
 }
 
 /// The pinned base image for `arch`, by its platform digest, and the
-/// platform's name.
+/// platform's name, once the engine holds the image: one it does not hold
+/// is pulled, after `before_pull` is given its reference.
 ///
 /// # Errors
 ///
-/// Returns [`Failure::Definition`] if `arch` has no platform pin.
-fn base_image(def: &Definition, arch: Arch) -> Result<(String, String), Failure> {
+/// Returns [`Failure::Definition`] if `arch` has no platform pin, before
+/// any step runs, and the failure of the probe, `before_pull` or the pull.
+fn held_base_image(
+    run: &mut impl Run,
+    def: &Definition,
+    arch: Arch,
+    before_pull: impl FnOnce(&str) -> Result<(), Failure>,
+) -> Result<(String, String), Failure> {
     let digest = def
         .image
         .platforms
@@ -901,19 +908,14 @@ fn base_image(def: &Definition, arch: Arch) -> Result<(String, String), Failure>
                 arch: arch.debian(),
             }])
         })?;
-    Ok((
-        format!("{}@sha256:{digest}", def.image.repository),
-        format!("linux/{}", arch.debian()),
-    ))
-}
-
-/// Pulls the base image `image` for `platform`.
-fn pull(run: &mut impl Run, image: &str, platform: &str) -> Result<(), Failure> {
-    run_step(
-        run,
-        &Step::new("pull image", ["pull", "--platform", platform, image]),
-    )
-    .map(|_| ())
+    let image = format!("{}@sha256:{digest}", def.image.repository);
+    let platform = format!("linux/{}", arch.debian());
+    if base_presence(run, &image, &platform)? == Presence::Absent {
+        before_pull(&image)?;
+        let pull = ["pull", "--platform", &platform, &image];
+        run_step(run, &Step::new("pull image", pull))?;
+    }
+    Ok((image, platform))
 }
 
 /// The setting with which a builder starts: packages ask no question.
@@ -934,10 +936,7 @@ pub(super) fn prepare_owned(
     arch: Arch,
     owned: &mut Owned,
 ) -> Result<(String, Index), Failure> {
-    let (image, platform) = base_image(def, arch)?;
-    if base_presence(run, &image, &platform)? == Presence::Absent {
-        pull(run, &image, &platform)?;
-    }
+    let (image, platform) = held_base_image(run, def, arch, |_| Ok(()))?;
     let options = ["--platform", &platform, "-e", NONINTERACTIVE];
     let builder = owned.container(run, "start builder", "builder", &options, &image)?;
     let index = trusted_index(run, def, arch, &builder)?;
@@ -969,11 +968,9 @@ pub(crate) fn prepare(
     state: &mut State<impl Staging>,
     container: &str,
 ) -> Result<Index, Failure> {
-    let (image, platform) = base_image(def, arch)?;
-    if base_presence(run, &image, &platform)? == Presence::Absent {
-        state.record(dir, Object::Pulled(image.clone()))?;
-        pull(run, &image, &platform)?;
-    }
+    let (image, platform) = held_base_image(run, def, arch, |image| {
+        state.record(dir, Object::Pulled(image.to_owned()))
+    })?;
     state.record(dir, Object::Container(container.to_owned()))?;
     run_step(
         run,

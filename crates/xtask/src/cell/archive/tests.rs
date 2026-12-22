@@ -401,7 +401,7 @@ fn script_committed_trust(run: &mut FakeRun) {
 }
 
 /// The committed amd64 base image, by its platform digest.
-const BASE: &str = "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
+pub(in crate::cell) const BASE: &str = "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
 
 const BUILDER: &str = "ironafs-cell-r1-builder";
 
@@ -825,7 +825,7 @@ fn prepare_with(name: &str, results: Vec<(&'static str, Ran)>) -> (FakeRun, Resu
 
 /// The steps run after `last`, which must have run.
 #[track_caller]
-fn stopped_after(run: &FakeRun, last: &str) {
+pub(in crate::cell) fn stopped_after(run: &FakeRun, last: &str) {
     assert_eq!(run.names().last(), Some(&last), "{:?}", run.names());
 }
 
@@ -1994,7 +1994,7 @@ fn accepted_dump(source: &mut Source) -> Vec<String> {
     shuffled(source, lines)
 }
 
-fn dump_text(lines: &[String]) -> String {
+pub(in crate::cell) fn dump_text(lines: &[String]) -> String {
     lines
         .iter()
         .fold(String::new(), |text, line| text + line + "\n")

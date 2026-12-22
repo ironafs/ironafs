@@ -114,7 +114,8 @@ pub(crate) enum Failure {
     /// did not record whether the image was already there, so teardown
     /// keeps it.
     OwnerUnknown(String),
-    /// The installed packages' bytes or versions differ from the pins.
+    /// The downloads, the builder or the package table are not what the pins
+    /// and the base image require.
     Install(Vec<InstallViolation>),
     /// A step printed more than its limit on one of its streams.
     OutputLimit { step: &'static str, limit: usize },
@@ -244,7 +245,7 @@ impl fmt::Display for Failure {
             Self::Install(violations) => {
                 write!(
                     formatter,
-                    "the install differs from the pins in {} ways:",
+                    "the install differs from the pins or the base image in {} ways:",
                     violations.len()
                 )?;
                 violations

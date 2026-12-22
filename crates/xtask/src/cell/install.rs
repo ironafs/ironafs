@@ -31,12 +31,13 @@ use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin};
 use super::index::Index;
 use super::owned::Owned;
-use super::runtime::{Run, Step, run_step};
+use super::runtime::{Run, Step, checked_output, run_step};
 
 #[cfg(test)]
 mod tests;
 
-/// One way the installed bytes or versions differ from the pins.
+/// One way the downloads, the builder or the image differ from the pins, or
+/// the image from its base.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum InstallViolation {
     HashMismatch {
@@ -349,8 +350,9 @@ pub(crate) fn parse_dpkg_query(step: &'static str, text: &str) -> Result<Vec<Row
 ///
 /// # Errors
 ///
-/// Returns the step's failure, or [`Failure::UnexpectedOutput`] naming
-/// `step` for a line of the listing that is not a [`Row`].
+/// Returns the step's failure ([`checked_output`]), or
+/// [`Failure::UnexpectedOutput`] naming `step` for a line of the listing
+/// that is not a [`Row`].
 fn list_packages(
     run: &mut impl Run,
     step: &'static str,
@@ -360,7 +362,7 @@ fn list_packages(
         step,
         ["exec", container, "dpkg-query", "-W", "-f", QUERY_FORMAT],
     );
-    parse_dpkg_query(step, &run_step(run, &query)?)
+    parse_dpkg_query(step, &checked_output(run, &query)?)
 }
 
 /// Looks each pin up in the signed index, by its name, version and the
