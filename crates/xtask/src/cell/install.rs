@@ -27,7 +27,7 @@ use super::archive::{
     prepare_owned, require_apt_config, require_sources, stage,
 };
 use super::ca;
-use super::definition::{Arch, Definition, Digest, PackagePin};
+use super::definition::{Arch, Definition, Digest, PackagePin, is_word};
 use super::index::Index;
 use super::owned::Owned;
 use super::runtime::{Run, Step, checked_output, run_bytes, run_step};
@@ -333,18 +333,21 @@ impl fmt::Display for Row {
 /// not a [`Row`]'s four fields, each with text and all of it plain
 /// ([`is_plain`]).
 pub(crate) fn parse_dpkg_query(step: &'static str, text: &str) -> Result<Vec<Row>, Failure> {
-    let plain = |field: &&str| !field.is_empty() && field.chars().all(is_plain);
     text.split_terminator('\n')
         .enumerate()
         .map(|(index, line)| {
             let fields: Vec<&str> = line.split('\t').collect();
             match fields.as_slice() {
-                [package, version, arch, status] if fields.iter().all(plain) => Ok(Row {
-                    package: (*package).to_owned(),
-                    version: (*version).to_owned(),
-                    arch: (*arch).to_owned(),
-                    status: (*status).to_owned(),
-                }),
+                [package, version, arch, status]
+                    if fields.iter().all(|field| is_word(field, is_plain)) =>
+                {
+                    Ok(Row {
+                        package: (*package).to_owned(),
+                        version: (*version).to_owned(),
+                        arch: (*arch).to_owned(),
+                        status: (*status).to_owned(),
+                    })
+                }
                 _ => Err(Failure::UnexpectedOutput {
                     step,
                     line: index + 1,

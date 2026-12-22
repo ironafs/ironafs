@@ -627,6 +627,27 @@ fn install_commits_the_stopped_builder_after_every_check_and_reads_the_images_ow
     );
 }
 
+/// Requires an install whose steps before `step` are clean, and whose step
+/// `step`, the base listing or one after the staging, gives `ran`, to stop
+/// there with `expected`.
+#[track_caller]
+fn install_stops_at(step: &'static str, ran: Ran, expected: Failure) {
+    let definition = fixture_definition();
+    let mut run = FakeRun::strict();
+    if step == "list base packages" {
+        script_until_download_with(&mut run, &definition, ran, ok(b""));
+    } else {
+        script_until_download(&mut run, &definition);
+        script_clean_after_staging(&mut run, &definition, Some(step));
+        run.script(step, ran);
+    }
+
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+
+    assert_eq!(result, Err(expected));
+    stopped_after(&run, step);
+}
+
 #[test]
 fn install_builder_not_shown_as_stopped_commits_nothing() {
     for state in [
@@ -636,16 +657,8 @@ fn install_builder_not_shown_as_stopped_commits_nothing() {
         "dead false 0",
         "",
     ] {
-        let definition = fixture_definition();
-        let mut run = FakeRun::strict();
-        script_until_download(&mut run, &definition);
-        script_clean_after_staging(&mut run, &definition, Some("builder's state"));
-        run.script("builder's state", created(state));
-
-        let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
-
-        assert_eq!(result, Err(Failure::NotStopped(state.to_owned())));
-        stopped_after(&run, "builder's state");
+        let expected = Failure::NotStopped(state.to_owned());
+        install_stops_at("builder's state", created(state), expected);
     }
 }
 
@@ -659,22 +672,8 @@ fn install_builder_state_that_is_not_one_plain_line_is_refused() {
         "exited \u{202e}false 0\n".as_bytes(),
         b"exited \xff 0\n",
     ] {
-        let definition = fixture_definition();
-        let mut run = FakeRun::strict();
-        script_until_download(&mut run, &definition);
-        script_clean_after_staging(&mut run, &definition, Some("builder's state"));
-        run.script("builder's state", ok(state));
-
-        let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
-
-        assert_eq!(
-            result,
-            Err(Failure::UnexpectedOutput {
-                step: "builder's state",
-                line: 1,
-            })
-        );
-        stopped_after(&run, "builder's state");
+        let step = "builder's state";
+        install_stops_at(step, ok(state), Failure::UnexpectedOutput { step, line: 1 });
     }
 }
 
@@ -686,20 +685,7 @@ fn install_listing_or_state_over_its_limit_stops_there() {
         ("list installed packages", 256 << 10),
     ] {
         let long = ok(&vec![b'x'; limit + 1]);
-        let definition = fixture_definition();
-        let mut run = FakeRun::strict();
-        if step == "list base packages" {
-            script_until_download_with(&mut run, &definition, long, ok(b""));
-        } else {
-            script_until_download(&mut run, &definition);
-            script_clean_after_staging(&mut run, &definition, Some(step));
-            run.script(step, long);
-        }
-
-        let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
-
-        assert_eq!(result, Err(Failure::OutputLimit { step, limit }));
-        stopped_after(&run, step);
+        install_stops_at(step, long, Failure::OutputLimit { step, limit });
     }
 }
 
@@ -956,20 +942,7 @@ fn install_listing_not_utf8_or_with_error_output_is_refused() {
             line: "dpkg-query: warning: first".to_owned(),
         };
         for (listing, refusal) in [(&not_utf8, unreadable), (&warned, printed)] {
-            let definition = fixture_definition();
-            let mut run = FakeRun::strict();
-            if step == "list base packages" {
-                script_until_download_with(&mut run, &definition, listing.clone(), ok(b""));
-            } else {
-                script_until_download(&mut run, &definition);
-                script_clean_after_staging(&mut run, &definition, Some(step));
-                run.script(step, listing.clone());
-            }
-
-            let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
-
-            assert_eq!(result, Err(refusal));
-            stopped_after(&run, step);
+            install_stops_at(step, listing.clone(), refusal);
         }
     }
 }
