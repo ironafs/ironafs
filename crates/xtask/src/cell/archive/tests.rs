@@ -23,6 +23,7 @@ use crate::cell::ca::CaError;
 use crate::cell::definition::{Arch, Definition, Digest, parse};
 use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
+use crate::cell::owned::{self, tests::created};
 use crate::cell::runtime::tests::{
     FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir, short_pins,
 };
@@ -264,10 +265,11 @@ pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'sta
 }
 
 /// Scripts a builder's start from a base image the engine does not hold:
-/// the probe finds none, and the pull and the start succeed.
+/// the probe finds none, the pull succeeds, and the start returns an id.
 pub(in crate::cell) fn script_cold_start(run: &mut FakeRun) {
     run.script("inspect base image", no_such_image());
-    run.script_ok(&["pull image", "start builder"]);
+    run.script_ok(&["pull image"]);
+    run.script("start builder", created(owned::tests::BUILDER));
 }
 
 /// Scripts `results` and measures the release and the index with

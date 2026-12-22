@@ -5,13 +5,19 @@
 //! through the signature-checked archive, checked against their pinned
 //! hashes, the sizes the signed index lists, and their pinned versions,
 //! installed with `dpkg` from those checked local files once the apt
-//! sources are removed, and committed to a run-local image.
+//! sources are removed, and committed from the stopped builder to an image
+//! with no name, whose package table is then checked.
 //!
 //! The install is not isolated from the network: removing the sources
 //! leaves apt nothing to fetch from, but the packages' maintainer scripts
-//! run with the builder's network. Isolating the install is not done
-//! yet. The checks before the commit read the running builder, not the
-//! committed image.
+//! run with the builder's network. The checks of the sources and of apt's
+//! configuration read the running builder, not the committed image. The
+//! package table is read with the image's own tools: that catches a
+//! mistake, not a hostile script (test cell specification, section 8).
+//!
+//! The steps cited are those of
+//! `docs/reviews/evidence/269/cell-bring-up.txt`, recorded with Docker
+//! 29.1.3.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -19,14 +25,13 @@ use std::fmt;
 use super::Failure;
 use super::archive::{
     CELL_SOURCES, Measured, apt_lists, check_apt, every_entry, fresh_download_dir, measure_staged,
-    prepare, require_apt_config, require_sources, stage,
+    prepare_owned, require_apt_config, require_sources, stage,
 };
 use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin};
 use super::index::Index;
+use super::owned::Owned;
 use super::runtime::{Run, Step, run_step};
-use super::state::{Object, RunDir, State};
-use crate::files::Staging;
 
 #[cfg(test)]
 mod tests;
@@ -70,18 +75,22 @@ pub(crate) enum InstallViolation {
     Unexpected {
         file: String,
     },
-    VersionMismatch {
-        package: String,
-        expected: String,
-        found: String,
+    /// The pin has a row that is not the one it must have.
+    WrongRow {
+        expected: Row,
+        found: Row,
     },
     NotInstalled {
         package: String,
     },
-    Unpinned {
+    /// The pin has more than one row.
+    RepeatedRow {
         package: String,
-        version: String,
     },
+    /// The row is neither a pin's nor one of the base image's.
+    Unpinned(Row),
+    /// The base image's row is not there any more.
+    BaseChanged(Row),
 }
 
 impl fmt::Display for InstallViolation {
@@ -117,20 +126,16 @@ impl fmt::Display for InstallViolation {
             Self::Unexpected { file } => {
                 write!(formatter, "{file} was downloaded but is not pinned")
             }
-            Self::VersionMismatch {
-                package,
-                expected,
-                found,
-            } => write!(
-                formatter,
-                "{package} {found} is installed, but {expected} is pinned"
-            ),
+            Self::WrongRow { expected, found } => {
+                write!(formatter, "the image has {found}, but {expected} is pinned")
+            }
             Self::NotInstalled { package } => write!(formatter, "{package} is not installed"),
-            Self::Unpinned { package, version } => {
-                write!(
-                    formatter,
-                    "{package} {version} was installed but is not pinned"
-                )
+            Self::RepeatedRow { package } => {
+                write!(formatter, "{package} is listed more than once")
+            }
+            Self::Unpinned(row) => write!(formatter, "{row} was installed but is not pinned"),
+            Self::BaseChanged(row) => {
+                write!(formatter, "the base image's {row} was changed or removed")
             }
         }
     }
@@ -273,8 +278,43 @@ rm -rf ",
 "
 );
 
-/// The `dpkg-query` format: one `<package> <version>` line per package.
-const QUERY_FORMAT: &str = "${Package} ${Version}\\n";
+/// The `dpkg-query` format: one line per package, its fields those of
+/// [`Row`], with a tab between them (steps 37 and 47).
+const QUERY_FORMAT: &str = "${Package}\\t${Version}\\t${Architecture}\\t${Status}\\n";
+
+/// The status of a package that is wholly installed.
+const INSTALLED: &str = "install ok installed";
+
+/// One package's row in the package table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub(crate) package: String,
+    pub(crate) version: String,
+    pub(crate) arch: String,
+    pub(crate) status: String,
+}
+
+impl Row {
+    /// The row `pin` must have once it is installed.
+    fn pinned(pin: &PackagePin) -> Self {
+        Self {
+            package: pin.name.clone(),
+            version: pin.version.clone(),
+            arch: pin.deb_arch().to_owned(),
+            status: INSTALLED.to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for Row {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} {} {} ({})",
+            self.package, self.version, self.arch, self.status
+        )
+    }
+}
 
 /// Reads `dpkg-query` output in [`QUERY_FORMAT`], printed by the step
 /// `step`.
@@ -282,23 +322,24 @@ const QUERY_FORMAT: &str = "${Package} ${Version}\\n";
 /// # Errors
 ///
 /// Returns [`Failure::UnexpectedOutput`] naming `step` for a line that is
-/// not a package and a version.
-pub(crate) fn parse_dpkg_query(
-    step: &'static str,
-    text: &str,
-) -> Result<Vec<(String, String)>, Failure> {
+/// not a [`Row`]'s four fields, each with text.
+pub(crate) fn parse_dpkg_query(step: &'static str, text: &str) -> Result<Vec<Row>, Failure> {
     text.lines()
         .enumerate()
         .map(|(index, line)| {
-            line.split_once(' ')
-                .filter(|(package, version)| {
-                    !package.is_empty() && !version.is_empty() && !version.contains(' ')
-                })
-                .map(|(package, version)| (package.to_owned(), version.to_owned()))
-                .ok_or(Failure::UnexpectedOutput {
+            let fields: Vec<&str> = line.split('\t').collect();
+            match fields.as_slice() {
+                [package, version, arch, status] if !fields.contains(&"") => Ok(Row {
+                    package: (*package).to_owned(),
+                    version: (*version).to_owned(),
+                    arch: (*arch).to_owned(),
+                    status: (*status).to_owned(),
+                }),
+                _ => Err(Failure::UnexpectedOutput {
                     step,
                     line: index + 1,
-                })
+                }),
+            }
         })
         .collect()
 }
@@ -309,12 +350,12 @@ pub(crate) fn parse_dpkg_query(
 /// # Errors
 ///
 /// Returns the step's failure, or [`Failure::UnexpectedOutput`] naming
-/// `step` for a line of the listing that is not a package and a version.
+/// `step` for a line of the listing that is not a [`Row`].
 fn list_packages(
     run: &mut impl Run,
     step: &'static str,
     container: &str,
-) -> Result<Vec<(String, String)>, Failure> {
+) -> Result<Vec<Row>, Failure> {
     let query = Step::new(
         step,
         ["exec", container, "dpkg-query", "-W", "-f", QUERY_FORMAT],
@@ -413,44 +454,74 @@ pub(crate) fn compare_downloads(
     violations
 }
 
-/// Compares the package names and versions `dpkg-query` lists with the
-/// pins: the first row listed with each pin's name has the pin's version,
-/// and each row whose name and version are not in `base` has a pinned
-/// name. A later row with a pinned name passes whatever its version. It
-/// reads no architecture or installation status.
+/// Compares the package table `after` with the pins and with the base
+/// image's table `base`: each pin has one row, exactly the one it must
+/// have ([`Row::pinned`]), and the other packages' rows are the base
+/// image's, no more and no fewer. Every violation is reported.
 pub(crate) fn compare_installed(
     pins: &[&PackagePin],
-    base: &[(String, String)],
-    after: &[(String, String)],
+    base: &[Row],
+    after: &[Row],
 ) -> Vec<InstallViolation> {
     let mut violations = Vec::new();
     for pin in pins {
-        match after.iter().find(|(package, _)| *package == pin.name) {
-            None => violations.push(InstallViolation::NotInstalled {
+        let rows: Vec<&Row> = after.iter().filter(|row| row.package == pin.name).collect();
+        match rows.as_slice() {
+            [] => violations.push(InstallViolation::NotInstalled {
                 package: pin.name.clone(),
             }),
-            Some((_, found)) if *found != pin.version => {
-                violations.push(InstallViolation::VersionMismatch {
-                    package: pin.name.clone(),
-                    expected: pin.version.clone(),
-                    found: found.clone(),
-                });
-            }
-            Some(_) => {}
+            [_] => {}
+            _ => violations.push(InstallViolation::RepeatedRow {
+                package: pin.name.clone(),
+            }),
         }
-    }
-    for (package, version) in after {
-        let unchanged = base
-            .iter()
-            .any(|entry| entry.0 == *package && entry.1 == *version);
-        if !unchanged && !pins.iter().any(|pin| pin.name == *package) {
-            violations.push(InstallViolation::Unpinned {
-                package: package.clone(),
-                version: version.clone(),
+        let expected = Row::pinned(pin);
+        for found in rows.into_iter().filter(|found| **found != expected) {
+            violations.push(InstallViolation::WrongRow {
+                expected: expected.clone(),
+                found: found.clone(),
             });
         }
     }
+    let unpinned = |row: &&Row| !pins.iter().any(|pin| pin.name == row.package);
+    let mut unmatched: Vec<&Row> = base.iter().filter(unpinned).collect();
+    for row in after.iter().filter(unpinned) {
+        match unmatched.iter().position(|entry| *entry == row) {
+            Some(index) => {
+                unmatched.remove(index);
+            }
+            None => violations.push(InstallViolation::Unpinned(row.clone())),
+        }
+    }
+    violations.extend(
+        unmatched
+            .into_iter()
+            .map(|row| InstallViolation::BaseChanged(row.clone())),
+    );
     violations
+}
+
+/// Stops `container` and requires the engine to show it stopped (steps 40
+/// and 41).
+///
+/// # Errors
+///
+/// Returns [`Failure::NotStopped`] for any other state, and the failed step
+/// otherwise.
+fn stop(run: &mut impl Run, container: &str) -> Result<(), Failure> {
+    run_step(
+        run,
+        &Step::new("stop builder", ["stop", "-t", "5", container]),
+    )?;
+    let format = "{{.State.Status}} {{.State.Running}} {{.State.Pid}}";
+    let inspect = Step::new("builder's state", ["inspect", "-f", format, container]);
+    let shown = run_step(run, &inspect)?;
+    let state = shown.strip_suffix('\n').unwrap_or(&shown);
+    if state == "exited false 0" {
+        Ok(())
+    } else {
+        Err(Failure::NotStopped(state.to_owned()))
+    }
 }
 
 /// Prints each path in `paths` that is still in `container`, and each apt
@@ -483,10 +554,11 @@ fn left_behind(
     }
 }
 
-/// Installs `arch`'s pins into a builder container and commits it as the
-/// image `ironafs-cell:<run id>`, which it returns.
+/// Installs `arch`'s pins into a builder container, stops it, commits it to
+/// an image with no name, and returns the image's id once a container
+/// started from that id, with no network, shows the right package table.
 ///
-/// [`prepare`] returns the snapshot's signed index, verified in code, and
+/// [`prepare_owned`] returns the snapshot's signed index, verified in code, and
 /// every pin must be listed in it. The packages are downloaded through
 /// apt, over the run-local CA bundle, each no larger than the largest the
 /// index lists for them, and apt's output must report no warning; then
@@ -495,11 +567,10 @@ fn left_behind(
 /// and the pins. Only then are the sources, the lists, the run-local trust
 /// data and the downloads removed, and checked gone, with no apt source
 /// listed at the default paths, and exactly the checked copies installed
-/// with `dpkg`. The installed names and versions are compared with the
-/// pins ([`compare_installed`]). Then, immediately before the image is
-/// committed, the running builder is checked again: everything removed is
-/// gone, apt's configuration still passes the check [`prepare`] makes, and
-/// no apt source is listed there. That configuration check reads only the
+/// with `dpkg`. Then, immediately before the builder is stopped, it is
+/// checked again: everything removed is gone, apt's configuration still
+/// passes the check [`prepare_owned`] makes, and no apt source is listed
+/// there. That configuration check reads only the
 /// settings `archive::check_apt_config` names: the source, list and
 /// download directories at their defaults, no root or one tool's own
 /// directories, peer and host verification not turned off, none of the
@@ -511,13 +582,16 @@ fn left_behind(
 /// settings), so it does not establish that signature verification is
 /// intact. These checks observe the live builder, not the committed
 /// image, and do not inspect trust material such as keyrings at their
-/// existing paths. Every
-/// container and image is recorded in `state` before it is created.
+/// existing paths. The committed image's package table is compared with
+/// the pins and with the table the builder started with
+/// ([`compare_installed`]). `owned` lists every container and image before
+/// it is created; the caller removes them, whatever this returns.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::Install`] listing every index, size, hash, removal
-/// or version violation, [`Failure::OtherSources`] for an apt source
+/// or package table violation, [`Failure::NotStopped`] for a builder that
+/// still runs when it is to be committed, [`Failure::OtherSources`] for an apt source
 /// present after the removal or before the commit, [`Failure::AptConfig`]
 /// for a configuration that weakens a check and [`Failure::AptUnset`] for
 /// one that leaves a required directory unset, before or after the
@@ -529,12 +603,10 @@ pub(crate) fn install(
     run: &mut impl Run,
     def: &Definition,
     arch: Arch,
-    dir: &RunDir,
-    state: &mut State<impl Staging>,
+    owned: &mut Owned,
 ) -> Result<String, Failure> {
-    let container = format!("ironafs-cell-{}-builder", dir.id);
     let pins: Vec<&PackagePin> = def.packages.iter().filter(|pin| pin.arch == arch).collect();
-    let index = prepare(run, def, arch, dir, state, &container)?;
+    let (container, index) = prepare_owned(run, def, arch, owned)?;
     let expected = sizes(&pins, &index).map_err(Failure::Install)?;
     let base = list_packages(run, "list base packages", &container)?;
 
@@ -575,11 +647,6 @@ pub(crate) fn install(
             .map(|(pin, _)| OsString::from(format!("{PACKAGE_STAGE}/{}", pin.local_file()))),
     );
     run_step(run, &dpkg)?;
-    let after = list_packages(run, "list installed packages", &container)?;
-    let violations = compare_installed(&pins, &base, &after);
-    if !violations.is_empty() {
-        return Err(Failure::Install(violations));
-    }
 
     let mut gone = removed.to_vec();
     gone.push(PACKAGE_STAGE);
@@ -589,11 +656,15 @@ pub(crate) fn install(
     // source relies on, before listing those paths.
     require_apt_config(run, "apt-config dump after install", &container)?;
     require_sources(run, "list sources before commit", &container, &[])?;
-    let image = format!("ironafs-cell:{}", dir.id);
-    state.record(dir, Object::Image(image.clone()))?;
-    run_step(
-        run,
-        &Step::new("commit image", ["commit", &container, &image]),
-    )?;
-    Ok(image)
+
+    stop(run, &container)?;
+    let image = owned.commit(run, &container)?;
+    let check = owned.container(run, "start check", "check", &["--network", "none"], &image)?;
+    let after = list_packages(run, "list installed packages", &check)?;
+    let violations = compare_installed(&pins, &base, &after);
+    if violations.is_empty() {
+        Ok(image)
+    } else {
+        Err(Failure::Install(violations))
+    }
 }

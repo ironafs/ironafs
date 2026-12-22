@@ -17,7 +17,7 @@ mod index;
     not(test),
     expect(
         dead_code,
-        reason = "TODO(#47): `cell up` installs the cell image; it lands after the hosted-runner spike"
+        reason = "TODO(#269): `cell smoke` installs the cell's image"
     )
 )]
 mod install;
@@ -130,6 +130,9 @@ pub(crate) enum Failure {
     NotOwned(String),
     /// The engine still knows this id after the object was removed.
     NotRemoved(String),
+    /// The builder was asked to stop, but the engine shows it in this
+    /// state; nothing is committed from it.
+    NotStopped(String),
     /// Committing the image was cut short, or the engine did not show the
     /// committed image to be the run's; an image has no name to find it by.
     ImageLost,
@@ -272,6 +275,10 @@ impl fmt::Display for Failure {
             Self::NotRemoved(id) => {
                 write!(formatter, "the engine still knows {id} after its removal")
             }
+            Self::NotStopped(state) => write!(
+                formatter,
+                "the builder is not stopped, so it was not committed; its state: {state:?}"
+            ),
             Self::ImageLost => write!(
                 formatter,
                 "the run's image could not be identified, so one may remain"
