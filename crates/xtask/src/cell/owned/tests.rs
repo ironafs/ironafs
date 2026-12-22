@@ -80,6 +80,16 @@ fn four_made() -> (FakeRun, Owned) {
     (run, owned)
 }
 
+/// What [`four_made`] returns, on an engine that also removes all four
+/// objects without an error.
+#[track_caller]
+fn four_made_and_removable() -> (FakeRun, Owned) {
+    let (mut run, owned) = four_made();
+    run.script_ok(&["remove container"; 2]);
+    run.script_ok(&["remove network", "remove image"]);
+    (run, owned)
+}
+
 #[test]
 fn run_id_is_128_bits_of_its_source() {
     let bits: Vec<u8> = (0..16).collect();
@@ -239,9 +249,7 @@ fn commit_whose_image_inspection_fails_keeps_the_id_for_the_removal() {
 
 #[test]
 fn remove_takes_each_object_by_its_id_and_asks_for_it_again() {
-    let (mut run, owned) = four_made();
-    run.script_ok(&["remove container"; 2]);
-    run.script_ok(&["remove network", "remove image"]);
+    let (mut run, owned) = four_made_and_removable();
 
     assert_eq!(owned.remove(&mut run), Ok(()));
 
@@ -268,9 +276,7 @@ fn remove_takes_the_engines_words_for_a_missing_image_for_an_image_only() {
         let asked = step.args.last().unwrap().to_str().unwrap();
         failed(1, format!("Error: No such image: {asked}\n").as_bytes())
     };
-    let (mut run, owned) = four_made();
-    run.script_ok(&["remove container"; 2]);
-    run.script_ok(&["remove network", "remove image"]);
+    let (mut run, owned) = four_made_and_removable();
     run.respond("look for removed id", words);
 
     let still_asked = |id: &str| Failure::Step {
@@ -293,9 +299,7 @@ fn remove_takes_the_engines_words_for_a_missing_image_for_an_image_only() {
 /// none of the others.
 #[track_caller]
 fn remove_when_the_look_for_the_image_says(words: &str) -> Result<(), Failure> {
-    let (mut run, owned) = four_made();
-    run.script_ok(&["remove container"; 2]);
-    run.script_ok(&["remove network", "remove image"]);
+    let (mut run, owned) = four_made_and_removable();
     for id in [CHECK, BUILDER, NETWORK] {
         run.script("look for removed id", no_such_object(id));
     }
