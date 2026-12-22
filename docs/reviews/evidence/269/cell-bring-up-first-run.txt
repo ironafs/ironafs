@@ -1,0 +1,195 @@
+SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Bring-up measurement of the test cell, first run ("first run, step N").
+Entries copied from the complete record; README.md beside this file says
+which were left out and why. Addresses were replaced by the harness as it
+ran: db, fs and client are the run's own containers, other-N another
+address. <BOOT-ID> is one value throughout. Blanks at line ends are gone.
+Times are milliseconds since the start.
+
+=== note
+variant: none
+the machine:
+  | "Ubuntu 24.04.5 LTS", kernel 6.8.0-155-generic, x86_64
+  (no newline at the end)
+
+=== step 1: engine version
+variant: none
+container: none
+try: 1
+command: docker version --format "client {{.Client.Version}}, server {{.Server.Version}}"
+started: 0
+took: 20
+ended: exit 0
+time limit: none of its own
+input: none
+stdout:
+  | client 29.1.3, server 29.1.3
+stderr: empty
+
+=== step 83: fileserver's registration
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 784dfb9e237083e8aba26d06563ce109760264bb69e49e33e42b5dacb26f57b2 timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 100980
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 93: fileserver's registration
+variant: default privileges and no key
+container: client
+try: 1
+command: docker exec 784dfb9e237083e8aba26d06563ce109760264bb69e49e33e42b5dacb26f57b2 timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 131530
+took: 100
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 131: add key
+variant: default privileges and a random key
+container: db
+try: 1
+command: withheld, a secret step
+started: 158650
+took: 60
+ended: exit 1
+time limit: 20 s, not reached
+input: delivered
+stdout: withheld, a secret step
+stderr: withheld, a secret step
+
+=== step 132: add key
+variant: default privileges and a random key
+container: fs
+try: 1
+command: withheld, a secret step
+started: 158710
+took: 60
+ended: exit 1
+time limit: 20 s, not reached
+input: delivered
+stdout: withheld, a secret step
+stderr: withheld, a secret step
+
+=== step 133: server directory
+variant: default privileges and a random key
+container: db
+try: 1
+command: docker exec d21f226fa50a2d3d724205b527fde7188ca6883616be3e4d29096482d9a7c348 timeout -k 5 20 sh -c "ls -la /etc/openafs/server"
+started: 158770
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | total 20
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:26 .
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:26 ..
+  | -rw-r--r-- 1 root root   37 Dec 22 07:26 CellServDB
+  | -rw-r--r-- 1 root root   21 Dec 22 07:26 ThisCell
+stderr: empty
+
+=== step 134: server directory
+variant: default privileges and a random key
+container: fs
+try: 1
+command: docker exec 36e167e4ca33664c8cf138b5ea65c653f12ad7d7256802354bb00f0a68cecea0 timeout -k 5 20 sh -c "ls -la /etc/openafs/server"
+started: 158830
+took: 50
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout:
+  | total 20
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:26 .
+  | drwxr-xr-x 1 root root 4096 Dec 22 07:26 ..
+  | -rw-r--r-- 1 root root   37 Dec 22 07:26 CellServDB
+  | -rw-r--r-- 1 root root   21 Dec 22 07:26 ThisCell
+stderr: empty
+
+=== step 149: fileserver's registration
+variant: default privileges and a random key
+container: client
+try: 1
+command: docker exec 482d4574833f13e4789636a6bfde0dd3a9d4c5d1b0279893edf1708ea67817d2 timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 196660
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 159: fileserver's registration
+variant: default privileges and a random key
+container: client
+try: 1
+command: docker exec 482d4574833f13e4789636a6bfde0dd3a9d4c5d1b0279893edf1708ea67817d2 timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 227220
+took: 130
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 212: fileserver's registration
+variant: seccomp=unconfined and no key
+container: client
+try: 1
+command: docker exec 994d34d6997a7b47fee4c033511aebc5af288e5571c695ece7b0e0ae36f2fa03 timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 291880
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 222: fileserver's registration
+variant: seccomp=unconfined and no key
+container: client
+try: 1
+command: docker exec 994d34d6997a7b47fee4c033511aebc5af288e5571c695ece7b0e0ae36f2fa03 timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 322440
+took: 100
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 275: fileserver's registration
+variant: --privileged and no key
+container: client
+try: 1
+command: docker exec 2fda548b8d2f252ca13f9dde798d9307ded176b24c842f5c6788e55b1504ef9f timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 387170
+took: 60
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
+
+=== step 285: fileserver's registration
+variant: --privileged and no key
+container: client
+try: 1
+command: docker exec 2fda548b8d2f252ca13f9dde798d9307ded176b24c842f5c6788e55b1504ef9f timeout -k 5 20 /usr/bin/vos listaddrs -cell test.ironafs.invalid -noauth -noresolve
+started: 417810
+took: 130
+ended: exit 0
+time limit: 20 s, not reached
+input: none
+stdout: empty
+stderr: empty
