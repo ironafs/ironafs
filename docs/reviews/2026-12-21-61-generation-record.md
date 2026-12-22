@@ -204,8 +204,9 @@ Commit: 12175e0968c5eabb738f10eaecba4f63b81b8e12
 
 **EXECUTED (2026-12-21).** `cargo xtask reuse-report
 05b46b54..12175e09` listed no definitions. The change is prose only:
-all three paths are Markdown, outside the report's scope. This record
-is the only later commit, and it is Markdown too.
+all three paths are Markdown, outside the report's scope. Every
+later commit on the branch changes only Markdown: the specification and
+this record.
 
 ## Whole-change read (step 8)
 
@@ -265,6 +266,37 @@ not count.
     to those specifications. Both sections are byte-identical at the two
     commits, so the contract this change relies on did not change.
 
-These are recorded fixes of this seat's own minor findings (ADR 0002).
-The T19 edit adds no requirement beyond G18's own sentence, so the read
-is carried forward to the head that holds them.
+Both fixes are recorded fixes of this seat's own minor findings (ADR
+0002). The T19 edit changes the specification's text, so the
+whole-change read was repeated (workflow §3, step 8).
+
+**Third read, EXECUTED (2026-12-21).** A fresh
+`gemini:gemini-4-neon-high` session (high, agy CLI, repository access,
+uncalibrated on IronAFS) read the whole change. The run ended
+`COMPLETE` on that pin and echoed its check code.
+
+- Pins: target base `82b566a0711c40b75b33c5f398e125aacce4d6d6`, pull
+  request head `97f82ef0f35614e1deed721b348e4be5d624313b`, candidate
+  squash tree `bf78471ec961ed0d4f26bbdc673b6808eba0aa1f`. The seat could
+  not recompute the squash tree. It checked that `main`'s change and
+  this one share no file.
+- Files read: the specification and this record in full; the README's
+  index and rules; every quoted or cited ADR 0004 item; local-ipc §4 and
+  §5.1.3 at both commits; the cited parts of the configuration, seams,
+  events, opaque-reference, volume-incarnation and testing
+  specifications; workflow §§3 and 3a–3c in part; the random source and
+  the fuzz decoder table.
+- Not checked: the design files and checks outside the repository, and
+  issue #61's text.
+- It recomputed the seven golden sizes and CRC trailers, which the
+  second read could not, and they match.
+- As the security seat, it also judged the two rule edits made since its
+  review of the design: G17's order of the draw, and T19's count.
+  Neither weakens a security property.
+- Verdict: PASS with two minors, both consistency between parts and both
+  in this record: the consistency pass's note on later commits was
+  stale, and this section carried the second read forward past a
+  substantive edit without the new pins. Both are fixed here.
+
+Only this record changed after that head, so the third read covers the
+candidate.
