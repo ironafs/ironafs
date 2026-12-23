@@ -20,6 +20,7 @@ use crate::cell::definition::{Arch, Definition, Digest, PackagePin, hex_bytes, p
 use crate::cell::index::parse_packages;
 use crate::cell::index::tests::any_digest;
 use crate::cell::install::PACKAGE_LIMIT;
+use crate::cell::machine::tests::boot;
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{
     FakeRun, failed, no_such_image, ok, os, run_dir, short_pins, without_lines,
@@ -88,7 +89,7 @@ fn pin_once(name: &str, amd64: &str, arm64: &str) -> String {
         ok(arm64.as_bytes()),
     );
 
-    let packages = pin(&mut run, &definition, &dir, &mut State::default()).unwrap();
+    let packages = pin(&mut run, &definition, boot(), &dir, &mut State::default()).unwrap();
 
     assert_eq!(run.unused(), Vec::<&str>::new());
 
@@ -325,7 +326,7 @@ fn pin_closure_holding_the_ca_package_is_refused_before_rendering() {
     );
 
     assert_eq!(
-        pin(&mut run, &definition, &dir, &mut State::default()),
+        pin(&mut run, &definition, boot(), &dir, &mut State::default()),
         Err(Failure::Bind(BindError::Bootstrap {
             file: "ca-certificates_20250419_all.deb".to_owned()
         }))
@@ -593,7 +594,7 @@ fn pin_resolves_an_architecture_independent_package_once_as_all() {
     let mut run = FakeRun::strict();
     let sha256 = script_shared_package(&mut run, &definition, 2000);
 
-    let packages = pin(&mut run, &definition, &dir, &mut State::default()).unwrap();
+    let packages = pin(&mut run, &definition, boot(), &dir, &mut State::default()).unwrap();
     let rendered = render(&without_packages(), &packages);
 
     let line = format!(
@@ -629,7 +630,7 @@ fn pin_package_at_the_package_limit_is_pinned() {
     let mut run = FakeRun::strict();
     let sha256 = script_shared_package(&mut run, &definition, PACKAGE_LIMIT);
 
-    let packages = pin(&mut run, &definition, &dir, &mut State::default()).unwrap();
+    let packages = pin(&mut run, &definition, boot(), &dir, &mut State::default()).unwrap();
 
     assert_eq!(
         packages
@@ -651,7 +652,7 @@ fn pin_package_over_the_package_limit_is_refused_naming_its_size_and_the_limit()
     let size = PACKAGE_LIMIT + 1;
     script_shared_package(&mut run, &definition, size);
 
-    let refused = pin(&mut run, &definition, &dir, &mut State::default())
+    let refused = pin(&mut run, &definition, boot(), &dir, &mut State::default())
         .map(|_| ())
         .map_err(|failure| failure.to_string());
 
@@ -674,7 +675,7 @@ fn pin_print_warning_on_stderr_with_a_zero_exit_is_refused() {
     warned.stderr = b"W: Some packages could not be authenticated\n".to_vec();
     script_pin(&mut run, &definition, warned, ok(ARM64.as_bytes()));
 
-    let result = pin(&mut run, &definition, &dir, &mut State::default());
+    let result = pin(&mut run, &definition, boot(), &dir, &mut State::default());
 
     assert_eq!(
         result,
@@ -700,7 +701,7 @@ fn pin_print_failure_is_a_failed_step() {
     );
 
     assert_eq!(
-        pin(&mut run, &definition, &dir, &mut State::default()),
+        pin(&mut run, &definition, boot(), &dir, &mut State::default()),
         Err(Failure::Step {
             name: "apt-get print uris",
             code: Some(100),
@@ -719,7 +720,7 @@ fn pin_print_output_not_utf8_reports_its_line() {
     script_pin(&mut run, &definition, ok(&output), ok(ARM64.as_bytes()));
 
     assert_eq!(
-        pin(&mut run, &definition, &dir, &mut State::default()),
+        pin(&mut run, &definition, boot(), &dir, &mut State::default()),
         Err(Failure::UnexpectedOutput {
             step: "apt-get print uris",
             line: 8
@@ -768,7 +769,7 @@ fn pin_checks_the_archive_signature_before_resolving() {
         run.script(name, ran);
     }
 
-    let result = pin(&mut run, &definition, &dir, &mut State::default());
+    let result = pin(&mut run, &definition, boot(), &dir, &mut State::default());
 
     assert_eq!(
         result,
@@ -798,7 +799,7 @@ fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
     run.script_ok(&["remove container", "remove container", "remove image"]);
     let mut state = State::default();
 
-    pin(&mut run, &definition, &dir, &mut state).unwrap();
+    pin(&mut run, &definition, boot(), &dir, &mut state).unwrap();
     teardown(&mut run, &dir, &State::load(&dir).unwrap()).unwrap();
 
     assert_eq!(
@@ -1030,7 +1031,7 @@ fn pin_with_unpublished_record(
     run.script_ok(arm64);
     let mut state = State::with_staging(Faults::new().fail(nth, Fault::Rename));
 
-    let result = pin(&mut run, &definition, &dir, &mut state);
+    let result = pin(&mut run, &definition, boot(), &dir, &mut state);
 
     let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
     assert_eq!(State::load(&dir).unwrap(), state);

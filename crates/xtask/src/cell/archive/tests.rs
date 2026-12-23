@@ -23,6 +23,7 @@ use crate::cell::ca::CaError;
 use crate::cell::definition::{Arch, Definition, Digest, parse};
 use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
+use crate::cell::machine::tests::{BOOT, boot};
 use crate::cell::owned::{self, tests::created};
 use crate::cell::runtime::tests::{
     FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir, short_pins,
@@ -32,7 +33,8 @@ use crate::cell::state::{Object, RunDir, State, Unknown, down, teardown};
 use crate::files::tests::{Call, Fault, Faults};
 
 /// The steps [`prepare`] runs once the builder has started, in order.
-pub(in crate::cell) const TRUST_STEPS: [&str; 14] = [
+pub(in crate::cell) const TRUST_STEPS: [&str; 15] = [
+    "builder's boot id",
     "write sources",
     "list sources",
     "apt-config dump",
@@ -223,6 +225,7 @@ fn member_lines(members: &[String]) -> String {
 pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'static str, Ran)> {
     let members = member_lines(&def.ca.members);
     vec![
+        ("builder's boot id", ok(BOOT.as_bytes())),
         ("write sources", ok(b"")),
         ("list sources", ok(b"cell.sources\n")),
         ("apt-config dump", ok(DUMP.as_bytes())),
@@ -429,6 +432,7 @@ fn prepare_then_teardown_from_disk(
         run,
         &definition,
         Arch::Amd64,
+        boot(),
         dir,
         &mut State::default(),
         BUILDER,
@@ -572,6 +576,7 @@ fn cold_pull_failing_before_the_reference_appears_is_torn_down() {
         &mut run,
         &definition,
         Arch::Amd64,
+        boot(),
         &dir,
         &mut State::default(),
         BUILDER,
@@ -685,6 +690,7 @@ fn ownership_not_written_means_nothing_is_pulled() {
         &mut run,
         &definition,
         Arch::Amd64,
+        boot(),
         &dir,
         &mut state,
         BUILDER,
@@ -814,6 +820,7 @@ fn prepare_with(name: &str, results: Vec<(&'static str, Ran)>) -> (FakeRun, Resu
         &mut run,
         &fixture_definition(),
         Arch::Amd64,
+        boot(),
         &dir,
         &mut State::default(),
         BUILDER,
@@ -842,6 +849,7 @@ fn prepare_returns_the_verified_index() {
         &mut run,
         &definition,
         Arch::Amd64,
+        boot(),
         &dir,
         &mut State::default(),
         BUILDER,
@@ -1771,6 +1779,7 @@ fn prepare_index_without_the_pinned_ca_package_is_refused() {
         &mut run,
         &definition,
         Arch::Amd64,
+        boot(),
         &dir,
         &mut State::default(),
         BUILDER,
@@ -2508,7 +2517,16 @@ fn prepare_after_prior(
     dir: &RunDir,
     state: &mut State<Faults>,
 ) -> Result<(), Failure> {
-    prepare(run, &fixture_definition(), Arch::Amd64, dir, state, BUILDER).map(|_| ())
+    prepare(
+        run,
+        &fixture_definition(),
+        Arch::Amd64,
+        boot(),
+        dir,
+        state,
+        BUILDER,
+    )
+    .map(|_| ())
 }
 
 /// The planted failure of the state write to `dir`'s state file.

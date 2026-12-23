@@ -13,6 +13,7 @@ use super::Failure;
 use super::ca;
 use super::definition::{Arch, Definition, DefinitionError, Digest};
 use super::index::{self, Index, IndexError};
+use super::machine::{self, BootId};
 use super::owned::Owned;
 use super::runtime::{Ran, Run, Step, checked_output, require_success, run_bytes, run_step};
 use super::state::{Object, RunDir, State, image_absent};
@@ -934,12 +935,13 @@ pub(super) fn prepare_owned(
     run: &mut impl Run,
     def: &Definition,
     arch: Arch,
+    host: BootId,
     owned: &mut Owned,
 ) -> Result<(String, Index), Failure> {
     let (image, platform) = held_base_image(run, def, arch, |_| Ok(()))?;
     let options = ["--platform", &platform, "-e", NONINTERACTIVE];
     let builder = owned.container(run, "start builder", "builder", &options, &image)?;
-    let index = trusted_index(run, def, arch, &builder)?;
+    let index = trusted_index(run, def, arch, host, &builder)?;
     Ok((builder, index))
 }
 
@@ -964,6 +966,7 @@ pub(crate) fn prepare(
     run: &mut impl Run,
     def: &Definition,
     arch: Arch,
+    host: BootId,
     dir: &RunDir,
     state: &mut State<impl Staging>,
     container: &str,
@@ -991,13 +994,16 @@ pub(crate) fn prepare(
             ],
         ),
     )?;
-    trusted_index(run, def, arch, container)
+    trusted_index(run, def, arch, host, container)
 }
 
 /// Makes the snapshot the only apt source of the started builder
 /// `container`, and returns its signed `Packages` index for `arch`.
 ///
-/// Every apt source but the cell's is removed and the image's apt
+/// First the builder must report `host`, the host's boot id
+/// ([`machine::check_builder`]), so nothing is fetched on another
+/// machine.
+/// Then every apt source but the cell's is removed and the image's apt
 /// configuration is checked; the run-local CA bundle is built
 /// ([`ca::build`]); apt updates through it, for the snapshot's host only;
 /// the release file is verified and must be the pinned one, the index is
@@ -1012,8 +1018,10 @@ fn trusted_index(
     run: &mut impl Run,
     def: &Definition,
     arch: Arch,
+    host: BootId,
     container: &str,
 ) -> Result<Index, Failure> {
+    machine::check_builder(run, host, container)?;
     run_step(
         run,
         &Step {
