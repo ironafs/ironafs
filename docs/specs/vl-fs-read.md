@@ -3,7 +3,7 @@
 
 # Volume location and file-service reads, and operation grants
 
-Status: draft (2026-11-21). Raised in issue #65.
+Status: draft (2026-12-22). Raised in issue #65.
 
 Kind: protocol, with one behaviour part (5.7, the operation grants).
 Class: S. A hostile or broken volume location server or fileserver
@@ -16,14 +16,14 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (V1, D1 and so
 on) are in section 12.
 
-**This is the documents-only version.** No admissible document gives the
-argument and result layouts of the AFS-3 volume location and file-service
-procedures (section 12, "What was not used"). So every layout point in
-5.1 is MISSING or UNVERIFIED, and nothing is coded from it until the
-capture-backed revision (section 13, Q1). What this version does fix is
-everything that does not depend on the byte layout: which procedures
-M2a uses, their roles, the caps, the hostile-input rule for every field,
-the fallback catalogue, the error mapping and the grant rule.
+**The observations in 12.1 cover site flags and UUID octets in one lab.**
+No admissible document gives the argument and result layouts of the
+AFS-3 volume location and file-service procedures (section 12, "What was
+not used"). Those layouts remain MISSING or UNVERIFIED. Nothing is coded
+from them until the capture-backed revision (section 13, Q1). This draft
+sets out which procedures M2a uses, their roles, the caps, the hostile-input
+rule for every field, the fallback catalogue, the error mapping and the
+grant rule.
 
 ## 1. What this implements
 
@@ -419,29 +419,41 @@ removed, and its use is redesigned, before any codec merges.
    | `sites` | a bounded list of sites | where each version lives |
    | `site.server` | an IPv4 address, or a server identity resolved through `vl.get_addrs` | the server to call (5.1.4, point 3) |
    | `site.partition` | `u32` | attribute (status and diagnostics); kept and compared as incarnation evidence by [volume-incarnation.md](volume-incarnation.md), 5.1.1 |
-   | `site.flags` | `u32`, raw | which versions the site holds, and whether a read-only site is not released, of an old release or of a new release `[V7 vos_examine(1), "OUTPUT": UNVERIFIED]` |
+   | `site.flags` | `u32`, raw | which versions the site holds, and whether a read-only site is not released, of an old release or of a new release `[V7 vos_examine(1), "OUTPUT": UNVERIFIED]`. Only bits whose meanings Q8 establishes count for either (5.4, point 11) |
    | `entry_flags` | `u32`, raw | which versions exist; recorded |
    | any other word | wire words | decoded, type-checked, not interpreted |
 
-   Which of these the wire entry carries is UNVERIFIED; how a site names
-   its server, the site table's size and how many of its slots are
-   valid, the flag bits, and the field order are MISSING (Q1, Q8).
+   Which fields the wire entry carries is UNVERIFIED. How a site names
+   its server, the site table's size and how many slots are valid,
+   the flag positions and meanings and the field order are MISSING
+   (Q1, Q8). No site flag bit is named yet.
 6. **Server identity.** Where a site names its server by identity, the
-   identity is a UUID. The AFS-3 UUID is encoded as eleven XDR integers:
-   three unsigned (the time-low word, then two 16-bit time fields) and
-   eight signed (two 8-bit clock-sequence fields widened to 32 bits,
-   then six node octets) `[V4 §4.1, §4.2: UNVERIFIED]`. The decoder
-   applies the draft's range checks: each 16-bit time field at most
-   65 535, each of the eight signed fields within −128 to 127
-   `[V4 §4.2: UNVERIFIED]`. (The draft's own decoding text gives a 16-bit
-   range for the two clock-sequence fields; IronAFS checks the 8-bit
-   range, the narrower reading, and section 13, Q8, records the
-   difference.) Each signed field's value v, in −128 to 127, is the
-   octet v mod 256 (two's complement), and the encoder writes octet o as
-   the signed value o − 256 when o ≥ 128 and o otherwise, so each octet
-   has one encoding `[OWN]`, from the draft's statement that the fields
-   are sign-extended `[V4 §4.1: UNVERIFIED]`. The UUID is compared as the
-   16 octets it denotes, never as the eleven words.
+   identity is a UUID. V4 gives eleven XDR integers. The first three
+   are unsigned, the time-low word then two 16-bit time fields. V4
+   describes the two clock-sequence octets and six node octets as
+   sign-extended to 32 bits. Its decoding text gives the clock-sequence
+   fields a 16-bit range `[V4 §§4.1, 4.2: UNVERIFIED]`.
+
+   The stock client sent the eight octets zero-extended. The servers
+   sent them sign-extended `[B1: OBSERVED]`. B1 does not name the
+   client message. The stock client's form in `vl.get_addrs` is
+   UNVERIFIED. The rules below choose one form for requests in this
+   specification and one for server replies `[OWN]`. The callback
+   specification owns the client's reply form
+   ([callbacks.md](callbacks.md), 5.5, point 3 and Q1).
+
+   - In a `vl.get_addrs` request, send each octet zero-extended, as a
+     word from 0 to 255. Use zero extension because it is the only
+     client form observed. V4 describes sign extension. Q8 settles
+     the choice. Never copy the reply words into the request.
+     Whether a VL server accepts this form in this call is UNVERIFIED
+     (Q8).
+   - In a reply, accept only sign extension. Check each signed word
+     is in −128 to 127 before taking its value modulo 256. This keeps
+     the clock-sequence fields to one octet each (Q8).
+
+   In both directions each 16-bit time field is at most 65 535.
+   Compare UUIDs by the 16 octets they denote, never by the eleven words.
 7. **Server address.** An IPv4 address, four octets `[DES-058]`. Its
    byte order within its XDR word is MISSING (Q1).
 
@@ -604,10 +616,10 @@ control"). Variants of a procedure are catalogue entries (5.8).
 ### 5.4 Decoding
 
 Every reply is decoded with the strict rules of [xdr.md](xdr.md), 5.4.
-No tolerance is declared for any field (xdr.md, 5.4, point 11): none has
-a source that shows a supported peer needs one. The checks run in this
-order; the first failure ends the decode, and nothing from the reply is
-used (xdr.md, 5.4, point 13) `[OWN]`.
+No field relaxes the XDR rules (xdr.md, 5.4, point 11). The site
+flags in point 11 below are a raw word. The checks run in this order.
+The first failure ends the decode and nothing from the reply is used
+(xdr.md, 5.4, point 13) `[OWN]`.
 
 1. **Rx outcome.** Only a `Completed` outcome is decoded. Its reply bytes
    are within the reply cap, because the cap was the call's
@@ -702,9 +714,26 @@ used (xdr.md, 5.4, point 13) `[OWN]`.
     - a volume id of 0 means the version is absent
       `[V7 vos_examine(1), "OUTPUT": UNVERIFIED]`; such a version is never
       called;
-    - a site whose flags hold a bit this specification does not name,
-      or whose server cannot be resolved, is unusable and counted; the
-      other sites stand;
+    - Each of the seven sites in 12.1 carried a bit with no name
+      `[B1: OBSERVED]`. Keep `site.flags` raw. Count each site with
+      unnamed bits once in `site_unknown_flags`. This separate count
+      is per lookup and bounded by the number of sites that fit
+      the `vl.get_entry.reply.sites` byte cap (5.2).
+    - A site with an unnamed bit is unusable and counted as such until
+      Q8 has named or shown irrelevant every bit seen set on supported
+      releases.
+      After that, ignore only unnamed bits shown irrelevant when
+      selecting and ranking sites. A site with any other unnamed bit
+      is unusable and counted as such, even if it holds only other
+      versions.
+    - Before resolving or ranking a site, establish that it holds the
+      version asked and, for a read-only site, establish its release
+      state (5.1.3, point 5). Skip a valid site that holds only other
+      versions without counting it as unusable if it passes the rule
+      for unnamed bits above.
+      Count a site as unusable if required evidence is missing, known
+      release-state bits conflict or its server cannot be resolved.
+      The other sites stand.
     - a read-only site that is not released or of an old release is
       excluded before replicas are ranked `[ADR 0004 C25.6: Working]`;
     - a site address in 0.0.0.0/8 (this network), 127.0.0.0/8
@@ -714,23 +743,24 @@ used (xdr.md, 5.4, point 13) `[OWN]`.
       meaningfully name, and loopback would point the client at the
       local machine. The one exception is loopback when the cell's own
       VL servers are configured at loopback addresses (a test venue);
-    - a site whose server is named by identity is resolved with
-      `vl.get_addrs` only if it is a candidate: it holds the version
-      asked, and survives the release filter above. Each distinct server
-      identity is resolved once per lookup, at most
+    - resolve a site named by identity with `vl.get_addrs` only if it
+      holds the version asked and passes the flag checks above. Each
+      distinct server identity is resolved once per lookup, at most
       `vl.get_addrs.per_lookup_max` calls per lookup (a value to revisit
       once Q8 settles the site table's size); a site whose `vl.get_addrs` call fails, by any abort or
       decode failure, is unusable and counted, and the other sites
       stand;
     - an entry with no usable site for the version asked fails the
-      lookup with `offline` (5.9).
+      lookup with `offline` (5.9). Until Q8 names the version and
+      release bits, no site qualifies and every lookup that reaches
+      site selection fails with `offline`. This is the safe state.
 12. **VL entries, against the request.** `[OWN]`: for a lookup by name,
     the entry's base name equals the name asked, with the version suffix
     the namespace stripped (#80); for a lookup by id, the entry holds
     that id for the version asked. Otherwise the reply is
     `VlEntryMismatch` and unused. An entry for another volume is never
     cached under the one asked for.
-13. **UUIDs** follow 5.1.3, point 6's range checks; a failure is
+13. **UUIDs** follow 5.1.3, point 6's reply checks. A failure is
     `ReplyInvalid`. **Address lists** from `vl.get_addrs` follow point
     11's address rule; an empty usable list makes the site unusable.
 14. **Volume status.** `[OWN]`, for `fs.get_volume_status`:
@@ -755,7 +785,8 @@ used (xdr.md, 5.4, point 13) `[OWN]`.
 ### 5.5 Encoding
 
 1. Requests are encoded in the canonical form of [xdr.md](xdr.md), 5.5,
-   with the request caps of 5.2 `[OWN]`.
+   with the request caps of 5.2 `[OWN]`. The UUID in `vl.get_addrs`
+   uses the request form of 5.1.3, point 6.
 2. The encoder refuses, before anything is sent `[OWN]`:
    - a volume name of 0 or more than `vl.name_max` bytes, or one holding
      NUL or `/`: `NameInvalid`, and the lookup fails with `not found`;
@@ -1044,7 +1075,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
 | A8 | protection ids, wire word to `i32` (5.4, point 4) | one 32-bit word | `try_from` or a bit-exact reinterpretation chosen by Q6, never `as` |
 | A9 | the variant memo's expiry, `now + fs.variant_memo_ttl` (5.6, point 2) | the monotonic clock's 64-bit nanoseconds (C37) | `checked_add`; overflow treats the memo as expired |
 | A10 | a volume status count in bytes, `count × block size` (5.4, point 14) | count from the reply; block size from Q9 | `checked_mul` in `u64`, after a negative count is refused; overflow makes the count unusable |
-| A11 | a UUID octet from its signed field, `v mod 256` (5.1.3, point 6) | v in −128 to 127, after the range check | `i8::try_from` then a bit-exact `u8` reinterpretation through `from_ne_bytes`; cannot fail after the check |
+| A11 | UUID octets (5.1.3, point 6) | request octet 0 to 255, reply word −128 to 127 | request widens with `u32::from`. Reply uses `i8::try_from` (`ReplyInvalid` on failure) then a bit-exact `u8` reinterpretation through `from_ne_bytes` |
 
 `[OWN]` for every row; each follows from the section it names.
 
@@ -1057,7 +1088,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
 
    | Kind | When | Contract error (C46) |
    |---|---|---|
-   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a field rule of 5.4 failed | the generic failure (Q11) |
+   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error | the generic failure (Q11) |
    | `UnknownFileType` | 5.4, point 3 | `not supported` |
    | `FetchLengthMismatch` | 5.4, point 9 | the generic failure (Q11) |
    | `FetchObjectMismatch` | 5.4, point 9: the reply's file type is not the kind planned | `stale` |
@@ -1073,9 +1104,10 @@ conversions throughout (coding standards rule 2); nothing saturates.
 2. **The reads that fail without a call** `[OWN]`: `SymlinkTooLong` when
    the planning record already shows it, `RangeNotSupported` and
    `NameInvalid`, with the contract errors in the table.
-3. **Fail closed.** A reply that fails any check mints nothing, caches
-   nothing and serves nothing; the operation fails, or takes 5.8's
-   fallback where one is listed (C46, point 4).
+3. **Fail closed.** A rejected reply mints nothing, caches nothing and
+   serves nothing. The operation fails or takes a listed fallback
+   (5.8, C46, point 4). Site exclusions apply to individual sites
+   (5.4, point 11). If none is usable, the lookup fails with `offline`.
 4. **No panic** is reachable from any reply (coding standards rule 1).
 
 ## 8. Security
@@ -1110,7 +1142,7 @@ ADR 0006). They can try:
 | Invariant (section 1) | Kept by | Test that fails if it is broken |
 |---|---|---|
 | Constraint 4 | 5.2; 5.4; 5.6, point 2; section 6; section 7, point 4 | fuzz targets (10.4); reject corpus (10.3); C5 (10.5) |
-| C6, points 1 and 4 | every point labelled; every layout MISSING until captures (5.1); section 13, Q1 | review of this specification (section 14); no codec for a MISSING layout merges (README, "Labelling claims", point 4) |
+| C6, points 1 and 4 | every point labelled. The observations in 12.1 leave the procedure layouts open (section 13, Q1) | review of this specification (section 14); no codec for a MISSING layout merges (README, "Labelling claims", point 4) |
 | C22, point 1 | 5.4, point 10; 5.7, points 4 and 6 | G3, G4 (10.5) |
 | C22, point 2 | 5.7, point 7 | G6 (10.5) |
 | C22, point 3 | 5.4, point 7; 5.7, point 6 | G5 (10.5) |
@@ -1121,7 +1153,7 @@ ADR 0006). They can try:
 | N28, points 1 and 2 | 5.7, preamble | PROPOSED: an `xtask` check that only the evaluator's module and the codecs read `caller_access` and `mode` (gap, section 10.6) |
 | N28, point 3 | 5.7, point 3 | `unknown_bits_grant_nothing` (G1) |
 | N28, point 4 | 5.7, point 5 | G2 (10.5) |
-| N31, points 1 to 3 | section 12; every wire fact UNVERIFIED or MISSING until a fixture | review; each fixture's provenance row (10.1) |
+| N31, points 1 to 3 | section 12. The observations in 12.1 do not replace the fixtures Q1 requires | review; each fixture's provenance row (10.1) |
 | N38, points 1 to 3 | 5.1.3; 5.4, points 4 and 5 | R11, R12 (10.3); the type checks of the compiler |
 | O40, point 1 | 5.8, F1 | C1, C2 (10.5); the 2 GiB and 4 GiB boundary reads in the simulator (#96) |
 | A8 | 5.8, F2 and F3 | C3 (10.5); Q5's capture |
@@ -1136,21 +1168,27 @@ rule 15).
 
 ### 10.1 Golden vectors
 
-None yet. A golden vector needs expected bytes, and no layout here is
-known (5.1). The capture-backed revision adds, per procedure, request and
-reply fixtures reduced from the lab's stage C captures, with synthetic
+No complete message vectors yet. For each procedure the capture-backed
+revision adds request and reply fixtures from the lab's stage C
+captures, reduced to what the test needs, with synthetic
 names, ids and data, each with its fixture provenance (venue, server
 release, date, scenario id) and a `docs/provenance.md` row if needed
 ([README](README.md), "Test vectors and fuzz targets", point 1). Each
 vector varies one input from a known baseline (Q1).
+
+For each clock-sequence and node octet, check the words by hand from
+5.1.3, point 6. For octets 0, 127, 128 and 255 the request words are
+0, 127, 128 and 255. The reply words are 0, 127, −128 and −1. Each
+pair denotes the same octet.
 
 ### 10.2 Round-trip properties
 
 Once the layouts are known: every request IronAFS encodes decodes, with a
 test decoder written from this specification, to the values given (P1);
 every accepted reply re-encodes, with a test encoder, to the bytes
-received (P2: no field is accepted in two encodings, xdr.md, 5.4,
-point 8).
+received (P2, xdr.md, 5.4, point 8). For UUIDs the test decoder uses
+the request form and the test encoder uses the reply form. Sending a
+reply's UUID in `vl.get_addrs` preserves all 16 octets (5.1.3, point 6).
 
 ### 10.3 Reject corpus
 
@@ -1165,8 +1203,8 @@ they exist; the rules are fixed now.
 | R3 | a status record with an unknown file type | `UnknownFileType` | 5.4, point 3 |
 | R4 | a VL entry name over 64 bytes, or holding NUL | `ReplyInvalid` | 5.4, point 11 |
 | R5 | a VL entry for a different name, or without the id asked | `VlEntryMismatch` | 5.4, point 12 |
-| R6 | a site at 0.0.0.1, 127.0.0.1, 169.254.1.1, 224.0.0.1, 240.0.0.1 or 255.255.255.255 (with the VL servers not at loopback) | the site unusable; no call to it | 5.4, point 11 |
-| R7 | a UUID with a node field of 128 | `ReplyInvalid` | 5.1.3, point 6 |
+| R6 | once Q8 names the bits, an otherwise eligible site at 0.0.0.1, 127.0.0.1, 169.254.1.1, 224.0.0.1, 240.0.0.1 or 255.255.255.255 (with the VL servers not at loopback) | the site unusable; no call to it | 5.4, point 11 |
+| R7 | a reply UUID with a clock-sequence or node word of −129, 128, 255 or 256, or a 16-bit time field of 65 536 | `ReplyInvalid` | 5.1.3, point 6 and 5.4, point 13 |
 | R8 | a fetch reply with one byte more than asked | `FetchLengthMismatch` | 5.4, point 9 |
 | R9 | a fetch reply one byte short of what its own status record implies | `FetchLengthMismatch` | 5.4, point 9 |
 | R10 | a bulk reply with one item fewer, or more, than asked | `BulkCountMismatch`; per-file calls | 5.4, point 10 |
@@ -1179,7 +1217,7 @@ they exist; the rules are fixed now.
 | R17 | a link planned at 10 bytes whose reply says 20, then 30 | one re-fetch, then `FetchLengthMismatch`; no prefix served | 5.4, point 9 |
 | R18 | a bulk reply with the right counts and one item of unknown file type | the whole reply discarded; per-file calls | 5.4, point 10 |
 | R19 | a volume status reply with a negative count, a count whose bytes overflow, a string holding NUL, or another volume's id | the count unusable and the answer failed, or `ReplyInvalid` | 5.4, point 14 |
-| R20 | a VL entry with 9 candidate sites of the version asked, each naming a different server identity | 8 `vl.get_addrs` calls; the ninth site unusable. Two candidate sites naming one identity: one call | 5.4, point 11 |
+| R20 | once Q8 names the bits, a VL entry with 9 candidate sites of the version asked, each naming a different server identity | 8 `vl.get_addrs` calls; the ninth site unusable. Two candidate sites naming one identity: one call | 5.4, point 11 |
 
 ### 10.4 Fuzz targets
 
@@ -1193,8 +1231,24 @@ modes and types, and asserts G1 and G2's properties on every input.
 
 ### 10.5 Acceptance cases
 
-The grant cases run on the evaluator alone; the others in the simulator
-(#96), each as a start state, the events, and the result.
+The grant cases run on the evaluator alone, the site case on the VL
+decoder and site selection, and the others in the simulator (#96).
+
+- **S1 site flags.** Before Q8 names the bits, no site qualifies and a
+  lookup with a well-formed VL entry fails with `offline`. The remaining
+  cases await the version and release bits in Q8. Set an unnamed bit
+  on an otherwise usable site. It is unusable until Q8 accounts for
+  every bit seen set on supported releases and shows that bit
+  irrelevant. Once both conditions hold, its rank and the unusable-site
+  count are the same as with the bit clear. In both cases keep the raw
+  word and count the site in `site_unknown_flags`. A site with unknown
+  version or a read-only site with unknown or conflicting release
+  state is counted as unusable. Old and unreleased read-only sites are
+  excluded. None is resolved or ranked. Skip a valid site holding only
+  other versions without counting it as unusable if it passes the
+  rule for unnamed bits. Otherwise count it as unusable. Other usable
+  sites stand. With no usable site the lookup fails with
+  `offline` (5.4, point 11).
 
 - **G1 `unknown_bits_grant_nothing`.** For every mask m and every bit b
   not in the known table, and every mode and type: the output for
@@ -1254,8 +1308,10 @@ The grant cases run on the evaluator alone; the others in the simulator
 
 ### 10.6 Gaps
 
-- Every golden vector, and every reject case's bytes: section 13, Q1
-  (#65's capture-backed revision).
+- Every complete message vector and every reject case's bytes await
+  the capture-backed revision (section 13, Q1).
+- Every S1 case after the first, along with R6 and R20, awaits the
+  version and release bits (Q8).
 - The `xtask` check that confines the evaluator (N28, point 2): to be
   added with the evaluator's code; its issue is to be filed with the
   first `ironafs-proto` pull request that adds the evaluator.
@@ -1282,6 +1338,10 @@ From the working decisions this rests on:
 
 This specification's own choices are reopened if:
 
+- a supported release sets a bit Q8 has neither named nor shown
+  irrelevant, a bit shown irrelevant proves to disqualify a site, or
+  a fully released site is indicated only by the absence of other
+  release bits (5.4, point 11 and Q8);
 - a capture shows a server whose access mask already applies the owner
   mode bits, or one that does not apply them at all (5.7, point 5);
 - a server in the capture matrix answers a bulk call larger than 32 file
@@ -1302,6 +1362,7 @@ This specification's own choices are reopened if:
 | V6 | DOCUMENTATION | OpenAFS reference page `fs_setacl(1)`, sections on the `-acl` option and "DROPBOXES", register of editions row E10. A lead only (rule 11) | 5.7 |
 | V7 | DOCUMENTATION | OpenAFS reference pages `vos_examine(1)` ("OUTPUT") and `vos_create(1)` (the name length), register of editions row E10. A lead only | 5.1.3, 5.1.4, 5.2, 5.4 |
 | V8 | DOCUMENTATION | OpenAFS Administration Guide, "How AFS Interprets the UNIX Mode Bits" (HDRWQ580) and "About Volumes" (HDRWQ177), register of editions row E11. A lead only | 5.7 |
+| B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, VL rows and “Limits” | 5.1.3, 5.4, 12.1, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
@@ -1327,11 +1388,27 @@ Appendices A and B. They are excluded by name in the register.
 
 ### 12.1 Observed behaviour
 
-None yet. The capture-backed revision records the observation lab's
-stage C captures here (#51): a test venue with synthetic cell names,
-users, keys and data; raw bytes first, a protocol analyser only as a
-later cross-check; each observation with its venue, server release,
-date, scenario and the evidence label EXECUTED.
+**B1 (record INSPECTED).** Two models read the stock client's
+2026-12-08 recordings with the maintainer's permission and agreed on
+these findings, while ADR 0001 and the specifications' README still
+state the stricter rule
+([B1](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs)).
+Each of the seven sites carried a bit with no name. The client
+zero-extended the eight UUID octets and the servers sign-extended them
+`[B1: OBSERVED]`. B1 does not name the client message. The stock client's
+form in `vl.get_addrs` is UNVERIFIED.
+
+The offline test took its expected flags from the same recordings.
+The EXECUTED file reads of 2026-12-22 used one server release and did
+not exercise VL. The flag meanings and server acceptance of a
+zero-extended UUID in `vl.get_addrs` remain UNVERIFIED. B1 gives no
+verified release number, client system or capture tool for the earlier
+readings. The stage C fixtures are MISSING (Q1, Q8).
+
+Stage C uses synthetic cell names, users, keys and data in the
+observation lab (#51). Read raw bytes first. Use a protocol analyser
+only as a later cross-check. Record each observation's venue, server
+release, date, scenario and EXECUTED label.
 
 ### 12.2 Every procedure and field, with its source
 
@@ -1353,8 +1430,9 @@ independent source or capture that would confirm the fact, and its state.
 | Data version | 64-bit | D1, N38.1 (decision). `[DES-057]` is cited through the claim record only: its source draft is not cited for any fact here, so it has no register row | Q4 | UNVERIFIED (wire) |
 | Callback promise, volume sync | fixed-size records | none admissible | Q1 | MISSING |
 | VL entry | the roles of 5.1.3, point 5; a 0 id means no version | V7 vos_examine(1), E10; `[ADR-008]` | Q1, Q8 | UNVERIFIED (roles); MISSING (layout) |
+| Site flags | a bit with no name on each of seven sites | B1, 12.1 | Q1, Q8 | OBSERVED (presence only). Meanings MISSING |
 | Volume name | at most 22 characters for a read/write volume | V7 vos_create(1), E10 | not load-bearing: the cap is IronAFS's own | UNVERIFIED |
-| UUID | eleven XDR integers with range checks | V4 §4.1, §4.2, E8 | Q8 | UNVERIFIED |
+| UUID | eleven XDR integers. The client zero-extended the eight octets in an unspecified message and the servers sign-extended them | V4 §§4.1, 4.2, E8 (layout). B1, 12.1 (directions) | Q8 | OBSERVED (directions only). Layout, client form in `vl.get_addrs` and server acceptance UNVERIFIED |
 | Address | four-octet IPv4 | `[DES-058]`, through the claim record only (a mailing-list post, rule 13; not re-read for this version, so no register row) | Q1 | UNVERIFIED (wire) |
 | Bulk calls | both exist; inline preferred; per-item checks | V1, E7; `[DES-076]`; V5, E12 | Q5 | UNVERIFIED |
 | Rights letters | the meanings of `r l i d w k a`, and `A` to `H` | V6 fs_setacl(1), E10; `[DES-052]` | Q7 | UNVERIFIED (meaning); MISSING (bits) |
@@ -1379,12 +1457,14 @@ re-read; it is a lead either way (rule 13). No contradiction with ADR
 Each is settled by the observation lab's stage C (#51) unless it says
 otherwise. Q1 blocks all code written from this specification.
 
-- **Q1. The capture-backed revision.** Every layout in 5.1.3 and 5.1.4
-  is MISSING. The second version of this specification derives each
-  from raw bytes of the capture matrix's baseline (#51), varying one
+- **Q1. The capture-backed revision.** The observations in 12.1 leave
+  the layouts in 5.1.3 and 5.1.4 incomplete. Derive each from raw
+  bytes of the capture matrix's baseline (#51), varying one
   input at a time against known values: a file, a directory and a link
   of known sizes, ids and modes; one ACL right at a time; a volume with
   read-only and backup versions; a read-only site not yet released.
+  Site selection needs evidence for the requested version and any
+  required release state. A bit with no name supplies neither (Q8).
   Every field more than one reading fits stays open. Until then no
   codec for these procedures merges, and #65 stays open (its "Order"
   paragraph). Recommendation: run it as one campaign with Q3 to Q10.
@@ -1433,13 +1513,26 @@ otherwise. Q1 blocks all code written from this specification.
   Settled by one ACL right at a time, then each mode bit, as one user,
   on a file, a directory and a link. Until settled the known-bit table
   is empty (5.7, point 2).
-- **Q8. Sites and server identity.** How a site names its server, the
-  site table's size and how its valid slots are counted, the flag bits,
-  and `vl.get_addrs`'s arguments and results; whether the wire entry
-  carries a release clone id. Also which reading of the
-  UUID draft's clock-sequence range a server sends (5.1.3, point 6):
-  IronAFS checks the 8-bit range and widens it only if a capture shows a
-  server sending more.
+- **Q8. Sites and server identity.** How does a site name its server?
+  How large is the table, how are valid slots counted and does the
+  entry carry a release clone id? Compare VL entries as one site's
+  version or release state changes at a time. Include unreleased, old,
+  new and fully released sites. Which bits track each change? Does
+  fully released have its own bit or is it shown by the absence of
+  other release bits? For every bit seen set on supported releases,
+  what does it mean or what shows it is irrelevant? Is the raw
+  `site.flags` word compared as incarnation evidence
+  ([volume-incarnation.md](volume-incarnation.md), 5.1.2)?
+  Until the version and release bits are named, no site qualifies and
+  every lookup that reaches site selection fails with `offline`.
+  This is the safe state (5.4, point 11).
+
+  What arguments and results does `vl.get_addrs` carry? Use a known
+  server UUID with octets of 128 or more. Vary only their extension
+  in paired requests. Check which forms return that server's known
+  addresses. Compare UUIDs in VL replies with the known value. Do
+  clock-sequence words ever exceed the signed 8-bit range (5.1.3,
+  point 6)? The wire rules for sites and UUIDs wait on these fixtures.
 - **Q9. Volume status.** Which fields `fs.get_volume_status` returns,
   their units (blocks of what size) and signedness, whether the reply
   names the volume id, and whether its strings are XDR strings.
