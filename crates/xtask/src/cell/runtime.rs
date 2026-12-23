@@ -16,6 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::Failure;
+use super::machine::Entering;
 use crate::Command;
 
 /// The engine's program name: the cell uses Docker, on the local socket.
@@ -159,12 +160,13 @@ pub(crate) struct EngineRun {
 impl EngineRun {
     /// Writes the empty configuration directory and credential file under
     /// `dir/engine/`, and starts the steps' time limit, `limit`
-    /// ([`Run::allow`]).
+    /// ([`Run::allow`]). Only [`enter`](super::machine::enter) starts an
+    /// engine, on a machine that was checked.
     ///
     /// # Errors
     ///
     /// Returns [`Failure::Io`] if either cannot be written.
-    pub(crate) fn new(dir: &Path, limit: Duration) -> Result<Self, Failure> {
+    pub(crate) fn new(_: &Entering, dir: &Path, limit: Duration) -> Result<Self, Failure> {
         let config = dir.join("engine").join("docker-config");
         let auth = dir.join("engine").join("registry-auth.json");
         fs::create_dir_all(&config)

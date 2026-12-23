@@ -52,7 +52,7 @@ use ca::CaError;
 use definition::DefinitionError;
 use index::IndexError;
 use install::InstallViolation;
-use machine::{Machine, MachineError, ThisMachine};
+use machine::{Entering, Machine, MachineError, ThisMachine};
 use pin::BindError;
 
 #[cfg(test)]
@@ -383,6 +383,11 @@ fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Resul
     }
 }
 
+/// Whether the environment variable `name` is set, even to nothing.
+fn is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}
+
 /// Runs a cell command on this machine, which is checked before anything
 /// else ([`machine::check`]).
 ///
@@ -391,12 +396,11 @@ fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Resul
 /// Returns [`Error::Cell`] if the command fails, and an error if the
 /// workspace cannot be read or the output cannot be written.
 pub(super) fn run(command: CellCommand, output: &mut impl Write) -> Result<(), Error> {
-    let variable = |name: &str| std::env::var_os(name);
     dispatch(
         command,
-        || machine::check(&ThisMachine, variable, check::in_path),
+        || machine::check(&ThisMachine, is_set, check::in_path),
         || metadata::load(None, &[]),
-        |dir: &Path| EngineRun::new(dir, PIN_LIMIT),
+        |entering: &Entering, dir: &Path| EngineRun::new(entering, dir, PIN_LIMIT),
         output,
     )
 }
@@ -414,7 +418,7 @@ fn dispatch<R: Run>(
     command: CellCommand,
     machine: impl FnOnce() -> Result<Machine, Failure>,
     workspace: impl FnOnce() -> Result<Workspace, Error>,
-    start: impl FnOnce(&Path) -> Result<R, Failure>,
+    start: impl FnOnce(&Entering, &Path) -> Result<R, Failure>,
     output: &mut impl Write,
 ) -> Result<(), Error> {
     let machine = machine().map_err(Error::Cell)?;
@@ -442,11 +446,10 @@ const PIN_LIMIT: Duration = Duration::from_hours(1);
 fn pin_command<R: Run>(
     workspace: &Workspace,
     machine: Machine,
-    start: impl FnOnce(&Path) -> Result<R, Failure>,
+    start: impl FnOnce(&Entering, &Path) -> Result<R, Failure>,
     staging: impl Staging + Clone,
 ) -> Result<String, Failure> {
     let (text, definition) = definition::load(&workspace.root)?;
-    // The guard is dropped last, after the teardown.
     let (guard, mut engine) = machine::enter(machine, &workspace.target_dir, start)?;
     let dir = &guard.dir;
     let mut state = State::with_staging(staging);

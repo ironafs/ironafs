@@ -23,6 +23,7 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::definition::{Definition, parse};
+use crate::cell::machine::tests::ENTERING;
 use crate::cell::state::RunDir;
 
 /// A [`Run`] that records every step and replays scripted results by step
@@ -337,7 +338,7 @@ fn check_engine_names_every_variable_set() {
 fn engine_command_sets_empty_docker_config() {
     let dir = crate::fixture::test_dir("cell-engine").unwrap();
 
-    let engine = EngineRun::new(&dir, LONG).unwrap();
+    let engine = EngineRun::new(&ENTERING, &dir, LONG).unwrap();
     let step = Step::new("version", ["version"]);
     let command = engine.command(&step);
 
@@ -696,7 +697,7 @@ fn after_kill_reports_a_client_that_is_not_shown_to_have_ended() {
 #[test]
 fn engine_run_starts_no_step_once_its_time_is_over() {
     let dir = crate::fixture::test_dir("cell-engine-over").unwrap();
-    let mut engine = EngineRun::new(&dir, Duration::ZERO).unwrap();
+    let mut engine = EngineRun::new(&ENTERING, &dir, Duration::ZERO).unwrap();
     let step = Step::new("start builder", ["--version"]);
 
     // No engine is looked for: a missing one would be reported.
