@@ -6,7 +6,7 @@
 This file lists every finding of the reviews in the
 [record of the second session](2026-12-23-462-second-read.md#reviews), with
 its origin, kind and disposition, and the convergence notes. For the record
-itself and this file it covers two review rounds.
+itself and this file it covers three review rounds.
 
 ## How to read the tables
 
@@ -164,7 +164,7 @@ From 2.1 on, every row concerns the checker, except 2.3.
 | 3.1 | Sol, Gemini | B, B | Case 4: a line that starts with "finding" but that the checker does not select is missed | fix 2* | contract* | Open. The controller counted such lines in the raw logs of all three runs: none |
 | 3.2 | Sol | m | Case 7: only the client's log is searched | pre-existing* | contract* | Open |
 | 3.3 | Sol | m | Case 9: a quote can be matched to a packet that came after it | pre-existing* | correctness* | Open; it reports a case that is not there |
-| 3.4 | Sol, Gemini | m, m | Files that change after their check are not noticed | pre-existing* | correctness* | Open |
+| 3.4 | Sol, Gemini | m, m | A file change between the check and a later read can be missed | pre-existing* | correctness* | Open |
 
 Fix round 2 removed the code that excused failed reads, and with it the code
 that most findings of review round 2 were about.
@@ -183,13 +183,13 @@ that most findings of review round 2 were about.
 | 1.8 | Sol | M | The account of the checker's rounds and of the rejected findings was wrong | pre-existing | correctness* | Fixed in rounds 1 and 2 |
 | 1.9 | Sol | M | The list of findings was missing | pre-existing | contract* | Fixed in round 1 by this file |
 | 1.10 | Sol | m | Two rows quoted a specification without its conditions | pre-existing | correctness* | Fixed in round 1 |
-| 1.11 | Sol | m | Three directory and name rows did not say what rests on the program | pre-existing | correctness* | Fixed in round 1 |
+| 1.11 | Sol | m | The returned name relied on the program, and the directory rows overstated bucket and dot-entry coverage | pre-existing | correctness* | Fixed in round 1 |
 | 1.12 | Gemini | M | A row said that the acknowledgement rule was exercised, though that is unknown | pre-existing | correctness* | Fixed in round 1 |
 | 1.13 | Gemini | m | It was unclear which reviews the rejected findings came from | pre-existing | other* | Fixed in round 1 |
 | 1.14 | Gemini | m | Acceptance item 1 had no state | pre-existing | other* | Fixed in round 1 |
 | 1.15 | Gemini | m | Terms from the logs were not explained | pre-existing | other* | Fixed in round 1 |
 | 1.16 | Gemini | m | The five calls were not explained | pre-existing | other* | Fixed in round 1 |
-| 2.1 | Sol | M | The acknowledgement row did not say that the checker considers every earlier copy | pre-existing* | correctness* | Fixed in round 2 |
+| 2.1 | Sol | M | The acknowledgement row did not say which copies of the packet the checker considers | pre-existing* | correctness* | Fixed in rounds 2 and 3 |
 | 2.2 | Sol | M | "Each fix closed the findings it was given" was too strong, and Astra's two reasons were not named | fix 1* | correctness* | Fixed in round 2 |
 | 2.3 | Sol, Gemini | M, m | This file left out the reviews of the record | fix 1* | contract* | Fixed in round 2 |
 | 2.4 | Sol | M | Checker finding 2.6 was fixed only in part | fix 1* | correctness* | Fixed in round 2 |
@@ -200,15 +200,18 @@ that most findings of review round 2 were about.
 | 2.9 | Sol | m | The controller's proposals for the plan's extra rounds were missing | pre-existing* | contract* | Fixed in round 2 |
 | 2.10 | Gemini | m | Checker finding 1.12 was closed without a stated reason | fix 1* | other* | Fixed in round 2 |
 | 2.11 | Gemini | m | The case numbers were not explained | fix 1* | other* | Fixed in round 2 |
+| 3.1 | Sol | M | The new text of the acknowledgement row did not say when the checker stops considering copies | fix 2* | correctness* | Fixed in round 3 |
+| 3.2 | Sol | m | The gap script's row on changing files was still overstated | fix 1* | consistency* | Fixed in round 3 |
+| 3.3 | Sol | m | "Three corrected sentences" took the scope of plan round 4 for a count | fix 2* | correctness* | Fixed in round 3 |
+| 3.4 | Sol | m | The row for 1.11 left out part of that finding | fix 2* | correctness* | Fixed in round 3 |
 
 ## Convergence notes
 
-Three parts went to review round 3 or later before this file was written.
-"Upheld" counts the findings tagged correctness or contract above, of any
-severity, without those that a ruling refuted or that were closed without a
-change. Those of a part's last round were not reproduced one by one, except
-where a row says so. "Introduced" counts rows, and includes a row that only
-one of two seats called introduced.
+Four parts went to review round 3 or later. "Upheld" counts the findings
+tagged correctness or contract above, of any severity, without those that a
+ruling refuted or that were closed without a change. Those of a part's last
+round were not reproduced one by one, except where a row says so. "Introduced"
+counts rows, and includes a row that only one of two seats called introduced.
 
 ### Lab plan
 
@@ -258,5 +261,19 @@ The counts fell after the second fix, which removed code. The script did not
 pass: one blocker, raised by both seats, and three minors are open. The kind
 drifted from which packets the script picks, and what it excuses, to which log
 lines and files it reads.
+
+### The record and this file
+
+| Review round | 1 | 2 | 3 |
+|---|---|---|---|
+| Sol, B/M | 1/8 | 0/5 | 0/1 |
+| Gemini, B/M | 0/2 | 0/0 | 0/0 |
+| Sol, upheld | 8 | 9 | 3 |
+| Gemini, upheld | 2 | 2 | 0 |
+| Introduced by the last fix | none | 9 of 11 | 3 of 4 |
+
+The blockers and majors fell in every round. Most later findings came from the
+fixes, mainly from the first version of this file. The kind narrowed from
+claims about the runs to the wording of single rows.
 
 Written by claude-code:claude-opus-5-6 for the maintainer.
