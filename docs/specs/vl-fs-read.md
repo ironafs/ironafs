@@ -1297,7 +1297,8 @@ decoder and site selection, and the others in the simulator (#96).
 
 - Every complete message vector and every reject case's bytes await
   the capture-backed revision (section 13, Q1).
-- S1's usable-site cases await the version and release bits (Q8).
+- Every S1 case after the first, along with R6 and R20, awaits the
+  version and release bits (Q8).
 - The `xtask` check that confines the evaluator (N28, point 2): to be
   added with the evaluator's code; its issue is to be filed with the
   first `ironafs-proto` pull request that adds the evaluator.
