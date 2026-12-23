@@ -187,7 +187,12 @@ review.
 
 ## Consistency pass
 
-Commit: 5b04630df4da7d31981a0f6c21f72c068d2a0cf8
+Commit: 9f43a516dc220578340a281da28fc9349cc8debc
+
+The verdicts were written and checked at
+`5b04630df4da7d31981a0f6c21f72c068d2a0cf8`. The commit above only merges
+`main` into it: every Rust file is the same, and so is the diff ("Whole-change
+read").
 
 - **Writer:** `codex:gpt-6.3-astra`, xhigh, codex CLI, read-only (every
   verdict uncalibrated on IronAFS). The workflow's table names
