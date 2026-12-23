@@ -1,34 +1,40 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for the index, size, hash, removal and version checks and the
-//! order of the install steps.
+//! Tests for the index, size, hash, removal, stop and package table checks
+//! and the order of the install steps.
 
+#[cfg(unix)]
 use std::fs;
 
+use ironafs_test_support::{Property, Source};
+
 use super::{
-    DOWNLOAD, INSTALL, InstallViolation, LEFT_BEHIND, PACKAGE_LIMIT, REMOVE_SOURCES, SET_LISTS,
-    compare_downloads, compare_installed, install, parse_dpkg_query, sizes,
+    DOWNLOAD, INSTALL, InstallViolation, LEFT_BEHIND, PACKAGE_LIMIT, REMOVE_SOURCES, Row,
+    SET_LISTS, compare_downloads, compare_installed, install, parse_dpkg_query, sizes,
 };
-use crate::cell::Failure;
 use crate::cell::archive::tests::{
-    AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, fixture_definition, key_of, script_cold_start,
-    script_trust,
+    AMD64_PACKAGES, BASE as BASE_IMAGE, DUMP, TRUST_STEPS, amd64_index, dump_text,
+    fixture_definition, key_of, refuses_a_spoilt_line, script_cold_start, script_trust,
+    stopped_after,
 };
 #[cfg(unix)]
 use crate::cell::archive::tests::{run_script, scratch_with};
 use crate::cell::archive::{
     LIST_SOURCES, LIST_STAGED, MEASURE, Measured, STAGE, parse_measured, sources,
 };
+use crate::cell::definition::tests::planted;
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::parse_packages;
+use crate::cell::owned::tests::{BUILDER, CHECK, IMAGE, RUN, absent, config_json, created, owned};
 use crate::cell::runtime::Ran;
-use crate::cell::runtime::tests::{FakeRun, ok, os, run_dir};
-use crate::cell::state::RunDir;
-use crate::cell::state::{State, Unknown, down, teardown};
-use crate::files::tests::{Call, Fault, Faults};
+use crate::cell::runtime::tests::{FakeRun, committed_definition, failed, ok, os};
+use crate::cell::{Failure, finish};
 
-const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
+const BASE: &str = "base-files\t13.8+deb13u1\tamd64\tinstall ok installed
+debianutils\t5.23.2\tamd64\tinstall ok installed
+libc6\t2.41-12\tamd64\tinstall ok installed
+";
 const OK: &str = include_str!("../../../tests/fixtures/cell/dpkg-query-ok.txt");
 const KDC_FILE: &str = "krb5-kdc_1.21.3-5+deb13u1_amd64.deb";
 
@@ -82,7 +88,7 @@ fn measured(expected: &[(&PackagePin, u64)]) -> Vec<Measured> {
     parse_measured("measure packages", &measure_output(expected)).unwrap()
 }
 
-fn listing(text: &str) -> Vec<(String, String)> {
+fn listing(text: &str) -> Vec<Row> {
     parse_dpkg_query("list installed packages", text).unwrap()
 }
 
@@ -279,58 +285,119 @@ fn compare_installed_ok_fixture_is_clean() {
     );
 }
 
-#[test]
-fn compare_installed_extra_package_reports_unpinned() {
-    let definition = fixture_definition();
-    let after = listing(include_str!(
-        "../../../tests/fixtures/cell/dpkg-query-extra.txt"
-    ));
+/// The query's line for a row, from its text with single spaces between
+/// the first three fields.
+fn line(row: &str) -> String {
+    row.replacen(' ', "\t", 3) + "\n"
+}
 
+/// The row whose text is `text` ([`line`]).
+fn row(text: &str) -> Row {
+    listing(&line(text)).remove(0)
+}
+
+const KDC: &str = "krb5-kdc 1.21.3-5+deb13u1 amd64 install ok installed";
+const LIBC: &str = "libc6 2.41-12 amd64 install ok installed";
+
+/// The violations for which the install refuses an image whose table shows
+/// the rows `shown` in place of `row`, as its last step.
+#[track_caller]
+fn refused(row: &str, shown: &[&str]) -> Vec<InstallViolation> {
+    let shown: String = shown.iter().map(|row| line(row)).collect();
+    let table = planted(OK, &line(row), &shown);
+    assert_ne!(table, OK);
+    let definition = fixture_definition();
+    let mut run = FakeRun::strict();
+    script_until_download(&mut run, &definition);
+    script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
+    run.script("list installed packages", ok(table.as_bytes()));
+
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+
+    stopped_after(&run, "list installed packages");
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    match result {
+        Err(Failure::Install(violations)) => violations,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn install_added_package_returns_no_image() {
+    let added = "libkrb5-3 1.21.3-5+deb13u1 amd64 install ok installed";
+    // One more row for a package of the base image is an added one too.
+    for added in [added, LIBC] {
+        assert_eq!(
+            refused(LIBC, &[LIBC, added]),
+            vec![InstallViolation::Unpinned(row(added))]
+        );
+    }
+}
+
+#[test]
+fn install_base_package_changed_in_any_field_or_removed_returns_no_image() {
+    for changed in [
+        "libc6 2.41-13 amd64 install ok installed",
+        "libc6 2.41-12 arm64 install ok installed",
+        "libc6 2.41-12 amd64 install ok unpacked",
+    ] {
+        assert_eq!(
+            refused(LIBC, &[changed]),
+            vec![
+                InstallViolation::Unpinned(row(changed)),
+                InstallViolation::BaseChanged(row(LIBC)),
+            ]
+        );
+    }
     assert_eq!(
-        compare_installed(&amd64(&definition), &listing(BASE), &after),
-        vec![InstallViolation::Unpinned {
-            package: "libkrb5-3".to_owned(),
-            version: "1.21.3-5+deb13u1".to_owned(),
-        }]
+        refused(LIBC, &[]),
+        vec![InstallViolation::BaseChanged(row(LIBC))]
+    );
+}
+
+/// The violation of the pin [`KDC`] shown as `found`.
+fn wrong_row(found: &str) -> InstallViolation {
+    InstallViolation::WrongRow {
+        expected: row(KDC),
+        found: row(found),
+    }
+}
+
+#[test]
+fn install_pin_of_another_version_returns_no_image() {
+    let found = "krb5-kdc 1.21.3-6 amd64 install ok installed";
+    assert_eq!(refused(KDC, &[found]), vec![wrong_row(found)]);
+}
+
+#[test]
+fn install_pin_of_another_architecture_returns_no_image() {
+    let found = "krb5-kdc 1.21.3-5+deb13u1 arm64 install ok installed";
+    assert_eq!(refused(KDC, &[found]), vec![wrong_row(found)]);
+}
+
+#[test]
+fn install_half_installed_pin_returns_no_image() {
+    let found = "krb5-kdc 1.21.3-5+deb13u1 amd64 install ok half-installed";
+    assert_eq!(refused(KDC, &[found]), vec![wrong_row(found)]);
+}
+
+#[test]
+fn install_second_row_for_a_pin_returns_no_image_whatever_it_shows() {
+    let repeated = || InstallViolation::RepeatedRow {
+        package: "krb5-kdc".to_owned(),
+    };
+    assert_eq!(refused(KDC, &[KDC, KDC]), vec![repeated()]);
+    let foreign = "krb5-kdc 1.21.3-5+deb13u1 i386 install ok installed";
+    assert_eq!(
+        refused(KDC, &[KDC, foreign]),
+        vec![repeated(), wrong_row(foreign)]
     );
 }
 
 #[test]
-fn compare_installed_changed_base_package_reports_unpinned() {
-    let definition = fixture_definition();
-    let after = listing(&OK.replace("libc6 2.41-12", "libc6 2.41-13"));
-
+fn install_absent_pin_returns_no_image() {
     assert_eq!(
-        compare_installed(&amd64(&definition), &listing(BASE), &after),
-        vec![InstallViolation::Unpinned {
-            package: "libc6".to_owned(),
-            version: "2.41-13".to_owned(),
-        }]
-    );
-}
-
-#[test]
-fn compare_installed_other_version_reports_version_mismatch() {
-    let definition = fixture_definition();
-    let after = listing(&OK.replace("krb5-kdc 1.21.3-5+deb13u1", "krb5-kdc 1.21.3-6"));
-
-    assert_eq!(
-        compare_installed(&amd64(&definition), &listing(BASE), &after),
-        vec![InstallViolation::VersionMismatch {
-            package: "krb5-kdc".to_owned(),
-            expected: "1.21.3-5+deb13u1".to_owned(),
-            found: "1.21.3-6".to_owned(),
-        }]
-    );
-}
-
-#[test]
-fn compare_installed_absent_pin_reports_not_installed() {
-    let definition = fixture_definition();
-    let after = listing(&OK.replace("krb5-kdc 1.21.3-5+deb13u1\n", ""));
-
-    assert_eq!(
-        compare_installed(&amd64(&definition), &listing(BASE), &after),
+        refused(KDC, &[]),
         vec![InstallViolation::NotInstalled {
             package: "krb5-kdc".to_owned()
         }]
@@ -338,61 +405,165 @@ fn compare_installed_absent_pin_reports_not_installed() {
 }
 
 #[test]
-fn parse_dpkg_query_bad_line_reports_unexpected_output() {
+fn compare_installed_wants_an_architecture_independent_pin_as_all() {
+    let definition = committed_definition();
+    let pins = amd64(&definition);
+    let config = pins.iter().find(|pin| pin.name == "krb5-config").unwrap();
+    let (all, native) = (
+        "krb5-config 2.7 all install ok installed",
+        "krb5-config 2.7 amd64 install ok installed",
+    );
+
+    assert_eq!(compare_installed(&[config], &[], &[row(all)]), vec![]);
     assert_eq!(
-        parse_dpkg_query("list base packages", "libc6\n"),
-        Err(Failure::UnexpectedOutput {
-            step: "list base packages",
-            line: 1
-        })
+        compare_installed(&[config], &[], &[row(native)]),
+        vec![InstallViolation::WrongRow {
+            expected: row(all),
+            found: row(native),
+        }]
+    );
+}
+
+/// Rows of the package table, and the lines that print them.
+fn table_rows(source: &mut Source) -> (Vec<Row>, Vec<String>) {
+    let mut rows = Vec::new();
+    let mut lines = Vec::new();
+    for position in 0..source.usize_in(1..=6) {
+        let package = format!("lib{position}{}", source.pick(&["", "-dev", "+x.y"]));
+        let version = *source.pick(&["1:2.41-12+deb13u1", "20250419", "5.2.37-2+b10"]);
+        let arch = *source.pick(&["amd64", "arm64", "all"]);
+        let status = *source.pick(&["install ok installed", "deinstall ok config-files"]);
+        lines.push(format!("{package}\t{version}\t{arch}\t{status}"));
+        rows.push(Row {
+            package,
+            version: version.to_owned(),
+            arch: arch.to_owned(),
+            status: status.to_owned(),
+        });
+    }
+    if rows.len() > 1 {
+        source.mark_label("several rows");
+    }
+    (rows, lines)
+}
+
+#[test]
+fn parse_dpkg_query_reads_back_every_row() {
+    Property::new("parse_dpkg_query: every printed row is read back exactly")
+        .require_label("several rows", 64)
+        .check(table_rows, |(rows, lines)| {
+            assert_eq!(parse_dpkg_query("q", &dump_text(lines)), Ok(rows.clone()));
+        });
+}
+
+/// The ways [`parse_dpkg_query_refuses_a_line_that_is_not_four_plain_fields`] spoils
+/// a line, in the order its generator picks them.
+const ROW_REFUSALS: [&str; 8] = [
+    "a missing field",
+    "an empty field",
+    "a fifth field",
+    "an empty fifth field",
+    "a space for a tab",
+    "a terminal control",
+    "a bidirectional control",
+    "a carriage return at the end",
+];
+
+#[test]
+fn parse_dpkg_query_refuses_a_line_that_is_not_four_plain_fields() {
+    refuses_a_spoilt_line(
+        "parse_dpkg_query: a line that is not four plain fields is refused",
+        &ROW_REFUSALS,
+        |source| table_rows(source).1,
+        |source, line, kind| {
+            let mut fields: Vec<&str> = line.split('\t').collect();
+            let field = source.usize_in(0..=3);
+            let spoilt;
+            match kind {
+                0 => {
+                    fields.remove(field);
+                }
+                1 => fields[field] = "",
+                2 => fields.push("x"),
+                3 => fields.push(""),
+                5 | 6 => {
+                    let control = if kind == 5 { '\u{1b}' } else { '\u{202e}' };
+                    spoilt = format!("{}{control}", fields[field]);
+                    fields[field] = &spoilt;
+                }
+                7 => return format!("{line}\r"),
+                _ => return line.replacen('\t', " ", 1),
+            }
+            fields.join("\t")
+        },
+        parse_dpkg_query,
     );
 }
 
 /// Scripts the steps up to the download, a clean prepare against the
-/// fixture snapshot's amd64 index and the base listing, and the download's
-/// result `download`.
-fn script_until_download_with(run: &mut FakeRun, definition: &Definition, download: Ran) {
+/// fixture snapshot's amd64 index, the base listing's result `base` and the
+/// download's result `download`.
+fn script_until_download_with(
+    run: &mut FakeRun,
+    definition: &Definition,
+    base: Ran,
+    download: Ran,
+) {
     script_cold_start(run);
     script_trust(run, definition, Arch::Amd64);
-    run.script("list base packages", ok(BASE.as_bytes()));
+    run.script("list base packages", base);
     run.script("apt-get download", download);
 }
 
 /// Scripts the steps up to and including a clean download and its staging.
 fn script_until_download(run: &mut FakeRun, definition: &Definition) {
-    script_until_download_with(run, definition, ok(b""));
+    script_until_download_with(run, definition, ok(BASE.as_bytes()), ok(b""));
     run.script_ok(&["stage packages"]);
 }
 
+/// The steps after the staging, in the order the install runs them.
+const AFTER_STAGING: [&str; 13] = [
+    "measure packages",
+    "remove sources",
+    "list sources after removal",
+    "dpkg -i",
+    "check removed",
+    "apt-config dump after install",
+    "list sources before commit",
+    "stop builder",
+    "builder's state",
+    "commit image",
+    "image's label",
+    "start check",
+    "list installed packages",
+];
+
 /// Scripts the clean results of the steps after the staging, in the order
-/// the install runs them, up to and not including the step `stop`; all of
+/// of [`AFTER_STAGING`], up to and not including the step `stop`; all of
 /// them for `None`.
 #[track_caller]
 fn script_clean_after_staging(run: &mut FakeRun, definition: &Definition, stop: Option<&str>) {
-    let steps = [
-        (
-            "measure packages",
-            ok(measure_output(&expected(definition)).as_bytes()),
-        ),
-        ("remove sources", ok(b"")),
-        ("list sources after removal", ok(b"")),
-        ("dpkg -i", ok(b"")),
-        ("list installed packages", ok(OK.as_bytes())),
-        ("check removed", ok(b"")),
-        ("apt-config dump after install", ok(DUMP.as_bytes())),
-        ("list sources before commit", ok(b"")),
-        ("commit image", ok(b"")),
-    ];
-    let end = stop.map_or(steps.len(), |stop| {
-        steps.iter().position(|(name, _)| *name == stop).unwrap()
+    let end = stop.map_or(AFTER_STAGING.len(), |stop| {
+        AFTER_STAGING.iter().position(|name| *name == stop).unwrap()
     });
-    for (name, ran) in steps.into_iter().take(end) {
+    for name in &AFTER_STAGING[..end] {
+        let ran = match *name {
+            "measure packages" => ok(measure_output(&expected(definition)).as_bytes()),
+            "apt-config dump after install" => ok(DUMP.as_bytes()),
+            "stop builder" => created(BUILDER),
+            "builder's state" => ok(b"exited false 0\n"),
+            "commit image" => created(IMAGE),
+            "image's label" => config_json(IMAGE, RUN),
+            "start check" => created(CHECK),
+            "list installed packages" => ok(OK.as_bytes()),
+            _ => ok(b""),
+        };
         run.script(name, ran);
     }
 }
 
-/// A fake engine whose outputs make an amd64 install of the committed
-/// pins succeed.
+/// A fake engine whose outputs make an amd64 install of the fixture's pins
+/// succeed.
 fn clean_engine(definition: &Definition) -> FakeRun {
     let mut run = FakeRun::strict();
     script_until_download(&mut run, definition);
@@ -401,67 +572,172 @@ fn clean_engine(definition: &Definition) -> FakeRun {
 }
 
 #[test]
-fn install_clean_run_commits_the_image_after_every_check() {
+fn install_commits_the_stopped_builder_after_every_check_and_reads_the_images_own_table() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "clean");
     let mut run = clean_engine(&definition);
-    let mut state = State::default();
 
-    let image = install(&mut run, &definition, Arch::Amd64, &dir, &mut state).unwrap();
+    let image = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
-    assert_eq!(image, "ironafs-cell:r1");
+    assert_eq!(image, Ok(IMAGE.to_owned()));
     assert_eq!(
         run.names(),
         [
             &["inspect base image", "pull image", "start builder"][..],
             &TRUST_STEPS,
-            &[
-                "list base packages",
-                "apt-get download",
-                "stage packages",
-                "measure packages",
-                "remove sources",
-                "list sources after removal",
-                "dpkg -i",
-                "list installed packages",
-                "check removed",
-                "apt-config dump after install",
-                "list sources before commit",
-                "commit image",
-            ],
+            &["list base packages", "apt-get download", "stage packages"],
+            &AFTER_STAGING,
         ]
         .concat()
     );
-    assert_eq!(
-        fs::read_to_string(dir.root.join("state.txt")).unwrap(),
-        "pulled docker.io/library/debian@sha256:\
-         bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99\n\
-         container ironafs-cell-r1-builder\n\
-         image ironafs-cell:r1\n"
-    );
     assert_eq!(run.unused(), Vec::<&str>::new());
-    let pull = &run.steps[1].args;
+    assert_eq!(run.step("pull image").args.last().unwrap(), BASE_IMAGE);
+    let start = &run.step("start builder").args;
+    assert_eq!(start[start.len() - 3..], os(&[BASE_IMAGE, "sleep", "1800"]));
     assert_eq!(
-        pull.last().unwrap(),
-        "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99"
+        run.step("stop builder").args,
+        os(&["stop", "-t", "5", BUILDER])
     );
-    fs::remove_dir_all(&target).unwrap();
+    assert_eq!(
+        run.step("builder's state").args,
+        os(&[
+            "inspect",
+            "-f",
+            "{{.State.Status}} {{.State.Running}} {{.State.Pid}}",
+            BUILDER
+        ])
+    );
+    assert_eq!(run.step("commit image").args.last().unwrap(), BUILDER);
+    // The table is read in a container started, with no network, from the
+    // id the commit returned.
+    let check = &run.step("start check").args;
+    assert_eq!(
+        check[check.len() - 5..],
+        os(&["--network", "none", IMAGE, "sleep", "1800"])
+    );
+    assert_eq!(
+        run.step("list installed packages").args,
+        os(&[
+            "exec",
+            CHECK,
+            "dpkg-query",
+            "-W",
+            "-f",
+            r"${Package}\t${Version}\t${Architecture}\t${Status}\n"
+        ])
+    );
+}
+
+/// Requires an install whose steps before `step` are clean, and whose step
+/// `step`, the base listing or one after the staging, gives `ran`, to stop
+/// there with `expected`.
+#[track_caller]
+fn install_stops_at(step: &'static str, ran: Ran, expected: Failure) {
+    let definition = fixture_definition();
+    let mut run = FakeRun::strict();
+    if step == "list base packages" {
+        script_until_download_with(&mut run, &definition, ran, ok(b""));
+    } else {
+        script_until_download(&mut run, &definition);
+        script_clean_after_staging(&mut run, &definition, Some(step));
+        run.script(step, ran);
+    }
+
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+
+    assert_eq!(result, Err(expected));
+    stopped_after(&run, step);
+}
+
+#[test]
+fn install_builder_not_shown_as_stopped_commits_nothing() {
+    for state in [
+        "running true 4242",
+        "exited false 4242",
+        "exited true 0",
+        "dead false 0",
+        "",
+    ] {
+        let expected = Failure::NotStopped(state.to_owned());
+        install_stops_at("builder's state", created(state), expected);
+    }
+}
+
+#[test]
+fn install_builder_state_that_is_not_one_plain_line_is_refused() {
+    for state in [
+        &b"exited false 0\r\n"[..],
+        b"exited false 0\n\n",
+        b"exited\nfalse 0\n",
+        b"exited \x1b[2Jfalse 0\n",
+        "exited \u{202e}false 0\n".as_bytes(),
+        b"exited \xff 0\n",
+    ] {
+        let step = "builder's state";
+        install_stops_at(step, ok(state), Failure::UnexpectedOutput { step, line: 1 });
+    }
+}
+
+#[test]
+fn install_listing_or_state_over_its_limit_stops_there() {
+    for (step, limit) in [
+        ("list base packages", 256 << 10),
+        ("builder's state", 4 << 10),
+        ("list installed packages", 256 << 10),
+    ] {
+        let long = ok(&vec![b'x'; limit + 1]);
+        install_stops_at(step, long, Failure::OutputLimit { step, limit });
+    }
+}
+
+#[test]
+fn install_cut_short_leaves_every_object_made_so_far_to_be_removed() {
+    let builder = os(&["rm", "-f", "-v", BUILDER]);
+    let check = os(&["rm", "-f", "-v", CHECK]);
+    let image = os(&["rmi", IMAGE]);
+    // The step at which the time limit ends, and the removals then due; the
+    // image's fails.
+    for (step, removals) in [
+        ("write sources", vec![builder.clone()]),
+        ("dpkg -i", vec![builder.clone()]),
+        ("stop builder", vec![builder.clone()]),
+        ("image's label", vec![builder.clone(), image.clone()]),
+        ("list installed packages", vec![check, builder, image]),
+    ] {
+        let definition = fixture_definition();
+        let mut run = clean_engine(&definition);
+        run.stall(step);
+        run.respond("look for removed id", absent);
+        run.script_ok(&["remove container"; 2]);
+        let mut owned = owned();
+
+        let result = install(&mut run, &definition, Arch::Amd64, &mut owned);
+        run.script("remove image", failed(1, b"image is in use\n"));
+        let result = finish(result, owned.remove(&mut run));
+
+        let cut_short = Failure::Deadline(step);
+        let expected = if removals.contains(&os(&["rmi", IMAGE])) {
+            Failure::AndTeardown {
+                failure: Box::new(cut_short),
+                teardown: Box::new(Failure::CleanUp(vec![Failure::Step {
+                    name: "remove image",
+                    code: Some(1),
+                    detail: "image is in use".to_owned(),
+                }])),
+            }
+        } else {
+            cut_short
+        };
+        assert_eq!(result, Err(expected), "{step}");
+        assert_eq!(run.removals(), removals, "{step}");
+    }
 }
 
 #[test]
 fn install_passes_values_as_arguments_not_script_text() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "arguments");
     let mut run = clean_engine(&definition);
 
-    install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    )
-    .unwrap();
+    install(&mut run, &definition, Arch::Amd64, &mut owned()).unwrap();
 
     let download = run.step("apt-get download");
     let args: Vec<&str> = download
@@ -482,7 +758,6 @@ fn install_passes_values_as_arguments_not_script_text() {
         write.stdin.as_deref(),
         Some(sources(&definition).as_bytes())
     );
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
@@ -495,12 +770,11 @@ fn install_pin_not_in_the_signed_index_stops_before_download() {
         .find(|pin| pin.arch == Arch::Amd64 && pin.name == "krb5-kdc")
         .unwrap();
     kdc.version = "1.21.3-5+deb13u2".to_owned();
-    let (target, dir) = run_dir("install", "not-indexed");
     let mut run = FakeRun::strict();
     script_cold_start(&mut run);
     script_trust(&mut run, &definition, Arch::Amd64);
 
-    let result = install(&mut run, &planted, Arch::Amd64, &dir, &mut State::default());
+    let result = install(&mut run, &planted, Arch::Amd64, &mut owned());
 
     assert_eq!(
         result,
@@ -508,15 +782,13 @@ fn install_pin_not_in_the_signed_index_stops_before_download() {
             file: "krb5-kdc_1.21.3-5+deb13u2_amd64.deb".to_owned()
         }]))
     );
-    assert_eq!(run.names().last(), Some(&"measure index"));
+    stopped_after(&run, "measure index");
     assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
 fn install_runs_hash_check_before_dpkg() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "hash-first");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     let planted = measure_output(&expected(&definition)).replace(
@@ -525,13 +797,7 @@ fn install_runs_hash_check_before_dpkg() {
     );
     run.script("measure packages", ok(planted.as_bytes()));
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
     let pinned =
         Digest::parse_hex("5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1")
@@ -544,16 +810,14 @@ fn install_runs_hash_check_before_dpkg() {
             found: flip_first_digit(pinned),
         }]))
     );
-    assert_eq!(run.names().last(), Some(&"measure packages"));
+    stopped_after(&run, "measure packages");
     assert!(!run.names().contains(&"dpkg -i"));
     assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
 fn install_right_hash_wrong_size_stops_before_dpkg() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "size-first");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     let planted = measure_output(&expected(&definition)).replace(
@@ -568,13 +832,7 @@ fn install_right_hash_wrong_size_stops_before_dpkg() {
     );
     run.script("measure packages", ok(planted.as_bytes()));
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
     assert_eq!(
         result,
@@ -586,23 +844,14 @@ fn install_right_hash_wrong_size_stops_before_dpkg() {
     );
     assert!(!run.names().contains(&"dpkg -i"));
     assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
 fn install_removes_the_trust_data_with_the_sources() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "removal-args");
     let mut run = clean_engine(&definition);
 
-    install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    )
-    .unwrap();
+    install(&mut run, &definition, Arch::Amd64, &mut owned()).unwrap();
 
     let remove = run.step("remove sources");
     let args: Vec<&str> = remove
@@ -633,10 +882,7 @@ fn install_removes_the_trust_data_with_the_sources() {
     // Immediately before the commit, everything the run brought in, and
     // the staged packages, are checked gone again.
     let check = run.step("check removed");
-    assert_eq!(
-        check.args[..5],
-        ["exec", "ironafs-cell-r1-builder", "sh", "-c", LEFT_BEHIND]
-    );
+    assert_eq!(check.args[..5], ["exec", BUILDER, "sh", "-c", LEFT_BEHIND]);
     assert_eq!(
         check.args[6..],
         [
@@ -653,28 +899,20 @@ fn install_removes_the_trust_data_with_the_sources() {
     for step in ["list sources after removal", "list sources before commit"] {
         assert_eq!(
             run.step(step).args,
-            ["exec", "ironafs-cell-r1-builder", "sh", "-c", LIST_SOURCES]
+            ["exec", BUILDER, "sh", "-c", LIST_SOURCES]
         );
     }
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
 fn install_trust_data_left_behind_stops_before_dpkg() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "left-behind");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("remove sources"));
     run.script("remove sources", ok(b"/run/ironafs-cell-trust\n"));
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
     assert_eq!(
         result,
@@ -682,50 +920,57 @@ fn install_trust_data_left_behind_stops_before_dpkg() {
             path: "/run/ironafs-cell-trust".to_owned()
         }]))
     );
-    assert_eq!(run.names().last(), Some(&"remove sources"));
+    stopped_after(&run, "remove sources");
     assert!(!run.names().contains(&"commit image"));
     assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
-fn install_unpinned_package_stops_before_commit() {
-    let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "unpinned");
-    let mut run = FakeRun::strict();
-    script_until_download(&mut run, &definition);
-    script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
-    run.script(
-        "list installed packages",
-        ok(include_bytes!(
-            "../../../tests/fixtures/cell/dpkg-query-extra.txt"
-        )),
-    );
+fn install_listing_not_utf8_or_with_error_output_is_refused() {
+    let not_utf8 = ok(&[OK.as_bytes(), b"lib\xff\t1\tall\tx\n"].concat());
+    let warned = Ran {
+        stderr: b"dpkg-query: warning: first\nsecond\n".to_vec(),
+        ..ok(OK.as_bytes())
+    };
+    for step in ["list base packages", "list installed packages"] {
+        let unreadable = Failure::UnexpectedOutput {
+            step,
+            line: OK.lines().count() + 1,
+        };
+        let printed = Failure::Stderr {
+            step,
+            line: "dpkg-query: warning: first".to_owned(),
+        };
+        for (listing, refusal) in [(&not_utf8, unreadable), (&warned, printed)] {
+            install_stops_at(step, listing.clone(), refusal);
+        }
+    }
+}
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+#[test]
+fn install_listings_that_differ_only_in_a_bad_byte_return_no_image() {
+    // Read as replacement characters, the two rows would be equal.
+    let spoilt = |byte: u8| ok(&[OK.as_bytes(), b"lib", &[byte], b"\t1\tall\tx\n"].concat());
+    let definition = fixture_definition();
+    let mut run = FakeRun::strict();
+    script_until_download_with(&mut run, &definition, spoilt(0xfe), ok(b""));
+    run.script_ok(&["stage packages"]);
+    script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
+    run.script("list installed packages", spoilt(0xff));
 
     assert_eq!(
-        result,
-        Err(Failure::Install(vec![InstallViolation::Unpinned {
-            package: "libkrb5-3".to_owned(),
-            version: "1.21.3-5+deb13u1".to_owned(),
-        }]))
+        install(&mut run, &definition, Arch::Amd64, &mut owned()),
+        Err(Failure::UnexpectedOutput {
+            step: "list base packages",
+            line: OK.lines().count() + 1,
+        })
     );
-    assert!(!run.names().contains(&"commit image"));
-    assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
+    stopped_after(&run, "list base packages");
 }
 
 #[test]
 fn install_unreadable_installed_listing_reports_its_step_and_line() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "unreadable-listing");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
@@ -734,13 +979,7 @@ fn install_unreadable_installed_listing_reports_its_step_and_line() {
         ok(format!("{OK}libc6\n").as_bytes()),
     );
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
     assert_eq!(
         result,
@@ -749,9 +988,7 @@ fn install_unreadable_installed_listing_reports_its_step_and_line() {
             line: OK.lines().count() + 1,
         })
     );
-    assert!(!run.names().contains(&"commit image"));
     assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
@@ -761,16 +998,9 @@ fn install_without_platform_pin_reports_missing_arch() {
         .image
         .platforms
         .retain(|(arch, _)| *arch != Arch::Arm64);
-    let (target, dir) = run_dir("install", "no-platform");
     let mut run = FakeRun::strict();
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Arm64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Arm64, &mut owned());
 
     assert_eq!(
         result,
@@ -779,7 +1009,6 @@ fn install_without_platform_pin_reports_missing_arch() {
         ]))
     );
     assert_eq!(run.steps.len(), 0);
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
@@ -853,7 +1082,6 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
     ] {
         for on_stderr in [false, true] {
             let definition = fixture_definition();
-            let (target, dir) = run_dir("install", "download-diagnostic");
             let text = format!("Get:1 krb5-kdc\n{line}\n");
             let ran = if on_stderr {
                 Ran {
@@ -864,15 +1092,9 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
                 ok(text.as_bytes())
             };
             let mut run = FakeRun::strict();
-            script_until_download_with(&mut run, &definition, ran);
+            script_until_download_with(&mut run, &definition, ok(BASE.as_bytes()), ran);
 
-            let result = install(
-                &mut run,
-                &definition,
-                Arch::Amd64,
-                &dir,
-                &mut State::default(),
-            );
+            let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
             assert_eq!(
                 result,
@@ -882,8 +1104,7 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
                 }),
                 "{line} on stderr: {on_stderr}"
             );
-            assert_eq!(run.names().last(), Some(&"apt-get download"));
-            fs::remove_dir_all(&target).unwrap();
+            stopped_after(&run, "apt-get download");
         }
     }
 }
@@ -891,17 +1112,9 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
 #[test]
 fn install_download_is_capped_at_the_largest_signed_size() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "download-cap");
     let mut run = clean_engine(&definition);
 
-    install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    )
-    .unwrap();
+    install(&mut run, &definition, Arch::Amd64, &mut owned()).unwrap();
 
     let largest = expected(&definition)
         .iter()
@@ -911,14 +1124,7 @@ fn install_download_is_capped_at_the_largest_signed_size() {
     let download = run.step("apt-get download");
     assert_eq!(
         download.args[..6],
-        [
-            "exec",
-            "ironafs-cell-r1-builder",
-            "sh",
-            "-c",
-            DOWNLOAD,
-            "sh"
-        ]
+        ["exec", BUILDER, "sh", "-c", DOWNLOAD, "sh"]
     );
     assert_eq!(download.args[6], largest.to_string().as_str());
     assert!(
@@ -931,29 +1137,20 @@ fn install_download_is_capped_at_the_largest_signed_size() {
         "{DOWNLOAD}"
     );
     assert!(!DOWNLOAD.contains("mkdir -p"), "{DOWNLOAD}");
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
 fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "staged");
     let mut run = clean_engine(&definition);
 
-    install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    )
-    .unwrap();
+    install(&mut run, &definition, Arch::Amd64, &mut owned()).unwrap();
 
     assert_eq!(
         run.step("stage packages").args,
         [
             "exec",
-            "ironafs-cell-r1-builder",
+            BUILDER,
             "sh",
             "-c",
             STAGE,
@@ -967,7 +1164,7 @@ fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
         measure.args,
         [
             "exec",
-            "ironafs-cell-r1-builder",
+            BUILDER,
             "sh",
             "-c",
             &format!("{LIST_STAGED}{MEASURE}"),
@@ -982,32 +1179,24 @@ fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
     let install_step = run.step("dpkg -i");
     assert_eq!(
         install_step.args[..6],
-        ["exec", "ironafs-cell-r1-builder", "sh", "-c", INSTALL, "sh"]
+        ["exec", BUILDER, "sh", "-c", INSTALL, "sh"]
     );
     assert_eq!(install_step.args[6..], staged);
     assert!(INSTALL.contains("dpkg -i -- \"$@\"\n"), "{INSTALL}");
     assert!(!INSTALL.contains('*'), "{INSTALL}");
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
 fn install_download_holding_a_link_is_refused_before_measuring() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "download-link");
     let mut run = FakeRun::strict();
-    script_until_download_with(&mut run, &definition, ok(b""));
+    script_until_download_with(&mut run, &definition, ok(BASE.as_bytes()), ok(b""));
     run.script(
         "stage packages",
         ok(b"/var/cache/cell/krb5-kdc_1.21.3-5+deb13u1_amd64.deb\n"),
     );
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
     assert_eq!(
         result,
@@ -1015,27 +1204,19 @@ fn install_download_holding_a_link_is_refused_before_measuring() {
             "/var/cache/cell/krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned()
         ]))
     );
-    assert_eq!(run.names().last(), Some(&"stage packages"));
+    stopped_after(&run, "stage packages");
     assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
 fn install_trust_data_back_before_the_commit_stops_it() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "back-before-commit");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("check removed"));
     run.script("check removed", ok(b"/run/ironafs-cell-trust\n"));
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
     assert_eq!(
         result,
@@ -1045,13 +1226,11 @@ fn install_trust_data_back_before_the_commit_stops_it() {
     );
     assert!(!run.names().contains(&"commit image"));
     assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
 fn install_hidden_staged_file_is_measured_and_refused() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "hidden-staged");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     let measured = measure_output(&expected(&definition))
@@ -1059,13 +1238,7 @@ fn install_hidden_staged_file_is_measured_and_refused() {
            /run/ironafs-cell-packages/.planted.deb\n";
     run.script("measure packages", ok(measured.as_bytes()));
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
     assert_eq!(
         result,
@@ -1074,7 +1247,6 @@ fn install_hidden_staged_file_is_measured_and_refused() {
         }]))
     );
     assert!(!run.names().contains(&"dpkg -i"));
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[cfg(unix)]
@@ -1115,19 +1287,12 @@ fn left_behind_reports_a_hidden_list() {
 #[test]
 fn install_source_present_after_removal_stops_before_dpkg() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "source-before-dpkg");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("list sources after removal"));
     run.script("list sources after removal", ok(b".extra.list\n"));
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
     assert_eq!(
         result,
@@ -1135,13 +1300,11 @@ fn install_source_present_after_removal_stops_before_dpkg() {
     );
     assert!(!run.names().contains(&"dpkg -i"));
     assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
 fn install_source_restored_by_a_package_stops_the_commit() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "source-before-commit");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("list sources before commit"));
@@ -1150,13 +1313,7 @@ fn install_source_restored_by_a_package_stops_the_commit() {
         ok(b"sources.list\ndebian.sources\n"),
     );
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
     assert_eq!(
         result,
@@ -1167,7 +1324,6 @@ fn install_source_restored_by_a_package_stops_the_commit() {
     );
     assert!(!run.names().contains(&"commit image"));
     assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
 }
 
 /// Scripts a clean install up to the configuration check after it, which
@@ -1190,66 +1346,42 @@ fn install_package_configuration_that_moves_or_weakens_apt_stops_the_commit() {
         "Acquire::AllowInsecureRepositories \"true\";",
     ] {
         let definition = fixture_definition();
-        let (target, dir) = run_dir("install", "config-after-install");
         let mut run = FakeRun::strict();
         script_until_config_after_install(&mut run, &definition, &format!("{DUMP}{line}\n"));
 
-        let result = install(
-            &mut run,
-            &definition,
-            Arch::Amd64,
-            &dir,
-            &mut State::default(),
-        );
+        let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
         assert_eq!(result, Err(Failure::AptConfig(key_of(line))), "{line}");
-        assert_eq!(run.names().last(), Some(&"apt-config dump after install"));
+        stopped_after(&run, "apt-config dump after install");
         assert!(!run.names().contains(&"commit image"));
         assert_eq!(run.unused(), Vec::<&str>::new());
-        fs::remove_dir_all(&target).unwrap();
     }
 }
 
 #[test]
 fn install_checks_the_configuration_again_before_the_last_source_check() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "config-order");
     let mut run = clean_engine(&definition);
 
-    install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    )
-    .unwrap();
+    install(&mut run, &definition, Arch::Amd64, &mut owned()).unwrap();
 
     assert_eq!(
         run.step("apt-config dump after install").args,
-        ["exec", "ironafs-cell-r1-builder", "apt-config", "dump"]
+        ["exec", BUILDER, "apt-config", "dump"]
     );
     let names = run.names();
     let at = |name| names.iter().position(|found| *found == name).unwrap();
     assert!(at("dpkg -i") < at("apt-config dump after install"));
     assert!(at("apt-config dump after install") < at("list sources before commit"));
-    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
 fn install_unreadable_configuration_after_the_install_names_that_step() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "config-after-unreadable");
     let mut run = FakeRun::strict();
     script_until_config_after_install(&mut run, &definition, &format!("{DUMP}not a setting\n"));
 
-    let result = install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    );
+    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
 
     assert_eq!(
         result,
@@ -1260,140 +1392,4 @@ fn install_unreadable_configuration_after_the_install_names_that_step() {
     );
     assert!(!run.names().contains(&"commit image"));
     assert_eq!(run.unused(), Vec::<&str>::new());
-    fs::remove_dir_all(&target).unwrap();
-}
-
-/// The committed amd64 base image, by its platform digest.
-const BASE_IMAGE: &str = "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
-
-/// The state file text once the install's prepare has recorded its two
-/// objects.
-fn prepared_text() -> String {
-    format!("pulled {BASE_IMAGE}\ncontainer ironafs-cell-r1-builder\n")
-}
-
-/// Installs with the image record's write (the run's third) failing its
-/// rename, and checks the outcome before any teardown. Returns the run
-/// directory, the engine with the teardown removals scripted, and the
-/// record.
-fn install_with_unpublished_image(
-    name: &str,
-) -> (std::path::PathBuf, RunDir, FakeRun, State<Faults>) {
-    let definition = fixture_definition();
-    let (target, dir) = run_dir("install", name);
-    let mut run = FakeRun::strict();
-    script_until_download(&mut run, &definition);
-    script_clean_after_staging(&mut run, &definition, Some("commit image"));
-    run.script_ok(&["remove container", "remove image"]);
-    let mut state = State::with_staging(Faults::new().fail(3, Fault::Rename));
-
-    let installed = install(&mut run, &definition, Arch::Amd64, &dir, &mut state);
-
-    assert_eq!(
-        installed,
-        Err(Failure::Io {
-            operation: "write the cell state file",
-            path: dir.root.join("state.txt"),
-            error: "planted staging failure".to_owned(),
-        })
-    );
-    assert_eq!(run.names().last(), Some(&"list sources before commit"));
-    assert_eq!(
-        fs::read_to_string(dir.root.join("state.txt")).unwrap(),
-        prepared_text()
-    );
-    assert_eq!(State::load(&dir).unwrap(), state);
-    (target, dir, run, state)
-}
-
-#[test]
-fn install_unpublished_image_record_commits_nothing_and_teardown_removes_the_builder_and_base() {
-    let (target, dir, mut run, state) = install_with_unpublished_image("unpublished-image");
-
-    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
-
-    assert_eq!(
-        run.removals(),
-        [
-            os(&["rm", "-f", "ironafs-cell-r1-builder"]),
-            os(&["rmi", BASE_IMAGE])
-        ]
-    );
-    assert!(!run.names().contains(&"commit image"));
-    assert!(!dir.root.exists());
-    fs::remove_dir_all(&target).unwrap();
-}
-
-#[test]
-fn install_unpublished_image_record_is_recovered_by_down_without_the_image() {
-    let (target, dir, mut run, _) = install_with_unpublished_image("unpublished-image-down");
-
-    assert_eq!(
-        down(&mut run, &target, Unknown::Keep),
-        Ok(Some("r1".to_owned()))
-    );
-
-    assert_eq!(
-        run.removals(),
-        [
-            os(&["rm", "-f", "ironafs-cell-r1-builder"]),
-            os(&["rmi", BASE_IMAGE])
-        ]
-    );
-    assert!(!dir.root.exists());
-    fs::remove_dir_all(&target).unwrap();
-}
-
-#[test]
-fn install_image_record_makes_no_cleanup_call_after_publication_and_commits() {
-    let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "published-image-cleanup");
-    let mut run = clean_engine(&definition);
-    run.script_ok(&["remove container", "remove image", "remove image"]);
-    let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
-    let mut state = State::with_staging(faults.clone());
-
-    let installed = install(&mut run, &definition, Arch::Amd64, &dir, &mut state);
-    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
-
-    // The image's record was published after prepare's two.
-    assert_eq!(saved, format!("{}image ironafs-cell:r1\n", prepared_text()));
-    assert_eq!(installed, Ok("ironafs-cell:r1".to_owned()));
-    assert!(run.names().contains(&"commit image"), "{:?}", run.names());
-    assert_eq!(faults.unused(), [(3, Fault::RemoveAfterRename)]);
-    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
-    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
-    assert_eq!(
-        run.removals(),
-        [
-            os(&["rm", "-f", "ironafs-cell-r1-builder"]),
-            os(&["rmi", "ironafs-cell:r1"]),
-            os(&["rmi", BASE_IMAGE]),
-        ]
-    );
-    assert!(!dir.root.exists());
-    fs::remove_dir_all(&target).unwrap();
-}
-
-#[test]
-fn install_image_record_is_readable_when_the_commit_is_issued() {
-    let definition = fixture_definition();
-    let (target, dir) = run_dir("install", "readable");
-    let mut run = clean_engine(&definition);
-    run.read_at("commit image", dir.root.join("state.txt"));
-
-    install(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &dir,
-        &mut State::default(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        run.read("commit image"),
-        Some(format!("{}image ironafs-cell:r1\n", prepared_text()).into_bytes())
-    );
-    fs::remove_dir_all(&target).unwrap();
 }

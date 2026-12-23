@@ -17,7 +17,7 @@ mod index;
     not(test),
     expect(
         dead_code,
-        reason = "TODO(#47): `cell up` installs the cell image; it lands after the hosted-runner spike"
+        reason = "TODO(#269): `cell smoke` installs the cell's image"
     )
 )]
 mod install;
@@ -151,7 +151,8 @@ pub(crate) enum Failure {
     /// did not record whether the image was already there, so teardown
     /// keeps it.
     OwnerUnknown(String),
-    /// The installed packages' bytes or versions differ from the pins.
+    /// The downloads, the builder or the package table are not what the pins
+    /// and the base image require.
     Install(Vec<InstallViolation>),
     /// A step printed more than its limit on one of its streams.
     OutputLimit { step: &'static str, limit: usize },
@@ -167,6 +168,9 @@ pub(crate) enum Failure {
     NotOwned(String),
     /// The engine still knows this id after the object was removed.
     NotRemoved(String),
+    /// The builder was asked to stop, but the engine shows it in this
+    /// state; nothing is committed from it.
+    NotStopped(String),
     /// Committing the image was cut short, or the engine did not show the
     /// committed image to be the run's; an image has no name to find it by.
     ImageLost,
@@ -296,7 +300,7 @@ impl fmt::Display for Failure {
             Self::Install(violations) => {
                 write!(
                     formatter,
-                    "the install differs from the pins in {} ways:",
+                    "the install differs from the pins or the base image in {} ways:",
                     violations.len()
                 )?;
                 violations.iter().take(LISTED).try_for_each(|violation| {
@@ -331,6 +335,11 @@ impl fmt::Display for Failure {
             Self::NotRemoved(id) => {
                 write!(formatter, "the engine still knows {id} after its removal")
             }
+            Self::NotStopped(state) => write!(
+                formatter,
+                "the builder is not stopped, so it was not committed; its state: \"{}\"",
+                EngineText(state)
+            ),
             Self::ImageLost => write!(
                 formatter,
                 "the run's image could not be identified, so one may remain"

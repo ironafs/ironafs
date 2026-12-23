@@ -89,7 +89,7 @@ fn with_line(text: &str, prefix: &str, change: impl Fn(&str) -> String) -> Strin
 /// `text` with `from` replaced by `to`, where `from` occurs exactly once,
 /// so a plant changes only what it means to.
 #[track_caller]
-fn planted(text: &str, from: &str, to: &str) -> String {
+pub(in crate::cell) fn planted(text: &str, from: &str, to: &str) -> String {
     assert_eq!(text.matches(from).count(), 1, "{from:?}");
     text.replacen(from, to, 1)
 }

@@ -13,6 +13,7 @@ use super::Failure;
 use super::ca;
 use super::definition::{Arch, Definition, DefinitionError, Digest};
 use super::index::{self, Index, IndexError};
+use super::owned::Owned;
 use super::runtime::{Ran, Run, Step, checked_output, require_success, run_bytes, run_step};
 use super::state::{Object, RunDir, State, image_absent};
 use crate::files::Staging;
@@ -882,9 +883,69 @@ fn platform_line(stdout: &[u8]) -> Option<&str> {
     (part(os) && part(arch)).then_some(line)
 }
 
+/// The pinned base image for `arch`, by its platform digest, and the
+/// platform's name, once the engine holds the image: one it does not hold
+/// is pulled, after `before_pull` is given its reference.
+///
+/// # Errors
+///
+/// Returns [`Failure::Definition`] if `arch` has no platform pin, before
+/// any step runs, and the failure of the probe, `before_pull` or the pull.
+fn held_base_image(
+    run: &mut impl Run,
+    def: &Definition,
+    arch: Arch,
+    before_pull: impl FnOnce(&str) -> Result<(), Failure>,
+) -> Result<(String, String), Failure> {
+    let digest = def
+        .image
+        .platforms
+        .iter()
+        .find(|(pinned, _)| *pinned == arch)
+        .map(|(_, digest)| *digest)
+        .ok_or_else(|| {
+            Failure::Definition(vec![DefinitionError::MissingArch {
+                arch: arch.debian(),
+            }])
+        })?;
+    let image = format!("{}@sha256:{digest}", def.image.repository);
+    let platform = format!("linux/{}", arch.debian());
+    if base_presence(run, &image, &platform)? == Presence::Absent {
+        before_pull(&image)?;
+        let pull = ["pull", "--platform", &platform, &image];
+        run_step(run, &Step::new("pull image", pull))?;
+    }
+    Ok((image, platform))
+}
+
+/// The setting with which a builder starts: packages ask no question.
+const NONINTERACTIVE: &str = "DEBIAN_FRONTEND=noninteractive";
+
+/// Starts a builder that `owned` lists, from the pinned platform image,
+/// pulled if the engine does not hold it, and returns the builder's id and
+/// the snapshot's signed index ([`trusted_index`]). The base image is
+/// never the run's to remove: it is pinned by digest, so a copy left
+/// behind is the same bytes (test cell specification, section 6).
+///
+/// # Errors
+///
+/// As [`prepare`].
+pub(super) fn prepare_owned(
+    run: &mut impl Run,
+    def: &Definition,
+    arch: Arch,
+    owned: &mut Owned,
+) -> Result<(String, Index), Failure> {
+    let (image, platform) = held_base_image(run, def, arch, |_| Ok(()))?;
+    let options = ["--platform", &platform, "-e", NONINTERACTIVE];
+    let builder = owned.container(run, "start builder", "builder", &options, &image)?;
+    let index = trusted_index(run, def, arch, &builder)?;
+    Ok((builder, index))
+}
+
 /// Starts a builder container from the pinned platform image, with the
 /// snapshot as its only apt source, and returns the snapshot's signed
-/// `Packages` index for `arch`, verified in code.
+/// `Packages` index for `arch`, verified in code ([`trusted_index`]).
 ///
 /// The run owns the base image only if the engine said it had no such
 /// image: then the image is recorded as pulled before the pull, so
@@ -892,14 +953,6 @@ fn platform_line(stdout: &[u8]) -> Option<&str> {
 /// base image the engine already held for the pinned platform is reused,
 /// never pulled or recorded, so teardown leaves it. The container, named
 /// `container`, is recorded before it is created.
-///
-/// In the container, every apt source but the cell's is removed and the
-/// image's apt configuration is checked; the run-local CA bundle is built
-/// ([`ca::build`]); apt updates through it, for the snapshot's host only;
-/// the release file is verified and must be the pinned one, the index is
-/// checked against it; and the index must list the pinned CA package
-/// ([`ca::check_index`]). The bundle stays in the container until the
-/// install removes it.
 ///
 /// # Errors
 ///
@@ -915,26 +968,9 @@ pub(crate) fn prepare(
     state: &mut State<impl Staging>,
     container: &str,
 ) -> Result<Index, Failure> {
-    let digest = def
-        .image
-        .platforms
-        .iter()
-        .find(|(pinned, _)| *pinned == arch)
-        .map(|(_, digest)| *digest)
-        .ok_or_else(|| {
-            Failure::Definition(vec![DefinitionError::MissingArch {
-                arch: arch.debian(),
-            }])
-        })?;
-    let image = format!("{}@sha256:{digest}", def.image.repository);
-    let platform = format!("linux/{}", arch.debian());
-    if base_presence(run, &image, &platform)? == Presence::Absent {
-        state.record(dir, Object::Pulled(image.clone()))?;
-        run_step(
-            run,
-            &Step::new("pull image", ["pull", "--platform", &platform, &image]),
-        )?;
-    }
+    let (image, platform) = held_base_image(run, def, arch, |image| {
+        state.record(dir, Object::Pulled(image.to_owned()))
+    })?;
     state.record(dir, Object::Container(container.to_owned()))?;
     run_step(
         run,
@@ -948,13 +984,36 @@ pub(crate) fn prepare(
                 "--platform",
                 &platform,
                 "-e",
-                "DEBIAN_FRONTEND=noninteractive",
+                NONINTERACTIVE,
                 &image,
                 "sleep",
                 "infinity",
             ],
         ),
     )?;
+    trusted_index(run, def, arch, container)
+}
+
+/// Makes the snapshot the only apt source of the started builder
+/// `container`, and returns its signed `Packages` index for `arch`.
+///
+/// Every apt source but the cell's is removed and the image's apt
+/// configuration is checked; the run-local CA bundle is built
+/// ([`ca::build`]); apt updates through it, for the snapshot's host only;
+/// the release file is verified and must be the pinned one, the index is
+/// checked against it; and the index must list the pinned CA package
+/// ([`ca::check_index`]). The bundle stays in the container until the
+/// install removes it.
+///
+/// # Errors
+///
+/// Returns the first failed step or check.
+fn trusted_index(
+    run: &mut impl Run,
+    def: &Definition,
+    arch: Arch,
+    container: &str,
+) -> Result<Index, Failure> {
     run_step(
         run,
         &Step {

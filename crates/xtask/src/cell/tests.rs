@@ -133,6 +133,7 @@ fn failures_with(text: &str) -> Vec<Failure> {
             wanted: "linux/amd64".to_owned(),
             found: text.clone(),
         },
+        Failure::NotStopped(text.clone()),
         Failure::Install(vec![InstallViolation::LeftBehind { path: text }]),
     ]
 }
