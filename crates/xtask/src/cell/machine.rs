@@ -6,7 +6,6 @@
 //! running on it (test cell specification, section 3). The checks stop
 //! accidents: root can mark any machine.
 
-use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, Metadata, TryLockError};
 use std::io;
@@ -254,14 +253,18 @@ pub(crate) struct Guard {
     _lock: ManuallyDrop<File>,
 }
 
+/// Shows that [`enter`] is starting the engine, the only code outside the
+/// tests that can make one: the field is private to this module.
+#[derive(Debug)]
+pub(crate) struct Entering(());
+
 const fn refuse<T>(error: MachineError) -> Result<T, Failure> {
     Err(Failure::Machine(error))
 }
 
 /// Makes checks 1 to 5 of the test cell specification, section 3, in that
-/// order, and writes nothing. `variable` reads an environment variable: one
-/// that is set to nothing is set. `on_path` is [`check_engine`]'s. The mark
-/// that is examined, read and locked is one open file.
+/// order, and writes nothing. `is_set` and `on_path` are [`check_engine`]'s.
+/// The mark that is examined, read and locked is one open file.
 ///
 /// # Errors
 ///
@@ -270,7 +273,7 @@ const fn refuse<T>(error: MachineError) -> Result<T, Failure> {
 /// cannot be examined, read or locked.
 pub(crate) fn check(
     host: &impl Host,
-    variable: impl Fn(&str) -> Option<OsString>,
+    is_set: impl Fn(&str) -> bool,
     on_path: impl Fn(&str) -> bool,
 ) -> Result<Machine, Failure> {
     let system = host.system();
@@ -296,7 +299,7 @@ pub(crate) fn check(
             Ok(_) => return refuse(MachineError::InContainer(file)),
         }
     }
-    check_engine(|name| variable(name).is_some(), on_path)?;
+    check_engine(is_set, on_path)?;
     match mark.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return refuse(MachineError::InUse),
@@ -363,10 +366,10 @@ fn read_id(file: &File, path: &'static str) -> Result<BootId, Failure> {
 pub(crate) fn enter<R: Run>(
     machine: Machine,
     target_dir: &Path,
-    start: impl FnOnce(&Path) -> Result<R, Failure>,
+    start: impl FnOnce(&Entering, &Path) -> Result<R, Failure>,
 ) -> Result<(Guard, R), Failure> {
     let dir = RunDir::create_new(target_dir, std::process::id())?;
-    let started = start(&dir.root).and_then(|mut engine| {
+    let started = start(&Entering(()), &dir.root).and_then(|mut engine| {
         let version = docker_version(&mut engine)?;
         Ok((version, engine))
     });

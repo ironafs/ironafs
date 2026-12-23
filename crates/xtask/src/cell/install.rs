@@ -32,6 +32,7 @@ use super::index::Index;
 use super::machine::BootId;
 use super::owned::Owned;
 use super::runtime::{Run, Step, checked_output, run_bytes, run_step};
+use super::services::within;
 use super::{Failure, is_plain};
 
 #[cfg(test)]
@@ -373,10 +374,7 @@ fn list_packages(
 ) -> Result<Vec<Row>, Failure> {
     let query = Step {
         limit: LISTING_LIMIT,
-        ..Step::new(
-            step,
-            ["exec", container, "dpkg-query", "-W", "-f", QUERY_FORMAT],
-        )
+        ..within(step, container, ["dpkg-query", "-W", "-f", QUERY_FORMAT])
     };
     parse_dpkg_query(step, &checked_output(run, &query)?)
 }

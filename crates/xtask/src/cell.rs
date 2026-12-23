@@ -43,7 +43,7 @@ use ca::CaError;
 use definition::{Arch, Definition, DefinitionError};
 use index::IndexError;
 use install::InstallViolation;
-use machine::{BootId, Machine, MachineError, ThisMachine};
+use machine::{BootId, Entering, Machine, MachineError, ThisMachine};
 use pin::BindError;
 
 #[cfg(test)]
@@ -358,7 +358,15 @@ impl fmt::Display for Failure {
                 operation,
                 path,
                 error,
-            } => write!(formatter, "{operation} at {}: {error}", path.display()),
+            } => {
+                let path = path.display().to_string();
+                write!(
+                    formatter,
+                    "{operation} at {}: {}",
+                    EngineText(&path),
+                    EngineText(error)
+                )
+            }
         }
     }
 }
@@ -380,6 +388,11 @@ fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Resul
     }
 }
 
+/// Whether the environment variable `name` is set, even to nothing.
+fn is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}
+
 /// Runs a cell command on this machine, which is checked before anything
 /// else ([`machine::check`]).
 ///
@@ -388,12 +401,11 @@ fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Resul
 /// Returns [`Error::Cell`] if the command fails, and an error if the
 /// workspace cannot be read or the output cannot be written.
 pub(super) fn run(command: CellCommand, output: &mut impl Write) -> Result<(), Error> {
-    let variable = |name: &str| std::env::var_os(name);
     dispatch(
         command,
-        || machine::check(&ThisMachine, variable, check::in_path),
+        || machine::check(&ThisMachine, is_set, check::in_path),
         || metadata::load(None, &[]),
-        |dir: &Path| EngineRun::new(dir, time_limit(command)),
+        |entering: &Entering, dir: &Path| EngineRun::new(entering, dir, time_limit(command)),
         output,
     )
 }
@@ -411,7 +423,7 @@ fn dispatch<R: Run>(
     command: CellCommand,
     machine: impl FnOnce() -> Result<Machine, Failure>,
     workspace: impl FnOnce() -> Result<Workspace, Error>,
-    start: impl FnOnce(&Path) -> Result<R, Failure>,
+    start: impl FnOnce(&Entering, &Path) -> Result<R, Failure>,
     output: &mut impl Write,
 ) -> Result<(), Error> {
     let machine = machine().map_err(Error::Cell)?;
@@ -463,11 +475,10 @@ const SMOKE_LIMIT: Duration = Duration::from_mins(20);
 fn pin_command<R: Run>(
     workspace: &Workspace,
     machine: Machine,
-    start: impl FnOnce(&Path) -> Result<R, Failure>,
+    start: impl FnOnce(&Entering, &Path) -> Result<R, Failure>,
     staging: impl Staging + Clone,
 ) -> Result<String, Failure> {
     let (text, definition) = definition::load(&workspace.root)?;
-    // The guard is dropped last, after the teardown.
     let (guard, mut engine) = machine::enter(machine, &workspace.target_dir, start)?;
     let dir = &guard.dir;
     let mut state = State::with_staging(staging);
@@ -493,7 +504,7 @@ fn pin_command<R: Run>(
 fn smoke_command<R: Run>(
     workspace: &Workspace,
     machine: Machine,
-    start: impl FnOnce(&Path) -> Result<R, Failure>,
+    start: impl FnOnce(&Entering, &Path) -> Result<R, Failure>,
     host: impl Run,
     arch: Arch,
     mut draw: impl FnMut() -> Result<RunId, Failure>,
@@ -502,7 +513,6 @@ fn smoke_command<R: Run>(
     let (pins, definition) = definition::load(&workspace.root)?;
     let run_id = draw()?;
     let volumes = [probe::volume_name(draw()?), probe::volume_name(draw()?)];
-    // The guard is dropped last, after the clean-up.
     let (guard, engine) = machine::enter(machine, &workspace.target_dir, start)?;
     let mut run = Recorder::new(engine, host, output);
     let mut owned = Owned::new(run_id);
@@ -547,7 +557,8 @@ fn end_smoke<R: Run, H: Run, W: Write>(
 
 /// Steps 2 to 8 of the flow: the image, the containers, the servers and
 /// the questions. `made` is the volume the run makes and `absent` the one
-/// it never does, and `host` the host's boot id. What is created is in `owned`, for the caller to remove.
+/// it never does, and `host` the host's boot id. What is created is in
+/// `owned`, for the caller to remove.
 ///
 /// # Errors
 ///

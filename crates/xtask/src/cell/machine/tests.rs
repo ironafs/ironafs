@@ -6,11 +6,15 @@
 //! command's tests are refused on.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::fs::TryLockError;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{BOOT_ID, BootId, Facts, Host, MARK, Machine, MachineError, ThisMachine, check};
+use super::{
+    BOOT_ID, BootId, Entering, Facts, Host, MARK, Machine, MachineError, ThisMachine, check,
+};
 use crate::cell::Failure;
 
 /// The fake machine's boot id, as the kernel shows it.
@@ -26,8 +30,11 @@ pub(in crate::cell) fn boot() -> BootId {
 
 /// A machine that passed every check, with its files in `dir`.
 pub(in crate::cell) fn machine(dir: &Path) -> Machine {
-    check(&FakeHost::marked(dir), |_| None, |_| true).unwrap()
+    check(&FakeHost::marked(dir), |_| false, |_| true).unwrap()
 }
+
+/// For the tests that start the real engine's runner by themselves.
+pub(in crate::cell) const ENTERING: Entering = Entering(());
 
 /// What a file of root's that only root may write is; `inode` tells files
 /// apart.
@@ -69,7 +76,16 @@ impl FakeHost {
     }
 
     fn write(&mut self, path: &'static str, text: &str) {
-        fs::write(self.file(path), text).unwrap();
+        let file = self.file(path);
+        let _ = fs::remove_file(&file);
+        fs::write(&file, text).unwrap();
+        // The user who runs a cell command may only read the mark.
+        #[cfg(unix)]
+        if path == MARK {
+            use std::os::unix::fs::PermissionsExt;
+
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+        }
         let inode = u64::try_from(self.files.len()).unwrap();
         self.files.insert(path, roots(inode));
     }
@@ -105,6 +121,15 @@ impl FakeHost {
     }
 }
 
+/// Whether another open file holds the lock on `path`.
+#[cfg(unix)]
+impl FakeHost {
+    pub(in crate::cell) fn is_locked(&self, path: &str) -> bool {
+        let tried = File::open(self.file(path)).unwrap().try_lock();
+        matches!(tried, Err(TryLockError::WouldBlock))
+    }
+}
+
 impl Host for FakeHost {
     fn system(&self) -> &'static str {
         self.system
@@ -118,13 +143,14 @@ impl Host for FakeHost {
     fn open(&self, path: &str) -> io::Result<(File, Facts)> {
         let facts = self.look(path)?;
         let opened = self.opened.filter(|_| path == MARK).unwrap_or(facts);
-        Ok((File::open(self.file(path))?, opened))
+        let (file, _) = ThisMachine.open(self.file(path).to_str().unwrap())?;
+        Ok((file, opened))
     }
 }
 
 /// What [`check`] says of `host`, with no variable set and an engine there.
 fn checked(host: &impl Host) -> Result<BootId, Failure> {
-    check(host, |_| None, |_| true).map(|machine| machine.boot)
+    check(host, |_| false, |_| true).map(|machine| machine.boot)
 }
 
 #[test]
@@ -211,15 +237,51 @@ fn check_file_that_cannot_be_examined_is_a_failure_not_an_absence() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
+/// Only on Unix, for the lock, as the second run's test is.
+#[cfg(unix)]
+#[test]
+fn check_refuses_by_the_specification_s_order_when_every_check_would_fail() {
+    let scratch = crate::fixture::test_dir("cell-machine-order").unwrap();
+    let mut host = FakeHost::marked(&scratch);
+    checked(&host).unwrap();
+    host.system = "macos";
+    host.mark_owner(1000);
+    host.plant("/.dockerenv");
+    let refusal = |host: &FakeHost, set: bool| {
+        let result = check(host, |name| set && name == "DOCKER_HOST", |_| true);
+        result.map(|machine| machine.boot).unwrap_err()
+    };
+    let machine = Failure::Machine;
+
+    assert_eq!(
+        refusal(&host, true),
+        machine(MachineError::NotLinux("macos"))
+    );
+    host.system = "linux";
+    assert_eq!(refusal(&host, true), machine(MachineError::NotRoots(1000)));
+    host.mark_owner(0);
+    assert_eq!(
+        refusal(&host, true),
+        machine(MachineError::InContainer("/.dockerenv"))
+    );
+    host.files.remove("/.dockerenv");
+    assert_eq!(
+        refusal(&host, true),
+        Failure::EngineVariables(vec!["DOCKER_HOST"])
+    );
+    assert_eq!(refusal(&host, false), machine(MachineError::InUse));
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
 /// The build itself is refused on macOS and Windows (R9 and R10), whatever
 /// is on the machine.
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn this_build_is_refused_before_it_looks_at_the_machine() {
-    let variable = |_: &str| panic!("read a variable");
+    let is_set = |_: &str| panic!("read a variable");
     let on_path = |_: &str| panic!("looked for an engine");
 
-    let result = check(&ThisMachine, variable, on_path).map(|machine| machine.boot);
+    let result = check(&ThisMachine, is_set, on_path).map(|machine| machine.boot);
 
     let system = if cfg!(windows) { "windows" } else { "macos" };
     assert_eq!(
@@ -255,5 +317,27 @@ fn this_machine_tells_a_file_from_a_link_and_a_directory_and_knows_an_open_file(
     assert_eq!(look(&link).other, Some("a symbolic link"));
     let missing = ThisMachine.look(scratch.join("none").to_str().unwrap());
     assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// Only on macOS, where `/dev/fd/<n>` looked up by its path is not the file
+/// that opening it gives. That stands for a path that names another file
+/// once it is open, which a test cannot place between two calls inside
+/// `open`.
+#[cfg(target_os = "macos")]
+#[test]
+fn this_machine_takes_the_facts_from_the_open_file_not_from_its_path() {
+    use std::os::fd::AsRawFd;
+
+    let scratch = crate::fixture::test_dir("cell-machine-open-file").unwrap();
+    let path = scratch.join("file");
+    fs::write(&path, BOOT).unwrap();
+    let file = File::open(&path).unwrap();
+    let named = format!("/dev/fd/{}", file.as_raw_fd());
+
+    let (_, facts) = ThisMachine.open(&named).unwrap();
+
+    assert_eq!(facts, Facts::of(&file.metadata().unwrap()));
+    assert_ne!(facts, Facts::of(&fs::metadata(&named).unwrap()));
     fs::remove_dir_all(&scratch).unwrap();
 }

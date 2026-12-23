@@ -294,12 +294,12 @@ pub(in crate::cell) fn line(row: &str) -> String {
 }
 
 /// The row whose text is `text` ([`line`]).
-pub(in crate::cell) fn row(text: &str) -> Row {
+fn row(text: &str) -> Row {
     listing(&line(text)).remove(0)
 }
 
 pub(in crate::cell) const KDC: &str = "krb5-kdc 1.21.3-5+deb13u1 amd64 install ok installed";
-pub(in crate::cell) const LIBC: &str = "libc6 2.41-12 amd64 install ok installed";
+const LIBC: &str = "libc6 2.41-12 amd64 install ok installed";
 
 /// The violations for which the install refuses an image whose table shows
 /// the rows `shown` in place of `row`, as its last step.
@@ -621,6 +621,10 @@ fn install_commits_the_stopped_builder_after_every_check_and_reads_the_images_ow
         os(&[
             "exec",
             CHECK,
+            "timeout",
+            "-k",
+            "5",
+            "20",
             "dpkg-query",
             "-W",
             "-f",

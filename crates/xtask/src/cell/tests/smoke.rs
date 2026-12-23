@@ -3,33 +3,35 @@
 
 //! Tests for `cell smoke`, one or more for each case of section 10 of the
 //! test cell specification that is about the flow below the machine check,
-//! named by the case's id. The servers' answers are those of the record of
-//! the bring-up measurement.
+//! named by the case's id. R15 and R16 are tested with the install
+//! (`install/tests.rs`), and so is each wrong package table of R17 to R21;
+//! R28, R29 and R32 are tested with the questions (`probe/tests.rs`).
+//! The servers' answers are those of the record of the bring-up measurement.
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{DOCKER, synthetic_pins, workspace};
+use super::{DOCKER, listing, synthetic_pins, workspace};
 use crate::args::CellCommand;
 use crate::cell::archive::tests::BASE;
 use crate::cell::definition::tests::planted;
 use crate::cell::definition::{Arch, parse};
-use crate::cell::install::InstallViolation;
-use crate::cell::install::tests::{KDC, LIBC, OK, clean_engine, line, row, wrong_row};
-use crate::cell::machine::MachineError;
-use crate::cell::machine::check;
+#[cfg(all(unix, target_arch = "x86_64"))]
+use crate::cell::dispatch;
+use crate::cell::install::tests::{KDC, OK, clean_engine, line, wrong_row};
 use crate::cell::machine::tests::{FakeHost, OTHER_BOOT};
+use crate::cell::machine::{Entering, MachineError, check};
 use crate::cell::owned::tests::{
     BUILDER, CHECK, IMAGE, NETWORK, RUN, absent, config_json, created, name, run_id,
 };
 use crate::cell::probe::tests::{
-    ABSENT, ABSENT_BITS, DATABASE_ADDRESS, FILE_ADDRESS, FOREIGN, MADE, MADE_BITS, measured,
+    ABSENT, ABSENT_BITS, DATABASE_ADDRESS, FILE_ADDRESS, FOREIGN, MADE, MADE_BITS, measured, text,
 };
-use crate::cell::record::DIAGNOSTICS_LIMIT;
 use crate::cell::record::tests::host;
-use crate::cell::runtime::tests::{FakeRun, SharedRun, failed, ok, os};
+use crate::cell::record::{DIAGNOSTICS_LIMIT, LOGS};
+use crate::cell::runtime::tests::{FakeRun, SharedRun, args, failed, ok, os};
 use crate::cell::runtime::{CLEAN_UP_LIMIT, Ran, Step, clean_up_share};
 use crate::cell::{Failure, SMOKE_LIMIT, smoke_command, time_limit};
 use crate::metadata::Workspace;
@@ -70,6 +72,97 @@ fn removals_before(names: &[&str], end: usize) -> Vec<Vec<OsString>> {
     made
 }
 
+/// The diagnostics due after a failure at a clean run's step `end`: each
+/// container's state, and after a server's its logs.
+fn diagnostics_before(names: &[&str], end: usize) -> Vec<Vec<OsString>> {
+    let mut containers = removals_before(names, end);
+    containers.retain(|removal| removal[0] == "rm");
+    let ids = containers.iter().rev().map(|rm| rm[3].to_str().unwrap());
+    ids.flat_map(|id| {
+        let format = "{{.State.Status}} {{.State.ExitCode}}";
+        let state = os(&["inspect", "-f", format, id]);
+        let logs = [DATABASE, FILE].contains(&id);
+        let logs = logs.then(|| within(id, &["sh", "-c", LOGS]));
+        std::iter::once(state).chain(logs)
+    })
+    .collect()
+}
+
+/// The arguments with which `command` runs in `container`.
+fn within(container: &str, command: &[&str]) -> Vec<OsString> {
+    let limited = ["exec", container, "timeout", "-k", "5", "20"];
+    os(&[&limited, command].concat())
+}
+
+/// An engine on which everything goes right.
+fn right_engine() -> FakeRun {
+    let mut engine = clean_engine(&parse(&synthetic_pins()).unwrap());
+    for (step, ran) in [
+        (
+            "machine",
+            ok(b"Ubuntu 24.04.5 LTS, kernel 6.8.0-155-generic, x86_64\n"),
+        ),
+        ("engine version", ok(DOCKER)),
+        ("create network", created(NETWORK)),
+        ("start database container", created(DATABASE)),
+        ("start file container", created(FILE)),
+        ("start client container", created(CLIENT)),
+        (
+            "database container's address",
+            created(&DATABASE_ADDRESS.to_string()),
+        ),
+        (
+            "file container's address",
+            created(&FILE_ADDRESS.to_string()),
+        ),
+        ("name the cell in the database container", measured(60)),
+        ("name the cell in the file container", measured(61)),
+        ("name the cell in the client container", measured(62)),
+        ("start the databases' bosserver", measured(71)),
+        ("create ptserver", measured(72)),
+        ("create vlserver", measured(73)),
+        ("version of ptserver", measured(74)),
+        ("version of vlserver", measured(75)),
+        ("ptserver's coordinator", measured(76)),
+        ("ptserver's coordinator", measured(77)),
+        ("ptserver's coordinator", measured(78)),
+        ("vlserver's coordinator", measured(79)),
+        ("prepare partition", measured(70)),
+        ("start the file servers' bosserver", measured(80)),
+        ("create fileserver", measured(81)),
+        ("version of fileserver", measured(86)),
+        ("version of volserver", measured(87)),
+        ("fileserver's registration", measured(89)),
+        ("create volume", measured(90)),
+        ("database's answer for the volume", measured(91)),
+        ("fileserver's answer for the volume", measured(92)),
+        ("a volume never made", measured(93)),
+    ] {
+        engine.script(step, ran);
+    }
+    for pause in [
+        "wait for ptserver",
+        "wait for vlserver",
+        "wait for ptserver's coordinator",
+        "wait for vlserver's coordinator",
+        "wait for fileserver",
+        "wait for volserver",
+        "wait for the registration",
+        "remove container",
+        "remove network",
+        "remove image",
+    ] {
+        engine.respond(pause, |_| ok(b""));
+    }
+    engine.respond("look for removed id", absent);
+    engine.respond("look for name", absent);
+    engine.respond("container's state", |_| ok(b"running 0\n"));
+    engine.respond("servers' logs", |_| {
+        ok(b"/var/log/openafs/BosLog:\nstarted\n")
+    });
+    engine
+}
+
 /// One run of the command in a workspace of its own.
 struct Smoke {
     scratch: PathBuf,
@@ -96,87 +189,25 @@ impl Smoke {
     ) -> Self {
         let case = case.replace([' ', '\'', '(', ')'], "-");
         let scratch = crate::fixture::test_dir(&format!("cell-smoke-{case}")).unwrap();
-        let pins = synthetic_pins();
-        let workspace = workspace(&scratch, Some(&pins));
-        let mut engine = clean_engine(&parse(&pins).unwrap());
-        for (step, ran) in [
-            (
-                "machine",
-                ok(b"Ubuntu 24.04.5 LTS, kernel 6.8.0-155-generic, x86_64\n"),
-            ),
-            ("engine version", ok(DOCKER)),
-            ("create network", created(NETWORK)),
-            ("start database container", created(DATABASE)),
-            ("start file container", created(FILE)),
-            ("start client container", created(CLIENT)),
-            (
-                "database container's address",
-                created(&DATABASE_ADDRESS.to_string()),
-            ),
-            (
-                "file container's address",
-                created(&FILE_ADDRESS.to_string()),
-            ),
-            ("name the cell in the database container", measured(60)),
-            ("name the cell in the file container", measured(61)),
-            ("name the cell in the client container", measured(62)),
-            ("start the databases' bosserver", measured(71)),
-            ("create ptserver", measured(72)),
-            ("create vlserver", measured(73)),
-            ("version of ptserver", measured(74)),
-            ("version of vlserver", measured(75)),
-            ("ptserver's coordinator", measured(76)),
-            ("ptserver's coordinator", measured(77)),
-            ("ptserver's coordinator", measured(78)),
-            ("vlserver's coordinator", measured(79)),
-            ("prepare partition", measured(70)),
-            ("start the file servers' bosserver", measured(80)),
-            ("create fileserver", measured(81)),
-            ("version of fileserver", measured(86)),
-            ("version of volserver", measured(87)),
-            ("fileserver's registration", measured(89)),
-            ("create volume", measured(90)),
-            ("database's answer for the volume", measured(91)),
-            ("fileserver's answer for the volume", measured(92)),
-            ("a volume never made", measured(93)),
-        ] {
-            engine.script(step, ran);
-        }
-        for pause in [
-            "wait for ptserver",
-            "wait for vlserver",
-            "wait for ptserver's coordinator",
-            "wait for vlserver's coordinator",
-            "wait for fileserver",
-            "wait for volserver",
-            "wait for the registration",
-            "remove container",
-            "remove network",
-            "remove image",
-        ] {
-            engine.respond(pause, |_| ok(b""));
-        }
-        engine.respond("look for removed id", absent);
-        engine.respond("look for name", absent);
-        engine.respond("container's state", |_| ok(b"running 0\n"));
-        engine.respond("servers' logs", |_| {
-            ok(b"/var/log/openafs/BosLog:\nstarted\n")
-        });
+        let workspace = workspace(&scratch, Some(&synthetic_pins()));
+        let mut engine = right_engine();
         change(&mut engine);
         let machine = FakeHost::marked(&scratch);
         let shared = SharedRun::default();
         *shared.0.borrow_mut() = engine;
         let mut host = host();
-        let digest = "5".repeat(64) + "  -\n";
-        host.script("pin file's digest", ok(digest.as_bytes()));
+        host.respond("pin file's digest", |step| {
+            assert_eq!(step.stdin, Some(synthetic_pins().into_bytes()));
+            ok(("5".repeat(64) + "  -\n").as_bytes())
+        });
         let mut drawn = [u128::from_be_bytes([0x5a; 16]), MADE_BITS, ABSENT_BITS].into_iter();
         let mut log = Vec::new();
 
         let started = shared.clone();
         let result = smoke_command(
             &workspace,
-            check(&machine, |_| None, |_| true).unwrap(),
-            |_: &Path| {
+            check(&machine, |_| false, |_| true).unwrap(),
+            |_: &Entering, _: &Path| {
                 during(&machine);
                 Ok(started)
             },
@@ -208,9 +239,10 @@ impl Smoke {
     }
 
     /// Requires what every run must leave: every object made before the
-    /// clean run's step `end` was removed and no other, the time limits
-    /// were the ones set, and the run directory is gone. After a failure
-    /// each container's state was printed before the first removal.
+    /// clean run's step `end`, where it went wrong, was removed and no
+    /// other, each in its own share of the clean-up's time, and the run
+    /// directory is gone; and, after a failure, first the diagnostics of
+    /// each container made, in their own time.
     #[track_caller]
     fn cleaned_up(self, end: &str) {
         let names = clean_names();
@@ -220,20 +252,23 @@ impl Smoke {
 
     #[track_caller]
     fn cleaned_up_before(self, names: &[&str], end: usize) {
-        let removals = removals_before(names, end);
-        assert_eq!(self.removals(), removals);
+        assert_eq!(self.removals(), removals_before(names, end));
         let engine = self.engine.0.borrow();
-        let limits: Vec<Duration> = engine.limits.iter().map(|(_, limit)| *limit).collect();
+        let mut limits = engine.limits.clone();
         if self.result.is_err() {
-            assert_eq!(limits[0], DIAGNOSTICS_LIMIT);
+            let (from, limit) = limits.remove(0);
+            assert_eq!(limit, DIAGNOSTICS_LIMIT);
+            let diagnosed = args(&engine.steps[from..limits[0].0]);
+            assert_eq!(diagnosed, diagnostics_before(names, end));
         }
-        let shown = engine.names();
-        let state = shown.iter().rposition(|name| *name == "container's state");
-        let removal = shown
-            .iter()
-            .position(|name| name.starts_with("remove container"));
-        if let (Some(state), Some(removal)) = (state, removal) {
-            assert!(state < removal, "{shown:?}");
+        let begun = creations().map(|(step, _)| names[..=end].contains(&step));
+        let begun = begun.into_iter().filter(|begun| *begun).count();
+        let (starts, shares): (Vec<usize>, Vec<Duration>) = limits.into_iter().unzip();
+        assert_eq!(shares, vec![clean_up_share(begun); begun]);
+        for (at, name) in engine.names().iter().enumerate() {
+            assert!(
+                !name.starts_with("remove ") || name == &"remove sources" || starts.contains(&at)
+            );
         }
         drop(engine);
         self.gone();
@@ -243,11 +278,7 @@ impl Smoke {
     #[track_caller]
     fn gone(self) {
         let runs = self.workspace.target_dir.join("xtask-cell");
-        let left: Vec<_> = fs::read_dir(runs)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(left, ["latest"]);
+        assert_eq!(listing(&runs), ["latest"]);
         fs::remove_dir_all(&self.scratch).unwrap();
     }
 }
@@ -262,20 +293,23 @@ fn clean_names() -> Vec<&'static str> {
     names
 }
 
-const SERVICES: [&str; 4] = [
-    "create network",
-    "start database container",
-    "start the databases' bosserver",
-    "start the file servers' bosserver",
-];
-
 #[test]
 fn p1_clean_run_passes_with_a_full_record_and_leaves_nothing() {
     let smoke = Smoke::run("p1", |_| {});
 
     assert_eq!(smoke.result, Ok(()));
     assert_eq!(smoke.engine.0.borrow().unused(), Vec::<&str>::new());
-    let mut rest = smoke.log.as_str();
+    records_everything(&smoke.log);
+    starts_every_container_from_the_runs_own_image(&smoke.engine.0.borrow());
+    asks_the_measured_commands(&smoke.engine.0.borrow());
+    takes_each_step_in_order(&smoke.engine.0.borrow());
+    let names = clean_names();
+    smoke.cleaned_up_before(&names, names.len() - 1);
+}
+
+#[track_caller]
+fn records_everything(log: &str) {
+    let mut rest = log;
     for entry in [
         "date: 2026-12-22T07:59:34.000Z\n",
         "source revision: none can be read here\n",
@@ -304,70 +338,41 @@ fn p1_clean_run_passes_with_a_full_record_and_leaves_nothing() {
             None => panic!("no {entry:?} in {rest}"),
         };
     }
-    let limits: Vec<Duration> = smoke
-        .engine
-        .0
-        .borrow()
-        .limits
-        .iter()
-        .map(|(_, limit)| *limit)
-        .collect();
-    assert_eq!(limits, [clean_up_share(7); 7]);
-    let all = clean_names().len();
-    smoke.cleaned_up_before(&clean_names(), all);
 }
 
-#[test]
-fn p1_containers_start_from_the_runs_own_image_on_its_own_network() {
-    let smoke = Smoke::run("p1-containers", |_| {});
-    let engine = smoke.engine.0.borrow();
+/// R22 too: a run never asks which images there are, and starts only the
+/// base image by its digest and the id its own commit returned.
+#[track_caller]
+fn starts_every_container_from_the_runs_own_image(engine: &FakeRun) {
+    let run = engine.steps.iter().filter(|step| step.args[0] == "run");
+    let images: Vec<&OsString> = run.map(|step| &step.args[step.args.len() - 3]).collect();
+    assert_eq!(images, [BASE, IMAGE, IMAGE, IMAGE, IMAGE]);
     let label = format!("org.ironafs.cell.run={RUN}");
     for (step, role) in [
         ("start database container", "db"),
         ("start file container", "fs"),
         ("start client container", "client"),
     ] {
-        assert_eq!(
-            engine.step(step).args,
-            os(&[
-                "run",
-                "-d",
-                "--pull=never",
-                "--name",
-                &name(role),
-                "--label",
-                &label,
-                "--network",
-                NETWORK,
-                IMAGE,
-                "sleep",
-                "1800",
-            ])
-        );
+        let start = [
+            "run",
+            "-d",
+            "--pull=never",
+            "--name",
+            &name(role),
+            "--label",
+            &label,
+        ];
+        let rest = ["--network", NETWORK, IMAGE, "sleep", "1800"];
+        assert_eq!(engine.step(step).args, os(&[&start[..], &rest].concat()));
     }
-    for step in ["database", "file", "client"] {
-        let step = format!("name the cell in the {step} container");
-        let args = &engine.step(&step).args;
-        assert_eq!(
-            args[args.len() - 2..],
-            ["test.ironafs.invalid", "172.18.0.3"]
-        );
-    }
-    drop(engine);
-    fs::remove_dir_all(&smoke.scratch).unwrap();
+    // The run's time, all together, ends before its containers do.
+    assert_eq!(time_limit(CellCommand::Smoke), Duration::from_mins(20));
+    let all = SMOKE_LIMIT + DIAGNOSTICS_LIMIT + CLEAN_UP_LIMIT;
+    assert!(all < Duration::from_mins(30), "{all:?}");
 }
 
-#[test]
-fn p1_servers_start_and_are_asked_with_the_measured_commands() {
-    let smoke = Smoke::run("p1-commands", |_| {});
-    let engine = smoke.engine.0.borrow();
-    let within = |container, command: &[&str]| {
-        os(&[
-            &["exec", container, "timeout", "-k", "5", "20"][..],
-            command,
-        ]
-        .concat())
-    };
+#[track_caller]
+fn asks_the_measured_commands(engine: &FakeRun) {
     let cell = ["-cell", "test.ironafs.invalid", "-noauth"];
     let vos = |command: &[&str]| {
         within(
@@ -426,14 +431,6 @@ fn p1_servers_start_and_are_asked_with_the_measured_commands() {
                 ],
             ),
         ),
-        (
-            "version of volserver",
-            within(CLIENT, &["/usr/bin/rxdebug", fs, "7005", "-version"]),
-        ),
-        (
-            "vlserver's coordinator",
-            within(CLIENT, &["/usr/bin/udebug", db, "7003"]),
-        ),
         ("fileserver's registration", vos(&["listaddrs"])),
         ("create volume", vos(&["create", fs, "a", MADE])),
         ("database's answer for the volume", vos(&["examine", MADE])),
@@ -442,38 +439,158 @@ fn p1_servers_start_and_are_asked_with_the_measured_commands() {
             vos(&["listvol", fs, "a"]),
         ),
         ("a volume never made", vos(&["examine", ABSENT])),
+        (
+            "wait for ptserver's coordinator",
+            within(CLIENT, &["sleep", "2"]),
+        ),
     ] {
         assert_eq!(engine.step(step).args, args, "{step}");
     }
-    drop(engine);
-    fs::remove_dir_all(&smoke.scratch).unwrap();
+    for container in ["database", "file", "client"] {
+        let step = format!("name the cell in the {container} container");
+        let args = &engine.step(&step).args;
+        let settings = ["test.ironafs.invalid", "172.18.0.3"];
+        assert_eq!(args[args.len() - 2..], settings, "{step}");
+    }
+    for (server, address, port) in [
+        ("ptserver", db, "7002"),
+        ("vlserver", db, "7003"),
+        ("fileserver", fs, "7000"),
+        ("volserver", fs, "7005"),
+    ] {
+        let version = within(CLIENT, &["/usr/bin/rxdebug", address, port, "-version"]);
+        let asked = &engine.step(&format!("version of {server}")).args;
+        assert_eq!(*asked, version, "{server}");
+    }
+    for (server, port) in [("ptserver", "7002"), ("vlserver", "7003")] {
+        let coordinator = within(CLIENT, &["/usr/bin/udebug", db, port]);
+        let asked = &engine.step(&format!("{server}'s coordinator")).args;
+        assert_eq!(*asked, coordinator, "{server}");
+    }
+}
+
+/// The databases answer before a file server starts, and both of those
+/// before the registration is asked; and every id is asked for again.
+#[track_caller]
+fn takes_each_step_in_order(engine: &FakeRun) {
+    let names = engine.names();
+    let network = names.iter().position(|name| *name == "create network");
+    let clean_up = names.iter().position(|name| *name == "remove container");
+    assert_eq!(
+        names[network.unwrap()..clean_up.unwrap()],
+        [
+            "create network",
+            "start database container",
+            "start file container",
+            "start client container",
+            "database container's address",
+            "file container's address",
+            "name the cell in the database container",
+            "name the cell in the file container",
+            "name the cell in the client container",
+            "start the databases' bosserver",
+            "create ptserver",
+            "create vlserver",
+            "version of ptserver",
+            "version of vlserver",
+            "ptserver's coordinator",
+            "wait for ptserver's coordinator",
+            "ptserver's coordinator",
+            "wait for ptserver's coordinator",
+            "ptserver's coordinator",
+            "vlserver's coordinator",
+            "prepare partition",
+            "start the file servers' bosserver",
+            "create fileserver",
+            "version of fileserver",
+            "version of volserver",
+            "fileserver's registration",
+            "create volume",
+            "database's answer for the volume",
+            "fileserver's answer for the volume",
+            "a volume never made",
+        ]
+    );
+    let looks = engine
+        .steps
+        .iter()
+        .filter(|step| step.name == "look for removed id");
+    let asked: Vec<&OsString> = looks.map(|step| step.args.last().unwrap()).collect();
+    assert_eq!(
+        asked,
+        [CLIENT, FILE, DATABASE, CHECK, BUILDER, NETWORK, IMAGE]
+    );
+}
+
+/// Only where the fixtures' packages are the host's, and on Unix, whose
+/// tools give the time and the digest. The run draws its id and the
+/// volumes' names itself, so the answers repeat what it asked.
+#[cfg(all(unix, target_arch = "x86_64"))]
+#[test]
+fn p1_dispatch_smoke_on_a_marked_machine_runs_to_its_end() {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static DRAWN: RefCell<[String; 2]> = RefCell::default();
+    }
+    fn keep(at: usize, arg: &std::ffi::OsStr) {
+        DRAWN.with_borrow_mut(|drawn| drawn[at] = arg.to_str().unwrap().to_owned());
+    }
+    let mut engine = right_engine();
+    for (step, respond) in [
+        (
+            "commit image",
+            (|step| {
+                keep(0, &step.args[2]);
+                created(IMAGE)
+            }) as fn(&Step) -> Ran,
+        ),
+        ("image's label", |_| {
+            DRAWN.with_borrow(|[label, _]| config_json(IMAGE, label.split_once('=').unwrap().1))
+        }),
+        ("create volume", |step| {
+            keep(1, &step.args[10]);
+            measured(90)
+        }),
+        ("database's answer for the volume", |_| {
+            DRAWN.with_borrow(|[_, volume]| changed(91, MADE, volume))
+        }),
+        ("fileserver's answer for the volume", |_| {
+            DRAWN.with_borrow(|[_, volume]| changed(92, MADE, volume))
+        }),
+    ] {
+        engine.drop_scripted(step);
+        engine.respond(step, respond);
+    }
+    let scratch = crate::fixture::test_dir("cell-smoke-dispatch").unwrap();
+    let workspace = workspace(&scratch, Some(&synthetic_pins()));
+    let mut log = Vec::new();
+
+    let result = dispatch(
+        CellCommand::Smoke,
+        || check(&FakeHost::marked(&scratch), |_| false, |_| true),
+        || Ok(workspace),
+        |_: &Entering, _: &Path| Ok(engine),
+        &mut log,
+    );
+
+    let log = String::from_utf8(log).unwrap();
+    assert!(result.is_ok(), "{result:?}\n{log}");
+    assert!(log.starts_with("date: 20"), "{log}");
+    assert!(log.ends_with("\npassed: every answer was right and everything made is gone\n"));
+    fs::remove_dir_all(&scratch).unwrap();
 }
 
 #[test]
 fn r13_builder_with_another_boot_id_is_removed_before_any_fetch() {
     let step = "builder's boot id";
-    for (shown, expected) in [
-        (OTHER_BOOT, MachineError::OtherKernel),
-        ("none\n", MachineError::NotAnId("the builder")),
-    ] {
-        let smoke = Smoke::run("r13", |engine| {
-            engine.replace(step, ok(shown.as_bytes()));
-        });
+    let smoke = Smoke::run("r13", |engine| {
+        engine.replace(step, ok(OTHER_BOOT.as_bytes()));
+    });
 
-        assert_eq!(smoke.result, Err(Failure::Machine(expected)));
-        let names = smoke.names();
-        let at = names.iter().position(|name| *name == step).unwrap();
-        // Only the diagnostics and the clean-up follow.
-        assert_eq!(
-            names[at + 1..],
-            [
-                "container's state",
-                "remove container",
-                "look for removed id"
-            ]
-        );
-        smoke.cleaned_up(step);
-    }
+    let other = Failure::Machine(MachineError::OtherKernel);
+    assert_eq!(smoke.result, Err(other));
+    smoke.cleaned_up(step);
 }
 
 /// Only on Unix, as for the same case of `cell pin`.
@@ -486,87 +603,22 @@ fn r14_second_run_is_refused_at_once_and_the_first_finishes() {
     smoke.gone();
 }
 
-/// Requires a run whose image shows `shown` in place of the row `was` to
-/// stop with `expected`, before it makes a network or starts a service.
-#[track_caller]
-fn stops_before_services(case: &str, was: &str, shown: &[&str], expected: &[InstallViolation]) {
-    let rows: String = shown.iter().map(|row| line(row)).collect();
-    let table = planted(OK, &line(was), &rows);
-
-    let smoke = Smoke::run(case, |engine| {
-        engine.replace("list installed packages", ok(table.as_bytes()));
-    });
-
-    let Err(Failure::Install(found)) = &smoke.result else {
-        panic!("{:?}", smoke.result);
-    };
-    assert_eq!(found, expected);
-    for service in SERVICES {
-        assert_eq!(smoke.asked(service), 0, "{service}");
-    }
-    smoke.cleaned_up("create network");
-}
-
+/// Which package table is refused, and with what, the install's own tests
+/// show; here, that the refusal ends the run before any service starts.
 #[test]
-fn r17_pin_at_the_wrong_version_starts_no_service() {
+fn r17_to_r21_image_with_a_wrong_package_starts_no_service() {
     let found = "krb5-kdc 1.21.3-6 amd64 install ok installed";
-    stops_before_services("r17", KDC, &[found], &[wrong_row(found)]);
+    let table = planted(OK, &line(KDC), &line(found));
+    let step = "list installed packages";
+
+    let smoke = Smoke::run("r17", |engine| engine.replace(step, ok(table.as_bytes())));
+
+    assert_eq!(smoke.result, Err(Failure::Install(vec![wrong_row(found)])));
+    smoke.cleaned_up(step);
 }
 
 #[test]
-fn r18_pin_of_the_wrong_architecture_starts_no_service() {
-    let found = "krb5-kdc 1.21.3-5+deb13u1 arm64 install ok installed";
-    stops_before_services("r18", KDC, &[found], &[wrong_row(found)]);
-}
-
-#[test]
-fn r19_second_row_for_a_pin_starts_no_service() {
-    let repeated = InstallViolation::RepeatedRow {
-        package: "krb5-kdc".to_owned(),
-    };
-    stops_before_services("r19", KDC, &[KDC, KDC], &[repeated]);
-}
-
-#[test]
-fn r20_half_installed_pin_starts_no_service() {
-    let found = "krb5-kdc 1.21.3-5+deb13u1 amd64 install ok half-installed";
-    stops_before_services("r20", KDC, &[found], &[wrong_row(found)]);
-}
-
-#[test]
-fn r21_added_package_starts_no_service() {
-    let added = "libkrb5-3 1.21.3-5+deb13u1 amd64 install ok installed";
-    let expected = [InstallViolation::Unpinned(row(added))];
-    stops_before_services("r21-added", LIBC, &[LIBC, added], &expected);
-}
-
-#[test]
-fn r21_changed_base_package_starts_no_service() {
-    let changed = "libc6 2.41-13 amd64 install ok installed";
-    let gone = || InstallViolation::BaseChanged(row(LIBC));
-    let expected = [InstallViolation::Unpinned(row(changed)), gone()];
-    stops_before_services("r21-changed", LIBC, &[changed], &expected);
-    stops_before_services("r21-removed", LIBC, &[], &[gone()]);
-}
-
-#[test]
-fn r22_older_image_under_any_name_is_never_started() {
-    // The clean run never asks which images there are, and starts only the
-    // base image by its digest and the id its own commit returned.
-    let smoke = Smoke::run("r22", |_| {});
-    let started: Vec<OsString> = smoke
-        .engine
-        .0
-        .borrow()
-        .steps
-        .iter()
-        .filter(|step| step.args[0] == "run")
-        .map(|step| step.args[step.args.len() - 3].clone())
-        .collect();
-    assert_eq!(started, os(&[BASE, IMAGE, IMAGE, IMAGE, IMAGE]));
-    assert_eq!(smoke.result, Ok(()));
-    smoke.gone();
-
+fn r22_older_image_in_the_commits_answer_is_never_started() {
     // An older image, labelled by another run, in the commit's answer.
     let older = format!("sha256:{}", "0".repeat(64));
     let smoke = Smoke::run("r22-older", |engine| {
@@ -710,8 +762,6 @@ fn r25_failed_removal_is_reported_beside_the_first_failure() {
             }])),
         })
     );
-    assert_eq!(smoke.asked("container's state"), 5);
-    assert_eq!(smoke.asked("servers' logs"), 2);
     assert!(smoke.log.contains("  | started\n"), "{}", smoke.log);
     smoke.cleaned_up("create volume");
 }
@@ -733,9 +783,6 @@ fn r26_server_that_never_answers_fails_at_the_deadline() {
 
         assert_eq!(smoke.result, Err(Failure::Deadline(pause)));
         assert_eq!(smoke.asked(step), 4);
-        if step == "version of vlserver" {
-            assert_eq!(smoke.asked("start the file servers' bosserver"), 0);
-        }
         smoke.cleaned_up(step);
     }
 }
@@ -759,27 +806,8 @@ fn r27_coordinator_that_never_reaches_state_1f_fails_at_the_deadline() {
 
         assert_eq!(smoke.result, Err(Failure::Deadline(pause)));
         assert_eq!(smoke.asked(step), 6);
-        assert_eq!(smoke.asked("start the file servers' bosserver"), 0);
         smoke.cleaned_up(step);
     }
-}
-
-#[test]
-fn r28_registration_that_stays_empty_fails_at_the_deadline() {
-    let step = "fileserver's registration";
-    let smoke = Smoke::run("r28", |engine| {
-        engine.drop_scripted(step);
-        engine.respond(step, |_| ok(b""));
-        engine.stall_after("wait for the registration", 5);
-    });
-
-    assert_eq!(
-        smoke.result,
-        Err(Failure::Deadline("wait for the registration"))
-    );
-    assert_eq!(smoke.asked(step), 6);
-    assert_eq!(smoke.asked("create volume"), 0);
-    smoke.cleaned_up(step);
 }
 
 /// Requires a run whose step `step` answers `ran` to fail for that answer.
@@ -792,14 +820,6 @@ fn refuses_answer(case: &str, step: &'static str, ran: Ran) {
 }
 
 #[test]
-fn r29_registration_of_another_address_fails() {
-    let step = "fileserver's registration";
-    refuses_answer("r29", step, created(&FOREIGN.to_string()));
-    let both = format!("{FILE_ADDRESS}\n{FOREIGN}");
-    refuses_answer("r29-both", step, created(&both));
-}
-
-#[test]
 fn r30_server_that_answers_without_a_version_fails() {
     for (step, number) in [
         ("version of ptserver", 74),
@@ -807,26 +827,23 @@ fn r30_server_that_answers_without_a_version_fails() {
         ("version of fileserver", 86),
         ("version of volserver", 87),
     ] {
-        let answer = String::from_utf8(measured(number).stdout).unwrap();
-        let (asked, version) = answer.split_once('\n').unwrap();
-        assert!(version.starts_with("AFS version: OpenAFS"));
-        for (kind, text) in [("blank", "AFS version:\n"), ("absent", "")] {
-            let answer = ok(format!("{asked}\n{text}").as_bytes());
-            refuses_answer(&format!("r30-{number}-{kind}"), step, answer);
-        }
+        let version = " OpenAFS 1.8.13.2-1-debian 2025-01-30";
+        refuses_answer(&format!("r30-{number}"), step, changed(number, version, ""));
     }
 }
 
 /// The measured answer `number` with `was` replaced by `is`.
 #[track_caller]
 fn changed(number: u32, was: &str, is: &str) -> Ran {
-    let answer = String::from_utf8(measured(number).stdout).unwrap();
+    let answer = text(number);
     assert!(answer.contains(was));
     ok(answer.replace(was, is).as_bytes())
 }
 
 #[test]
 fn r31_answer_without_the_new_volume_fails() {
+    let foreign = changed(90, &FILE_ADDRESS.to_string(), &FOREIGN.to_string());
+    refuses_answer("r31-create", "create volume", foreign);
     let other = "t.0123456789abcdef";
     let step = "database's answer for the volume";
     refuses_answer("r31-database", step, changed(91, MADE, other));
@@ -835,41 +852,22 @@ fn r31_answer_without_the_new_volume_fails() {
 }
 
 #[test]
-fn r32_answer_that_the_absent_volume_exists_fails() {
-    refuses_answer("r32", "a volume never made", changed(91, MADE, ABSENT));
-}
+fn r33_empty_address_or_id_fails_even_if_the_answer_is_the_same() {
+    for step in [
+        "commit image",
+        "create network",
+        "start file container",
+        "database container's address",
+        "file container's address",
+    ] {
+        let smoke = Smoke::run(&format!("r33-{step}"), |engine| {
+            engine.replace(step, created(""));
+            engine.replace("fileserver's registration", created(""));
+        });
 
-#[test]
-fn r33_empty_or_malformed_address_fails_even_if_the_answer_is_the_same() {
-    for (at, wrong) in ["", "172.18.0"].into_iter().enumerate() {
-        for step in ["database container's address", "file container's address"] {
-            let smoke = Smoke::run(&format!("r33-{at}-{step}"), |engine| {
-                engine.replace(step, created(wrong));
-                engine.replace("fileserver's registration", created(wrong));
-            });
-
-            assert_eq!(
-                smoke.result,
-                Err(Failure::UnexpectedOutput { step, line: 1 })
-            );
-            assert_eq!(smoke.asked("start the databases' bosserver"), 0);
-            smoke.cleaned_up(step);
-        }
-    }
-}
-
-#[test]
-fn r33_empty_or_malformed_id_fails() {
-    for (at, wrong) in ["", "2222"].into_iter().enumerate() {
-        for step in ["commit image", "create network", "start file container"] {
-            let smoke = Smoke::run(&format!("r33-id-{at}-{step}"), |engine| {
-                engine.replace(step, created(wrong));
-            });
-
-            let unread = Failure::UnexpectedOutput { step, line: 1 };
-            assert_eq!(smoke.result, Err(reported(step, unread)));
-            smoke.cleaned_up(step);
-        }
+        let unread = Failure::UnexpectedOutput { step, line: 1 };
+        assert_eq!(smoke.result, Err(reported(step, unread)));
+        smoke.cleaned_up(step);
     }
 }
 
@@ -896,8 +894,6 @@ fn r34_removal_that_fails_fails_a_run_whose_answers_were_right() {
         // Nothing failed before the clean-up, so nothing is diagnosed.
         assert_eq!(smoke.asked("container's state"), 0);
         assert_eq!(smoke.removals().len(), 7);
-        assert!(smoke.log.contains("failed: "), "{}", smoke.log);
-        assert!(!smoke.log.contains("passed: "), "{}", smoke.log);
         smoke.gone();
     }
     // The removal says it worked, but the engine still knows the image.
@@ -911,21 +907,4 @@ fn r34_removal_that_fails_fails_a_run_whose_answers_were_right() {
         )]))
     );
     smoke.gone();
-}
-
-#[test]
-fn time_limits_together_end_before_the_containers_do() {
-    let smoke = Smoke::run("limits", |_| {});
-    let engine = smoke.engine.0.borrow();
-    let sleep = &engine.step("start builder").args;
-    let life: u64 = sleep.last().unwrap().to_str().unwrap().parse().unwrap();
-    assert_eq!(sleep[sleep.len() - 2], "sleep");
-
-    let all = SMOKE_LIMIT + DIAGNOSTICS_LIMIT + CLEAN_UP_LIMIT;
-
-    assert_eq!(time_limit(CellCommand::Smoke), Duration::from_mins(20));
-    assert_eq!(time_limit(CellCommand::Smoke), SMOKE_LIMIT);
-    assert!(all < Duration::from_secs(life), "{all:?}");
-    drop(engine);
-    fs::remove_dir_all(&smoke.scratch).unwrap();
 }

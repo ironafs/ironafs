@@ -277,17 +277,17 @@ impl Owned {
         Ok(id.to_owned())
     }
 
-    /// Every container the run began to create, in order: its role, and the
-    /// engine's id for it, or its name if creating it returned none.
+    /// Every container the run made, in order: its role and the engine's id
+    /// for it. One whose creation returned no id is left out: what has its
+    /// name may not be the run's.
     pub(crate) fn containers(&self) -> impl Iterator<Item = (&str, &str)> {
         let prefix = self.name("");
         self.objects
             .iter()
             .filter(|object| object.kind == Kind::Container)
             .filter_map(move |object| {
-                let name = object.name.as_deref()?;
-                let role = name.strip_prefix(&prefix)?;
-                Some((role, object.id.as_deref().unwrap_or(name)))
+                let role = object.name.as_deref()?.strip_prefix(&prefix)?;
+                Some((role, object.id.as_deref()?))
             })
     }
 

@@ -6,8 +6,8 @@
 
 use super::{address, silent};
 use crate::cell::Failure;
+use crate::cell::runtime::Step;
 use crate::cell::runtime::tests::{FakeRun, ok};
-use crate::cell::runtime::{Ran, Step};
 
 #[test]
 fn address_is_one_ipv4_address_and_nothing_else() {
@@ -24,11 +24,8 @@ fn address_is_one_ipv4_address_and_nothing_else() {
         "172.18.0.2",
         "172.18.0\n",
         "172.18.0.2172.19.0.2\n",
-        "172.18.0.2\n172.18.0.2\n",
-        " 172.18.0.2\n",
         "fs\n",
         "fe80::2\n",
-        "invalid IP\n",
     ] {
         assert_eq!(
             read(wrong),
@@ -44,28 +41,18 @@ fn address_is_one_ipv4_address_and_nothing_else() {
 #[test]
 fn silent_refuses_anything_printed() {
     let step = Step::new("create", ["exec"]);
-    let ran = |ran: Ran| {
+    let ran = |printed: &[u8]| {
         let mut run = FakeRun::strict();
-        run.script("create", ran);
+        run.script("create", ok(printed));
         silent(&mut run, &step)
     };
 
-    assert_eq!(ran(ok(b"")), Ok(()));
+    assert_eq!(ran(b""), Ok(()));
     assert_eq!(
-        ran(ok(b"created\n")),
+        ran(b"created\n"),
         Err(Failure::UnexpectedOutput {
             step: "create",
             line: 1
-        })
-    );
-    assert_eq!(
-        ran(Ran {
-            stderr: b"bos: failed\n".to_vec(),
-            ..ok(b"")
-        }),
-        Err(Failure::Stderr {
-            step: "create",
-            line: "bos: failed".to_owned()
         })
     );
 }

@@ -264,18 +264,20 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
         }
     }
 
-    /// Prints how the run ended and returns it: `result`, or, beside it,
-    /// the first part of the record that was lost.
+    /// Prints how the run ended and returns it: `result` and, beside it, the
+    /// first part of the record that was lost. A run that ended well fails
+    /// if that last line is lost.
     ///
     /// # Errors
     ///
     /// Returns `result`'s failure and the record's.
     pub(crate) fn close(mut self, result: Result<(), Failure>) -> Result<(), Failure> {
+        let result = finish(result, self.lost.take().map_or(Ok(()), Err));
         match &result {
             Ok(()) => self.print("passed: every answer was right and everything made is gone\n"),
             Err(failure) => self.print(&format!("failed: {failure}\n")),
         }
-        finish(result, self.lost.map_or(Ok(()), Err))
+        result.and(self.lost.map_or(Ok(()), Err))
     }
 }
 

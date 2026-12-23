@@ -9,13 +9,14 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::machine::{check, enter};
+use super::machine::{Entering, check, enter};
 use super::runtime::tests::{
     FakeRun, SharedRun, committed, committed_definition, failed, no_such_image, ok, os, short_pins,
 };
-use super::runtime::{ENGINE_VARIABLES, Ran, Run};
+use super::runtime::{Ran, Run};
 use super::{
-    Failure, archive, ca, dispatch, finish, install, pin_command, record, services, smoke_command,
+    Failure, archive, ca, dispatch, finish, install, is_set, pin_command, record, services,
+    smoke_command,
 };
 use crate::Error;
 use crate::args::CellCommand;
@@ -143,6 +144,16 @@ fn failures_with(text: &str) -> Vec<Failure> {
         },
         Failure::NotStopped(text.clone()),
         Failure::Machine(MachineError::NotDocker(text.clone())),
+        Failure::Io {
+            operation: "read",
+            path: PathBuf::from("file"),
+            error: text.clone(),
+        },
+        Failure::Io {
+            operation: "read",
+            path: PathBuf::from(&text),
+            error: "denied".to_owned(),
+        },
         Failure::Install(vec![InstallViolation::LeftBehind { path: text }]),
     ]
 }
@@ -490,7 +501,7 @@ fn synthetic_pins() -> String {
 const COMMANDS: [CellCommand; 2] = [CellCommand::Pin, CellCommand::Smoke];
 
 /// An engine that a test never starts.
-fn never_started(_: &Path) -> Result<FakeRun, Failure> {
+fn never_started(_: &Entering, _: &Path) -> Result<FakeRun, Failure> {
     panic!("started the engine")
 }
 
@@ -504,9 +515,13 @@ fn never_read() -> Result<Workspace, Error> {
 const DOCKER: &[u8] = b"29.1.3 Docker Engine - Community\n";
 
 /// An engine on which `cell pin` succeeds for `definition`, and removes
-/// everything it made.
-fn clean_pin(definition: &Definition) -> FakeRun {
+/// everything it made. Its two builders report the boot id `boot`: these
+/// answers are taken before the ones the shared script adds.
+fn clean_pin(definition: &Definition, boot: &str) -> FakeRun {
     let mut run = FakeRun::strict();
+    for _ in Arch::ALL {
+        run.script("builder's boot id", ok(boot.as_bytes()));
+    }
     run.script("engine version", ok(DOCKER));
     script_pin(
         &mut run,
@@ -533,7 +548,7 @@ fn dispatch_pin_reads_the_pin_file_under_the_workspace_root() {
     assert_ne!(definition, committed_definition());
     assert!(!committed().contains(SYNTHETIC_NOTE));
     let workspace = workspace(&scratch, Some(&pins));
-    let run = clean_pin(&definition);
+    let run = clean_pin(&definition, BOOT);
     let target_dir = workspace.target_dir.clone();
     let mut output = Vec::new();
 
@@ -541,7 +556,7 @@ fn dispatch_pin_reads_the_pin_file_under_the_workspace_root() {
         CellCommand::Pin,
         || Ok(machine(&scratch)),
         || Ok(workspace),
-        |dir: &Path| {
+        |_: &Entering, dir: &Path| {
             assert!(dir.starts_with(&target_dir), "{}", dir.display());
             Ok(run)
         },
@@ -592,20 +607,24 @@ fn dispatch_pin_reports_a_missing_pin_file_at_the_workspace_root() {
 
 #[test]
 fn dispatch_refuses_each_engine_variable_before_it_writes_or_looks_for_an_engine() {
-    for name in ENGINE_VARIABLES {
-        for (value, command) in ["", "a value"]
-            .into_iter()
-            .flat_map(|value| COMMANDS.map(|command| (value, command)))
-        {
-            let scratch = crate::fixture::test_dir(&format!("cell-dispatch-{name}")).unwrap();
-            let host = FakeHost::marked(&scratch);
-            let before = listing(&scratch);
-            let variable = |other: &str| (other == name).then(|| value.into());
-            let on_path = |_: &str| panic!("looked for an engine");
+    // The names as the test cell specification's check 4 lists them.
+    for name in [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH",
+        "IRONAFS_CELL_ENGINE",
+    ] {
+        let scratch = crate::fixture::test_dir(&format!("cell-dispatch-{name}")).unwrap();
+        let host = FakeHost::marked(&scratch);
+        let before = listing(&scratch);
+        let on_path = |_: &str| panic!("looked for an engine");
 
+        for command in COMMANDS {
             let result = dispatch(
                 command,
-                || check(&host, variable, on_path),
+                || check(&host, |other| other == name, on_path),
                 never_read,
                 never_started,
                 &mut Vec::new(),
@@ -623,9 +642,36 @@ fn dispatch_refuses_each_engine_variable_before_it_writes_or_looks_for_an_engine
                 )
             );
             assert_eq!(listing(&scratch), before);
-            fs::remove_dir_all(&scratch).unwrap();
         }
+        fs::remove_dir_all(&scratch).unwrap();
     }
+}
+
+/// The test runs itself again as a process of its own, since only a new
+/// process can be given a variable.
+#[test]
+fn is_set_counts_a_variable_set_to_nothing() {
+    const CHILD: &str = "IRONAFS_CELL_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        assert!(is_set("IRONAFS_CELL_ENGINE"));
+        assert!(!is_set("IRONAFS_CELL_TEST_UNSET"));
+        return;
+    }
+
+    let ran = crate::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "cell::tests::is_set_counts_a_variable_set_to_nothing",
+        ])
+        .env(CHILD, "1")
+        .env("IRONAFS_CELL_ENGINE", "")
+        .env_remove("IRONAFS_CELL_TEST_UNSET")
+        .output()
+        .unwrap();
+
+    let shown = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{shown}");
+    assert!(shown.contains("1 passed"), "{shown}");
 }
 
 /// The names in the directory `dir`, sorted.
@@ -662,7 +708,7 @@ fn refused(name: &str, change: impl FnOnce(&mut FakeHost), expected: MachineErro
 fn refusal(command: CellCommand, host: &FakeHost) -> Failure {
     let result = dispatch(
         command,
-        || check(host, |_| None, |_| true),
+        || check(host, |_| false, |_| true),
         never_read,
         never_started,
         &mut Vec::new(),
@@ -781,17 +827,19 @@ fn dispatch_refuses_a_build_for_windows() {
 #[test]
 fn dispatch_pin_on_a_marked_machine_runs_to_its_end() {
     let scratch = crate::fixture::test_dir("cell-machine-marked").unwrap();
-    let host = FakeHost::marked(&scratch);
+    let mut host = FakeHost::marked(&scratch);
+    // Not the boot id every other passing test has.
+    host.ids(OTHER_BOOT, OTHER_BOOT);
     let pins = synthetic_pins();
     let workspace = workspace(&scratch, Some(&pins));
-    let run = clean_pin(&parse(&pins).unwrap());
+    let run = clean_pin(&parse(&pins).unwrap(), OTHER_BOOT);
     let mut output = Vec::new();
 
     dispatch(
         CellCommand::Pin,
-        || check(&host, |_| None, |_| true),
+        || check(&host, |_| false, |_| true),
         || Ok(workspace),
-        |_: &Path| Ok(run),
+        |_: &Entering, _: &Path| Ok(run),
         &mut output,
     )
     .unwrap();
@@ -819,16 +867,18 @@ fn dispatch_pin_second_run_is_refused_at_once_and_the_first_finishes() {
     let host = FakeHost::marked(&scratch);
     let pins = synthetic_pins();
     let workspace = workspace(&scratch, Some(&pins));
-    let run = clean_pin(&parse(&pins).unwrap());
+    let run = clean_pin(&parse(&pins).unwrap(), BOOT);
     let mut output = Vec::new();
 
     dispatch(
         CellCommand::Pin,
-        || check(&host, |_| None, |_| true),
+        || check(&host, |_| false, |_| true),
         || Ok(workspace),
-        |dir: &Path| {
+        |_: &Entering, dir: &Path| {
             let before = listing(dir);
             second_is_refused(&host);
+            assert!(host.is_locked("/run/ironafs-cell-machine"));
+            assert!(!host.is_locked("/proc/sys/kernel/random/boot_id"));
             assert_eq!(listing(dir), before);
             Ok(run)
         },
@@ -848,7 +898,7 @@ fn run_on<R: Run>(
     command: CellCommand,
     workspace: &Workspace,
     scratch: &Path,
-    start: impl FnOnce(&Path) -> Result<R, Failure>,
+    start: impl FnOnce(&Entering, &Path) -> Result<R, Failure>,
 ) -> Result<(), Failure> {
     let machine = machine(scratch);
     match command {
@@ -887,7 +937,7 @@ fn on_server(
     let engine = run.clone();
     let mut started = None;
 
-    let start = |dir: &Path| {
+    let start = |_: &Entering, dir: &Path| {
         started = Some(dir.to_path_buf());
         sabotage(dir);
         Ok(engine)
@@ -966,7 +1016,10 @@ fn enter_returns_the_checked_boot_id_the_engine_version_and_the_run_directory() 
     let mut run = FakeRun::strict();
     run.script("engine version", ok(DOCKER));
 
-    let (guard, _) = enter(machine(&scratch), &scratch, |_: &Path| Ok(run)).unwrap();
+    let (guard, _) = enter(machine(&scratch), &scratch, |_: &Entering, _: &Path| {
+        Ok(run)
+    })
+    .unwrap();
 
     assert_eq!((guard.boot, guard.version.as_str()), (boot(), "29.1.3"));
     assert!(guard.dir.root.is_dir());
@@ -1005,7 +1058,12 @@ fn pin_command_builder_with_another_boot_id_is_removed_before_any_fetch() {
         }
         let engine = run.clone();
 
-        let result = pin_command(&workspace, machine(&scratch), |_: &Path| Ok(engine), Disk);
+        let result = pin_command(
+            &workspace,
+            machine(&scratch),
+            |_: &Entering, _: &Path| Ok(engine),
+            Disk,
+        );
 
         assert_eq!(result, Err(Failure::Machine(expected)));
         let container = format!("ironafs-cell-{:x}-0-pin-amd64", std::process::id());
@@ -1049,7 +1107,7 @@ fn pin_with_failed_start(
     let result = pin_command(
         &workspace,
         machine(&scratch),
-        |dir: &Path| -> Result<FakeRun, Failure> {
+        |_: &Entering, dir: &Path| -> Result<FakeRun, Failure> {
             started = Some(dir.to_path_buf());
             sabotage(dir);
             Err(not_started())
@@ -1155,7 +1213,7 @@ impl PinRun {
         pin_command(
             &self.workspace,
             machine(&self.scratch),
-            move |_: &Path| Ok(engine),
+            move |_: &Entering, _: &Path| Ok(engine),
             self.faults.clone(),
         )
     }

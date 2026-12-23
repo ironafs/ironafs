@@ -82,7 +82,7 @@ pub(in crate::cell) fn measured(number: u32) -> Ran {
 }
 
 /// The output of the step `number` ([`measured`]).
-fn text(number: u32) -> String {
+pub(in crate::cell) fn text(number: u32) -> String {
     String::from_utf8(measured(number).stdout).unwrap()
 }
 
@@ -127,16 +127,6 @@ fn takes_only(
         assert_ne!(wrong, right);
         assert!(!reads(wrong), "{wrong:?}");
     }
-}
-
-#[test]
-fn measured_answers_hold_no_replaced_address() {
-    assert_eq!(
-        text(74),
-        "Trying 172.18.0.3 (port 7002):\nAFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30\n"
-    );
-    assert_eq!(text(89), "172.18.0.2\n");
-    assert_eq!(measured(93), failed(255, b"VLDB: no such entry\n"));
 }
 
 #[test]
@@ -276,7 +266,7 @@ fn registration(answers: &[Ran]) -> (Result<(), Failure>, usize) {
 }
 
 #[test]
-fn registration_asks_again_only_while_the_list_is_empty_or_the_question_fails() {
+fn r28_r29_registration_asks_again_only_while_the_list_is_empty_or_the_question_fails() {
     let right = measured(89);
     let late = [ok(b""), failed(1, b"no quorum\n"), right.clone()];
     assert_eq!(registration(&late), (Ok(()), 3));
@@ -302,7 +292,7 @@ fn registration_asks_again_only_while_the_list_is_empty_or_the_question_fails() 
 }
 
 #[test]
-fn never_made_volume_must_be_refused_in_the_measured_words_and_status() {
+fn r32_never_made_volume_must_be_refused_in_the_measured_words_and_status() {
     let answered = |absent: Ran| {
         let mut run = FakeRun::strict();
         run.script("create volume", measured(90));
@@ -331,6 +321,7 @@ fn never_made_volume_must_be_refused_in_the_measured_words_and_status() {
             ..ok(b"")
         },
         ok(b""),
+        ok(text(91).replace(MADE, ABSENT).as_bytes()),
     ];
     for wrong in wrong {
         let shown = format!("{wrong:?}");

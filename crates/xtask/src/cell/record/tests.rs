@@ -11,8 +11,9 @@ use std::io::{self, Write};
 use super::HostRun;
 use super::{Recorder, source_revision};
 use crate::cell::Failure;
-use crate::cell::archive::tests::fixture_definition;
+use crate::cell::archive::tests::{fixture_definition, sha256sum};
 use crate::cell::definition::Arch;
+use crate::cell::owned::tests::owned;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
 use crate::cell::runtime::{Ran, Run, Step};
 
@@ -69,19 +70,54 @@ fn host_run_gives_the_tool_its_input_and_returns_what_it_printed() {
 /// What a recorder that shows answers prints for `step` on `run`.
 fn printed(mut run: FakeRun, step: &Step, ran: Ran) -> String {
     run.script(step.name, ran);
-    let mut output = Vec::new();
-    let mut recorder = Recorder::new(run, host(), &mut output);
+    let mut log = Log::new(usize::MAX);
+    let mut recorder = Recorder::new(run, host(), &mut log);
     recorder.answers = true;
     recorder.run(step).unwrap();
-    String::from_utf8(output).unwrap()
+    log.shown()
+}
+
+/// A job log that shows only what was flushed, and has room for `room`
+/// entries.
+struct Log {
+    room: usize,
+    held: Vec<u8>,
+    flushed: Vec<u8>,
+}
+
+impl Log {
+    fn new(room: usize) -> Self {
+        Self {
+            room,
+            held: Vec::new(),
+            flushed: Vec::new(),
+        }
+    }
+
+    fn shown(self) -> String {
+        String::from_utf8(self.flushed).unwrap()
+    }
+}
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let room = self.room.checked_sub(1);
+        self.room = room.ok_or_else(|| io::Error::other("planted"))?;
+        self.held.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flushed.append(&mut self.held);
+        Ok(())
+    }
 }
 
 #[test]
-fn recorder_shows_a_containers_text_only_escaped_and_cut() {
+fn recorder_shows_a_containers_text_only_escaped() {
     let hostile = "\u{1b}[2J\r\u{9b}\u{202e}";
     let ran = Ran {
         stderr: hostile.into(),
-        ..ok(format!("{hostile}\n{}\n\u{ff}\n", "x".repeat(5000)).as_bytes())
+        ..ok(format!("{hostile}\n").as_bytes())
     };
 
     let shown = printed(FakeRun::strict(), &Step::new("ask", ["exec", "a\nb"]), ran);
@@ -89,20 +125,12 @@ fn recorder_shows_a_containers_text_only_escaped_and_cut() {
     assert!(
         shown.starts_with(
             "step ask\n  docker \"exec\" \"a\\nb\"\n  2026-12-22T07:59:34.000Z to \
-         2026-12-22T07:59:34.000Z: exit 0\n  output:\n  | \\u{1b}[2J\\r\\u{9b}\\u{202e}\n  | xxx"
+         2026-12-22T07:59:34.000Z: exit 0\n  output:\n  | \\u{1b}[2J\\r\\u{9b}\\u{202e}\n"
         ),
         "{shown}"
     );
     assert!(
-        shown.contains("x (cut: the first 4096 of 5000 bytes)\n"),
-        "{shown}"
-    );
-    assert!(
         shown.ends_with("  error output:\n  | \\u{1b}[2J\\r\\u{9b}\\u{202e}\n"),
-        "{shown}"
-    );
-    assert!(
-        shown.chars().all(|ch| ch == '\n' || !ch.is_control()),
         "{shown}"
     );
 }
@@ -122,69 +150,68 @@ fn recorder_shows_nothing_of_a_secret_step() {
     );
 }
 
-/// A job log that cannot be written to.
-struct Unwritable;
-
-impl Write for Unwritable {
-    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        Err(io::Error::other("planted"))
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[test]
 fn recorder_that_cannot_write_or_tell_the_time_stops_no_step_but_fails_the_run() {
-    let lost = Failure::Io {
+    let lost = || Failure::Io {
         operation: "write the run's record",
         path: "standard output".into(),
         error: "planted".to_owned(),
     };
-    let mut output = Unwritable;
-    let mut recorder = Recorder::new(FakeRun::default(), host(), &mut output);
-    assert_eq!(recorder.run(&Step::new("remove", ["rm"])), Ok(ok(b"")));
-    assert_eq!(recorder.close(Ok(())), Err(lost));
+    // Neither the step's entry nor the last line; then only the last line.
+    for room in [0, 1] {
+        let mut output = Log::new(room);
+        let mut recorder = Recorder::new(FakeRun::default(), host(), &mut output);
+        assert_eq!(recorder.run(&Step::new("remove", ["rm"])), Ok(ok(b"")));
+        assert_eq!(recorder.close(Ok(())), Err(lost()));
+    }
 
     let mut clock = FakeRun::strict();
     clock.respond("time", |_| failed(1, b"no clock\n"));
     let mut output = Vec::new();
     let mut recorder = Recorder::new(FakeRun::default(), clock, &mut output);
     assert_eq!(recorder.run(&Step::new("remove", ["rm"])), Ok(ok(b"")));
-    let failure = recorder.close(Err(Failure::Deadline("ask"))).unwrap_err();
+    let failure = recorder.close(Ok(())).unwrap_err();
     assert!(
-        matches!(&failure, Failure::AndTeardown { failure, .. } if **failure == Failure::Deadline("ask")),
+        matches!(&failure, Failure::Step { name: "time", .. }),
         "{failure:?}"
     );
+    // The one line about the end says what is returned.
+    let shown = String::from_utf8(output).unwrap();
+    assert!(shown.ends_with(&format!("failed: {failure}\n")), "{shown}");
+    assert!(!shown.contains("passed"), "{shown}");
 }
 
 #[test]
-fn describe_refuses_a_digest_that_is_not_one() {
-    for answer in ["", "x\n", "  -\n", &format!("{}\n", "0".repeat(64))] {
-        let mut host = host();
-        host.script("pin file's digest", ok(answer.as_bytes()));
-        let mut output = Vec::new();
-        let mut recorder = Recorder::new(FakeRun::strict(), host, &mut output);
+fn describe_and_diagnose_show_no_control_character() {
+    let hostile = "\u{1b}[2J\u{202e}";
+    let mut host = host();
+    host.respond("pin file's digest", sha256sum);
+    let mut engine = FakeRun::strict();
+    engine.script("machine", ok(format!("{hostile}\n").as_bytes()));
+    engine.script("machine", ok(b"Ubuntu\n"));
+    let mut log = Log::new(usize::MAX);
+    let mut recorder = Recorder::new(engine, host, &mut log);
+    let mut describe = || {
         let missing = std::path::Path::new("no such tree");
+        recorder.describe(missing, "", &fixture_definition(), Arch::Amd64, hostile)
+    };
 
-        assert_eq!(
-            recorder.describe(
-                missing,
-                "pins",
-                &fixture_definition(),
-                Arch::Amd64,
-                "29.1.3"
-            ),
-            Err(Failure::UnexpectedOutput {
-                step: "pin file's digest",
-                line: 1
-            })
-        );
-        let shown = String::from_utf8(output).unwrap();
-        assert!(
-            shown.contains("source revision: none can be read here\n"),
-            "{shown}"
-        );
-    }
+    let refused = Failure::UnexpectedOutput {
+        step: "machine",
+        line: 1,
+    };
+    assert_eq!(describe(), Err(refused));
+    assert_eq!(describe(), Ok(()));
+    let failure = Failure::NotStopped(hostile.to_owned());
+    recorder.diagnose(&failure, &owned());
+    recorder.close(Err(failure)).unwrap_err();
+
+    let shown = log.shown();
+    assert_eq!(shown.matches(r"\u{1b}[2J\u{202e}").count(), 3, "{shown}");
+    assert!(
+        shown
+            .chars()
+            .all(|ch| ch == '\n' || !(ch.is_control() || ch == '\u{202e}')),
+        "{shown}"
+    );
 }
