@@ -21,6 +21,14 @@ mod index;
     )
 )]
 mod install;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "TODO(#269): `cell smoke` creates and removes the cell's objects"
+    )
+)]
+mod owned;
 mod pin;
 mod runtime;
 pub(crate) use runtime::read_capped;
@@ -29,12 +37,13 @@ mod state;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::args::CellCommand;
 use crate::files::Staging;
 use crate::metadata::{self, Workspace};
 use crate::{Error, check, files};
-use runtime::{Engine, EngineRun, Run};
+use runtime::{EngineRun, Run};
 use state::{RunDir, State};
 
 use ca::CaError;
@@ -46,13 +55,55 @@ use pin::BindError;
 #[cfg(test)]
 mod tests;
 
-/// Why a cell command stopped.
+/// The most bytes a failure shows of one text the engine or a container
+/// printed: a line, or the message that quotes it.
+const TEXT_LIMIT: usize = 4096;
+
+/// The most violations of the pins a failure lists.
+const LISTED: usize = 20;
+
+/// Whether `ch` is shown as it is: not a control character, a
+/// bidirectional control or another character with no glyph of its own.
+fn is_plain(ch: char) -> bool {
+    matches!(ch, '\'' | '"' | '\\') || ch.escape_debug().len() == 1
+}
+
+/// Text the engine or a container printed, as every [`Failure`] shows it:
+/// each character that is not plain ([`is_plain`]) escaped, and past
+/// [`TEXT_LIMIT`] bytes cut, which the text then says.
+struct EngineText<'a>(&'a str);
+
+impl fmt::Display for EngineText<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (shown, cut) = self.0.split_at(self.0.floor_char_boundary(TEXT_LIMIT));
+        for ch in shown.chars() {
+            if is_plain(ch) {
+                write!(formatter, "{ch}")?;
+            } else {
+                write!(formatter, "{}", ch.escape_debug())?;
+            }
+        }
+        if cut.is_empty() {
+            return Ok(());
+        }
+        let (shown, whole) = (shown.len(), self.0.len());
+        write!(formatter, " (cut: the first {shown} of {whole} bytes)")
+    }
+}
+
+/// Why a cell command stopped. A variant keeps what a step printed as it
+/// was; only [`fmt::Display`] makes it safe to show ([`EngineText`]).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
     /// The pin file has errors, each listed.
     Definition(Vec<DefinitionError>),
     /// No container engine to run the cell on; names what was looked for.
     EngineNotFound(&'static str),
+    /// Environment variables that would choose another engine are set;
+    /// their names, never their values.
+    EngineVariables(Vec<&'static str>),
+    /// The time limit ended while a step ran, or before it could start.
+    Deadline(&'static str),
     /// An engine step ran and failed.
     Step {
         name: &'static str,
@@ -111,7 +162,18 @@ pub(crate) enum Failure {
     /// Teardown could not remove everything; each failure is listed, and
     /// what was not removed stays recorded.
     Teardown(Vec<Failure>),
-    /// A command failed, and so did the teardown after it.
+    /// The engine shows this name or id without the run's own label, so it
+    /// is not the run's: it is neither used nor removed.
+    NotOwned(String),
+    /// The engine still knows this id after the object was removed.
+    NotRemoved(String),
+    /// Committing the image was cut short, or the engine did not show the
+    /// committed image to be the run's; an image has no name to find it by.
+    ImageLost,
+    /// Removing what the run created failed; each failure is listed.
+    CleanUp(Vec<Failure>),
+    /// A command failed, and so did the teardown after it; or a step did,
+    /// and so did ending its engine client.
     AndTeardown {
         failure: Box<Failure>,
         teardown: Box<Failure>,
@@ -133,6 +195,14 @@ impl Failure {
             error: error.to_string(),
         }
     }
+
+    /// This failure, with `teardown`, the one of the clean-up after it.
+    fn and_teardown(self, teardown: Self) -> Self {
+        Self::AndTeardown {
+            failure: Box::new(self),
+            teardown: Box::new(teardown),
+        }
+    }
 }
 
 impl fmt::Display for Failure {
@@ -152,17 +222,29 @@ impl fmt::Display for Failure {
             Self::EngineNotFound(wanted) => {
                 write!(formatter, "no container engine: wanted {wanted}")
             }
+            Self::EngineVariables(names) => write!(
+                formatter,
+                "the cell uses docker on the local socket and refuses to run with these set: {}",
+                names.join(", ")
+            ),
+            Self::Deadline(step) => {
+                write!(formatter, "the time limit expired at step {step}")
+            }
             Self::Step { name, code, detail } => {
                 match code {
                     Some(code) => write!(formatter, "step {name} failed with exit code {code}"),
                     None => write!(formatter, "step {name} was ended by a signal"),
                 }?;
-                write!(formatter, ":\n{detail}")
+                write!(formatter, ":")?;
+                detail
+                    .split('\n')
+                    .try_for_each(|line| write!(formatter, "\n{}", EngineText(line)))
             }
             Self::AptReported { step, line } => write!(
                 formatter,
                 "step {step} reported an unverified source, an error, a warning or a notice: \
-                 {line}"
+                 {}",
+                EngineText(line)
             ),
             Self::OtherSources(sources) if sources.is_empty() => write!(
                 formatter,
@@ -170,11 +252,13 @@ impl fmt::Display for Failure {
             ),
             Self::OtherSources(sources) => write!(
                 formatter,
-                "the builder has apt sources it must not have at this step: {sources:?}"
+                "the builder has apt sources it must not have at this step: {}",
+                EngineText(&format!("{sources:?}"))
             ),
-            Self::AptConfig(line) => write!(
+            Self::AptConfig(key) => write!(
                 formatter,
-                "the image's apt configuration weakens the archive's checks: {line}"
+                "the image's apt configuration weakens the archive's checks: {}",
+                EngineText(key)
             ),
             Self::AptUnset(name) => write!(
                 formatter,
@@ -183,21 +267,25 @@ impl fmt::Display for Failure {
             ),
             Self::NotRegular(paths) => write!(
                 formatter,
-                "the download holds links or files that are not regular: {paths:?}"
+                "the download holds links or files that are not regular: {}",
+                EngineText(&format!("{paths:?}"))
             ),
-            Self::Ca(error) => write!(formatter, "{error}"),
-            Self::Index(error) => write!(formatter, "{error}"),
-            Self::Bind(error) => write!(formatter, "{error}"),
-            Self::Stderr { step, line } => {
-                write!(formatter, "step {step} printed on its error stream: {line}")
-            }
+            Self::Ca(error) => write!(formatter, "{}", EngineText(&error.to_string())),
+            Self::Index(error) => write!(formatter, "{}", EngineText(&error.to_string())),
+            Self::Bind(error) => write!(formatter, "{}", EngineText(&error.to_string())),
+            Self::Stderr { step, line } => write!(
+                formatter,
+                "step {step} printed on its error stream: {}",
+                EngineText(line)
+            ),
             Self::WrongPlatform {
                 image,
                 wanted,
                 found,
             } => write!(
                 formatter,
-                "the engine already holds {image} for platform {found:?}, not {wanted}"
+                "the engine already holds {image} for platform \"{}\", not {wanted}",
+                EngineText(found)
             ),
             Self::OwnerUnknown(image) => write!(
                 formatter,
@@ -211,9 +299,13 @@ impl fmt::Display for Failure {
                     "the install differs from the pins in {} ways:",
                     violations.len()
                 )?;
-                violations
-                    .iter()
-                    .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+                violations.iter().take(LISTED).try_for_each(|violation| {
+                    write!(formatter, "\n  {}", EngineText(&violation.to_string()))
+                })?;
+                match violations.len().saturating_sub(LISTED) {
+                    0 => Ok(()),
+                    more => write!(formatter, "\n  and {more} more"),
+                }
             }
             Self::OutputLimit { step, limit } => {
                 write!(formatter, "step {step} printed more than {limit} bytes")
@@ -230,12 +322,25 @@ impl fmt::Display for Failure {
                     "teardown left {} failures; what was not removed stays recorded in the run directory:",
                     failures.len()
                 )?;
-                failures
-                    .iter()
-                    .try_for_each(|failure| write!(formatter, "\n  {failure}"))
+                write_each(formatter, failures)
+            }
+            Self::NotOwned(object) => write!(
+                formatter,
+                "{object} does not carry this run's label, so it was not used or removed"
+            ),
+            Self::NotRemoved(id) => {
+                write!(formatter, "the engine still knows {id} after its removal")
+            }
+            Self::ImageLost => write!(
+                formatter,
+                "the run's image could not be identified, so one may remain"
+            ),
+            Self::CleanUp(failures) => {
+                write!(formatter, "the clean-up had {} failures:", failures.len())?;
+                write_each(formatter, failures)
             }
             Self::AndTeardown { failure, teardown } => {
-                write!(formatter, "{failure}\nthen teardown failed: {teardown}")
+                write!(formatter, "{failure}\nthen cleaning up failed: {teardown}")
             }
             Self::Io {
                 operation,
@@ -246,16 +351,20 @@ impl fmt::Display for Failure {
     }
 }
 
+/// Writes each of `failures` on its own line, indented.
+fn write_each(formatter: &mut fmt::Formatter<'_>, failures: &[Failure]) -> fmt::Result {
+    failures
+        .iter()
+        .try_for_each(|failure| write!(formatter, "\n  {failure}"))
+}
+
 /// Combines a command's result with its teardown's: both failures are kept
 /// when both fail.
 fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Result<T, Failure> {
     match (result, teardown) {
         (Ok(value), Ok(())) => Ok(value),
         (Err(failure), Ok(())) | (Ok(_), Err(failure)) => Err(failure),
-        (Err(failure), Err(teardown)) => Err(Failure::AndTeardown {
-            failure: Box::new(failure),
-            teardown: Box::new(teardown),
-        }),
+        (Err(failure), Err(teardown)) => Err(failure.and_teardown(teardown)),
     }
 }
 
@@ -267,7 +376,8 @@ fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Resul
 /// workspace cannot be read or the output cannot be written.
 pub(super) fn run(command: CellCommand, output: &mut impl Write) -> Result<(), Error> {
     let workspace = metadata::load(None, &[])?;
-    dispatch(command, &workspace, host_engine, output)
+    let engine = || host_engine(|name| std::env::var_os(name).is_some(), check::in_path);
+    dispatch(command, &workspace, engine, output)
 }
 
 /// Runs `command` in `workspace` on the engine `engine` chooses, writing
@@ -293,18 +403,24 @@ fn dispatch<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
     }
 }
 
-/// Chooses the host's container engine ([`Engine::choose`]), and returns
-/// how to start it in a run directory.
+/// The time `cell pin` may take before its teardown. Its containers for
+/// the other architecture run under emulation, so it is generous; how long
+/// a run takes there is not measured.
+const PIN_LIMIT: Duration = Duration::from_hours(1);
+
+/// Checks that the host may run a cell command on its container engine
+/// ([`runtime::check_engine`]), and returns how to start the engine in a
+/// run directory. It writes nothing and starts nothing itself.
 ///
 /// # Errors
 ///
-/// Returns [`Failure::EngineNotFound`] if no engine is found.
-fn host_engine() -> Result<impl FnOnce(&Path) -> Result<EngineRun, Failure>, Failure> {
-    let engine = Engine::choose(
-        std::env::var_os(runtime::ENGINE_VARIABLE).as_deref(),
-        check::in_path,
-    )?;
-    Ok(move |dir: &Path| EngineRun::new(engine, dir))
+/// As [`runtime::check_engine`].
+fn host_engine(
+    is_set: impl Fn(&str) -> bool,
+    on_path: impl Fn(&str) -> bool,
+) -> Result<impl FnOnce(&Path) -> Result<EngineRun, Failure>, Failure> {
+    runtime::check_engine(is_set, on_path)?;
+    Ok(|dir: &Path| EngineRun::new(dir, PIN_LIMIT))
 }
 
 /// `cell pin`: resolves the closure and returns the new pin file, which

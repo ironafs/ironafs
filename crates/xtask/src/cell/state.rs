@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::runtime::{Run, Step, require_success};
+use super::runtime::{Run, Step, clean_up_share, require_success};
 use super::{Failure, finish};
 use crate::files::{self, Disk, Staging};
 
@@ -48,9 +48,9 @@ pub(crate) enum Object {
 /// [`Kind::pass`] make loading and teardown name every kind.
 macro_rules! kinds {
     ($($(#[$doc:meta])* $kind:ident => $word:literal,)+) => {
-        /// A kind of object in the state file.
+        /// A kind of engine object, as the state file records it.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        enum Kind {
+        pub(super) enum Kind {
             $($(#[$doc])* $kind,)+
         }
 
@@ -93,6 +93,41 @@ impl Kind {
             Self::Image | Self::Pulled => 2,
         }
     }
+
+    /// The step that removes the object of this kind that the engine knows
+    /// as `target`; a container's anonymous volumes go too if `volumes`.
+    pub(super) fn removal(self, target: &str, volumes: bool) -> Step {
+        match self {
+            Self::Container if volumes => Step::new("remove container", ["rm", "-f", "-v", target]),
+            Self::Container => Step::new("remove container", ["rm", "-f", target]),
+            Self::Network => Step::new("remove network", ["network", "rm", target]),
+            Self::Image | Self::Pulled => Step::new("remove image", ["rmi", target]),
+        }
+    }
+}
+
+/// Removes `objects`, given in the order made, with `remove`: containers,
+/// then networks, then images, each kind in the reverse of that order.
+/// Every removal is tried, whatever failed before it, each in its share of
+/// the clean-up's time limit ([`clean_up_share`]). Returns each object not
+/// removed, with its failure, in the order tried.
+pub(super) fn remove_each<'a, R: Run, T>(
+    run: &mut R,
+    objects: &'a [T],
+    kind: impl Fn(&T) -> Kind,
+    remove: impl Fn(&mut R, &T) -> Result<(), Failure>,
+) -> Vec<(&'a T, Failure)> {
+    let mut order: Vec<&T> = objects.iter().rev().collect();
+    // A stable sort, so each pass keeps the reverse of the order made.
+    order.sort_by_key(|object| kind(object).pass());
+    let share = clean_up_share(order.len());
+    order
+        .into_iter()
+        .filter_map(|object| {
+            run.allow(share);
+            remove(run, object).err().map(|failure| (object, failure))
+        })
+        .collect()
 }
 
 /// The objects a run has recorded, in the order recorded, and the
@@ -277,12 +312,7 @@ impl Object {
     /// The engine step that removes the object; none for an image whose
     /// owner is unknown.
     fn removal(&self) -> Option<Step> {
-        Some(match self {
-            Self::Container(name) => Step::new("remove container", ["rm", "-f", name]),
-            Self::Network(name) => Step::new("remove network", ["network", "rm", name]),
-            Self::Image(name) | Self::Pulled(name) => Step::new("remove image", ["rmi", name]),
-            Self::OwnerUnknown(_) => return None,
-        })
+        (!matches!(self, Self::OwnerUnknown(_))).then(|| self.kind().removal(self.name(), false))
     }
 
     /// Whether `stderr` from a failed removal says the object is already
@@ -417,11 +447,9 @@ impl State {
     }
 }
 
-/// Removes a run's objects: containers, then networks, then images, each
-/// kind in the reverse of the order recorded. An object already gone counts
-/// as removed. Every removal is tried, whatever failed before it. An image
-/// whose owner is unknown is never removed: it is reported, and stays
-/// recorded.
+/// Removes a run's objects ([`remove_each`]). An object already gone counts
+/// as removed. An image whose owner is unknown is never removed: it is
+/// reported, and stays recorded.
 ///
 /// If everything was removed, the run directory goes too, keys included.
 /// Otherwise the keys are removed, the state file is rewritten to record
@@ -436,17 +464,13 @@ pub(crate) fn teardown<S: Staging + Clone>(
     dir: &RunDir,
     state: &State<S>,
 ) -> Result<(), Failure> {
-    let mut failures = Vec::new();
-    let mut remaining = Vec::new();
-    let mut order: Vec<&Object> = state.objects.iter().rev().collect();
-    // A stable sort, so each pass keeps the reverse of the order recorded.
-    order.sort_by_key(|object| object.kind().pass());
-    for object in order {
-        if let Err(failure) = object.remove(run) {
-            failures.push(failure);
-            remaining.push(object.clone());
-        }
-    }
+    let (mut remaining, mut failures): (Vec<Object>, Vec<Failure>) =
+        remove_each(run, &state.objects, Object::kind, |run, object| {
+            object.remove(run)
+        })
+        .into_iter()
+        .map(|(object, failure)| (object.clone(), failure))
+        .unzip();
     if failures.is_empty() {
         remove_dir(&dir.root, &mut failures);
     } else {

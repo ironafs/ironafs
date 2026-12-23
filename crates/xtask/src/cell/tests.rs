@@ -9,17 +9,22 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::runtime::ENGINE_VARIABLES;
 use super::runtime::tests::{
-    FakeRun, SharedRun, committed, committed_definition, failed, no_such_image, ok,
+    FakeRun, SharedRun, committed, committed_definition, failed, no_such_image, ok, short_pins,
 };
-use super::{Failure, archive, ca, dispatch, finish, install, pin_command};
+use super::{Failure, archive, ca, dispatch, finish, host_engine, install, pin_command};
 use crate::Error;
 use crate::args::CellCommand;
 use crate::cell::archive::tests::{
     base_image, fixture_definition, script_cold_start, script_trust,
 };
+use crate::cell::ca::CaError;
 use crate::cell::definition::Arch;
 use crate::cell::definition::{Definition, parse};
+use crate::cell::index::IndexError;
+use crate::cell::install::InstallViolation;
+use crate::cell::pin::BindError;
 use crate::cell::pin::tests::{AMD64, ARM64, script_pin};
 use crate::cell::state::{Unknown, down};
 use crate::files::Disk;
@@ -79,10 +84,119 @@ fn teardown_failure_names_no_command_that_does_not_exist() {
 }
 
 #[test]
+fn deadline_failure_does_not_say_the_step_had_started() {
+    assert_eq!(
+        Failure::Deadline("pull image").to_string(),
+        "the time limit expired at step pull image"
+    );
+}
+
+#[test]
 fn missing_cell_source_is_reported_as_missing() {
     assert_eq!(
         Failure::OtherSources(vec![]).to_string(),
         "the builder lists no apt source, though the cell's own is required at this step"
+    );
+}
+
+/// Every failure that holds text the engine or a container printed, holding
+/// `text`.
+fn failures_with(text: &str) -> Vec<Failure> {
+    let (step, text) = ("probe", text.to_owned());
+    vec![
+        Failure::Step {
+            name: step,
+            code: Some(1),
+            detail: text.clone(),
+        },
+        Failure::AptReported {
+            step,
+            line: text.clone(),
+        },
+        Failure::OtherSources(vec![text.clone()]),
+        Failure::AptConfig(text.clone()),
+        Failure::NotRegular(vec![text.clone()]),
+        Failure::Ca(CaError::Staged {
+            files: vec![text.clone()],
+        }),
+        Failure::Index(IndexError::WrongSuite {
+            expected: "trixie".to_owned(),
+            found: Some(text.clone()),
+        }),
+        Failure::Bind(BindError::NoRecord { file: text.clone() }),
+        Failure::Stderr {
+            step,
+            line: text.clone(),
+        },
+        Failure::WrongPlatform {
+            image: "base".to_owned(),
+            wanted: "linux/amd64".to_owned(),
+            found: text.clone(),
+        },
+        Failure::Install(vec![InstallViolation::LeftBehind { path: text }]),
+    ]
+}
+
+#[test]
+fn failures_show_no_control_character_a_step_printed() {
+    // Terminal controls, a C1 control, and every bidirectional control.
+    let hostile = "\u{1b}[31m\r\u{7}\u{8}\u{7f}\u{9b}\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\
+                   \u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}";
+    for failure in failures_with(hostile) {
+        let shown = failure.to_string();
+
+        for control in hostile.chars().filter(|ch| !ch.is_ascii_graphic()) {
+            assert!(!shown.contains(control), "{control:?} in {shown:?}");
+        }
+        assert!(shown.contains(r"\u{1b}[31m\r"), "{shown}");
+        assert!(shown.contains(r"\u{202e}"), "{shown}");
+    }
+}
+
+#[test]
+fn failures_cut_long_text_a_step_printed_and_say_so() {
+    // Two bytes a character, so a cut may not fall inside one.
+    let long = "\u{e9}".repeat(1 << 20);
+    for failure in failures_with(&long) {
+        let shown = failure.to_string();
+
+        assert!(shown.len() < 5000, "{} bytes", shown.len());
+        assert!(shown.contains(" (cut: the first 409"), "{shown}");
+        assert!(shown.contains(" of 2097"), "{shown}");
+    }
+}
+
+#[test]
+fn failed_step_keeps_the_lines_and_quotes_of_its_error_output() {
+    let failure = Failure::Step {
+        name: "apt-get update",
+        code: Some(100),
+        detail: "E: couldn't fetch \"a\\b\"\nE: caf\u{e9}".to_owned(),
+    };
+
+    assert_eq!(
+        failure.to_string(),
+        "step apt-get update failed with exit code 100:\nE: couldn't fetch \"a\\b\"\nE: caf\u{e9}"
+    );
+}
+
+#[test]
+fn install_failure_lists_20_violations_and_says_how_many_there_were() {
+    let shown = |count: usize| {
+        let violations = (0..count).map(|index| InstallViolation::NotInstalled {
+            package: format!("p{index}"),
+        });
+        Failure::Install(violations.collect()).to_string()
+    };
+
+    let all = shown(20);
+    assert_eq!(all.lines().count(), 21);
+    assert!(all.ends_with("\n  p19 is not installed"), "{all}");
+    let cut = shown(25);
+    assert!(cut.contains(" in 25 ways:\n"), "{cut}");
+    assert!(
+        cut.ends_with("\n  p19 is not installed\n  and 5 more"),
+        "{cut}"
     );
 }
 
@@ -314,13 +428,13 @@ fn workspace(scratch: &Path, pins: Option<&str>) -> Workspace {
 /// The comment that marks the synthetic pin file.
 const SYNTHETIC_NOTE: &str = "# A synthetic workspace's pin file, for the dispatch tests.";
 
-/// A pin file no checkout holds: the committed one with the fixture
+/// A pin file no checkout holds: the short one with the fixture
 /// snapshot's release, which the scripted engine verifies, and
 /// [`SYNTHETIC_NOTE`] before the cell line.
 fn synthetic_pins() -> String {
     let release =
         |definition: &Definition| format!("snapshot-release {}", definition.snapshot.release);
-    let text = committed();
+    let text = short_pins();
     let committed_release = release(&committed_definition());
     let cell = "\ncell test.ironafs.invalid ";
     assert_eq!(text.matches(&committed_release).count(), 1);
@@ -410,6 +524,34 @@ fn dispatch_pin_reports_a_missing_pin_file_at_the_workspace_root() {
             .join("pins.txt")
     );
     fs::remove_dir_all(&scratch).unwrap();
+}
+
+#[test]
+fn dispatch_pin_refuses_each_engine_variable_before_it_writes_or_looks_for_an_engine() {
+    for name in ENGINE_VARIABLES {
+        let scratch = crate::fixture::test_dir(&format!("cell-dispatch-{name}")).unwrap();
+        let workspace = workspace(&scratch, Some(&committed()));
+
+        let result = dispatch(
+            CellCommand::Pin,
+            &workspace,
+            || host_engine(|other| other == name, |_| panic!("looked for an engine")),
+            &mut Vec::new(),
+        );
+
+        let Err(Error::Cell(failure)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(failure, Failure::EngineVariables(vec![name]));
+        assert_eq!(
+            failure.to_string(),
+            format!(
+                "the cell uses docker on the local socket and refuses to run with these set: {name}"
+            )
+        );
+        assert_eq!(fs::read_dir(&workspace.target_dir).unwrap().count(), 0);
+        fs::remove_dir_all(&scratch).unwrap();
+    }
 }
 
 /// The failure of an engine that does not start, in the cleanup tests.
