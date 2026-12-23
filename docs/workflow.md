@@ -83,7 +83,7 @@ not cover promoted implementation.
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. It writes in its own worktree with `--sandbox --mode accept-edits --settings '{"allowNonWorkspaceAccess":false}'`, run from the worktree. Every `--add-dir` root lies inside that worktree, and brief paths sit inside them. In the test of 2026-12-19, its file tools wrote inside the working directory and were refused two writes outside it. Its terminal commands are limited by the sandbox and the allowlist. A run ended by a refused write is void. After each run, the controller keeps the run's tool-call transcript and checks its paths. It checks `git status` and `git diff` against the brief's paths, and looks for files changed outside the worktree. It then runs the checks and commits under §3 itself. |
 | **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
 | **First reviewer of implemented code** | The first eligible family in the family order under "Seats by class" | Lanes: `codex-review` (GPT read-only), `gemini-review` (Gemini Neon via agy), Claude Code subagents, `glm-review`, `deepseek-review`. The model and effort come from §2, "Model routing". |
-| **Second family when the class needs two** | The next eligible family in the same order | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
+| **Second family when the class needs two** | The first eligible family in the same order, other than the first reviewer's | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
 | **Design, rulings, research, refutations on work codex did not write** | GPT read-only on `gpt-6.2-sol` via `codex exec -s read-only -m gpt-6.2-sol - < brief.md` or `openai_lane.py`. For the strongest row (§2, "Model routing"), use `-m gpt-6.3-astra -c model_reasoning_effort=xhigh` through the codex CLI only until the API route check above passes. | When a second view is needed, the next eligible family in the family order under "Seats by class", at the model and effort for that seat in §2, "Model routing". |
 | **Claude seats** (review, reproduction, hard judgement, security) | Claude Code subagents: Opus by default; Mythos 5.2 (`claude-mythos-5-2`, Claude Code's `fable` alias) for the strongest row of §2's "Model routing", including every Claude security review | Never a required seat on Claude-written work. |
 
@@ -122,10 +122,11 @@ only after the patch protocol issue (#282) lands.
 the first family in this order that is eligible under the rule above and
 available: GPT read-only, Gemini, a Claude seat, GLM, DeepSeek. This covers
 the first reviewer, the review of a contract or design before code, and the
-second family when the class needs two, which is the next such family after
-the first reviewer's. So codex's work goes to Gemini first, and Claude's to
-GPT read-only. Security reviews and embargoed fixes follow their own rules
-below.
+second family when the class needs two, which is the first such family other
+than the first reviewer's. A family that is to write the code does not
+review its contract or design. So codex's work goes to Gemini first, and
+Claude's to GPT read-only. Security reviews and embargoed fixes follow their
+own rules below.
 
 **GLM as an extra.** GLM may also read any change its family did not write
 as an optional extra. Such a read fills no required seat, and no change
@@ -457,8 +458,8 @@ authoritative.
    to the pull request head. A non-author seat repeats the pass and writes
    the verdicts. A second non-author family verifies them before the record
    is final. Inline the full report in both briefs.
-   - For I, the writer is the first eligible family in §2's family order
-     (§2), with its authorship check and fallback.
+   - For I, the writer is the first eligible family in §2's family
+     order, with its authorship check and fallback.
    - For P, S and R, exclude the controller's family from both seats.
      Apply §2's authorship exclusions and embargo rule. In every class,
      use the §2 model routing row for the consistency pass for both seats,

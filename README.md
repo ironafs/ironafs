@@ -233,7 +233,7 @@ cost, the more independent reviews a change needs
 |---|---|---|
 | Anthropic | Claude Opus 5.6; Claude Mythos 5.2 (security reviews, judgements and architecture decisions) | Plans, routes and checks the work. Implements when needed and reviews others' work. See the [Mythos preference in §2, "Security review"](docs/workflow.md#seats-by-class). |
 | OpenAI | GPT-6.2 Sol; GPT-6.3 Astra (security reviews, judgements and architecture decisions) | Sol implements by default through codex, and Astra when the difficulty warrants it. OpenAI also holds review, design and research seats. |
-| Zhipu | GLM 5.3 | Optional extra reviews of others' code, and required ones when no OpenAI, Google or Anthropic model is eligible; may write code once a later change settles how its code is received, checked and run |
+| Zhipu | GLM 5.3 | Optional extra reviews of others' code, and required ones when no family ahead of it in the [review order](docs/workflow.md#seats-by-class) can take them; may write code once a later change settles how its code is received, checked and run |
 | Google | Gemini 4 Neon; Gemini 4 Carbon as its fallback | First, second-family and security reviews; implementation via agy when codex is out of quota |
 | DeepSeek | DeepSeek V4.1 Flash | Research; reviews when no other family is eligible |
 

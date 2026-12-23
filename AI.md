@@ -70,7 +70,7 @@ the defaults above change, this table changes in the same commit.
 | Implementer, not yet in use (the patch protocol issue, #282, comes first) | Zhipu | `glm` |
 | Design, research, rulings (read-only) | OpenAI | `codex` |
 | First reviewer of implemented code it did not write | the first eligible family in the order of `docs/workflow.md` §2: OpenAI, Google, Anthropic, Zhipu, DeepSeek | `codex` (read-only), `gemini`, `claude-code`, `glm`, `deepseek` |
-| Second review family where the class needs two | the next eligible family in the same order | `codex` (read-only), `gemini`, `claude-code`, `glm`, `deepseek` |
+| Second review family where the class needs two | the first eligible family in the same order, other than the first reviewer's | `codex` (read-only), `gemini`, `claude-code`, `glm`, `deepseek` |
 | Claude review seats (never the only reviewer of Claude's work) | Anthropic | `claude-code` |
 
 The accounts are flat-rate subscriptions or usage-billed, and not all of them
@@ -103,7 +103,7 @@ not make a family an author (`docs/workflow.md` §2).
 | **E** | Claude or the owner | none; the owner re-reads it | links resolve |
 | **I** | codex | one other family: the first eligible reviewer under `docs/workflow.md` §2, including its fallback order | tests and lints pass |
 | **P** | codex | as I, and the written contract (what users will see) is reviewed before any code | contract first |
-| **S** | codex, from a design | the design is reviewed before code; the code by the first eligible family in the order of `docs/workflow.md` §2, plus the next eligible family when tokens, the wire or cache coherency are involved; a security review by GPT, Claude, GLM or Gemini, whichever family wrote none of the change. See the [Mythos preference in §2, "Security review"](docs/workflow.md#seats-by-class). | a test that reproduces the failure |
+| **S** | codex, from a design | the design is reviewed before code; the code by the first eligible family in the order of `docs/workflow.md` §2, plus a second eligible family when tokens, the wire or cache coherency are involved; a security review by GPT, Claude, GLM or Gemini, whichever family wrote none of the change. See the [Mythos preference in §2, "Security review"](docs/workflow.md#seats-by-class). | a test that reproduces the failure |
 | **R** | as S | as S | the owner's decision |
 
 If too few independent families are available, a change waits; the bar is
