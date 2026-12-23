@@ -116,8 +116,8 @@ impl fmt::Display for MachineError {
             ),
             Self::NotDocker(found) => write!(
                 formatter,
-                "the engine gives its first component as `{found}`, and the cell runs only on \
-                 docker, which gives `{COMPONENT}`"
+                "the cell runs only on docker, which answers {COMPONENT} after its version, and \
+                 this engine answered {found:?}"
             ),
             Self::OtherKernel => write!(
                 formatter,
@@ -403,9 +403,9 @@ pub(crate) fn enter<R: Run>(
 ///
 /// # Errors
 ///
-/// Returns [`Failure::Machine`] for any other text after the version,
-/// [`Failure::UnexpectedOutput`] for an answer without a version, and as
-/// [`checked_output`].
+/// Returns [`Failure::Machine`] for any other text after a version and a
+/// space, [`Failure::UnexpectedOutput`] for an answer that does not begin
+/// with these two, and as [`checked_output`].
 fn docker_version(run: &mut impl Run) -> Result<String, Failure> {
     let step = Step::new(
         "engine version",
