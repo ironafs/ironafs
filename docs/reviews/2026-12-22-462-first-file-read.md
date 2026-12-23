@@ -43,8 +43,9 @@ recordings were kept, and both reads were accepted.
 | By name, longer files, one-change runs | MISSING | Not run |
 
 After session 2 the set-up check was changed to log its answers, and to
-accept either the read-only or the writable copy of the volume. So only the
-fetch itself is sure to have read the read-only copy. In all three runs the
+accept either the read-only or the writable copy of the volume. The owner
+approved this change to the plan before session 3. So only the fetch itself is
+sure to have read the read-only copy. In all three runs the
 file server's process was the same before and after.
 
 ## How it was checked
@@ -85,7 +86,7 @@ the checker.
 | rx.md 5.6, point 1 | A random epoch and connection id, drawn for each connection | A randomly drawn identity was accepted in each run (program), with the epoch's top bit set. A new draw per connection was not exercised: each run opened one outgoing connection |
 | rx.md 5.5, point 1; 5.6, point 1 | The client sends that top bit clear | Not exercised: the program set it, as the recorded client does |
 | rx.md 5.6, points 3 and 4 | Ordinary outgoing calls on a channel numbered from 1, up by 1; send serials from 1 per connection, up by 1 per packet | Supported by this run as accepted, on one channel (serials: program). Nothing shows that the server checks serials |
-| rx.md 5.6, point 6 | A reply matches on the whole epoch word | Supported by this run with the top bit set (checked by both). A reply to a clear bit was not exercised |
+| rx.md 5.6, point 6 | A reply matches on the whole epoch word | Supported by this run (checked by both), with the top bit set (program). A reply to a clear bit was not exercised |
 | rx.md 5.7, point 9 | A complete reply is acknowledged at once, with code 8 if no ACK was asked for | The program sent code 8 at once, whether or not an ACK was asked for. Whether the rule was exercised is MISSING |
 | rx.md 5.5, point 4 | The four trailer values IronAFS proposes for an ACK | Not exercised: the program sent the recorded client's values |
 | rx.md 5.10, point 7 | A reachability test before a reply that exceeds an unverified peer's remaining send budget | Not exercised: the program answered without one |
@@ -143,11 +144,16 @@ other verdict is uncalibrated on IronAFS. Quota headroom was not collected.
 | Lab change, runner and checker, `claude-code:claude-opus-5-6` | 1 | Gemini FAIL 0/3/3; GLM FAIL 1/0/4 |
 | | Fix 1 verified | Gemini PASS 0/0/0; GLM PASS 0/0/1 |
 | | Fix 2, after session 2 | Gemini PASS 0/0/0; GLM FAIL 0/1/2, the major refuted |
+| This record, `claude-code:claude-opus-5-6` | 1 | GPT FAIL 0/8/15 |
+| | Fix 1 verified | GPT PASS 0/0/3; GLM, first read, PASS 0/0/3 |
 
 - **Third fix rounds.** The controller asked for each and recommended it.
   Program design, 2026-12-21: the owner answered "yes to both", which covered
   this round. First lab plan, 2026-12-22: "462: third round as recommended".
   Simpler plan, 2026-12-22: "462: one more round as proposed".
+- **This record.** Its remaining minors were fixed, but for one of GPT's that
+  did not hold: #462 itself asks for two agreeing readings. The final record
+  adds each finding's origin and kind, and the convergence notes.
 - **The code review** covered `544449a7`. No seat read the final commit,
   `1e950123`, which its author made to fix the minors and one wrong row of the
   program's evidence table. The offline tests above ran on it.
