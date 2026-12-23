@@ -50,7 +50,7 @@ pub(crate) fn clean_up_share(objects: usize) -> Duration {
 const DETAIL_LINES: usize = 20;
 
 /// What is reported in place of a secret step's output.
-const WITHHELD: &str = "(output withheld: secret step)";
+pub(super) const WITHHELD: &str = "(output withheld: secret step)";
 
 /// The most bytes a step may print on either stream, unless it sets its
 /// own [`Step::limit`].
@@ -444,8 +444,18 @@ pub(crate) fn run_step(run: &mut impl Run, step: &Step) -> Result<String, Failur
     Ok(String::from_utf8_lossy(&run_bytes(run, step)?).into_owned())
 }
 
-/// Runs `step` and requires it to succeed with nothing on its error stream
-/// and UTF-8 on its output; returns the output.
+/// Runs `step` and returns its output as [`checked`] does.
+///
+/// # Errors
+///
+/// Returns the failure to start the step, and as [`checked`].
+pub(crate) fn checked_output(run: &mut impl Run, step: &Step) -> Result<String, Failure> {
+    let ran = run.run(step)?;
+    checked(step, ran)
+}
+
+/// Requires `step`, which returned `ran`, to have succeeded with nothing on
+/// its error stream and UTF-8 on its output; returns the output.
 ///
 /// # Errors
 ///
@@ -453,8 +463,7 @@ pub(crate) fn run_step(run: &mut impl Run, step: &Step) -> Result<String, Failur
 /// any error output, or none of it for a secret step, and
 /// [`Failure::UnexpectedOutput`] naming the line where output that is not
 /// UTF-8 starts.
-pub(crate) fn checked_output(run: &mut impl Run, step: &Step) -> Result<String, Failure> {
-    let ran = run.run(step)?;
+pub(crate) fn checked(step: &Step, ran: Ran) -> Result<String, Failure> {
     require_success(step, &ran)?;
     if !ran.stderr.is_empty() {
         let line = if step.secret {

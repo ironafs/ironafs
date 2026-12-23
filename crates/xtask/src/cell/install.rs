@@ -34,7 +34,7 @@ use super::runtime::{Run, Step, checked_output, run_bytes, run_step};
 use super::{Failure, is_plain};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// One way the downloads, the builder or the image differ from the pins, or
 /// the image from its base.

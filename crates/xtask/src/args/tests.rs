@@ -324,6 +324,20 @@ fn parse_cell_pin() {
 }
 
 #[test]
+fn parse_cell_smoke_takes_no_option() {
+    let parsed = |args: &[&str]| parse(args.iter().map(OsString::from));
+
+    assert_eq!(
+        parsed(&["cell", "smoke"]),
+        Ok(Task::Cell(CellCommand::Smoke))
+    );
+    assert_eq!(
+        parsed(&["cell", "smoke", "--keep"]),
+        Err(UsageError::UnexpectedArgument("--keep".into()))
+    );
+}
+
+#[test]
 fn parse_cell_unknown_subcommand_reports_usage() {
     for (args, error) in [
         (&["cell"][..], UsageError::MissingCellSubcommand),
@@ -345,7 +359,7 @@ fn usage_names_the_cell_command() {
     let usage = UsageError::MissingCellSubcommand.to_string();
 
     assert_eq!(usage.lines().next(), Some("missing cell subcommand"));
-    assert!(usage.ends_with(" | cell pin"));
+    assert!(usage.ends_with(" | cell pin | cell smoke"));
 }
 
 #[test]

@@ -277,7 +277,22 @@ impl Owned {
         Ok(id.to_owned())
     }
 
-    fn name(&self, role: &str) -> String {
+    /// Every container the run began to create, in order: its role, and the
+    /// engine's id for it, or its name if creating it returned none.
+    pub(crate) fn containers(&self) -> impl Iterator<Item = (&str, &str)> {
+        let prefix = self.name("");
+        self.objects
+            .iter()
+            .filter(|object| object.kind == Kind::Container)
+            .filter_map(move |object| {
+                let name = object.name.as_deref()?;
+                let role = name.strip_prefix(&prefix)?;
+                Some((role, object.id.as_deref().unwrap_or(name)))
+            })
+    }
+
+    /// The name of the run's object for `role`.
+    pub(crate) fn name(&self, role: &str) -> String {
         format!("ironafs-cell-{}-{role}", self.run_id)
     }
 

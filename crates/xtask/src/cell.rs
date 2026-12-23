@@ -13,25 +13,14 @@ mod archive;
 mod ca;
 mod definition;
 mod index;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "TODO(#269): `cell smoke` installs the cell's image"
-    )
-)]
 mod install;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "TODO(#269): `cell smoke` creates and removes the cell's objects"
-    )
-)]
 mod owned;
 mod pin;
+mod probe;
+mod record;
 mod runtime;
 pub(crate) use runtime::read_capped;
+mod services;
 mod state;
 
 use std::fmt;
@@ -43,11 +32,13 @@ use crate::args::CellCommand;
 use crate::files::Staging;
 use crate::metadata::{self, Workspace};
 use crate::{Error, check, files};
+use owned::{Owned, RunId};
+use record::{HostRun, Recorder};
 use runtime::{EngineRun, Run};
 use state::{RunDir, State};
 
 use ca::CaError;
-use definition::DefinitionError;
+use definition::{Arch, Definition, DefinitionError};
 use index::IndexError;
 use install::InstallViolation;
 use pin::BindError;
@@ -97,6 +88,9 @@ impl fmt::Display for EngineText<'_> {
 pub(crate) enum Failure {
     /// The pin file has errors, each listed.
     Definition(Vec<DefinitionError>),
+    /// The check that this machine may be used for the cell is not made, so
+    /// the command does not run.
+    MachineUnchecked,
     /// No container engine to run the cell on; names what was looked for.
     EngineNotFound(&'static str),
     /// Environment variables that would choose another engine are set;
@@ -158,6 +152,8 @@ pub(crate) enum Failure {
     OutputLimit { step: &'static str, limit: usize },
     /// A step's output could not be read; the step and the 1-based line.
     UnexpectedOutput { step: &'static str, line: usize },
+    /// A step ran, but what it printed is not the answer the run must get.
+    WrongAnswer(&'static str),
     /// The run directory already exists or already holds keys.
     RunDirInUse(PathBuf),
     /// Teardown could not remove everything; each failure is listed, and
@@ -223,6 +219,11 @@ impl fmt::Display for Failure {
                     .iter()
                     .try_for_each(|error| write!(formatter, "\n  {error}"))
             }
+            Self::MachineUnchecked => write!(
+                formatter,
+                "this command must first check that the machine may be used for the cell, and \
+                 that check is missing, so it does not run"
+            ),
             Self::EngineNotFound(wanted) => {
                 write!(formatter, "no container engine: wanted {wanted}")
             }
@@ -317,6 +318,10 @@ impl fmt::Display for Failure {
             Self::UnexpectedOutput { step, line } => {
                 write!(formatter, "step {step} printed an unexpected line {line}")
             }
+            Self::WrongAnswer(step) => write!(
+                formatter,
+                "step {step} did not print the answer this run must get"
+            ),
             Self::RunDirInUse(path) => {
                 write!(formatter, "the run directory {} is in use", path.display())
             }
@@ -385,7 +390,10 @@ fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Resul
 /// workspace cannot be read or the output cannot be written.
 pub(super) fn run(command: CellCommand, output: &mut impl Write) -> Result<(), Error> {
     let workspace = metadata::load(None, &[])?;
-    let engine = || host_engine(|name| std::env::var_os(name).is_some(), check::in_path);
+    let engine = || {
+        check_machine(command)?;
+        host_engine(|name| std::env::var_os(name).is_some(), check::in_path)
+    };
     dispatch(command, &workspace, engine, output)
 }
 
@@ -409,6 +417,30 @@ fn dispatch<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
                 .write_all(pins.as_bytes())
                 .map_err(Error::io("write the pin file"))
         }
+        CellCommand::Smoke => {
+            let arch = Arch::host().ok_or_else(|| {
+                let arch = std::env::consts::ARCH;
+                Error::Cell(Failure::Definition(vec![DefinitionError::MissingArch {
+                    arch,
+                }]))
+            })?;
+            smoke_command(workspace, engine, HostRun, arch, RunId::random, output)
+                .map_err(Error::Cell)
+        }
+    }
+}
+
+/// Where the check of the machine that every cell command shares goes in
+/// (test cell specification, section 3). TODO(#269): make it; until then
+/// `cell smoke`, which may run nowhere without it, is refused.
+///
+/// # Errors
+///
+/// Returns [`Failure::MachineUnchecked`] for [`CellCommand::Smoke`].
+const fn check_machine(command: CellCommand) -> Result<(), Failure> {
+    match command {
+        CellCommand::Pin => Ok(()),
+        CellCommand::Smoke => Err(Failure::MachineUnchecked),
     }
 }
 
@@ -416,6 +448,11 @@ fn dispatch<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
 /// the other architecture run under emulation, so it is generous; how long
 /// a run takes there is not measured.
 const PIN_LIMIT: Duration = Duration::from_hours(1);
+
+/// The time `cell smoke` may take before its diagnostics and clean-up. With
+/// theirs it stays under the 30 minutes after which the run's containers
+/// end by themselves.
+const SMOKE_LIMIT: Duration = Duration::from_mins(20);
 
 /// Checks that the host may run a cell command on its container engine
 /// ([`runtime::check_engine`]), and returns how to start the engine in a
@@ -446,16 +483,7 @@ fn pin_command<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
     let (text, definition) = definition::load(&workspace.root)?;
     let start = engine()?;
     let dir = RunDir::create_new(&workspace.target_dir, std::process::id())?;
-    let mut engine = match start(&dir.root) {
-        Ok(engine) => engine,
-        Err(failure) => {
-            let removed = files::remove_dir(
-                &dir.root,
-                Failure::io("remove the run directory", &dir.root),
-            );
-            return finish(Err(failure), removed);
-        }
-    };
+    let mut engine = start_in(&dir, start)?;
     let mut state = State::with_staging(staging);
     let result = pin::pin(&mut engine, &definition, &dir, &mut state);
     let torn_down = state::teardown(&mut engine, &dir, &state);
@@ -463,4 +491,98 @@ fn pin_command<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
     let rendered = pin::render(&text, &packages);
     definition::parse(&rendered).map_err(Failure::Definition)?;
     Ok(rendered)
+}
+
+/// Starts the engine in the run directory `dir`, which is removed again if
+/// the engine does not start.
+fn start_in<R>(
+    dir: &RunDir,
+    start: impl FnOnce(&Path) -> Result<R, Failure>,
+) -> Result<R, Failure> {
+    start(&dir.root).or_else(|failure| finish(Err(failure), remove_run_dir(dir)))
+}
+
+fn remove_run_dir(dir: &RunDir) -> Result<(), Failure> {
+    let failed = Failure::io("remove the run directory", &dir.root);
+    files::remove_dir(&dir.root, failed)
+}
+
+/// `cell smoke`: builds the cell's image for `arch`, starts the cell from
+/// it, asks its servers the questions whose answers only this run can give,
+/// and removes everything it made, whatever happened (test cell
+/// specification, section 4). Each step is printed to `output` as it ends
+/// ([`Recorder`]), with the time that `host`'s tools give. `engine` is
+/// chosen before anything is written, as for [`pin_command`], and `draw`
+/// draws the run's id and the names of its two volumes.
+///
+/// # Errors
+///
+/// Returns the failure to start, and as [`end_smoke`].
+fn smoke_command<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
+    workspace: &Workspace,
+    engine: impl FnOnce() -> Result<S, Failure>,
+    host: impl Run,
+    arch: Arch,
+    mut draw: impl FnMut() -> Result<RunId, Failure>,
+    output: &mut impl Write,
+) -> Result<(), Failure> {
+    let (pins, definition) = definition::load(&workspace.root)?;
+    let start = engine()?;
+    let run_id = draw()?;
+    let volumes = [probe::volume_name(draw()?), probe::volume_name(draw()?)];
+    let dir = RunDir::create(&workspace.target_dir, run_id.to_string())?;
+    let mut run = Recorder::new(start_in(&dir, start)?, host, output);
+    run.allow(SMOKE_LIMIT);
+    let mut owned = Owned::new(run_id);
+    let result = run
+        .describe(&workspace.root, &pins, &definition, arch)
+        .and_then(|()| smoke(&mut run, &definition, arch, &mut owned, &volumes));
+    end_smoke(run, &dir, &owned, result)
+}
+
+/// Step 9 of the flow, whatever `result` the steps before it had: after a
+/// failure the diagnostics, then the removal of everything in `owned`, and
+/// last of the run directory `dir`.
+///
+/// # Errors
+///
+/// Returns `result`'s failure, and beside it each of the clean-up's. A
+/// removal that fails, or a record that cannot be written, fails a run
+/// whose answers were all right.
+fn end_smoke<R: Run, H: Run, W: Write>(
+    mut run: Recorder<'_, R, H, W>,
+    dir: &RunDir,
+    owned: &Owned,
+    result: Result<(), Failure>,
+) -> Result<(), Failure> {
+    if let Err(failure) = &result {
+        run.diagnose(failure, owned);
+    }
+    let result = finish(result, owned.remove(&mut run));
+    let result = finish(result, remove_run_dir(dir));
+    run.close(result)
+}
+
+/// Steps 2 to 8 of the flow: the image, the containers, the servers and
+/// the questions. `made` is the volume the run makes and `absent` the one
+/// it never does. What is created is in `owned`, for the caller to remove.
+///
+/// # Errors
+///
+/// Returns the first failed step, check or answer.
+fn smoke<R: Run, H: Run, W: Write>(
+    run: &mut Recorder<'_, R, H, W>,
+    definition: &Definition,
+    arch: Arch,
+    owned: &mut Owned,
+    [made, absent]: &[String; 2],
+) -> Result<(), Failure> {
+    let image = install::install(run, definition, arch, owned)?;
+    run.installed(definition, arch, &image);
+    let cell = services::start_containers(run, owned, &definition.cell.cell, &image)?;
+    services::start_databases(run, &cell)?;
+    probe::databases_ready(run, &cell)?;
+    services::start_file_servers(run, &cell)?;
+    probe::file_servers_ready(run, &cell)?;
+    probe::right_answers(run, &cell, made, absent)
 }

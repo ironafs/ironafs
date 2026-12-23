@@ -13,7 +13,9 @@ use super::runtime::ENGINE_VARIABLES;
 use super::runtime::tests::{
     FakeRun, SharedRun, committed, committed_definition, failed, no_such_image, ok, short_pins,
 };
-use super::{Failure, archive, ca, dispatch, finish, host_engine, install, pin_command};
+use super::{
+    Failure, archive, ca, dispatch, finish, host_engine, install, pin_command, record, services,
+};
 use crate::Error;
 use crate::args::CellCommand;
 use crate::cell::archive::tests::{
@@ -30,6 +32,8 @@ use crate::cell::state::{Unknown, down};
 use crate::files::Disk;
 use crate::files::tests::{Call, Fault, Faults};
 use crate::metadata::Workspace;
+
+mod smoke;
 
 fn step_failure(name: &'static str) -> Failure {
     Failure::Step {
@@ -400,6 +404,38 @@ cat -- "$dir/Release"
 set -- "$1"*
 [ "$#" -eq 1 ]
 exec /usr/lib/apt/apt-helper cat-file "$1"
+"#,
+        ),
+        (
+            "services::NAME_CELL",
+            services::NAME_CELL,
+            r#"set -eu
+mkdir -p /etc/openafs/server
+for dir in /etc/openafs /etc/openafs/server; do
+    rm -f -- "$dir/ThisCell" "$dir/CellServDB"
+    printf '%s\n' "$1" > "$dir/ThisCell"
+    printf '>%s\n%s #db\n' "$1" "$2" > "$dir/CellServDB"
+done
+"#,
+        ),
+        (
+            "services::PARTITION",
+            services::PARTITION,
+            "mkdir -p /vicepa && touch /vicepa/AlwaysAttach",
+        ),
+        (
+            "services::BOSSERVER",
+            services::BOSSERVER,
+            r#"exec "$0" -noauth -nofork >/tmp/bosserver.console 2>&1"#,
+        ),
+        (
+            "record::LOGS",
+            record::LOGS,
+            r#"for log in /tmp/bosserver.console /var/log/openafs/*; do
+    [ -f "$log" ] || continue
+    printf '%s:\n' "$log"
+    tail -c 16384 -- "$log"
+done
 "#,
         ),
     ] {

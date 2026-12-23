@@ -215,10 +215,6 @@ impl Arch {
 
     /// The architecture this xtask was built for, if the cell has pins
     /// for it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "TODO(#47): `cell up` installs for the host")
-    )]
     pub(crate) fn host() -> Option<Self> {
         match std::env::consts::ARCH {
             "x86_64" => Some(Self::Amd64),

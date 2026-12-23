@@ -15,11 +15,17 @@ pub(in crate::cell) const RUN: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 /// Engine ids, as the engine prints them.
 pub(in crate::cell) const BUILDER: &str =
     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const NETWORK: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+pub(in crate::cell) const NETWORK: &str =
+    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 pub(in crate::cell) const CHECK: &str =
     "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 pub(in crate::cell) const IMAGE: &str =
     "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+
+/// The id whose 128 bits are `bits`.
+pub(in crate::cell) const fn run_id(bits: u128) -> RunId {
+    RunId(bits.to_be_bytes())
+}
 
 /// A record of the test run with nothing created yet.
 pub(in crate::cell) fn owned() -> Owned {
@@ -32,7 +38,7 @@ pub(in crate::cell) fn created(id: &str) -> Ran {
 }
 
 /// The name the test run gives its object for `role`.
-fn name(role: &str) -> String {
+pub(in crate::cell) fn name(role: &str) -> String {
     format!("ironafs-cell-{RUN}-{role}")
 }
 

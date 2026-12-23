@@ -7,7 +7,7 @@
 //! double and the helpers the other cell modules' tests share.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::PathBuf;
@@ -36,8 +36,9 @@ pub(in crate::cell) struct FakeRun {
     /// Each time limit started ([`Run::allow`]), with how many steps had
     /// run before it.
     pub(in crate::cell) limits: Vec<(usize, Duration)>,
-    /// The steps at which the time limit ends ([`FakeRun::stall`]).
-    stalled: BTreeSet<&'static str>,
+    /// The steps at which the time limit ends, each with how many of its
+    /// name end before that ([`FakeRun::stall_after`]).
+    stalled: BTreeMap<&'static str, usize>,
     scripted: BTreeMap<&'static str, VecDeque<Ran>>,
     responders: BTreeMap<&'static str, fn(&Step) -> Ran>,
     strict: bool,
@@ -78,7 +79,25 @@ impl FakeRun {
     /// Has the time limit end at the next step called `name`, as a hanging
     /// engine makes it.
     pub(in crate::cell) fn stall(&mut self, name: &'static str) {
-        self.stalled.insert(name);
+        self.stall_after(name, 0);
+    }
+
+    /// [`FakeRun::stall`], once `ended` steps called `name` have ended.
+    pub(in crate::cell) fn stall_after(&mut self, name: &'static str, ended: usize) {
+        self.stalled.insert(name, ended);
+    }
+
+    /// Queues `ran` as the result of the next step called `name`, in place
+    /// of what is scripted for it.
+    #[track_caller]
+    pub(in crate::cell) fn replace(&mut self, name: &'static str, ran: Ran) {
+        let queue = self.scripted.get_mut(name).unwrap();
+        *queue.front_mut().unwrap() = ran;
+    }
+
+    /// Forgets what is scripted for the steps called `name`.
+    pub(in crate::cell) fn drop_scripted(&mut self, name: &str) {
+        self.scripted.remove(name);
     }
 
     /// The names of the steps run, in order.
@@ -139,8 +158,13 @@ impl Run for FakeRun {
             self.read.insert(step.name, fs::read(path).ok());
         }
         self.steps.push(step.clone());
-        if self.stalled.remove(step.name) {
-            return Err(Failure::Deadline(step.name));
+        match self.stalled.get_mut(step.name) {
+            Some(0) => {
+                self.stalled.remove(step.name);
+                return Err(Failure::Deadline(step.name));
+            }
+            Some(before) => *before -= 1,
+            None => {}
         }
         let scripted = self
             .scripted

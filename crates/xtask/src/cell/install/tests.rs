@@ -35,7 +35,7 @@ const BASE: &str = "base-files\t13.8+deb13u1\tamd64\tinstall ok installed
 debianutils\t5.23.2\tamd64\tinstall ok installed
 libc6\t2.41-12\tamd64\tinstall ok installed
 ";
-const OK: &str = include_str!("../../../tests/fixtures/cell/dpkg-query-ok.txt");
+pub(in crate::cell) const OK: &str = include_str!("../../../tests/fixtures/cell/dpkg-query-ok.txt");
 const KDC_FILE: &str = "krb5-kdc_1.21.3-5+deb13u1_amd64.deb";
 
 fn amd64(definition: &Definition) -> Vec<&PackagePin> {
@@ -287,17 +287,17 @@ fn compare_installed_ok_fixture_is_clean() {
 
 /// The query's line for a row, from its text with single spaces between
 /// the first three fields.
-fn line(row: &str) -> String {
+pub(in crate::cell) fn line(row: &str) -> String {
     row.replacen(' ', "\t", 3) + "\n"
 }
 
 /// The row whose text is `text` ([`line`]).
-fn row(text: &str) -> Row {
+pub(in crate::cell) fn row(text: &str) -> Row {
     listing(&line(text)).remove(0)
 }
 
-const KDC: &str = "krb5-kdc 1.21.3-5+deb13u1 amd64 install ok installed";
-const LIBC: &str = "libc6 2.41-12 amd64 install ok installed";
+pub(in crate::cell) const KDC: &str = "krb5-kdc 1.21.3-5+deb13u1 amd64 install ok installed";
+pub(in crate::cell) const LIBC: &str = "libc6 2.41-12 amd64 install ok installed";
 
 /// The violations for which the install refuses an image whose table shows
 /// the rows `shown` in place of `row`, as its last step.
@@ -356,7 +356,7 @@ fn install_base_package_changed_in_any_field_or_removed_returns_no_image() {
 }
 
 /// The violation of the pin [`KDC`] shown as `found`.
-fn wrong_row(found: &str) -> InstallViolation {
+pub(in crate::cell) fn wrong_row(found: &str) -> InstallViolation {
     InstallViolation::WrongRow {
         expected: row(KDC),
         found: row(found),
@@ -564,7 +564,7 @@ fn script_clean_after_staging(run: &mut FakeRun, definition: &Definition, stop: 
 
 /// A fake engine whose outputs make an amd64 install of the fixture's pins
 /// succeed.
-fn clean_engine(definition: &Definition) -> FakeRun {
+pub(in crate::cell) fn clean_engine(definition: &Definition) -> FakeRun {
     let mut run = FakeRun::strict();
     script_until_download(&mut run, definition);
     script_clean_after_staging(&mut run, definition, None);
