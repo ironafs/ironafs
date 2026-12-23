@@ -6,7 +6,7 @@
 This file lists every finding of the reviews in the
 [record of the second session](2026-12-23-462-second-read.md#reviews), with
 its origin, kind and disposition, and the convergence notes. For the record
-itself and this file it covers three review rounds.
+itself and this file it covers four review rounds.
 
 ## How to read the tables
 
@@ -189,7 +189,7 @@ that most findings of review round 2 were about.
 | 1.14 | Gemini | m | Acceptance item 1 had no state | pre-existing | other* | Fixed in round 1 |
 | 1.15 | Gemini | m | Terms from the logs were not explained | pre-existing | other* | Fixed in round 1 |
 | 1.16 | Gemini | m | The five calls were not explained | pre-existing | other* | Fixed in round 1 |
-| 2.1 | Sol | M | The acknowledgement row did not say which copies of the packet the checker considers | pre-existing* | correctness* | Fixed in rounds 2 and 3 |
+| 2.1 | Sol | M | The acknowledgement row did not say which copies of the packet the checker considers | pre-existing* | correctness* | Fixed in rounds 2 to 4 |
 | 2.2 | Sol | M | "Each fix closed the findings it was given" was too strong, and Astra's two reasons were not named | fix 1* | correctness* | Fixed in round 2 |
 | 2.3 | Sol, Gemini | M, m | This file left out the reviews of the record | fix 1* | contract* | Fixed in round 2 |
 | 2.4 | Sol | M | Checker finding 2.6 was fixed only in part | fix 1* | correctness* | Fixed in round 2 |
@@ -200,10 +200,11 @@ that most findings of review round 2 were about.
 | 2.9 | Sol | m | The controller's proposals for the plan's extra rounds were missing | pre-existing* | contract* | Fixed in round 2 |
 | 2.10 | Gemini | m | Checker finding 1.12 was closed without a stated reason | fix 1* | other* | Fixed in round 2 |
 | 2.11 | Gemini | m | The case numbers were not explained | fix 1* | other* | Fixed in round 2 |
-| 3.1 | Sol | M | The new text of the acknowledgement row did not say when the checker stops considering copies | fix 2* | correctness* | Fixed in round 3 |
+| 3.1 | Sol | M | The new text of the acknowledgement row did not say when the checker stops considering copies | fix 2* | correctness* | Fixed in rounds 3 and 4 |
 | 3.2 | Sol | m | The gap script's row on changing files was still overstated | fix 1* | consistency* | Fixed in round 3 |
 | 3.3 | Sol | m | "Three corrected sentences" took the scope of plan round 4 for a count | fix 2* | correctness* | Fixed in round 3 |
 | 3.4 | Sol | m | The row for 1.11 left out part of that finding | fix 2* | correctness* | Fixed in round 3 |
+| 4.1 | Sol | M | The acknowledgement row no longer said that the copies are those of the first directory packet | fix 3* | correctness* | Fixed in round 4: the row now says only what the output does not show |
 
 ## Convergence notes
 
@@ -264,16 +265,16 @@ lines and files it reads.
 
 ### The record and this file
 
-| Review round | 1 | 2 | 3 |
-|---|---|---|---|
-| Sol, B/M | 1/8 | 0/5 | 0/1 |
-| Gemini, B/M | 0/2 | 0/0 | 0/0 |
-| Sol, upheld | 8 | 9 | 3 |
-| Gemini, upheld | 2 | 2 | 0 |
-| Introduced by the last fix | none | 9 of 11 | 3 of 4 |
+| Review round | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Sol, B/M | 1/8 | 0/5 | 0/1 | 0/1 |
+| Gemini, B/M | 0/2 | 0/0 | 0/0 | not used |
+| Sol, upheld | 8 | 9 | 3 | 1 |
+| Gemini, upheld | 2 | 2 | 0 | not used |
+| Introduced by the last fix | none | 9 of 11 | 3 of 4 | 1 of 1 |
 
-The blockers and majors fell in every round. Most later findings came from the
-fixes, mainly from the first version of this file. The kind narrowed from
-claims about the runs to the wording of single rows.
+The blockers and majors fell to one, and the last two were in the same row.
+Most later findings came from the fixes, mainly from the first version of this
+file. The kind narrowed from claims about the runs to the wording of that row.
 
 Written by claude-code:claude-opus-5-6 for the maintainer.
