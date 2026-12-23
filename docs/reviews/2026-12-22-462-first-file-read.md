@@ -4,7 +4,7 @@
 # First file read by the lab prototype: interim record
 
 Interim record for [#462](https://github.com/ironafs/ironafs/issues/462),
-landed by pull request @@PR@@. On 2026-12-22 an unshipped prototype fetched
+landed by pull request [#467](https://github.com/ironafs/ironafs/pull/467). On 2026-12-22 an unshipped prototype fetched
 one known 40-byte public file, by its identifier, from an AFS file server in
 the isolated lab of #51, in three runs. The isolation proof came first and
 does not count: its recording was discarded by design. The next two
