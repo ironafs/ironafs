@@ -6,7 +6,7 @@
 This file lists every finding of the reviews in the
 [record of the second session](2026-12-23-462-second-read.md#reviews), with
 its origin, kind and disposition, and the convergence notes. For the record
-itself and this file it covers four review rounds.
+itself and this file it covers six review rounds.
 
 ## How to read the tables
 
@@ -166,8 +166,8 @@ From 2.1 on, every row concerns the checker, except 2.3.
 | 3.3 | Sol | m | Case 9: a quote can be matched to a packet that came after it | pre-existing* | correctness* | Open; it reports a case that is not there |
 | 3.4 | Sol, Gemini | m, m | A file change between the check and a later read can be missed | pre-existing* | correctness* | Open |
 
-Fix round 2 removed the code that excused failed reads, and with it the code
-that most findings of review round 2 were about.
+Fix round 2 removed the code that excused failed reads. Findings 2.1, 2.2, 2.6
+and 2.9 were about that code.
 
 ## The record and this file
 
@@ -205,6 +205,16 @@ that most findings of review round 2 were about.
 | 3.3 | Sol | m | "Three corrected sentences" took the scope of plan round 4 for a count | fix 2* | correctness* | Fixed in round 3 |
 | 3.4 | Sol | m | The row for 1.11 left out part of that finding | fix 2* | correctness* | Fixed in round 3 |
 | 4.1 | Sol | M | The acknowledgement row no longer said that the copies are those of the first directory packet | fix 3* | correctness* | Fixed in round 4: the row now says only what the output does not show |
+| 6.1 | Sol | M | The table of open cases described cases 6, 7 and 9 too widely, and gave case 7 the wrong consequence | pre-existing* | correctness* | Fixed in round 5 |
+| 6.2 | Sol | M | The row on data replies claimed more than equal counts show | pre-existing* | correctness* | Fixed in round 5 |
+| 6.3 | Sol | M | The checker expects an empty reply to call 214, and the specification a refusal; the row did not say so | pre-existing* | correctness* | Fixed in round 5 |
+| 6.4 | Sol | M | Two GLM code reviews are calibrated, and the record called every verdict uncalibrated | pre-existing* | correctness* | Fixed in round 5 |
+| 6.5 | Sol, Gemini | M, m | This file stopped before the fifth review round | fix 4* | consistency* | Fixed in round 5 |
+| 6.6 | Gemini | M | Only four findings of gap review round 2, not most, were about the removed code | fix 1* | correctness* | Fixed in round 5 |
+| 6.7 | Gemini | M | "Nothing contradicted a statement" left out the site rule that the first record lists as contradicted in part | fix 1* | consistency* | Fixed in round 5 |
+| 6.8 | Gemini | m | One known case that the gap script does not look for was not named | fix 2* | other* | Fixed in round 5 |
+
+Review round 5 found nothing. Round 6 is the fresh read of the whole change.
 
 ## Convergence notes
 
@@ -265,16 +275,17 @@ lines and files it reads.
 
 ### The record and this file
 
-| Review round | 1 | 2 | 3 | 4 |
-|---|---|---|---|---|
-| Sol, B/M | 1/8 | 0/5 | 0/1 | 0/1 |
-| Gemini, B/M | 0/2 | 0/0 | 0/0 | not used |
-| Sol, upheld | 8 | 9 | 3 | 1 |
-| Gemini, upheld | 2 | 2 | 0 | not used |
-| Introduced by the last fix | none | 9 of 11 | 3 of 4 | 1 of 1 |
+| Review round | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| Sol, B/M | 1/8 | 0/5 | 0/1 | 0/1 | 0/0 | 0/5 |
+| Gemini, B/M | 0/2 | 0/0 | 0/0 | not used | not used | 0/2 |
+| Sol, upheld | 8 | 9 | 3 | 1 | 0 | 4 |
+| Gemini, upheld | 2 | 2 | 0 | not used | not used | 1 |
+| Introduced by the last fix | none | 9 of 11 | 3 of 4 | 1 of 1 | none | 1 of 8 |
 
-The blockers and majors fell to one, and the last two were in the same row.
-Most later findings came from the fixes, mainly from the first version of this
-file. The kind narrowed from claims about the runs to the wording of that row.
+The blockers and majors fell to none in round 5. Round 6 read both files whole,
+at a higher effort, and found more: half of it had been there from the start.
+The kind stayed the same, single rows and sentences that claim too much or
+leave out a limit. No finding was about the six reads.
 
 Written by claude-code:claude-opus-5-6 for the maintainer.
