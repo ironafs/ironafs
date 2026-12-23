@@ -116,8 +116,8 @@ impl fmt::Display for MachineError {
             ),
             Self::NotDocker(found) => write!(
                 formatter,
-                "the cell runs only on docker, which answers {COMPONENT} after its version, and \
-                 this engine answered {found:?}"
+                "the engine is not one the cell may run on: expected {COMPONENT:?} after its \
+                 version, got {found:?}"
             ),
             Self::OtherKernel => write!(
                 formatter,
