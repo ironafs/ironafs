@@ -6,15 +6,15 @@
 This file lists every finding of the reviews in the
 [record of the second session](2026-12-23-462-second-read.md#reviews), with
 its origin, kind and disposition, and the convergence notes.
-For the record itself and this file it covers review rounds 1 to 8. The check
+For the record itself and this file it covers review rounds 1 to 9. The check
 of the last fix round stands only in the record's Reviews table.
 
 ## How to read the tables
 
 - **Id:** the review round, then a number. Round 1 is the first review; review
   round N+1 verifies fix round N. The record is the exception from its round 6
-  on: round 6 is a fresh read of the whole change, round 7 verifies fix
-  round 5, and round 8 fix round 6.
+  on: round 6 is a fresh read of the whole change, and from then on review
+  round N+2 verifies fix round N.
 - **Seat and severity:** B, M and m are blocker, major and minor. A finding
   that two seats raised is one row, with both severities in the seats' order.
 - **Origin:** "pre-existing", or "fix N" for one that fix round N introduced.
@@ -229,6 +229,8 @@ and 2.9 were about that code.
 | 8.1 | Sol | M | Row 5.7 left out the "port closed" quote that the case needs, and row 7.3 gave the whole search of case 9 as client-side | fix 1 (5.7), fix 6 (7.3)* | correctness* | Fixed in round 7 |
 | 8.2 | Sol | M | Row 7.7 said that the record's own note was not late, which the history does not show | fix 6* | correctness* | Fixed in round 7 |
 | 8.3 | Sol | M | "Entry fields" took in the flags and reserved bytes, which the readers skip | pre-existing* | correctness* | Fixed in round 7 |
+| 9.1 | Gemini | M | Case 9 in the record named the client-side recording, where the script looks for the quote, not the server side, where the checker goes wrong | fix 6* | correctness* | Fixed in round 8 |
+| 9.2 | Gemini | m | The convergence table of the lab plan did not say that one of its introduced findings was so only in part | fix 1* | consistency* | Fixed in round 8 |
 
 Review round 5 found nothing. Round 6 is the fresh read of the whole change.
 
@@ -248,7 +250,7 @@ counts rows, and includes a row that only one of two seats called introduced.
 | GLM, B/M | 0/0 | 0/1 | 0/0 | not used | not used |
 | Astra, upheld | 7 | 3 | 3 | 1 | 0 |
 | GLM, upheld | 2 | 1 | 0 | not used | not used |
-| Introduced by the last fix | none | 5 of 6 | 4 of 7, one MISSING | 3 of 3 | none |
+| Introduced by the last fix | none | 5 of 6, one only in part | 4 of 7, one MISSING | 3 of 3 | none |
 
 The plan converged, and nothing in it is open. The kind drifted once. Round 1
 was about the session itself: exit codes, stop rules, reach and evidence. From
@@ -291,17 +293,18 @@ lines and files it reads.
 
 ### The record and this file
 
-| Review round | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
-|---|---|---|---|---|---|---|---|---|
-| Sol, B/M | 1/8 | 0/5 | 0/1 | 0/1 | 0/0 | 0/5 | 0/6 | 0/3 |
-| Gemini, B/M | 0/2 | 0/0 | 0/0 | not used | not used | 0/2 | 0/1 | 0/0 |
-| Sol, upheld | 8 | 9 | 3 | 1 | 0 | 4 | 7 | 3 |
-| Gemini, upheld | 2 | 2 | 0 | not used | not used | 1 | 1 | 0 |
-| Introduced by the last fix | none | 9 of 11 | 3 of 4 | 1 of 1 | none | none | 5 of 9 | 2 of 3, one only in part |
+| Review round | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|
+| Sol, B/M | 1/8 | 0/5 | 0/1 | 0/1 | 0/0 | 0/5 | 0/6 | 0/3 | 0/0 |
+| Gemini, B/M | 0/2 | 0/0 | 0/0 | not used | not used | 0/2 | 0/1 | 0/0 | 0/1 |
+| Sol, upheld | 8 | 9 | 3 | 1 | 0 | 4 | 7 | 3 | 0 |
+| Gemini, upheld | 2 | 2 | 0 | not used | not used | 1 | 1 | 0 | 1 |
+| Introduced by the last fix | none | 9 of 11 | 3 of 4 | 1 of 1 | none | none | 5 of 9 | 2 of 3, one only in part | none |
 
 The narrow checks up to round 5 brought the blockers and majors to none.
-Rounds 6 to 8 read both files whole, at a higher effort, and found more, some
-of it there from the start. The kind stayed the same: single rows and
+From round 6 on both files were read whole, at a higher effort, and more was
+found, some of it there from the start. In round 9 only Gemini read them
+whole; Sol checked the changed lines. The kind stayed the same: single rows and
 sentences that claim too much or leave out a limit. No finding was about the
 six reads.
 
