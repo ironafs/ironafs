@@ -6,15 +6,15 @@
 This file lists every finding of the reviews in the
 [record of the second session](2026-12-23-462-second-read.md#reviews), with
 its origin, kind and disposition, and the convergence notes.
-For the record itself and this file it covers review rounds 1 to 7. The check
+For the record itself and this file it covers review rounds 1 to 8. The check
 of the last fix round stands only in the record's Reviews table.
 
 ## How to read the tables
 
 - **Id:** the review round, then a number. Round 1 is the first review; review
   round N+1 verifies fix round N. The record is the exception from its round 6
-  on: round 6 is a fresh read of the whole change, and round 7 verifies fix
-  round 5.
+  on: round 6 is a fresh read of the whole change, round 7 verifies fix
+  round 5, and round 8 fix round 6.
 - **Seat and severity:** B, M and m are blocker, major and minor. A finding
   that two seats raised is one row, with both severities in the seats' order.
 - **Origin:** "pre-existing", or "fix N" for one that fix round N introduced.
@@ -137,7 +137,7 @@ From 2.1 on, every row concerns the checker, except 2.3.
 | 5.4 | Sol | M | A line with an inner carriage return that the script skips is a hard stop of the checker | fix 4 | consistency* | Open with the frozen checker; gap script, case 6 |
 | 5.5 | Sol | M | Two by-name connections that drew the same numbers are refused, though that can happen | pre-existing | correctness* | Open with the frozen checker; gap script, case 8 |
 | 5.6 | Sol | m | A mark such as "changed-extra" still erases the changed read | pre-existing | correctness* | Open with the frozen checker; gap script, case 7 |
-| 5.7 | Gemini | M | A late packet that crossed the client's last one makes a good try "unclear" | pre-existing | correctness* | Open with the frozen checker; gap script, case 9 |
+| 5.7 | Gemini | M | A late packet that crossed the client's last one, and was quoted in a "port closed" frame on the server side, can make a good try "unclear" | pre-existing | correctness* | Open with the frozen checker; gap script, case 9 |
 
 ## Gap script
 
@@ -219,13 +219,16 @@ and 2.9 were about that code.
 | 6.8 | Gemini | m | One known case that the gap script does not look for was not named | fix 2* | other* | Fixed in round 5 |
 | 7.1 | Sol | M | "Nothing else changed" hid that the plain read of the first session used an older build | pre-existing* | correctness* | Fixed in round 6 |
 | 7.2 | Sol | M | The record said that the checker had passed no review before the run; GLM had passed it in round 1, and Gemini after fix 2 | pre-existing* | correctness* | Fixed in round 6 |
-| 7.3 | Sol | M | Case 9 is looked for only in the client-side recording | fix 5* | correctness* | Fixed in round 6 |
+| 7.3 | Sol | M | Case 9 searches only the client-side recording for the quote | fix 5* | correctness* | Fixed in round 6 |
 | 7.4 | Sol | M | The program does check the counts against the status lengths | fix 5* | correctness* | Fixed in round 6 |
 | 7.5 | Sol | M | The checker allows call 214 only by name | fix 5* | correctness* | Fixed in round 6 |
 | 7.6 | Sol | M | Whether the page exercised the cases of Q5 is unknown, not excluded | pre-existing* | correctness* | Fixed in round 6 |
-| 7.7 | Sol | m | The sentence on late notes also covered the record's own note, which was not late | fix 3* | correctness* | Fixed in round 6 |
+| 7.7 | Sol | m | The sentence on late notes also covered the record's own note, which first appears in fix round 3 | fix 3* | correctness* | Fixed in round 6 |
 | 7.8 | Gemini | M | The origin of 6.5 was given as a fix round | fix 5* | correctness* | Fixed in round 6 |
 | 7.9 | Gemini | m | The rule for round numbers did not fit round 6 | fix 5* | consistency* | Fixed in round 6 |
+| 8.1 | Sol | M | Row 5.7 left out the "port closed" quote that the case needs, and row 7.3 gave the whole search of case 9 as client-side | fix 1 (5.7), fix 6 (7.3)* | correctness* | Fixed in round 7 |
+| 8.2 | Sol | M | Row 7.7 said that the record's own note was not late, which the history does not show | fix 6* | correctness* | Fixed in round 7 |
+| 8.3 | Sol | M | "Entry fields" took in the flags and reserved bytes, which the readers skip | pre-existing* | correctness* | Fixed in round 7 |
 
 Review round 5 found nothing. Round 6 is the fresh read of the whole change.
 
@@ -288,16 +291,16 @@ lines and files it reads.
 
 ### The record and this file
 
-| Review round | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
-|---|---|---|---|---|---|---|---|
-| Sol, B/M | 1/8 | 0/5 | 0/1 | 0/1 | 0/0 | 0/5 | 0/6 |
-| Gemini, B/M | 0/2 | 0/0 | 0/0 | not used | not used | 0/2 | 0/1 |
-| Sol, upheld | 8 | 9 | 3 | 1 | 0 | 4 | 7 |
-| Gemini, upheld | 2 | 2 | 0 | not used | not used | 1 | 1 |
-| Introduced by the last fix | none | 9 of 11 | 3 of 4 | 1 of 1 | none | none | 5 of 9 |
+| Review round | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| Sol, B/M | 1/8 | 0/5 | 0/1 | 0/1 | 0/0 | 0/5 | 0/6 | 0/3 |
+| Gemini, B/M | 0/2 | 0/0 | 0/0 | not used | not used | 0/2 | 0/1 | 0/0 |
+| Sol, upheld | 8 | 9 | 3 | 1 | 0 | 4 | 7 | 3 |
+| Gemini, upheld | 2 | 2 | 0 | not used | not used | 1 | 1 | 0 |
+| Introduced by the last fix | none | 9 of 11 | 3 of 4 | 1 of 1 | none | none | 5 of 9 | 2 of 3, one only in part |
 
 The narrow checks up to round 5 brought the blockers and majors to none.
-Rounds 6 and 7 read both files whole, at a higher effort, and found more, some
+Rounds 6 to 8 read both files whole, at a higher effort, and found more, some
 of it there from the start. The kind stayed the same: single rows and
 sentences that claim too much or leave out a limit. No finding was about the
 six reads.
