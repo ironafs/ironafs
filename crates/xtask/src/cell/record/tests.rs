@@ -58,21 +58,12 @@ fn source_revision_reads_a_checkout_a_branch_and_a_linked_worktree() {
 
 #[cfg(unix)]
 #[test]
-fn host_run_gives_the_tool_its_input_and_caps_its_output() {
+fn host_run_gives_the_tool_its_input_and_returns_what_it_printed() {
     let step = Step {
         stdin: Some(b"four".to_vec()),
-        limit: 4,
         ..Step::new("tool", ["cat"])
     };
     assert_eq!(HostRun.run(&step), Ok(ok(b"four")));
-    let over = Step { limit: 3, ..step };
-    assert_eq!(
-        HostRun.run(&over),
-        Err(Failure::OutputLimit {
-            step: "tool",
-            limit: 3
-        })
-    );
 }
 
 /// What a recorder that shows answers prints for `step` on `run`.
@@ -178,7 +169,13 @@ fn describe_refuses_a_digest_that_is_not_one() {
         let missing = std::path::Path::new("no such tree");
 
         assert_eq!(
-            recorder.describe(missing, "pins", &fixture_definition(), Arch::Amd64),
+            recorder.describe(
+                missing,
+                "pins",
+                &fixture_definition(),
+                Arch::Amd64,
+                "29.1.3"
+            ),
             Err(Failure::UnexpectedOutput {
                 step: "pin file's digest",
                 line: 1

@@ -26,6 +26,8 @@ use crate::cell::archive::{
 use crate::cell::definition::tests::planted;
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::parse_packages;
+use crate::cell::machine::MachineError;
+use crate::cell::machine::tests::{OTHER_BOOT, boot};
 use crate::cell::owned::tests::{BUILDER, CHECK, IMAGE, RUN, absent, config_json, created, owned};
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, committed_definition, failed, ok, os};
@@ -312,7 +314,7 @@ fn refused(row: &str, shown: &[&str]) -> Vec<InstallViolation> {
     script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
     run.script("list installed packages", ok(table.as_bytes()));
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     stopped_after(&run, "list installed packages");
     assert_eq!(run.unused(), Vec::<&str>::new());
@@ -576,7 +578,7 @@ fn install_commits_the_stopped_builder_after_every_check_and_reads_the_images_ow
     let definition = fixture_definition();
     let mut run = clean_engine(&definition);
 
-    let image = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let image = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(image, Ok(IMAGE.to_owned()));
     assert_eq!(
@@ -642,7 +644,7 @@ fn install_stops_at(step: &'static str, ran: Ran, expected: Failure) {
         run.script(step, ran);
     }
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(result, Err(expected));
     stopped_after(&run, step);
@@ -690,6 +692,24 @@ fn install_listing_or_state_over_its_limit_stops_there() {
 }
 
 #[test]
+fn install_builder_with_another_boot_id_fetches_nothing_and_only_the_builder_is_removed() {
+    let definition = fixture_definition();
+    let mut run = FakeRun::strict();
+    script_cold_start(&mut run);
+    run.script("builder's boot id", ok(OTHER_BOOT.as_bytes()));
+    run.script_ok(&["remove container"]);
+    run.respond("look for removed id", absent);
+    let mut owned = owned();
+
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned);
+
+    stopped_after(&run, "builder's boot id");
+    assert_eq!(result, Err(Failure::Machine(MachineError::OtherKernel)));
+    assert_eq!(owned.remove(&mut run), Ok(()));
+    assert_eq!(run.removals(), [os(&["rm", "-f", "-v", BUILDER])]);
+}
+
+#[test]
 fn install_cut_short_leaves_every_object_made_so_far_to_be_removed() {
     let builder = os(&["rm", "-f", "-v", BUILDER]);
     let check = os(&["rm", "-f", "-v", CHECK]);
@@ -697,6 +717,7 @@ fn install_cut_short_leaves_every_object_made_so_far_to_be_removed() {
     // The step at which the time limit ends, and the removals then due; the
     // image's fails.
     for (step, removals) in [
+        ("builder's boot id", vec![builder.clone()]),
         ("write sources", vec![builder.clone()]),
         ("dpkg -i", vec![builder.clone()]),
         ("stop builder", vec![builder.clone()]),
@@ -710,7 +731,7 @@ fn install_cut_short_leaves_every_object_made_so_far_to_be_removed() {
         run.script_ok(&["remove container"; 2]);
         let mut owned = owned();
 
-        let result = install(&mut run, &definition, Arch::Amd64, &mut owned);
+        let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned);
         run.script("remove image", failed(1, b"image is in use\n"));
         let result = finish(result, owned.remove(&mut run));
 
@@ -737,7 +758,7 @@ fn install_passes_values_as_arguments_not_script_text() {
     let definition = fixture_definition();
     let mut run = clean_engine(&definition);
 
-    install(&mut run, &definition, Arch::Amd64, &mut owned()).unwrap();
+    install(&mut run, &definition, Arch::Amd64, boot(), &mut owned()).unwrap();
 
     let download = run.step("apt-get download");
     let args: Vec<&str> = download
@@ -774,7 +795,7 @@ fn install_pin_not_in_the_signed_index_stops_before_download() {
     script_cold_start(&mut run);
     script_trust(&mut run, &definition, Arch::Amd64);
 
-    let result = install(&mut run, &planted, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &planted, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(
         result,
@@ -797,7 +818,7 @@ fn install_runs_hash_check_before_dpkg() {
     );
     run.script("measure packages", ok(planted.as_bytes()));
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     let pinned =
         Digest::parse_hex("5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1")
@@ -832,7 +853,7 @@ fn install_right_hash_wrong_size_stops_before_dpkg() {
     );
     run.script("measure packages", ok(planted.as_bytes()));
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(
         result,
@@ -851,7 +872,7 @@ fn install_removes_the_trust_data_with_the_sources() {
     let definition = fixture_definition();
     let mut run = clean_engine(&definition);
 
-    install(&mut run, &definition, Arch::Amd64, &mut owned()).unwrap();
+    install(&mut run, &definition, Arch::Amd64, boot(), &mut owned()).unwrap();
 
     let remove = run.step("remove sources");
     let args: Vec<&str> = remove
@@ -912,7 +933,7 @@ fn install_trust_data_left_behind_stops_before_dpkg() {
     script_clean_after_staging(&mut run, &definition, Some("remove sources"));
     run.script("remove sources", ok(b"/run/ironafs-cell-trust\n"));
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(
         result,
@@ -959,7 +980,7 @@ fn install_listings_that_differ_only_in_a_bad_byte_return_no_image() {
     run.script("list installed packages", spoilt(0xff));
 
     assert_eq!(
-        install(&mut run, &definition, Arch::Amd64, &mut owned()),
+        install(&mut run, &definition, Arch::Amd64, boot(), &mut owned()),
         Err(Failure::UnexpectedOutput {
             step: "list base packages",
             line: OK.lines().count() + 1,
@@ -979,7 +1000,7 @@ fn install_unreadable_installed_listing_reports_its_step_and_line() {
         ok(format!("{OK}libc6\n").as_bytes()),
     );
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(
         result,
@@ -1000,7 +1021,7 @@ fn install_without_platform_pin_reports_missing_arch() {
         .retain(|(arch, _)| *arch != Arch::Arm64);
     let mut run = FakeRun::strict();
 
-    let result = install(&mut run, &definition, Arch::Arm64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Arm64, boot(), &mut owned());
 
     assert_eq!(
         result,
@@ -1094,7 +1115,7 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
             let mut run = FakeRun::strict();
             script_until_download_with(&mut run, &definition, ok(BASE.as_bytes()), ran);
 
-            let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+            let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
             assert_eq!(
                 result,
@@ -1114,7 +1135,7 @@ fn install_download_is_capped_at_the_largest_signed_size() {
     let definition = fixture_definition();
     let mut run = clean_engine(&definition);
 
-    install(&mut run, &definition, Arch::Amd64, &mut owned()).unwrap();
+    install(&mut run, &definition, Arch::Amd64, boot(), &mut owned()).unwrap();
 
     let largest = expected(&definition)
         .iter()
@@ -1144,7 +1165,7 @@ fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
     let definition = fixture_definition();
     let mut run = clean_engine(&definition);
 
-    install(&mut run, &definition, Arch::Amd64, &mut owned()).unwrap();
+    install(&mut run, &definition, Arch::Amd64, boot(), &mut owned()).unwrap();
 
     assert_eq!(
         run.step("stage packages").args,
@@ -1196,7 +1217,7 @@ fn install_download_holding_a_link_is_refused_before_measuring() {
         ok(b"/var/cache/cell/krb5-kdc_1.21.3-5+deb13u1_amd64.deb\n"),
     );
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(
         result,
@@ -1216,7 +1237,7 @@ fn install_trust_data_back_before_the_commit_stops_it() {
     script_clean_after_staging(&mut run, &definition, Some("check removed"));
     run.script("check removed", ok(b"/run/ironafs-cell-trust\n"));
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(
         result,
@@ -1238,7 +1259,7 @@ fn install_hidden_staged_file_is_measured_and_refused() {
            /run/ironafs-cell-packages/.planted.deb\n";
     run.script("measure packages", ok(measured.as_bytes()));
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(
         result,
@@ -1292,7 +1313,7 @@ fn install_source_present_after_removal_stops_before_dpkg() {
     script_clean_after_staging(&mut run, &definition, Some("list sources after removal"));
     run.script("list sources after removal", ok(b".extra.list\n"));
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(
         result,
@@ -1313,7 +1334,7 @@ fn install_source_restored_by_a_package_stops_the_commit() {
         ok(b"sources.list\ndebian.sources\n"),
     );
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(
         result,
@@ -1349,7 +1370,7 @@ fn install_package_configuration_that_moves_or_weakens_apt_stops_the_commit() {
         let mut run = FakeRun::strict();
         script_until_config_after_install(&mut run, &definition, &format!("{DUMP}{line}\n"));
 
-        let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+        let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
         assert_eq!(result, Err(Failure::AptConfig(key_of(line))), "{line}");
         stopped_after(&run, "apt-config dump after install");
@@ -1363,7 +1384,7 @@ fn install_checks_the_configuration_again_before_the_last_source_check() {
     let definition = fixture_definition();
     let mut run = clean_engine(&definition);
 
-    install(&mut run, &definition, Arch::Amd64, &mut owned()).unwrap();
+    install(&mut run, &definition, Arch::Amd64, boot(), &mut owned()).unwrap();
 
     assert_eq!(
         run.step("apt-config dump after install").args,
@@ -1381,7 +1402,7 @@ fn install_unreadable_configuration_after_the_install_names_that_step() {
     let mut run = FakeRun::strict();
     script_until_config_after_install(&mut run, &definition, &format!("{DUMP}not a setting\n"));
 
-    let result = install(&mut run, &definition, Arch::Amd64, &mut owned());
+    let result = install(&mut run, &definition, Arch::Amd64, boot(), &mut owned());
 
     assert_eq!(
         result,

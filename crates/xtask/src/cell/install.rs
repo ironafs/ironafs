@@ -29,6 +29,7 @@ use super::archive::{
 use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin, is_word};
 use super::index::Index;
+use super::machine::BootId;
 use super::owned::Owned;
 use super::runtime::{Run, Step, checked_output, run_bytes, run_step};
 use super::{Failure, is_plain};
@@ -584,9 +585,9 @@ fn left_behind(
 /// Installs `arch`'s pins into a builder container, stops it, commits it to
 /// an image with no name, and returns the image's id once a container
 /// started from that id, with no network, shows the right package table.
-/// It performs steps 3 to 6 of section 4 of the test cell specification
-/// (`docs/specs/test-cell.md`), after the pull and the builder's start of
-/// step 2; step 2's check 7 is not made here.
+/// It performs steps 2 to 6 of section 4 of the test cell specification
+/// (`docs/specs/test-cell.md`); [`prepare_owned`] makes step 2's check 7
+/// against `host`, the host's boot id.
 ///
 /// [`prepare_owned`] returns the snapshot's signed index, verified in code, and
 /// every pin must be listed in it. The packages are downloaded through
@@ -633,10 +634,11 @@ pub(crate) fn install(
     run: &mut impl Run,
     def: &Definition,
     arch: Arch,
+    host: BootId,
     owned: &mut Owned,
 ) -> Result<String, Failure> {
     let pins: Vec<&PackagePin> = def.packages.iter().filter(|pin| pin.arch == arch).collect();
-    let (container, index) = prepare_owned(run, def, arch, owned)?;
+    let (container, index) = prepare_owned(run, def, arch, host, owned)?;
     let expected = sizes(&pins, &index).map_err(Failure::Install)?;
     let base = list_packages(run, "list base packages", &container)?;
 

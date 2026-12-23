@@ -14,9 +14,10 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::definition::{Arch, Definition, Digest, is_word};
+use super::archive::parse_sha256sum;
+use super::definition::{Arch, Definition, is_word};
 use super::owned::Owned;
-use super::runtime::{Ran, Run, Step, WITHHELD, checked_output, with_input, within_limit};
+use super::runtime::{Ran, Run, Step, WITHHELD, checked_output};
 use super::services::{DATABASE, FILE, within};
 use super::{EngineText, Failure, finish, is_plain};
 use crate::Command;
@@ -43,7 +44,7 @@ done
 "#;
 
 /// Runs a tool of the host's: a step's first argument is the program. The
-/// host is trusted, so such a step has no time limit.
+/// host is trusted, so such a step has no limit.
 #[derive(Debug)]
 pub(crate) struct HostRun;
 
@@ -60,26 +61,22 @@ impl Run for HostRun {
             .spawn()
             .map_err(failed("start the host's tool"))?;
         let input = step.stdin.as_deref().unwrap_or_default();
-        let written = match child.stdin.take() {
-            Some(mut pipe) => pipe.write_all(input),
-            None => Ok(()),
-        };
+        if let Some(mut pipe) = child.stdin.take() {
+            pipe.write_all(input)
+                .map_err(failed("write to the host's tool"))?;
+        }
         let ended = child
             .wait_with_output()
             .map_err(failed("wait for the host's tool"))?;
-        let kept = |stream: Vec<u8>| {
-            within_limit(step, Some(stream).filter(|bytes| bytes.len() <= step.limit))
-        };
-        let ran = Ran {
+        Ok(Ran {
             success: ended.status.success(),
             code: ended.status.code(),
-            stdout: kept(ended.stdout)?,
-            stderr: kept(ended.stderr)?,
-        };
-        Ok(with_input(ran, written.map_err(|error| error.to_string())))
+            stdout: ended.stdout,
+            stderr: ended.stderr,
+        })
     }
 
-    /// Does nothing: no step here has a time limit.
+    /// Does nothing: no step here has a limit.
     fn allow(&mut self, _limit: Duration) {}
 }
 
@@ -184,8 +181,8 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
     }
 
     /// Prints what the run is made from and on, a tree without a commit to
-    /// read included: `pins` is the pin file's
-    /// text, `definition` what it says, and `root` the workspace's root.
+    /// read included: `pins` is the pin file's text, `definition` what it
+    /// says, `root` the workspace's root, and `engine` the engine's version.
     ///
     /// # Errors
     ///
@@ -196,6 +193,7 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
         pins: &str,
         definition: &Definition,
         arch: Arch,
+        engine: &str,
     ) -> Result<(), Failure> {
         let date = self.time();
         self.note("date", &date);
@@ -207,13 +205,8 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
             stdin: Some(pins.into()),
             ..Step::new("pin file's digest", ["sha256sum"])
         };
-        let digest = one_line(&mut self.host, &digest)?
-            .strip_suffix("  -")
-            .and_then(Digest::parse_hex)
-            .ok_or(Failure::UnexpectedOutput {
-                step: digest.name,
-                line: 1,
-            })?;
+        let shown = checked_output(&mut self.host, &digest)?;
+        let digest = parse_sha256sum(digest.name, &shown)?;
         self.note("pin file's sha256", &digest.to_string());
         for (_, digest) in definition
             .image
@@ -225,27 +218,11 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
             self.note("base image", &image);
         }
         self.note("snapshot", &definition.snapshot.timestamp);
-        for (name, args) in [
-            (
-                "machine",
-                [
-                    "info",
-                    "--format",
-                    "{{.OperatingSystem}}, kernel {{.KernelVersion}}, {{.Architecture}}",
-                ],
-            ),
-            (
-                "engine version",
-                [
-                    "version",
-                    "--format",
-                    "client {{.Client.Version}}, server {{.Server.Version}}",
-                ],
-            ),
-        ] {
-            let shown = one_line(&mut self.run, &Step::new(name, args))?;
-            self.note(name, &shown);
-        }
+        let format = "{{.OperatingSystem}}, kernel {{.KernelVersion}}, {{.Architecture}}";
+        let machine = Step::new("machine", ["info", "--format", format]);
+        let shown = one_line(&mut self.run, &machine)?;
+        self.note(machine.name, &shown);
+        self.note("engine version", engine);
         Ok(())
     }
 

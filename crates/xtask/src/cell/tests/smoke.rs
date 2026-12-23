@@ -11,14 +11,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{never_chosen, synthetic_pins, workspace};
-use crate::Error;
+use super::{DOCKER, synthetic_pins, workspace};
 use crate::args::CellCommand;
 use crate::cell::archive::tests::BASE;
 use crate::cell::definition::tests::planted;
 use crate::cell::definition::{Arch, parse};
 use crate::cell::install::InstallViolation;
 use crate::cell::install::tests::{KDC, LIBC, OK, clean_engine, line, row, wrong_row};
+use crate::cell::machine::MachineError;
+use crate::cell::machine::check;
+use crate::cell::machine::tests::{FakeHost, OTHER_BOOT};
 use crate::cell::owned::tests::{
     BUILDER, CHECK, IMAGE, NETWORK, RUN, absent, config_json, created, name, run_id,
 };
@@ -29,7 +31,7 @@ use crate::cell::record::DIAGNOSTICS_LIMIT;
 use crate::cell::record::tests::host;
 use crate::cell::runtime::tests::{FakeRun, SharedRun, failed, ok, os};
 use crate::cell::runtime::{CLEAN_UP_LIMIT, Ran, Step, clean_up_share};
-use crate::cell::{Failure, SMOKE_LIMIT, check_machine, dispatch, smoke_command};
+use crate::cell::{Failure, SMOKE_LIMIT, smoke_command, time_limit};
 use crate::metadata::Workspace;
 
 const DATABASE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -82,6 +84,16 @@ impl Smoke {
     /// Runs the command as `case` on a scripted engine on which everything
     /// goes right, after `change` has changed what it answers.
     fn run(case: &str, change: impl FnOnce(&mut FakeRun)) -> Self {
+        Self::run_while(case, change, |_| ())
+    }
+
+    /// As [`Smoke::run`], and does `during` as the engine starts, on the
+    /// machine the run has locked.
+    fn run_while(
+        case: &str,
+        change: impl FnOnce(&mut FakeRun),
+        during: impl FnOnce(&FakeHost),
+    ) -> Self {
         let case = case.replace([' ', '\'', '(', ')'], "-");
         let scratch = crate::fixture::test_dir(&format!("cell-smoke-{case}")).unwrap();
         let pins = synthetic_pins();
@@ -92,7 +104,7 @@ impl Smoke {
                 "machine",
                 ok(b"Ubuntu 24.04.5 LTS, kernel 6.8.0-155-generic, x86_64\n"),
             ),
-            ("engine version", measured(1)),
+            ("engine version", ok(DOCKER)),
             ("create network", created(NETWORK)),
             ("start database container", created(DATABASE)),
             ("start file container", created(FILE)),
@@ -151,6 +163,7 @@ impl Smoke {
             ok(b"/var/log/openafs/BosLog:\nstarted\n")
         });
         change(&mut engine);
+        let machine = FakeHost::marked(&scratch);
         let shared = SharedRun::default();
         *shared.0.borrow_mut() = engine;
         let mut host = host();
@@ -162,7 +175,11 @@ impl Smoke {
         let started = shared.clone();
         let result = smoke_command(
             &workspace,
-            || Ok(move |_: &Path| Ok(started)),
+            check(&machine, |_| None, |_| true).unwrap(),
+            |_: &Path| {
+                during(&machine);
+                Ok(started)
+            },
             host,
             Arch::Amd64,
             || Ok(run_id(drawn.next().unwrap())),
@@ -207,10 +224,8 @@ impl Smoke {
         assert_eq!(self.removals(), removals);
         let engine = self.engine.0.borrow();
         let limits: Vec<Duration> = engine.limits.iter().map(|(_, limit)| *limit).collect();
-        assert_eq!(limits[0], SMOKE_LIMIT);
-        assert_eq!(engine.limits[0].0, 0);
         if self.result.is_err() {
-            assert_eq!(limits[1], DIAGNOSTICS_LIMIT);
+            assert_eq!(limits[0], DIAGNOSTICS_LIMIT);
         }
         let shown = engine.names();
         let state = shown.iter().rposition(|name| *name == "container's state");
@@ -268,7 +283,7 @@ fn p1_clean_run_passes_with_a_full_record_and_leaves_nothing() {
         &format!("base image: {BASE}\n"),
         "snapshot: 20261120T023438Z\n",
         "machine: Ubuntu 24.04.5 LTS, kernel 6.8.0-155-generic, x86_64\n",
-        "engine version: client 29.1.3, server 29.1.3\n",
+        "engine version: 29.1.3\n",
         "step commit image\n",
         "package: krb5-kdc 1.21.3-5+deb13u1 amd64 sha256:5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1\n",
         "package: openafs-fileserver 1.8.13.2-1 amd64 sha256:",
@@ -297,8 +312,7 @@ fn p1_clean_run_passes_with_a_full_record_and_leaves_nothing() {
         .iter()
         .map(|(_, limit)| *limit)
         .collect();
-    assert_eq!(limits[0], SMOKE_LIMIT);
-    assert_eq!(limits[1..], [clean_up_share(7); 7]);
+    assert_eq!(limits, [clean_up_share(7); 7]);
     let all = clean_names().len();
     smoke.cleaned_up_before(&clean_names(), all);
 }
@@ -433,6 +447,43 @@ fn p1_servers_start_and_are_asked_with_the_measured_commands() {
     }
     drop(engine);
     fs::remove_dir_all(&smoke.scratch).unwrap();
+}
+
+#[test]
+fn r13_builder_with_another_boot_id_is_removed_before_any_fetch() {
+    let step = "builder's boot id";
+    for (shown, expected) in [
+        (OTHER_BOOT, MachineError::OtherKernel),
+        ("none\n", MachineError::NotAnId("the builder")),
+    ] {
+        let smoke = Smoke::run("r13", |engine| {
+            engine.replace(step, ok(shown.as_bytes()));
+        });
+
+        assert_eq!(smoke.result, Err(Failure::Machine(expected)));
+        let names = smoke.names();
+        let at = names.iter().position(|name| *name == step).unwrap();
+        // Only the diagnostics and the clean-up follow.
+        assert_eq!(
+            names[at + 1..],
+            [
+                "container's state",
+                "remove container",
+                "look for removed id"
+            ]
+        );
+        smoke.cleaned_up(step);
+    }
+}
+
+/// Only on Unix, as for the same case of `cell pin`.
+#[cfg(unix)]
+#[test]
+fn r14_second_run_is_refused_at_once_and_the_first_finishes() {
+    let smoke = Smoke::run_while("r14", |_| {}, super::second_is_refused);
+
+    assert_eq!(smoke.result, Ok(()));
+    smoke.gone();
 }
 
 /// Requires a run whose image shows `shown` in place of the row `was` to
@@ -872,36 +923,9 @@ fn time_limits_together_end_before_the_containers_do() {
 
     let all = SMOKE_LIMIT + DIAGNOSTICS_LIMIT + CLEAN_UP_LIMIT;
 
-    assert_eq!(SMOKE_LIMIT, Duration::from_mins(20));
+    assert_eq!(time_limit(CellCommand::Smoke), Duration::from_mins(20));
+    assert_eq!(time_limit(CellCommand::Smoke), SMOKE_LIMIT);
     assert!(all < Duration::from_secs(life), "{all:?}");
     drop(engine);
     fs::remove_dir_all(&smoke.scratch).unwrap();
-}
-
-#[test]
-fn smoke_is_refused_until_the_machine_is_checked_and_writes_nothing() {
-    assert_eq!(check_machine(CellCommand::Pin), Ok(()));
-    let refusal = check_machine(CellCommand::Smoke);
-    assert_eq!(refusal, Err(Failure::MachineUnchecked));
-    let scratch = crate::fixture::test_dir("cell-smoke-refused").unwrap();
-    let workspace = workspace(&scratch, Some(&synthetic_pins()));
-    let mut output = Vec::new();
-
-    let result = dispatch(
-        CellCommand::Smoke,
-        &workspace,
-        || {
-            check_machine(CellCommand::Smoke)?;
-            never_chosen()
-        },
-        &mut output,
-    );
-
-    assert!(
-        matches!(result, Err(Error::Cell(Failure::MachineUnchecked))),
-        "{result:?}"
-    );
-    assert_eq!(output, b"");
-    assert_eq!(fs::read_dir(&workspace.target_dir).unwrap().count(), 0);
-    fs::remove_dir_all(&scratch).unwrap();
 }

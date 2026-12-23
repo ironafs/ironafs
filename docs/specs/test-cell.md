@@ -7,7 +7,7 @@ Status: reviewed (2026-12-22). Raised in issue #269.
 
 Kind: behaviour. Class: S: it sets what the test cell may be trusted for.
 Implements ADR 0004, L40, point 1 (Working); section 12 quotes it. Read
-against `main` at `a38c34ae`. The command does not exist yet.
+against `main` at `a38c34ae`. The command is `cargo xtask cell smoke`.
 
 The sections follow the reviewed design, not the order of the
 [template](template.md): the design was written and reviewed as one
