@@ -514,8 +514,8 @@ fn never_read() -> Result<Workspace, Error> {
     panic!("read the workspace")
 }
 
-/// What `docker version` is assumed to answer for the server's name.
-const DOCKER: &[u8] = b"29.1.3 Docker Engine - Community\n";
+/// What Docker is assumed to answer to check 6's version call.
+const DOCKER: &[u8] = b"29.1.3 \"Engine\"\n";
 
 /// An engine on which `cell pin` succeeds for `definition`, and removes
 /// everything it made. Its two builders report the boot id `boot`: these
@@ -953,7 +953,7 @@ fn on_server(
         os(&[
             "version",
             "--format",
-            "{{.Server.Version}} {{.Server.Platform.Name}}"
+            "{{.Server.Version}} {{json (index .Server.Components 0).Name}}"
         ])
     );
     (result, started.unwrap(), scratch)
@@ -965,23 +965,45 @@ fn every_command_refuses_every_server_but_docker_before_any_other_step() {
     let named = |name: &str| Failure::Machine(MachineError::NotDocker(name.to_owned()));
     let unread = || Failure::UnexpectedOutput { step, line: 1 };
     for (answer, expected) in [
-        (Some(ok(b"5.4.2 Podman Engine\n")), named("Podman Engine")),
-        (Some(ok(b"29.1.3 \n")), named("")),
         (
-            Some(ok(b"29.1.3 Docker Engine - Community 2\n")),
-            named("Docker Engine - Community 2"),
+            Some(ok(b"5.4.2 \"Podman Engine\"\n")),
+            named(r#""Podman Engine""#),
         ),
-        (Some(ok(b" Docker Engine - Community\n")), unread()),
+        (Some(ok(b"29.1.3 \"\"\n")), named(r#""""#)),
+        (Some(ok(b"29.1.3 \n")), named("")),
+        (Some(ok(b"29.1.3 Engine\n")), named("Engine")),
+        (Some(ok(b"29.1.3 \"engine\"\n")), named(r#""engine""#)),
+        (Some(ok(b"29.1.3 \"Engine\\n\"\n")), named(r#""Engine\n""#)),
+        (Some(ok(b"29.1.3 \"Engine\" 2\n")), named(r#""Engine" 2"#)),
+        (Some(ok(b"29.1.3  \"Engine\"\n")), named(r#" "Engine""#)),
+        (Some(ok(b"29.1.3 \"Engine\"\n\n")), named("\"Engine\"\n")),
+        (Some(ok(b" \"Engine\"\n")), unread()),
+        (Some(ok(b"\"Engine\"\n")), unread()),
+        (Some(ok("29.1\u{e9} \"Engine\"\n".as_bytes())), unread()),
+        (Some(ok(b"29.1\t3 \"Engine\"\n")), unread()),
         (Some(ok(b"")), unread()),
-        (Some(failed(1, b"no server\n")), {
-            let detail = "no server".to_owned();
-            let code = Some(1);
+        (
+            Some(Ran {
+                stderr: b"a warning\n".to_vec(),
+                ..ok(DOCKER)
+            }),
+            Failure::Stderr {
+                step,
+                line: "a warning".to_owned(),
+            },
+        ),
+        // A call that fails is refused whatever it printed before.
+        (
+            Some(Ran {
+                stdout: DOCKER.to_vec(),
+                ..failed(125, b"no components\n")
+            }),
             Failure::Step {
                 name: step,
-                code,
-                detail,
-            }
-        }),
+                code: Some(125),
+                detail: "no components".to_owned(),
+            },
+        ),
         (None, Failure::Deadline(step)),
     ] {
         for command in COMMANDS {
@@ -999,14 +1021,14 @@ fn refused_server_keeps_a_failed_removal_beside_it() {
     for command in COMMANDS {
         // A file where the run directory was: removing it as a directory
         // fails.
-        let answer = Some(ok(b"5.4.2 Podman Engine\n"));
+        let answer = Some(ok(b"5.4.2 \"Podman Engine\"\n"));
         let (result, dir, scratch) = on_server(command, answer, |dir| {
             fs::remove_dir_all(dir).unwrap();
             fs::write(dir, b"not a directory").unwrap();
         });
 
         let error = fs::remove_dir_all(&dir).unwrap_err();
-        let refusal = Failure::Machine(MachineError::NotDocker("Podman Engine".to_owned()));
+        let refusal = Failure::Machine(MachineError::NotDocker(r#""Podman Engine""#.to_owned()));
         let removal = Failure::io("remove the run directory", &dir)(error);
         assert_eq!(result, Err(refusal.and_teardown(removal)), "{command:?}");
         fs::remove_dir_all(&scratch).unwrap();

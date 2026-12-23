@@ -1,0 +1,146 @@
+SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Measurement of the platform facts Q1 to Q5 of the test cell specification.
+Entries copied by a script from the complete record; README.md beside this
+file says what was left out. Boot ids, the challenge and engine ids were
+replaced: the same name always stands for the same boot id, and <ID> for any
+64-digit id. So were a directory, <DIR>, and two account names, <USER-A> and
+<USER-B>. Blanks at line ends and repeated empty lines are gone, so the
+README gives the exact bytes where they matter.
+
+=== questions 1 to 4, and the labels
+saved on disk
+<BOOT-ID-1>
+1798022330
+after boot=<BOOT-ID-2>
+after btime=1798022503
+Q1 RESULT yes
+docker-import docker import <DIR>/bb.tar visit-facts:local
+exit 0
+stdout bytes 72
+sha256:<ID>
+
+stderr bytes 0
+
+podman-import podman import -q <DIR>/bb.tar localhost/visit-facts:local
+exit 0
+stdout bytes 72
+sha256:<ID>
+
+stderr bytes 0
+
+markers in host
+exit 0
+/.dockerenv absent
+/run/.containerenv absent
+stderr
+
+markers in docker
+exit 0
+/.dockerenv present
+/run/.containerenv absent
+stderr
+
+markers in podman
+exit 0
+/.dockerenv absent
+/run/.containerenv present
+stderr
+
+Untagged: localhost/visit-facts:local
+Deleted: <ID>
+Q2 RESULT yes
+mark 0 0 444 inode 263210
+holder <USER-A> challenger <USER-B>
+uid=65534 read-only fd=9
+flock=0
+uid=1 read-only fd=9
+flock=73
+holder exited 0
+uid=1 read-only fd=9
+flock=0
+holder <USER-B> challenger <USER-A>
+uid=1 read-only fd=9
+flock=0
+uid=65534 read-only fd=9
+flock=73
+holder exited 0
+uid=65534 read-only fd=9
+flock=0
+Q3 RESULT yes
+native /usr/bin/docker version --format \{\{.Server.Version\}\}\ \{\{.Server.Platform.Name\}\}
+exit 0
+stdout bytes 8
+29.1.3
+
+stderr bytes 0
+
+native-platform /usr/bin/docker version --format \{\{json\ .Server.Platform\}\}
+exit 0
+stdout bytes 12
+{"Name":""}
+
+stderr bytes 0
+
+native-components /usr/bin/docker version --format \{\{range\ .Server.Components\}\}\{\{println\ .Name\}\}\{\{end\}\}
+exit 0
+stdout bytes 36
+Engine
+containerd
+runc
+docker-init
+
+stderr bytes 0
+
+compat ./shim/docker version --format \{\{.Server.Version\}\}\ \{\{.Server.Platform.Name\}\}
+exit 125
+stdout bytes 6
+4.9.3
+stderr bytes 126
+Error: template: version:1:24: executing "version" at <.Platform.Name>: can't evaluate field Platform in type *define.Version
+
+compat-platform ./shim/docker version --format \{\{json\ .Server.Platform\}\}
+exit 125
+stdout bytes 0
+
+stderr bytes 120
+Error: template: version:1:7: executing "version" at <.Platform>: can't evaluate field Platform in type *define.Version
+
+compat-components ./shim/docker version --format \{\{range\ .Server.Components\}\}\{\{println\ .Name\}\}\{\{end\}\}
+exit 125
+stdout bytes 0
+
+stderr bytes 124
+Error: template: version:1:8: executing "version" at <.Components>: can't evaluate field Components in type *define.Version
+
+Q4 RESULT no
+container-label docker inspect -f \{\{.Id\}\}\ \{\{index\ .Config.Labels\ \"org.ironafs.cell.run\"\}\} visit-box
+exit 0
+stdout bytes 98
+<ID> 00000000000000000000000000000001
+
+stderr bytes 0
+
+plain-label docker inspect -f \{\{.Id\}\}\ \{\{index\ .Config.Labels\ \"org.ironafs.cell.run\"\}\} visit-box-plain
+exit 0
+stdout bytes 76
+<ID> <no value>
+
+stderr bytes 0
+
+network-label docker inspect -f \{\{.Id\}\}\ \{\{index\ .Labels\ \"org.ironafs.cell.run\"\}\} visit-net
+exit 0
+stdout bytes 98
+<ID> 00000000000000000000000000000001
+
+stderr bytes 0
+
+=== question 5
+BOOT <CHALLENGE>
+REPLY <CHALLENGE> <BOOT-ID-OTHER-MACHINE> <BOOT-ID-OTHER-MACHINE>
+challenge <CHALLENGE>
+one host <BOOT-ID-2>
+two host <BOOT-ID-OTHER-MACHINE>
+two docker exit 0, container <BOOT-ID-OTHER-MACHINE>
+Q5 RESULT yes

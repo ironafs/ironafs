@@ -15,7 +15,7 @@ use std::path::Path;
 use super::definition::is_word;
 use super::runtime::{Run, Step, check_engine, checked_output, read_capped};
 use super::state::RunDir;
-use super::{Failure, finish, is_plain};
+use super::{Failure, finish};
 use crate::files;
 
 #[cfg(test)]
@@ -36,11 +36,13 @@ const CONTAINER_FILES: [&str; 2] = ["/.dockerenv", "/run/.containerenv"];
 /// newline.
 const ID_LIMIT: usize = 64;
 
-/// The one name accepted for the engine's server, as `docker version`
-/// gives its platform. It is assumed: what Docker answers, and Podman
-/// behind a `docker` command, awaits the measurement Q4 of the test cell
-/// specification, section 13. Any other answer is refused.
-const SERVER: &str = "Docker Engine - Community";
+/// The one name accepted for the first component of the engine's server, as
+/// JSON, so that nothing in or after a name can pass for the end of it.
+/// Docker gives the name (test cell specification, section 13, Q4). The call
+/// that asks for it here awaits the measurement Q6: how Docker, Podman
+/// behind a `docker` command and Podman's socket answer it. Any other answer
+/// is refused.
+const COMPONENT: &str = "\"Engine\"";
 
 /// Why this machine, or the engine on it, may not run a cell command.
 #[derive(Debug, PartialEq, Eq)]
@@ -64,7 +66,8 @@ pub(crate) enum MachineError {
     InContainer(&'static str),
     /// Another run holds the lock on the mark.
     InUse,
-    /// The engine's server gives this name, not [`SERVER`].
+    /// The first component of the engine's server has this name, as JSON,
+    /// not [`COMPONENT`].
     NotDocker(String),
     /// The builder reports another boot id than this machine's.
     OtherKernel,
@@ -113,7 +116,8 @@ impl fmt::Display for MachineError {
             ),
             Self::NotDocker(found) => write!(
                 formatter,
-                "the engine's server is named \"{found}\", and the cell runs only on \"{SERVER}\""
+                "the engine's first component is named {found}, and the cell runs only on \
+                 docker, which names it {COMPONENT}"
             ),
             Self::OtherKernel => write!(
                 formatter,
@@ -390,21 +394,21 @@ pub(crate) fn enter<R: Run>(
     }
 }
 
-/// Makes check 6: requires the engine to name its server [`SERVER`], and
-/// returns the server's version.
+/// Makes check 6: requires the first component of the engine's server to be
+/// named [`COMPONENT`], and returns the server's version.
 ///
 /// # Errors
 ///
-/// Returns [`Failure::Machine`] for any other name,
+/// Returns [`Failure::Machine`] for any other name or further text,
 /// [`Failure::UnexpectedOutput`] for an answer without a version, and the
-/// failed step.
+/// failed step, as for a server that lists no component.
 fn docker_version(run: &mut impl Run) -> Result<String, Failure> {
     let step = Step::new(
         "engine version",
         [
             "version",
             "--format",
-            "{{.Server.Version}} {{.Server.Platform.Name}}",
+            "{{.Server.Version}} {{json (index .Server.Components 0).Name}}",
         ],
     );
     let shown = checked_output(run, &step)?;
@@ -412,12 +416,12 @@ fn docker_version(run: &mut impl Run) -> Result<String, Failure> {
         .strip_suffix('\n')
         .unwrap_or(&shown)
         .split_once(' ')
-        .filter(|(version, _)| is_word(version, is_plain))
+        .filter(|(version, _)| is_word(version, |ch| ch.is_ascii_graphic()))
         .ok_or(Failure::UnexpectedOutput {
             step: step.name,
             line: 1,
         })?;
-    if name == SERVER {
+    if name == COMPONENT {
         Ok(version.to_owned())
     } else {
         refuse(MachineError::NotDocker(name.to_owned()))
