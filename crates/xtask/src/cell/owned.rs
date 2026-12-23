@@ -208,7 +208,17 @@ impl Owned {
 
     /// The id of the object called `name`, whose creation returned none,
     /// if the engine has one and it carries this run's label.
-    fn find(&self, run: &mut impl Run, kind: Kind, name: &str) -> Result<Option<String>, Failure> {
+    ///
+    /// # Errors
+    ///
+    /// Returns the failed look, and [`Failure::NotOwned`] for an object with
+    /// another label.
+    pub(super) fn find(
+        &self,
+        run: &mut impl Run,
+        kind: Kind,
+        name: &str,
+    ) -> Result<Option<String>, Failure> {
         let step = Step::new("look for name", ["inspect", "-f", "{{json .}}", name]);
         let Some(ran) = look(run, &step, kind, name)? else {
             return Ok(None);
@@ -277,17 +287,17 @@ impl Owned {
         Ok(id.to_owned())
     }
 
-    /// Every container the run made, in order: its role and the engine's id
-    /// for it. One whose creation returned no id is left out: what has its
-    /// name may not be the run's.
-    pub(crate) fn containers(&self) -> impl Iterator<Item = (&str, &str)> {
+    /// Every container the run began to create, in order: its role, and the
+    /// engine's id for it if its creation returned one. Without an id, what
+    /// has its name may not be the run's ([`Owned::find`]).
+    pub(crate) fn containers(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
         let prefix = self.name("");
         self.objects
             .iter()
             .filter(|object| object.kind == Kind::Container)
             .filter_map(move |object| {
                 let role = object.name.as_deref()?.strip_prefix(&prefix)?;
-                Some((role, object.id.as_deref()?))
+                Some((role, object.id.as_deref()))
             })
     }
 

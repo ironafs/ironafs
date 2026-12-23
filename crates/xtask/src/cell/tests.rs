@@ -33,6 +33,7 @@ use crate::cell::machine::tests::{BOOT, FakeHost, OTHER_BOOT, boot, machine};
 use crate::cell::owned::tests::run_id;
 use crate::cell::pin::BindError;
 use crate::cell::pin::tests::{AMD64, ARM64, script_pin};
+use crate::cell::record::tests::COMMIT;
 use crate::cell::state::{Unknown, down};
 use crate::files::Disk;
 use crate::files::tests::{Call, Fault, Faults};
@@ -464,6 +465,8 @@ done
 fn workspace(scratch: &Path, pins: Option<&str>) -> Workspace {
     let root = scratch.join("root");
     let target_dir = scratch.join("target");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join(".git/HEAD"), format!("{COMMIT}\n")).unwrap();
     let pin_dir = root.join("crates").join("xtask").join("cell");
     fs::create_dir_all(&pin_dir).unwrap();
     fs::create_dir_all(&target_dir).unwrap();

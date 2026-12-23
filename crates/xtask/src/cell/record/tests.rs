@@ -17,7 +17,8 @@ use crate::cell::owned::tests::owned;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
 use crate::cell::runtime::{Ran, Run, Step};
 
-const COMMIT: &str = "40cc7203a4cd2e272ee785aab847cd1d0535f875";
+/// The commit a test's tree has checked out.
+pub(in crate::cell) const COMMIT: &str = "40cc7203a4cd2e272ee785aab847cd1d0535f875";
 
 /// A host whose clock always shows one time.
 pub(in crate::cell) fn host() -> FakeRun {
@@ -183,6 +184,9 @@ fn recorder_that_cannot_write_or_tell_the_time_stops_no_step_but_fails_the_run()
 
 #[test]
 fn describe_and_diagnose_show_no_control_character() {
+    let root = crate::fixture::test_dir("cell-describe").unwrap();
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join(".git/HEAD"), COMMIT).unwrap();
     let hostile = "\u{1b}[2J\u{202e}";
     let mut host = host();
     host.respond("pin file's digest", sha256sum);
@@ -191,10 +195,7 @@ fn describe_and_diagnose_show_no_control_character() {
     engine.script("machine", ok(b"Ubuntu\n"));
     let mut log = Log::new(usize::MAX);
     let mut recorder = Recorder::new(engine, host, &mut log);
-    let mut describe = || {
-        let missing = std::path::Path::new("no such tree");
-        recorder.describe(missing, "", &fixture_definition(), Arch::Amd64, hostile)
-    };
+    let mut describe = || recorder.describe(&root, "", &fixture_definition(), Arch::Amd64, hostile);
 
     let refused = Failure::UnexpectedOutput {
         step: "machine",
@@ -203,8 +204,10 @@ fn describe_and_diagnose_show_no_control_character() {
     assert_eq!(describe(), Err(refused));
     assert_eq!(describe(), Ok(()));
     let failure = Failure::NotStopped(hostile.to_owned());
-    recorder.diagnose(&failure, &owned());
-    recorder.close(Err(failure)).unwrap_err();
+    let failed = Err(failure);
+    recorder.diagnose(&failed, &owned());
+    recorder.close(failed).unwrap_err();
+    fs::remove_dir_all(&root).unwrap();
 
     let shown = log.shown();
     assert_eq!(shown.matches(r"\u{1b}[2J\u{202e}").count(), 3, "{shown}");

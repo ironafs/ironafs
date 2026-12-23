@@ -201,14 +201,14 @@ fn is_in_database_takes_only_the_volume_at_its_one_site_here() {
     let site = "server 172.18.0.2 partition";
     let wrong = [
         swapped(&right, 0, 1),
-        swapped(&right, last - 1, last),
         swapped(&right, 0, last),
+        // The volume's line twice, with one site.
+        format!("{}\n{right}", right.lines().next().unwrap()),
         right.replace(MADE, ABSENT),
         right.replace(MADE, &format!("{MADE}0")),
         right.replace(site, "server 172.18.0.20 partition"),
         right.replace(site, "server fs partition"),
         right.replace(site, "server other-fs.other-net partition"),
-        right.replace("sites -> 1", "sites -> 2"),
         format!("{right}       server 172.18.0.2 partition /vicepa RO Site\n"),
         format!("{right}{}\n", right.lines().last().unwrap()),
     ];
@@ -218,6 +218,15 @@ fn is_in_database_takes_only_the_volume_at_its_one_site_here() {
         &wrong,
         |text| is_in_database(text, MADE, &cell),
     );
+    // Nothing but the volume's name and its site is compared.
+    for other in [
+        right.replace("sites -> 1", "sites -> 2"),
+        swapped(&right, last - 1, last),
+        format!("{right}Volume is locked\n"),
+    ] {
+        assert_ne!(other, right);
+        assert!(is_in_database(&other, MADE, &cell), "{other}");
+    }
     for own in &cell.file_names {
         let named = right.replace(site, &format!("server {own} partition"));
         assert!(is_in_database(&named, MADE, &cell), "{named}");

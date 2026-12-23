@@ -532,8 +532,9 @@ fn smoke_command<R: Run>(
 }
 
 /// Step 9 of the flow, whatever `result` the steps before it had: after a
-/// failure the diagnostics, then the removal of everything in `owned`, and
-/// last of the run directory `dir`.
+/// failure, or if a part of the record is already lost, the diagnostics,
+/// then the removal of everything in `owned`, and last of the run directory
+/// `dir`.
 ///
 /// # Errors
 ///
@@ -546,9 +547,7 @@ fn end_smoke<R: Run, H: Run, W: Write>(
     owned: &Owned,
     result: Result<(), Failure>,
 ) -> Result<(), Failure> {
-    if let Err(failure) = &result {
-        run.diagnose(failure, owned);
-    }
+    run.diagnose(&result, owned);
     let result = finish(result, owned.remove(&mut run));
     let failed = Failure::io("remove the run directory", &dir.root);
     let result = finish(result, files::remove_dir(&dir.root, failed));

@@ -91,21 +91,19 @@ fn is_created(text: &str, address: Ipv4Addr) -> bool {
 }
 
 /// Whether `text` is the database's answer for `volume` (step 91): it
-/// starts with the volume's line and ends with its one site, which is the
-/// cell's fileserver, by its address or its container's name. The other
-/// lines are not compared.
+/// starts with the volume's line, the only one, and has one site line,
+/// which names the cell's fileserver, by its address or its container's
+/// name. The other lines are not compared.
 fn is_in_database(text: &str, volume: &str, cell: &Cell) -> bool {
     let Some(lines) = lines(text) else {
         return false;
     };
-    let starting = |word: &str| {
-        lines
-            .iter()
-            .filter(|line| line.split_whitespace().next() == Some(word))
-            .count()
+    let starting = |word: &str| -> Vec<&str> {
+        let starts = |line: &&str| line.split_whitespace().next() == Some(word);
+        lines.iter().copied().filter(starts).collect()
     };
     let named = lines.first().and_then(|line| line.split(' ').next()) == Some(volume);
-    let [.., sites, site] = lines.as_slice() else {
+    let [site] = starting("server")[..] else {
         return false;
     };
     let site: Vec<&str> = site.split_whitespace().collect();
@@ -116,11 +114,7 @@ fn is_in_database(text: &str, volume: &str, cell: &Cell) -> bool {
         }
         _ => false,
     };
-    named
-        && ours
-        && sites.trim_start() == "number of sites -> 1"
-        && starting(volume) == 1
-        && starting("server") == 1
+    named && ours && starting(volume).len() == 1
 }
 
 /// Whether `text` is the answer of the fileserver at `address` that holds

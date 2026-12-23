@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -19,6 +19,7 @@ use super::definition::{Arch, Definition, is_word};
 use super::owned::Owned;
 use super::runtime::{Ran, Run, Step, WITHHELD, checked_output};
 use super::services::{DATABASE, FILE, within};
+use super::state::Kind;
 use super::{EngineText, Failure, finish, is_plain};
 use crate::Command;
 use crate::workflows::is_oid;
@@ -180,13 +181,15 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
         })
     }
 
-    /// Prints what the run is made from and on, a tree without a commit to
-    /// read included: `pins` is the pin file's text, `definition` what it
-    /// says, `root` the workspace's root, and `engine` the engine's version.
+    /// Prints what the run is made from and on: `pins` is the pin file's
+    /// text, `definition` what it says, `root` the workspace's root, and
+    /// `engine` the engine's version.
     ///
     /// # Errors
     ///
-    /// Returns the first other of these that cannot be told.
+    /// Returns the first of these that cannot be told, but for the date
+    /// ([`Recorder::close`]): [`Failure::Io`] for a tree whose commit
+    /// cannot be read.
     pub(crate) fn describe(
         &mut self,
         root: &Path,
@@ -197,9 +200,12 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
     ) -> Result<(), Failure> {
         let date = self.time();
         self.note("date", &date);
-        let revision = source_revision(root);
-        let revision = revision.as_deref().unwrap_or("none can be read here");
-        self.note("source revision", revision);
+        let revision = source_revision(root).ok_or_else(|| {
+            let git = root.join(".git");
+            let missing = io::Error::other("it gives no commit");
+            Failure::io("read the source revision", &git)(missing)
+        })?;
+        self.note("source revision", &revision);
         // The bytes the run was read from, not the file read again.
         let digest = Step {
             stdin: Some(pins.into()),
@@ -241,15 +247,37 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
         self.answers = true;
     }
 
-    /// Prints `failure`, then the state and exit code of each container the
-    /// run made and the logs of its servers, within
-    /// [`DIAGNOSTICS_LIMIT`]. What cannot be read is printed as such and
-    /// hides nothing else. Call it before anything is removed.
-    pub(crate) fn diagnose(&mut self, failure: &Failure, owned: &Owned) {
-        self.print(&format!("stopped, before the clean-up: {failure}\n"));
+    /// If `result` is a failure, or a part of the record is already lost,
+    /// prints that failure, then the state and exit code of each container
+    /// the run made and the logs of its servers, within
+    /// [`DIAGNOSTICS_LIMIT`]. A container whose creation returned no id is
+    /// looked for by its name and must carry the run's label. What cannot be
+    /// read is printed as such and hides nothing else. Call it before
+    /// anything is removed.
+    pub(crate) fn diagnose(&mut self, result: &Result<(), Failure>, owned: &Owned) {
+        // A lost part stays in `lost`, for `close` to return.
+        let Some(failure) = result.as_ref().err().or(self.lost.as_ref()) else {
+            return;
+        };
+        let stopped = format!("stopped, before the clean-up: {failure}\n");
+        self.print(&stopped);
         self.answers = true;
         self.allow(DIAGNOSTICS_LIMIT);
-        for (role, container) in owned.containers() {
+        for (role, id) in owned.containers() {
+            let found = match id {
+                Some(id) => Ok(Some(id.to_owned())),
+                None => owned.find(self, Kind::Container, &owned.name(role)),
+            };
+            let container = match &found {
+                Ok(Some(container)) => container,
+                Ok(None) => continue,
+                Err(failure) => {
+                    self.print(&format!(
+                        "no diagnostics of the {role} container: {failure}\n"
+                    ));
+                    continue;
+                }
+            };
             let format = "{{.State.Status}} {{.State.ExitCode}}";
             let state = Step::new("container's state", ["inspect", "-f", format, container]);
             // Each result is printed as the step ends.
