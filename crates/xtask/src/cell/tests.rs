@@ -1062,6 +1062,24 @@ fn refused_server_keeps_a_failed_removal_beside_it() {
 }
 
 #[test]
+fn a_refused_engine_shows_the_expected_answer_and_where_its_own_begins_and_ends() {
+    for (found, shown) in [
+        ("", r#""""#),
+        ("Engine", r#""Engine""#),
+        ("\"Engine\"\n`", r#""\"Engine\"\n`""#),
+    ] {
+        let refusal = Failure::Machine(MachineError::NotDocker(found.to_owned()));
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                r#"the engine is not one the cell may run on: expected "\"Engine\"" after its version, got {shown}"#
+            )
+        );
+    }
+}
+
+#[test]
 fn enter_returns_the_checked_boot_id_the_engine_version_and_the_run_directory() {
     for (answer, version) in [
         (DOCKER, "29.1.3"),
