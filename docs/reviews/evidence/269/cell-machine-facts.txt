@@ -5,7 +5,8 @@ Measurement of the platform facts Q1 to Q5 of the test cell specification.
 Entries copied by a script from the complete record; README.md beside this
 file says what was left out. Boot ids, the challenge and engine ids were
 replaced: the same name always stands for the same boot id, and <ID> for any
-64-digit id. Blanks at line ends and repeated empty lines are gone, so the
+64-digit id. So were a directory, <DIR>, and two account names, <USER-A> and
+<USER-B>. Blanks at line ends and repeated empty lines are gone, so the
 README gives the exact bytes where they matter.
 
 === questions 1 to 4, and the labels
@@ -15,14 +16,14 @@ saved on disk
 after boot=<BOOT-ID-2>
 after btime=1798022503
 Q1 RESULT yes
-docker-import docker import /root/bb.tar visit-facts:local
+docker-import docker import <DIR>/bb.tar visit-facts:local
 exit 0
 stdout bytes 72
 sha256:<ID>
 
 stderr bytes 0
 
-podman-import podman import -q /root/bb.tar localhost/visit-facts:local
+podman-import podman import -q <DIR>/bb.tar localhost/visit-facts:local
 exit 0
 stdout bytes 72
 sha256:<ID>
@@ -51,7 +52,7 @@ Untagged: localhost/visit-facts:local
 Deleted: <ID>
 Q2 RESULT yes
 mark 0 0 444 inode 263210
-holder nobody challenger daemon
+holder <USER-A> challenger <USER-B>
 uid=65534 read-only fd=9
 flock=0
 uid=1 read-only fd=9
@@ -59,7 +60,7 @@ flock=73
 holder exited 0
 uid=1 read-only fd=9
 flock=0
-holder daemon challenger nobody
+holder <USER-B> challenger <USER-A>
 uid=1 read-only fd=9
 flock=0
 uid=65534 read-only fd=9

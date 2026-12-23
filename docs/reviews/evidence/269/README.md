@@ -118,7 +118,7 @@ Public SHA-256 digests:
 ## Machine facts of the test cell
 
 The [test cell specification](../../../specs/test-cell.md) rests its machine
-check on platform facts, Q1 to Q5. They were measured once, on 2026-12-23
+check on platform facts. Q1 to Q5 were measured once, on 2026-12-23
 (UTC), on two new virtual machines with no other use that were deleted
 afterwards: Ubuntu 24.04.5 x86_64, 2 CPUs, 4 GB of memory, Docker 29.1.3 and
 Podman 4.9.3 from Ubuntu's own packages. The second machine served only Q5.
@@ -127,8 +127,10 @@ check, which has not run.
 
 [Entries](cell-machine-facts.txt). The complete record is kept privately; its
 SHA-256 is `95efa7782822f7d45fa60e7db7a0b5c615bca1976cffd1ce79665a46b7332bfb`.
+Left out are the set-up and the checks of the two machines. The first two
+values are the boot id and time that the script saved before the restart.
 
-- **Q1:** the boot id and the boot time both changed over a restart, and a
+- **Q1:** the boot id and the boot time both changed over one restart, and a
   file under `/run` was gone. The script checked that file and stopped the
   answer if it was still there; the entries show the ids and times.
 - **Q2:** a Docker container had `/.dockerenv` and no `/run/.containerenv`,
@@ -140,8 +142,9 @@ SHA-256 is `95efa7782822f7d45fa60e7db7a0b5c615bca1976cffd1ce79665a46b7332bfb`.
   components were `Engine`, `containerd`, `runc` and `docker-init`, in that
   order. For Podman, a command named `docker` that runs Podman's own client
   was used: each call that asked for the platform or the components ended
-  with exit 125. The specification's first form of check 6 expected
-  `Docker Engine - Community` and would have refused this Docker.
+  with exit 125, the first of them after it had printed the version. Check
+  6's code expected the platform name `Docker Engine - Community` at the
+  time and would have refused this Docker.
 - **Q5:** a container on the second machine showed that machine's boot id,
   which was not the first machine's. The question and the answer were carried
   by hand between two logins. No remote engine connection was used.
@@ -149,15 +152,18 @@ SHA-256 is `95efa7782822f7d45fa60e7db7a0b5c615bca1976cffd1ce79665a46b7332bfb`.
 Also seen: for a container without our label, the engine prints `<no value>`
 where the label's value would stand, not an empty text.
 
-**Not measured:** the program's own checks; `cell pin` and `cell smoke`; what
-the engine answers about an object that was removed; Docker's own packages; a
-Docker client on Podman's socket; arm64, Ubuntu 26.04 and hosted runners. The
-script stopped at the unlabelled container, because it expected an empty
-text, and the runs after it were not started because Q4 did not hold.
+**Not measured:** the one call that check 6 now makes (Q6), on any engine;
+what the engine answers about the id of an object that was removed (Q7); the
+program's own checks; `cell pin` and `cell smoke`; Docker's own packages; a
+Docker client on Podman's socket; a connection to a remote engine; arm64,
+Ubuntu 26.04 and hosted runners. The script expected an empty text for the
+unlabelled container, so it stopped after the three label readings, before
+it removed anything. The later runs were not started, because the name that
+the code expected in Q4 was not there.
 
 Public SHA-256 digest:
 
-    35d36770899a7dd258e801397f91d886b16908eb6c07111d3bd0d7bc6c9961e3  cell-machine-facts.txt
+    28e5a727dfb04371697afea13f5711e1a40d821d7b3f7aa90ed5e9d6e2e67b13  cell-machine-facts.txt
 
 ## Install isolation, measured earlier for #269
 

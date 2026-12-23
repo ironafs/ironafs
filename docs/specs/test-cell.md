@@ -56,16 +56,16 @@ machine that holds nothing of value and is destroyed afterwards. **To mark
 it,** root writes `/run/ironafs-cell-machine`, containing the kernel's boot
 id. On a hosted runner a job step writes it, only when `RUNNER_ENVIRONMENT`
 is `github-hosted`. On any other machine the script that creates the virtual
-machine writes it. The boot id is new at every boot, so the mark dies with
-the boot `[Q1, T6: OBSERVED]`.
+machine writes it. The mark is meant to die with the boot: the boot id
+changed over the one restart that was measured `[Q1, T6: OBSERVED]`.
 
 **Labels.** Each numbered point ends with its source, as the
 [specification rules](README.md#labelling-claims) ask. `[OWN]` is this
 design's choice; its reason stands beside it, in the paragraphs after the
-list, or in §2. Q1 to Q5 are platform facts. They were measured once, for
-one Docker and one Podman (T6). §13 gives what was found and what is still
-open. Code that rests on a MISSING fact does not merge before its
-measurement.
+list, or in §2. Q1 to Q7 are platform facts. Q1 to Q5 were measured once,
+with one Docker and one Podman (T6); Q6 and Q7 are MISSING. §13 gives what
+was found and what is still open. Code that rests on a MISSING fact does not
+merge before its measurement.
 
 **Every cell command that uses the engine makes these checks, at one shared
 entry: `cell smoke` and today's `cell pin`.** The first five come before it
@@ -90,24 +90,36 @@ writes a file or calls the engine. A refusal there leaves nothing behind.
 Then it creates its private run directory with an empty engine
 configuration, and only now calls the engine:
 
-6. The version call shows an engine that is Docker: the first component of
-   the server is named exactly `Engine`. One call asks for the server's
-   version and that name. Any other name, an empty one, no component, or a
-   call that fails is a refusal. This is meant to refuse Podman, also behind
-   a `docker` command: there the version has no components, and the call
-   fails. The server's platform name is not used: Ubuntu's Docker leaves it
-   empty. An engine from Docker's own packages was not asked; if its first
-   component has another name, the check refuses it. A refusal removes the
-   run directory. `[OWN; the first name of Ubuntu's Docker, and Podman's
-   failure, Q4, T6: OBSERVED; this exact call, and a Docker client on
-   Podman's socket, Q6: MISSING]`
+6. The first component that the engine's server reports is named exactly
+   `Engine`. One call asks for it, and for the server's version:
+
+   ```sh
+   docker version --format '{{.Server.Version}} {{(index .Server.Components 0).Name}}'
+   ```
+
+   The reply is accepted only if the call succeeds, its error output is
+   empty, and its output is one line, with or without the final newline: a
+   version of one or more printable characters and no blank, then one blank,
+   then `Engine`. Everything else is a refusal: no version, another name or
+   an empty one, no component, any further text, and a call that fails or
+   reaches its deadline, whatever it printed before. A refusal removes the
+   run directory; if that fails too, both are reported.
+   `[OWN; this exact call Q6: MISSING]`
+
+   This is meant to refuse Podman, both behind a `docker` command and when
+   a Docker client uses its socket. Behind a `docker` command, separate
+   calls for the platform and for the components failed. The server's
+   platform name is not used: the Docker measured, from Ubuntu's package,
+   leaves it empty, and names its first component `Engine`. An engine from
+   Docker's own packages was not asked; if its first component has another
+   name, the check refuses it. `[Q4, T6: OBSERVED]`
 7. The builder container reports the same boot id as the host, before any
    package is fetched. A container on the local engine does: the record's
    entry "the host's boot id" and steps 39 and 46 show one value. A remote
-   engine should report another, as a container on a second machine did; no
-   remote connection was tried. By now the base image is pulled and the
-   builder runs: a refusal removes the builder and the run directory, and
-   leaves the base image. `[OWN; local engine T1: OBSERVED; a container
+   engine should report another: a container on a second machine, asked
+   there, reported that machine's. No remote connection was tried. By now
+   the base image is pulled and the builder runs: a refusal removes the
+   builder and the run directory, and leaves the base image. `[OWN; local engine T1: OBSERVED; a container
    on a second machine Q5, T6: OBSERVED]`
 
 **What this proves:** someone with root marked this machine during this
@@ -115,6 +127,8 @@ boot, and the engine shares its kernel. **What it cannot prove:** that the
 machine is really disposable, holds no secret, has no login agent forwarded
 to it, or cannot reach a private network. Root can mark a laptop by hand.
 A container that has neither of the two files of check 3 is not noticed.
+Another engine that shares the kernel and names its first component `Engine`
+is not told from Docker.
 Leftovers of an earlier killed run on the same machine are not looked for:
 the machine is single-use. The checks stop accidents, not a determined
 owner.
@@ -228,7 +242,7 @@ answer, proves the version.
   alone never allows a removal. The image has no name: if its commit is cut
   short, one may stay that cannot be found, and the run fails and says so.
 - After removal, the engine is asked for each id and must answer that there
-  is no such object.
+  is no such object. `[OWN; that answer, Q7: MISSING]`
 - The base image is never removed. It is pinned by digest, so a copy left
   behind is the same bytes. If the process is killed, its objects stay.
   There is no recovery command: destroy the machine.
@@ -271,11 +285,12 @@ repository with the finding, because job logs expire.
 - That a container holds back a hostile server (the single-use machine does
   that), or that the cell is safe to share, keep running, or expose.
 - **What was not measured:** servers with a key, and authentication; arm64;
-  Ubuntu 26.04; hosted runners; another Docker version or
-  package, Podman or a connection to a remote engine; the deadlines on engine calls; a real client, IronAFS's or any
-  other; reading or writing file contents; the program's checks of §3 (T6
-  measured the facts under them) and the command itself; and servers on a
-  machine that has a default route, because the
+  Ubuntu 26.04; hosted runners; another Docker version or package; the cell
+  on Podman; a connection to a remote engine; the deadlines on engine calls;
+  a real client, IronAFS's or any other; reading or writing file contents;
+  check 6's call on any engine (Q6); the answer about a removed id (Q7); the
+  program's checks of §3 and the command itself (T6 measured only the facts
+  Q1 to Q5); and servers on a machine that has a default route, because the
   measurement removed it first. A venue on which the command has not passed
   is MISSING.
 
@@ -315,7 +330,7 @@ called.
 | R9 | macOS | Refused |
 | R10 | Windows | Refused |
 | R11 | Any variable of check 4 set, each on its own | Refused |
-| R12 | The first component of the server is not named `Engine`, is missing, or the call fails | Refused before any package is fetched; the run directory is gone |
+| R12 | The version call of check 6 fails, or its reply is anything but a version and `Engine` | Refused before any package is fetched; the run directory is gone |
 | R13 | The builder reports another boot id | Refused before any package is fetched; the builder and the run directory are gone |
 | R14 | Second run while one is active | Second refused; the first finishes |
 | R15 | Wrong package hash | Stops before install |
@@ -387,26 +402,27 @@ documented freshness bound changes." Also when any trigger of §11 fires.
 
 | Id | Kind | Source, date, locator | Used in |
 |---|---|---|---|
-| T1 | OBSERVED (EXECUTED) | Bring-up measurement, 2026-12-22, commit `b92611d3`: Debian's OpenAFS 1.8.13.2-1 packages in containers, Ubuntu 24.04 x86_64, Docker 29.1.3, no real client. [Entries](../reviews/evidence/269/cell-bring-up.txt), [what was run](../reviews/evidence/269/README.md#bring-up-measurement-of-the-test-cell) | §3 to §5, §8 |
+| T1 | OBSERVED (EXECUTED) | Bring-up measurement, 2026-12-22, commit `b92611d3`: Debian's OpenAFS 1.8.13.2-1 packages in containers, Ubuntu 24.04 x86_64, Docker 29.1.3, no real client. [Entries](../reviews/evidence/269/cell-bring-up.txt), [what was run](../reviews/evidence/269/README.md#bring-up-measurement-of-the-test-cell) | §3 to §5, §8, §13 |
 | T2 | OBSERVED (EXECUTED) | The first run, 2026-12-22, commit `57443038`, same kind of machine. [Entries](../reviews/evidence/269/cell-bring-up-first-run.txt) | §4, §7 |
 | T3 | DECISION | [ADR 0004](../adr/0004-architecture-2-os-layers.md), L40, points 1 and 2 | §1, §4, §12 |
 | T4 | DECISION | [ADR 0009](../adr/0009-bind-macos-cell-host-guard-to-directory-descriptors.md), decision 5 (Firm) | §11 |
-| T5 | OWN | The choices: the machine check, the order of the checks, ownership, the record, the limits. The platform facts they rest on are T1, T2 or Q1 to Q6 | §2 to §11 |
-| T6 | OBSERVED (EXECUTED) | Machine facts, 2026-12-23, one run: Ubuntu 24.04 x86_64, Docker 29.1.3 and Podman 4.9.3 from Ubuntu's own packages, on two virtual machines. [Entries](../reviews/evidence/269/cell-machine-facts.txt), [what was run](../reviews/evidence/269/README.md#machine-facts-of-the-test-cell) | §3 |
+| T5 | OWN | The choices: the machine check, the order of the checks, ownership, the record, the limits. The platform facts they rest on are T1, T2 or Q1 to Q7 | §2 to §11 |
+| T6 | OBSERVED (EXECUTED) | Machine facts, 2026-12-23, one run: Ubuntu 24.04 x86_64, Docker 29.1.3 and Podman 4.9.3 from Ubuntu's own packages, on two virtual machines. [Entries](../reviews/evidence/269/cell-machine-facts.txt), [what was run](../reviews/evidence/269/README.md#machine-facts-of-the-test-cell) | §3, §8, §13 |
 
 No other implementation's source was read for this.
 
 **Platform facts.** The change that builds a check records its measurement
-first, on Linux. "Holds" and "does not hold" are for the one run of T6.
+first, on Linux. "Holds" is for the one run of T6.
 
 | Id | Fact | Used in | Measurement | State |
 |---|---|---|---|---|
-| Q1 | The boot id differs after a restart | §3, the mark and check 2 | Read it, restart the machine, read it again | Holds: OBSERVED |
+| Q1 | The boot id differs after a restart | §3, the mark and check 2 | Read it, restart the machine, read it again | Holds: OBSERVED, over one restart |
 | Q2 | Docker puts `/.dockerenv` in a container, and Podman `/run/.containerenv` | §3, check 3 | Look for both in a container of each engine | Holds: OBSERVED. Each engine makes only its own file |
 | Q3 | An exclusive `flock` on a file opened only for reading, by a user who may not write it, keeps a second one out | §3, check 5 | Take it from two processes | Holds: OBSERVED, in both orders, with two users |
-| Q4 | What the version call names as the server, for Docker and for Podman behind a `docker` command | §3, check 6 | Record both | OBSERVED. Docker: the platform name is empty; the components are `Engine`, `containerd`, `runc`, `docker-init`, in that order. Podman: neither field exists, and the call ends with exit 125 |
-| Q5 | A container on a remote engine reports another boot id than the host | §3, check 7 | Compare them, with the engine on a second machine | OBSERVED for a container on a second machine, asked there. No remote connection was tried |
-| Q6 | The one call of check 6 prints the version and `Engine` for Ubuntu's Docker, fails for Podman behind a `docker` command, and does not print `Engine` for a Docker client on Podman's socket | §3, check 6 | Run that call on each | MISSING |
+| Q4 | What the version call names as the server, for Docker and for Podman behind a `docker` command | §3, check 6 | Record both | OBSERVED. Docker: the platform name is empty; the components are `Engine`, `containerd`, `runc`, `docker-init`, in that order. Podman: neither field exists, and each separate call for one ends with exit 125 |
+| Q5 | A container on a second machine reports that machine's boot id, not the first one's | §3, check 7 | Compare them | Holds: OBSERVED, for one container, asked on its own machine. No remote connection was tried |
+| Q6 | The call of check 6 gives an acceptable reply for Ubuntu's Docker, and a refused one for Podman behind a `docker` command and for a Docker client on Podman's socket | §3, check 6 | Run that call on each of the three | MISSING |
+| Q7 | Asked for the id of a container, a network or an image that was removed, the engine fails and says that there is no such object | §6 | Remove one of each by its id, and ask for that id | MISSING. T1 shows this only for a container's name (step 258) |
 
 ## 14. Review
 
