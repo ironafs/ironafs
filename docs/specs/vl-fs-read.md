@@ -439,8 +439,8 @@ removed, and its use is redesigned, before any codec merges.
    client message. The stock client's form in `vl.get_addrs` is
    UNVERIFIED. The rules below choose one form for requests in this
    specification and one for server replies `[OWN]`. The callback
-   specification ([callbacks.md](callbacks.md)) owns client replies
-   to callback calls.
+   specification owns the client's reply form
+   ([callbacks.md](callbacks.md), 5.5, point 3 and Q1).
 
    - In a `vl.get_addrs` request, send each octet zero-extended, as a
      word from 0 to 255. Never copy the reply words into the request.
@@ -713,10 +713,15 @@ The first failure ends the decode and nothing from the reply is used
       `[V7 vos_examine(1), "OUTPUT": UNVERIFIED]`; such a version is never
       called;
     - Each of the seven sites in 12.1 carried a bit with no name
-      `[B1: OBSERVED]`. Keep `site.flags` raw. Count sites with unnamed
-      bits in `site_unknown_flags`, apart from unusable sites. Unnamed
-      bits establish no version or release state and do not affect
-      eligibility or ranking.
+      `[B1: OBSERVED]`. Keep `site.flags` raw. Count each site with
+      unnamed bits once in `site_unknown_flags`. This separate count
+      is per lookup and bounded by the number of sites allowed by
+      `vl.get_entry.reply.sites` (5.2).
+    - A site with an unnamed bit is unusable until Q8 has named or
+      shown irrelevant every bit seen set on supported releases.
+      After that, ignore only unnamed bits shown irrelevant when
+      selecting and ranking sites. Any other unnamed bit makes
+      the site unusable.
     - Before resolving or ranking a site, establish that it holds the
       version asked and, for a read-only site, establish its release
       state (5.1.3, point 5). A valid site that holds only other
@@ -733,10 +738,9 @@ The first failure ends the decode and nothing from the reply is used
       meaningfully name, and loopback would point the client at the
       local machine. The one exception is loopback when the cell's own
       VL servers are configured at loopback addresses (a test venue);
-    - a site whose server is named by identity is resolved with
-      `vl.get_addrs` only if it is a candidate: it holds the version
-      asked, and survives the release filter above. Each distinct server
-      identity is resolved once per lookup, at most
+    - resolve a site named by identity with `vl.get_addrs` only if it
+      holds the version asked and passes the flag checks above. Each
+      distinct server identity is resolved once per lookup, at most
       `vl.get_addrs.per_lookup_max` calls per lookup (a value to revisit
       once Q8 settles the site table's size); a site whose `vl.get_addrs` call fails, by any abort or
       decode failure, is unusable and counted, and the other sites
@@ -1227,9 +1231,12 @@ decoder and site selection, and the others in the simulator (#96).
 
 - **S1 site flags.** Before Q8 names the bits, no site qualifies and a
   lookup with a well-formed VL entry fails with `offline`. The remaining
-  cases wait on Q8. Set a bit with no name on an otherwise usable site.
-  Keep the raw word and count the site in `site_unknown_flags`. Its
-  rank and the unusable-site count stay the same. A site with unknown
+  cases await the version and release bits in Q8. Set an unnamed bit
+  on an otherwise usable site. It is unusable until Q8 accounts for
+  every bit seen set on supported releases and shows that bit
+  irrelevant. Once both conditions hold, its rank and the unusable-site
+  count are the same as with the bit clear. In both cases keep the raw
+  word and count the site in `site_unknown_flags`. A site with unknown
   version or a read-only site with unknown or conflicting release
   state is counted as unusable. Old and unreleased read-only sites are
   excluded. None is resolved or ranked. A valid site holding only
@@ -1325,9 +1332,10 @@ From the working decisions this rests on:
 
 This specification's own choices are reopened if:
 
-- an unnamed bit proves to disqualify a site, or a fully released site
-  is indicated only by the absence of other release bits (5.4, point 11
-  and Q8);
+- a supported release sets a bit Q8 has neither named nor shown
+  irrelevant, a bit shown irrelevant proves to disqualify a site, or
+  a fully released site is indicated only by the absence of other
+  release bits (5.4, point 11 and Q8);
 - a capture shows a server whose access mask already applies the owner
   mode bits, or one that does not apply them at all (5.7, point 5);
 - a server in the capture matrix answers a bulk call larger than 32 file
@@ -1505,10 +1513,13 @@ otherwise. Q1 blocks all code written from this specification.
   version or release state changes at a time. Include unreleased, old,
   new and fully released sites. Which bits track each change? Does
   fully released have its own bit or is it shown by the absence of
-  other release bits? The meanings of the bits with no name in B1 stay
-  open until isolated. Until the version and release bits are named,
-  no site qualifies and every lookup that reaches site selection fails
-  with `offline`. This is the safe state (5.4, point 11).
+  other release bits? For every bit seen set on supported releases,
+  what does it mean or what shows it is irrelevant? Is the raw
+  `site.flags` word compared as incarnation evidence
+  ([volume-incarnation.md](volume-incarnation.md), 5.1.2)?
+  Until the version and release bits are named, no site qualifies and
+  every lookup that reaches site selection fails with `offline`.
+  This is the safe state (5.4, point 11).
 
   What arguments and results does `vl.get_addrs` carry? Use a known
   server UUID with octets of 128 or more. Vary only their extension

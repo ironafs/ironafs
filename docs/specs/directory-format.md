@@ -356,8 +356,7 @@ and `is_volume_root`. It compares the file id used for the fetch with
 the root file id for that volume in the same cell. The namespace
 specification (#80, D5) owns the root's identity. Pass true only if
 volume, vnode and uniquifier all match. Pass false if the root is
-unknown (Q6). Directory bytes and status parent fields cannot establish
-the root `[OWN]`.
+unknown (Q6). No byte a peer controls establishes the root `[OWN]`.
 
 Points 1 to 5 apply to the object once. Points 6 to 13 then apply to one
 record index at a time, in the walk order of point 7: each index, and
