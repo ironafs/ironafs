@@ -119,8 +119,8 @@ its exact commit message, and nothing lands without their approval.
 | GPT-6.2 Sol (OpenAI, via codex; read-only seats also via the API) | | default implementer (codex CLI only, `xhigh` in fast mode) | yes, read-only | yes, read-only, never codex's own work | no: Astra takes GPT's security seats |
 | GPT-6.3 Astra (OpenAI, codex CLI only pending the API route check) | | when the difficulty warrants it, and promoted implementation (codex CLI only, `xhigh` in fast mode) | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, the default GPT security seat |
 | Gemini 4 Neon (Google, via agy; Carbon at the same effort under the fallback in `docs/workflow.md` §2) | | when codex is out of quota | second view | yes | yes, at `gemini-4-neon-high`, when its family wrote none of the change under `docs/workflow.md` §2 (Neon High is not yet calibrated for it; Carbon Medium's [security calibration](docs/reviews/2026-11-22-gemini-security-seat.md) does not cover Neon) |
-| GLM (Zhipu) | | not yet: only after the patch protocol issue (#282) lands its change | | yes, as an optional extra, or when no family ahead of it is eligible | yes, when its family wrote none of the change under `docs/workflow.md` §2 |
-| DeepSeek V4.1 Flash (DeepSeek) | | | research | yes, when no other family is eligible, off-peak (paid) | |
+| GLM (Zhipu) | | not yet: only after the patch protocol issue (#282) lands its change | | yes, as an optional extra, or when no family ahead of it can take the seat | yes, when its family wrote none of the change under `docs/workflow.md` §2 |
+| DeepSeek V4.1 Flash (DeepSeek) | | | research | yes, when no family ahead of it can take the seat, off-peak (paid) | |
 
 When two seats disagree and the evidence does not settle it, a third
 family rules on the evidence, using the model that §2's "Model routing"

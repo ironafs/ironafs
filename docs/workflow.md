@@ -124,9 +124,10 @@ available: GPT read-only, Gemini, a Claude seat, GLM, DeepSeek. This covers
 the first reviewer, the review of a contract or design before code, and the
 second family when the class needs two, which is the first such family other
 than the first reviewer's. A family that is to write the code does not
-review its contract or design. So codex's work goes to Gemini first, and
-Claude's to GPT read-only. Security reviews and embargoed fixes follow their
-own rules below.
+review its contract or design, and one that has reviewed them does not then
+write the code unless another family reviews them first. So codex's work
+goes to Gemini first, and Claude's to GPT read-only. Security reviews and
+embargoed fixes follow their own rules below.
 
 **GLM as an extra.** GLM may also read any change its family did not write
 as an optional extra. Such a read fills no required seat, and no change
