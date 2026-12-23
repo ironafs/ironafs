@@ -58,7 +58,7 @@ security-review preference (above). In short:
 | gemini | `gemini-3.8-flash-medium` (helpers), `gemini-4-argon-medium` (gathering) | `gemini-4-neon-medium` | `gemini-4-neon-high` | `gemini-4-neon-high`, also for security reviews and security disputes |
 | glm | `glm-5.3-flash` (helpers), `glm-5.3` high (gathering) | `glm-5.3` high | `glm-5.3` high | `glm-5.3` max |
 | deepseek | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` max |
-| Claude | Haiku (helpers), Sonnet (gathering) | Opus 5.5 | Opus 5.5 | Mythos 5.2 (`fable` alias, serves `claude-mythos-5-2`) |
+| Claude | Haiku (helpers), Sonnet (gathering) | Opus 5.6 | Opus 5.6 | Mythos 5.2 (`fable` alias, serves `claude-mythos-5-2`) |
 
 - Light models never hold a required review seat. Fix verification uses the
   pin of the seat whose finding it verifies (for Gemini, with the Carbon
@@ -119,8 +119,8 @@ it concerns, both quoted from their sources, never written by you.
    Gemini (at `gemini-4-neon-high`, or `gemini-4-carbon-high` under the
    fallback).
    Embargoed work: only Anthropic and OpenAI, and nothing about the dispute
-   goes elsewhere. Then take the first remaining in the order GLM, GPT
-   read-only, DeepSeek, Gemini, Claude. None left: the change waits and the
+   goes elsewhere. Then take the first remaining in the order GPT
+   read-only, Gemini, Claude, GLM, DeepSeek. None left: the change waits and the
    blocker is recorded.
 2. **Write the brief.** Open it with the two lines of the brief template
    below. Inline both positions as A and B. Check the whole
