@@ -20,11 +20,12 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::ca::CaError;
-use crate::cell::definition::{Arch, Definition, Digest};
+use crate::cell::definition::{Arch, Definition, Digest, parse};
 use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
+use crate::cell::owned::{self, tests::created};
 use crate::cell::runtime::tests::{
-    FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir,
+    FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir, short_pins,
 };
 use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{Object, RunDir, State, Unknown, down, teardown};
@@ -86,7 +87,7 @@ const OTHER_RELEASE: &[u8] =
     include_bytes!("../../../tests/fixtures/cell/release-trixie-other.txt");
 
 /// The fixture snapshot's `Packages` indexes: the pinned CA package and
-/// the packages the pin file lists, a partial set rather than the
+/// the packages the short pin file lists, a partial set rather than the
 /// resolved closure, each record written out in the file. Each
 /// record's MD5 is synthetic, the first half of its SHA-256.
 pub(in crate::cell) const AMD64_PACKAGES: &str =
@@ -184,10 +185,10 @@ pub(in crate::cell) fn amd64_index() -> Index {
     parse_packages(packages(Arch::Amd64).as_bytes()).unwrap()
 }
 
-/// The committed pins, with the fixture snapshot's release pinned in place
+/// The short pin file, with the fixture snapshot's release pinned in place
 /// of the real snapshot's.
 pub(in crate::cell) fn fixture_definition() -> Definition {
-    let mut definition = committed_definition();
+    let mut definition = parse(&short_pins()).unwrap();
     definition.snapshot.release = Digest::parse_hex(RELEASE_SHA256).unwrap();
     definition
 }
@@ -264,10 +265,11 @@ pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'sta
 }
 
 /// Scripts a builder's start from a base image the engine does not hold:
-/// the probe finds none, and the pull and the start succeed.
+/// the probe finds none, the pull succeeds, and the start returns an id.
 pub(in crate::cell) fn script_cold_start(run: &mut FakeRun) {
     run.script("inspect base image", no_such_image());
-    run.script_ok(&["pull image", "start builder"]);
+    run.script_ok(&["pull image"]);
+    run.script("start builder", created(owned::tests::BUILDER));
 }
 
 /// Scripts `results` and measures the release and the index with
@@ -399,7 +401,7 @@ fn script_committed_trust(run: &mut FakeRun) {
 }
 
 /// The committed amd64 base image, by its platform digest.
-const BASE: &str = "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
+pub(in crate::cell) const BASE: &str = "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
 
 const BUILDER: &str = "ironafs-cell-r1-builder";
 
@@ -823,7 +825,7 @@ fn prepare_with(name: &str, results: Vec<(&'static str, Ran)>) -> (FakeRun, Resu
 
 /// The steps run after `last`, which must have run.
 #[track_caller]
-fn stopped_after(run: &FakeRun, last: &str) {
+pub(in crate::cell) fn stopped_after(run: &FakeRun, last: &str) {
     assert_eq!(run.names().last(), Some(&last), "{:?}", run.names());
 }
 
@@ -1992,10 +1994,49 @@ fn accepted_dump(source: &mut Source) -> Vec<String> {
     shuffled(source, lines)
 }
 
-fn dump_text(lines: &[String]) -> String {
+pub(in crate::cell) fn dump_text(lines: &[String]) -> String {
     lines
         .iter()
         .fold(String::new(), |text, line| text + line + "\n")
+}
+
+/// Checks the property `name`: `parse` refuses a text of `good` lines, and
+/// names the line, once `spoil` has spoilt one of them in the way of
+/// `refusals` whose position it is given.
+#[track_caller]
+pub(in crate::cell) fn refuses_a_spoilt_line<T: PartialEq + std::fmt::Debug>(
+    name: &str,
+    refusals: &[&'static str],
+    good: impl Fn(&mut Source) -> Vec<String>,
+    spoil: impl Fn(&mut Source, &str, usize) -> String,
+    parse: impl Fn(&'static str, &str) -> Result<T, Failure>,
+) {
+    let mut property = Property::new(name).require_label("after a good line", 64);
+    for label in refusals {
+        property = property.require_label(label, 10);
+    }
+    property.check(
+        |source| {
+            let mut lines = good(source);
+            let at = source.usize_in(0..=lines.len() - 1);
+            if at > 0 {
+                source.mark_label("after a good line");
+            }
+            let kind = source.usize_in(0..=refusals.len() - 1);
+            source.mark_label(refusals[kind]);
+            lines[at] = spoil(source, &lines[at], kind);
+            (lines, at + 1)
+        },
+        |(lines, line)| {
+            assert_eq!(
+                parse("m", &dump_text(lines)),
+                Err(Failure::UnexpectedOutput {
+                    step: "m",
+                    line: *line
+                })
+            );
+        },
+    );
 }
 
 #[test]
@@ -2222,41 +2263,23 @@ const MEASURED_REFUSALS: [&str; 6] = [
 
 #[test]
 fn parse_measured_refuses_a_line_that_is_not_a_measurement() {
-    let mut property = Property::new("parse_measured: a line that is not a measurement is refused")
-        .require_label("after a good line", 64);
-    for label in MEASURED_REFUSALS {
-        property = property.require_label(label, 10);
-    }
-    property.check(
-        |source| {
-            let (_, mut lines) = measurements(source);
-            let at = source.usize_in(0..=lines.len() - 1);
-            if at > 0 {
-                source.mark_label("after a good line");
-            }
-            let (size, rest) = lines[at].split_once(' ').unwrap();
+    refuses_a_spoilt_line(
+        "parse_measured: a line that is not a measurement is refused",
+        &MEASURED_REFUSALS,
+        |source| measurements(source).1,
+        |_, line, kind| {
+            let (size, rest) = line.split_once(' ').unwrap();
             let (digest, path) = rest.split_once("  ").unwrap();
-            let kind = source.usize_in(0..=5);
-            source.mark_label(MEASURED_REFUSALS[kind]);
-            lines[at] = match kind {
+            match kind {
                 0 => format!("x{size} {digest}  {path}"),
                 1 => format!("-1 {digest}  {path}"),
                 2 => format!("{size} {}  {path}", digest.get(1..).unwrap()),
                 3 => format!("{size} g{}  {path}", digest.get(1..).unwrap()),
                 4 => format!("{size} {digest} {path}"),
                 _ => format!("{size} {digest}  /run/ironafs-cell-packages/"),
-            };
-            (lines, at + 1)
+            }
         },
-        |(lines, line)| {
-            assert_eq!(
-                parse_measured("m", &dump_text(lines)),
-                Err(Failure::UnexpectedOutput {
-                    step: "m",
-                    line: *line
-                })
-            );
-        },
+        parse_measured,
     );
 }
 

@@ -911,7 +911,7 @@ fn authority(url: &str) -> &str {
 }
 
 /// Whether `word` is non-empty and every character passes `allowed`.
-fn is_word(word: &str, allowed: impl Fn(char) -> bool) -> bool {
+pub(super) fn is_word(word: &str, allowed: impl Fn(char) -> bool) -> bool {
     !word.is_empty() && word.chars().all(allowed)
 }
 
