@@ -3,8 +3,7 @@
 
 # AFS directory format
 
-Status: draft (2026-11-21), the version from documents only. Raised in
-issue #56.
+Status: draft (2026-12-22). Raised in issue #56.
 
 Kind: protocol. Class: S. A fileserver, or anyone on the path while the
 null security class is in use, controls every byte of a directory object,
@@ -15,9 +14,9 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (I1, F1, D1 and
 so on) are in section 12.
 
-**This version is written from documents only.** No published source
-found so far may fix the layout on its own (section 12), so every layout
-fact in 5.1 is labelled UNVERIFIED, and nothing is coded from it (ADR
+**The observation in 12.1 covers only `..` at three volume roots.**
+No published source found so far settles the layout (section 12). Every
+layout fact in 5.1 is UNVERIFIED, and nothing is coded from it (ADR
 0004, C6, point 4; N31, point 3). The reader's checks in 5.4 are IronAFS's
 own and hold whatever values the layout is confirmed to have. A revision
 backed by black-box captures from the observation lab (#51) confirms or
@@ -193,7 +192,7 @@ Section 9 shows where each is kept and which test fails if it is broken.
   the record that holds its name's terminating zero octet.
 - **Name:** the octets of an entry's name before the first zero octet.
 - **Own identifier:** the vnode and uniquifier of the directory being
-  decoded, which the caller passes in.
+  decoded, from the file id used to fetch it.
 
 ## 5. Specification
 
@@ -352,14 +351,22 @@ a cap that rests on an UNVERIFIED value is UNVERIFIED with it.
 
 ### 5.4 Decoding
 
-The input is the object's bytes and the directory's own identifier.
+The caller passes the object's bytes, the directory's own identifier
+and `is_volume_root`. It compares the file id used for the fetch with
+the file id the namespace names as that volume's root in the same cell
+([vl-fs-read.md](vl-fs-read.md), 5.1.3, point 1 and 5.1.4, points 4
+and 6). It passes true if volume, vnode and uniquifier all match.
+Otherwise, including when the root is unknown, it passes false. A peer
+cannot claim the exception in point 13 through the directory bytes or
+the status record's parent fields (vl-fs-read.md, 5.4, point 7) `[OWN]`.
+
 Points 1 to 5 apply to the object once. Points 6 to 13 then apply to one
 record index at a time, in the walk order of point 7: each index, and
 the entry it starts, passes every check in point order before the walk
 reads the next index. The first check that fails ends decoding with its
 error (section 7), and nothing decoded so far is returned `[OWN]`. The
-order is part of the contract: one object gives one error in every
-implementation, and no octet is read before the checks that guard it.
+order is part of the contract. The same inputs give the same error in
+every implementation. No octet is read before the checks that guard it.
 
 1. **One whole object.** The caller passes the complete object of one
    data version. Assembling it, and proving every range came from the same
@@ -448,16 +455,15 @@ implementation, and no octet is read before the checks that guard it.
       `DuplicateName` (point 12);
     - an entry named `.` whose identifier is not the own identifier:
       `DotWrong`;
-    - an entry with any other name whose identifier is the own
-      identifier, `..` included: `SelfEntry`, since it would make the
-      directory its own child and loop every walk of the tree. Whether a
-      volume's root directory has a `..` naming itself is section 13, Q6;
-      until it is settled, this rule applies to every directory, and Q6
-      may add one named exception;
-    - whether `.` and `..` must be present, and where, is section 13,
-      Q6. This version does not require them, and the decoder does not
-      use their targets for anything: the namespace specification (#80)
-      decides how `.` and `..` resolve.
+    - At all three volume roots in 12.1, `..` names the directory
+      itself `[B1: OBSERVED]`. If `..` carries the own identifier,
+      accept it when `is_volume_root` is true and return `SelfEntry`
+      when false.
+    - A name other than `.` or `..` with the own identifier is
+      `SelfEntry` even at a root. A directory cannot be its own child.
+    - Neither `.` nor `..` is required (section 13, Q6). Keep each
+      when present. A tree walk never follows either stored target
+      (5.6, point 3). The chain walk still checks `next` (points 6 and 7).
 14. **The result** is the set of entries, each its name's octets, its
     vnode and its uniquifier, ordered by the record index of its first
     record (5.6, point 2). Records no chain reaches are not entries and
@@ -490,10 +496,9 @@ whose output is checked by hand (10.1).
    apply one rule `[OWN]`. Otherwise the result is the one entry whose
    name is equal octet for octet, or none. `.` and `..` are entries like
    any other when the object holds them, so lookup finds them and point
-   1 holds for them too. What they resolve to is the namespace's (#80):
-   the decoder checks the target of `.` but not of `..` (5.4, point 13),
-   so the target lookup returns for `..` is not a verified parent
-   `[OWN]`.
+   1 holds for them too. The check in 5.4, point 13 does not verify a
+   parent. Only the namespace resolves `.` and `..`, including at a
+   volume root. Neither stored target is a step in a tree walk `[OWN]`.
 4. **Nothing partial survives an error.** A failed decode leaves no
    entries behind, and the object is not used for lookup or listing
    (section 7) `[OWN]`.
@@ -581,7 +586,7 @@ own integrity rules allow (the cache's specifications).
 | A huge object or many entries | Memory exhaustion | 5.2, points 1 and 3; 5.4, point 2; 6, point 6 |
 | A name with `/`, an empty name | A path that means something else to a layer or a tool | 5.4, point 10 |
 | A repeated name, a name on the wrong chain | A listing and a lookup that disagree; an ambiguous lookup that a destructive operation could hit | 5.4, points 11 and 12; 5.6, point 1 |
-| A `.` naming another directory, an entry naming the directory itself | A loop in the tree; a walk that never ends; `.` pointing a tool elsewhere | 5.4, point 13 |
+| A `.` naming another directory or an entry naming the directory itself | A loop or a walk into another directory | 5.4, point 13 rejects a directory as its own child. A walk never follows the stored `.` or `..` (5.6, point 3) |
 | A name that cannot be presented on one operating system | An entry silently hidden from one platform | 5.4, point 15; ADR 0004, L25, point 2 |
 | A bucket value outside the table | An index past the bucket table | 5.4, point 11; 6, point 5 |
 | Names in errors and logs | Leaking a private file name | 7, point 2 |
@@ -597,7 +602,7 @@ refused.
 | Invariant | Kept by | Test that fails if it is broken |
 |---|---|---|
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2, 5.4, 6, 7; the compile-time assertions of 5.2, point 4 | the fuzz target (10.4); `decode_rejects_*` cases of 10.3 |
-| C4, point 1: `ironafs-proto` is pure, has no I/O and no `unsafe`, and is fuzzed | the decoder is a function of bytes and the own identifier (5.4) | the pure-crate check of `cargo xtask check` (#46); the fuzz target (10.4) |
+| C4, point 1: `ironafs-proto` is pure, has no I/O and no `unsafe`, and is fuzzed | the decoder is a function of bytes, the own identifier and `is_volume_root` (5.4) | the pure-crate check of `cargo xtask check` (#46); the fuzz target (10.4) |
 | C6, points 1 and 3: no code before this specification is reviewed | Status line; README "Status" | review: no decoder merges while the status is `draft` |
 | C6, point 4, and N31, points 1 to 3: nothing coded from an unconfirmed fact | 5.1, every point UNVERIFIED; section 13, Q1 | review of the capture-backed revision: each constant in 5.1 cites a fixture or an allowlisted passage before code uses it |
 | L1, point 2, and L25, point 2: no empty or short listing in place of an error | 5.4, points 13 to 15; 5.6, point 4; 7, point 4 | `decode_rejects_whole_object_on_one_bad_entry` (10.3, R23) |
@@ -637,7 +642,7 @@ beside the vector. Names and identifiers are IronAFS's own.
 | G8 | The name `hello`, whose 32-bit value is 0xCFFB95C8 (at least 2³¹), in bucket 56 | the entry | the bucket rule's second branch |
 | G9 | A 2003-octet name from page 1 slot 1 to slot 63 | the name | the longest span (5.1, point 13) |
 | G10 | Non-zero page map, allocation bits, flags and reserved octets, and octets after a terminator | the same set as without them | 5.4, point 5: these fields are ignored |
-| G11 | `.` naming the own identifier, and `..` naming another directory | both entries; lookup of each finds it | 5.4, point 13; 5.6, point 3 |
+| G11 | Below a root, `.` naming the own identifier and `..` naming another directory. At a volume root, both naming the own identifier | both entries listed, lookup finds each, neither target followed | 5.4, point 13 and 5.6, point 3 |
 | G12 | `dir.pages_max` pages, every entry slot holding an entry of one record (64,437 entries) | the full set, with the ledger within `dir.budget` | 5.2, point 3: the largest valid object fits the budget |
 
 Every vector that holds an entry (G2 to G12) places it on its name's
@@ -651,10 +656,11 @@ readings that Q5 leaves open, so G6 does not wait on that part of Q5.
 In `crates/ironafs-proto/tests/it/directory/props.rs`, with the
 project's own seeded generator.
 
-1. **P1:** for any set of distinct, valid names with identifiers, placed
-   by the builder, decoding gives exactly that set.
-2. **P2:** decoding the same bytes twice gives the same result, or the
-   same error.
+1. **P1:** for either value of `is_volume_root`, the builder pairs each
+   distinct, valid name with a target allowed by 5.4, point 13.
+   Decoding gives exactly those pairs.
+2. **P2:** decoding the same bytes twice with the same own identifier
+   and `is_volume_root` gives the same result or the same error.
 3. **P3:** changing any one octet of a valid object gives either a valid
    set or one of the errors of section 7, never a panic, and a valid set
    only if every check of 5.4 still holds for it.
@@ -679,7 +685,7 @@ In `crates/ironafs-proto/tests/it/directory/reject.rs`, each as
 | R6 | page 1's tag wrong in a two-page object | `BadTag`, page 1 | 5.4, point 4 |
 | R7 | a bucket head of 64 in a one-page object | `IndexOutOfRange` | 5.4, point 6 |
 | R8 | a bucket head of 5 (inside the directory header); of 64 in a two-page object (page 1's header) | `IndexIntoHeader` | 5.4, point 6 |
-| R9 | an entry whose `next` is itself | `RecordReused` | 5.4, point 7 |
+| R9 | an entry whose `next` is itself, including the root's `..` in G11 | `RecordReused` | 5.4, point 7 |
 | R10 | two buckets whose chains reach the same record | `RecordReused` | 5.4, point 7 |
 | R11 | a chain of three that loops to its first | `RecordReused` | 5.4, point 7 |
 | R12 | a name with no zero octet before its page's end | `NameUnterminated` | 5.4, point 9 |
@@ -690,29 +696,29 @@ In `crates/ironafs-proto/tests/it/directory/reject.rs`, each as
 | R17 | `a` placed on bucket 98's chain | `WrongBucket` | 5.4, point 11 |
 | R18 | `baacy`, whose bucket by 5.1, point 12 is 128 | `WrongBucket` | 5.4, point 11; section 13, Q5 |
 | R19 | the name `x` twice, on one chain | `DuplicateName` | 5.4, point 12 |
-| R20 | two entries named `.`; two named `..` | `DuplicateName` | 5.4, point 13 |
+| R20 | two entries named `.` or two named `..`, including two `..` entries naming the root itself at a volume root | `DuplicateName` | 5.4, points 12 and 13 |
 | R21 | `.` naming another identifier | `DotWrong` | 5.4, point 13 |
-| R22 | `sub` naming the own identifier; `..` naming the own identifier | `SelfEntry` | 5.4, point 13 |
+| R22 | `sub` naming the own identifier with either value of `is_volume_root`. `..` naming the own identifier with `is_volume_root` false (same bytes and identifier as G11's root) | `SelfEntry` | 5.4, point 13 |
 | R23 | one valid entry and one entry with `/`, on different chains | `NameHasSlash`, and no entries returned | 5.4, points 10 and 14; 5.6, point 4 |
 | R24 | a budget set below what a valid object needs | `BudgetExceeded` | 5.2, point 3; 6, point 6 |
 | R25 | lookup of an empty name; of `a\0b`; of `a/b` | `NameEmpty`; `NameHasZero`; `NameHasSlash`; each with no location | 5.6, point 3; section 7, point 2 |
 
-R18 and R22's `..` case rest on open questions Q5 and Q6, and change if
-those close otherwise.
+R18 changes if Q5 corrects the bucket rule. R22 and G11 check both
+sides of the exception in 5.4, point 13.
 
 ### 10.4 Fuzz target
 
 `fuzz/fuzz_targets/ironafs-proto_directory.rs`, named `<crate>_<subject>`
 under coding standards rule 20; where `fuzz/` sits rests on ADR 0004's
-assumption A12. It decodes arbitrary bytes, with an own identifier taken
-from the input, and asserts:
+assumption A12. It decodes arbitrary bytes with an own identifier taken
+from the input and each value of `is_volume_root`, and asserts:
 
 1. no panic, no overflow, no out-of-bounds access;
 2. the ledger stays within `dir.budget`;
 3. on success: every span lies inside one page of the object; no two
    spans share a record; every name is non-empty, without `/`, and
-   unique; every name's bucket is the bucket that reached it; no entry
-   other than `.` carries the own identifier;
+   unique; every name's bucket is the bucket that reached it. Only `.`
+   and, when `is_volume_root` is true, `..` may carry the own identifier.
 4. the same input always gives the same result.
 
 Its seed corpus is the golden vectors and the reject corpus.
@@ -748,8 +754,8 @@ This specification's own choices:
   bucket, or two entries with one name: 5.4, points 11 and 12 are
   reconsidered, since rejecting them would make a real directory
   unreadable;
-- a volume's root directory is shown to carry `..` naming itself (Q6):
-  5.4, point 13 gains that one exception;
+- a supported fileserver sends `..` naming its own directory outside a
+  volume root (Q6). Revisit 5.4, point 13 and R22.
 - an independently provenanced edition of an older AFS document that
   describes the format is found (Q10), or I1's passages are allowlisted
   (Q11).
@@ -764,6 +770,8 @@ This specification's own choices:
 | D2 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy" and "Test tools and test data" | 10, 12 |
 | D3 | DECISION | [Coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10 |
 | D4 | DECISION | [XDR profile](xdr.md), 5.2, point 9, for the ledger's method | 5.2 |
+| D5 | DECISION | [Volume location and file-service reads](vl-fs-read.md), 5.1.3, point 1, 5.1.4, points 4 and 6, and 5.4, point 7 | 5.4 |
+| B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, directory row and “Limits” | 5.4, 12.1, 13 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 No source code, test data or interface definitions of any AFS
@@ -777,10 +785,14 @@ names in this specification are IronAFS's own.
 
 ### 12.1 Observed behaviour
 
-None yet. The capture-backed revision records its observations here, from
-the observation lab (#51): a test venue with synthetic cell names, users,
-keys and data, raw bytes first, a protocol analyser only as a later
-cross-check.
+**B1 (record INSPECTED).** Two readings of the lab recordings of
+2026-12-08 agree. The stock client saw seven sites and three directories
+on one server release. All three directories were volume roots. In each,
+`..` names the directory itself `[B1: OBSERVED]`.
+
+The EXECUTED file reads of 2026-12-22 did not exercise directories.
+B1 gives no verified release number, client system or capture tool for
+the earlier readings. A reduced directory fixture is MISSING (Q1).
 
 ## 13. Open questions
 
@@ -811,10 +823,11 @@ others block the point they name.
   complete as written. Settled by fixtures with crafted names, including
   `baacy` and names with high octets. Until then 5.4, point 11 cannot be
   coded.
-- **Q6. `.` and `..`.** Are they stored as entries? On which chains, and
-  in which slots? What does a volume's root directory's `..` name? The
-  answer may add a required presence rule or one named exception to 5.4,
-  point 13.
+- **Q6. `.` and `..`.** Must either be present? On which chains and
+  in which slots? Compare entries and targets with known directory and
+  parent identifiers at volume roots and below them, including on
+  another release. B1 covers only `..` at three roots. Presence and
+  placement rules in 5.4, point 13 wait on these fixtures.
 - **Q7. Records per name.** Which rule do writers follow: I1's field
   layout or F1's 15-octet rule (5.1, point 14)? The reader does not
   depend on it; a future writer would.
