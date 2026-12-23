@@ -5,7 +5,7 @@
 
 Class S. The second of two changes that build the installer half of
 [#269](https://github.com/ironafs/ironafs/issues/269) from the
-[test cell specification](../specs/test-cell.md). Pull request: @@PR@@.
+[test cell specification](../specs/test-cell.md). Pull request: [#466](https://github.com/ironafs/ironafs/pull/466).
 It sits on [part one](2026-12-22-269-package-list-and-owned-objects.md).
 
 - Base of its review: `6e0ef8cc4110f60a523e1c17dca97a3e3f200835`, part one's
