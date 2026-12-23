@@ -66,8 +66,8 @@ pub(crate) enum MachineError {
     InContainer(&'static str),
     /// Another run holds the lock on the mark.
     InUse,
-    /// The first component of the engine's server has this name, as JSON,
-    /// not [`COMPONENT`].
+    /// The engine's answer gives this after the version, not
+    /// [`COMPONENT`].
     NotDocker(String),
     /// The builder reports another boot id than this machine's.
     OtherKernel,
@@ -116,8 +116,8 @@ impl fmt::Display for MachineError {
             ),
             Self::NotDocker(found) => write!(
                 formatter,
-                "the engine's first component is named {found}, and the cell runs only on \
-                 docker, which names it {COMPONENT}"
+                "the engine gives its first component as `{found}`, and the cell runs only on \
+                 docker, which gives `{COMPONENT}`"
             ),
             Self::OtherKernel => write!(
                 formatter,
@@ -399,9 +399,9 @@ pub(crate) fn enter<R: Run>(
 ///
 /// # Errors
 ///
-/// Returns [`Failure::Machine`] for any other name or further text,
-/// [`Failure::UnexpectedOutput`] for an answer without a version, and the
-/// failed step, as for a server that lists no component.
+/// Returns [`Failure::Machine`] for any other text after the version,
+/// [`Failure::UnexpectedOutput`] for an answer without a version, and as
+/// [`checked_output`].
 fn docker_version(run: &mut impl Run) -> Result<String, Failure> {
     let step = Step::new(
         "engine version",

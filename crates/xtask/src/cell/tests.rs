@@ -976,11 +976,15 @@ fn every_command_refuses_every_server_but_docker_before_any_other_step() {
         (Some(ok(b"29.1.3 \"Engine\\n\"\n")), named(r#""Engine\n""#)),
         (Some(ok(b"29.1.3 \"Engine\" 2\n")), named(r#""Engine" 2"#)),
         (Some(ok(b"29.1.3  \"Engine\"\n")), named(r#" "Engine""#)),
+        (Some(ok(b"29.1.3 \"Engine\" \n")), named(r#""Engine" "#)),
         (Some(ok(b"29.1.3 \"Engine\"\n\n")), named("\"Engine\"\n")),
         (Some(ok(b" \"Engine\"\n")), unread()),
         (Some(ok(b"\"Engine\"\n")), unread()),
         (Some(ok("29.1\u{e9} \"Engine\"\n".as_bytes())), unread()),
         (Some(ok(b"29.1\t3 \"Engine\"\n")), unread()),
+        (Some(ok(b"29.1.3\x7f \"Engine\"\n")), unread()),
+        (Some(ok(b"29.1.3 \"Engine\"\r\n")), named("\"Engine\"\r")),
+        (Some(ok(b"29.1.3 \"Engine\"\xff\n")), unread()),
         (Some(ok(b"")), unread()),
         (
             Some(Ran {
@@ -992,7 +996,29 @@ fn every_command_refuses_every_server_but_docker_before_any_other_step() {
                 line: "a warning".to_owned(),
             },
         ),
-        // A call that fails is refused whatever it printed before.
+        (
+            Some(Ran {
+                stderr: b"\n".to_vec(),
+                ..ok(DOCKER)
+            }),
+            Failure::Stderr {
+                step,
+                line: String::new(),
+            },
+        ),
+        // A call that fails is refused whatever it printed before, and
+        // also if it says nothing.
+        (
+            Some(Ran {
+                stdout: DOCKER.to_vec(),
+                ..failed(1, b"")
+            }),
+            Failure::Step {
+                name: step,
+                code: Some(1),
+                detail: String::new(),
+            },
+        ),
         (
             Some(Ran {
                 stdout: DOCKER.to_vec(),
@@ -1037,18 +1063,25 @@ fn refused_server_keeps_a_failed_removal_beside_it() {
 
 #[test]
 fn enter_returns_the_checked_boot_id_the_engine_version_and_the_run_directory() {
-    let scratch = crate::fixture::test_dir("cell-enter").unwrap();
-    let mut run = FakeRun::strict();
-    run.script("engine version", ok(DOCKER));
+    for (answer, version) in [
+        (DOCKER, "29.1.3"),
+        // No final newline, and the first and last bytes a version may hold.
+        (b"29.1.3 \"Engine\"", "29.1.3"),
+        (b"!~ \"Engine\"\n", "!~"),
+    ] {
+        let scratch = crate::fixture::test_dir("cell-enter").unwrap();
+        let mut run = FakeRun::strict();
+        run.script("engine version", ok(answer));
 
-    let (guard, _) = enter(machine(&scratch), &scratch, |_: &Entering, _: &Path| {
-        Ok(run)
-    })
-    .unwrap();
+        let (guard, _) = enter(machine(&scratch), &scratch, |_: &Entering, _: &Path| {
+            Ok(run)
+        })
+        .unwrap();
 
-    assert_eq!((guard.boot, guard.version.as_str()), (boot(), "29.1.3"));
-    assert!(guard.dir.root.is_dir());
-    fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!((guard.boot, guard.version.as_str()), (boot(), version));
+        assert!(guard.dir.root.is_dir());
+        fs::remove_dir_all(&scratch).unwrap();
+    }
 }
 
 #[test]
