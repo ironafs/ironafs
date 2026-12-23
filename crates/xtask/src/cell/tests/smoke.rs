@@ -41,6 +41,9 @@ const DATABASE: &str = "11111111111111111111111111111111111111111111111111111111
 const FILE: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const CLIENT: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 
+/// What a look for a container by its name asks for: its id and our label.
+const LOOK: &str = r#"{{.Id}} {{index .Config.Labels "org.ironafs.cell.run"}}"#;
+
 /// The steps of a clean run that create an object, with the removal each
 /// object then needs.
 fn creations() -> [(&'static str, Vec<OsString>); 7] {
@@ -88,7 +91,7 @@ fn diagnostics_before(names: &[&str], end: usize) -> Vec<Vec<OsString>> {
         "start client container" => Some("client"),
         _ => None,
     };
-    let look = role.map(|role| os(&["inspect", "-f", "{{json .}}", &name(role)]));
+    let look = role.map(|role| os(&["inspect", "-f", LOOK, &name(role)]));
     ids.flat_map(|id| {
         let format = "{{.State.Status}} {{.State.ExitCode}}";
         let state = os(&["inspect", "-f", format, id]);
@@ -299,7 +302,7 @@ impl Smoke {
         let ends = |line: &&str| line.starts_with("passed") || line.starts_with("failed");
         assert_eq!(self.log.lines().filter(ends).count(), 1, "{}", self.log);
         let runs = self.workspace.target_dir.join("xtask-cell");
-        assert_eq!(listing(&runs), ["latest"]);
+        assert_eq!(listing(&runs), Vec::<OsString>::new());
         fs::remove_dir_all(&self.scratch).unwrap();
     }
 }
@@ -667,7 +670,7 @@ fn r23_object_with_our_name_and_another_label_is_reported_and_kept() {
         engine.replace("start database container", failed(125, b"name in use\n"));
         // Looked for before the clean-up and in it.
         engine.respond("look for name", |_| {
-            config_json(DATABASE, "00000000000000000000000000000000")
+            created(&format!("{DATABASE} 00000000000000000000000000000000"))
         });
     });
 
@@ -696,7 +699,7 @@ fn container_that_returned_no_id_is_diagnosed_once_its_label_is_ours() {
     let step = "start file container";
     let smoke = Smoke::run("late-id", |engine| {
         engine.stall(step);
-        engine.respond("look for name", |_| config_json(FILE, RUN));
+        engine.respond("look for name", |_| created(&format!("{FILE} {RUN}")));
     });
 
     assert_eq!(smoke.result, Err(Failure::Deadline(step)));
@@ -708,7 +711,7 @@ fn container_that_returned_no_id_is_diagnosed_once_its_label_is_ours() {
     assert_eq!(
         diagnosed[diagnosed.len() - 3..],
         [
-            os(&["inspect", "-f", "{{json .}}", &name("fs")]),
+            os(&["inspect", "-f", LOOK, &name("fs")]),
             os(&["inspect", "-f", state, FILE]),
             within(FILE, &["sh", "-c", LOGS]),
         ]

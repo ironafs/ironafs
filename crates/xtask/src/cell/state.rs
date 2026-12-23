@@ -155,7 +155,8 @@ impl<S, T> PartialEq<State<T>> for State<S> {
 /// The directory under the target directory that holds every run.
 const RUNS: &str = "xtask-cell";
 
-/// The file under [`RUNS`] naming the last run created.
+/// The file under [`RUNS`] naming the last run marked
+/// ([`RunDir::mark_latest`]).
 const LATEST: &str = "latest";
 
 /// The file in a run directory recording its objects.
@@ -186,14 +187,12 @@ fn has_marker(stderr: &[u8], markers: &[&str]) -> bool {
 const ID_ATTEMPTS: u32 = 1000;
 
 impl RunDir {
-    /// Creates the run directory for `id`, private to its owner on Unix,
-    /// and marks it the latest run.
+    /// Creates the run directory for `id`, private to its owner on Unix.
     ///
     /// # Errors
     ///
     /// Returns [`Failure::RunDirInUse`] if it already exists, and
-    /// [`Failure::Io`] if it or the latest-run marker cannot be written; a
-    /// directory created before the marker failed is removed again.
+    /// [`Failure::Io`] if it cannot be created.
     pub(crate) fn create(target_dir: &Path, id: String) -> Result<Self, Failure> {
         let runs = target_dir.join(RUNS);
         fs::create_dir_all(&runs).map_err(Failure::io("create the cell runs directory", &runs))?;
@@ -204,12 +203,24 @@ impl RunDir {
             }
             result => result.map_err(Failure::io("create the run directory", &root))?,
         }
-        let latest = runs.join(LATEST);
-        if let Err(failure) = write_replacing(&Disk, &latest, &id, "mark the latest cell run") {
-            let removed = files::remove_dir(&root, Failure::io("remove the run directory", &root));
+        Ok(Self { root, id })
+    }
+
+    /// Marks this the latest run, for a command whose run directory can
+    /// outlive it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::Io`] if the marker cannot be written; the run
+    /// directory is then removed again.
+    pub(crate) fn mark_latest(&self) -> Result<(), Failure> {
+        let (root, latest) = (&self.root, self.root.with_file_name(LATEST));
+        if let Err(failure) = write_replacing(&Disk, &latest, &self.id, "mark the latest cell run")
+        {
+            let removed = files::remove_dir(root, Failure::io("remove the run directory", root));
             return finish(Err(failure), removed);
         }
-        Ok(Self { root, id })
+        Ok(())
     }
 
     /// Creates a run directory with a new id, `<pid>-<n>` (the pid in
@@ -235,7 +246,7 @@ impl RunDir {
         ))
     }
 
-    /// The last run created, if its directory still exists.
+    /// The last run marked, if its directory still exists.
     ///
     /// # Errors
     ///

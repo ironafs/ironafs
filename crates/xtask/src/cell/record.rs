@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::archive::parse_sha256sum;
+use super::archive::{parse_sha256sum, pinned_base_image};
 use super::definition::{Arch, Definition, is_word};
 use super::owned::Owned;
 use super::runtime::{Ran, Run, Step, WITHHELD, checked_output};
@@ -82,32 +82,52 @@ impl Run for HostRun {
 }
 
 /// The commit checked out in the tree at `root`, read from the files of its
-/// repository, or `None` if they do not give one. `git` is not run, since
-/// it would read its configuration. Changes not committed are not seen.
-fn source_revision(root: &Path) -> Option<String> {
-    let read = |path: &Path| fs::read_to_string(path).ok();
+/// repository. `git` is not run, since it would read its configuration.
+/// Changes not committed are not seen.
+///
+/// # Errors
+///
+/// Returns [`Failure::Io`] if they give no commit, or if the branch's own
+/// file is there but cannot be read: its packed commit may be an older one.
+fn source_revision(root: &Path) -> Result<String, Failure> {
+    let failed = |path: &Path, error| Failure::io("read the source revision", path)(error);
     let link = root.join(".git");
+    let none = || failed(&link, io::Error::other("it gives no commit"));
+    let read = |path: &Path| fs::read_to_string(path).ok();
     // In a linked worktree `.git` is a file that names the directory, whose
     // branches are in the repository `commondir` names.
     let dir = match read(&link) {
-        Some(text) => root.join(text.strip_prefix("gitdir: ")?.trim_end()),
-        None => link,
+        Some(text) => {
+            let dir = text.strip_prefix("gitdir: ").ok_or_else(none)?;
+            root.join(dir.trim_end())
+        }
+        None => link.clone(),
     };
     let common = match read(&dir.join("commondir")) {
         Some(text) => dir.join(text.trim_end()),
         None => dir.clone(),
     };
-    let head = read(&dir.join("HEAD"))?;
+    let head = read(&dir.join("HEAD")).ok_or_else(none)?;
     let revision = match head.trim_end().strip_prefix("ref: ") {
         None => head,
-        Some(branch) => read(&common.join(branch)).or_else(|| {
-            read(&common.join("packed-refs"))?.lines().find_map(|line| {
-                let (id, name) = line.split_once(' ')?;
-                (name == branch).then(|| id.to_owned())
-            })
-        })?,
+        Some(branch) => {
+            let loose = common.join(branch);
+            match fs::read_to_string(&loose) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let packed = read(&common.join("packed-refs")).ok_or_else(none)?;
+                    let commit = packed.lines().find_map(|line| {
+                        let (id, name) = line.split_once(' ')?;
+                        (name == branch).then(|| id.to_owned())
+                    });
+                    commit.ok_or_else(none)?
+                }
+                result => result.map_err(|error| failed(&loose, error))?,
+            }
+        }
     };
-    Some(revision.trim_end().to_owned()).filter(|id| is_oid(id))
+    Some(revision.trim_end().to_owned())
+        .filter(|id| is_oid(id))
+        .ok_or_else(none)
 }
 
 /// Runs `step`, which prints one line of plain text, and returns the line.
@@ -189,7 +209,8 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
     ///
     /// Returns the first of these that cannot be told, but for the date
     /// ([`Recorder::close`]): [`Failure::Io`] for a tree whose commit
-    /// cannot be read.
+    /// cannot be read, and [`Failure::Definition`] if `arch` has no
+    /// platform pin.
     pub(crate) fn describe(
         &mut self,
         root: &Path,
@@ -200,11 +221,7 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
     ) -> Result<(), Failure> {
         let date = self.time();
         self.note("date", &date);
-        let revision = source_revision(root).ok_or_else(|| {
-            let git = root.join(".git");
-            let missing = io::Error::other("it gives no commit");
-            Failure::io("read the source revision", &git)(missing)
-        })?;
+        let revision = source_revision(root)?;
         self.note("source revision", &revision);
         // The bytes the run was read from, not the file read again.
         let digest = Step {
@@ -214,15 +231,7 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
         let shown = checked_output(&mut self.host, &digest)?;
         let digest = parse_sha256sum(digest.name, &shown)?;
         self.note("pin file's sha256", &digest.to_string());
-        for (_, digest) in definition
-            .image
-            .platforms
-            .iter()
-            .filter(|(pinned, _)| *pinned == arch)
-        {
-            let image = format!("{}@sha256:{digest}", definition.image.repository);
-            self.note("base image", &image);
-        }
+        self.note("base image", &pinned_base_image(definition, arch)?);
         self.note("snapshot", &definition.snapshot.timestamp);
         let format = "{{.OperatingSystem}}, kernel {{.KernelVersion}}, {{.Architecture}}";
         let machine = Step::new("machine", ["info", "--format", format]);

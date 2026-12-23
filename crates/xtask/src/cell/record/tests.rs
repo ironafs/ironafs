@@ -6,13 +6,14 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::path::Path;
 
 #[cfg(unix)]
 use super::HostRun;
 use super::{Recorder, source_revision};
 use crate::cell::Failure;
 use crate::cell::archive::tests::{fixture_definition, sha256sum};
-use crate::cell::definition::Arch;
+use crate::cell::definition::{Arch, DefinitionError};
 use crate::cell::owned::tests::owned;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
 use crate::cell::runtime::{Ran, Run, Step};
@@ -32,21 +33,33 @@ fn source_revision_reads_a_checkout_a_branch_and_a_linked_worktree() {
     let root = crate::fixture::test_dir("cell-revision").unwrap();
     let git = root.join(".git");
     let line = format!("{COMMIT}\n");
-    assert_eq!(source_revision(&root), None);
+    let failed = |path: &Path, error: String| Failure::Io {
+        operation: "read the source revision",
+        path: path.to_path_buf(),
+        error,
+    };
+    let none = failed(&git, "it gives no commit".to_owned());
+    assert_eq!(source_revision(&root).as_ref(), Err(&none));
 
     fs::create_dir_all(git.join("refs/heads")).unwrap();
     fs::write(git.join("HEAD"), &line).unwrap();
-    assert_eq!(source_revision(&root).as_deref(), Some(COMMIT));
+    assert_eq!(source_revision(&root).as_deref(), Ok(COMMIT));
 
     fs::write(git.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
-    assert_eq!(source_revision(&root), None);
+    assert_eq!(source_revision(&root).as_ref(), Err(&none));
     let packed = format!("# pack-refs with: peeled\n{COMMIT} refs/heads/topic\n");
     fs::write(git.join("packed-refs"), packed).unwrap();
-    assert_eq!(source_revision(&root).as_deref(), Some(COMMIT));
-    fs::write(git.join("refs/heads/topic"), "not a commit\n").unwrap();
-    assert_eq!(source_revision(&root), None);
-    fs::write(git.join("refs/heads/topic"), line.replace('4', "5")).unwrap();
-    assert_eq!(source_revision(&root), Some(COMMIT.replace('4', "5")));
+    assert_eq!(source_revision(&root).as_deref(), Ok(COMMIT));
+    // A branch whose own file is there never has the packed commit, which
+    // may be an older one.
+    let loose = git.join("refs/heads/topic");
+    fs::write(&loose, "not a commit\n").unwrap();
+    assert_eq!(source_revision(&root), Err(none));
+    fs::write(&loose, [0xff]).unwrap();
+    let unread = fs::read_to_string(&loose).unwrap_err().to_string();
+    assert_eq!(source_revision(&root), Err(failed(&loose, unread)));
+    fs::write(&loose, line.replace('4', "5")).unwrap();
+    assert_eq!(source_revision(&root), Ok(COMMIT.replace('4', "5")));
 
     let (tree, linked) = (root.join("tree"), git.join("worktrees/tree"));
     fs::create_dir_all(&tree).unwrap();
@@ -54,7 +67,7 @@ fn source_revision_reads_a_checkout_a_branch_and_a_linked_worktree() {
     fs::write(tree.join(".git"), format!("gitdir: {}\n", linked.display())).unwrap();
     fs::write(linked.join("commondir"), "../..\n").unwrap();
     fs::write(linked.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
-    assert_eq!(source_revision(&tree), Some(COMMIT.replace('4', "5")));
+    assert_eq!(source_revision(&tree), Ok(COMMIT.replace('4', "5")));
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -195,8 +208,8 @@ fn describe_and_diagnose_show_no_control_character() {
     engine.script("machine", ok(b"Ubuntu\n"));
     let mut log = Log::new(usize::MAX);
     let mut recorder = Recorder::new(engine, host, &mut log);
-    let mut describe = || recorder.describe(&root, "", &fixture_definition(), Arch::Amd64, hostile);
-
+    let mut definition = fixture_definition();
+    let mut describe = || recorder.describe(&root, "", &definition, Arch::Amd64, hostile);
     let refused = Failure::UnexpectedOutput {
         step: "machine",
         line: 1,
@@ -204,6 +217,16 @@ fn describe_and_diagnose_show_no_control_character() {
     assert_eq!(describe(), Err(refused));
     assert_eq!(describe(), Ok(()));
     let failure = Failure::NotStopped(hostile.to_owned());
+    // As the install refuses it.
+    definition
+        .image
+        .platforms
+        .retain(|(arch, _)| *arch != Arch::Amd64);
+    let unpinned = DefinitionError::MissingArch { arch: "amd64" };
+    assert_eq!(
+        recorder.describe(&root, "", &definition, Arch::Amd64, ""),
+        Err(Failure::Definition(vec![unpinned]))
+    );
     let failed = Err(failure);
     recorder.diagnose(&failed, &owned());
     recorder.close(failed).unwrap_err();

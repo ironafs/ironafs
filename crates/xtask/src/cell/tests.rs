@@ -988,7 +988,7 @@ fn every_command_refuses_every_server_but_docker_before_any_other_step() {
             let (result, dir, scratch) = on_server(command, answer.clone(), |_| ());
 
             assert_eq!(result.as_ref(), Err(&expected), "{command:?}");
-            assert_eq!(listing(dir.parent().unwrap()), ["latest"]);
+            assert_eq!(listing(dir.parent().unwrap()), Vec::<OsString>::new());
             fs::remove_dir_all(&scratch).unwrap();
         }
     }

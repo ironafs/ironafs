@@ -22,6 +22,7 @@ fn target(name: &str) -> PathBuf {
 /// A run directory holding a key file and these recorded objects.
 fn recorded(target: &Path, objects: Vec<Object>) -> (RunDir, State) {
     let dir = RunDir::create(target, "r1".to_owned()).unwrap();
+    dir.mark_latest().unwrap();
     fs::create_dir(dir.root.join("keys")).unwrap();
     fs::write(dir.root.join("keys").join("rxkad.keytab"), b"key").unwrap();
     let mut state = State::default();
@@ -233,11 +234,15 @@ fn run_dir_create_new_skips_taken_ids() {
 }
 
 #[test]
-fn run_dir_latest_is_the_last_created() {
+fn run_dir_latest_is_the_last_marked() {
     let target = target("latest");
     assert_eq!(RunDir::latest(&target), Ok(None));
-    RunDir::create(&target, "r1".to_owned()).unwrap();
+    let first = RunDir::create(&target, "r1".to_owned()).unwrap();
+    assert_eq!(RunDir::latest(&target), Ok(None));
+    first.mark_latest().unwrap();
     let second = RunDir::create(&target, "r2".to_owned()).unwrap();
+    assert_eq!(RunDir::latest(&target), Ok(Some(first)));
+    second.mark_latest().unwrap();
 
     assert_eq!(RunDir::latest(&target), Ok(Some(second)));
     fs::remove_dir_all(&target).unwrap();
@@ -257,12 +262,13 @@ fn run_dir_is_private_to_its_owner() {
 }
 
 #[test]
-fn run_dir_create_ignores_another_runs_staging_file() {
+fn mark_latest_ignores_another_runs_staging_file() {
     let target = target("staging");
     // Another process's marker staged under the old fixed name.
     fs::create_dir_all(target.join("xtask-cell").join("latest.new")).unwrap();
 
     let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    dir.mark_latest().unwrap();
 
     assert_eq!(RunDir::latest(&target), Ok(Some(dir)));
     let staged: Vec<_> = fs::read_dir(target.join("xtask-cell"))
@@ -275,15 +281,16 @@ fn run_dir_create_ignores_another_runs_staging_file() {
 }
 
 #[test]
-fn run_dir_create_removes_its_directory_when_the_marker_fails() {
+fn mark_latest_that_fails_removes_the_run_directory() {
     let target = target("marker-fails");
     // A non-empty directory where the marker goes: the rename fails.
     fs::create_dir_all(target.join("xtask-cell").join("latest").join("x")).unwrap();
 
-    let result = RunDir::create(&target, "r1".to_owned());
+    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    let result = dir.mark_latest();
 
     assert!(matches!(result, Err(Failure::Io { .. })));
-    assert!(!target.join("xtask-cell").join("r1").exists());
+    assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
 }
 
@@ -561,6 +568,7 @@ fn prior_text() -> String {
 /// recorded through `faults` as its first two writes.
 fn prior_through(target: &Path, faults: &Faults) -> (RunDir, State<Faults>) {
     let dir = RunDir::create(target, "r1".to_owned()).unwrap();
+    dir.mark_latest().unwrap();
     fs::create_dir(dir.root.join("keys")).unwrap();
     let mut state = State::with_staging(faults.clone());
     state
@@ -724,6 +732,7 @@ fn record_makes_no_cleanup_call_after_publication_and_keeps_the_object() {
 /// fails to remove.
 fn two_containers(target: &Path, faults: &Faults) -> (RunDir, State<Faults>, FakeRun) {
     let dir = RunDir::create(target, "r1".to_owned()).unwrap();
+    dir.mark_latest().unwrap();
     fs::create_dir(dir.root.join("keys")).unwrap();
     let mut state = State::with_staging(faults.clone());
     for name in ["c1", "c2"] {

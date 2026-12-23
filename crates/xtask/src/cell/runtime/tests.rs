@@ -277,12 +277,14 @@ pub(in crate::cell) fn without_lines(text: &str, prefix: &str) -> String {
         .fold(String::new(), |kept, line| kept + line + "\n")
 }
 
-/// A run directory `r1` under a fresh target directory for one test: the
+/// A run directory `r1`, marked the latest run as `cell pin` marks its own,
+/// under a fresh target directory for one test: the
 /// scratch directory is `cell-<subject>-<name>`, so each test module's runs
 /// keep their own. The target directory is returned first.
 pub(in crate::cell) fn run_dir(subject: &str, name: &str) -> (PathBuf, RunDir) {
     let target = crate::fixture::test_dir(&format!("cell-{subject}-{name}")).unwrap();
     let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    dir.mark_latest().unwrap();
     (target, dir)
 }
 

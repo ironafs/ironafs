@@ -884,6 +884,27 @@ fn platform_line(stdout: &[u8]) -> Option<&str> {
     (part(os) && part(arch)).then_some(line)
 }
 
+/// The reference of the pinned base image for `arch`, by its platform
+/// digest.
+///
+/// # Errors
+///
+/// Returns [`Failure::Definition`] if `arch` has no platform pin.
+pub(super) fn pinned_base_image(def: &Definition, arch: Arch) -> Result<String, Failure> {
+    let digest = def
+        .image
+        .platforms
+        .iter()
+        .find(|(pinned, _)| *pinned == arch)
+        .map(|(_, digest)| *digest)
+        .ok_or_else(|| {
+            Failure::Definition(vec![DefinitionError::MissingArch {
+                arch: arch.debian(),
+            }])
+        })?;
+    Ok(format!("{}@sha256:{digest}", def.image.repository))
+}
+
 /// The pinned base image for `arch`, by its platform digest, and the
 /// platform's name, once the engine holds the image: one it does not hold
 /// is pulled, after `before_pull` is given its reference.
@@ -898,18 +919,7 @@ fn held_base_image(
     arch: Arch,
     before_pull: impl FnOnce(&str) -> Result<(), Failure>,
 ) -> Result<(String, String), Failure> {
-    let digest = def
-        .image
-        .platforms
-        .iter()
-        .find(|(pinned, _)| *pinned == arch)
-        .map(|(_, digest)| *digest)
-        .ok_or_else(|| {
-            Failure::Definition(vec![DefinitionError::MissingArch {
-                arch: arch.debian(),
-            }])
-        })?;
-    let image = format!("{}@sha256:{digest}", def.image.repository);
+    let image = pinned_base_image(def, arch)?;
     let platform = format!("linux/{}", arch.debian());
     if base_presence(run, &image, &platform)? == Presence::Absent {
         before_pull(&image)?;

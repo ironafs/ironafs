@@ -398,21 +398,34 @@ fn cut_short(shown: impl Fn(&str) -> Ran) -> (FakeRun, Result<(), Failure>) {
     }
     run.script_ok(&["remove container", "remove network"]);
     let removed = owned.remove(&mut run);
+    let looks: Vec<Step> = run
+        .steps
+        .iter()
+        .filter(|step| step.name == "look for name")
+        .cloned()
+        .collect();
+    // Nothing else of an object that may be another's is asked for.
+    let network = r#"{{.Id}} {{index .Labels "org.ironafs.cell.run"}}"#;
     assert_eq!(
-        run.step("look for name").args,
-        os(&["inspect", "-f", "{{json .}}", &name("builder")])
+        args(&looks),
+        [
+            os(&[
+                "inspect",
+                "-f",
+                "{{.Id}} {{index .Config.Labels \"org.ironafs.cell.run\"}}",
+                &name("builder")
+            ]),
+            os(&["inspect", "-f", network, &name("net")]),
+        ]
     );
     (run, removed)
 }
 
-/// The engine's JSON for the container or network `role`, labelled `run`.
+/// The engine's id and label for the container or network `role`, labelled
+/// `run`.
 fn labelled(role: &str, run: &str) -> Ran {
-    if role == "net" {
-        let labels = format!(r#"{{"org.ironafs.cell.run":"{run}"}}"#);
-        ok(format!(r#"{{"Id":"{NETWORK}","Labels":{labels}}}"#).as_bytes())
-    } else {
-        config_json(BUILDER, run)
-    }
+    let id = if role == "net" { NETWORK } else { BUILDER };
+    created(&format!("{id} {run}"))
 }
 
 #[test]
@@ -431,14 +444,32 @@ fn remove_finds_an_object_without_an_id_by_its_name_and_label() {
 
 #[test]
 fn remove_keeps_and_reports_our_name_under_another_label() {
-    let (run, removed) = cut_short(|role| labelled(role, "00000000000000000000000000000000"));
+    // Another run's label, none, and ours with more after it.
+    let more = format!("{RUN} ");
+    for label in ["00000000000000000000000000000000", "", &more] {
+        let (run, removed) = cut_short(|role| labelled(role, label));
 
-    let kept = |role| Failure::NotOwned(name(role));
-    assert_eq!(
-        removed,
-        Err(Failure::CleanUp(vec![kept("builder"), kept("net")]))
-    );
-    assert_eq!(run.removals(), Vec::<Vec<std::ffi::OsString>>::new());
+        let kept = |role| Failure::NotOwned(name(role));
+        assert_eq!(
+            removed,
+            Err(Failure::CleanUp(vec![kept("builder"), kept("net")]))
+        );
+        assert_eq!(run.removals(), Vec::<Vec<std::ffi::OsString>>::new());
+    }
+}
+
+#[test]
+fn remove_reports_a_look_that_shows_no_id() {
+    for shown in [RUN.to_owned(), format!(" {RUN}"), format!("0 {RUN}")] {
+        let (run, removed) = cut_short(|_| created(&shown));
+
+        let unread = || Failure::UnexpectedOutput {
+            step: "look for name",
+            line: 1,
+        };
+        assert_eq!(removed, Err(Failure::CleanUp(vec![unread(), unread()])));
+        assert_eq!(run.removals(), Vec::<Vec<std::ffi::OsString>>::new());
+    }
 }
 
 #[test]

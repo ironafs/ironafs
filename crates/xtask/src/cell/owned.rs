@@ -155,7 +155,7 @@ impl Owned {
             ["image", "inspect", "-f", "{{json .}}", &id],
         );
         let shown = run_step(run, &inspect)?;
-        let found = self.labelled(Kind::Image, &inspect, &shown);
+        let found = self.labelled(&inspect, &shown);
         if matches!(&found, Ok(Some(found)) if *found == id) {
             return Ok(id);
         }
@@ -207,36 +207,54 @@ impl Owned {
     }
 
     /// The id of the object called `name`, whose creation returned none,
-    /// if the engine has one and it carries this run's label.
+    /// if the engine has one and it carries this run's label. The engine is
+    /// asked for these two alone, since the object may be another's and what
+    /// it answers is printed.
     ///
     /// # Errors
     ///
-    /// Returns the failed look, and [`Failure::NotOwned`] for an object with
-    /// another label.
+    /// Returns the failed look, [`Failure::UnexpectedOutput`] for an answer
+    /// without a well-formed id, and [`Failure::NotOwned`] for an object
+    /// with another label.
     pub(super) fn find(
         &self,
         run: &mut impl Run,
         kind: Kind,
         name: &str,
     ) -> Result<Option<String>, Failure> {
-        let step = Step::new("look for name", ["inspect", "-f", "{{json .}}", name]);
+        let labels = match kind {
+            Kind::Network => ".Labels",
+            Kind::Container | Kind::Image | Kind::Pulled => ".Config.Labels",
+        };
+        let format = format!("{{{{.Id}}}} {{{{index {labels} \"{LABEL}\"}}}}");
+        let step = Step::new("look for name", ["inspect", "-f", &format, name]);
         let Some(ran) = look(run, &step, kind, name)? else {
             return Ok(None);
         };
         let shown = String::from_utf8_lossy(&ran.stdout);
-        self.labelled(kind, &step, &shown)?
-            .map(Some)
-            .ok_or_else(|| Failure::NotOwned(name.to_owned()))
+        let (id, label) = shown
+            .strip_suffix('\n')
+            .and_then(|line| line.split_once(' '))
+            .and_then(|(id, label)| Some((engine_id(kind, id)?, label)))
+            .ok_or(Failure::UnexpectedOutput {
+                step: step.name,
+                line: 1,
+            })?;
+        if label == self.run_id.to_string() {
+            Ok(Some(id.to_owned()))
+        } else {
+            Err(Failure::NotOwned(name.to_owned()))
+        }
     }
 
-    /// The id in `shown`, the engine's JSON for an object of `kind`,
-    /// printed by `step`, if its label holds this run's id.
+    /// The id in `shown`, the engine's JSON for an image, printed by
+    /// `step`, if its label holds this run's id.
     ///
     /// # Errors
     ///
     /// Returns [`Failure::UnexpectedOutput`] for text that is not JSON or
     /// shows no well-formed id.
-    fn labelled(&self, kind: Kind, step: &Step, shown: &str) -> Result<Option<String>, Failure> {
+    fn labelled(&self, step: &Step, shown: &str) -> Result<Option<String>, Failure> {
         let unexpected = || Failure::UnexpectedOutput {
             step: step.name,
             line: 1,
@@ -245,15 +263,11 @@ impl Owned {
         let id = object
             .get("Id")
             .and_then(Value::as_str)
-            .and_then(|id| engine_id(kind, id))
+            .and_then(|id| engine_id(Kind::Image, id))
             .ok_or_else(unexpected)?;
-        let labels = match kind {
-            Kind::Network => object.get("Labels"),
-            Kind::Container | Kind::Image | Kind::Pulled => {
-                object.get("Config").and_then(|config| config.get("Labels"))
-            }
-        };
-        let label = labels
+        let label = object
+            .get("Config")
+            .and_then(|config| config.get("Labels"))
             .and_then(|labels| labels.get(LABEL))
             .and_then(Value::as_str);
         Ok((label == Some(&self.run_id.to_string())).then(|| id.to_owned()))

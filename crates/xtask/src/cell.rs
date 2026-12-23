@@ -481,6 +481,7 @@ fn pin_command<R: Run>(
     let (text, definition) = definition::load(&workspace.root)?;
     let (guard, mut engine) = machine::enter(machine, &workspace.target_dir, start)?;
     let dir = &guard.dir;
+    dir.mark_latest()?;
     let mut state = State::with_staging(staging);
     let result = pin::pin(&mut engine, &definition, guard.boot, dir, &mut state);
     let torn_down = state::teardown(&mut engine, dir, &state);
