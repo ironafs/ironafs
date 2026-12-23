@@ -444,9 +444,11 @@ fn remove_finds_an_object_without_an_id_by_its_name_and_label() {
 
 #[test]
 fn remove_keeps_and_reports_our_name_under_another_label() {
-    // Another run's label, none, and ours with more after it.
+    // Another run's label, none as Docker shows it, an empty one, and ours
+    // with more after it.
     let more = format!("{RUN} ");
-    for label in ["00000000000000000000000000000000", "", &more] {
+    let other = "00000000000000000000000000000000";
+    for label in [other, "<no value>", "", &more] {
         let (run, removed) = cut_short(|role| labelled(role, label));
 
         let kept = |role| Failure::NotOwned(name(role));

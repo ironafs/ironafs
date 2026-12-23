@@ -187,8 +187,9 @@ impl Owned {
         }
     }
 
-    /// Removes `object` by the engine's id for it, and requires the engine
-    /// to know that id no more (steps 49, 118 and 260).
+    /// Removes `object` by the engine's id for it (steps 49, 118 and 260),
+    /// and requires the engine to know that id no more. How an engine says
+    /// so is not measured (test cell specification, section 13, Q7).
     fn remove_one(&self, run: &mut impl Run, object: &Object) -> Result<(), Failure> {
         let id = match (&object.id, &object.name) {
             (Some(id), _) => id.clone(),
