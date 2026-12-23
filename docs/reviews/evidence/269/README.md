@@ -158,7 +158,7 @@ program's own checks; `cell pin` and `cell smoke`; Docker's own packages; a
 Docker client on Podman's socket; a connection to a remote engine; arm64,
 Ubuntu 26.04 and hosted runners. The script expected an empty text for the
 unlabelled container, so it stopped after the three label readings, before
-it removed anything. The later runs were not started, because the name that
+the part that asks about removed objects. The later runs were not started, because the name that
 the code expected in Q4 was not there.
 
 Public SHA-256 digest:

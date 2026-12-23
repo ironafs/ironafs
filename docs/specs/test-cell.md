@@ -94,16 +94,17 @@ configuration, and only now calls the engine:
    `Engine`. One call asks for it, and for the server's version:
 
    ```sh
-   docker version --format '{{.Server.Version}} {{(index .Server.Components 0).Name}}'
+   docker version --format '{{.Server.Version}} {{json (index .Server.Components 0).Name}}'
    ```
 
-   The reply is accepted only if the call succeeds, its error output is
-   empty, and its output is one line, with or without the final newline: a
-   version of one or more printable characters and no blank, then one blank,
-   then `Engine`. Everything else is a refusal: no version, another name or
-   an empty one, no component, any further text, and a call that fails or
-   reaches its deadline, whatever it printed before. A refusal removes the
-   run directory; if that fails too, both are reported.
+   The name is asked for as JSON, so its quotes show where it ends. The
+   reply is accepted only if the call succeeds, its error output is empty,
+   and its output is exactly this: a version of one or more ASCII bytes
+   from 0x21 to 0x7e, one space (0x20), and `"Engine"` with its quotes. One
+   newline (0x0a) may follow. Everything else is a refusal: no version,
+   another name or an empty one, no component, any further text, and a call
+   that fails or reaches its deadline, whatever it printed before. A refusal
+   removes the run directory; if that fails too, both are reported.
    `[OWN; this exact call Q6: MISSING]`
 
    This is meant to refuse Podman, both behind a `docker` command and when
@@ -330,7 +331,7 @@ called.
 | R9 | macOS | Refused |
 | R10 | Windows | Refused |
 | R11 | Any variable of check 4 set, each on its own | Refused |
-| R12 | The version call of check 6 fails, or its reply is anything but a version and `Engine` | Refused before any package is fetched; the run directory is gone |
+| R12 | The version call of check 6 fails, or its reply is not the one that check 6 accepts | Refused before any package is fetched; the run directory is gone |
 | R13 | The builder reports another boot id | Refused before any package is fetched; the builder and the run directory are gone |
 | R14 | Second run while one is active | Second refused; the first finishes |
 | R15 | Wrong package hash | Stops before install |
