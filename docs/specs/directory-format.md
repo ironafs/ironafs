@@ -586,7 +586,7 @@ own integrity rules allow (the cache's specifications).
 | A huge object or many entries | Memory exhaustion | 5.2, points 1 and 3; 5.4, point 2; 6, point 6 |
 | A name with `/`, an empty name | A path that means something else to a layer or a tool | 5.4, point 10 |
 | A repeated name, a name on the wrong chain | A listing and a lookup that disagree; an ambiguous lookup that a destructive operation could hit | 5.4, points 11 and 12; 5.6, point 1 |
-| A `.` naming another directory or an entry naming the directory itself | A loop or a walk into another directory | 5.4, point 13 rejects a directory as its own child. A walk never follows the stored `.` or `..` (5.6, point 3) |
+| A `.` naming another directory or an entry naming the directory itself | A loop or a walk into another directory | 5.4, point 13 rejects a `.` naming another directory and a directory as its own child. A walk never follows the stored `.` or `..` (5.6, point 3) |
 | A name that cannot be presented on one operating system | An entry silently hidden from one platform | 5.4, point 15; ADR 0004, L25, point 2 |
 | A bucket value outside the table | An index past the bucket table | 5.4, point 11; 6, point 5 |
 | Names in errors and logs | Leaking a private file name | 7, point 2 |

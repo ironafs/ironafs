@@ -443,7 +443,9 @@ removed, and its use is redesigned, before any codec merges.
    ([callbacks.md](callbacks.md), 5.5, point 3 and Q1).
 
    - In a `vl.get_addrs` request, send each octet zero-extended, as a
-     word from 0 to 255. Never copy the reply words into the request.
+     word from 0 to 255. Use zero extension because it is the only
+     client form observed. V4 describes sign extension. Q8 settles
+     the choice. Never copy the reply words into the request.
      Whether a VL server accepts this form in this call is UNVERIFIED
      (Q8).
    - In a reply, accept only sign extension. Check each signed word
@@ -715,17 +717,20 @@ The first failure ends the decode and nothing from the reply is used
     - Each of the seven sites in 12.1 carried a bit with no name
       `[B1: OBSERVED]`. Keep `site.flags` raw. Count each site with
       unnamed bits once in `site_unknown_flags`. This separate count
-      is per lookup and bounded by the number of sites allowed by
-      `vl.get_entry.reply.sites` (5.2).
-    - A site with an unnamed bit is unusable until Q8 has named or
-      shown irrelevant every bit seen set on supported releases.
+      is per lookup and bounded by the number of sites that fit
+      the `vl.get_entry.reply.sites` byte cap (5.2).
+    - A site with an unnamed bit is unusable and counted as such until
+      Q8 has named or shown irrelevant every bit seen set on supported
+      releases.
       After that, ignore only unnamed bits shown irrelevant when
-      selecting and ranking sites. Any other unnamed bit makes
-      the site unusable.
+      selecting and ranking sites. A site with any other unnamed bit
+      is unusable and counted as such, even if it holds only other
+      versions.
     - Before resolving or ranking a site, establish that it holds the
       version asked and, for a read-only site, establish its release
-      state (5.1.3, point 5). A valid site that holds only other
-      versions is outside this lookup and is never counted as unusable.
+      state (5.1.3, point 5). Skip a valid site that holds only other
+      versions without counting it as unusable if it passes the rule
+      for unnamed bits above.
       Count a site as unusable if required evidence is missing, known
       release-state bits conflict or its server cannot be resolved.
       The other sites stand.
@@ -1239,9 +1244,10 @@ decoder and site selection, and the others in the simulator (#96).
   word and count the site in `site_unknown_flags`. A site with unknown
   version or a read-only site with unknown or conflicting release
   state is counted as unusable. Old and unreleased read-only sites are
-  excluded. None is resolved or ranked. A valid site holding only
-  other versions is skipped without counting it as unusable. Other
-  usable sites stand. With no usable site the lookup fails with
+  excluded. None is resolved or ranked. Skip a valid site holding only
+  other versions without counting it as unusable if it passes the
+  rule for unnamed bits. Otherwise count it as unusable. Other usable
+  sites stand. With no usable site the lookup fails with
   `offline` (5.4, point 11).
 
 - **G1 `unknown_bits_grant_nothing`.** For every mask m and every bit b
