@@ -79,12 +79,12 @@ not cover promoted implementation.
 |---|---|---|
 | **Controller** | the maintainer's Claude Code session (following the maintainer's private instructions) | Plans, briefs, routes, verifies findings, asks the owner for any fix round past the second (§3, step 7), lands changes after the owner's approval. Writes code itself only for work only it can run; other code comes from the implementers it dispatches. |
 | **Implementer** | codex CLI, `gpt-6.2-sol` by default; `gpt-6.3-astra` when the difficulty warrants it | `codex exec` with a written brief, `xhigh` effort and fast mode. The brief names its pin, and a brief on Astra gives the reason. The authorship rule in "Seats by class" excludes OpenAI from the change's required seats when codex implements. See "Security review" in "Seats by class" for how the controller keeps an eligible family free. |
-| **Implementer when needed** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. |
+| **Implementer when needed** | Claude Code subagents, Opus 5.6 | Dispatched by the controller, one task at a time, with a written brief, test first. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. It writes in its own worktree with `--sandbox --mode accept-edits --settings '{"allowNonWorkspaceAccess":false}'`, run from the worktree. Every `--add-dir` root lies inside that worktree, and brief paths sit inside them. In the test of 2026-12-19, its file tools wrote inside the working directory and were refused two writes outside it. Its terminal commands are limited by the sandbox and the allowlist. A run ended by a refused write is void. After each run, the controller keeps the run's tool-call transcript and checks its paths. It checks `git status` and `git diff` against the brief's paths, and looks for files changed outside the worktree. It then runs the checks and commits under §3 itself. |
 | **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
-| **First reviewer of implemented code** | GLM (`glm-review`), for code it did not write | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". This is the default; the seat for any change follows "First reviewer, by author" under "Seats by class", which skips GLM when Zhipu wrote any of the change. |
-| **Second family when the class needs two** | GPT read-only, Gemini Neon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
-| **Design, rulings, research, refutations on work codex did not write** | GPT read-only on `gpt-6.2-sol` via `codex exec -s read-only -m gpt-6.2-sol - < brief.md` or `openai_lane.py`. For the strongest row (§2, "Model routing"), use `-m gpt-6.3-astra -c model_reasoning_effort=xhigh` through the codex CLI only until the API route check above passes. | GLM second when a second view is needed and Zhipu wrote none of the work, at the model and effort for that seat in §2, "Model routing". |
+| **First reviewer of implemented code** | GPT read-only (`codex-review`) or Gemini Neon via agy (`gemini-review`), for code its family did not write | The seat for any change follows "First reviewer, by author" under "Seats by class". The model and effort come from §2, "Model routing". |
+| **Second family when the class needs two** | GPT read-only, Gemini Neon via agy (`gemini-review`) or a Claude seat; GLM (`glm-review`) or DeepSeek (`deepseek-review`) when none of those is eligible. Always one that wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
+| **Design, rulings, research, refutations on work codex did not write** | GPT read-only on `gpt-6.2-sol` via `codex exec -s read-only -m gpt-6.2-sol - < brief.md` or `openai_lane.py`. For the strongest row (§2, "Model routing"), use `-m gpt-6.3-astra -c model_reasoning_effort=xhigh` through the codex CLI only until the API route check above passes. | When a second view is needed, Gemini or a Claude seat whose family wrote none of the work, at the model and effort for that seat in §2, "Model routing". |
 | **Claude seats** (review, reproduction, hard judgement, security) | Claude Code subagents: Opus by default; Mythos 5.2 (`claude-mythos-5-2`, Claude Code's `fable` alias) for the strongest row of §2's "Model routing", including every Claude security review | Never a required seat on Claude-written work. |
 
 **A family never reviews its own work.** Codex is OpenAI-family, so a GPT
@@ -121,21 +121,25 @@ only after the patch protocol issue (#282) lands.
 **First reviewer, by author.** The table is an order of preference. Skip every
 family that wrote any part of the change under the rule above. Each row's own order comes first;
 if every family it names is excluded, the seat goes to the first eligible
-family in this order: GLM, GPT read-only, Gemini, DeepSeek, then a Claude
-seat.
+family in this order: GPT read-only, Gemini, a Claude seat, GLM, then
+DeepSeek (owner's decision, 2026-12-22).
 
 | Author | First reviewer |
 |---|---|
-| codex (OpenAI) | GLM |
-| agy (Google) | GLM |
+| codex (OpenAI) | Gemini, then a Claude seat |
+| agy (Google) | GPT read-only, then a Claude seat |
 | GLM (Zhipu) | GPT read-only, then a Claude seat |
-| Claude | GLM, or GPT read-only |
-| outside contributor | GLM, or GPT read-only if the contributor declared GLM |
-| the owner, with no model writing | GLM, or GPT read-only |
+| Claude | GPT read-only, then Gemini |
+| outside contributor | GPT read-only, then Gemini, skipping any family the contributor declared |
+| the owner, with no model writing | GPT read-only, then Gemini |
 
-**Second family** (when the class needs two): any of Gemini, DeepSeek, GPT
-read-only or a Claude seat whose family did not write the change and is not
-already the first reviewer.
+**Second family** (when the class needs two): GPT read-only, Gemini or a
+Claude seat whose family did not write the change and is not already the
+first reviewer; GLM or DeepSeek only when none of those is eligible.
+
+**GLM as an extra.** GLM may read any change its family did not write as an
+optional extra. Such a read fills no required seat, but its confirmed
+findings are handled like any other. A change never waits for it.
 
 **Security review** (class S and R): GPT read-only, a Claude seat (always
 Mythos 5.2), GLM, or Gemini at its security pin (Model routing),
@@ -199,7 +203,7 @@ Disagreements are settled on evidence, never by counting.
   neither the work nor either position, and has not taken a side in it. The
   controller's family is excluded when the controller argued a position.
   Filter every family first, then take the first that remains in this
-  order: GLM, GPT read-only, DeepSeek, Gemini, a Claude seat. The filters
+  order: GPT read-only, Gemini, a Claude seat, GLM, DeepSeek. The filters
   are independence (above), availability at the pin "Model routing"
   assigns to this seat, and:
   - **Security disputes** (whether a security finding holds, or anything
@@ -260,10 +264,10 @@ skills.
 |---|---|---|---|---|---|
 | **Light:** optional helpers | `gpt-6.2-sol`, medium | Haiku (`claude-haiku-5-5`) | `gemini-3.8-flash-medium` | `glm-5.3-flash` | `deepseek-flash`, default |
 | **Light:** research gathering | `gpt-6.2-sol`, medium | Sonnet (`claude-sonnet-5-5`) | `gemini-4-argon-medium` | `glm-5.3`, high | `deepseek-flash`, default |
-| Class I and P implementation | `gpt-6.2-sol`, xhigh in fast mode by default; `gpt-6.3-astra`, xhigh in fast mode, when the brief records that the difficulty warrants it | Opus (`claude-opus-5-5`), when needed | `gemini-4-neon-medium` (when codex is out of quota) | — | — |
-| Class I and P required reviews, P contracts, refutations and verifications on I and P work, research synthesis that is not load-bearing | `gpt-6.2-sol`, high | Opus (`claude-opus-5-5`) | `gemini-4-neon-medium` | `glm-5.3`, high | `deepseek-flash`, default |
-| Class S and R implementation | `gpt-6.2-sol`, xhigh in fast mode by default; `gpt-6.3-astra`, xhigh in fast mode, when the brief records that the difficulty warrants it | Opus (`claude-opus-5-5`), when needed | `gemini-4-neon-high` (when codex is out of quota) | — | — |
-| Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass (both seats in every class) | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-5`) | `gemini-4-neon-high` | `glm-5.3`, high | `deepseek-flash`, default |
+| Class I and P implementation | `gpt-6.2-sol`, xhigh in fast mode by default; `gpt-6.3-astra`, xhigh in fast mode, when the brief records that the difficulty warrants it | Opus (`claude-opus-5-6`), when needed | `gemini-4-neon-medium` (when codex is out of quota) | — | — |
+| Class I and P required reviews, P contracts, refutations and verifications on I and P work, research synthesis that is not load-bearing | `gpt-6.2-sol`, high | Opus (`claude-opus-5-6`) | `gemini-4-neon-medium` | `glm-5.3`, high | `deepseek-flash`, default |
+| Class S and R implementation | `gpt-6.2-sol`, xhigh in fast mode by default; `gpt-6.3-astra`, xhigh in fast mode, when the brief records that the difficulty warrants it | Opus (`claude-opus-5-6`), when needed | `gemini-4-neon-high` (when codex is out of quota) | — | — |
+| Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass (both seats in every class) | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-6`) | `gemini-4-neon-high` | `glm-5.3`, high | `deepseek-flash`, default |
 | **Strongest:** the judgement seat, security reviews, class R designs, format freezes, architecture ADRs, promoted implementation, synthesis of a load-bearing research question | `gpt-6.3-astra`, xhigh | Mythos 5.2 (`claude-mythos-5-2`) | `gemini-4-neon-high`, where eligible, also for security reviews and security disputes | `glm-5.3`, max | `deepseek-flash`, max, where eligible |
 
 - **Precedence.** A seat in the strongest row never runs on a lower tier; if
@@ -368,7 +372,8 @@ skills.
   model lists before pinning; ids change. Only the owner can change a pin
   without one; that decision is dated in this section, and the pin's
   verdicts carry "uncalibrated on IronAFS" until a calibration passes (the
-  Gemini pins, 2026-12-06, then the GLM pin and `gpt-6.3-astra`, 2026-12-11).
+  Gemini pins, 2026-12-06, then the GLM pin and `gpt-6.3-astra`, 2026-12-11,
+  then `claude-opus-5-6`, 2026-12-22).
 - **Uncalibrated pins.** Until a pin has passed a calibration on IronAFS
   material, measured as "Changing a pin" requires, every verdict from it is
   recorded with "uncalibrated on IronAFS" beside it.
