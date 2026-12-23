@@ -5,7 +5,8 @@
 
 This file lists every finding of the reviews in the
 [record of the second session](2026-12-23-462-second-read.md#reviews), with
-its origin, kind and disposition, and the convergence notes.
+its origin, kind and disposition, and the convergence notes. For the record
+itself and this file it covers two review rounds.
 
 ## How to read the tables
 
@@ -18,6 +19,7 @@ its origin, kind and disposition, and the convergence notes.
 - **Kind:** correctness, contract, consistency (between parts), missing
   mechanism, or other.
 - **Disposition:** "round N" is a fix round.
+- **Case numbers** are those of the table of open cases in the record.
 - **An asterisk** marks a cell that the seat did not state and that was judged
   afterwards from the reports, the fix briefs and the compared versions. No
   seat named a kind, so every kind has one.
@@ -80,8 +82,8 @@ From 2.1 on, every row concerns the checker, except 2.3.
 
 | Id | Seat | Severity | Finding | Origin | Kind | Disposition |
 |---|---|---|---|---|---|---|
-| 1.1 | Gemini (lab) | M | An error line in other letter case, outside a read, stopped a good session | pre-existing | correctness* | Fixed in round 1 |
-| 1.2 | Gemini (lab) | m | After an interruption, the count of running machines did not warn that the remote job may still run | pre-existing | correctness* | Closed without a change: the script already says that nothing was checked and points to recovery |
+| 1.1 | Gemini (session script) | M | An error line in other letter case, outside a read, stopped a good session | pre-existing | correctness* | Fixed in round 1 |
+| 1.2 | Gemini (session script) | m | After an interruption, the count of running machines did not warn that the remote job may still run | pre-existing | correctness* | Closed without a change: the script already says that nothing was checked and points to recovery |
 | 1.3 | Gemini (checker) | B | A malformed line about the drawn connection was no hard stop | pre-existing | correctness* | Fixed in round 1 |
 | 1.4 | Gemini (checker) | M | The rule for the code-1 acknowledgement could refuse a good read after a resend | pre-existing | correctness* | The controller's rejection did not hold (Astra); fixed in round 1, which opened 2.7 |
 | 1.5 | Gemini (checker) | M | A resend that differs only in the flag asking for an acknowledgement spoiled a good read | pre-existing | correctness* | The controller's rejection of one part did not hold (Astra); fixed in round 1 |
@@ -91,10 +93,10 @@ From 2.1 on, every row concerns the checker, except 2.3.
 | 1.9 | Gemini (checker) | M | Only the first packet of a volume request had to be sent once | pre-existing | contract* | Fixed in round 1 |
 | 1.10 | Gemini (checker) | M | Conflicting data for one packet of the live call was ignored | pre-existing | contract* | Fixed in round 1 |
 | 1.11 | Gemini (checker) | m | The list of runs was read without a check of its type and size | pre-existing | correctness* | Closed without a change: our own script writes it |
-| 1.12 | Gemini (checker) | m | Files could change between their check and their use | pre-existing | correctness* | Closed without a change, in the brief of fix round 1 |
+| 1.12 | Gemini (checker) | m | Files could change between their check and their use | pre-existing | correctness* | Closed without a change: it needs a file on the maintainer's own machine to change while the checker runs |
 | 1.13 | Gemini (checker) | m | "Refused" was accepted when only data with the bit set had come | pre-existing | consistency* | Fixed in round 1; an abort had the same gap (2.8) |
 | 1.14 | Gemini (checker) | m | "Change shown" could rest on a packet that was not the opening request | pre-existing | correctness* | Fixed in rounds 1 and 2 |
-| 1.15 | Gemini (checker) | m | Short or fragmented "port closed" frames were not refused cleanly | pre-existing | correctness* | Closed without a change: the outcome is "unclear", the cautious one |
+| 1.15 | Gemini (checker) | m | A "port closed" frame with a short quote ended in an error, and a fragmented one could pass | pre-existing | correctness* | Closed without a change. The reason given, that the outcome is "unclear", the cautious one, covers only the short quote; the fragmented frame stays open with the frozen checker |
 | 1.16 | Gemini (checker) | m | Error lines outside a read were ignored | pre-existing | contract* | Closed without a change: they belong to other programs |
 | 1.17 | Gemini (checker) | m | About 20 lines were not needed | pre-existing | other* | Fixed in round 1 |
 | 1.18 | GLM | m | The row for the file's identifier repeats another row | pre-existing | other* | Closed without a change: the plan names the row |
@@ -104,7 +106,7 @@ From 2.1 on, every row concerns the checker, except 2.3.
 | 2.3 | Sol | M | The optional report on the copied file could use up the start-up time | pre-existing* | correctness* | Does not hold, by Gemini's ruling |
 | 2.4 | Sol, Gemini | M, M | A log was opened although the check of the files had failed | fix 1 | contract* | Fixed in round 2 |
 | 2.5 | Sol | M | The new limit also counted harmless frames | fix 1* | correctness* | Minor by Gemini's ruling; fixed in round 2 |
-| 2.6 | Sol | M | The order check missed a split address reply and a server call that came too early | pre-existing* | contract* | Fixed in round 2 |
+| 2.6 | Sol | M | The order check missed a split address reply and a server call that came too early | pre-existing* | contract* | Fixed in part in round 2: complete split replies and the first server call. The completeness of an address reply stayed open (3.4) |
 | 2.7 | Sol, Gemini | M, M | An acknowledgement was demanded when only a late resend had asked for one | fix 1* | correctness* | Fixed in round 2, which opened 3.1 |
 | 2.8 | Sol | M | "Refused" was accepted when the only abort had the bit set | pre-existing* | consistency* | Major by Gemini's ruling; fixed in round 2 |
 | 2.9 | Sol | M | A malformed by-name line erased the good result of the changed read | pre-existing* | contract* | Minor by Gemini's ruling; fixed in round 2, with a gap (3.6) |
@@ -143,7 +145,7 @@ From 2.1 on, every row concerns the checker, except 2.3.
 | 1.4 | Sol, Gemini | M, M | Case 1: a false alarm for a reply that came after the deadline | pre-existing | correctness* | Excused in round 1; since round 2 a failed read is not decided |
 | 1.5 | Sol, Gemini | M, M | Case 3: a directory that came only in part ended in an error | pre-existing | correctness* | Fixed in round 1; since round 2 a failed read is not decided |
 | 1.6 | Sol | m | Case 2: a flagged packet after the finished call was reported | pre-existing | correctness* | Fixed in round 1; since round 2 any such packet is reported on purpose |
-| 1.7 | Sol | m | Case 6: a carriage return that keeps a line from being selected was missed | pre-existing | correctness* | Closed as a limit: case 6 covers only lines that the checker selects |
+| 1.7 | Sol | m | Case 6: a carriage return that keeps a line from being selected was missed | pre-existing | correctness* | Closed without a change, as a limit: case 6 covers only lines that the checker selects |
 | 1.8 | Sol | m | Case 7: the second lab line was not searched | pre-existing | correctness* | Fixed in round 1 |
 | 1.9 | Sol, Gemini | m, m | Case 9: a packet recorded on one side only ended in an error | pre-existing | correctness* | Fixed in round 1 |
 | 1.10 | Sol | m | A missing log could still end in success | pre-existing | correctness* | Fixed in round 1, with a gap (2.8) |
@@ -156,7 +158,7 @@ From 2.1 on, every row concerns the checker, except 2.3.
 | 2.6 | Sol, Gemini | M, m | Case 1: a failed read by name without any packet ended in an error | fix 1 | correctness* | Closed in round 2: a failed read is not decided |
 | 2.7 | Sol | m | Case 7: a letter straight after "changed" was missed | pre-existing | correctness* | Fixed in round 2 |
 | 2.8 | Sol | m | A log that vanished after the check could still end in success | pre-existing | correctness* | Fixed in round 2 |
-| 2.9 | Gemini | M | Case 1: a false alarm when the read ended "not clean" after a timeout | fix 1 | correctness* | Closed in round 2: a failed read is not decided |
+| 2.9 | Gemini | M | Case 1: a false alarm when the read ended "not clean" after a timeout | pre-existing | correctness* | Closed in round 2: a failed read is not decided |
 | 2.10 | Gemini | B | Case 4: a "port closed" frame seen only on the server side was missed | pre-existing | correctness* | Fixed in round 2 |
 | 2.11 | Gemini | m | Case 2: a repeated acknowledgement moved the search window | fix 1 | correctness* | Fixed in round 2 |
 | 3.1 | Sol, Gemini | B, B | Case 4: a line that starts with "finding" but that the checker does not select is missed | fix 2* | contract* | Open. The controller counted such lines in the raw logs of all three runs: none |
@@ -167,13 +169,46 @@ From 2.1 on, every row concerns the checker, except 2.3.
 Fix round 2 removed the code that excused failed reads, and with it the code
 that most findings of review round 2 were about.
 
+## The record and this file
+
+| Id | Seat | Severity | Finding | Origin | Kind | Disposition |
+|---|---|---|---|---|---|---|
+| 1.1 | Sol | B | The draft held private names of lab machines | pre-existing | other* | Fixed in round 1; that draft was never committed |
+| 1.2 | Sol | M | One approved departure from the plan was left out | pre-existing | other* | Fixed in round 1 |
+| 1.3 | Sol, Gemini | M, M | "Every packet belongs to a known call" ignored the packets between the servers | pre-existing | correctness* | Fixed in round 1 |
+| 1.4 | Sol | M | Case 4 was called a wrong acceptance; it is a missed hard stop | pre-existing | correctness* | Fixed in round 1 |
+| 1.5 | Sol | M | The gap script's open minors were not described | pre-existing | other* | Fixed in round 1 |
+| 1.6 | Sol | M | The row on the epoch word claimed more than an unchanged word shows | pre-existing | correctness* | Fixed in round 1 |
+| 1.7 | Sol | M | The program chose a site by its own rule, which the specified rule would refuse | pre-existing | correctness* | Fixed in round 1 |
+| 1.8 | Sol | M | The account of the checker's rounds and of the rejected findings was wrong | pre-existing | correctness* | Fixed in rounds 1 and 2 |
+| 1.9 | Sol | M | The list of findings was missing | pre-existing | contract* | Fixed in round 1 by this file |
+| 1.10 | Sol | m | Two rows quoted a specification without its conditions | pre-existing | correctness* | Fixed in round 1 |
+| 1.11 | Sol | m | Three directory and name rows did not say what rests on the program | pre-existing | correctness* | Fixed in round 1 |
+| 1.12 | Gemini | M | A row said that the acknowledgement rule was exercised, though that is unknown | pre-existing | correctness* | Fixed in round 1 |
+| 1.13 | Gemini | m | It was unclear which reviews the rejected findings came from | pre-existing | other* | Fixed in round 1 |
+| 1.14 | Gemini | m | Acceptance item 1 had no state | pre-existing | other* | Fixed in round 1 |
+| 1.15 | Gemini | m | Terms from the logs were not explained | pre-existing | other* | Fixed in round 1 |
+| 1.16 | Gemini | m | The five calls were not explained | pre-existing | other* | Fixed in round 1 |
+| 2.1 | Sol | M | The acknowledgement row did not say that the checker considers every earlier copy | pre-existing* | correctness* | Fixed in round 2 |
+| 2.2 | Sol | M | "Each fix closed the findings it was given" was too strong, and Astra's two reasons were not named | fix 1* | correctness* | Fixed in round 2 |
+| 2.3 | Sol, Gemini | M, m | This file left out the reviews of the record | fix 1* | contract* | Fixed in round 2 |
+| 2.4 | Sol | M | Checker finding 2.6 was fixed only in part | fix 1* | correctness* | Fixed in round 2 |
+| 2.5 | Sol, Gemini | M, m | Gap script: a wrong origin (2.9), and a finding closed without a change (1.7) counted as upheld | fix 1* | correctness* | Fixed in round 2 |
+| 2.6 | Sol | m | Two findings on the session script were labelled "lab" | fix 1* | correctness* | Fixed in round 2 |
+| 2.7 | Sol | m | Checker finding 1.15 mixed two cases | fix 1* | correctness* | Fixed in round 2 |
+| 2.8 | Sol | m | The gap script's limit for changing files was overstated | fix 1* | correctness* | Fixed in round 2 |
+| 2.9 | Sol | m | The controller's proposals for the plan's extra rounds were missing | pre-existing* | contract* | Fixed in round 2 |
+| 2.10 | Gemini | m | Checker finding 1.12 was closed without a stated reason | fix 1* | other* | Fixed in round 2 |
+| 2.11 | Gemini | m | The case numbers were not explained | fix 1* | other* | Fixed in round 2 |
+
 ## Convergence notes
 
-Three parts went to review round 3 or later. "Upheld" counts the findings
-tagged correctness or contract above, of any severity, without those that a
-ruling refuted or that were closed without a change. Those of a part's last
-round were not reproduced one by one, except where a row says so. "Introduced"
-counts rows, and includes a row that only one of two seats called introduced.
+Three parts went to review round 3 or later before this file was written.
+"Upheld" counts the findings tagged correctness or contract above, of any
+severity, without those that a ruling refuted or that were closed without a
+change. Those of a part's last round were not reproduced one by one, except
+where a row says so. "Introduced" counts rows, and includes a row that only
+one of two seats called introduced.
 
 ### Lab plan
 
@@ -215,9 +250,9 @@ most of the others had been there before and were found late.
 |---|---|---|---|
 | Sol, B/M | 3/2 | 5/1 | 1/0 |
 | Gemini, B/M | 1/2 | 1/1 | 1/0 |
-| Sol, upheld | 10 | 8 | 4 |
+| Sol, upheld | 9 | 8 | 4 |
 | Gemini, upheld | 5 | 4 | 2 |
-| Introduced by the last fix | none | 7 of 11 | 1 of 4 |
+| Introduced by the last fix | none | 6 of 11 | 1 of 4 |
 
 The counts fell after the second fix, which removed code. The script did not
 pass: one blocker, raised by both seats, and three minors are open. The kind
