@@ -5,17 +5,21 @@
 
 This file lists every finding of the reviews in the
 [record of the second session](2026-12-23-462-second-read.md#reviews), with
-its origin, kind and disposition, and the convergence notes. For the record
-itself and this file it covers six review rounds.
+its origin, kind and disposition, and the convergence notes.
+For the record itself and this file it covers review rounds 1 to 7. The check
+of the last fix round stands only in the record's Reviews table.
 
 ## How to read the tables
 
 - **Id:** the review round, then a number. Round 1 is the first review; review
-  round N+1 verifies fix round N.
+  round N+1 verifies fix round N. The record is the exception from its round 6
+  on: round 6 is a fresh read of the whole change, and round 7 verifies fix
+  round 5.
 - **Seat and severity:** B, M and m are blocker, major and minor. A finding
   that two seats raised is one row, with both severities in the seats' order.
 - **Origin:** "pre-existing", or "fix N" for one that fix round N introduced.
   Findings of a first review are pre-existing, since no fix came before them.
+  "After round 5" marks a change that belonged to no fix round.
 - **Kind:** correctness, contract, consistency (between parts), missing
   mechanism, or other.
 - **Disposition:** "round N" is a fix round.
@@ -209,10 +213,19 @@ and 2.9 were about that code.
 | 6.2 | Sol | M | The row on data replies claimed more than equal counts show | pre-existing* | correctness* | Fixed in round 5 |
 | 6.3 | Sol | M | The checker expects an empty reply to call 214, and the specification a refusal; the row did not say so | pre-existing* | correctness* | Fixed in round 5 |
 | 6.4 | Sol | M | Two GLM code reviews are calibrated, and the record called every verdict uncalibrated | pre-existing* | correctness* | Fixed in round 5 |
-| 6.5 | Sol, Gemini | M, m | This file stopped before the fifth review round | fix 4* | consistency* | Fixed in round 5 |
+| 6.5 | Sol, Gemini | M, m | This file stopped before the fifth review round | after round 5* | consistency* | Fixed in round 5 |
 | 6.6 | Gemini | M | Only four findings of gap review round 2, not most, were about the removed code | fix 1* | correctness* | Fixed in round 5 |
 | 6.7 | Gemini | M | "Nothing contradicted a statement" left out the site rule that the first record lists as contradicted in part | fix 1* | consistency* | Fixed in round 5 |
 | 6.8 | Gemini | m | One known case that the gap script does not look for was not named | fix 2* | other* | Fixed in round 5 |
+| 7.1 | Sol | M | "Nothing else changed" hid that the plain read of the first session used an older build | pre-existing* | correctness* | Fixed in round 6 |
+| 7.2 | Sol | M | The record said that the checker had passed no review before the run; GLM had passed it in round 1, and Gemini after fix 2 | pre-existing* | correctness* | Fixed in round 6 |
+| 7.3 | Sol | M | Case 9 is looked for only in the client-side recording | fix 5* | correctness* | Fixed in round 6 |
+| 7.4 | Sol | M | The program does check the counts against the status lengths | fix 5* | correctness* | Fixed in round 6 |
+| 7.5 | Sol | M | The checker allows call 214 only by name | fix 5* | correctness* | Fixed in round 6 |
+| 7.6 | Sol | M | Whether the page exercised the cases of Q5 is unknown, not excluded | pre-existing* | correctness* | Fixed in round 6 |
+| 7.7 | Sol | m | The sentence on late notes also covered the record's own note, which was not late | fix 3* | correctness* | Fixed in round 6 |
+| 7.8 | Gemini | M | The origin of 6.5 was given as a fix round | fix 5* | correctness* | Fixed in round 6 |
+| 7.9 | Gemini | m | The rule for round numbers did not fit round 6 | fix 5* | consistency* | Fixed in round 6 |
 
 Review round 5 found nothing. Round 6 is the fresh read of the whole change.
 
@@ -275,17 +288,18 @@ lines and files it reads.
 
 ### The record and this file
 
-| Review round | 1 | 2 | 3 | 4 | 5 | 6 |
-|---|---|---|---|---|---|---|
-| Sol, B/M | 1/8 | 0/5 | 0/1 | 0/1 | 0/0 | 0/5 |
-| Gemini, B/M | 0/2 | 0/0 | 0/0 | not used | not used | 0/2 |
-| Sol, upheld | 8 | 9 | 3 | 1 | 0 | 4 |
-| Gemini, upheld | 2 | 2 | 0 | not used | not used | 1 |
-| Introduced by the last fix | none | 9 of 11 | 3 of 4 | 1 of 1 | none | 1 of 8 |
+| Review round | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|
+| Sol, B/M | 1/8 | 0/5 | 0/1 | 0/1 | 0/0 | 0/5 | 0/6 |
+| Gemini, B/M | 0/2 | 0/0 | 0/0 | not used | not used | 0/2 | 0/1 |
+| Sol, upheld | 8 | 9 | 3 | 1 | 0 | 4 | 7 |
+| Gemini, upheld | 2 | 2 | 0 | not used | not used | 1 | 1 |
+| Introduced by the last fix | none | 9 of 11 | 3 of 4 | 1 of 1 | none | none | 5 of 9 |
 
-The blockers and majors fell to none in round 5. Round 6 read both files whole,
-at a higher effort, and found more: half of it had been there from the start.
-The kind stayed the same, single rows and sentences that claim too much or
-leave out a limit. No finding was about the six reads.
+The narrow checks up to round 5 brought the blockers and majors to none.
+Rounds 6 and 7 read both files whole, at a higher effort, and found more, some
+of it there from the start. The kind stayed the same: single rows and
+sentences that claim too much or leave out a limit. No finding was about the
+six reads.
 
 Written by claude-code:claude-opus-5-6 for the maintainer.
