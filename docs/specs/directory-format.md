@@ -353,12 +353,11 @@ a cap that rests on an UNVERIFIED value is UNVERIFIED with it.
 
 The caller passes the object's bytes, the directory's own identifier
 and `is_volume_root`. It compares the file id used for the fetch with
-the file id the namespace names as that volume's root in the same cell
-([vl-fs-read.md](vl-fs-read.md), 5.1.3, point 1 and 5.1.4, points 4
-and 6). It passes true if volume, vnode and uniquifier all match.
-Otherwise, including when the root is unknown, it passes false. A peer
-cannot claim the exception in point 13 through the directory bytes or
-the status record's parent fields (vl-fs-read.md, 5.4, point 7) `[OWN]`.
+the root file id for that volume in the same cell. The namespace
+specification (#80, D5) owns the root's identity. Pass true only if
+volume, vnode and uniquifier all match. Pass false if the root is
+unknown (Q6). Directory bytes and status parent fields cannot establish
+the root `[OWN]`.
 
 Points 1 to 5 apply to the object once. Points 6 to 13 then apply to one
 record index at a time, in the walk order of point 7: each index, and
@@ -458,12 +457,13 @@ every implementation. No octet is read before the checks that guard it.
     - At all three volume roots in 12.1, `..` names the directory
       itself `[B1: OBSERVED]`. If `..` carries the own identifier,
       accept it when `is_volume_root` is true and return `SelfEntry`
-      when false.
+      when false. Until Q6 settles the root's identity, even a real
+      root with a self-naming `..` is unreadable. This is the safe state.
     - A name other than `.` or `..` with the own identifier is
       `SelfEntry` even at a root. A directory cannot be its own child.
     - Neither `.` nor `..` is required (section 13, Q6). Keep each
-      when present. A tree walk never follows either stored target
-      (5.6, point 3). The chain walk still checks `next` (points 6 and 7).
+      when present. The namespace (#80) resolves both names (5.6,
+      point 3). The chain walk still checks `next` (points 6 and 7).
 14. **The result** is the set of entries, each its name's octets, its
     vnode and its uniquifier, ordered by the record index of its first
     record (5.6, point 2). Records no chain reaches are not entries and
@@ -497,8 +497,9 @@ whose output is checked by hand (10.1).
    name is equal octet for octet, or none. `.` and `..` are entries like
    any other when the object holds them, so lookup finds them and point
    1 holds for them too. The check in 5.4, point 13 does not verify a
-   parent. Only the namespace resolves `.` and `..`, including at a
-   volume root. Neither stored target is a step in a tree walk `[OWN]`.
+   parent. The namespace specification (#80) decides how `.` and `..`
+   resolve, including at a volume root. A tree walk never follows either
+   stored target `[OWN]`.
 4. **Nothing partial survives an error.** A failed decode leaves no
    entries behind, and the object is not used for lookup or listing
    (section 7) `[OWN]`.
@@ -642,7 +643,7 @@ beside the vector. Names and identifiers are IronAFS's own.
 | G8 | The name `hello`, whose 32-bit value is 0xCFFB95C8 (at least 2³¹), in bucket 56 | the entry | the bucket rule's second branch |
 | G9 | A 2003-octet name from page 1 slot 1 to slot 63 | the name | the longest span (5.1, point 13) |
 | G10 | Non-zero page map, allocation bits, flags and reserved octets, and octets after a terminator | the same set as without them | 5.4, point 5: these fields are ignored |
-| G11 | Below a root, `.` naming the own identifier and `..` naming another directory. At a volume root, both naming the own identifier | both entries listed, lookup finds each, neither target followed | 5.4, point 13 and 5.6, point 3 |
+| G11 | Below a root, `.` naming the own identifier and `..` naming another directory. At a volume root, both naming the own identifier | both entries listed, lookup finds each | 5.4, point 13 and 5.6, point 3 |
 | G12 | `dir.pages_max` pages, every entry slot holding an entry of one record (64,437 entries) | the full set, with the ledger within `dir.budget` | 5.2, point 3: the largest valid object fits the budget |
 
 Every vector that holds an entry (G2 to G12) places it on its name's
@@ -770,7 +771,7 @@ This specification's own choices:
 | D2 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy" and "Test tools and test data" | 10, 12 |
 | D3 | DECISION | [Coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10 |
 | D4 | DECISION | [XDR profile](xdr.md), 5.2, point 9, for the ledger's method | 5.2 |
-| D5 | DECISION | [Volume location and file-service reads](vl-fs-read.md), 5.1.3, point 1, 5.1.4, points 4 and 6, and 5.4, point 7 | 5.4 |
+| D5 | DECISION | The namespace specification (#80) owns the root's identity. Its rule is MISSING (Q6). | 5.4, 5.6, 13 |
 | B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, directory row and “Limits” | 5.4, 12.1, 13 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
@@ -785,14 +786,22 @@ names in this specification are IronAFS's own.
 
 ### 12.1 Observed behaviour
 
-**B1 (record INSPECTED).** Two readings of the lab recordings of
-2026-12-08 agree. The stock client saw seven sites and three directories
-on one server release. All three directories were volume roots. In each,
-`..` names the directory itself `[B1: OBSERVED]`.
+**B1 (record INSPECTED).** Two models read the stock client's
+2026-12-08 recordings with the maintainer's permission and agreed on
+these findings, while ADR 0001 and the specifications' README still
+state the stricter rule
+([B1](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs)).
+In all three directories, each a volume root, `..` names the directory
+itself `[B1: OBSERVED]`.
 
-The EXECUTED file reads of 2026-12-22 did not exercise directories.
-B1 gives no verified release number, client system or capture tool for
-the earlier readings. A reduced directory fixture is MISSING (Q1).
+The EXECUTED file reads of 2026-12-22 used one server release and did
+not exercise directories. B1 gives no verified release number, client
+system or capture tool for the earlier readings. A reduced directory
+fixture is MISSING (Q1).
+
+The capture-backed revision uses synthetic cell names, users, keys and
+data in the observation lab (#51). Read raw bytes first. Use a protocol
+analyser only as a later cross-check.
 
 ## 13. Open questions
 
@@ -828,6 +837,11 @@ others block the point they name.
   parent identifiers at volume roots and below them, including on
   another release. B1 covers only `..` at three roots. Presence and
   placement rules in 5.4, point 13 wait on these fixtures.
+  How the caller knows the root's vnode and uniquifier without trusting
+  peer-controlled bytes is MISSING (#80). Settle it from an allowlisted
+  protocol passage that fixes both values or clean lab runs across
+  releases and volume versions. Supply only the volume id and record
+  the first root request's file id before any fileserver reply.
 - **Q7. Records per name.** Which rule do writers follow: I1's field
   layout or F1's 15-octet rule (5.1, point 14)? The reader does not
   depend on it; a future writer would.
