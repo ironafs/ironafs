@@ -10,9 +10,9 @@
 //! made by another [`Mint`], or of a retired generation is refused (C8,
 //! point 2; C14, point 3). Every refusal is `Stale`, which tells the layer
 //! to attest the caller again and names no other binding; one recorded
-//! for another binding is also counted as a layer fault (contract
-//! specification, 5.3, point 3). Nonces come from a seeded
-//! [`SplitMix64`], so a run is replayed from its seed.
+//! for another binding (contract specification, 5.3, point 3) or for
+//! another handle id is also counted as a layer fault. Nonces come from a
+//! seeded [`SplitMix64`], so a run is replayed from its seed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};

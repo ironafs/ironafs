@@ -95,7 +95,8 @@ impl ScriptedCore {
 
     /// How many layer faults the core counted against `binding` (contract
     /// specification, 7, point 3): a capability it presented that was
-    /// recorded for another binding (5.3, point 3), an SMB session the core
+    /// recorded for another binding (5.3, point 3), a handle capability
+    /// whose handle id is not the recorded one, an SMB session the core
     /// does not know (5.3, point 1), a release of a capability with no
     /// record for it (5.6, point 2), and an acknowledgement or failure
     /// report in the fault class (5.10, point 6). Nothing is counted against
