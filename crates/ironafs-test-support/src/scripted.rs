@@ -220,11 +220,12 @@ impl ScriptedCore {
     ///
     /// # Errors
     ///
-    /// [`VfsError::Stale`] if the core has no record of `cap`'s handle with
-    /// its nonce (another mint's, or released), if it recorded it for
-    /// another binding (also counted as a layer fault), if `cap` names
-    /// another binding, or if the handle is revoked, its generation retired
-    /// or `binding` not attached (contract specification, 5.3, point 3).
+    /// [`VfsError::Stale`] if the core has no record of `cap`'s nonce
+    /// (another mint's, or released), if it recorded it for another binding
+    /// or another handle id (each also counted as a layer fault), if `cap`
+    /// names another binding, or if the handle is revoked, its generation
+    /// retired or `binding` not attached (contract specification, 5.3,
+    /// point 3).
     pub fn check_handle(&self, binding: BindingId, cap: &HandleCap) -> Result<NodeId, VfsError> {
         self.ledger.check_handle(binding, cap)
     }
@@ -260,7 +261,8 @@ impl ScriptedCore {
     /// A callback break on `node`: its effects merge into the node's slot
     /// in every binding that holds it (C17, points 1 and 3). Weak evidence
     /// also marks the node suspect (C24, point 2). Neither revokes a
-    /// handle: weak evidence never does (C24, point 3).
+    /// handle: weak evidence never does (C24, point 3). A break with
+    /// [`Effects::NONE`] changes nothing.
     pub fn break_node(
         &mut self,
         node: NodeId,
@@ -268,6 +270,9 @@ impl ScriptedCore {
         scope: Scope,
         effects: &Effects,
     ) {
+        if *effects == Effects::NONE {
+            return;
+        }
         if evidence == Evidence::Weak {
             self.suspect.insert(node);
         }
@@ -283,8 +288,9 @@ impl ScriptedCore {
     }
 
     /// The next event `binding` has not been delivered: an overflow
-    /// first, then node slots in node order. A delivered event is not
-    /// delivered again until it is acknowledged.
+    /// first, then node slots in node order. While an overflow waits for an
+    /// earlier one's acknowledgement, node slots wait behind it. A delivered
+    /// event is not delivered again until it is acknowledged.
     pub fn next_event(&mut self, binding: BindingId) -> Option<Event> {
         self.streams.get_mut(&binding)?.next_event()
     }

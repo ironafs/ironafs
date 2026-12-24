@@ -8,7 +8,8 @@
 
 use ironafs_test_support::ScriptedCore;
 use ironafs_vfs::{
-    Attestation, BindingId, CallerCap, ContextId, CredentialGeneration, HandleCap, Mint, VfsError,
+    Attestation, BindingId, CallerCap, ContextId, CredentialGeneration, HandleCap, HandleId, Mint,
+    VfsError,
 };
 
 use crate::support::{ALICE, FILE};
@@ -71,7 +72,10 @@ fn caller_acts_as_recorded_whatever_it_reports_of_itself() {
     assert_eq!(core.check_caller(first, &altered), Ok(ALICE_CONTEXT));
     // A handle opened with it carries the recorded authority too.
     let opened = core.open_handle(first, &altered, FILE).unwrap();
+    core.retire_generation(ContextId(2));
     assert_eq!(core.check_handle(first, &opened), Ok(FILE));
+    core.retire_generation(ALICE_CONTEXT);
+    assert_eq!(core.check_handle(first, &opened), Err(VfsError::Stale));
 }
 
 #[test]
@@ -162,6 +166,7 @@ fn handle_from_a_foreign_mint_is_refused() {
     let real = handle(&mut core, first);
     let forged = Mint::new().handle(first, real.handle(), real.nonce() ^ 1);
     assert_eq!(core.check_handle(first, &forged), Err(VfsError::Stale));
+    assert_eq!(core.layer_faults(first), 0);
 }
 
 #[test]
@@ -172,6 +177,8 @@ fn open_with_a_caller_of_another_binding_is_refused() {
         core.open_handle(second, &cap, FILE).map(|cap| cap.handle()),
         Err(VfsError::Stale)
     );
+    assert_eq!(core.layer_faults(second), 1);
+    assert_eq!(core.layer_faults(first), 0);
 }
 
 #[test]
@@ -289,4 +296,65 @@ fn seed_fixes_the_nonces() {
     };
     assert_eq!(nonce(7), nonce(7));
     assert_ne!(nonce(7), nonce(8));
+}
+
+#[test]
+fn handle_id_other_than_the_recorded_one_is_a_fault() {
+    let (mut core, first, second) = core();
+    let real = handle(&mut core, first);
+    let other = HandleId(real.handle().0 + 1);
+    // The nonce finds the record, whose handle is not the one supplied.
+    let wrong = Mint::new().handle(first, other, real.nonce());
+    assert_eq!(core.check_handle(first, &wrong), Err(VfsError::Stale));
+    assert_eq!(core.layer_faults(first), 1);
+    // The same nonce presented on another binding is that binding's fault.
+    let wrong = Mint::new().handle(second, other, real.nonce());
+    assert_eq!(core.check_handle(second, &wrong), Err(VfsError::Stale));
+    assert_eq!(core.layer_faults(second), 1);
+    assert_eq!(core.layer_faults(first), 1);
+    assert_eq!(core.check_handle(first, &real), Ok(FILE));
+}
+
+#[test]
+fn release_not_matching_the_record_is_a_fault_and_ends_nothing() {
+    let (mut core, first, _) = core();
+    let real = handle(&mut core, first);
+    let nonce = Mint::new().handle(first, real.handle(), real.nonce() ^ 1);
+    core.release(first, nonce);
+    assert_eq!(core.layer_faults(first), 1);
+    let id = Mint::new().handle(first, HandleId(real.handle().0 + 1), real.nonce());
+    core.release(first, id);
+    assert_eq!(core.layer_faults(first), 2);
+    assert_eq!(core.check_handle(first, &real), Ok(FILE));
+}
+
+#[test]
+fn created_context_is_none_a_test_named() {
+    // Learn the id the core creates first, then name it, and the next one,
+    // in a new core.
+    let unscripted = Attestation::FuseUid { uid: 1001 };
+    let mut core = ScriptedCore::new(7);
+    let binding = core.attach();
+    let created = core.mint_caller(binding, unscripted).unwrap().context();
+    let next = ContextId(created.0 + 1);
+
+    let mut core = ScriptedCore::new(7);
+    let binding = core.attach();
+    core.script_context(ALICE, created);
+    core.retire_generation(next);
+    let cap = core.mint_caller(binding, unscripted).unwrap();
+    assert_ne!(cap.context(), created);
+    assert_ne!(cap.context(), next);
+    core.retire_generation(created);
+    assert_eq!(core.check_caller(binding, &cap), Ok(cap.context()));
+}
+
+#[test]
+fn scripted_smb_session_gets_its_context() {
+    let (mut core, first, _) = core();
+    let session = Attestation::SmbSession { session: 9 };
+    core.script_context(session, ContextId(3));
+    let cap = core.mint_caller(first, session).unwrap();
+    assert_eq!(core.check_caller(first, &cap), Ok(ContextId(3)));
+    assert_eq!(core.layer_faults(first), 0);
 }

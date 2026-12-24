@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The scripted core through its public API, as a layer's tests use it:
-//! a capability acts only on its own binding (ADR 0004, C8, point 2), and
-//! an injected purge failure stales one node in every binding and revokes
-//! every context's handles on it, and nothing else (C15, point 6).
+//! Tests for a purge failure injected into the scripted core: it stales one
+//! node in every binding and revokes every context's handles on it, and
+//! nothing else (ADR 0004, C15, point 6), until the purge offered again is
+//! acknowledged.
 
 use ironafs_test_support::{Evidence, ScriptedCore};
 use ironafs_vfs::{
@@ -53,25 +53,6 @@ fn overflow_node_failed(
     revision: Revision,
 ) {
     core.purge_failed(binding, PurgeFailed::OverflowNode { node, revision });
-}
-
-#[test]
-fn capability_minted_for_another_binding_is_refused() {
-    let (mut core, first, second) = core(64 * 1024);
-    let caller = core.mint_caller(first, ALICE).unwrap();
-    assert_eq!(core.check_caller(second, &caller), Err(VfsError::Stale));
-    assert_eq!(
-        core.open_handle(second, &caller, FILE)
-            .map(|cap| cap.handle()),
-        Err(VfsError::Stale)
-    );
-    let handle = core.open_handle(first, &caller, FILE).unwrap();
-    assert_eq!(core.check_handle(second, &handle), Err(VfsError::Stale));
-    // Each capability presented on the wrong binding is a fault of the
-    // binding that presented it.
-    assert_eq!(core.layer_faults(second), 3);
-    assert_eq!(core.layer_faults(first), 0);
-    assert_eq!(core.check_handle(first, &handle), Ok(FILE));
 }
 
 #[test]
@@ -173,12 +154,16 @@ fn purge_failure_not_matching_a_delivery_changes_nothing() {
     // node that had a delivery is a repeat. None changes anything
     // (contract specification, 5.10, point 6).
     core.purge_failed(first, node(event.revision));
-    core.purge_failed(BindingId(99), node(event.revision));
-    core.purge_failed(second, node(Revision(event.revision.0 + 1)));
-    core.purge_failed(second, node(Revision(0)));
-    overflow_node_failed(&mut core, second, FILE, event.revision);
     assert_eq!(core.layer_faults(first), 1);
+    core.purge_failed(BindingId(99), node(event.revision));
+    assert_eq!(core.layer_faults(BindingId(99)), 0);
+    core.purge_failed(second, node(Revision(event.revision.0 + 1)));
+    assert_eq!(core.layer_faults(second), 1);
+    core.purge_failed(second, node(Revision(0)));
+    assert_eq!(core.layer_faults(second), 1);
+    overflow_node_failed(&mut core, second, FILE, event.revision);
     assert_eq!(core.layer_faults(second), 2);
+    assert_eq!(core.layer_faults(first), 1);
     assert!(!core.node_stale(FILE));
     assert_eq!(core.check_handle(second, &handle), Ok(FILE));
 }
@@ -449,4 +434,54 @@ fn open_of_a_stale_node_still_checks_the_caller() {
         Err(VfsError::Stale)
     );
     assert_eq!(core.layer_faults(second), 1);
+}
+
+#[test]
+fn node_stale_in_two_bindings_waits_for_both() {
+    let (mut core, first, second) = core(64 * 1024);
+    core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
+    for binding in [first, second] {
+        let event = node_event(&mut core, binding);
+        purge_failed(&mut core, binding, FILE, event.revision);
+    }
+    let reoffer = node_event(&mut core, first);
+    ack_node(&mut core, first, FILE, reoffer.revision);
+    assert!(core.node_stale(FILE));
+    core.detach(second);
+    assert!(!core.node_stale(FILE));
+}
+
+#[test]
+fn reoffer_that_fails_too_is_offered_again() {
+    let (mut core, first, _) = core(64 * 1024);
+    core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
+    let mut event = node_event(&mut core, first);
+    for _ in 0..2 {
+        purge_failed(&mut core, first, FILE, event.revision);
+        assert!(core.node_stale(FILE));
+        let again = node_event(&mut core, first);
+        assert!(again.revision > event.revision);
+        event = again;
+    }
+    ack_node(&mut core, first, FILE, event.revision);
+    assert!(!core.node_stale(FILE));
+    assert_eq!(core.layer_faults(first), 0);
+}
+
+#[test]
+fn second_answer_of_the_other_kind_is_a_repeat() {
+    let (mut core, first, second) = core(64 * 1024);
+    core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
+    // Acknowledged, then reported failed: nothing is stale.
+    let event = node_event(&mut core, first);
+    ack_node(&mut core, first, FILE, event.revision);
+    purge_failed(&mut core, first, FILE, event.revision);
+    assert!(!core.node_stale(FILE));
+    assert_eq!(core.layer_faults(first), 0);
+    // Reported failed, then acknowledged: the node stays stale.
+    let event = node_event(&mut core, second);
+    purge_failed(&mut core, second, FILE, event.revision);
+    ack_node(&mut core, second, FILE, event.revision);
+    assert!(core.node_stale(FILE));
+    assert_eq!(core.layer_faults(second), 0);
 }

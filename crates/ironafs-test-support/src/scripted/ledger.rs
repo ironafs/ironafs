@@ -32,11 +32,12 @@ struct CallerRecord {
     generation: CredentialGeneration,
 }
 
-/// What the core recorded for one open handle, by its id (C13, point 1).
+/// What the core recorded for one open handle, by its capability's nonce
+/// (C13, point 1).
 #[derive(Debug)]
 struct HandleRecord {
     binding: BindingId,
-    nonce: u128,
+    handle: HandleId,
     context: ContextId,
     generation: CredentialGeneration,
     node: NodeId,
@@ -53,15 +54,17 @@ pub(super) struct Ledger {
     faults: Mutex<BTreeMap<BindingId, u64>>,
     next_binding: u64,
     next_handle: u64,
-    /// How many contexts the core created for uids no test scripted.
+    /// The last number tried for the id of a context the core creates.
     created_contexts: u64,
     bindings: BTreeSet<BindingId>,
     /// The scripted context of each attestation.
     attested: BTreeMap<AttestationKey, ContextId>,
+    /// Every context id a test named or the core created.
+    contexts: BTreeSet<ContextId>,
     /// Each context's current generation; absent means the first.
     generations: BTreeMap<ContextId, CredentialGeneration>,
     callers: BTreeMap<u128, CallerRecord>,
-    handles: BTreeMap<HandleId, HandleRecord>,
+    handles: BTreeMap<u128, HandleRecord>,
 }
 
 /// An attestation as an ordered key ([`Attestation`] is not `Ord`).
@@ -99,6 +102,7 @@ impl Ledger {
             created_contexts: 0,
             bindings: BTreeSet::new(),
             attested: BTreeMap::new(),
+            contexts: BTreeSet::new(),
             generations: BTreeMap::new(),
             callers: BTreeMap::new(),
             handles: BTreeMap::new(),
@@ -124,6 +128,7 @@ impl Ledger {
     }
 
     pub(super) fn script_context(&mut self, attestation: Attestation, context: ContextId) {
+        self.contexts.insert(context);
         self.attested.insert(attestation.into(), context);
     }
 
@@ -142,8 +147,7 @@ impl Ledger {
             // or creates its context (contract specification, 5.3,
             // point 1). Every binding here is shared.
             (None, Attestation::FuseUid { .. } | Attestation::FskitUid { .. }) => {
-                self.created_contexts = self.created_contexts.wrapping_add(1);
-                let context = ContextId(FIRST_CREATED_CONTEXT.wrapping_add(self.created_contexts));
+                let context = self.create_context();
                 self.attested.insert(key, context);
                 context
             }
@@ -189,6 +193,7 @@ impl Ledger {
     /// The context's credentials changed (C14, points 1 and 3): every
     /// capability and handle of its current generation stops acting.
     pub(super) fn retire_generation(&mut self, context: ContextId) {
+        self.contexts.insert(context);
         let next = CredentialGeneration(self.generation(context).0.wrapping_add(1));
         self.generations.insert(context, next);
     }
@@ -204,10 +209,10 @@ impl Ledger {
         let handle = HandleId(self.next_handle);
         let nonce = self.fresh_nonce();
         self.handles.insert(
-            handle,
+            nonce,
             HandleRecord {
                 binding,
-                nonce,
+                handle,
                 context,
                 generation: self.generation(context),
                 node,
@@ -225,12 +230,8 @@ impl Ledger {
         if !self.attached(binding) {
             return Err(VfsError::Stale);
         }
-        let record = self
-            .handles
-            .get(&cap.handle())
-            .filter(|record| record.nonce == cap.nonce())
-            .ok_or(VfsError::Stale)?;
-        if record.binding != binding {
+        let record = self.handles.get(&cap.nonce()).ok_or(VfsError::Stale)?;
+        if record.binding != binding || record.handle != cap.handle() {
             self.fault(binding);
             return Err(VfsError::Stale);
         }
@@ -244,8 +245,10 @@ impl Ledger {
     }
 
     pub(super) fn revoke_handle(&mut self, handle: HandleId) {
-        if let Some(record) = self.handles.get_mut(&handle) {
-            record.live = false;
+        for record in self.handles.values_mut() {
+            if record.handle == handle {
+                record.live = false;
+            }
         }
     }
 
@@ -268,11 +271,11 @@ impl Ledger {
         reason = "release takes the capability, so the layer keeps no copy (C7, point 4)"
     )]
     pub(super) fn release(&mut self, binding: BindingId, cap: HandleCap) {
-        let recorded = self.handles.get(&cap.handle()).is_some_and(|record| {
-            record.binding == binding && cap.binding() == binding && record.nonce == cap.nonce()
+        let recorded = self.handles.get(&cap.nonce()).is_some_and(|record| {
+            record.binding == binding && cap.binding() == binding && record.handle == cap.handle()
         });
         if recorded {
-            self.handles.remove(&cap.handle());
+            self.handles.remove(&cap.nonce());
         } else {
             self.fault(binding);
         }
@@ -304,14 +307,23 @@ impl Ledger {
             .unwrap_or(FIRST_GENERATION)
     }
 
+    /// A context for a uid no test scripted, with an id no test has named.
+    fn create_context(&mut self) -> ContextId {
+        loop {
+            self.created_contexts = self.created_contexts.wrapping_add(1);
+            let context = ContextId(FIRST_CREATED_CONTEXT.wrapping_add(self.created_contexts));
+            if self.contexts.insert(context) {
+                return context;
+            }
+        }
+    }
+
     /// A nonce no capability in the table holds.
     fn fresh_nonce(&mut self) -> u128 {
         loop {
             let high = u128::from(self.nonces.next_u64());
             let nonce = (high << 64) | u128::from(self.nonces.next_u64());
-            if !self.callers.contains_key(&nonce)
-                && !self.handles.values().any(|record| record.nonce == nonce)
-            {
+            if !self.callers.contains_key(&nonce) && !self.handles.contains_key(&nonce) {
                 return nonce;
             }
         }

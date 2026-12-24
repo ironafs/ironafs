@@ -250,6 +250,11 @@ impl Stream {
             }
             return Some(Event::Overflow(Overflow { revision }));
         }
+        if self.next_overflow.is_some() {
+            // Every slot left was merged after the overflow still queued,
+            // so its event waits behind it.
+            return None;
+        }
         let (node, slot) = self
             .slots
             .iter()
