@@ -1,0 +1,159 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Planted defects for the guards of class S and R code (docs/specs/testing.md,
+# 5.2.8, N2). `cargo xtask plant` applies each one alone to a copy of the
+# working files: the test must pass without the plant and fail with it.
+#
+# An entry is six lines in this order: guard, file, anchor, change, package,
+# test. The anchor is text that occurs exactly once in the file, and the
+# change replaces it. The test is its full name in its binary. Entries are
+# separated by an empty line or a comment.
+
+# ironafs-time: checked time arithmetic never wraps (ADR 0004, C38) and a
+# deadline passes at its instant.
+
+guard: a boot or awake instant refuses to pass the last nanosecond
+file: crates/ironafs-time/src/instant.rs
+anchor: self.nanos.checked_add(delta).map(Self::from_nanos)
+change: Some(Self::from_nanos(self.nanos.wrapping_add(delta)))
+package: ironafs-time
+test: instant::tests::checked_add_past_the_last_nanosecond_is_none
+
+guard: an instant refuses a duration over 64 bits of nanoseconds
+file: crates/ironafs-time/src/instant.rs
+anchor: let delta = u64::try_from(duration.as_nanos()).ok()?;
+change: let delta = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+package: ironafs-time
+test: instant::tests::checked_add_of_a_duration_over_64_bits_is_none
+
+guard: the time since a later instant is refused, not zero
+file: crates/ironafs-time/src/instant.rs
+anchor: .checked_sub(earlier.nanos)
+change: .checked_sub(earlier.nanos).or(Some(0))
+package: ironafs-time
+test: instant::tests::checked_duration_since_a_later_instant_is_none
+
+guard: a deadline has passed at its own instant
+file: crates/ironafs-time/src/instant.rs
+anchor: now.nanos >= self.at.nanos
+change: now.nanos > self.at.nanos
+package: ironafs-time
+test: instant::tests::boot_deadline_passes_at_its_instant
+
+guard: wall time refuses a whole second of nanoseconds
+file: crates/ironafs-time/src/wall.rs
+anchor: if nanos < NANOS_PER_SECOND {
+change: if nanos <= NANOS_PER_SECOND {
+package: ironafs-time
+test: wall::tests::from_unix_rejects_a_whole_second_of_nanos
+
+guard: wall time refuses to pass the last representable second
+file: crates/ironafs-time/src/wall.rs
+anchor: let seconds = i64::try_from(total.checked_div_euclid(NANOS_I128)?).ok()?;
+change: let seconds = i64::try_from(total.checked_div_euclid(NANOS_I128)?).unwrap_or(i64::MAX);
+package: ironafs-time
+test: wall::tests::checked_add_past_the_last_second_is_none
+
+guard: the time since a later wall time is refused, not made positive
+file: crates/ironafs-time/src/wall.rs
+anchor: let span = self.total_nanos().checked_sub(earlier.total_nanos())?;
+change: let span = self.total_nanos().checked_sub(earlier.total_nanos())?.abs();
+package: ironafs-time
+test: wall::tests::checked_duration_since_a_later_time_is_none
+
+# ironafs-xdr: a hostile message is refused before it costs memory, and no
+# byte of it goes unread (docs/specs/xdr.md, 5.2).
+
+guard: a message over its cap is refused before it is read
+file: crates/ironafs-xdr/src/decode.rs
+anchor: |length| length > u64::from(message.cap)
+change: |length| length > u64::from(message.cap) + 1
+package: ironafs-xdr
+test: decode::tests::decode_rejects_input_over_message_cap_before_reading
+
+guard: an array count the input cannot hold reserves nothing
+file: crates/ironafs-xdr/src/decode.rs
+anchor: self.check_item_end(start, Some(at_least))?;
+change: let _ = at_least;
+package: ironafs-xdr
+test: decode::tests::array_count_not_backed_by_input_reserves_nothing
+
+guard: bytes after the message are refused
+file: crates/ironafs-xdr/src/decode.rs
+anchor: if remaining > 0 {
+change: if remaining >= 4 {
+package: ironafs-xdr
+test: decode::tests::decode_rejects_trailing_word_and_trailing_byte
+
+# ironafs-crypto: no key of another width, no input past the hash's limit
+# and no start without a working random source (ADR 0004, C5).
+
+guard: an installation key of another width is refused, not cut
+file: crates/ironafs-crypto/src/opaque_reference_hmac.rs
+anchor: let Ok(input) = <&[u8; KEY_LEN]>::try_from(&*bytes) else {
+change: let Some(input) = bytes.first_chunk::<KEY_LEN>() else {
+package: ironafs-crypto
+test: hmac_vectors::rejects_and_erases_every_other_fixture_width
+
+guard: a message past the hash's length limit is refused
+file: crates/ironafs-crypto/src/sha256.rs
+anchor: .filter(|&count| count <= MAX_BYTES)
+change: .filter(|&count| count <= MAX_BYTES + 1)
+package: ironafs-crypto
+test: sha256::tests::update_refuses_byte_over_limit_without_changing_state
+
+guard: a random source that fails its probe refuses the start
+file: crates/ironafs-crypto/src/random.rs
+anchor: source.fill(&mut probe)?;
+change: let _ = source.fill(&mut probe);
+package: ironafs-crypto
+test: random::tests::start_refuses_unavailable_source_with_its_code
+
+# ironafs-config: an untrusted file is never passed over, and a file's size
+# and depth are capped (docs/specs/config-syntax.md).
+
+guard: an untrusted main file refuses the local configuration
+file: crates/ironafs-config/src/schema/reader.rs
+anchor: self.source_failure(SchemaErrorKind::Untrusted, source);
+change: let _ = source;
+package: ironafs-config
+test: schema::local_outcomes_are_bounded_and_atomic
+
+guard: a configuration file over its size cap is refused
+file: crates/ironafs-config/src/syntax/parser.rs
+anchor: if input.len() > MAX_FILE_BYTES {
+change: if input.len() > MAX_FILE_BYTES + 1 {
+package: ironafs-config
+test: syntax::tests::parse_file_cap_at_and_above
+
+guard: a table header over the depth cap is refused
+file: crates/ironafs-config/src/syntax/parser.rs
+anchor: if segments.len() >= MAX_DEPTH && decoded {
+change: if segments.len() > MAX_DEPTH && decoded {
+package: ironafs-config
+test: syntax::tests::parse_depth_cap_at_and_above
+
+# ironafs-vfs: a name is one component that cannot leave its directory
+# (ADR 0004, L29).
+
+guard: a name over 255 bytes is refused
+file: crates/ironafs-vfs/src/name.rs
+anchor: if bytes.len() > MAX_NAME_BYTES {
+change: if bytes.len() > MAX_NAME_BYTES + 1 {
+package: ironafs-vfs
+test: name::tests::name_of_255_bytes_is_accepted_and_of_256_is_refused
+
+guard: the parent directory is not a name
+file: crates/ironafs-vfs/src/name.rs
+anchor: if bytes == b".." {
+change: if bytes == b"../" {
+package: ironafs-vfs
+test: name::tests::name_refuses_dot_and_dot_dot
+
+guard: a slash anywhere in a name is refused
+file: crates/ironafs-vfs/src/name.rs
+anchor: if bytes.contains(&b'/') {
+change: if bytes.starts_with(b"/") {
+package: ironafs-vfs
+test: name::tests::name_refuses_a_slash_anywhere

@@ -141,6 +141,11 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
         (&["check-pure"][..], Task::CheckPure { self_test: false }),
         (&["fuzz"][..], Task::Fuzz { self_test: false }),
         (&["fuzz", "--self-test"][..], Task::Fuzz { self_test: true }),
+        (&["plant"][..], Task::Plant { self_test: false }),
+        (
+            &["plant", "--self-test"][..],
+            Task::Plant { self_test: true },
+        ),
         (
             &["check-pure", "--self-test"][..],
             Task::CheckPure { self_test: true },
@@ -198,6 +203,10 @@ fn parse_rejects_extra_rule_check_arguments() {
         (
             &["check-seams", "--all"][..],
             UsageError::UnexpectedArgument("--all".into()),
+        ),
+        (
+            &["plant", "ironafs-xdr"][..],
+            UsageError::UnexpectedArgument("ironafs-xdr".into()),
         ),
     ] {
         assert_eq!(parse(args.iter().map(OsString::from)), Err(error));

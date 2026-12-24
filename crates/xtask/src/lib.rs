@@ -19,6 +19,7 @@ mod json;
 mod length;
 mod metadata;
 mod os;
+mod plant;
 mod pure;
 mod repository;
 mod reuse_report;
@@ -235,6 +236,7 @@ fn run_task(
         } => abi::run(self_test, target.as_deref(), mode, output),
         args::Task::CheckSeams { self_test } => seams::run(self_test, output),
         args::Task::CheckWipe { self_test } => wipe::run(self_test, output),
+        args::Task::Plant { self_test } => plant::run(self_test, output),
         args::Task::InstallHook { force } => hooks::install(force, output),
         args::Task::UninstallHook => hooks::uninstall(),
         args::Task::Trailers(mode) => trailers::run(mode, output),

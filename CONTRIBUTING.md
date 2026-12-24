@@ -80,6 +80,11 @@ To run the checks individually, use the following commands.
 - `reuse lint` and `cargo deny check`. The local batch reports missing
   optional tools by name. CI requires both checks.
   A new dependency needs the owner's decision first (ADR 0001).
+- `cargo xtask plant`, if you added or changed a guard on class S or R
+  code: first add the guard's planted defect to `tests/planted-defects.txt`.
+  The command applies every recorded defect to a copy of your files and
+  fails unless each named test turns red. It builds once for each defect, so
+  the local batch runs only its `--self-test`.
 
 ## AI-assisted contributions
 

@@ -1311,7 +1311,7 @@ The status of each part is listed below.
 | Part | Implemented | Remaining |
 |---|---|---|
 | Inventory ratchet | — | Ratchet and its acceptance tests (#72). |
-| Mutation testing and planted-defect probe | — | Mutation testing and the planted-defect probe (#73). |
+| Mutation testing and planted-defect probe | The probe, [`xtask plant`](../../crates/xtask/src/plant.rs), and its [record](../../tests/planted-defects.txt), with plants for some guards of `ironafs-time`, `ironafs-xdr`, `ironafs-crypto`, `ironafs-config` and `ironafs-vfs`. It is run by hand. | Mutation testing, plants for the other guards and a scheduled run of the probe (#73). |
 | Coverage | — | Coverage checks and reports (#74). |
 | Scheduled testing | — | Scheduled workflows (including scheduled fuzzing), freshness check, runner and reporter (#75). #75 also adds the scheduled-run manifest check and its missing-run-line and timeout-budget tests. |
 | Flaky-test rule and retries check | [Coding standards rule 15](../coding-standards.md) forbids retries and the [Nextest profiles](../../.config/nextest.toml) set retries to zero. | Flaky-test rule amendment and automated retries check (#76). |
