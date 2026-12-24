@@ -58,7 +58,7 @@ fn compare_reports_each_missing_and_extra_triple() {
     assert_eq!(compare(&want, &want), [] as [Gap; 0]);
 }
 
-fn workspace(root: &Path) -> Workspace {
+pub(in crate::pure) fn workspace(root: &Path) -> Workspace {
     Workspace {
         root: root.to_path_buf(),
         target_dir: root.join("target"),

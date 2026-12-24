@@ -6,10 +6,10 @@
 //! reach the standard library, another test helper or a foreign function,
 //! change compiler flags, or break the crate root's form, and proves the
 //! check fails on each with what was planted. Negative controls build the
-//! clean fixture with a crate, a target or a profile skipped, and with an
-//! extra crate, and each must fail the matrix. A fixture that adds
-//! `ironafs-rxkad` is checked with no change to the check, and a workspace
-//! with no pure crate passes.
+//! clean fixture with a crate, a target or a profile skipped, with an extra
+//! crate, or with a dependency-info file deleted after the build, and each
+//! must fail the matrix. A fixture that adds `ironafs-rxkad` is checked with
+//! no change to the check, and a workspace with no pure crate passes.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -950,8 +950,9 @@ fn run_in(
     )
 }
 
-/// Builds the clean fixture with each control's changed plan, and requires
-/// each to fail the matrix, and only the matrix.
+/// Builds the clean fixture as each control says, with a changed plan or a
+/// change to what the build left behind, and requires each to fail the
+/// matrix, and only the matrix.
 ///
 /// Cargo hashes the compiler flags into the names of the files a finding
 /// shows, and `dir` is named after the process. So the sysroot in `dir` is

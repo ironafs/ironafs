@@ -4,18 +4,17 @@
 //! Tests for the control that removes a dependency-info file: which file it
 //! removes, how it fails, and the line it prints.
 
-use std::fs;
 use std::io::ErrorKind;
 use std::path::{MAIN_SEPARATOR, Path};
 
 use super::{
-    Built, CHECK, CONTROLS, SYSROOT, TOP, core_sysroot, remove_first_dep_info, run_controls,
+    Built, CHECK, CONTROLS, Gap, SYSROOT, TOP, Violation, core_sysroot, judge,
+    remove_first_dep_info, run_controls,
 };
 use crate::Error;
 use crate::fixture::{remove_dir, test_dir, write_file};
-use crate::pure::matrix::read_gap;
-use crate::pure::matrix::tests::triple;
-use crate::pure::toolchain_sysroot;
+use crate::pure::matrix::tests::{triple, workspace};
+use crate::pure::{Compiled, toolchain_sysroot};
 
 /// The control under test.
 const NAME: &str = "a run whose dependency-info file is gone";
@@ -47,35 +46,37 @@ fn remove_first_dep_info_is_caught_alike_in_either_report_order() {
         }
         found
     };
-    // Each library with a gap: whether its file is gone, and the finding. A
-    // library with none still lists its root.
-    let caught = |reversed: bool| -> Vec<(bool, String)> {
-        let reported = reported(reversed);
-        for found in &reported {
+    let judged = |reported: Vec<Built>| {
+        let expected = reported.iter().map(|found| found.triple.clone()).collect();
+        let compiled = Compiled {
+            violations: Vec::new(),
+            reported,
+            failed: Vec::new(),
+        };
+        let built = judge(&workspace(&dir), compiled, &expected).unwrap();
+        built.violations
+    };
+    let first = library(&dir, TOP, "a", "dev");
+    let results = [false, true].map(|reversed| {
+        let found = reported(reversed);
+        for found in &found {
             let root = found.lib_root.strip_prefix(&dir).unwrap();
-            let text = format!("x: {}\n", root.display());
-            write_file(&found.dep_info, &text).unwrap();
-            assert_eq!(read_gap(found, Some(&text), &dir), None);
+            write_file(&found.dep_info, &format!("x: {}\n", root.display())).unwrap();
         }
-        remove_first_dep_info(&reported).unwrap();
-        reported
-            .iter()
-            .filter_map(|found| {
-                let present = found.dep_info.try_exists().unwrap();
-                let text = present.then(|| fs::read_to_string(&found.dep_info).unwrap());
-                let gap = read_gap(found, text.as_deref(), &dir)?;
-                Some((!present, gap.to_string()))
-            })
-            .collect()
-    };
-    let [one, other] = [caught(false), caught(true)];
+        let clean = judged(reported(reversed));
+        remove_first_dep_info(&found).unwrap();
+        (clean, first.dep_info.try_exists().unwrap(), judged(found))
+    });
     remove_dir(&dir).unwrap();
-    assert_eq!(one, other);
-    let [(gone, finding)] = &one[..] else {
-        panic!("expected one finding, got {one:?}");
-    };
-    assert!(gone, "the file is still there: {finding}");
-    assert!(finding.starts_with("(ironafs-xdr, a, dev): "), "{finding}");
+    let gap = Violation::Matrix(Gap::NothingRead {
+        triple: first.triple,
+        dep_info: first.dep_info,
+    });
+    for (clean, exists, caught) in results {
+        assert_eq!(clean, []);
+        assert!(!exists, "the file is still there");
+        assert_eq!(caught, std::slice::from_ref(&gap));
+    }
 }
 
 #[test]
