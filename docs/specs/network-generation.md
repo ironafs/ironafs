@@ -72,9 +72,9 @@ Not covered, and where it is:
 2. A move calls every consumer's hook first and only then publishes the
    new value, so no reader sees a new value whose consumers have not yet
    dropped what the old one let them keep.
-3. On Linux one thread receives on a route-netlink notify socket, joined
+3. On Linux one worker receives on a route-netlink notify socket, joined
    before anything is read, and a second on a request socket for dumps
-   (5.7, point 7). The monitor keeps a table of links and of addresses
+   (5.8). The monitor keeps a table of links and of addresses
    only to tell a lifetime refresh from a change.
 4. Anything lost (an overflow, a truncated or malformed datagram, an
    interrupted dump, a failed socket, a resume) moves the generation at
@@ -184,14 +184,14 @@ Not covered, and where it is:
    old one `[OWN]`, from the issue's failure case "an event raised after
    a consumer has already used the old state".
 3. Hooks run one at a time, under the monitor's lock, on whichever
-   thread hands the monitor its event: the driver's threads, the thread
-   that reports a resume, or the one that drops the handle (5.7,
-   point 7). They must not block on the network or on a lock the
-   source's readers hold `[OWN]`. A hook on one of the driver's threads
-   may drop the handle: that thread holds the lock, so the drop only
-   asks the source to stop. The stop happens once the move being told has
+   thread hands the monitor its event: the driver's workers, the thread
+   that reports a resume, or the one that drops the handle (5.8,
+   point 3). They must not block on the network or on a lock the
+   source's readers hold `[OWN]`. A hook may drop the handle, on any of
+   these threads: that thread holds the lock, so the drop only asks the
+   source to stop. The stop happens once the move being told has
    reached every consumer: that move is not published, and no further
-   record is applied (5.7, point 7).
+   record is applied (5.8, point 3).
 4. The causes are: a change (5.1), a snapshot completed (5.7, point 4),
    and each loss of section 7, named.
 5. Until the first snapshot completes, no hook is told of any move
@@ -311,8 +311,9 @@ any byte it covers is read, and every sum uses checked arithmetic.
    notify socket has joined its groups ("subscribed"). Then the first
    snapshot starts. Until it completes, the generation is unavailable.
 2. **Snapshot.** The monitor asks for a link dump, then an address dump,
-   each with a new sequence number, one at a time. Dump messages with any
-   other sequence number are stale and ignored. Each dump's records fill a
+   one at a time, each with the next sequence number of its socket
+   (5.8, point 6, item 10). Dump messages with any other sequence number
+   are stale and ignored. Each dump's records fill a
    fresh table; the live tables are not changed by a dump.
 3. Notifications received while a snapshot runs are applied to the live
    tables, exactly as at any other time (point 5). A link or address
@@ -333,16 +334,16 @@ any byte it covers is read, and every sum uses checked arithmetic.
    whole, before any of it is applied. It is accepted only when the
    datagram decodes whole, holds no `NLMSG_OVERRUN` (otherwise the bad
    message is a loss, point 6, which abandons the snapshot), and holds
-   exactly one `NLMSG_ERROR` of the barrier's sequence: error 0, echoing
-   an `NLMSG_NOOP`. Any other `NLMSG_ERROR` of that sequence in the
-   datagram, before or after an acknowledgement, fails the snapshot
-   (refused). Every record of the datagram is applied in order; at the
+   exactly one record of the barrier's sequence: an `NLMSG_ERROR` of
+   error 0, echoing an `NLMSG_NOOP`. Any other record of that sequence
+   in the datagram, whatever its type, before or after an
+   acknowledgement, fails the snapshot (refused; 5.8, point 6, item 6). Every record of the datagram is applied in order; at the
    acknowledgement, with the snapshot not dirty, the fresh tables replace
    the live ones, so later records of the datagram apply to them, and
    their moves are told unpublished; after the datagram's last record the
    generation moves (cause: snapshot) and is published. So
    the publication follows everything the notify socket received before
-   the dump ended, an overflow among them, on the one thread that reads
+   the dump ended, an overflow among them, on the one worker that reads
    that socket. This move is required: a change between the subscription
    and the end of the dump may already be in the fresh tables, so its
    notification, read afterwards, looks like a refresh.
@@ -369,38 +370,18 @@ any byte it covers is read, and every sum uses checked arithmetic.
    fresh tables after they were built. A resume is a loss too (changes
    seen by the network while the machine slept may not reach the kernel
    until later), but it leaves the notify socket's queue whole.
-7. **The driver** `[OWN]`. One thread receives on the notify socket and
-   makes it again after its losses (point 6). A second thread receives on
-   the request socket: it waits for the monitor to ask for a dump, sends
-   and receives without the lock, which it takes only to hand a datagram
-   over, and sends the barrier. Both sockets are held under the lock. **No
-   receive blocks for ever:** a stop, a loss that abandons a dump, and a
-   resume each send a **wake** (`NLMSG_NOOP` with `NLM_F_REQUEST |
-   NLM_F_ACK`, sequence 0, never used otherwise) to the socket of each
-   thread that must look again; the kernel's acknowledgement returns its
-   receive. A socket is replaced only under the lock, and a stop is
-   decided under the lock before the wakes go to the sockets then in
-   place, so no receive can start that a stop's wake misses; the stop's
-   wakes are sent even if a hook told of the stop unwinds. A wake whose
-   send fails, or whose acknowledgement the kernel drops, leaves that
-   receive blocked until the next datagram on its socket, and a barrier
-   whose acknowledgement is lost leaves the generation unavailable until
-   the next loss: closing these needs a deadline (section 13, Q6).
-   Dropping the handle stops the source and joins both threads; a hook on
-   one of the threads that drops it only asks for the stop (5.3,
-   point 3), which the monitor honours before publishing or applying
-   anything more, and both threads check for it each time they take the
-   lock after a receive; that thread then ends, without joining. This needs no call
-   beyond `linux-rtnetlink`'s; a `poll` with a wake descriptor or a
-   receive timeout would each need a new site of ADR 0005. A dump that does not end in order
-   (links, then addresses, then the barrier) may still be running in the
-   kernel on that socket, so the request socket is made again before the
-   next dump. When either thread ends, or the owner drops the handle, the
-   source stops (5.2, point 4).
+7. **The driver** `[OWN]` is 5.8's: two workers, each with one socket and
+   one wake, whose every wait is finite and whose every request has a
+   deadline. A dump that does not end in order (links, then addresses,
+   then the barrier) may still be running in the kernel on that socket, so
+   the request socket is made again before the next dump. When either
+   worker ends, or the owner drops the handle, the source stops (5.2,
+   point 4).
 8. **Where it lives** `[OWN]`, checked against ADR 0004, C4. The counter,
    the hooks, the decoder and the state machine are a new pure crate,
-   `ironafs-netgen` (no dependencies; its consumers, pure crates among
-   them, read the counter's type). The threads are in the driver
+   `ironafs-netgen` (its only dependency is `ironafs-time`, 5.8, point 1;
+   its consumers, pure crates among them, read the counter's type). The
+   workers are in the driver
    `ironafs-net`, which C4, point 3, gives the UDP driver; the monitor is
    the other network driver, and it uses only `ironafs-os`'s
    `linux-rtnetlink` site; this is a named departure from C4, point 3's
@@ -409,22 +390,16 @@ any byte it covers is read, and every sum uses checked arithmetic.
    by a consumer (5.3, point 2). There remains a window between the
    kernel's change and the monitor reading its notification, in which a
    reader still sees the old generation; it is a residual like C23,
-   point 4's, bounded by how fast the thread reads.
+   point 4's, bounded by how fast the notify worker reads.
 
 ### 5.8 Stop, wake and barrier model
 
-Status: designed, not yet built. This subsection is the design of the
-monitor's driver under ADR 0005, sheet 23, as amended on 2026-11-22
-(row 23: the bounded wait, the wake descriptor and non-blocking sends
-and receives). The current driver is the one 5.7, point 7 describes.
-When the driver is rebuilt to this design, this subsection replaces:
-5.3, point 3's sentence on a hook that drops the handle (by point 3
-below); 5.7, point 2's sequence numbers (by point 6, item 10); 5.7,
-point 4's rule for accepting the barrier (by point 6, item 6); 5.7,
-point 7's threads, wakes and residuals; 5.7, point 8's "no
-dependencies" (by point 1); section 6's sequence row; and section 13,
-Q6. The rest of 5.7 stands. Where a point applies sheet 23, it quotes
-the text it applies.
+Status: built, with the two durations of point 8 still provisional. This
+subsection is the design of the monitor's driver under ADR 0005, sheet
+23, as amended on 2026-11-22 (row 23: the bounded wait, the wake
+descriptor and non-blocking sends and receives). Where a point applies
+sheet 23, it quotes the text it applies. Point 12 lists where the code
+fills a gap in these points or differs from them.
 
 1. **The parts** `[OWN]`.
    - **Two workers,** each a thread of `ironafs-net` that owns one route
@@ -432,10 +407,9 @@ the text it applies.
      it again after its losses, and sends the barrier on it; the
      **request worker** sends the dumps on the request socket, receives
      their answers, and makes that socket again. A worker sends and
-     receives only on its own socket. The barrier moves from the request
-     worker (5.7, point 7) to the notify worker, because its answer
-     arrives on the notify socket and its deadline is the notify
-     worker's to watch.
+     receives only on its own socket. The barrier is the notify
+     worker's, because its answer arrives on the notify socket and its
+     deadline is that worker's to watch.
    - **Two wakes,** one per worker, each one `eventfd` of sheet 23 ("make
      a wake (one `eventfd`), signal it from any thread, and clear it").
      A worker's wake is made inside that worker's thread, at its start,
@@ -612,8 +586,7 @@ the text it applies.
      timeout even if its own wake cannot be signalled (sheet 23: "A
      failed signal or clear is fatal"; "consumers are invalidated at
      once and the source stops, with no fresh snapshot").
-   - **No netlink message ends a receive.** The netlink wake
-     (`NLMSG_NOOP` of sequence 0, 5.7, point 7) is removed: a receive
+   - **No netlink message ends a receive.** A receive
      never blocks (`MSG_DONTWAIT`), and a wait ends on its own wake or
      its timeout (sheet 23: "The wake replaces any netlink message sent
      only to end a receive").
@@ -832,7 +805,7 @@ the text it applies.
       counted: the loss is.
    8. **After an attempt ends.** A dump attempt that did not complete
       marks the request socket to be made again before the next dump
-      (5.7, point 7; step 2's order makes it so), so a reply to it can
+      (5.7, point 7; point 4, step 2's order makes it so), so a reply to it can
       arrive only on a socket no worker reads any more. A barrier
       attempt that did not complete leaves the notify socket in place: a
       late acknowledgement of it carries a sequence no live attempt on
@@ -938,8 +911,9 @@ the text it applies.
      all is UNVERIFIED (section 13, Q8).
 
 8. **Deadline durations,** named constants of `ironafs-netgen`
-   `[OWN]`, provisional until section 13, Q7, is measured, which is
-   before the attempts are coded:
+   `[OWN]`, provisional until section 13, Q7, is measured on every
+   supported kernel, which is before the change that builds them is
+   merged:
    - `DUMP_DEADLINE`, 10 seconds, for each link and address dump: from
      the request's registration to its `NLMSG_DONE`.
    - `BARRIER_DEADLINE`, 10 seconds, from the barrier's registration to
@@ -1182,6 +1156,30 @@ the text it applies.
     overflow test does, so no test writes a file at a path another
     user could predict.
 
+12. **As built** `[OWN]`: what the points above leave open, and the two
+    places where the code differs from them.
+    - **A failed send, or a request socket that cannot be made, waits
+      before the next try.** The worker goes on to its wait, for the
+      horizon, and any signal ends that wait. Without it, eight failures
+      in one instant (no buffer space, no descriptor left) would stop the
+      source. A request socket that cannot be made counts as one failed
+      snapshot; a notify socket that cannot be made again stops the
+      source (section 7).
+    - **A socket marked to be made again is not received on** once an
+      expiry in step 7 marks it, unless a flag is pending, which its
+      receive must resolve.
+    - **A replaced socket is closed after the lock is released,** as
+      every other call on a descriptor is made without it.
+    - **The wakes' signal sides are beside the locked state, not in it**
+      (point 1 puts them in it): each is set once, before "start", and is
+      only ever used without the lock.
+    - **The check that a wake's owner side is not `Send`** (test 18) is a
+      unit test that does not compile if it becomes `Send`, in place of a
+      compile-fail doc-test, which could not name a private type.
+    - **Test 21** drives the resume input's lock hold itself: through the
+      public handle a resume borrows the handle, so no hook of that
+      resume can drop it.
+
 ## 6. Arithmetic
 
 | Sum | Bound | At overflow |
@@ -1191,7 +1189,9 @@ the text it applies.
 | attribute start + 4, + attribute length | ≤ body length | checked; malformed |
 | attribute length rounded up to 4 | ≤ 65,535 + 3 | checked; the body ends |
 | counter + 1 | < `2^64 - 1` | exhaustion; stopped (5.2, point 3) |
-| sequence number + 1 | wraps (`u32`), skipping 0 | wrapping is allowed: stale replies are told apart by equality with the current dump only; 0 is the wake's (5.7, point 7), so no dump or barrier uses it |
+| a socket's sequence number + 1 | ≤ `u32::MAX` | checked; that socket issues nothing more and is made again (5.8, point 6, item 10) |
+| socket instance + 1, attempt id + 1 | ≤ `u64::MAX` | checked; stopped |
+| a deadline: awake time + duration | ≤ `2^64 - 1` ns | checked; nothing is registered (5.8, point 6, item 2) |
 | failed snapshots in a row + 1 | ≤ 8 | stopped (5.5, point 4) |
 
 ## 7. Errors and failure
@@ -1206,11 +1206,16 @@ the text it applies.
 | any other failed receive on the notify socket | move (failed); the notify socket is made again (joined before use), then a fresh snapshot; if it cannot be made, stopped |
 | a link or address notification while a snapshot runs | the snapshot is dirty: taken again when its barrier comes back, never published; not a failed snapshot, and no move beyond the change's own |
 | dump truncated, malformed, interrupted (`NLM_F_DUMP_INTR`), answered with `NLMSG_ERROR` of its sequence or `NLMSG_DONE` of a negative status, holding `NLMSG_OVERRUN` of any sequence, or holding anything of its sequence after its terminator | move (the cause); the snapshot restarts; 8 in a row: stopped. A dump datagram is checked whole before any of it is applied, so `NLMSG_DONE` never completes a snapshot ahead of bad bytes, and nothing after the link dump's terminator is applied to the address dump, whose request is not yet sent |
-| the barrier answered, in one datagram, with an `NLMSG_ERROR` other than error 0 echoing `NLMSG_NOOP`, or more than once; from the rebuild of 5.8, any datagram that holds a record of the live barrier's sequence but not exactly one, that one the acknowledgement (5.8, point 6, item 6), whatever the order of its records; a datagram with no record of that sequence takes the notification path | move (refused), after the datagram's records are applied; the snapshot restarts; counted as a failed snapshot |
-| request socket send or receive failure | as a failed dump |
+| the barrier answered, in one datagram, with an `NLMSG_ERROR` other than error 0 echoing `NLMSG_NOOP`, or with any other or further record of the barrier's sequence, whatever its type and the order (5.8, point 6, item 6); a datagram with no record of that sequence takes the notification path | move (refused), after the datagram's records are applied; the snapshot restarts; counted as a failed snapshot |
+| request socket send or receive failure, with a dump outstanding | as a failed dump |
+| request socket receive failure, with none outstanding | move (the cause), not counted; the socket is made again, then a fresh snapshot (5.8, point 7) |
+| a dump or a barrier not answered within its deadline, or a clock that fails meanwhile | as a failed dump (5.8, point 6) |
+| a failed wait | move (failed); that socket is made again, then a fresh snapshot; counted as a failed snapshot once (5.8, point 7) |
+| `POLLERR` or `POLLHUP` that the next receive does not explain | as a failed receive on that socket (5.8, point 7) |
+| a wake that cannot be signalled or cleared | stopped (5.8, point 3) |
 | resume | move (resumed); fresh snapshot |
-| counter exhausted, the handle dropped, or a monitor thread ended | stopped: reads fail, every hook told |
-| the handle dropped by a hook on one of the monitor's threads | stopped once that move is told to every consumer, before it is published or another record is applied; that thread ends |
+| counter exhausted, the handle dropped, or a worker ended | stopped: reads fail, every hook told |
+| the handle dropped by a hook | stopped once that move is told to every consumer, before it is published or another record is applied; both workers end |
 | a hook panicked | halted: reads fail, no hook called again |
 | any loss, until the fresh snapshot completes | reads fail (5.2, point 1) |
 
@@ -1261,9 +1266,14 @@ Not applicable: the monitor talks only to the local kernel.
    runners): an address, a route and a policy rule changed, each moving the
    generation; an overflow, followed by a snapshot; a nexthop seen on the
    notify socket; an address dump of every family returning addresses.
-5. A fuzz target for the decoder waits on the fuzzing engine's decision
-   (coding standards rule 21); until then the seeded sweep stands in
-   (section 13, Q2).
+5. The fuzz target `ironafs-netgen_received` hands arbitrary bytes, up to
+   the receive buffer's 65,536, to a started source as one datagram in
+   each state it can arrive in: idle, and waiting for the barrier, the
+   link dump and the address dump. It checks that nothing panics, that the
+   same bytes do the same twice, that nothing is readable after a loss,
+   and that only the barrier's acknowledgement publishes a snapshot. Its
+   seeds are replayed by the ordinary tests.
+6. The driver, over a scripted site and a test clock: 5.8, point 11.
 
 ## 11. Revisit if
 
@@ -1287,35 +1297,28 @@ Not applicable: the monitor talks only to the local kernel.
 - **Q1. The route answer** (`docs/specs/dns-client.md`, section 13, Q4):
   through which interface the route toward an address leaves, asked with
   an `RTM_GETROUTE` request on the request socket. Later part of #97.
-- **Q2. The fuzz target**, once the fuzzing engine's binding is decided.
+- **Q2.** Closed: the fuzz target is section 10, point 5's.
 - **Q3. Resume detection**: who calls the resume input (the daemon's
   clock-pair check, ADR 0004 C37, point 4).
 - **Q4. The crate row**: C4, point 1's table gains `ironafs-netgen`, and
   point 3's `ironafs-net` row gains the monitor. Decided: the amendment of
   C4 (Working) is written with the M2a amendments (#53), a cross-PR item;
   until then the monitor's place in `ironafs-net` is a named departure
-  (5.7, point 8). The rebuild of 5.8 adds two edges to that amendment:
-  `ironafs-netgen` depends on `ironafs-time`, its only dependency (in
-  place of "no dependencies"), which `check-deps` must permit as that
-  one edge; and `ironafs-net` depends on `ironafs-time`, which
-  `check-deps` permits already (5.8, point 1).
+  (5.7, point 8). 5.8, point 1, adds two edges to that amendment:
+  `ironafs-netgen` depends on `ironafs-time` and on nothing else, which
+  `check-deps` enforces; and `ironafs-net` depends on `ironafs-time`.
 - **Q5. The nexthop bit on a kernel before 5.3**: whether binding with an
   unknown group bit succeeds. A measurement on a running kernel before
   5.3, without the nexthop backport, settles it; its venue is named with
   the kernel's version when it is made (5.8, point 9). The oldest
   supported kernel, if it is not that kernel, is measured separately
   (5.1, point 3).
-- **Q6. Wakes and the barrier without a deadline** (5.7, point 7): a wake
-  whose send fails or whose acknowledgement is dropped, and a barrier
-  whose acknowledgement is lost, have no retry. Retrying needs a deadline
-  through the clock seam (coding standards rule 7) and a way to end a
-  blocked receive when it passes (a receive timeout or a `poll` with a
-  wake descriptor, each a new site of ADR 0005). Until then these stay
-  residuals.
+- **Q6.** Closed: every wait is finite and every request has a deadline
+  (5.8, points 5 and 6).
 - **Q7. The deadline durations** (5.8, point 8): `DUMP_DEADLINE` and
-  `BARRIER_DEADLINE` are provisional. The measurement that settles them
-  is made before the attempts are coded, as sheet 23 requires ("settled
-  there before code"): on each supported kernel (the Arm64 guest
+  `BARRIER_DEADLINE` are provisional. Sheet 23 wants them "settled
+  there before code"; the code exists with the provisional values, and
+  is not merged before the measurement settles them: on each supported kernel (the Arm64 guest
   and the hosted Ubuntu runners, and the oldest supported kernel), in a
   network namespace holding the caps' worst case (1,024 links and 4,096
   addresses, 5.5, point 3), the time from registration to `NLMSG_DONE`
@@ -1357,13 +1360,42 @@ Not applicable: the monitor talks only to the local kernel.
   evidence for that time, recorded here, and feeds row 23's own
   qualification.
 
+- **Q10. The sequence of a notification** (5.8, point 6, item 6): whether
+  a notification the kernel sends to the notify socket's groups carries
+  the sequence of the request that caused it, in place of 0. If it does,
+  a change another process makes can carry the live barrier's sequence by
+  chance (each socket's sequences start at 1), and the rule that any
+  other record of that sequence refuses the barrier then fails that
+  snapshot. That fails closed, but eight in a row stop the source, which
+  section 8 does not allow for. The measurement: on each supported
+  kernel, in a network namespace, a request with a known sequence and
+  `NLM_F_ACK` that adds an address, and the sequence and port of the
+  notification it causes, read from a second socket. If the sequence is
+  the request's, the rule needs a second test, such as the header's port
+  being this socket's own.
+
 ### 13.1 Measurements
 
 Made with the ignored tests of
 `crates/ironafs-os/src/linux_rtnetlink/tests/kernel/measure.rs`, through
-row 23's site alone, each as root in a network namespace of its own; the
-manually dispatched workflow `.github/workflows/measure.yml` runs the
-same tests on the hosted runners. Times are from the awake clock; "max"
+row 23's site alone, each as root in a network namespace of its own.
+On the hosted runners the same tests need a manually dispatched
+workflow, which the repository's workflow policy has still to admit.
+From the repository's root:
+
+```sh
+unshare --net -- cargo test -p ironafs-os --lib --locked -- \
+  --ignored --exact --nocapture --test-threads 1 \
+  linux_rtnetlink::tests::kernel::measure::<test>
+```
+
+| Question | Test | Settings |
+|---|---|---|
+| Q5 | `q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind` | none |
+| Q7, Q9 | `q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case` | `IRONAFS_MEASURE_ROUNDS=1000`; `IRONAFS_MEASURE_CHURN` unset, for both modes |
+| Q8 | `q8_every_report_is_explained_by_its_receive_over_overflows_and_churn` | `IRONAFS_MEASURE_SECONDS=3600` |
+
+Times are from the awake clock; "max"
 is the longest of all rounds. EXECUTED 2026-11-24 unless marked pending.
 
 **Venues.**
@@ -1384,7 +1416,7 @@ is the longest of all rounds. EXECUTED 2026-11-24 unless marked pending.
 - **Hosted Ubuntu runners (24.04 and 26.04, x86_64 and Arm64):** the
   only Linux rows of the supported matrix (ADR 0004, L37, point 1; L38
   has none), so Ubuntu 24.04's is the oldest supported kernel: pending
-  the workflow's dispatch. The oldest candidate, RHEL 7.9's
+  such a workflow. The oldest candidate, RHEL 7.9's
   `3.10.0-1160` series (L39, point 3), is x86_64 only and was not
   measured: no x86_64 guest runs here.
 
@@ -1419,10 +1451,11 @@ seconds is a failed round.
   failed round). Under route churn 409 rounds failed: in 412 rounds the
   socket overflowed, the churn adding notifications faster than the
   backlog was drained, and an overflow drops queued messages, the
-  acknowledgement among them. The harness counts overflows and failures
-  per run, not per round, so that each failed round overflowed is a lead,
-  not yet shown; until it is, the duration does not stand under churn by
-  this question's rule. An overflow is a loss to the monitor either way
+  acknowledgement among them. That run counted overflows and failures per
+  run, not per round, so that each failed round overflowed is a lead, not
+  yet shown; the harness now prints each round with its own overflow, and
+  until a run shows it, the duration does not stand under churn by this
+  question's rule. An overflow is a loss to the monitor either way
   (5.5, point 1), so no longer deadline would let such a barrier publish.
 
 **Q8. Error and hangup without a cause.** On `7.1.4-200.fc44.aarch64`,
