@@ -33,7 +33,8 @@ use std::time::Duration;
 use super::super::super::{RouteSocket, Wake};
 use super::{
     AF_INET, AF_INET6, HEADER, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR, RTM_GETADDR, RTM_GETLINK,
-    RTM_NEWADDR, RTM_NEWLINK, RTM_NEWROUTE, RTM_NEWRULE, dump, events, ip, messages, now, object,
+    RTM_NEWADDR, RTM_NEWLINK, RTM_NEWROUTE, RTM_NEWRULE, batch, dump, events, ip, messages, now,
+    object,
 };
 use crate::dump::harness::Command;
 use crate::route::{Ready, Receipt, RouteError, Waited};
@@ -80,22 +81,6 @@ fn setting(name: &str, default: u64, max: u64) -> u64 {
         Err(std::env::VarError::NotPresent) => default,
         Err(error) => panic!("cannot read {name}: {error}"),
     }
-}
-
-/// Runs `lines` through `ip -batch -`, which must succeed.
-fn batch(lines: &str) {
-    let mut child = Command::new("ip")
-        .args(["-batch", "-"])
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(lines.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success(), "ip -batch -");
 }
 
 /// A request of `kind` with sequence `sequence` and `flags`.

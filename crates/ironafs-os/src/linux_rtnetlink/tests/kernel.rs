@@ -36,6 +36,7 @@
 
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
 
@@ -265,6 +266,23 @@ fn nexthop(kind: u16, id: u32) -> Event {
     }
 }
 
+/// Runs `lines` through `ip -batch -`, which must succeed: on standard
+/// input, so no file another user could have prepared is read.
+fn batch(lines: &str) {
+    let mut child = Command::new("ip")
+        .args(["-batch", "-"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(lines.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "ip -batch -");
+}
+
 /// Runs `ip` with `arguments`, which must succeed.
 fn ip(arguments: &str) {
     let status = Command::new("ip")
@@ -481,8 +499,6 @@ fn a_nexthop_object_added_and_removed_is_seen_on_the_notify_socket() {
 fn a_burst_the_socket_does_not_read_is_an_overflow() {
     ip("link set lo up");
     let socket = RouteSocket::notify().unwrap();
-    // The batch goes to `ip -batch -` on its standard input: no file, so
-    // no path another user could have prepared.
     let mut lines = String::new();
     for index in 0..4000 {
         writeln!(lines, "address add 2001:db8:9::{index:x}/128 dev lo").unwrap();
@@ -490,18 +506,7 @@ fn a_burst_the_socket_does_not_read_is_an_overflow() {
     for index in 0..4000 {
         writeln!(lines, "address del 2001:db8:9::{index:x}/128 dev lo").unwrap();
     }
-    let mut child = Command::new("ip")
-        .args(["-batch", "-"])
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(lines.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success(), "ip -batch -");
+    batch(&lines);
     // The writer has exited, so every notification of the burst is queued
     // or dropped: the wait reports the socket at once, and a drain that
     // finds nothing queued before the overflow error has missed it.
