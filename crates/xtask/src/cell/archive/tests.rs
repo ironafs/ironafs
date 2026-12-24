@@ -19,18 +19,18 @@ use super::{
     parse_measured, prepare, sources,
 };
 use crate::cell::Failure;
-use crate::cell::ca::CaError;
+use crate::cell::ca::{self, CaError};
 use crate::cell::definition::{Arch, Definition, Digest, parse};
 use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
 use crate::cell::machine::tests::{BOOT, boot};
 use crate::cell::owned::{self, tests::created};
 use crate::cell::runtime::tests::{
-    FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir, script_full_teardown,
-    short_pins,
+    FakeRun, add_key_file, add_keys, committed_definition, failed, names, no_such_image, ok, os,
+    prior_state, run_dir, script_full_teardown, short_pins,
 };
 use crate::cell::runtime::{Ran, Step};
-use crate::cell::state::{Object, RunDir, State, Unknown, down, teardown};
+use crate::cell::state::{RunDir, State, Unknown, down, teardown};
 use crate::files::tests::{Call, Fault, Faults};
 
 /// The steps [`prepare`] runs once the builder has started, in order.
@@ -50,6 +50,17 @@ pub(in crate::cell) const TRUST_STEPS: [&str; 15] = [
     "measure release",
     "read index",
     "measure index",
+];
+
+/// The options that give apt the run-local bundle, for the snapshot's host
+/// only, with peer and host verification on.
+pub(in crate::cell) const APT_OPTIONS: [&str; 6] = [
+    "-o",
+    "Acquire::https::snapshot.debian.org::CaInfo=/run/ironafs-cell-trust/ca.pem",
+    "-o",
+    "Acquire::https::snapshot.debian.org::Verify-Peer=true",
+    "-o",
+    "Acquire::https::snapshot.debian.org::Verify-Host=true",
 ];
 
 /// Part of the pinned image's `apt-config dump`, as it prints it.
@@ -432,8 +443,8 @@ fn present() -> Ran {
 /// A run directory under a fresh target, holding a key file.
 fn keyed_run_dir(name: &str) -> (PathBuf, RunDir) {
     let (target, dir) = run_dir("archive", name);
-    fs::create_dir(dir.root.join("keys")).unwrap();
-    fs::write(dir.root.join("keys").join("rxkad.keytab"), b"key").unwrap();
+    add_keys(&dir);
+    add_key_file(&dir);
     (target, dir)
 }
 
@@ -836,10 +847,11 @@ fn prepare_with(name: &str, results: Vec<(&'static str, Ran)>) -> (FakeRun, Resu
     (run, prepared)
 }
 
-/// The steps run after `last`, which must have run.
+/// Requires the last of `steps` to be the one called `last`.
 #[track_caller]
-pub(in crate::cell) fn stopped_after(run: &FakeRun, last: &str) {
-    assert_eq!(run.names().last(), Some(&last), "{:?}", run.names());
+pub(in crate::cell) fn stopped_after(steps: &[Step], last: &str) {
+    let names = names(steps);
+    assert_eq!(names.last(), Some(&last), "{names:?}");
 }
 
 #[test]
@@ -995,7 +1007,7 @@ fn prepare_with_another_source_stops_before_any_fetch() {
             "extra.sources".to_owned()
         ]))
     );
-    stopped_after(&run, "list sources");
+    stopped_after(&run.steps, "list sources");
 }
 
 #[test]
@@ -1154,7 +1166,7 @@ fn prepare_config_probe_printing_on_stderr_stops_before_any_fetch() {
                 .to_owned()
         })
     );
-    stopped_after(&run, "apt-config dump");
+    stopped_after(&run.steps, "apt-config dump");
 }
 
 #[test]
@@ -1189,7 +1201,7 @@ fn prepare_with_weakened_apt_config_stops_before_any_fetch() {
         prepared,
         Err(Failure::AptConfig("Acquire::https::Verify-Peer".to_owned()))
     );
-    stopped_after(&run, "apt-config dump");
+    stopped_after(&run.steps, "apt-config dump");
 }
 
 #[test]
@@ -1207,7 +1219,7 @@ fn prepare_unreadable_apt_config_names_the_dump_step() {
             line: DUMP.lines().count() + 1,
         })
     );
-    stopped_after(&run, "apt-config dump");
+    stopped_after(&run.steps, "apt-config dump");
 }
 
 #[test]
@@ -1218,10 +1230,15 @@ fn prepare_fetches_the_pinned_ca_package_without_trusting_the_transport() {
     );
 
     assert_eq!(prepared, Ok(()));
-    let fetch = run.step("fetch ca package");
     assert_eq!(
-        fetch.args[fetch.args.len() - 4..],
+        run.step("fetch ca package").args,
         os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            ca::FETCH,
+            "sh",
             "snapshot.debian.org",
             "https://snapshot.debian.org/archive/debian/20261120T023438Z/pool/main/c/\
              ca-certificates/ca-certificates_20250419_all.deb",
@@ -1274,7 +1291,7 @@ fn prepare_staged_ca_download_holding_another_file_is_refused() {
             files: vec!["ca.deb".to_owned(), ".planted".to_owned()]
         }))
     );
-    stopped_after(&run, "measure ca package");
+    stopped_after(&run.steps, "measure ca package");
 }
 
 #[test]
@@ -1328,7 +1345,7 @@ fn prepare_ca_download_holding_a_link_or_special_file_is_refused_before_measurin
             "/var/cache/ironafs-cell-ca/ca.deb".to_owned()
         ]))
     );
-    stopped_after(&run, "stage ca package");
+    stopped_after(&run.steps, "stage ca package");
 }
 
 #[test]
@@ -1362,7 +1379,7 @@ fn prepare_ca_fetch_warning_is_refused() {
             line: "W: Download is performed unsandboxed as root".to_owned()
         })
     );
-    stopped_after(&run, "fetch ca package");
+    stopped_after(&run.steps, "fetch ca package");
 }
 
 #[test]
@@ -1386,7 +1403,7 @@ fn prepare_ca_package_other_than_pinned_is_refused_before_extraction() {
                 found: (size, sha256),
             }))
         );
-        stopped_after(&run, "measure ca package");
+        stopped_after(&run.steps, "measure ca package");
     }
 }
 
@@ -1407,7 +1424,7 @@ fn prepare_ca_members_other_than_pinned_are_refused_before_the_bundle() {
             extra: vec!["mozilla/Planted_Root.crt".to_owned()],
         }))
     );
-    stopped_after(&run, "list ca members");
+    stopped_after(&run.steps, "list ca members");
 }
 
 #[test]
@@ -1418,9 +1435,25 @@ fn prepare_builds_the_bundle_from_the_pinned_members_in_order() {
         trust_results(&fixture_definition(), Arch::Amd64),
     );
 
-    let build = run.step("build ca bundle");
-    let members: Vec<OsString> = definition.ca.members.iter().map(OsString::from).collect();
-    assert_eq!(build.args[build.args.len() - members.len()..], members);
+    assert_eq!(
+        run.step("list ca members").args,
+        os(&["exec", BUILDER, "sh", "-c", ca::LIST])
+    );
+    let mut build = os(&["exec", BUILDER, "sh", "-c", ca::BUILD, "sh"]);
+    build.extend(definition.ca.members.iter().map(OsString::from));
+    assert_eq!(run.step("build ca bundle").args, build);
+    assert_eq!(
+        run.step("measure ca bundle").args,
+        os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            super::MEASURE,
+            "sh",
+            "/run/ironafs-cell-trust/ca.pem",
+        ])
+    );
 }
 
 #[test]
@@ -1442,7 +1475,7 @@ fn prepare_bundle_with_other_digest_is_refused_before_the_update() {
             found: Digest([7; 32]),
         }))
     );
-    stopped_after(&run, "measure ca bundle");
+    stopped_after(&run.steps, "measure ca bundle");
 }
 
 #[test]
@@ -1453,22 +1486,10 @@ fn prepare_gives_the_bundle_to_apt_for_the_snapshot_host_only() {
     );
 
     let update = run.step("apt-get update");
+    let limited = ["exec", BUILDER, "prlimit", "--fsize=268435456", "apt-get"];
     assert_eq!(
         update.args,
-        os(&[
-            "exec",
-            BUILDER,
-            "prlimit",
-            "--fsize=268435456",
-            "apt-get",
-            "-o",
-            "Acquire::https::snapshot.debian.org::CaInfo=/run/ironafs-cell-trust/ca.pem",
-            "-o",
-            "Acquire::https::snapshot.debian.org::Verify-Peer=true",
-            "-o",
-            "Acquire::https::snapshot.debian.org::Verify-Host=true",
-            "update",
-        ])
+        os(&[&limited[..], &APT_OPTIONS, &["update"]].concat())
     );
 }
 
@@ -1529,19 +1550,17 @@ fn prepare_release_without_a_signer_is_refused_before_reading_it() {
     let (run, prepared) = prepare_with("no-signer", trust_with("verify release", ok(RELEASE_TEXT)));
 
     assert_eq!(prepared, Err(Failure::Index(IndexError::NoSigner)));
-    stopped_after(&run, "verify release");
+    stopped_after(&run.steps, "verify release");
 }
 
 #[test]
 fn prepare_release_with_a_diagnostic_beside_its_signers_is_refused() {
-    let ran = Ran {
-        stderr: [SIGNERS, b"warning: weak hash\n"].concat(),
-        ..ok(RELEASE_TEXT)
-    };
+    let mut ran = verified(RELEASE_TEXT);
+    ran.stderr.extend(b"warning: weak hash\n");
     let (run, prepared) = prepare_with("signer-noise", trust_with("verify release", ran));
 
     assert_eq!(prepared, Err(Failure::Index(IndexError::NoSigner)));
-    stopped_after(&run, "verify release");
+    stopped_after(&run.steps, "verify release");
 }
 
 #[test]
@@ -1562,7 +1581,7 @@ fn prepare_release_sqv_refuses_is_a_failed_step() {
             detail: "Error: No acceptable signatures found".to_owned(),
         })
     );
-    stopped_after(&run, "verify release");
+    stopped_after(&run.steps, "verify release");
 }
 
 #[test]
@@ -1591,20 +1610,28 @@ fn prepare_reads_the_release_sqv_verified_and_the_index_once() {
     assert_eq!(verify.limit, super::RELEASE_LIMIT);
     // What is measured is the output of the verifying step and of the one
     // read of the index, byte for byte.
-    assert_eq!(
-        run.step("measure release").stdin.as_deref(),
-        Some(RELEASE_TEXT)
-    );
+    for (step, bytes) in [
+        ("measure release", RELEASE_TEXT),
+        ("measure index", AMD64_PACKAGES.as_bytes()),
+    ] {
+        let measure = run.step(step);
+        assert_eq!(measure.args, ["exec", "-i", BUILDER, "sha256sum"], "{step}");
+        assert_eq!(measure.stdin.as_deref(), Some(bytes), "{step}");
+    }
     let read = run.step("read index");
     assert_eq!(
-        read.args.last().unwrap(),
-        "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_main_binary-amd64_Packages"
+        read.args,
+        os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            super::READ_INDEX,
+            "sh",
+            "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_main_binary-amd64_Packages",
+        ])
     );
     assert_eq!(read.limit, AMD64_PACKAGES.len());
-    assert_eq!(
-        run.step("measure index").stdin.as_deref(),
-        Some(AMD64_PACKAGES.as_bytes())
-    );
 }
 
 #[test]
@@ -1640,7 +1667,7 @@ fn prepare_release_other_than_pinned_is_refused_before_it_is_read() {
             .unwrap(),
         }))
     );
-    stopped_after(&run, "measure release");
+    stopped_after(&run.steps, "measure release");
 }
 
 #[test]
@@ -1659,7 +1686,7 @@ fn prepare_release_changed_by_a_byte_is_refused() {
             found: Digest::parse_hex(UNKNOWN).unwrap(),
         }))
     );
-    stopped_after(&run, "measure release");
+    stopped_after(&run.steps, "measure release");
 }
 
 /// [`trust_with`] `release` verified and measured as the pinned release,
@@ -1687,7 +1714,7 @@ fn prepare_release_without_an_index_entry_is_refused() {
             count: 0
         }))
     );
-    stopped_after(&run, "measure release");
+    stopped_after(&run.steps, "measure release");
 }
 
 #[test]
@@ -1706,7 +1733,7 @@ fn prepare_signed_index_size_over_the_hard_limit_is_refused_before_reading() {
             limit: super::INDEX_LIMIT as u64,
         }))
     );
-    stopped_after(&run, "measure release");
+    stopped_after(&run.steps, "measure release");
 }
 
 #[test]
@@ -1749,7 +1776,7 @@ fn prepare_index_other_than_signed_is_refused_before_it_is_parsed() {
                 found,
             }))
         );
-        stopped_after(&run, "measure index");
+        stopped_after(&run.steps, "measure index");
     }
 }
 
@@ -1768,7 +1795,7 @@ fn prepare_index_longer_than_signed_is_stopped_at_its_size() {
             limit: AMD64_PACKAGES.len(),
         })
     );
-    stopped_after(&run, "read index");
+    stopped_after(&run.steps, "read index");
 }
 
 #[test]
@@ -2009,10 +2036,11 @@ fn accepted_dump(source: &mut Source) -> Vec<String> {
     shuffled(source, lines)
 }
 
-pub(in crate::cell) fn dump_text(lines: &[String]) -> String {
+/// The text of `lines`, each ended by a line end.
+pub(in crate::cell) fn dump_text(lines: impl IntoIterator<Item: AsRef<str>>) -> String {
     lines
-        .iter()
-        .fold(String::new(), |text, line| text + line + "\n")
+        .into_iter()
+        .fold(String::new(), |text, line| text + line.as_ref() + "\n")
 }
 
 /// Checks the property `name`: `parse` refuses a text of `good` lines, and
@@ -2200,7 +2228,7 @@ fn check_apt_config_any_text_gives_an_answer_not_a_panic() {
         .require_label("bytes added", 64)
         .check(
             |source| {
-                let mut text = dump_text(&accepted_dump(source)).into_bytes();
+                let mut text = dump_text(accepted_dump(source)).into_bytes();
                 let changes = source.usize_in(0..=4);
                 if changes > 0 {
                     source.mark_label("bytes changed");
@@ -2507,13 +2535,7 @@ fn prior_text() -> String {
 /// recorded through `faults` as its first two writes.
 fn prior_through(name: &str, faults: &Faults) -> (PathBuf, RunDir, State<Faults>) {
     let (target, dir) = keyed_run_dir(name);
-    let mut state = State::with_staging(faults.clone());
-    state
-        .record(&dir, Object::Container("earlier".to_owned()))
-        .unwrap();
-    state
-        .record(&dir, Object::Pulled(OTHER.to_owned()))
-        .unwrap();
+    let state = prior_state(&dir, faults, "earlier", OTHER);
     (target, dir, state)
 }
 

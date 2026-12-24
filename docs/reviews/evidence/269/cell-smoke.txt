@@ -1,0 +1,644 @@
+SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Runs of `cell smoke` at commit c56ab950: the clean run through Cargo, the
+others by starting the built program. Entries copied by a script from the
+complete record; README.md beside this file says what was left out. Times of
+day were replaced: a step's times are seconds since the first line of that
+run's record, and <START> and <TIME> stand for the others. Blanks at line ends
+are gone. The ids, names and addresses of the containers and networks, and the
+ids of the images built during the runs, belonged to a machine that no longer
+exists.
+
+##### refused: no mark
+=== unmarked-before
+containers
+end containers
+networks
+279234477fef445bc2e2996efe34a185dbac4c0b73e7fb2b54ff33e35d91305e none null
+94693ea4f70d0d75fb696622145a15152b43ff3c1ca6a0e2ab754138cb4bc182 host host
+b2405c300acbef70163b51fdba38416c46efb907b4dcdb3dbc8448e395b5c0b8 bridge bridge
+end networks
+images
+end images
+unmarked exit 1
+=== unmarked-after
+containers
+end containers
+networks
+279234477fef445bc2e2996efe34a185dbac4c0b73e7fb2b54ff33e35d91305e none null
+94693ea4f70d0d75fb696622145a15152b43ff3c1ca6a0e2ab754138cb4bc182 host host
+b2405c300acbef70163b51fdba38416c46efb907b4dcdb3dbc8448e395b5c0b8 bridge bridge
+end networks
+images
+end images
+unmarked refusal matched, zero intercepted calls
+error output:
+xtask: cell: this machine is not marked for the cell: /run/ironafs-cell-machine does not exist; on a linux virtual machine that holds nothing of value and is destroyed afterwards, root writes the contents of /proc/sys/kernel/random/boot_id to it
+
+##### clean run: the lists around it
+=== clean-before
+containers
+end containers
+networks
+279234477fef445bc2e2996efe34a185dbac4c0b73e7fb2b54ff33e35d91305e none null
+94693ea4f70d0d75fb696622145a15152b43ff3c1ca6a0e2ab754138cb4bc182 host host
+b2405c300acbef70163b51fdba38416c46efb907b4dcdb3dbc8448e395b5c0b8 bridge bridge
+end networks
+images
+end images
+clean exit 0
+=== clean-after
+containers
+end containers
+networks
+279234477fef445bc2e2996efe34a185dbac4c0b73e7fb2b54ff33e35d91305e none null
+94693ea4f70d0d75fb696622145a15152b43ff3c1ca6a0e2ab754138cb4bc182 host host
+b2405c300acbef70163b51fdba38416c46efb907b4dcdb3dbc8448e395b5c0b8 bridge bridge
+end networks
+images
+sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 debian <none> sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+end images
+
+##### clean run: its complete record
+date: 2026-12-23, time <START>
+source revision: c56ab950a6c1d7aa75ea16734dfba1d38ce66f26
+pin file's sha256: 67efd2912e70f97aff94cf491e421f96d66e62aa6af549253950f06cda2a392b
+base image: docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+snapshot: 20261120T023438Z
+machine: Ubuntu 24.04.5 LTS, kernel 6.8.0-155-generic, x86_64
+engine version: 29.1.3
+step inspect base image
+  0.060 s to 0.076 s: exit 1
+step pull image
+  0.077 s to 6.686 s: exit 0
+step start builder
+  6.688 s to 6.967 s: exit 0
+step builder's boot id
+  6.968 s to 7.040 s: exit 0
+step write sources
+  7.042 s to 7.105 s: exit 0
+step list sources
+  7.106 s to 7.166 s: exit 0
+step apt-config dump
+  7.167 s to 7.230 s: exit 0
+step fetch ca package
+  7.232 s to 7.504 s: exit 0
+step stage ca package
+  7.505 s to 7.568 s: exit 0
+step measure ca package
+  7.569 s to 7.630 s: exit 0
+step list ca members
+  7.631 s to 7.694 s: exit 0
+step build ca bundle
+  7.695 s to 8.828 s: exit 0
+step measure ca bundle
+  8.829 s to 8.897 s: exit 0
+step apt-get update
+  8.899 s to 10.404 s: exit 0
+step verify release
+  10.406 s to 10.469 s: exit 0
+step measure release
+  10.471 s to 10.525 s: exit 0
+step read index
+  10.529 s to 10.712 s: exit 0
+step measure index
+  10.748 s to 10.999 s: exit 0
+step list base packages
+  12.449 s to 12.508 s: exit 0
+step apt-get download
+  12.510 s to 31.404 s: exit 0
+step stage packages
+  31.406 s to 31.552 s: exit 0
+step measure packages
+  31.553 s to 31.798 s: exit 0
+step remove sources
+  31.803 s to 31.886 s: exit 0
+step list sources after removal
+  31.887 s to 31.942 s: exit 0
+step dpkg -i
+  31.946 s to 34.913 s: exit 0
+step check removed
+  34.914 s to 34.968 s: exit 0
+step apt-config dump after install
+  34.970 s to 35.029 s: exit 0
+step list sources before commit
+  35.031 s to 35.098 s: exit 0
+step stop builder
+  35.099 s to 40.304 s: exit 0
+step builder's state
+  40.306 s to 40.322 s: exit 0
+step commit image
+  40.324 s to 44.026 s: exit 0
+step image's label
+  44.028 s to 44.051 s: exit 0
+step start check
+  44.052 s to 44.276 s: exit 0
+step list installed packages
+  44.277 s to 44.344 s: exit 0
+package: krb5-config 2.7 all sha256:b6470221ab266cd2a30f36b1d542a40847383cc74be35405257bbb714faf5edc
+package: perl-modules-5.40 5.40.1-6+deb13u1 all sha256:4c46cdd8f3135aa1c95f07e817f8e5d9be590687441ac1c27e3a8c49400f35ce
+package: bind9-host 1:9.20.26-1~deb13u1 amd64 sha256:776f45ba445ea865d914ebd7ea8d1d9c43cc57f4471a18a7b1703522dde31f40
+package: bind9-libs 1:9.20.26-1~deb13u1 amd64 sha256:989f407ea08bc6e42fd891c607f2403bc8279c58fbf5b489244328d985ef8190
+package: krb5-admin-server 1.21.3-5+deb13u1 amd64 sha256:40a6668be1d7de8b45305ac0f3568ae9f1ed9520ce457ff00b0a5fac77ffd1d6
+package: krb5-kdc 1.21.3-5+deb13u1 amd64 sha256:5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1
+package: krb5-user 1.21.3-5+deb13u1 amd64 sha256:dedac19418718f9db1a951be2967e77410f17898c0300b5c341bb37b841de72b
+package: libasn1-8t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 amd64 sha256:2c6cb78033242172c5bc45527a2e4777544f18c346c1a486c60a17cafaa084f1
+package: libcom-err2 1.47.2-3+b12 amd64 sha256:bd43e020b8fed399db3eebf098111f10fba4c436fff99ccad72cc7e27c9764ec
+package: libev4t64 1:4.33-2.1+b1 amd64 sha256:29cd370774e5fa88b974f6cf165fffa3f742d697159d50cf223606826211d980
+package: libfstrm0 0.6.1-1+b3 amd64 sha256:e3e4ceaaa408ce08214f3f9747a0cf6ede419cb789ca3966d8e7dcc9d1daf98e
+package: libgdbm-compat4t64 1.24-2 amd64 sha256:2cbd43cf2dfbf57ff48188b5d79d29cf7ea8f0dedaa61ab0bcc02eceff50ea01
+package: libgdbm6t64 1.24-2 amd64 sha256:e7b42c68c391e278733adb3c1efdacd24d660862bd7bac0efbc10a91e5696dfc
+package: libgssapi-krb5-2 1.21.3-5+deb13u1 amd64 sha256:30847c1fde4240567d7ed3aeab4f655dd591203758b857e85e824045aae70299
+package: libgssrpc4t64 1.21.3-5+deb13u1 amd64 sha256:ff88e52a6b6599851f3d44f7223f15123d9e5a0b02ed9a308c05c31fa88f7d73
+package: libhcrypto5t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 amd64 sha256:99dbaf67ab168a15f2f38ba27f74280ec5f2c3720795195286864d2d1c9931c6
+package: libheimbase1t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 amd64 sha256:80d83da371534752620bc9ba3f585fc540ebeffaea1d4ae6c122a1f23a8f19cc
+package: libhx509-5t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 amd64 sha256:5bbffbbb519c30bd39b391f4c90cbc8eae529a5575b7519ac52e1cdfa660c50d
+package: libidn2-0 2.3.8-2 amd64 sha256:90b039bcdc4578f8e1c4935adf8dbb525e36a164deefdbbb8c45bac347d48278
+package: libjemalloc2 5.3.0-3 amd64 sha256:e7d64919e620e8ea46960104efe1e9c977d751e5b610a5d89b0b51aeae9530d7
+package: libjson-c5 0.18+ds-1 amd64 sha256:4fbd5fb4d54c626f05d68abf38a31533fbf1bf4a87068696abe041ee9c974fe0
+package: libk5crypto3 1.21.3-5+deb13u1 amd64 sha256:7da07ee674b47f1f0be7cc89317c25310086a1f1761217d0f72e6ae2c5a69b84
+package: libkadm5clnt-mit12 1.21.3-5+deb13u1 amd64 sha256:9d1271f9ef8d3d308e1d9373cccc59de0e2b2b62b0ddd39cffd76cb18af24bb2
+package: libkadm5srv-mit12 1.21.3-5+deb13u1 amd64 sha256:ab608b7692bcb980957c2dc83da291fa58e065955fdc6c0882c66d26502693ca
+package: libkdb5-10t64 1.21.3-5+deb13u1 amd64 sha256:d6d4ec516fe87c545862b117bc5cec294cabf06319c400720ec6c01bc215b79f
+package: libkeyutils1 1.6.3-6 amd64 sha256:0b11ad17be0300b63ad4eeb4c6450fed24d34b7b740f23e5363dcb29ee6d5eba
+package: libkrb5-26t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 amd64 sha256:9f8465209098f25bce0373f40e080c1d640726a7969b4661edc84e2045360d84
+package: libkrb5-3 1.21.3-5+deb13u1 amd64 sha256:47d71d6a7f2e59b9bae5f89602397594805113b95889ad18fa703cd53abafc97
+package: libkrb5support0 1.21.3-5+deb13u1 amd64 sha256:3a0acd8b37955c0e102c756b52c97df2a31f67b96453c35dab70df218d309117
+package: liblmdb0 0.9.31-1+b2 amd64 sha256:97636442b412a6dff51d23ba74f0cdc12ac1edece661a16c43cba294a98cf543
+package: libmaxminddb0 1.12.2-1 amd64 sha256:025e1acec95ff56c44c0cb21c4c5fc42eeae323c263900729931ea5a1b95bc21
+package: libncurses6 6.5+20250216-2 amd64 sha256:e00cbcc8c0826993f881f492c05f33ba8d79b5375dc5a2ab59c82e0c7b9179a9
+package: libnghttp2-14 1.64.0-1.1+deb13u1 amd64 sha256:896cb217537c09251fb909b8541349010ac279d802d871e98c06a62a2c67ce2c
+package: libperl5.40 5.40.1-6+deb13u1 amd64 sha256:e44777ff47ad248d1debd57e1f96ab5e89061a341008ae39880ba3b5fc15f273
+package: libprotobuf-c1 1.5.1-1 amd64 sha256:9fa7e6932f620c7155aab365ed277f04cae3e04ac80ee048fb09d1e838738d14
+package: libroken19t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 amd64 sha256:5ca31d17a77a686b89733f35e2cde188e515f061b84578169782ff7c638e296b
+package: libss2 1.47.2-3+b12 amd64 sha256:c5d38d71984c1bf774c1254238636e605fc4e0dc24d853f709921eb740327f4a
+package: libunistring5 1.3-2 amd64 sha256:6dd3490bef06ea1096f32d10766b7e016cf579bfae8451d1b7df15ce05b8aa46
+package: liburcu8t64 0.15.2-2 amd64 sha256:bf6d8fe515004a491947c72af8ce2c015c5f9b4e8d024b81952ee8f372d507e9
+package: libuv1t64 1.50.0-2 amd64 sha256:5fec8035002e0c745b64d1c5b3e1dc42790d1a77574315b976cf3e4aab9ddc0a
+package: libverto-libev1t64 0.3.1-1.2+b2 amd64 sha256:bfd65de33336a6052414c8c2f59003972a1059d381d672a3a1191a1312b6987d
+package: libverto1t64 0.3.1-1.2+b2 amd64 sha256:6844f6b2576f57a9be5c0bba9e12f50f64dd45fa458b55849aed5db10c5a30b3
+package: libwind0t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 amd64 sha256:f12e10c29d508e2bd85aae319b96bcfbabc1332006c84fd95b3bbfbc4979ea7f
+package: libxml2 2.12.7+dfsg+really2.9.14-2.1+deb13u3 amd64 sha256:e0c6b63ce4602a036a526f60fe5e6c1586710688058d98fc1001b9b3147b7efd
+package: openafs-client 1.8.13.2-1 amd64 sha256:214b7849ff7a9b595fb46856dc08070211a43c4845799e42b5b74cd64246e0bc
+package: openafs-dbserver 1.8.13.2-1 amd64 sha256:71e52905f42c44b6b62ae1f5b1120cfea19280a8369c267fcf9e52d23a061abc
+package: openafs-fileserver 1.8.13.2-1 amd64 sha256:990c2ac0d1657bfc5e0e8f182bae5b78dae295222d7a20a5b4b12315097cceaa
+package: openafs-krb5 1.8.13.2-1 amd64 sha256:d50f8305a011b301d5cd2c24ae4823eb2d4747e9f405c748264598f7c478e972
+package: perl 5.40.1-6+deb13u1 amd64 sha256:ef145c247787d6f40dcdefd5b417502484827cde0d555998c17fd5b27ec1e1dd
+image: sha256:fc099a50c9097f6fc33a498afe8e1a4542d1a3dab1c4314d8741bb1f07ee32e9
+step create network
+  docker "network" "create" "--internal" "--label" "org.ironafs.cell.run=2348cf84b2159e059ff9ac2145187b69" "ironafs-cell-2348cf84b2159e059ff9ac2145187b69-net"
+  44.363 s to 44.413 s: exit 0
+  output:
+  | a78405ca935d86eaa85aa14c219454b97d43de693ca08b4e8b945f81b4ee2004
+  error output: empty
+step start database container
+  docker "run" "-d" "--pull=never" "--name" "ironafs-cell-2348cf84b2159e059ff9ac2145187b69-db" "--label" "org.ironafs.cell.run=2348cf84b2159e059ff9ac2145187b69" "--network" "a78405ca935d86eaa85aa14c219454b97d43de693ca08b4e8b945f81b4ee2004" "sha256:fc099a50c9097f6fc33a498afe8e1a4542d1a3dab1c4314d8741bb1f07ee32e9" "sleep" "1800"
+  44.414 s to 44.606 s: exit 0
+  output:
+  | 13a1062bd99ba55289913c8acd1bebf006217cdd1a1399354910f462e77e96b2
+  error output: empty
+step start file container
+  docker "run" "-d" "--pull=never" "--name" "ironafs-cell-2348cf84b2159e059ff9ac2145187b69-fs" "--label" "org.ironafs.cell.run=2348cf84b2159e059ff9ac2145187b69" "--network" "a78405ca935d86eaa85aa14c219454b97d43de693ca08b4e8b945f81b4ee2004" "sha256:fc099a50c9097f6fc33a498afe8e1a4542d1a3dab1c4314d8741bb1f07ee32e9" "sleep" "1800"
+  44.607 s to 44.762 s: exit 0
+  output:
+  | fb33112bcd2525189bd2bca84c9ac458a8602b60642b56eaa0f2a392d8394bb7
+  error output: empty
+step start client container
+  docker "run" "-d" "--pull=never" "--name" "ironafs-cell-2348cf84b2159e059ff9ac2145187b69-client" "--label" "org.ironafs.cell.run=2348cf84b2159e059ff9ac2145187b69" "--network" "a78405ca935d86eaa85aa14c219454b97d43de693ca08b4e8b945f81b4ee2004" "sha256:fc099a50c9097f6fc33a498afe8e1a4542d1a3dab1c4314d8741bb1f07ee32e9" "sleep" "1800"
+  44.764 s to 44.927 s: exit 0
+  output:
+  | cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d
+  error output: empty
+step database container's address
+  docker "inspect" "-f" "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" "13a1062bd99ba55289913c8acd1bebf006217cdd1a1399354910f462e77e96b2"
+  44.928 s to 44.944 s: exit 0
+  output:
+  | 172.18.0.2
+  error output: empty
+step file container's address
+  docker "inspect" "-f" "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" "fb33112bcd2525189bd2bca84c9ac458a8602b60642b56eaa0f2a392d8394bb7"
+  44.945 s to 44.972 s: exit 0
+  output:
+  | 172.18.0.3
+  error output: empty
+step name the cell in the database container
+  docker "exec" "13a1062bd99ba55289913c8acd1bebf006217cdd1a1399354910f462e77e96b2" "timeout" "-k" "5" "20" "sh" "-c" "set -eu\nmkdir -p /etc/openafs/server\nfor dir in /etc/openafs /etc/openafs/server; do\n    rm -f -- \"$dir/ThisCell\" \"$dir/CellServDB\"\n    printf '%s\\n' \"$1\" > \"$dir/ThisCell\"\n    printf '>%s\\n%s #db\\n' \"$1\" \"$2\" > \"$dir/CellServDB\"\ndone\n" "sh" "test.ironafs.invalid" "172.18.0.2"
+  44.973 s to 45.040 s: exit 0
+  output: empty
+  error output: empty
+step name the cell in the file container
+  docker "exec" "fb33112bcd2525189bd2bca84c9ac458a8602b60642b56eaa0f2a392d8394bb7" "timeout" "-k" "5" "20" "sh" "-c" "set -eu\nmkdir -p /etc/openafs/server\nfor dir in /etc/openafs /etc/openafs/server; do\n    rm -f -- \"$dir/ThisCell\" \"$dir/CellServDB\"\n    printf '%s\\n' \"$1\" > \"$dir/ThisCell\"\n    printf '>%s\\n%s #db\\n' \"$1\" \"$2\" > \"$dir/CellServDB\"\ndone\n" "sh" "test.ironafs.invalid" "172.18.0.2"
+  45.042 s to 45.101 s: exit 0
+  output: empty
+  error output: empty
+step name the cell in the client container
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "sh" "-c" "set -eu\nmkdir -p /etc/openafs/server\nfor dir in /etc/openafs /etc/openafs/server; do\n    rm -f -- \"$dir/ThisCell\" \"$dir/CellServDB\"\n    printf '%s\\n' \"$1\" > \"$dir/ThisCell\"\n    printf '>%s\\n%s #db\\n' \"$1\" \"$2\" > \"$dir/CellServDB\"\ndone\n" "sh" "test.ironafs.invalid" "172.18.0.2"
+  45.102 s to 45.163 s: exit 0
+  output: empty
+  error output: empty
+step start the databases' bosserver
+  docker "exec" "-d" "13a1062bd99ba55289913c8acd1bebf006217cdd1a1399354910f462e77e96b2" "sh" "-c" "exec \"$0\" -noauth -nofork >/tmp/bosserver.console 2>&1" "/usr/sbin/bosserver"
+  45.164 s to 45.216 s: exit 0
+  output: empty
+  error output: empty
+step create ptserver
+  docker "exec" "13a1062bd99ba55289913c8acd1bebf006217cdd1a1399354910f462e77e96b2" "timeout" "-k" "5" "20" "/usr/bin/bos" "create" "-server" "172.18.0.2" "-instance" "ptserver" "-type" "simple" "-cmd" "/usr/lib/openafs/ptserver" "-cell" "test.ironafs.invalid" "-noauth"
+  45.218 s to 45.281 s: exit 0
+  output: empty
+  error output: empty
+step create vlserver
+  docker "exec" "13a1062bd99ba55289913c8acd1bebf006217cdd1a1399354910f462e77e96b2" "timeout" "-k" "5" "20" "/usr/bin/bos" "create" "-server" "172.18.0.2" "-instance" "vlserver" "-type" "simple" "-cmd" "/usr/lib/openafs/vlserver" "-cell" "test.ironafs.invalid" "-noauth"
+  45.282 s to 45.341 s: exit 0
+  output: empty
+  error output: empty
+step version of ptserver
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/rxdebug" "172.18.0.2" "7002" "-version"
+  45.343 s to 45.402 s: exit 0
+  output:
+  | Trying 172.18.0.2 (port 7002):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+  error output: empty
+step version of vlserver
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/rxdebug" "172.18.0.2" "7003" "-version"
+  45.404 s to 45.456 s: exit 0
+  output:
+  | Trying 172.18.0.2 (port 7003):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+  error output: empty
+step ptserver's coordinator
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/udebug" "172.18.0.2" "7002"
+  45.458 s to 45.511 s: exit 0
+  output:
+  | Host's addresses are: 172.18.0.2
+  | Host's 172.18.0.2 time is <TIME>
+  | Local time is <TIME> (time differential 0 secs)
+  | Last yes vote for 172.18.0.2 was 0 secs ago (sync site);
+  | Last vote started 0 secs ago (at <TIME>)
+  | Local db version is 1.1
+  | I am sync site forever (1 server)
+  | Recovery state 0
+  | The last trans I handled was <TIME>
+  | Sync site's db version is 1.1
+  | 0 locked pages, 0 of them for write
+  | Last time a new db version was labelled was:
+  | \t 0 secs ago (at <TIME>)
+  error output: empty
+step wait for ptserver's coordinator
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "sleep" "2"
+  45.513 s to 47.570 s: exit 0
+  output: empty
+  error output: empty
+step ptserver's coordinator
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/udebug" "172.18.0.2" "7002"
+  47.571 s to 47.629 s: exit 0
+  output:
+  | Host's addresses are: 172.18.0.2
+  | Host's 172.18.0.2 time is <TIME>
+  | Local time is <TIME> (time differential 0 secs)
+  | Last yes vote for 172.18.0.2 was 0 secs ago (sync site);
+  | Last vote started 0 secs ago (at <TIME>)
+  | Local db version is 1.1
+  | I am sync site forever (1 server)
+  | Recovery state 0
+  | The last trans I handled was <TIME>
+  | Sync site's db version is 1.1
+  | 0 locked pages, 0 of them for write
+  | Last time a new db version was labelled was:
+  | \t 2 secs ago (at <TIME>)
+  error output: empty
+step wait for ptserver's coordinator
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "sleep" "2"
+  47.631 s to 49.690 s: exit 0
+  output: empty
+  error output: empty
+step ptserver's coordinator
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/udebug" "172.18.0.2" "7002"
+  49.691 s to 49.746 s: exit 0
+  output:
+  | Host's addresses are: 172.18.0.2
+  | Host's 172.18.0.2 time is <TIME>
+  | Local time is <TIME> (time differential 0 secs)
+  | Last yes vote for 172.18.0.2 was 0 secs ago (sync site);
+  | Last vote started 0 secs ago (at <TIME>)
+  | Local db version is 2.1
+  | I am sync site forever (1 server)
+  | Recovery state 1f
+  | The last trans I handled was <TIME>
+  | Sync site's db version is 2.1
+  | 0 locked pages, 0 of them for write
+  | Last time a new db version was labelled was:
+  | \t 5 secs ago (at <TIME>)
+  error output: empty
+step vlserver's coordinator
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/udebug" "172.18.0.2" "7003"
+  49.748 s to 49.803 s: exit 0
+  output:
+  | Host's addresses are: 172.18.0.2
+  | Host's 172.18.0.2 time is <TIME>
+  | Local time is <TIME> (time differential 0 secs)
+  | Last yes vote for 172.18.0.2 was 0 secs ago (sync site);
+  | Last vote started 0 secs ago (at <TIME>)
+  | Local db version is 2.1
+  | I am sync site forever (1 server)
+  | Recovery state 1f
+  | The last trans I handled was <TIME>
+  | Sync site's db version is 2.1
+  | 0 locked pages, 0 of them for write
+  | Last time a new db version was labelled was:
+  | \t 5 secs ago (at <TIME>)
+  error output: empty
+step prepare partition
+  docker "exec" "fb33112bcd2525189bd2bca84c9ac458a8602b60642b56eaa0f2a392d8394bb7" "timeout" "-k" "5" "20" "sh" "-c" "mkdir -p /vicepa && touch /vicepa/AlwaysAttach"
+  49.804 s to 49.859 s: exit 0
+  output: empty
+  error output: empty
+step start the file servers' bosserver
+  docker "exec" "-d" "fb33112bcd2525189bd2bca84c9ac458a8602b60642b56eaa0f2a392d8394bb7" "sh" "-c" "exec \"$0\" -noauth -nofork >/tmp/bosserver.console 2>&1" "/usr/sbin/bosserver"
+  49.861 s to 49.915 s: exit 0
+  output: empty
+  error output: empty
+step create fileserver
+  docker "exec" "fb33112bcd2525189bd2bca84c9ac458a8602b60642b56eaa0f2a392d8394bb7" "timeout" "-k" "5" "20" "/usr/bin/bos" "create" "-server" "172.18.0.3" "-instance" "fs" "-type" "fs" "-cmd" "/usr/lib/openafs/fileserver" "/usr/lib/openafs/volserver" "/usr/lib/openafs/salvager" "-cell" "test.ironafs.invalid" "-noauth"
+  49.916 s to 49.986 s: exit 0
+  output: empty
+  error output: empty
+step version of fileserver
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/rxdebug" "172.18.0.3" "7000" "-version"
+  49.987 s to 50.042 s: exit 0
+  output:
+  | Trying 172.18.0.3 (port 7000):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+  error output: empty
+step version of volserver
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/rxdebug" "172.18.0.3" "7005" "-version"
+  50.043 s to 53.105 s: exit 0
+  output:
+  | Trying 172.18.0.3 (port 7005):
+  | AFS version: OpenAFS 1.8.13.2-1-debian 2025-01-30
+  error output: empty
+step fileserver's registration
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/vos" "listaddrs" "-cell" "test.ironafs.invalid" "-noauth" "-noresolve"
+  53.106 s to 53.177 s: exit 0
+  output:
+  | 172.18.0.3
+  error output: empty
+step create volume
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/vos" "create" "172.18.0.3" "a" "t.f11fafce3c7af7f2" "-cell" "test.ironafs.invalid" "-noauth" "-noresolve"
+  53.178 s to 53.245 s: exit 0
+  output:
+  | Volume 536870912 created on partition /vicepa of 172.18.0.3
+  error output: empty
+step database's answer for the volume
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/vos" "examine" "t.f11fafce3c7af7f2" "-cell" "test.ironafs.invalid" "-noauth" "-noresolve"
+  53.247 s to 53.307 s: exit 0
+  output:
+  | t.f11fafce3c7af7f2                536870912 RW          2 K  On-line
+  |     ironafs-cell-2348cf84b2159e059ff9ac2145187b69-fs.ironafs-cell-2348cf84b2159e059ff9ac2145187b69-net /vicepa
+  |     RWrite  536870912 ROnly          0 Backup          0
+  |     MaxQuota       5000 K
+  |     Creation    <TIME>
+  |     Copy        <TIME>
+  |     Backup      Never
+  |     Last Update <TIME>
+  |     0 accesses in the past day (i.e., vnode references)
+  |
+  |     RWrite: 536870912
+  |     number of sites -> 1
+  |        server 172.18.0.3 partition /vicepa RW Site
+  error output: empty
+step fileserver's answer for the volume
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/vos" "listvol" "172.18.0.3" "a" "-cell" "test.ironafs.invalid" "-noauth" "-noresolve"
+  53.309 s to 53.368 s: exit 0
+  output:
+  | Total number of volumes on server 172.18.0.3 partition /vicepa: 1
+  | t.f11fafce3c7af7f2                536870912 RW          2 K On-line
+  |
+  | Total volumes onLine 1 ; Total volumes offLine 0 ; Total busy 0
+  |
+  error output: empty
+step a volume never made
+  docker "exec" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d" "timeout" "-k" "5" "20" "/usr/bin/vos" "examine" "t.697ef7fab1ed3519" "-cell" "test.ironafs.invalid" "-noauth" "-noresolve"
+  53.369 s to 53.426 s: exit 255
+  output: empty
+  error output:
+  | VLDB: no such entry
+step remove container
+  docker "rm" "-f" "-v" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d"
+  53.428 s to 53.523 s: exit 0
+  output:
+  | cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d
+  error output: empty
+step look for removed id
+  docker "inspect" "-f" "{{.Id}}" "cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d"
+  53.524 s to 53.550 s: exit 1
+  output:
+  |
+  error output:
+  | error: no such object: cdbc2c19e488627b36ce99cc5bb94ab5a2d3e7025487d836239f12c439c8415d
+step remove container
+  docker "rm" "-f" "-v" "fb33112bcd2525189bd2bca84c9ac458a8602b60642b56eaa0f2a392d8394bb7"
+  53.551 s to 53.643 s: exit 0
+  output:
+  | fb33112bcd2525189bd2bca84c9ac458a8602b60642b56eaa0f2a392d8394bb7
+  error output: empty
+step look for removed id
+  docker "inspect" "-f" "{{.Id}}" "fb33112bcd2525189bd2bca84c9ac458a8602b60642b56eaa0f2a392d8394bb7"
+  53.644 s to 53.670 s: exit 1
+  output:
+  |
+  error output:
+  | error: no such object: fb33112bcd2525189bd2bca84c9ac458a8602b60642b56eaa0f2a392d8394bb7
+step remove container
+  docker "rm" "-f" "-v" "13a1062bd99ba55289913c8acd1bebf006217cdd1a1399354910f462e77e96b2"
+  53.672 s to 53.762 s: exit 0
+  output:
+  | 13a1062bd99ba55289913c8acd1bebf006217cdd1a1399354910f462e77e96b2
+  error output: empty
+step look for removed id
+  docker "inspect" "-f" "{{.Id}}" "13a1062bd99ba55289913c8acd1bebf006217cdd1a1399354910f462e77e96b2"
+  53.763 s to 53.789 s: exit 1
+  output:
+  |
+  error output:
+  | error: no such object: 13a1062bd99ba55289913c8acd1bebf006217cdd1a1399354910f462e77e96b2
+step remove container
+  docker "rm" "-f" "-v" "dddf046e8dbc7e5770c6e9b2800929d56ebec34e547b2475976dfa25a6c9e122"
+  53.790 s to 53.860 s: exit 0
+  output:
+  | dddf046e8dbc7e5770c6e9b2800929d56ebec34e547b2475976dfa25a6c9e122
+  error output: empty
+step look for removed id
+  docker "inspect" "-f" "{{.Id}}" "dddf046e8dbc7e5770c6e9b2800929d56ebec34e547b2475976dfa25a6c9e122"
+  53.861 s to 53.888 s: exit 1
+  output:
+  |
+  error output:
+  | error: no such object: dddf046e8dbc7e5770c6e9b2800929d56ebec34e547b2475976dfa25a6c9e122
+step remove container
+  docker "rm" "-f" "-v" "4d0b58546083970163ed0d1c38869dacc21a8da762391d7c66c57bcce1df6d05"
+  53.890 s to 54.000 s: exit 0
+  output:
+  | 4d0b58546083970163ed0d1c38869dacc21a8da762391d7c66c57bcce1df6d05
+  error output: empty
+step look for removed id
+  docker "inspect" "-f" "{{.Id}}" "4d0b58546083970163ed0d1c38869dacc21a8da762391d7c66c57bcce1df6d05"
+  54.001 s to 54.028 s: exit 1
+  output:
+  |
+  error output:
+  | error: no such object: 4d0b58546083970163ed0d1c38869dacc21a8da762391d7c66c57bcce1df6d05
+step remove network
+  docker "network" "rm" "a78405ca935d86eaa85aa14c219454b97d43de693ca08b4e8b945f81b4ee2004"
+  54.029 s to 54.086 s: exit 0
+  output:
+  | a78405ca935d86eaa85aa14c219454b97d43de693ca08b4e8b945f81b4ee2004
+  error output: empty
+step look for removed id
+  docker "inspect" "-f" "{{.Id}}" "a78405ca935d86eaa85aa14c219454b97d43de693ca08b4e8b945f81b4ee2004"
+  54.087 s to 54.113 s: exit 1
+  output:
+  |
+  error output:
+  | error: no such object: a78405ca935d86eaa85aa14c219454b97d43de693ca08b4e8b945f81b4ee2004
+step remove image
+  docker "rmi" "sha256:fc099a50c9097f6fc33a498afe8e1a4542d1a3dab1c4314d8741bb1f07ee32e9"
+  54.114 s to 54.236 s: exit 0
+  output:
+  | Deleted: sha256:fc099a50c9097f6fc33a498afe8e1a4542d1a3dab1c4314d8741bb1f07ee32e9
+  error output: empty
+step look for removed id
+  docker "inspect" "-f" "{{.Id}}" "sha256:fc099a50c9097f6fc33a498afe8e1a4542d1a3dab1c4314d8741bb1f07ee32e9"
+  54.237 s to 54.268 s: exit 1
+  output:
+  |
+  error output:
+  | error: no such object: sha256:fc099a50c9097f6fc33a498afe8e1a4542d1a3dab1c4314d8741bb1f07ee32e9
+passed: every answer was right and everything made is gone
+
+##### two at once: the lists around them
+=== pair-before
+containers
+end containers
+networks
+279234477fef445bc2e2996efe34a185dbac4c0b73e7fb2b54ff33e35d91305e none null
+94693ea4f70d0d75fb696622145a15152b43ff3c1ca6a0e2ab754138cb4bc182 host host
+dff7c797438e42eea11f2a984e0928334c36babd4b888467402188101a277bf8 bridge bridge
+end networks
+images
+sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 debian <none> sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+end images
+xtask pid=2307 lock probe=73
+second exit 1
+xtask pid=2307 lock probe=73
+second refusal matched, zero intercepted calls
+pair primary exit 0
+=== pair-after
+containers
+end containers
+networks
+279234477fef445bc2e2996efe34a185dbac4c0b73e7fb2b54ff33e35d91305e none null
+94693ea4f70d0d75fb696622145a15152b43ff3c1ca6a0e2ab754138cb4bc182 host host
+dff7c797438e42eea11f2a984e0928334c36babd4b888467402188101a277bf8 bridge bridge
+end networks
+images
+sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 debian <none> sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+end images
+
+##### two at once: error output of the second
+xtask: cell: another cell command is running on this machine; wait until it ends
+
+##### two at once: the first run and the base image
+step inspect base image
+  0.147 s to 0.172 s: exit 0
+step start builder
+  0.174 s to 0.393 s: exit 0
+
+##### two at once: the last line of the first
+passed: every answer was right and everything made is gone
+
+##### killed: the lists around it
+=== kill-before
+containers
+end containers
+networks
+279234477fef445bc2e2996efe34a185dbac4c0b73e7fb2b54ff33e35d91305e none null
+94693ea4f70d0d75fb696622145a15152b43ff3c1ca6a0e2ab754138cb4bc182 host host
+dc9c9ac02b04c5be2377f021a48a80a1c02073ba29744816e314ee98828b3c98 bridge bridge
+end networks
+images
+sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 debian <none> sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+end images
+xtask pid=2316 lock probe=73
+=== at-signal
+containers
+1202ae37efe8fc90f3599bbb1651e57520d598825e10fbdb50a38d209f941758 ironafs-cell-abdc9348a07b8acce47fc135fc464443-client sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+708d4a4ffb5eb3cbaff7b8ca3bfebffae15afe6e29242f4e66fcb04a1f91590d ironafs-cell-abdc9348a07b8acce47fc135fc464443-db sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+94032b9d58e1eefe5f988ebbc1622cf3a09c1563eab443ad6bb55644a777921f ironafs-cell-abdc9348a07b8acce47fc135fc464443-builder docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 exited
+aab8c2d6066f2be124d86f351f307423db06c7fa9488a3ad4d9347e70c1dc851 ironafs-cell-abdc9348a07b8acce47fc135fc464443-check sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+e590f5392f24e2c34b7f484da4f54ffb93e4df5c84a0b03029096d79dad25002 ironafs-cell-abdc9348a07b8acce47fc135fc464443-fs sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+end containers
+networks
+279234477fef445bc2e2996efe34a185dbac4c0b73e7fb2b54ff33e35d91305e none null
+94693ea4f70d0d75fb696622145a15152b43ff3c1ca6a0e2ab754138cb4bc182 host host
+b85fa2b11a471fa557f508c59930cc425bf99a7c1536bb3d141dc2316cccdb5a ironafs-cell-abdc9348a07b8acce47fc135fc464443-net bridge
+dc9c9ac02b04c5be2377f021a48a80a1c02073ba29744816e314ee98828b3c98 bridge bridge
+end networks
+images
+sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 <none> <none> <none>
+sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 debian <none> sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+end images
+xtask pid=2316 lock probe=73
+SIGKILL to xtask 2316
+kill primary exit 137
+=== kill-after
+containers
+1202ae37efe8fc90f3599bbb1651e57520d598825e10fbdb50a38d209f941758 ironafs-cell-abdc9348a07b8acce47fc135fc464443-client sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+708d4a4ffb5eb3cbaff7b8ca3bfebffae15afe6e29242f4e66fcb04a1f91590d ironafs-cell-abdc9348a07b8acce47fc135fc464443-db sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+94032b9d58e1eefe5f988ebbc1622cf3a09c1563eab443ad6bb55644a777921f ironafs-cell-abdc9348a07b8acce47fc135fc464443-builder docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 exited
+aab8c2d6066f2be124d86f351f307423db06c7fa9488a3ad4d9347e70c1dc851 ironafs-cell-abdc9348a07b8acce47fc135fc464443-check sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+e590f5392f24e2c34b7f484da4f54ffb93e4df5c84a0b03029096d79dad25002 ironafs-cell-abdc9348a07b8acce47fc135fc464443-fs sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+end containers
+networks
+279234477fef445bc2e2996efe34a185dbac4c0b73e7fb2b54ff33e35d91305e none null
+94693ea4f70d0d75fb696622145a15152b43ff3c1ca6a0e2ab754138cb4bc182 host host
+b85fa2b11a471fa557f508c59930cc425bf99a7c1536bb3d141dc2316cccdb5a ironafs-cell-abdc9348a07b8acce47fc135fc464443-net bridge
+dc9c9ac02b04c5be2377f021a48a80a1c02073ba29744816e314ee98828b3c98 bridge bridge
+end networks
+images
+sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 <none> <none> <none>
+sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 debian <none> sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+end images
+post-kill lock probe=0
+=== settled
+containers
+1202ae37efe8fc90f3599bbb1651e57520d598825e10fbdb50a38d209f941758 ironafs-cell-abdc9348a07b8acce47fc135fc464443-client sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+708d4a4ffb5eb3cbaff7b8ca3bfebffae15afe6e29242f4e66fcb04a1f91590d ironafs-cell-abdc9348a07b8acce47fc135fc464443-db sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+94032b9d58e1eefe5f988ebbc1622cf3a09c1563eab443ad6bb55644a777921f ironafs-cell-abdc9348a07b8acce47fc135fc464443-builder docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 exited
+aab8c2d6066f2be124d86f351f307423db06c7fa9488a3ad4d9347e70c1dc851 ironafs-cell-abdc9348a07b8acce47fc135fc464443-check sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+e590f5392f24e2c34b7f484da4f54ffb93e4df5c84a0b03029096d79dad25002 ironafs-cell-abdc9348a07b8acce47fc135fc464443-fs sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 running
+end containers
+networks
+279234477fef445bc2e2996efe34a185dbac4c0b73e7fb2b54ff33e35d91305e none null
+94693ea4f70d0d75fb696622145a15152b43ff3c1ca6a0e2ab754138cb4bc182 host host
+b85fa2b11a471fa557f508c59930cc425bf99a7c1536bb3d141dc2316cccdb5a ironafs-cell-abdc9348a07b8acce47fc135fc464443-net bridge
+dc9c9ac02b04c5be2377f021a48a80a1c02073ba29744816e314ee98828b3c98 bridge bridge
+end networks
+images
+sha256:036086f96f2e33e639513deaa81671362cc32f3ec8c6defeac9d8ccfc1807a89 <none> <none> <none>
+sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99 debian <none> sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+end images
+
+##### killed: the run and the base image
+step inspect base image
+  0.160 s to 0.186 s: exit 0
+step start builder
+  0.187 s to 0.408 s: exit 0
+
+##### killed: the end of its record
+step fileserver's registration
+  docker "exec" "1202ae37efe8fc90f3599bbb1651e57520d598825e10fbdb50a38d209f941758" "timeout" "-k" "5" "20" "/usr/bin/vos" "listaddrs" "-cell" "test.ironafs.invalid" "-noauth" "-noresolve"
+  34.678 s to 34.742 s: exit 0
+  output:
+  | 172.18.0.3
+  error output: empty
