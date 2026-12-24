@@ -359,7 +359,8 @@ const UPDATE: &str = "apt-get update";
 enum Presence {
     /// It was there: the run reuses it and never removes it.
     Present,
-    /// The engine said it has no such image: the run pulls it and owns it.
+    /// The engine said it has no such image: the run pulls it; only
+    /// `cell pin` owns it.
     Absent,
 }
 
@@ -369,13 +370,16 @@ enum Presence {
 /// taken as absent; any other failure is reported, and the run takes no
 /// ownership of the image.
 ///
-/// The engine facts this rests on are assumed, not yet observed on a
-/// venue for Docker or Podman: that `image inspect` by this reference
-/// finds an image pulled by it; that the `{{.Os}}` and `{{.Architecture}}`
-/// fields hold the platform's two parts; that a held image prints exactly
-/// one `<os>/<arch>` line, and nothing else, and exits zero; and that a
-/// missing one exits non-zero with the words [`image_absent`] looks for.
-/// Any other answer stops the run.
+/// This rests on assumed engine facts: that `image inspect` by this
+/// reference finds an image pulled by it; that the `{{.Os}}` and
+/// `{{.Architecture}}` fields hold the platform's two parts; that for a held
+/// image it prints exactly one `<os>/<arch>` line on its standard output and
+/// exits zero; and that for a missing one it exits non-zero with the words
+/// [`image_absent`] looks for. The test cell specification's source T8 shows
+/// the call's exit status, not its output: with Ubuntu's Docker 29.1.3 the
+/// runs accepted its answer, both for a missing image and for a held one.
+/// Error output beside a zero exit is ignored; any other answer stops the
+/// run.
 ///
 /// # Errors
 ///
@@ -760,9 +764,31 @@ fn parse_sha256sum(step: &'static str, text: &str) -> Result<Digest, Failure> {
         .ok_or(Failure::UnexpectedOutput { step, line: 1 })
 }
 
-/// The SHA-256 of `bytes`, taken in `container` with the step `step` from
-/// the bytes themselves, given on its standard input: what is measured is
-/// exactly what the caller holds, not a file read again.
+/// The SHA-256 of `bytes`, taken with the step `step` from the bytes
+/// themselves, given on its standard input: what is measured is exactly
+/// what the caller holds, not a file read again. `prefix` is what the
+/// step's arguments hold before the tool's name, and `output` runs the step
+/// and returns what it printed.
+///
+/// # Errors
+///
+/// Returns `output`'s failure, or [`Failure::UnexpectedOutput`].
+pub(super) fn digest_of<const N: usize>(
+    step: &'static str,
+    prefix: [&str; N],
+    bytes: &[u8],
+    output: impl FnOnce(&Step) -> Result<String, Failure>,
+) -> Result<Digest, Failure> {
+    let mut measure = Step {
+        stdin: Some(bytes.to_vec()),
+        ..Step::new(step, prefix)
+    };
+    measure.args.push(SHA256SUM.into());
+    parse_sha256sum(step, &output(&measure)?)
+}
+
+/// The SHA-256 of `bytes`, taken in `container` with the step `step`
+/// ([`digest_of`]).
 ///
 /// # Errors
 ///
@@ -773,11 +799,8 @@ fn measure_bytes(
     container: &str,
     bytes: &[u8],
 ) -> Result<Digest, Failure> {
-    let measure = Step {
-        stdin: Some(bytes.to_vec()),
-        ..Step::new(step, ["exec", "-i", container, SHA256SUM])
-    };
-    parse_sha256sum(step, &run_step(run, &measure)?)
+    let prefix = ["exec", "-i", container];
+    digest_of(step, prefix, bytes, |measure| run_step(run, measure))
 }
 
 /// Verifies the release file apt fetched with `sqv` against the image's
@@ -884,6 +907,27 @@ fn platform_line(stdout: &[u8]) -> Option<&str> {
     (part(os) && part(arch)).then_some(line)
 }
 
+/// The reference of the pinned base image for `arch`, by its platform
+/// digest.
+///
+/// # Errors
+///
+/// Returns [`Failure::Definition`] if `arch` has no platform pin.
+pub(super) fn pinned_base_image(def: &Definition, arch: Arch) -> Result<String, Failure> {
+    let digest = def
+        .image
+        .platforms
+        .iter()
+        .find(|(pinned, _)| *pinned == arch)
+        .map(|(_, digest)| *digest)
+        .ok_or_else(|| {
+            Failure::Definition(vec![DefinitionError::MissingArch {
+                arch: arch.debian(),
+            }])
+        })?;
+    Ok(format!("{}@sha256:{digest}", def.image.repository))
+}
+
 /// The pinned base image for `arch`, by its platform digest, and the
 /// platform's name, once the engine holds the image: one it does not hold
 /// is pulled, after `before_pull` is given its reference.
@@ -898,18 +942,7 @@ fn held_base_image(
     arch: Arch,
     before_pull: impl FnOnce(&str) -> Result<(), Failure>,
 ) -> Result<(String, String), Failure> {
-    let digest = def
-        .image
-        .platforms
-        .iter()
-        .find(|(pinned, _)| *pinned == arch)
-        .map(|(_, digest)| *digest)
-        .ok_or_else(|| {
-            Failure::Definition(vec![DefinitionError::MissingArch {
-                arch: arch.debian(),
-            }])
-        })?;
-    let image = format!("{}@sha256:{digest}", def.image.repository);
+    let image = pinned_base_image(def, arch)?;
     let platform = format!("linux/{}", arch.debian());
     if base_presence(run, &image, &platform)? == Presence::Absent {
         before_pull(&image)?;

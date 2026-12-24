@@ -27,6 +27,22 @@ pub(crate) fn remove_dir<E>(dir: &Path, error: impl FnOnce(io::Error) -> E) -> R
     }
 }
 
+/// The UTF-8 text of the file at `path`, or `None` if it does not exist.
+///
+/// # Errors
+///
+/// Returns `error` applied to the failure if the file cannot be read for
+/// any other reason, or is not UTF-8.
+pub(crate) fn read_if_exists<E>(
+    path: &Path,
+    error: impl FnOnce(io::Error) -> E,
+) -> Result<Option<String>, E> {
+    match fs::read_to_string(path) {
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some).map_err(error),
+    }
+}
+
 /// The filesystem steps of a staged write: creating the staged file,
 /// renaming it into place, and removing it.
 pub(crate) trait Staging {
