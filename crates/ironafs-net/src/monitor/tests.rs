@@ -1,122 +1,207 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests of the interim driver's turn: what a receive after a wait hands
-//! over (ADR 0005, sheet 23: an error or a hangup the receive does not
-//! explain is a failed receive), and the bounded retry of an interrupted
-//! send.
+//! The monitor's driver over a scripted site and a test clock
+//! (docs/specs/network-generation.md, 5.8, point 11).
+//!
+//! Most tests hold both workers on their own thread and take their turns,
+//! or single steps of a turn, in the order the test names, so no scheduler
+//! is involved. `startup` runs real threads.
 
-use std::cell::Cell;
-use std::io;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use ironafs_os::{Ready, Receipt, RouteError, Sent};
+use ironafs_netgen::{Cause, Consumer, Consumers, Loss, Move, Reader, Side};
+use ironafs_test_support::SeededClock;
 
-use super::{Turn, received, sent};
+use super::MonitorError;
+use super::site::split;
+use super::state::{Claim, Shared};
+use super::worker::Worker;
 
-const READABLE: Ready = Ready {
-    readable: true,
-    error: false,
-    hangup: false,
-    woken: false,
-};
+mod script;
+mod startup;
+mod turns;
 
-#[test]
-fn nothing_queued_after_an_error_or_a_hangup_is_a_failed_receive() {
-    for ready in [
-        Ready {
-            readable: false,
-            error: true,
-            ..READABLE
-        },
-        Ready {
-            readable: false,
-            hangup: true,
-            ..READABLE
-        },
-        Ready {
-            error: true,
-            ..READABLE
-        },
-        Ready {
-            hangup: true,
-            woken: true,
-            ..READABLE
-        },
-    ] {
-        assert!(
-            matches!(
-                received(ready, Ok(Receipt::NothingQueued)),
-                Turn::Unexplained
-            ),
-            "{ready:?}"
-        );
+use script::Scripted;
+
+/// A hook that does what it was given.
+struct Hook<F>(F);
+
+impl<F: FnMut(Move) + Send> Consumer for Hook<F> {
+    fn moved(&mut self, change: Move) {
+        (self.0)(change);
     }
 }
 
-#[test]
-fn nothing_queued_after_readable_alone_and_an_interruption_are_idle() {
-    assert!(matches!(
-        received(READABLE, Ok(Receipt::NothingQueued)),
-        Turn::Idle
-    ));
-    let hangup = Ready {
-        hangup: true,
-        ..READABLE
-    };
-    assert!(matches!(
-        received(hangup, Ok(Receipt::Interrupted)),
-        Turn::Idle
-    ));
-}
+/// Every move the source told, in order.
+#[derive(Clone, Default)]
+struct Told(Arc<Mutex<Vec<Move>>>);
 
-#[test]
-fn a_datagram_and_an_error_are_handed_over() {
-    assert!(matches!(
-        received(READABLE, Ok(Receipt::Datagram(40))),
-        Turn::Datagram(40)
-    ));
-    assert!(matches!(
-        received(
-            READABLE,
-            Err(RouteError::Overflow(io::Error::from_raw_os_error(105)))
-        ),
-        Turn::Failed(RouteError::Overflow(_))
-    ));
-}
+impl Told {
+    fn all(&self) -> MutexGuard<'_, Vec<Move>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
-/// A send that answers each call with the next of `answers` (every byte
-/// once they run out), and counts its calls.
-fn scripted(
-    answers: Vec<Sent>,
-    calls: &Cell<usize>,
-) -> impl FnMut() -> Result<Sent, RouteError> + '_ {
-    let mut answers = answers.into_iter();
-    move || {
-        calls.set(calls.get() + 1);
-        Ok(answers.next().unwrap_or(Sent::All))
+    /// The causes of the moves, in order.
+    fn causes(&self) -> Vec<Cause> {
+        self.all()
+            .iter()
+            .filter_map(|change| match change {
+                Move::To(_, cause) => Some(*cause),
+                Move::Stopped => None,
+            })
+            .collect()
+    }
+
+    fn losses(&self) -> Vec<Loss> {
+        self.causes()
+            .into_iter()
+            .filter_map(|cause| match cause {
+                Cause::Lost(loss) => Some(loss),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn stops(&self) -> usize {
+        self.all()
+            .iter()
+            .filter(|change| **change == Move::Stopped)
+            .count()
+    }
+
+    /// Seven hooks: the first records, the last then does `act`.
+    fn hooks(&self, act: impl FnMut(Move) + Send + 'static) -> Consumers {
+        let told = self.clone();
+        let silent = || -> Box<dyn Consumer> { Box::new(Hook(|_| {})) };
+        Consumers {
+            negative_cache: Box::new(Hook(move |change| told.all().push(change))),
+            grants: silent(),
+            server_trust: silent(),
+            dns_records: silent(),
+            dns_rankings: silent(),
+            dns_late_replies: silent(),
+            dns_flat_list: Box::new(Hook(act)),
+        }
     }
 }
 
-#[test]
-fn an_interrupted_send_is_made_once_more_and_no_more() {
-    let calls = Cell::new(0);
-    assert!(sent(scripted(vec![Sent::Interrupted, Sent::All], &calls)));
-    assert_eq!(calls.get(), 2);
-    let calls = Cell::new(0);
-    assert!(!sent(scripted(
-        vec![Sent::Interrupted, Sent::Interrupted, Sent::All],
-        &calls
-    )));
-    assert_eq!(calls.get(), 2);
+/// A claim no other test holds.
+fn claim() -> Claim {
+    Claim::take(Box::leak(Box::new(AtomicBool::new(false)))).unwrap()
 }
 
-#[test]
-fn a_failed_send_is_not_made_again() {
-    let calls = Cell::new(0);
-    let send = || {
-        calls.set(calls.get() + 1);
-        Err(RouteError::WouldBlock)
-    };
-    assert!(!sent(send));
-    assert_eq!(calls.get(), 1);
+/// A monitor's state over `script`, none of its workers started, and its
+/// reader; the last hook does `act`.
+fn made(
+    script: &Scripted,
+    clock: &Arc<SeededClock>,
+    claim: Claim,
+    told: &Told,
+    act: impl FnMut(Move) + Send + 'static,
+) -> Result<(Reader, Arc<Shared<Scripted>>), MonitorError> {
+    Shared::new(script.clone(), clock.clone(), claim, |_| told.hooks(act))
+}
+
+/// A monitor whose workers the test drives itself.
+struct Rig {
+    script: Scripted,
+    clock: Arc<SeededClock>,
+    shared: Arc<Shared<Scripted>>,
+    reader: Reader,
+    told: Told,
+    notify: Worker<Scripted>,
+    request: Worker<Scripted>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self::with(|_| {})
+    }
+
+    /// A rig whose last hook does `act`.
+    fn with(act: impl FnMut(Move) + Send + 'static) -> Self {
+        let script = Scripted::default();
+        let clock = Arc::new(SeededClock::from_seed(7));
+        let told = Told::default();
+        let (reader, shared) =
+            Shared::new(script.clone(), clock.clone(), claim(), |_| told.hooks(act)).unwrap();
+        let worker = |side| {
+            let (owner, signal) = split(super::site::Site::wake(&script, side).unwrap());
+            assert!(shared.signals.of(side).set(signal).is_ok());
+            Worker::new(side, Arc::clone(&shared), owner)
+        };
+        let (notify, request) = (worker(Side::Notify), worker(Side::Request));
+        Self {
+            script,
+            clock,
+            shared,
+            reader,
+            told,
+            notify,
+            request,
+        }
+    }
+
+    /// A rig whose first snapshot is published.
+    fn started() -> Self {
+        let mut rig = Self::new();
+        rig.recover();
+        rig
+    }
+
+    /// Takes turns until a generation is readable.
+    #[track_caller]
+    fn recover(&mut self) {
+        for _ in 0..8 {
+            if self.reader.current().is_ok() {
+                return;
+            }
+            self.request.turn().unwrap();
+            self.notify.turn().unwrap();
+        }
+        panic!("no snapshot was published");
+    }
+
+    /// Takes the request worker's turns until both dumps are answered: the
+    /// barrier is then wanted.
+    fn dumps(&mut self) {
+        while !self.wants_barrier() {
+            self.request.turn().unwrap();
+        }
+    }
+
+    fn wants_barrier(&self) -> bool {
+        self.shared
+            .hold(Some(Side::Notify), |state| {
+                Ok(state.monitor.is_wanted(Side::Notify))
+            })
+            .unwrap()
+    }
+
+    fn resumed(&self) {
+        self.shared
+            .hold(None, |state| state.monitor.resumed())
+            .unwrap();
+    }
+
+    /// Whether `side` has a live attempt.
+    fn is_live(&self, side: Side) -> bool {
+        self.shared
+            .hold(Some(side), |state| Ok(state.monitor.due(side).is_some()))
+            .unwrap()
+    }
+
+    fn worker(&mut self, side: Side) -> &mut Worker<Scripted> {
+        match side {
+            Side::Notify => &mut self.notify,
+            Side::Request => &mut self.request,
+        }
+    }
+
+    fn advance(&self, seconds: u64) {
+        self.clock.advance(Duration::from_secs(seconds)).unwrap();
+    }
 }

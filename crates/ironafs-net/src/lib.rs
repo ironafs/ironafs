@@ -5,8 +5,10 @@
 //! network-change monitor, which moves the network generation
 //! (docs/specs/network-generation.md).
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 mod monitor;
 
+#[cfg(any(target_os = "linux", test))]
+pub use monitor::MonitorError;
 #[cfg(target_os = "linux")]
-pub use monitor::{MonitorError, MonitorHandle, spawn};
+pub use monitor::{MonitorHandle, spawn};

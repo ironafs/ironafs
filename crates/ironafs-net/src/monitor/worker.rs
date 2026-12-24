@@ -1,0 +1,275 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One worker's turn (docs/specs/network-generation.md, 5.8, points 4 to
+//! 7). Each step is a method of its own, so a test can put any event
+//! between two of them.
+
+use std::mem;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ironafs_netgen::{Dispatch, Due, Instance, Received, Side, Stopped};
+use ironafs_os::{Receipt, RouteError, Sent, Waited};
+
+use super::site::{Site, WakeOwner};
+use super::state::Shared;
+
+/// The receive buffer, in bytes (docs/specs/network-generation.md, 5.5,
+/// point 1).
+pub(crate) const BUFFER: usize = 65_536;
+
+/// The longest wait on a route socket and its wake (ADR 0005, sheet 23).
+/// With nothing to do, a worker looks again once per horizon.
+pub(crate) const ROUTE_WAIT_HORIZON: Duration = Duration::from_secs(1);
+
+/// The most receives in one turn: enough to drain an ordinary burst, few
+/// enough that a socket that never empties holds off neither a barrier nor
+/// an expiry.
+pub(crate) const RECEIVE_BATCH: usize = 16;
+
+/// A worker: the only sender, receiver and maker of its side's socket.
+pub(crate) struct Worker<S: Site> {
+    side: Side,
+    shared: Arc<Shared<S>>,
+    wake: WakeOwner<S::Wake>,
+    buffer: Vec<u8>,
+}
+
+/// What a worker reads at the start of its turn.
+pub(crate) struct Look<S: Site> {
+    pub(crate) socket: Arc<S::Socket>,
+    pub(crate) instance: Instance,
+    /// The socket must be made again before anything is sent on it.
+    pub(crate) renew: bool,
+    /// The send its new attempt is committed to.
+    pub(crate) send: Option<Dispatch>,
+    /// When its live attempt ends unanswered.
+    pub(crate) due: Option<Due>,
+}
+
+/// What a worker does after its last look at the clock before its wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Checked {
+    /// Make the socket again.
+    Renew,
+    /// Start the turn again.
+    Again,
+    /// Wait, for at most this long.
+    Wait(Duration),
+}
+
+impl<S: Site> Worker<S> {
+    pub(crate) fn new(side: Side, shared: Arc<Shared<S>>, wake: WakeOwner<S::Wake>) -> Self {
+        Self {
+            side,
+            shared,
+            wake,
+            buffer: vec![0; BUFFER],
+        }
+    }
+
+    /// Takes turns until the source stops.
+    pub(crate) fn run(&mut self) {
+        while self.turn().is_ok() {}
+    }
+
+    /// One turn.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped.
+    pub(crate) fn turn(&mut self) -> Result<(), Stopped> {
+        self.clear()?;
+        let look = self.look()?;
+        let checked = if look.renew {
+            Checked::Renew
+        } else {
+            let due = self.dispatch(&look)?;
+            self.check(due)?
+        };
+        let timeout = match checked {
+            Checked::Renew if self.renew()? => return Ok(()),
+            // No socket could be made: the next try is a horizon away,
+            // unless a signal comes first.
+            Checked::Renew => ROUTE_WAIT_HORIZON,
+            Checked::Again => return Ok(()),
+            Checked::Wait(timeout) => timeout,
+        };
+        let waited = self.wait(&look, timeout);
+        if self.act(&waited)? {
+            self.receive(&look)?;
+        }
+        Ok(())
+    }
+
+    /// Clears the wake, before the state is read: a signal made after that
+    /// read then ends the wait.
+    pub(crate) fn clear(&self) -> Result<(), Stopped> {
+        if self.wake.clear(&self.shared.site).is_err() {
+            self.shared.wake_failed();
+            return Err(Stopped);
+        }
+        Ok(())
+    }
+
+    /// Ends the worker's attempt if it is late, and registers the one that
+    /// is wanted, unless the socket must be made again first.
+    pub(crate) fn look(&self) -> Result<Look<S>, Stopped> {
+        self.shared.hold(Some(self.side), |state| {
+            let now = self.shared.clock.sample();
+            let monitor = &mut state.monitor;
+            monitor.expire(self.side, &now)?;
+            // A socket to be made again registers nothing.
+            let send = match &now {
+                Ok(now) => monitor.commit(self.side, now)?,
+                Err(_) => None,
+            };
+            let installed = state.sockets.of(self.side);
+            Ok(Look {
+                socket: Arc::clone(&installed.socket),
+                instance: installed.instance.ok_or(Stopped)?,
+                renew: monitor.must_renew(self.side),
+                send,
+                due: monitor.due(self.side),
+            })
+        })
+    }
+
+    /// Makes the socket again, without the lock, and installs it: whether
+    /// it could be made. The socket it replaces is closed without the lock
+    /// too.
+    pub(crate) fn renew(&self) -> Result<bool, Stopped> {
+        let Ok(fresh) = self.shared.site.socket(self.side) else {
+            self.shared.hold(Some(self.side), |state| {
+                state.monitor.not_installed(self.side)
+            })?;
+            return Ok(false);
+        };
+        let mut socket = Arc::new(fresh);
+        self.shared.hold(Some(self.side), |state| {
+            let instance = state.monitor.installed(self.side)?;
+            let installed = state.sockets.of_mut(self.side);
+            installed.instance = Some(instance);
+            mem::swap(&mut installed.socket, &mut socket);
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    /// Makes the send `look` committed, if any: when the worker's live
+    /// attempt is due, if one is left.
+    pub(crate) fn dispatch(&self, look: &Look<S>) -> Result<Option<Due>, Stopped> {
+        let Some(mut dispatch) = look.send else {
+            return Ok(look.due);
+        };
+        loop {
+            match self.shared.site.send(&look.socket, dispatch.bytes()) {
+                Ok(Sent::All) => return Ok(look.due),
+                Ok(Sent::Interrupted) => {
+                    let again = self.shared.hold(Some(self.side), |state| {
+                        let now = self.shared.clock.sample();
+                        state.monitor.recommit(dispatch.id(), &now)
+                    })?;
+                    match again {
+                        Some(again) => dispatch = again,
+                        None => return Ok(None),
+                    }
+                }
+                Err(_) => {
+                    self.shared.hold(Some(self.side), |state| {
+                        state.monitor.send_failed(dispatch.id())
+                    })?;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    /// Looks at the clock once more, without the lock, and takes the lock
+    /// only if the attempt has ended by it or the clock failed.
+    pub(crate) fn check(&self, due: Option<Due>) -> Result<Checked, Stopped> {
+        let now = self.shared.clock.sample();
+        if now.is_ok() && !due.is_some_and(|due| due.has_ended(&now)) {
+            let left = now
+                .ok()
+                .zip(due)
+                .map_or(ROUTE_WAIT_HORIZON, |(now, due)| due.remaining(&now));
+            return Ok(Checked::Wait(left.min(ROUTE_WAIT_HORIZON)));
+        }
+        self.shared.hold(Some(self.side), |state| {
+            state.monitor.expire(self.side, &now)?;
+            Ok(if state.monitor.must_renew(self.side) {
+                Checked::Renew
+            } else if now.is_ok() && state.monitor.is_wanted(self.side) {
+                Checked::Again
+            } else {
+                // While the clock fails, a horizon per turn.
+                Checked::Wait(ROUTE_WAIT_HORIZON)
+            })
+        })
+    }
+
+    pub(crate) fn wait(&self, look: &Look<S>, timeout: Duration) -> Result<Waited, RouteError> {
+        self.wake.wait(&self.shared.site, &look.socket, timeout)
+    }
+
+    /// Handles the stop, the attempt's deadline and the reported faults,
+    /// before the socket is read: whether to read it.
+    pub(crate) fn act(&self, waited: &Result<Waited, RouteError>) -> Result<bool, Stopped> {
+        let ready = match waited {
+            Ok(Waited::Ready(ready)) if ready.socket() => *ready,
+            Ok(Waited::Ready(_) | Waited::TimedOut | Waited::Interrupted) => return Ok(false),
+            Err(_) => {
+                return self.shared.hold(Some(self.side), |state| {
+                    state.monitor.wait_failed(self.side)?;
+                    Ok(false)
+                });
+            }
+        };
+        self.shared.hold(Some(self.side), |state| {
+            let now = self.shared.clock.sample();
+            let monitor = &mut state.monitor;
+            monitor.expire(self.side, &now)?;
+            monitor.flagged(self.side, ready.error, ready.hangup);
+            // A fault is resolved by a receive, even on a socket that is
+            // to be made again.
+            Ok(monitor.is_flagged(self.side) || !monitor.must_renew(self.side))
+        })
+    }
+
+    /// Receives, and hands each outcome over in a hold of its own, until
+    /// nothing is queued, the batch is done, or the socket must be made
+    /// again.
+    pub(crate) fn receive(&mut self, look: &Look<S>) -> Result<(), Stopped> {
+        for _ in 0..RECEIVE_BATCH {
+            let receipt = self.shared.site.receive(&look.socket, &mut self.buffer);
+            let received = outcome(&receipt, &self.buffer);
+            let more = self.shared.hold(Some(self.side), |state| {
+                let now = self.shared.clock.sample();
+                let monitor = &mut state.monitor;
+                monitor.received(self.side, look.instance, &now, received)?;
+                Ok(!monitor.must_renew(self.side))
+            })?;
+            if !more || matches!(received, Received::Nothing | Received::Interrupted) {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the monitor is told of `receipt`, whose datagram is in `buffer`.
+fn outcome<'a>(receipt: &Result<Receipt, RouteError>, buffer: &'a [u8]) -> Received<'a> {
+    match receipt {
+        Ok(Receipt::Datagram(length)) => buffer
+            .get(..*length)
+            .map_or(Received::Failed, Received::Datagram),
+        Ok(Receipt::NothingQueued) => Received::Nothing,
+        Ok(Receipt::Interrupted) => Received::Interrupted,
+        Err(RouteError::BadSender | RouteError::NotKernel(_)) => Received::Foreign,
+        Err(RouteError::Overflow(_)) => Received::Overflow,
+        Err(RouteError::Truncated) => Received::Truncated,
+        Err(_) => Received::Failed,
+    }
+}

@@ -4,8 +4,9 @@
 //! The network-change monitor on the running kernel
 //! (docs/specs/network-generation.md, section 10, point 4). Unprivileged:
 //! the first snapshot publishes a generation, and a resume moves it and is
-//! followed by a snapshot; a hook that panics, on a move or on the stop,
-//! and a hook that drops the handle, leave both threads to end. In a network namespace of their own, with
+//! followed by a snapshot; the handle's drop returns on an idle host; a hook
+//! that panics, on a move or on the stop, and a hook that drops the handle,
+//! leave both workers to end. In a network namespace of their own, with
 //! `CAP_NET_ADMIN` there (ignored tests, run so, one at a time): an
 //! address, a route and a policy rule, each added and removed, move the
 //! generation; an
@@ -21,8 +22,9 @@ use std::process::Stdio;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ironafs_net::{MonitorHandle, spawn};
+use ironafs_net::{MonitorError, MonitorHandle};
 use ironafs_netgen::{Cause, Change, Consumer, Consumers, Loss, Move, NetworkGeneration, Reader};
+use ironafs_test_support::SeededClock;
 
 /// What a hook saw: its consumer's place in the order, the move, and the
 /// generation it read during the call.
@@ -70,6 +72,12 @@ impl Consumer for Hook {
               randomness are not inputs to any assertion"
 )]
 type Command = std::process::Command;
+
+/// Starts the monitor on a clock that stands still, so no request to the
+/// running kernel expires however slow the host is.
+fn spawn(make: impl FnOnce(&Reader) -> Consumers) -> Result<(Reader, MonitorHandle), MonitorError> {
+    ironafs_net::spawn(Arc::new(SeededClock::from_seed(1)), make)
+}
 
 /// Seven hooks, one per consumer, all sending to one channel, all
 /// stalled while `pause` is held.
@@ -141,12 +149,7 @@ fn wait_for(moves: &Receiver<Seen>, reader: &Reader, cause: Cause) -> NetworkGen
 
 /// A running monitor whose first snapshot has published, its reader, its
 /// hooks' channel, and the lock that stalls its hooks.
-fn started() -> (
-    ironafs_net::MonitorHandle,
-    Reader,
-    Receiver<Seen>,
-    Arc<Mutex<()>>,
-) {
+fn started() -> (MonitorHandle, Reader, Receiver<Seen>, Arc<Mutex<()>>) {
     let (sender, moves) = channel();
     let pause = Arc::new(Mutex::new(()));
     let (reader, handle) = spawn(|reader| hooks(&sender, reader, &pause, None)).unwrap();
@@ -200,9 +203,9 @@ fn a_hook_that_panics_leaves_nothing_readable_and_the_source_halted() {
 fn dropping_the_handle_stops_the_source_and_ends_both_threads() {
     let (handle, reader, moves, _pause) = started();
     drop(handle);
-    // The drop returns once both threads have ended, which drops the
-    // monitor and its hooks: the channel then closes. A quiet network
-    // must not keep a thread blocked in its receive.
+    // The drop returns once both workers have ended, which drops the
+    // monitor and its hooks: the channel then closes. Nothing arrives on
+    // an idle host, so only the wakes end the workers' waits.
     let mut stopped = Vec::new();
     while let Ok((place, change, _)) = moves.recv() {
         if change == Move::Stopped {
@@ -211,6 +214,20 @@ fn dropping_the_handle_stops_the_source_and_ends_both_threads() {
     }
     assert_eq!(stopped, (0..7).collect::<Vec<_>>());
     assert!(reader.current().is_err());
+}
+
+#[test]
+fn a_second_monitor_is_refused_until_the_first_one_s_state_is_gone() {
+    let (handle, _reader, _moves, _pause) = started();
+    let mut made = false;
+    let refused = spawn(|reader| {
+        made = true;
+        hooks(&channel().0, reader, &Arc::default(), None)
+    });
+    assert!(matches!(refused, Err(MonitorError::AlreadyRunning)));
+    assert!(!made);
+    drop(handle);
+    let (_handle, _reader, _moves, _pause) = started();
 }
 
 #[test]
@@ -230,7 +247,7 @@ fn a_hook_that_panics_on_the_stop_still_lets_both_threads_end() {
 }
 
 /// A hook that, told of the first snapshot, waits for the handle and drops
-/// it: on the notify thread, under the monitor's lock. The handle is sent
+/// it: on the notify worker, under the monitor's lock. The handle is sent
 /// as soon as `spawn` returns, with no lock held, so the wait ends.
 struct Dropper {
     handles: Receiver<MonitorHandle>,
