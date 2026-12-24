@@ -5,8 +5,9 @@
 //! whether each passed or failed.
 //!
 //! The report is nextest's libtest-style JSON, which nextest still calls
-//! experimental and enables by an environment variable. A line of it that
-//! is not JSON, or no event for the named test, gives no result.
+//! experimental and enables by an environment variable. A report that is not
+//! UTF-8, a line of it that is not JSON, or no event for the named test
+//! gives no result.
 //!
 //! A test failed if the report says so, nextest did not stop it, and the
 //! harness's own line for it says `FAILED`. That line, which nextest
@@ -19,10 +20,12 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use super::record::Plant;
+use crate::fixture::write_file;
 use crate::json;
 use crate::pure::first_error;
 use crate::{Command, Error, bans, os};
@@ -52,12 +55,39 @@ pub(super) enum Outcome {
 #[derive(Debug)]
 pub(super) struct Ended {
     pub(super) code: Option<i32>,
-    pub(super) stdout: String,
+    pub(super) stdout: Vec<u8>,
     pub(super) stderr: String,
 }
 
+/// The nextest profile every run uses. It is named for this tool, since a
+/// profile of the same name in the workspace's own file would override it.
+const PROFILE: &str = "@tool:xtask:plant";
+
+/// Writes the nextest file that defines [`PROFILE`] into `dir` and returns
+/// its path. The profile stops a test at `limit`, whatever the default
+/// profile of the probed workspace says and even if the workspace has no
+/// nextest file: a plant can make a test endless, and nextest by itself
+/// only warns about one. Everything else comes from that default profile,
+/// its overrides included. An override that gives a test its own time limit
+/// therefore still holds, and must stop the test itself.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be written.
+pub(super) fn write_profile(dir: &Path, limit: Duration) -> Result<PathBuf, Error> {
+    let path = dir.join("nextest.toml");
+    let text = format!(
+        "[profile.\"{PROFILE}\"]\n\
+         slow-timeout = {{ period = \"{}s\", terminate-after = 1 }}\n",
+        limit.as_secs()
+    );
+    write_file(&path, &text)?;
+    Ok(path)
+}
+
 /// Runs the tests of `plants` in the workspace at `tree`, building the tests
-/// of all of `packages` into `build`. A probe gives every run the same
+/// of all of `packages` into `build`, with the `profile` file that
+/// [`write_profile`] wrote. A probe gives every run the same
 /// `packages`: cargo unifies features over them, so a run that built fewer
 /// could differ from another by more than a plant.
 ///
@@ -67,16 +97,17 @@ pub(super) struct Ended {
 pub(super) fn run(
     tree: &Path,
     build: &Path,
+    profile: &Path,
     packages: &BTreeSet<&str>,
     plants: &[&Plant],
 ) -> Result<Ended, Error> {
     let inherited = std::env::vars_os().map(|(name, _)| name);
-    let output = command(tree, build, packages, plants, inherited)?
+    let output = command(tree, build, profile, packages, plants, inherited)?
         .output()
         .map_err(Error::io("cargo nextest run"))?;
     Ok(Ended {
         code: output.status.code(),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stdout: output.stdout,
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
 }
@@ -87,6 +118,7 @@ pub(super) fn run(
 fn command(
     tree: &Path,
     build: &Path,
+    profile: &Path,
     packages: &BTreeSet<&str>,
     plants: &[&Plant],
     inherited: impl Iterator<Item = OsString>,
@@ -95,11 +127,15 @@ fn command(
         .iter()
         .map(|plant| format!("(package(={}) & test(={}))", plant.package, plant.test))
         .collect();
+    let mut tool = OsString::from("xtask:");
+    tool.push(profile);
     let mut command = Command::new("cargo");
     command
         .current_dir(tree)
         .args(["nextest", "run", "--locked"])
-        .args(["--profile", "default", "--no-fail-fast"])
+        .arg("--tool-config-file")
+        .arg(tool)
+        .args(["--profile", PROFILE, "--no-fail-fast"])
         .args(["--retries", "0", "--no-tests", "fail"])
         .args(["--failure-output", "immediate"])
         .args(["--message-format", "libtest-json"])
@@ -156,7 +192,9 @@ impl Ended {
             code => return Err(format!("nextest ended with {code:?}")),
         }
         let mut ended = Vec::new();
-        for line in self.stdout.lines() {
+        let report = std::str::from_utf8(&self.stdout)
+            .map_err(|error| format!("the test report is not UTF-8: {error}"))?;
+        for line in report.lines() {
             let event =
                 json::parse(line).map_err(|error| format!("unreadable test report: {error}"))?;
             let text = |key| event.get(key).and_then(json::Value::as_str);

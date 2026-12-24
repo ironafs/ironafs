@@ -30,7 +30,7 @@ fn plant() -> Plant {
 fn judged(code: Option<i32>, stdout: &str, stderr: &str) -> Outcome {
     Ended {
         code,
-        stdout: stdout.to_owned(),
+        stdout: stdout.into(),
         stderr: stderr.to_owned(),
     }
     .outcome(&plant())
@@ -138,6 +138,25 @@ fn outcome_of_a_report_that_contradicts_itself_is_unproven() {
 }
 
 #[test]
+fn outcome_of_a_report_that_is_not_utf_8_is_unproven() {
+    // Inside a string that is not looked at, where a replacement character
+    // would leave readable JSON.
+    let (start, end) = RED.split_once("no").unwrap();
+    let ended = Ended {
+        code: Some(100),
+        stdout: [start.as_bytes(), b"\xff", end.as_bytes()].concat(),
+        stderr: FAILED.to_owned(),
+    };
+    let Outcome::Unproven(reason) = ended.outcome(&plant()) else {
+        panic!("expected no result, got {ended:?}");
+    };
+    assert!(
+        reason.starts_with("the test report is not UTF-8: "),
+        "{reason}"
+    );
+}
+
+#[test]
 fn command_fixes_everything_but_the_filter() {
     let other = Plant {
         package: "b".to_owned(),
@@ -149,6 +168,7 @@ fn command_fixes_everything_but_the_filter() {
         let command = command(
             Path::new("/tree"),
             Path::new("/build"),
+            Path::new("/nextest.toml"),
             &packages,
             plants,
             inherited.into_iter().map(Into::into),
@@ -179,6 +199,10 @@ fn command_fixes_everything_but_the_filter() {
         ["--package", "a"],
         ["--package", "b"],
         ["--target-dir", "/build"],
+        ["--tool-config-file", "xtask:/nextest.toml"],
+        ["--profile", "@tool:xtask:plant"],
+        ["--retries", "0"],
+        ["--no-tests", "fail"],
         ["--failure-output", "immediate"],
         ["--message-format", "libtest-json"],
         ["--message-format-version", "0.1"],

@@ -76,6 +76,11 @@ enum Error {
         check: &'static str,
         violations: Vec<String>,
     },
+    /// A check could not run and so verified nothing, for these reasons.
+    Unverified {
+        check: &'static str,
+        reasons: Vec<String>,
+    },
     /// A self-test case did not end as planted.
     SelfTest {
         check: &'static str,
@@ -108,6 +113,13 @@ impl Error {
         Self::Rules {
             check,
             violations: finding_lines(violations),
+        }
+    }
+
+    fn unverified<T: fmt::Display>(check: &'static str, reasons: &[T]) -> Self {
+        Self::Unverified {
+            check,
+            reasons: finding_lines(reasons),
         }
     }
 
@@ -145,7 +157,7 @@ impl Error {
 
     fn exit_code(&self) -> i32 {
         match self {
-            Self::Usage(_) => 2,
+            Self::Usage(_) | Self::Unverified { .. } => 2,
             Self::Failed { status, .. } => {
                 #[cfg(unix)]
                 {
@@ -192,6 +204,16 @@ impl fmt::Display for Error {
                 violations
                     .iter()
                     .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+            }
+            Self::Unverified { check, reasons } => {
+                write!(
+                    formatter,
+                    "{check} verified nothing, for {} reasons:",
+                    reasons.len()
+                )?;
+                reasons
+                    .iter()
+                    .try_for_each(|reason| write!(formatter, "\n  {reason}"))
             }
             Self::SelfTest { check, case, found } => {
                 write!(

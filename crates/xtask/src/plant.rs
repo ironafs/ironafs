@@ -6,8 +6,15 @@
 //!
 //! [`record`] reads the plants from `tests/planted-defects.txt`. They are
 //! applied only to a private copy of the working files below the build
-//! directory. The working files are never written, so a run that is killed
-//! leaves at most that copy behind.
+//! directory. The working files are never written.
+//!
+//! The copy, what is built from it and the nextest profile lie in one
+//! directory, `xtask-self-test/plant-<process id>` beside the xtask
+//! executable, as a rule in `target/debug`. The command removes it when it
+//! ends, but a run that is killed leaves it behind, `build` with all its
+//! compiled files included, and no later run clears it. Delete the
+//! directory by hand once that process is gone; `cargo clean` removes it
+//! too.
 //!
 //! The named tests first run unplanted, together. Then each plant goes in
 //! alone, its one test runs, and the original text goes back. The tests
@@ -16,6 +23,12 @@
 //! before and after, and failed with the plant in, as [`nextest`] judges
 //! it. Everything else fails the command: a plant whose test still passes
 //! survived, and an ending that proves neither is no result.
+//!
+//! The exit status is 0 if every plant was caught. It is 1 if the record is
+//! malformed or no longer fits the files, or if a plant was not caught
+//! although at least one was seen caught or surviving. It is 2 if no plant
+//! got either verdict: the probe could not run, every plant ended with no
+//! result, or the tests were not green again at the end.
 //!
 //! So a caught plant shows that the named test fails with the change and
 //! passes without it. Why it failed is not shown. The record is reviewed
@@ -30,7 +43,7 @@ mod self_test;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -46,6 +59,10 @@ const CHECK: &str = "plant";
 /// The record, relative to the repository root.
 const RECORD: &str = "tests/planted-defects.txt";
 
+/// How long one test may run: as long as the repository's own nextest
+/// profile gives it.
+const TIME_LIMIT: Duration = Duration::from_secs(60);
+
 /// Applies every recorded plant, or with `self_test` proves on a small
 /// crate that each way a plant can end gets its own verdict.
 ///
@@ -57,7 +74,12 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         if self_test {
             return self_test::run(scratch, output);
         }
-        probe_copy(root, scratch, &recorded(root)?, output)
+        probe_copy(root, scratch, &recorded(root)?, TIME_LIMIT, output)
+    })
+    .map_err(|error| match error {
+        Error::Rules { .. } | Error::SelfTest { .. } | Error::Unverified { .. } => error,
+        // A file, git or the runner failed.
+        other => Error::unverified(CHECK, &[other]),
     })
 }
 
@@ -74,7 +96,7 @@ fn recorded(root: &Path) -> Result<Vec<Plant>, Error> {
 }
 
 /// Probes `plants` on a copy of the working files of `root`, made and
-/// built below `scratch`.
+/// built below `scratch`. A test is stopped at `limit`.
 ///
 /// # Errors
 ///
@@ -83,16 +105,22 @@ fn probe_copy(
     root: &Path,
     scratch: &Path,
     plants: &[Plant],
+    limit: Duration,
     output: &mut impl Write,
 ) -> Result<(), Error> {
     let tree = scratch.join("tree");
     let build = scratch.join("build");
-    copy_working_files(root, &tree)?;
+    copy_working_files(root, &tree).map_err(|error| match error {
+        // A working file that cannot be copied is no fault of the record.
+        Error::Rules { violations, .. } => Error::unverified(CHECK, &violations),
+        other => other,
+    })?;
+    let profile = nextest::write_profile(scratch, limit)?;
     let packages: BTreeSet<_> = plants.iter().map(|plant| plant.package.as_str()).collect();
     probe(
         &tree,
         plants,
-        |tests| nextest::run(&tree, &build, &packages, tests),
+        |tests| nextest::run(&tree, &build, &profile, &packages, tests),
         output,
     )
 }
@@ -137,7 +165,8 @@ fn write_for_rebuild(path: &Path, text: &str) -> Result<(), Error> {
 /// # Errors
 ///
 /// Returns the plants that do not apply, before anything runs; the plants
-/// not caught; or why a file or the runner failed, which ends the probe.
+/// not caught, as [`Error::Unverified`] if none was seen caught or
+/// surviving; or why a file or the runner failed, which ends the probe.
 fn probe(
     tree: &Path,
     plants: &[Plant],
@@ -148,8 +177,14 @@ fn probe(
     let mut refused = Vec::new();
     for plant in plants {
         let path = tree.join(&plant.file);
-        let original =
-            fs::read_to_string(&path).map_err(Error::path_io("read guarded file", &path))?;
+        let original = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                refused.push(format!("no result: {plant}: there is no {}", plant.file));
+                continue;
+            }
+            Err(error) => return Err(Error::path_io("read guarded file", &path)(error)),
+        };
         match plant.apply(&original) {
             Ok(planted) => edits.push((plant, path, original, planted)),
             Err(reason) => refused.push(reason),
@@ -196,11 +231,17 @@ fn probe(
                 .all(|plant| after.outcome(plant) == Outcome::Passed);
         if !restored {
             let reason = "no result: the tests were not green after the plants were taken out";
-            return Err(Error::rules(CHECK, &[reason]));
+            return Err(Error::unverified(CHECK, &[reason]));
         }
     }
     for verdict in &verdicts {
         writeln!(output, "{CHECK}: {verdict}").map_err(Error::io("report plant"))?;
+    }
+    if verdicts
+        .iter()
+        .all(|verdict| verdict.starts_with("no result: "))
+    {
+        return Err(Error::unverified(CHECK, &verdicts));
     }
     verdicts.retain(|verdict| !verdict.starts_with("caught: "));
     if !verdicts.is_empty() {

@@ -12,7 +12,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use super::nextest::Ended;
 use super::record::Plant;
 #[cfg(unix)]
-use super::{RECORD, recorded};
+use super::{RECORD, probe_copy, recorded};
 use super::{YEAR_2100, copy_working_files, probe};
 use crate::files::tests::entries;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
@@ -20,6 +20,7 @@ use crate::{Error, repository};
 
 const FILE: &str = "src/lib.rs";
 const SOURCE: &str = "one two\n";
+const NOT_RESTORED: &str = "no result: the tests were not green after the plants were taken out";
 
 /// Whether the scripted test passes in a run.
 #[derive(Clone, Copy, Debug)]
@@ -29,15 +30,21 @@ enum Run {
     Unbuilt,
     /// The named tests passed, but the run did not succeed.
     FailedElsewhere,
+    /// The run succeeded, but reported only the first of the named tests.
+    GreenButOne,
 }
 
 impl Run {
     fn ended(self, plants: &[&Plant]) -> Ended {
         let (code, event) = match self {
-            Self::Green => (0, r#""event":"ok""#),
+            Self::Green | Self::GreenButOne => (0, r#""event":"ok""#),
             Self::Red => (100, r#""event":"failed""#),
             Self::Unbuilt => (101, ""),
             Self::FailedElsewhere => (100, r#""event":"ok""#),
+        };
+        let reported = match self {
+            Self::GreenButOne => 1,
+            _ => plants.len(),
         };
         let line = |plant: &&Plant| {
             format!(
@@ -49,7 +56,12 @@ impl Run {
             code: Some(code),
             // The harness's lines stand in every run; only a failed event
             // reads them.
-            stdout: plants.iter().map(line).collect(),
+            stdout: plants
+                .iter()
+                .take(reported)
+                .map(line)
+                .collect::<String>()
+                .into(),
             stderr: plants
                 .iter()
                 .map(|plant| format!("test {} ... FAILED\n", plant.test))
@@ -111,6 +123,17 @@ fn assert_refused(result: Result<(), Error>, expected: &[&str]) {
     }
 }
 
+#[track_caller]
+fn assert_unverified(result: Result<(), Error>, expected: &[&str]) {
+    match result {
+        Err(Error::Unverified {
+            check: "plant",
+            reasons,
+        }) => assert_eq!(reasons, expected),
+        other => panic!("expected a probe without a verdict, got {other:?}"),
+    }
+}
+
 fn run(tests: &str, text: &str) -> (String, String) {
     (tests.to_owned(), text.to_owned())
 }
@@ -143,30 +166,45 @@ fn probe_plants_each_defect_alone_between_two_green_runs() {
 
 #[test]
 fn probe_fails_on_a_plant_that_survives_or_does_not_build() {
-    for (planted, verdict) in [
-        (
-            Run::Green,
-            "survived: line 1: guard 1 (a t1): its test passed, or this build has no src/lib.rs",
-        ),
-        (
-            Run::Unbuilt,
-            "no result: line 1: guard 1 (a t1): the build failed: cargo failed with no error line",
-        ),
+    let survived =
+        "survived: line 1: guard 1 (a t1): its test passed, or this build has no src/lib.rs";
+    let unbuilt =
+        "no result: line 2: guard 2 (a t2): the build failed: cargo failed with no error line";
+    let caught = "caught: line 1: guard 1 (a t1): its test failed";
+    for (first, verdicts, refused) in [
+        (Run::Green, [survived, unbuilt], &[survived, unbuilt][..]),
+        (Run::Red, [caught, unbuilt], &[unbuilt]),
     ] {
         let (result, report, _) = probed(
             "plant-not-caught",
-            &[plant(1, "one", "ONE")],
-            &[Run::Green, planted, Run::Green],
+            &[plant(1, "one", "ONE"), plant(2, "two", "TWO")],
+            &[Run::Green, first, Run::Unbuilt, Run::Green],
         );
-        assert_refused(result, &[verdict]);
-        assert_eq!(report, format!("plant: {verdict}\n"));
+        assert_refused(result, refused);
+        assert_eq!(
+            report,
+            verdicts.map(|line| format!("plant: {line}\n")).concat()
+        );
     }
+}
+
+#[test]
+fn probe_without_any_verdict_verified_nothing() {
+    let unbuilt =
+        "no result: line 1: guard 1 (a t1): the build failed: cargo failed with no error line";
+    let (result, report, _) = probed(
+        "plant-no-verdict",
+        &[plant(1, "one", "ONE")],
+        &[Run::Green, Run::Unbuilt, Run::Green],
+    );
+    assert_unverified(result, &[unbuilt]);
+    assert_eq!(report, format!("plant: {unbuilt}\n"));
 }
 
 #[test]
 fn probe_plants_nothing_on_a_red_baseline() {
     let (result, _, runs) = probed("plant-red", &[plant(1, "one", "ONE")], &[Run::Red]);
-    assert_refused(
+    assert_unverified(
         result,
         &["no result: line 1: guard 1 (a t1): red before the plant"],
     );
@@ -182,13 +220,21 @@ fn probe_gives_no_verdict_when_the_last_unplanted_run_is_not_green() {
                 &[plant(1, "one", "ONE")],
                 &[Run::Green, planted, last],
             );
-            assert_refused(
-                result,
-                &["no result: the tests were not green after the plants were taken out"],
-            );
+            assert_unverified(result, &[NOT_RESTORED]);
             assert_eq!(report, "", "{planted:?} {last:?}");
         }
     }
+}
+
+#[test]
+fn probe_gives_no_verdict_when_the_last_run_leaves_a_test_out() {
+    let (result, report, _) = probed(
+        "plant-after-one",
+        &[plant(1, "one", "ONE"), plant(2, "two", "TWO")],
+        &[Run::Green, Run::Red, Run::Red, Run::GreenButOne],
+    );
+    assert_unverified(result, &[NOT_RESTORED]);
+    assert_eq!(report, "");
 }
 
 #[test]
@@ -197,6 +243,10 @@ fn mutation_probe_not_applied_reports_no_result() {
         plant(1, "one", "ONE"),
         plant(2, "three", "THREE"),
         plant(3, "o", "O"),
+        Plant {
+            file: "src/gone.rs".to_owned(),
+            ..plant(4, "one", "ONE")
+        },
     ];
     let (result, report, runs) = probed("plant-stale", &plants, &[]);
     assert_refused(
@@ -204,6 +254,7 @@ fn mutation_probe_not_applied_reports_no_result() {
         &[
             "no result: line 2: guard 2 (a t2): the anchor occurs 0 times in src/lib.rs, not once",
             "no result: line 3: guard 3 (a t3): the anchor occurs 2 times in src/lib.rs, not once",
+            "no result: line 4: guard 4 (a t4): there is no src/gone.rs",
         ],
     );
     assert_eq!(report, "");
@@ -240,6 +291,21 @@ fn probe_dates_each_written_text_past_every_earlier_build() {
     .unwrap();
     assert_eq!(newer, [true; 3], "two plants and the last original text");
     remove_dir(&tree).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_working_file_that_cannot_be_copied_is_no_fault_of_the_record() {
+    let dir = test_dir("plant-link").unwrap().canonicalize().unwrap();
+    let root = dir.join("root");
+    write_file(&root.join("file"), "").unwrap();
+    std::os::unix::fs::symlink("file", root.join("link")).unwrap();
+    git(&root, &["init", "-q"]).unwrap();
+    assert_unverified(
+        probe_copy(&root, &dir, &[], Duration::from_secs(1), &mut Vec::new()),
+        &["link: expected a regular repository file"],
+    );
+    remove_dir(&dir).unwrap();
 }
 
 #[cfg(unix)]

@@ -8,11 +8,13 @@
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
 
 use super::record::Plant;
-use super::{CHECK, probe_copy};
-use crate::Error;
-use crate::fixture::{Fixture, git};
+use super::{CHECK, RECORD, probe_copy};
+use crate::fixture::{Fixture, git, write_file};
+use crate::{Command, Error};
 
 const CRATE: &str = "guarded";
 /// Depends on [`CRATE`] and turns on its feature.
@@ -28,10 +30,8 @@ pub fn same(n: u32) -> Result<u32, u32> {
     Ok(n)
 }
 
-pub fn count_down(mut n: u32) {
-    while n > 0 {
-        n -= 1;
-    }
+pub fn pause() {
+    std::thread::sleep(std::time::Duration::from_millis(1));
 }
 
 #[cfg(test)]
@@ -58,8 +58,8 @@ mod tests {
     }
 
     #[test]
-    fn count_down_ends() {
-        super::count_down(3);
+    fn pause_ends() {
+        super::pause();
     }
 
     #[test]
@@ -84,9 +84,10 @@ mod tests {
 }
 ";
 
-/// A short time limit, for the plant that never ends.
-const NEXTEST: &str =
-    "[profile.default]\nslow-timeout = { period = \"1s\", terminate-after = 1 }\n";
+/// A short time limit, for the plant whose test waits far longer. That wait
+/// ends by itself, so a probe that sets no limit fails the case and does not
+/// hang. The fixture has no nextest file that could set one instead.
+const LIMIT: Duration = Duration::from_secs(1);
 
 /// One way a plant can end.
 struct Case {
@@ -173,12 +174,12 @@ const CASES: [Case; 12] = [
         end: "the build failed: error[E0425]: cannot find value `eight` in this scope",
     },
     Case {
-        name: "its test never ends",
+        name: "its test runs past the time limit",
         file: FILE,
-        anchor: "n -= 1;",
-        change: "n -= 0;",
+        anchor: "from_millis(1)",
+        change: "from_secs(20)",
         package: CRATE,
-        test: "tests::count_down_ends",
+        test: "tests::pause_ends",
         verdict: "no result",
         end: "the test was stopped: time limit exceeded",
     },
@@ -224,6 +225,83 @@ const CASES: [Case; 12] = [
     },
 ];
 
+/// One way the whole command can end.
+struct Exit {
+    name: &'static str,
+    /// The change of the one plant recorded, or no record at all.
+    change: Option<&'static str>,
+    /// The command cargo runs in place of nextest.
+    nextest: Option<&'static str>,
+    status: i32,
+    /// Part of what the command prints.
+    says: &'static str,
+}
+
+const EXITS: [Exit; 4] = [
+    Exit {
+        name: "a record whose plant is caught",
+        change: Some("n <= 8"),
+        nextest: None,
+        status: 0,
+        says: "plant: 1 plants caught",
+    },
+    Exit {
+        name: "a record whose plant survives",
+        change: Some("n < 7"),
+        nextest: None,
+        status: 1,
+        says: "xtask: plant found 1 violations:",
+    },
+    Exit {
+        name: "a probe without nextest",
+        change: Some("n <= 8"),
+        nextest: Some("no-such-command"),
+        status: 2,
+        says: "the build failed: error: no such command: `no-such-command`",
+    },
+    Exit {
+        name: "a repository without a record",
+        change: None,
+        nextest: None,
+        status: 2,
+        says: "xtask: plant verified nothing, for 1 reasons:\n  inspect source at ",
+    },
+];
+
+/// Writes the record of `case` in the repository at `root`, or removes it,
+/// and runs this executable's `plant` there, as a user would.
+///
+/// # Errors
+///
+/// Returns a self-test failure if the exit status or the text is another.
+fn exit_status(root: &Path, case: &Exit) -> Result<(), Error> {
+    let record = root.join(RECORD);
+    if let Some(change) = case.change {
+        let entry = format!(
+            "guard: below\nfile: {FILE}\nanchor: n < 8\nchange: {change}\n\
+             package: {CRATE}\ntest: tests::eight_is_refused\n"
+        );
+        write_file(&record, &entry)?;
+    } else {
+        fs::remove_file(&record).map_err(Error::path_io("remove fixture record", &record))?;
+    }
+    let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
+    let mut command = Command::new(executable);
+    command.arg("plant").current_dir(root).stdin(Stdio::null());
+    if let Some(other) = case.nextest {
+        // Cargo takes an alias before an installed subcommand.
+        command.env("CARGO_ALIAS_NEXTEST", other);
+    }
+    let output = command.output().map_err(Error::io("run xtask plant"))?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    if output.status.code() != Some(case.status) || !text.contains(case.says) {
+        let found = vec![output.status.to_string(), text];
+        return Err(Error::self_test(CHECK, case.name, found));
+    }
+    Ok(())
+}
+
 impl Case {
     fn plant(&self, line: usize) -> Plant {
         Plant {
@@ -239,7 +317,8 @@ impl Case {
 }
 
 /// Probes the crates and compares every verdict, then checks that a stale
-/// anchor is refused and that the guarded file itself was not written.
+/// anchor is refused, that the command's exit status tells the endings
+/// apart, and that the guarded file itself was not written.
 ///
 /// # Errors
 ///
@@ -256,7 +335,6 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         "guarded = { path = \"../guarded\", features = [\"wide\"] }",
     );
     fixture.file(USER, "src/lib.rs", Some(USER_SOURCE));
-    fixture.root_file(".config/nextest.toml", NEXTEST);
     let root = fixture
         .load(
             &scratch.join("fixture"),
@@ -286,7 +364,7 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         .map(|(line, case)| case.plant(line))
         .collect();
     let mut report = Vec::new();
-    let failures = refusals(probe_copy(&root, scratch, &plants, &mut report))?;
+    let failures = refusals(probe_copy(&root, scratch, &plants, LIMIT, &mut report))?;
     let report = String::from_utf8_lossy(&report);
     let mut verdicts = report.lines();
     let mut expected = Vec::new();
@@ -325,6 +403,7 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         &root,
         scratch,
         &[stale.plant(1)],
+        LIMIT,
         &mut Vec::new(),
     ))?;
     match found.as_slice() {
@@ -332,6 +411,11 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
             pass(format!("{}: {}", stale.name, stale.verdict))?;
         }
         _ => return Err(Error::self_test(CHECK, stale.name, found)),
+    }
+
+    for case in &EXITS {
+        exit_status(&root, case)?;
+        pass(format!("{}: exit status {}", case.name, case.status))?;
     }
 
     // The text alone would not show a plant put in and taken out again.
