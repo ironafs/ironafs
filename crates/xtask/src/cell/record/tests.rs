@@ -15,7 +15,7 @@ use crate::cell::Failure;
 use crate::cell::archive::tests::{fixture_definition, sha256sum};
 use crate::cell::definition::{Arch, DefinitionError};
 use crate::cell::owned::tests::owned;
-use crate::cell::runtime::tests::{FakeRun, both, failed, ok};
+use crate::cell::runtime::tests::{FakeRun, both, committed_definition, failed, ok};
 use crate::cell::runtime::{Ran, Run, Step};
 use crate::files::tests::make_unreadable;
 use crate::fixture::write_file;
@@ -449,4 +449,25 @@ fn describe_and_diagnose_show_no_control_character() {
             .all(|ch| ch == '\n' || !(ch.is_control() || ch == '\u{202e}')),
         "{shown}"
     );
+}
+
+#[test]
+fn installed_records_the_architecture_independent_packages_for_each_architecture() {
+    let independent = "\
+        package: krb5-config 2.7 all \
+        sha256:b6470221ab266cd2a30f36b1d542a40847383cc74be35405257bbb714faf5edc\n\
+        package: perl-modules-5.40 5.40.1-6+deb13u1 all \
+        sha256:4c46cdd8f3135aa1c95f07e817f8e5d9be590687441ac1c27e3a8c49400f35ce\n";
+    for (arch, own) in [(Arch::Amd64, " amd64 "), (Arch::Arm64, " arm64 ")] {
+        let mut log = Log::new(usize::MAX);
+        let mut recorder = Recorder::new(FakeRun::strict(), FakeRun::strict(), &mut log);
+
+        recorder.installed(&committed_definition(), arch, "the image");
+
+        let shown = log.shown();
+        let rest = shown.strip_prefix(independent).expect(&shown);
+        assert_eq!(rest.matches(own).count(), 47, "{shown}");
+        assert_eq!(rest.lines().count(), 47 + 1, "{shown}");
+        assert!(rest.ends_with("\nimage: the image\n"), "{shown}");
+    }
 }
