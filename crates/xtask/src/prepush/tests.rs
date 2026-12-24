@@ -159,8 +159,10 @@ mod planted {
     const STAND_IN: &str = r#"#!/bin/sh
 export LC_ALL=C
 for arg; do case $arg in --log-opts=*) options=${arg#--log-opts=} ;; esac; done
+case "$*" in *--ignore-gitleaks-allow*) ;; *) exit 1 ;; esac
 case $1 in
 git)
+  case "$*" in *--redact=100*) ;; *) exit 1 ;; esac
   git log -p -U0 $options > "$0.read" || exit 1
   grep -Eq '^[+].*ghp_[0-9a-z]{36}' "$0.read" || exit 0
   echo '[{"Secret":"REDACTED","Fingerprint":"commit:file:rule:1"}]'
@@ -531,6 +533,16 @@ exit 3
         planted.git(&["update-index", "--add", "--cacheinfo", &submodule]);
         let (_, result) = planted.scan_merge(&[&parents[0], &parents[1]]);
         assert_eq!(result.unwrap(), clean(1));
+
+        // A secret that the merge adds to the renamed file is found.
+        let added = made_up_secret().replace("ghp_z", "ghp_0");
+        write_file(&planted.work.join("d.txt"), &format!("{renamed}{added}\n")).unwrap();
+        planted.git(&["add", "d.txt"]);
+        let (id, result) = planted.scan_merge(&[&parents[0], &parents[1]]);
+        assert_eq!(
+            refusal(result),
+            in_the(&format!("changes merge commit {id} makes to \"d.txt\""))
+        );
     }
 
     #[test]
@@ -714,6 +726,10 @@ exit 3
                 "it was not given all the text: Broken pipe (os error 32)",
             ),
             ("exit 1", "exit status 1, no message"),
+            (
+                "{ cat > /dev/null; echo quoted >&2; exit 3; }",
+                "exit status 3, its message is not shown, since it could quote the text",
+            ),
         ] {
             script(
                 &planted.gitleaks,

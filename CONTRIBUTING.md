@@ -76,7 +76,8 @@ Tracking branches are not trusted to say what the remote holds: a new branch
 is scanned from its first commit, except for what the other refs of the same
 push show the remote has. Take the secret out of the commits, and first
 revoke one that was already pushed. If a finding in a file is not a secret,
-add the fingerprint the hook prints to `.gitleaksignore`, with the reason.
+add the fingerprint the hook prints to `.gitleaksignore`, with the reason; a
+file that a merge changed has none. A `gitleaks:allow` comment has no effect.
 Outside merges, the scan does not read files that Git treats as binary. It
 never reads file and branch names, or other commit headers such as a
 signature.

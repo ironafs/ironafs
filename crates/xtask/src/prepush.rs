@@ -14,7 +14,9 @@
 //! A merge is scanned as the whole files in which it differs from every
 //! parent. A secret there counts only if no parent's version of the file
 //! holds it: one that a parent holds is in that parent's history, which is
-//! scanned or already sent.
+//! scanned, except for its binary files, or already sent. Git's rename
+//! detection finds the parent's version of a renamed file; a file changed
+//! too much for it counts as new.
 //!
 //! A commit counts as already sent only if Git says for this push that the
 //! remote has it. Tracking branches can be out of date or belong to another
@@ -384,7 +386,8 @@ impl Gitleaks<'_> {
 
     /// The secrets in `text`, which are never to be shown. gitleaks must
     /// also find a made-up one after the text: it shows that the rules are
-    /// on and that the text is read to its end. The line between them keeps
+    /// on and, unless the text itself holds the same made-up secret, that it
+    /// is read to its end. The line between them keeps
     /// a rule from reading the made-up secret as the value of a last word,
     /// and the first line keeps gitleaks from passing over a text that
     /// starts as a binary file does.
@@ -413,7 +416,7 @@ impl Gitleaks<'_> {
             .env_remove("GITLEAKS_CONFIG")
             .env_remove("GITLEAKS_CONFIG_TOML")
             .args(args)
-            .args(["--no-banner", "--no-color"])
+            .args(["--no-banner", "--no-color", "--ignore-gitleaks-allow"])
             .args(["--log-level=error", &format!("--exit-code={FOUND}")])
             .args(["--report-format=json", "--report-path=-"])
             .stdin(Stdio::piped())
@@ -448,10 +451,17 @@ impl Gitleaks<'_> {
             (written, output)
         });
         let output = output.map_err(Error::io("read gitleaks' output"))?;
+        let errors = String::from_utf8_lossy(&output.stderr);
+        // A scan of the input is not redacted, so its message could quote it.
+        let errors = if input.is_empty() || errors.trim().is_empty() {
+            &*errors
+        } else {
+            "its message is not shown, since it could quote the text"
+        };
         let found = judge(
             output.status.code(),
             &String::from_utf8_lossy(&output.stdout),
-            &String::from_utf8_lossy(&output.stderr),
+            errors,
             field,
         )?;
         written.map_err(|error| incomplete(&format!("it was not given all the text: {error}")))?;
