@@ -259,19 +259,11 @@ fn peel(root: &Path, id: &str, texts: &mut Vec<Text>) -> Result<String, Error> {
                     .filter(|target| is_git_id(target))
                     .ok_or(Error::UnexpectedOutput("git cat-file tag"))?
                     .to_owned();
-                // Each header line, the tagger's name and address, and the
-                // message are texts of their own.
-                let (header, message) = tag.split_once("\n\n").unwrap_or((&tag, ""));
-                texts.extend(
-                    header
-                        .split(['\n', '<', '>'])
-                        .chain([message])
-                        .map(|part| Text {
-                            place: format!("annotated tag {id}"),
-                            contents: part.to_owned(),
-                            parents: Vec::new(),
-                        }),
-                );
+                texts.extend(tag_parts(&tag).into_iter().map(|part| Text {
+                    place: format!("annotated tag {id}"),
+                    contents: part.to_owned(),
+                    parents: Vec::new(),
+                }));
                 id = target;
             }
             other => {
@@ -284,6 +276,22 @@ fn peel(root: &Path, id: &str, texts: &mut Vec<Text>) -> Result<String, Error> {
             }
         }
     }
+}
+
+/// The parts of an annotated tag that are each scanned alone: its header
+/// lines, with the tagger's line split into name, address and time, and its
+/// message.
+fn tag_parts(tag: &str) -> Vec<&str> {
+    let (header, message) = tag.split_once("\n\n").unwrap_or((tag, ""));
+    let mut parts = Vec::new();
+    for line in header.lines() {
+        match line.strip_prefix("tagger ") {
+            Some(tagger) => parts.extend(tagger.split(['<', '>'])),
+            None => parts.push(line),
+        }
+    }
+    parts.push(message);
+    parts
 }
 
 /// Whether this repository holds the commit `id` names.

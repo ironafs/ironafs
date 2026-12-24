@@ -6,7 +6,10 @@
 //! gitleaks' place, so that these run without it; one ignored test runs the
 //! same pushes with the installed gitleaks.
 
-use super::{Update, blobs, fields, judge, messages, parse};
+use std::ffi::OsStr;
+use std::path::Path;
+
+use super::{Update, blobs, fields, git_command, judge, messages, parse, tag_parts};
 use crate::Error;
 
 const LOCAL: &str = "1111111111111111111111111111111111111111";
@@ -102,6 +105,29 @@ fn blobs_reads_each_version_and_refuses_another_form() {
     ] {
         assert_eq!(blobs(&other), None, "{other}");
     }
+}
+
+#[test]
+fn tag_parts_are_the_header_lines_the_tagger_s_fields_and_the_message() {
+    assert_eq!(
+        tag_parts("object 1\ntag a=>b\ntagger N <n@b> 1 +0000\n\na <b>\n\nc\n"),
+        [
+            "object 1",
+            "tag a=>b",
+            "N ",
+            "n@b",
+            " 1 +0000",
+            "a <b>\n\nc\n"
+        ]
+    );
+    assert_eq!(tag_parts("object 1\ntag a"), ["object 1", "tag a", ""]);
+}
+
+#[test]
+fn git_command_drops_the_caller_s_diff_options() {
+    let command = git_command(Path::new("."));
+    let mut variables = command.get_envs();
+    assert!(variables.any(|variable| variable == (OsStr::new("GIT_DIFF_OPTS"), None)));
 }
 
 #[test]
@@ -380,6 +406,15 @@ exit 3
 
     fn clean(commits: usize) -> String {
         format!("pre-push: gitleaks found no secret in {commits} outgoing commits\n")
+    }
+
+    const NOTHING: &str = "pre-push: nothing to scan, the push sends no new commit or tag\n";
+
+    /// The refusal when gitleaks did not read everything, for `reason`.
+    fn incomplete(reason: &str) -> Vec<String> {
+        vec![format!(
+            "gitleaks did not complete the scan, so the push is refused: {reason}"
+        )]
     }
 
     /// The refusal for one finding in the text scan.
@@ -709,10 +744,7 @@ exit 3
             "(delete) {zero} refs/heads/old {base}\n\
              refs/heads/new {base} refs/heads/new {zero}\n"
         );
-        assert_eq!(
-            planted.scan(updates.as_bytes()).unwrap(),
-            "pre-push: nothing to scan, the push sends no new commit or tag\n"
-        );
+        assert_eq!(planted.scan(updates.as_bytes()).unwrap(), NOTHING);
     }
 
     #[test]
@@ -720,10 +752,7 @@ exit 3
         let mut planted = Planted::new("prepush-nothing");
         planted.gitleaks = planted.dir.join("absent");
         planted.git(&["push", "-q", "--no-verify", "origin", "main:old"]);
-        assert_eq!(
-            planted.push(&["origin", ":old"]).unwrap(),
-            "pre-push: nothing to scan, the push sends no new commit or tag\n"
-        );
+        assert_eq!(planted.push(&["origin", ":old"]).unwrap(), NOTHING);
     }
 
     #[test]
@@ -862,11 +891,6 @@ exit 3
     fn scan_refuses_when_gitleaks_is_missing_fails_or_does_not_read() {
         let mut planted = Planted::new("prepush-scanner");
         planted.commit("a.txt", "a\n", "a");
-        let incomplete = |reason: &str| {
-            vec![format!(
-                "gitleaks did not complete the scan, so the push is refused: {reason}"
-            )]
-        };
         for (text, reason) in [
             ("exit 1", "exit status 1, no message"),
             (
@@ -936,9 +960,7 @@ exit 3
             );
             assert_eq!(
                 refusal(planted.push(&["origin", "main"])),
-                [format!(
-                    "gitleaks did not complete the scan, so the push is refused: {reason}"
-                )]
+                incomplete(reason)
             );
         }
     }
