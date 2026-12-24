@@ -549,7 +549,7 @@ jobs:
             grep -Eq "PASS .* ironafs-os $test\$" statvfs.log
           done
       - name: Run the network-change monitor's unprivileged tests
-        # The monitor (ironafs-net) over the target's route sockets: six
+        # The monitor (ironafs-net) over the target's route sockets: seven
         # tests, before any step builds as root. Each is checked by name.
         run: |
           status=0
@@ -561,7 +561,8 @@ jobs:
             a_hook_that_panics_leaves_nothing_readable_and_the_source_halted \
             dropping_the_handle_stops_the_source_and_ends_both_threads \
             a_hook_that_panics_on_the_stop_still_lets_both_threads_end \
-            a_hook_that_drops_the_handle_stops_the_source_before_publishing; do
+            a_hook_that_drops_the_handle_stops_the_source_before_publishing \
+            a_second_monitor_is_refused_until_the_first_one_s_state_is_gone; do
             grep -Eq "PASS .* ironafs-net::it monitor::$test\$" monitor.log
           done
       - name: Run linux-udp6's kernel tests at bindv6only 0 and at 1, each in a network namespace of its own

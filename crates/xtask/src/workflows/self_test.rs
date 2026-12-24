@@ -10,6 +10,8 @@ use crate::Error;
 
 const PR: &str = include_str!("../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../.github/workflows/ci-main.yml");
+/// The approved PR definition without the route-socket tests.
+const PR_BASE: &str = include_str!("../../tests/fixtures/workflows/prior-ci.yml");
 const PARKED: &str = include_str!("../../tests/fixtures/workflows/stage-a.yml");
 const PARKED_MIRI: &str = include_str!("../../tests/fixtures/workflows/stage-a-miri.yml");
 const MIXED: &str = include_str!("../../tests/fixtures/workflows/mixed-ci.yml");
@@ -622,25 +624,6 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// The approved PR base retains both length checks and uses the prior
-/// dump-test comment.
-fn approved_pr_base() -> Result<String, Error> {
-    replace(
-        "approved PR base with the prior dump-test comment",
-        PR,
-        concat!(
-            "        # another uid, through nextest's target runner. The dump tests cover\n",
-            "        # exec resets. ADR 0005, sheet 11, requires the dump controls after\n",
-            "        # each attempted ID setter. Direct evidence for setter resets is\n",
-            "        # due separately. The set-id case's\n",
-        ),
-        concat!(
-            "        # another uid, through nextest's target runner. The direct id-change\n",
-            "        # reset is not observed: no site changes an id. The set-id case's\n",
-        ),
-    )
-}
-
 fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     let [pr, main] = SPLIT;
     let dest = Destination {
@@ -674,19 +657,18 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     check_cross_ref(output, &dest)?;
     // Vary only ci.yml to exercise the PR snapshot pins.
     let marker = "\n  # Remove this compatibility job";
-    let base = approved_pr_base()?;
-    let (base_without_ci_ok, _) = base
+    let (base_without_ci_ok, _) = PR_BASE
         .split_once(marker)
         .ok_or_else(|| Error::self_test(CHECK, "approved PR base without ci-ok", Vec::new()))?;
     for (contents, positive, refusal) in [
         (
-            base.as_str(),
-            "approved PR base with the prior dump-test comment",
+            PR_BASE,
+            "approved PR base without the route-socket tests",
             "approved PR base as a candidate",
         ),
         (
             base_without_ci_ok,
-            "approved PR base with the prior dump-test comment and without ci-ok",
+            "approved PR base without the route-socket tests or ci-ok",
             "approved PR base without ci-ok as a candidate",
         ),
     ] {
