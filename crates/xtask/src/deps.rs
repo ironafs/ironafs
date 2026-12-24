@@ -98,6 +98,7 @@ const CLIENT_SIDE: &[&str] = &["ironafs-client", "ironafs-cache", "ironafs-vfs"]
 /// typed outcomes.
 const RX_MAY_USE: &[&str] = &["ironafs-xdr", "ironafs-time", "ironafs-crypto"];
 const CRYPTO_MAY_USE: &[&str] = &["ironafs-time"];
+const NETGEN_MAY_USE: &[&str] = &["ironafs-time"];
 
 /// What a layer crate never reaches through normal or build dependencies
 /// (ADR 0004, C4, point 4).
@@ -116,8 +117,8 @@ const LAYER_MAY_USE: &[&str] = &[
 ];
 
 /// The crates with no dependencies at all (ADR 0004, C4, point 1, and O1,
-/// point 1; for `ironafs-netgen`, docs/specs/network-generation.md).
-const NO_DEPENDENCIES: &[&str] = &["ironafs-time", "ironafs-events", "ironafs-netgen"];
+/// point 1).
+const NO_DEPENDENCIES: &[&str] = &["ironafs-time", "ironafs-events"];
 
 /// The workspace crates each driver depends on directly. A layer may use
 /// `ironafs-os`, so what `ironafs-os` reaches, a layer reaches too.
@@ -291,6 +292,7 @@ pub(crate) enum Rule {
     LayerOutsideList,
     RxKnowsAfs,
     CryptoBeyondTime,
+    NetgenBeyondTime,
     ProtocolOnClientSide,
     ShippedOnTestOnly,
     CoreOnDriver,
@@ -442,6 +444,10 @@ impl Rule {
             }
             Self::CryptoBeyondTime => {
                 "ironafs-crypto depends only on ironafs-time (ADR 0004, C5, point 1)"
+            }
+            Self::NetgenBeyondTime => {
+                "ironafs-netgen depends only on ironafs-time \
+                 (docs/specs/network-generation.md, 5.8, point 1)"
             }
             Self::ProtocolOnClientSide => {
                 "protocol crates depend on no client-side crate (ironafs-client, ironafs-cache, \
@@ -735,6 +741,8 @@ fn broken_rule(from: &str, from_kind: Kind, to: &str, to_kind: Kind) -> Option<R
         Some(Rule::RxKnowsAfs)
     } else if from == "ironafs-crypto" && !CRYPTO_MAY_USE.contains(&to) {
         Some(Rule::CryptoBeyondTime)
+    } else if from == "ironafs-netgen" && !NETGEN_MAY_USE.contains(&to) {
+        Some(Rule::NetgenBeyondTime)
     } else if PROTOCOL.contains(&from) && CLIENT_SIDE.contains(&to) {
         Some(Rule::ProtocolOnClientSide)
     } else {

@@ -71,8 +71,8 @@ impl Reader {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stopped;
 
-/// A request that the source stop, made where it cannot be stopped at once:
-/// by a hook, under its driver's lock. The publisher honours it once the
+/// A request that the source stop, for the driver alone: it makes one when
+/// a hook, running under its lock, drops its handle. The publisher honours it once the
 /// move being told has reached every consumer, before publishing it.
 /// Cheap to clone; any thread.
 #[derive(Clone, Debug)]
@@ -105,6 +105,9 @@ pub(crate) struct Publisher {
     withheld: bool,
     stopped: bool,
     stop_request: StopRequest,
+    /// Every generation stored for the readers, in order.
+    #[cfg(test)]
+    pub(crate) stored: alloc::vec::Vec<u64>,
 }
 
 impl Publisher {
@@ -125,6 +128,8 @@ impl Publisher {
             stop_request: StopRequest {
                 asked: Arc::new(AtomicBool::new(false)),
             },
+            #[cfg(test)]
+            stored: alloc::vec::Vec::new(),
         };
         (publisher, reader)
     }
@@ -167,6 +172,8 @@ impl Publisher {
         }
         self.value = next;
         if !self.withheld {
+            #[cfg(test)]
+            self.stored.push(next);
             self.cell.store(next, Ordering::Release);
         }
         Ok(generation)

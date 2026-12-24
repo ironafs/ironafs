@@ -2,28 +2,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The Linux network-change monitor's state machine
-//! (docs/specs/network-generation.md, 5.7 and section 7). It does no I/O:
-//! a driver subscribes the notify socket first, then hands every datagram
-//! of that socket to [`Monitor::notification`], sends each
-//! [`Monitor::request`] on its request socket and hands the replies to
-//! [`Monitor::reply`], and reports what went wrong on either socket.
+//! (docs/specs/network-generation.md, 5.7, 5.8 and section 7). It does no
+//! I/O and reads no clock. A driver installs both route sockets, sends
+//! what each side is committed to ([`Monitor::commit`]), and reports, with
+//! a fresh clock sample, what each wait and receive returned.
 //!
 //! The monitor keeps a table of links and of addresses only to tell a
 //! lifetime refresh, or a link message that leaves usability unchanged,
 //! from a change. Every other message of its groups is a change. Anything
 //! that can hide a change moves the generation at once and starts a fresh
 //! snapshot, whose completion moves it again.
+//!
+//! An outstanding request is an attempt ([`crate::attempt`]). It ends in
+//! one place ([`Monitor::end`]), once.
 
 use alloc::collections::BTreeMap;
 
+use ironafs_time::Stamp;
+
 use crate::Reader;
-use crate::consumer::Change;
-use crate::consumer::{Cause, Consumers, Loss};
-use crate::generation::{Publisher, StopRequest, Stopped};
-use crate::netlink::{
-    AddressKey, Dump, Event, LinkState, NLMSG_NOOP, acknowledged_noop, dump_request, event,
-    messages,
+use crate::attempt::{
+    Attempt, AttemptId, Dispatch, Due, Flags, Instance, Kind, Outcome, Sample, Side, Socket,
 };
+use crate::consumer::{Cause, Change, Consumers, Loss};
+use crate::generation::{Publisher, StopRequest, Stopped};
+use crate::netlink::{AddressKey, Dump, Event, LinkState, NLMSG_NOOP, event, messages};
 
 #[cfg(test)]
 mod tests;
@@ -36,53 +39,33 @@ pub(crate) const SNAPSHOT_ATTEMPTS: u32 = 8;
 pub(crate) const LINKS_MAX: usize = 1024;
 pub(crate) const ADDRESSES_MAX: usize = 4096;
 
-/// A dump the driver must send on its request socket.
+/// What a receive on a route socket returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Request {
-    pub(crate) dump: Dump,
-    pub(crate) sequence: u32,
+pub enum Received<'a> {
+    /// A whole datagram from the kernel.
+    Datagram(&'a [u8]),
+    /// Nothing was queued.
+    Nothing,
+    /// A signal interrupted the call.
+    Interrupted,
+    /// A datagram whose sender is not the kernel, dropped unread.
+    Foreign,
+    /// The kernel dropped notifications for lack of room.
+    Overflow,
+    /// The datagram was larger than the buffer.
+    Truncated,
+    /// Any other failure.
+    Failed,
 }
 
-impl Request {
-    /// Whether this is a snapshot's first dump, of links; else it is its
-    /// second, of addresses.
-    #[must_use]
-    pub fn is_links(&self) -> bool {
-        self.dump == Dump::Links
-    }
-
-    /// The request's bytes, ready to send to the kernel.
-    #[must_use]
-    pub fn bytes(&self) -> [u8; 20] {
-        dump_request(self.dump, self.sequence)
-    }
-}
-
-/// The request the driver sends on its **notify** socket once a
-/// snapshot's dumps are complete. The kernel acknowledges it on that
-/// socket, after every notification queued before it; the snapshot is
-/// published only when the monitor reads that acknowledgement, so nothing
-/// the notify socket received before it (an overflow among them) can
-/// follow the publication.
+/// What one side's worker must act on. The driver compares it before and
+/// after each of its lock holds, and signals the worker if it changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Barrier {
-    pub(crate) sequence: u32,
-}
-
-impl Barrier {
-    /// The request's bytes: `NLMSG_NOOP` with `NLM_F_REQUEST | NLM_F_ACK`.
-    #[must_use]
-    pub fn bytes(&self) -> [u8; 16] {
-        acknowledged_noop(self.sequence)
-    }
-}
-
-/// A request that wakes a thread blocked receiving on a route socket: the
-/// kernel answers it with an acknowledgement of sequence 0, which the
-/// monitor never uses for anything else, and which moves nothing.
-#[must_use]
-pub fn wake() -> [u8; 16] {
-    acknowledged_noop(0)
+pub struct Work {
+    stopped: bool,
+    renew: bool,
+    wanted: Option<Kind>,
+    live: Option<AttemptId>,
 }
 
 /// A table of what decides usability, capped. Over its cap it cannot
@@ -132,13 +115,12 @@ impl<K: Ord, V: PartialEq> Table<K, V> {
 /// An address's usability: its flags and scope.
 type AddressState = (u32, u8);
 
-/// A snapshot in progress: the dump outstanding and the fresh tables.
+/// A snapshot in progress and its fresh tables.
 #[derive(Debug)]
 struct Snapshot {
-    request: Request,
-    /// Once both dumps are complete, the barrier sent on the notify
-    /// socket, whose acknowledgement publishes the snapshot.
-    barrier: Option<u32>,
+    /// What it needs next: the link dump, then the address dump, then the
+    /// barrier, whose acknowledgement publishes it.
+    needs: Kind,
     /// A link or address notification arrived while it ran: when its
     /// barrier comes back it is taken again instead of published.
     dirty: bool,
@@ -154,24 +136,24 @@ pub struct Monitor {
     links: Table<i32, LinkState>,
     addresses: Table<AddressKey, AddressState>,
     snapshot: Option<Snapshot>,
-    /// The last sequence number used; wraps.
-    sequence: u32,
+    notify: Socket,
+    request: Socket,
+    /// The last number given to a socket instance, and to an attempt.
+    last_instance: u64,
+    last_attempt: u64,
     /// Snapshots failed since the last one completed.
     failures: u32,
     /// Whether a snapshot has completed: until then nothing is published.
     started: bool,
-    /// Whether the driver's notify socket was made after the last loss on
-    /// it (or at the start).
-    subscribed: bool,
     stopped: bool,
 }
 
 impl Monitor {
     /// A monitor whose first snapshot is outstanding, and the reader of
     /// its generation, unavailable until that snapshot completes. `make`
-    /// builds the consumers' hooks, and may give each a reader. The driver
-    /// must have subscribed its notify socket before it sends the first
-    /// request.
+    /// builds the consumers' hooks, and may give each a reader. Nothing is
+    /// asked for until the driver has installed both sockets
+    /// ([`Monitor::installed`]).
     pub fn new(make: impl FnOnce(&Reader) -> Consumers) -> (Self, Reader) {
         let (mut publisher, reader) = Publisher::new(make);
         publisher.withhold();
@@ -180,30 +162,316 @@ impl Monitor {
             links: Table::new(LINKS_MAX),
             addresses: Table::new(ADDRESSES_MAX),
             snapshot: None,
-            sequence: 0,
+            notify: Socket::absent(),
+            request: Socket::absent(),
+            last_instance: 0,
+            last_attempt: 0,
             failures: 0,
             started: false,
-            subscribed: false,
             stopped: false,
         };
         monitor.begin_snapshot();
         (monitor, reader)
     }
 
-    /// The driver's notify socket has joined its groups, fresh: every
-    /// notification from now on reaches it, so a snapshot may start. Until
-    /// this is called after [`Monitor::new`] or after a loss on the notify
-    /// socket, [`Monitor::request`] asks for nothing.
-    pub fn subscribed(&mut self) {
-        self.subscribed = true;
+    /// The driver has put a fresh socket in place for `side`, its sequences
+    /// starting again: its instance. A notify socket has already joined its
+    /// groups, so every notification from now on reaches it.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped.
+    pub fn installed(&mut self, side: Side) -> Result<Instance, Stopped> {
+        self.live()?;
+        let Some(number) = self.last_instance.checked_add(1) else {
+            self.stop();
+            return Err(Stopped);
+        };
+        self.last_instance = number;
+        let instance = Instance(number);
+        *self.socket_mut(side) = Socket::installed(instance);
+        Ok(instance)
     }
 
-    /// Whether the driver must make its notify socket again and call
-    /// [`Monitor::subscribed`]: at the start, and after a loss on that
-    /// socket, whose queue may hold records older than the loss.
+    /// The driver could not make a fresh socket for `side`. Without a
+    /// notify socket no change can be followed, so the source stops; a
+    /// missing request socket is a failed snapshot, and is still to be
+    /// made.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped, including by this call.
+    pub fn not_installed(&mut self, side: Side) -> Result<(), Stopped> {
+        self.live()?;
+        match side {
+            Side::Notify => {
+                self.stop();
+                Err(Stopped)
+            }
+            Side::Request => self.snapshot_failed(Loss::Failed),
+        }
+    }
+
+    /// Whether the driver must make `side`'s socket again and install it
+    /// before anything more is sent on it: at the start; for the notify
+    /// socket, after a loss on it, whose queue may hold records older than
+    /// the loss; for the request socket, after a dump that did not
+    /// complete, which may still be running.
     #[must_use]
-    pub fn needs_subscription(&self) -> bool {
-        !self.subscribed && !self.stopped
+    pub fn must_renew(&self, side: Side) -> bool {
+        self.socket(side).renew && !self.stopped
+    }
+
+    /// What `side`'s worker must act on.
+    #[must_use]
+    pub fn work(&self, side: Side) -> Work {
+        Work {
+            stopped: self.stopped,
+            renew: self.must_renew(side),
+            wanted: self.wanted(side),
+            live: self.socket(side).attempt.map(|attempt| attempt.id),
+        }
+    }
+
+    /// Whether `side` has an attempt to register: its snapshot needs one,
+    /// both sockets allow it, and none is live.
+    #[must_use]
+    pub fn is_wanted(&self, side: Side) -> bool {
+        self.wanted(side).is_some()
+    }
+
+    /// When `side`'s live attempt ends unanswered.
+    #[must_use]
+    pub fn due(&self, side: Side) -> Option<Due> {
+        self.socket(side).attempt.map(|attempt| attempt.due)
+    }
+
+    fn wanted(&self, side: Side) -> Option<Kind> {
+        // A dump taken before the notify socket has joined its groups
+        // could miss a change.
+        if self.notify.renew || self.socket(side).renew || self.socket(side).attempt.is_some() {
+            return None;
+        }
+        self.snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.needs)
+            .filter(|kind| kind.side() == side)
+    }
+
+    const fn socket(&self, side: Side) -> &Socket {
+        match side {
+            Side::Notify => &self.notify,
+            Side::Request => &self.request,
+        }
+    }
+
+    const fn socket_mut(&mut self, side: Side) -> &mut Socket {
+        match side {
+            Side::Notify => &mut self.notify,
+            Side::Request => &mut self.request,
+        }
+    }
+
+    /// Ends `side`'s attempt if `sample` shows it unanswered in time, or
+    /// is a failed sample.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped, including by this call.
+    pub fn expire(&mut self, side: Side, sample: &Sample) -> Result<(), Stopped> {
+        self.live()?;
+        match self.socket(side).attempt {
+            Some(attempt) if attempt.due.has_ended(sample) => {
+                self.end(attempt.id, Outcome::Failed(Loss::Failed))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Registers the attempt `side` has to make, if any, and commits it to
+    /// one send, which the driver makes even if the attempt ends first.
+    /// `now` is a sample taken in the same lock hold. A socket that has
+    /// issued its last sequence registers nothing and must be made again:
+    /// for the notify socket, as after a failed receive.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped, including by this call.
+    pub fn commit(&mut self, side: Side, now: &Stamp) -> Result<Option<Dispatch>, Stopped> {
+        self.live()?;
+        let Some(kind) = self.wanted(side) else {
+            return Ok(None);
+        };
+        let Some(number) = self.last_attempt.checked_add(1) else {
+            self.stop();
+            return Err(Stopped);
+        };
+        let registered = self.socket_mut(side).register(AttemptId(number), kind, now);
+        if let Some(attempt) = registered {
+            self.last_attempt = number;
+            return Ok(Some(attempt.dispatch()));
+        }
+        if side == Side::Notify && self.notify.renew {
+            self.lost(Loss::Failed)?;
+        }
+        Ok(None)
+    }
+
+    /// Commits the attempt `id` to its send once more, after a signal
+    /// interrupted it: `None` if the attempt has ended, or ends now because
+    /// `sample` shows it late.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped, including by this call.
+    pub fn recommit(
+        &mut self,
+        id: AttemptId,
+        sample: &Sample,
+    ) -> Result<Option<Dispatch>, Stopped> {
+        self.live()?;
+        let Some(side) = self.live_attempt(id).map(|attempt| attempt.kind.side()) else {
+            return Ok(None);
+        };
+        self.expire(side, sample)?;
+        Ok(self.live_attempt(id).map(|attempt| attempt.dispatch()))
+    }
+
+    /// The send the attempt `id` was committed to failed. Nothing happens
+    /// if the attempt has already ended.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped, including by this call.
+    pub fn send_failed(&mut self, id: AttemptId) -> Result<(), Stopped> {
+        self.live()?;
+        self.end(id, Outcome::Failed(Loss::Failed))
+    }
+
+    fn live_attempt(&self, id: AttemptId) -> Option<Attempt> {
+        [self.notify.attempt, self.request.attempt]
+            .into_iter()
+            .flatten()
+            .find(|attempt| attempt.id == id)
+    }
+
+    /// The one end of an attempt. It acts only while `id` is live, so the
+    /// first of a send failure, an expiry and an answer decides, and the
+    /// others find it gone.
+    fn end(&mut self, id: AttemptId, outcome: Outcome) -> Result<(), Stopped> {
+        let Some(attempt) = self.live_attempt(id) else {
+            return Ok(());
+        };
+        self.socket_mut(attempt.kind.side()).attempt = None;
+        // The kernel may still be answering an unfinished dump on that
+        // socket. A late acknowledgement of a barrier matches nothing.
+        if matches!(attempt.kind, Kind::Dump(_)) && outcome != Outcome::Completed {
+            self.request.renew = true;
+        }
+        match outcome {
+            Outcome::Completed | Outcome::Abandoned => Ok(()),
+            Outcome::Failed(loss) => self.snapshot_failed(loss),
+        }
+    }
+
+    /// A wait on `side`'s socket reported an error, a hangup or both: held
+    /// until the next receive on it resolves them ([`Monitor::received`]).
+    /// Until then no snapshot is published.
+    pub fn flagged(&mut self, side: Side, error: bool, hangup: bool) {
+        if error || hangup {
+            self.socket_mut(side).pending = Some(Flags { hangup });
+        }
+    }
+
+    /// Whether an error or a hangup on `side`'s socket awaits a receive.
+    #[must_use]
+    pub fn is_flagged(&self, side: Side) -> bool {
+        self.socket(side).pending.is_some()
+    }
+
+    /// A wait on `side`'s socket and wake failed: a failed receive on that
+    /// socket, counted once as a failed snapshot, whether or not it ends an
+    /// attempt.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped, including by this call.
+    pub fn wait_failed(&mut self, side: Side) -> Result<(), Stopped> {
+        self.live()?;
+        // A dump's end is itself the count.
+        if side == Side::Notify || self.request.attempt.is_none() {
+            self.count_failure()?;
+        }
+        self.faulted(side, Loss::Failed)
+    }
+
+    /// A receive on `side`'s socket returned `received`. `sample` was taken
+    /// in this lock hold: a late attempt ends before the datagram is read.
+    /// Nothing is read of a socket instance since replaced.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped, including by this call.
+    pub fn received(
+        &mut self,
+        side: Side,
+        instance: Instance,
+        sample: &Sample,
+        received: Received<'_>,
+    ) -> Result<(), Stopped> {
+        self.live()?;
+        if self.socket(side).instance != Some(instance) {
+            return Ok(());
+        }
+        self.expire(side, sample)?;
+        if let Some(flags) = self.socket_mut(side).pending.take() {
+            // Only an overflow explains an error, and nothing explains a
+            // hangup: any datagram is dropped unread.
+            return self.faulted(
+                side,
+                if received == Received::Overflow && !flags.hangup {
+                    Loss::Overflow
+                } else {
+                    Loss::Failed
+                },
+            );
+        }
+        match received {
+            Received::Datagram(datagram) => match side {
+                Side::Notify => self.notification(datagram),
+                Side::Request => self.reply(datagram),
+            },
+            Received::Nothing | Received::Interrupted | Received::Foreign => Ok(()),
+            Received::Overflow => self.faulted(side, Loss::Overflow),
+            Received::Truncated => self.faulted(side, Loss::Truncated),
+            Received::Failed => self.faulted(side, Loss::Failed),
+        }
+    }
+
+    /// `side`'s socket lost data or failed. On the notify socket any change
+    /// may be lost. On the request socket the live dump fails; with none
+    /// live, the generation is withheld all the same, uncounted.
+    fn faulted(&mut self, side: Side, loss: Loss) -> Result<(), Stopped> {
+        match (side, self.socket(side).attempt) {
+            (Side::Notify, _) => self.lost(loss),
+            (Side::Request, Some(attempt)) => self.end(attempt.id, Outcome::Failed(loss)),
+            (Side::Request, None) => {
+                self.request.renew = true;
+                self.recover(loss)
+            }
+        }
+    }
+
+    /// The machine resumed from suspend: changes the network saw meanwhile
+    /// may not have reached the kernel yet. A loss that leaves the notify
+    /// socket's queue whole.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped.
+    pub fn resumed(&mut self) -> Result<(), Stopped> {
+        self.live()?;
+        self.recover(Loss::Resumed)
     }
 
     /// Stops the source without calling any hook: for a driver unwinding
@@ -216,47 +484,21 @@ impl Monitor {
         self.publisher.halt();
     }
 
-    /// The dump to send next, if a snapshot is in progress. The same
-    /// request is returned until its answer is complete or it is
-    /// abandoned.
-    #[must_use]
-    pub fn request(&self) -> Option<Request> {
-        if !self.subscribed {
-            return None;
-        }
-        self.snapshot
-            .as_ref()
-            .filter(|snapshot| snapshot.barrier.is_none())
-            .map(|snapshot| snapshot.request)
-    }
-
-    /// The barrier to send on the notify socket, once a snapshot's dumps
-    /// are complete; the same one until it comes back or the snapshot is
-    /// abandoned.
-    #[must_use]
-    pub fn barrier(&self) -> Option<Barrier> {
-        if !self.subscribed {
-            return None;
-        }
-        self.snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.barrier)
-            .map(|sequence| Barrier { sequence })
-    }
-
     /// Applies one datagram of the notify socket.
-    ///
-    /// # Errors
-    ///
-    /// [`Stopped`] once the source has stopped.
-    pub fn notification(&mut self, datagram: &[u8]) -> Result<(), Stopped> {
-        self.live()?;
-        // The barrier outstanding when the datagram arrived, and what the
-        // whole datagram answers it. Every record is applied in order, the
-        // fresh tables taking the live ones' place at the acknowledgement,
-        // and the snapshot is published once, after the last record.
-        let pinned = self.barrier().map(|barrier| barrier.sequence);
-        let answer = answer(datagram, pinned);
+    fn notification(&mut self, datagram: &[u8]) -> Result<(), Stopped> {
+        // The barrier live when the datagram arrived, and what the whole
+        // datagram answers it. Every record is applied in order, the fresh
+        // tables taking the live ones' place at the acknowledgement, and
+        // the snapshot is published once, after the last record. A fault
+        // still unresolved on either socket holds the answer off: resolving
+        // it abandons the snapshot.
+        let barrier = self.notify.attempt;
+        let answer = match answer(datagram, barrier.map(|barrier| barrier.sequence)) {
+            Answer::Accepted if self.is_flagged(Side::Notify) || self.is_flagged(Side::Request) => {
+                Answer::None
+            }
+            answer => answer,
+        };
         let mut release = false;
         for message in messages(datagram) {
             // A hook that asked the source to stop ends the datagram.
@@ -303,9 +545,11 @@ impl Monitor {
                 Event::Overrun => return self.lost(Loss::Malformed),
                 Event::Error(_) | Event::Acknowledged(_) => {
                     if answer == Answer::Accepted
-                        && Some(sequence) == pinned
                         && found == Event::Acknowledged(NLMSG_NOOP)
+                        && let Some(barrier) = barrier
+                        && barrier.sequence == sequence
                     {
+                        self.end(barrier.id, Outcome::Completed)?;
                         release = self.barrier_back();
                     }
                     None
@@ -316,8 +560,10 @@ impl Monitor {
                 self.advance(Cause::Changed(change))?;
             }
         }
-        if answer == Answer::Refused {
-            return self.dump_failed(Loss::Refused);
+        if answer == Answer::Refused
+            && let Some(barrier) = barrier
+        {
+            return self.end(barrier.id, Outcome::Failed(Loss::Refused));
         }
         if release {
             self.release()?;
@@ -326,20 +572,14 @@ impl Monitor {
     }
 
     /// Applies one datagram of the request socket: part of the answer to
-    /// [`Monitor::request`]. Messages of any other sequence are stale and
-    /// skipped.
-    ///
-    /// # Errors
-    ///
-    /// [`Stopped`] once the source has stopped.
-    pub fn reply(&mut self, datagram: &[u8]) -> Result<(), Stopped> {
-        self.live()?;
+    /// the live dump. Messages of any other sequence are stale and skipped.
+    fn reply(&mut self, datagram: &[u8]) -> Result<(), Stopped> {
+        let Some(current) = self.request.attempt else {
+            return Ok(());
+        };
         // The whole datagram is checked before any of it is applied, so a
         // `NLMSG_DONE` never completes a snapshot ahead of bad bytes, and
         // an overrun of any sequence fails the dump.
-        let Some(current) = self.request() else {
-            return Ok(());
-        };
         // After the dump's terminator, nothing more of its sequence may
         // follow, and an error of its sequence refuses it.
         let mut ended = false;
@@ -347,17 +587,17 @@ impl Monitor {
             let Ok((sequence, found)) =
                 message.and_then(|message| Ok((message.sequence, event(&message)?)))
             else {
-                return self.dump_failed(Loss::Malformed);
+                return self.end(current.id, Outcome::Failed(Loss::Malformed));
             };
             if found == Event::Overrun {
-                return self.dump_failed(Loss::Malformed);
+                return self.end(current.id, Outcome::Failed(Loss::Malformed));
             }
             if sequence == current.sequence {
                 match found {
                     Event::Error(_) | Event::Acknowledged(_) => {
-                        return self.dump_failed(Loss::Refused);
+                        return self.end(current.id, Outcome::Failed(Loss::Refused));
                     }
-                    _ if ended => return self.dump_failed(Loss::Malformed),
+                    _ if ended => return self.end(current.id, Outcome::Failed(Loss::Malformed)),
                     Event::Done => ended = true,
                     _ => {}
                 }
@@ -368,16 +608,16 @@ impl Monitor {
                 return Ok(());
             };
             let Ok(message) = message else {
-                return self.dump_failed(Loss::Malformed);
+                return self.end(current.id, Outcome::Failed(Loss::Malformed));
             };
-            if message.sequence != snapshot.request.sequence {
+            if message.sequence != current.sequence {
                 continue;
             }
             if message.interrupted() {
-                return self.dump_failed(Loss::Interrupted);
+                return self.end(current.id, Outcome::Failed(Loss::Interrupted));
             }
             match event(&message) {
-                Err(_) => return self.dump_failed(Loss::Malformed),
+                Err(_) => return self.end(current.id, Outcome::Failed(Loss::Malformed)),
                 Ok(Event::Link(link)) => {
                     snapshot.links.put(link.index, link.state);
                 }
@@ -387,82 +627,80 @@ impl Monitor {
                         .put(address.key, (address.flags, address.scope));
                 }
                 Ok(Event::Error(_) | Event::Acknowledged(_)) => {
-                    return self.dump_failed(Loss::Refused);
+                    return self.end(current.id, Outcome::Failed(Loss::Refused));
                 }
-                // Nothing after the terminator is applied: the next dump's
-                // sequence was checked by nobody, and its request is not
-                // yet sent.
-                Ok(Event::Done) => match snapshot.request.dump {
-                    Dump::Links => {
-                        self.sequence = next_after(self.sequence);
-                        snapshot.request = Request {
-                            dump: Dump::Addresses,
-                            sequence: self.sequence,
-                        };
-                        return Ok(());
-                    }
-                    Dump::Addresses => {
-                        self.sequence = next_after(self.sequence);
-                        snapshot.barrier = Some(self.sequence);
-                        return Ok(());
-                    }
-                },
+                // Nothing after the terminator is applied: the next request
+                // is not yet registered.
+                Ok(Event::Done) => {
+                    snapshot.needs = match current.kind {
+                        Kind::Dump(Dump::Links) => Kind::Dump(Dump::Addresses),
+                        _ => Kind::Barrier,
+                    };
+                    return self.end(current.id, Outcome::Completed);
+                }
                 Ok(_) => {}
             }
         }
         Ok(())
     }
 
-    /// Something on the notify socket, or outside both sockets (a
-    /// resume), may have hidden a change: the generation becomes
-    /// unavailable, every consumer is told of the move at once, and a
-    /// fresh snapshot starts, abandoning one in progress; its completion
-    /// publishes again. After any loss but a resume, the driver makes its
-    /// notify socket again first ([`Monitor::needs_subscription`]).
-    ///
-    /// # Errors
-    ///
-    /// [`Stopped`] once the source has stopped.
-    pub fn lost(&mut self, loss: Loss) -> Result<(), Stopped> {
-        self.recover(loss, loss != Loss::Resumed)
+    /// The notify socket lost data or failed: as [`Monitor::recover`], and
+    /// the driver makes that socket again before the snapshot starts, since
+    /// its queue may hold records older than the loss.
+    fn lost(&mut self, loss: Loss) -> Result<(), Stopped> {
+        self.notify.renew = true;
+        self.recover(loss)
     }
 
-    /// The snapshot in progress failed (a send or receive failure on the
-    /// request socket, or a bad answer): as [`Monitor::lost`], and counted.
-    /// The source stops after [`SNAPSHOT_ATTEMPTS`] failures with no
-    /// snapshot completed between them.
-    ///
-    /// # Errors
-    ///
-    /// [`Stopped`] once the source has stopped, including by this call.
-    pub fn dump_failed(&mut self, loss: Loss) -> Result<(), Stopped> {
-        self.live()?;
+    /// The snapshot in progress failed: as [`Monitor::recover`], and
+    /// counted.
+    fn snapshot_failed(&mut self, loss: Loss) -> Result<(), Stopped> {
+        self.count_failure()?;
+        self.recover(loss)
+    }
+
+    /// Counts one failed snapshot. The source stops after
+    /// [`SNAPSHOT_ATTEMPTS`] with none completed between them.
+    fn count_failure(&mut self) -> Result<(), Stopped> {
         self.failures = self.failures.saturating_add(1);
         if self.failures >= SNAPSHOT_ATTEMPTS {
             self.stop();
             return Err(Stopped);
         }
-        self.recover(loss, false)
-    }
-
-    /// Withholds the generation, tells every consumer of the loss, and
-    /// starts a fresh snapshot; with `resubscribe`, only once the driver
-    /// has made its notify socket again.
-    fn recover(&mut self, loss: Loss, resubscribe: bool) -> Result<(), Stopped> {
-        self.live()?;
-        if self.started {
-            self.publisher.withhold();
-        }
-        self.advance(Cause::Lost(loss))?;
-        if resubscribe {
-            self.subscribed = false;
-        }
-        self.begin_snapshot();
         Ok(())
     }
 
+    /// Something may have hidden a change: the generation becomes
+    /// unavailable, every consumer is told at once, and a fresh snapshot
+    /// starts, abandoning one in progress with its attempt; its completion
+    /// publishes again.
+    fn recover(&mut self, loss: Loss) -> Result<(), Stopped> {
+        for attempt in [self.notify.attempt, self.request.attempt]
+            .into_iter()
+            .flatten()
+        {
+            self.end(attempt.id, Outcome::Abandoned)?;
+        }
+        self.begin_snapshot();
+        if self.started {
+            self.publisher.withhold();
+        }
+        self.advance(Cause::Lost(loss))
+    }
+
+    /// Applies a stop a hook asked for ([`Monitor::stop_request`]): the
+    /// driver ends each of its lock holds with this, so none is released
+    /// with a request pending.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] once the source has stopped, including by this call.
+    pub fn settle(&mut self) -> Result<(), Stopped> {
+        self.live()
+    }
+
     /// Fails once the source has stopped; stops it first if a hook asked
-    /// for that ([`Monitor::stop_request`]).
+    /// for that.
     fn live(&mut self) -> Result<(), Stopped> {
         if !self.stopped && self.publisher.stop_request().is_asked() {
             self.stop();
@@ -485,13 +723,8 @@ impl Monitor {
     }
 
     fn begin_snapshot(&mut self) {
-        let sequence = self.next_sequence();
         self.snapshot = Some(Snapshot {
-            request: Request {
-                dump: Dump::Links,
-                sequence,
-            },
-            barrier: None,
+            needs: Kind::Dump(Dump::Links),
             dirty: false,
             links: Table::new(LINKS_MAX),
             addresses: Table::new(ADDRESSES_MAX),
@@ -530,16 +763,17 @@ impl Monitor {
         Ok(())
     }
 
-    fn next_sequence(&mut self) -> u32 {
-        self.sequence = next_after(self.sequence);
-        self.sequence
-    }
-
-    /// Whether the source has stopped, or a hook asked it to stop
-    /// ([`Monitor::stop_request`]), which the next call does.
+    /// Whether the source has stopped. A stop only asked for
+    /// ([`Monitor::stop_asked`]) does not count until it is applied.
     #[must_use]
     pub fn is_stopped(&self) -> bool {
-        self.stopped || self.publisher.stop_request().is_asked()
+        self.stopped
+    }
+
+    /// Whether a hook has asked for a stop that is not applied yet.
+    #[must_use]
+    pub fn stop_asked(&self) -> bool {
+        !self.stopped && self.publisher.stop_request().is_asked()
     }
 
     /// The handle with which a hook asks the source to stop. A hook runs
@@ -562,17 +796,16 @@ impl Monitor {
     }
 }
 
-/// What one notify datagram answers the barrier outstanding when it
-/// arrived.
+/// What one notify datagram answers the barrier live when it arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
     /// Nothing, or the datagram is not whole (its bad message is a loss).
     None,
-    /// One acknowledgement of error 0 echoing `NLMSG_NOOP`, and nothing
-    /// else of the barrier's sequence.
+    /// Exactly one record of the barrier's sequence: an acknowledgement of
+    /// error 0 echoing `NLMSG_NOOP`.
     Accepted,
-    /// Anything else of the barrier's sequence: an error, an
-    /// acknowledgement of another request, or a second answer.
+    /// Any other record of the barrier's sequence, whatever its type, or
+    /// more than one.
     Refused,
 }
 
@@ -581,35 +814,22 @@ fn answer(datagram: &[u8], pinned: Option<u32>) -> Answer {
     let Some(pinned) = pinned else {
         return Answer::None;
     };
-    let mut accepted = 0_u32;
-    let mut refused = false;
+    let mut answer = Answer::None;
     for message in messages(datagram) {
         let Ok((sequence, found)) =
             message.and_then(|message| Ok((message.sequence, event(&message)?)))
         else {
             return Answer::None;
         };
-        match found {
-            Event::Overrun => return Answer::None,
-            _ if sequence != pinned => {}
-            Event::Acknowledged(NLMSG_NOOP) => accepted = accepted.saturating_add(1),
-            Event::Error(_) | Event::Acknowledged(_) => refused = true,
-            _ => {}
+        if found == Event::Overrun {
+            return Answer::None;
+        }
+        if sequence == pinned {
+            answer = match (answer, found) {
+                (Answer::None, Event::Acknowledged(NLMSG_NOOP)) => Answer::Accepted,
+                _ => Answer::Refused,
+            };
         }
     }
-    match accepted {
-        _ if refused => Answer::Refused,
-        0 => Answer::None,
-        1 => Answer::Accepted,
-        _ => Answer::Refused,
-    }
-}
-
-/// The sequence number after `sequence`, wrapping, never 0: 0 is the
-/// wake's ([`wake`]).
-fn next_after(sequence: u32) -> u32 {
-    match sequence.wrapping_add(1) {
-        0 => 1,
-        next => next,
-    }
+    answer
 }

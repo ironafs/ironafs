@@ -55,11 +55,16 @@ version = "0.0.0"
 dependencies = [
  "ironafs-netgen",
  "ironafs-os",
+ "ironafs-test-support",
+ "ironafs-time",
 ]
 
 [[package]]
 name = "ironafs-netgen"
 version = "0.0.0"
+dependencies = [
+ "ironafs-time",
+]
 
 [[package]]
 name = "ironafs-os"

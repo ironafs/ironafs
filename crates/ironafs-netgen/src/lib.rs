@@ -9,17 +9,21 @@
 //! monitor's route-netlink decoder and state machine.
 //!
 //! This crate does no I/O. A driver owns the sockets, hands each datagram
-//! to [`Monitor`] and sends the dump requests it asks for.
+//! to [`Monitor`] with a clock sample, and sends the requests it commits.
 
 #![no_std]
 
 extern crate alloc;
 
+mod attempt;
 mod consumer;
 mod generation;
 mod monitor;
 mod netlink;
 
+pub use attempt::{
+    AttemptId, BARRIER_DEADLINE, DUMP_DEADLINE, Dispatch, Due, Instance, Sample, Side,
+};
 pub use consumer::{Cause, Change, Consumer, Consumers, Loss, Move};
 pub use generation::{NetworkGeneration, Reader, StopRequest, Stopped, Unavailable};
-pub use monitor::{Barrier, Monitor, Request, wake};
+pub use monitor::{Monitor, Received, Work};

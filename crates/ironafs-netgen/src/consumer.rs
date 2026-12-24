@@ -69,7 +69,7 @@ pub enum Loss {
     Interrupted,
     /// The kernel answered a dump with an error.
     Refused,
-    /// A socket failed.
+    /// A socket failed, or a request went unanswered.
     Failed,
     /// The machine resumed from suspend.
     Resumed,

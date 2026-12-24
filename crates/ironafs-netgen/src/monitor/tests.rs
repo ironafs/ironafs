@@ -10,12 +10,133 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::{Monitor, Request, SNAPSHOT_ATTEMPTS};
+use ironafs_time::{AwakeInstant, BootInstant, Doubt, Stamp, WallTime};
+
+use super::{Monitor, Received, SNAPSHOT_ATTEMPTS};
+use crate::attempt::{AttemptId, Kind, Side};
 use crate::consumer::probe::{Seen, loss_code, probes};
 use crate::generation::Stopped;
 use crate::netlink::Dump;
 use crate::netlink::build::{self, AF_INET, AF_INET6};
 use crate::{Loss, Reader, Unavailable};
+
+mod attempts;
+
+/// A good sample at `millis` on every clock, with `doubt` on the awake
+/// clock.
+fn sample(millis: u64, doubt: u64) -> Stamp {
+    Stamp {
+        boot: BootInstant::from_nanos(millis * 1_000_000),
+        awake: AwakeInstant::from_nanos(millis * 1_000_000),
+        wall: WallTime::UNIX_EPOCH,
+        doubt: Doubt {
+            boot: doubt,
+            awake: doubt,
+        },
+        episodes: 0,
+    }
+}
+
+/// The sample of every step whose time does not matter.
+fn now() -> Stamp {
+    sample(1_000, 0)
+}
+
+/// An attempt as a test names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Request {
+    id: AttemptId,
+    dump: Dump,
+    sequence: u32,
+}
+
+impl Request {
+    fn is_links(self) -> bool {
+        self.dump == Dump::Links
+    }
+}
+
+/// A driver's steps in one call each, all at `now`.
+trait Drive {
+    /// The live dump, or the one now registered, on a fresh request socket
+    /// if the last must be made again.
+    fn dump(&mut self) -> Option<Request>;
+    /// The sequence of the live barrier, or of the one now registered.
+    fn barrier(&mut self) -> Option<u32>;
+    /// The notify socket receives `datagram`.
+    fn notified(&mut self, datagram: &[u8]) -> Result<(), Stopped>;
+    /// The request socket receives `datagram`.
+    fn replied(&mut self, datagram: &[u8]) -> Result<(), Stopped>;
+    /// A loss outside the request socket.
+    fn fault(&mut self, loss: Loss) -> Result<(), Stopped>;
+    /// The live dump's receive fails.
+    fn dump_fault(&mut self, loss: Loss) -> Result<(), Stopped>;
+    /// `side`'s socket receives `received`.
+    fn receive(&mut self, side: Side, received: Received<'_>) -> Result<(), Stopped>;
+}
+
+impl Drive for Monitor {
+    fn dump(&mut self) -> Option<Request> {
+        if !self.must_renew(Side::Notify) && self.must_renew(Side::Request) {
+            self.installed(Side::Request).unwrap();
+        }
+        let _ = self.commit(Side::Request, &now());
+        let attempt = self.request.attempt?;
+        match attempt.kind {
+            Kind::Dump(dump) if !self.stopped => Some(Request {
+                id: attempt.id,
+                dump,
+                sequence: attempt.sequence,
+            }),
+            _ => None,
+        }
+    }
+
+    fn barrier(&mut self) -> Option<u32> {
+        let _ = self.commit(Side::Notify, &now());
+        self.notify.attempt.map(|attempt| attempt.sequence)
+    }
+
+    fn notified(&mut self, datagram: &[u8]) -> Result<(), Stopped> {
+        self.receive(Side::Notify, Received::Datagram(datagram))
+    }
+
+    fn replied(&mut self, datagram: &[u8]) -> Result<(), Stopped> {
+        self.receive(Side::Request, Received::Datagram(datagram))
+    }
+
+    fn fault(&mut self, loss: Loss) -> Result<(), Stopped> {
+        if loss == Loss::Resumed {
+            self.resumed()
+        } else {
+            self.receive(Side::Notify, failure(loss))
+        }
+    }
+
+    fn dump_fault(&mut self, loss: Loss) -> Result<(), Stopped> {
+        assert!(self.dump().is_some());
+        self.receive(Side::Request, failure(loss))
+    }
+
+    fn receive(&mut self, side: Side, received: Received<'_>) -> Result<(), Stopped> {
+        let instance = self.socket(side).instance.unwrap();
+        self.received(side, instance, &Ok(now()), received)
+    }
+}
+
+/// The receive that reports `loss`.
+fn failure(loss: Loss) -> Received<'static> {
+    match loss {
+        Loss::Overflow => Received::Overflow,
+        Loss::Truncated => Received::Truncated,
+        _ => Received::Failed,
+    }
+}
+
+/// Makes the notify socket again.
+fn renew(monitor: &mut Monitor) {
+    monitor.installed(Side::Notify).unwrap();
+}
 
 /// `NLM_F_MULTI`, `NLM_F_MULTI | NLM_F_DUMP_INTR`.
 const MULTI: u16 = 0x2;
@@ -50,28 +171,28 @@ fn v6_address(sequence: u32, kind: u16, flags: u8) -> Vec<u8> {
 /// Answers the monitor's outstanding link and address dumps with one link
 /// and two addresses.
 fn answer_snapshot(monitor: &mut Monitor) {
-    let Some(links) = monitor.request() else {
+    let Some(links) = monitor.dump() else {
         panic!("no snapshot outstanding");
     };
     assert_eq!(links.dump, Dump::Links);
     let mut datagram = up_link(links.sequence, 2);
     datagram.extend(done(links.sequence, MULTI));
-    monitor.reply(&datagram).unwrap();
-    let Some(addresses) = monitor.request() else {
+    monitor.replied(&datagram).unwrap();
+    let Some(addresses) = monitor.dump() else {
         panic!("no address dump after the link dump");
     };
     assert_eq!(addresses.dump, Dump::Addresses);
     assert!(links.is_links() && !addresses.is_links());
-    assert_ne!(addresses.sequence, links.sequence);
+    assert_ne!(addresses.id, links.id);
     let mut datagram = v4_address(addresses.sequence, 20, 0x80);
     datagram.extend(v6_address(addresses.sequence, 20, 0x80));
     datagram.extend(done(addresses.sequence, MULTI));
-    monitor.reply(&datagram).unwrap();
-    assert_eq!(monitor.request(), None);
+    monitor.replied(&datagram).unwrap();
+    assert_eq!(monitor.dump(), None);
     let Some(barrier) = monitor.barrier() else {
         panic!("no barrier after the address dump");
     };
-    monitor.notification(&ack(barrier.sequence)).unwrap();
+    monitor.notified(&ack(barrier)).unwrap();
     assert_eq!(monitor.barrier(), None);
 }
 
@@ -94,15 +215,15 @@ fn refusal(sequence: u32, code: i32) -> Vec<u8> {
 /// A monitor whose driver has subscribed, and its reader.
 fn fresh(make: impl FnOnce(&Reader) -> crate::Consumers) -> (Monitor, Reader) {
     let (mut monitor, reader) = Monitor::new(make);
-    monitor.subscribed();
+    renew(&mut monitor);
     (monitor, reader)
 }
 
 /// Makes the notify socket again where a loss asked for it.
 fn resubscribe(monitor: &mut Monitor) {
-    if monitor.needs_subscription() {
-        assert_eq!(monitor.request(), None);
-        monitor.subscribed();
+    if monitor.must_renew(Side::Notify) {
+        assert_eq!(monitor.dump(), None);
+        renew(monitor);
     }
 }
 
@@ -157,12 +278,12 @@ fn a_new_monitor_asks_for_links_first_and_publishes_nothing() {
     let (make, _) = probes();
     let (mut monitor, reader) = Monitor::new(make);
     // Nothing is asked for until the driver has subscribed.
-    assert_eq!(monitor.request(), None);
-    assert!(monitor.needs_subscription());
-    monitor.subscribed();
-    assert!(!monitor.needs_subscription());
+    assert_eq!(monitor.dump(), None);
+    assert!(monitor.must_renew(Side::Notify));
+    renew(&mut monitor);
+    assert!(!monitor.must_renew(Side::Notify));
     assert!(matches!(
-        monitor.request(),
+        monitor.dump(),
         Some(Request {
             dump: Dump::Links,
             ..
@@ -183,10 +304,13 @@ fn the_first_snapshot_publishes_generation_one_to_every_consumer() {
 #[test]
 fn a_request_s_bytes_are_its_dump_with_its_sequence() {
     let (make, _) = probes();
-    let (monitor, _reader) = fresh(make);
-    let request = monitor.request().unwrap();
+    let (mut monitor, _reader) = fresh(make);
+    monitor.installed(Side::Request).unwrap();
+    let sent = monitor.commit(Side::Request, &now()).unwrap().unwrap();
+    let request = monitor.dump().unwrap();
+    assert_eq!(sent.id(), request.id);
     assert_eq!(
-        request.bytes(),
+        sent.bytes(),
         crate::netlink::dump_request(Dump::Links, request.sequence)
     );
 }
@@ -196,17 +320,15 @@ fn every_hook_is_told_of_each_route_rule_nexthop_address_and_link_change() {
     let result = every_hook_follows_every_move(7, |monitor| {
         for kind in [24, 33, 104] {
             monitor
-                .notification(&build::message(kind, 0, 0, &[0; 12]))
+                .notified(&build::message(kind, 0, 0, &[0; 12]))
                 .unwrap();
         }
-        monitor.notification(&v4_address(0, 21, 0x80)).unwrap();
-        monitor.notification(&v4_address(0, 20, 0x80)).unwrap();
+        monitor.notified(&v4_address(0, 21, 0x80)).unwrap();
+        monitor.notified(&v4_address(0, 20, 0x80)).unwrap();
         monitor
-            .notification(&build::link(16, 2, 0x0001_0040, |_| {}))
+            .notified(&build::link(16, 2, 0x0001_0040, |_| {}))
             .unwrap();
-        monitor
-            .notification(&build::link(17, 2, 0, |_| {}))
-            .unwrap();
+        monitor.notified(&build::link(17, 2, 0, |_| {})).unwrap();
     });
     assert_eq!(result, Ok(()));
 }
@@ -227,7 +349,7 @@ fn several_changes_in_one_datagram_move_once_each() {
     let mut datagram = build::message(24, 0, 0, &[0; 12]);
     datagram.extend(build::message(32, 0, 0, &[0; 12]));
     datagram.extend(build::message(25, 0, 0, &[0; 12]));
-    monitor.notification(&datagram).unwrap();
+    monitor.notified(&datagram).unwrap();
     assert_eq!(current(&reader), 4);
 }
 
@@ -242,15 +364,11 @@ fn an_address_lifetime_refresh_moves_nothing_and_deprecation_moves() {
         );
         build::attribute(body, 6, &[0xff; 16]);
     });
-    monitor.notification(&refresh).unwrap();
+    monitor.notified(&refresh).unwrap();
     assert_eq!(current(&reader), 1);
-    monitor
-        .notification(&v6_address(0, 20, 0x80 | 0x20))
-        .unwrap();
+    monitor.notified(&v6_address(0, 20, 0x80 | 0x20)).unwrap();
     assert_eq!(current(&reader), 2);
-    monitor
-        .notification(&v6_address(0, 20, 0x80 | 0x20))
-        .unwrap();
+    monitor.notified(&v6_address(0, 20, 0x80 | 0x20)).unwrap();
     assert_eq!(current(&reader), 2);
 }
 
@@ -260,12 +378,12 @@ fn a_new_address_and_a_removed_one_each_move() {
     let other = build::address(20, AF_INET, 2, 24, 0x80, |body| {
         build::attribute(body, 2, &[192, 0, 2, 9]);
     });
-    monitor.notification(&other).unwrap();
+    monitor.notified(&other).unwrap();
     assert_eq!(current(&reader), 2);
-    monitor.notification(&v4_address(0, 21, 0x80)).unwrap();
+    monitor.notified(&v4_address(0, 21, 0x80)).unwrap();
     assert_eq!(current(&reader), 3);
     // Removed and back with the same attributes: a change, not a refresh.
-    monitor.notification(&v4_address(0, 20, 0x80)).unwrap();
+    monitor.notified(&v4_address(0, 20, 0x80)).unwrap();
     assert_eq!(current(&reader), 4);
 }
 
@@ -277,24 +395,22 @@ fn a_link_message_with_the_same_usability_moves_nothing() {
         build::attribute(body, 16, &[6]);
         build::attribute(body, 4, &1400_u32.to_ne_bytes());
     });
-    monitor.notification(&same).unwrap();
+    monitor.notified(&same).unwrap();
     assert_eq!(current(&reader), 1);
     let dormant = build::link(16, 2, 0x0001_0041, |body| {
         build::attribute(body, 16, &[5]);
     });
-    monitor.notification(&dormant).unwrap();
+    monitor.notified(&dormant).unwrap();
     assert_eq!(current(&reader), 2);
 }
 
 #[test]
 fn a_removed_link_takes_its_addresses_out_of_the_table() {
     let (mut monitor, reader, _) = started();
-    monitor
-        .notification(&build::link(17, 2, 0, |_| {}))
-        .unwrap();
+    monitor.notified(&build::link(17, 2, 0, |_| {})).unwrap();
     assert_eq!(current(&reader), 2);
     // The same address back on a new link of the same index is new.
-    monitor.notification(&v4_address(0, 20, 0x80)).unwrap();
+    monitor.notified(&v4_address(0, 20, 0x80)).unwrap();
     assert_eq!(current(&reader), 3);
 }
 
@@ -305,7 +421,7 @@ fn control_and_unknown_messages_on_the_notify_socket_move_nothing() {
     datagram.extend(build::message(3, 0, 0, &[0; 4]));
     datagram.extend(ack(0));
     datagram.extend(build::message(68, 0, 0, &[0; 8]));
-    monitor.notification(&datagram).unwrap();
+    monitor.notified(&datagram).unwrap();
     assert_eq!(current(&reader), 1);
 }
 
@@ -326,10 +442,10 @@ fn loss_invalidates_then_resnapshots(loss: Loss, cause: impl FnOnce(&mut Monitor
     // A loss on the notify socket makes the driver subscribe again before
     // the snapshot, so no queued record from before the loss is applied
     // to the fresh tables.
-    assert_eq!(monitor.needs_subscription(), loss != Loss::Resumed);
+    assert_eq!(monitor.must_renew(Side::Notify), loss != Loss::Resumed);
     resubscribe(&mut monitor);
     assert!(matches!(
-        monitor.request(),
+        monitor.dump(),
         Some(Request {
             dump: Dump::Links,
             ..
@@ -345,21 +461,21 @@ fn loss_invalidates_then_resnapshots(loss: Loss, cause: impl FnOnce(&mut Monitor
 #[test]
 fn a_planted_overflow_invalidates_every_consumer_then_takes_a_fresh_snapshot() {
     loss_invalidates_then_resnapshots(Loss::Overflow, |monitor| {
-        monitor.lost(Loss::Overflow).unwrap();
+        monitor.fault(Loss::Overflow).unwrap();
     });
 }
 
 #[test]
 fn a_planted_truncation_invalidates_every_consumer_then_takes_a_fresh_snapshot() {
     loss_invalidates_then_resnapshots(Loss::Truncated, |monitor| {
-        monitor.lost(Loss::Truncated).unwrap();
+        monitor.fault(Loss::Truncated).unwrap();
     });
 }
 
 #[test]
 fn a_resume_invalidates_every_consumer_then_takes_a_fresh_snapshot() {
     loss_invalidates_then_resnapshots(Loss::Resumed, |monitor| {
-        monitor.lost(Loss::Resumed).unwrap();
+        monitor.fault(Loss::Resumed).unwrap();
     });
 }
 
@@ -367,7 +483,7 @@ fn a_resume_invalidates_every_consumer_then_takes_a_fresh_snapshot() {
 fn a_malformed_notification_is_a_loss() {
     loss_invalidates_then_resnapshots(Loss::Malformed, |monitor| {
         monitor
-            .notification(&build::message(20, 0, 0, &[0; 3]))
+            .notified(&build::message(20, 0, 0, &[0; 3]))
             .unwrap();
     });
 }
@@ -375,7 +491,7 @@ fn a_malformed_notification_is_a_loss() {
 #[test]
 fn an_overrun_message_is_a_loss() {
     loss_invalidates_then_resnapshots(Loss::Malformed, |monitor| {
-        monitor.notification(&build::message(4, 0, 0, &[])).unwrap();
+        monitor.notified(&build::message(4, 0, 0, &[])).unwrap();
     });
 }
 
@@ -385,7 +501,7 @@ fn messages_after_a_malformed_one_are_not_applied() {
     let mut datagram = build::message(24, 0, 0, &[0; 12]);
     datagram.extend(build::pad(build::message(16, 0, 0, &[0; 3])));
     datagram.extend(build::message(24, 0, 0, &[0; 12]));
-    monitor.notification(&datagram).unwrap();
+    monitor.notified(&datagram).unwrap();
     // The first route moved it, the bad link is a loss; the last route is
     // not read.
     assert_eq!(reader.current(), Err(Unavailable));
@@ -396,44 +512,44 @@ fn messages_after_a_malformed_one_are_not_applied() {
 fn a_dump_reply_with_another_sequence_is_ignored() {
     let (make, _) = probes();
     let (mut monitor, reader) = fresh(make);
-    let links = monitor.request().unwrap();
+    let links = monitor.dump().unwrap();
     let stale = links.sequence.wrapping_sub(1);
     let mut datagram = up_link(stale, 9);
     datagram.extend(done(stale, MULTI));
-    monitor.reply(&datagram).unwrap();
-    assert_eq!(monitor.request(), Some(links));
+    monitor.replied(&datagram).unwrap();
+    assert_eq!(monitor.dump(), Some(links));
     assert_eq!(reader.current(), Err(Unavailable));
 }
 
 #[test]
 fn an_interrupted_dump_is_a_loss_and_starts_again() {
     let (mut monitor, reader, seen) = started();
-    monitor.lost(Loss::Overflow).unwrap();
+    monitor.fault(Loss::Overflow).unwrap();
     resubscribe(&mut monitor);
-    let links = monitor.request().unwrap();
-    monitor.reply(&done(links.sequence, INTERRUPTED)).unwrap();
+    let links = monitor.dump().unwrap();
+    monitor.replied(&done(links.sequence, INTERRUPTED)).unwrap();
     assert_eq!(reader.current(), Err(Unavailable));
     assert_eq!(seen[0].moves(), 3);
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Interrupted));
-    let again = monitor.request().unwrap();
+    let again = monitor.dump().unwrap();
     assert_eq!(again.dump, Dump::Links);
-    assert_ne!(again.sequence, links.sequence);
+    assert_ne!(again.id, links.id);
 }
 
 #[test]
 fn a_dump_answered_with_an_error_is_refused_and_starts_again() {
     let (mut monitor, reader, seen) = started();
-    monitor.lost(Loss::Overflow).unwrap();
+    monitor.fault(Loss::Overflow).unwrap();
     resubscribe(&mut monitor);
-    let links = monitor.request().unwrap();
-    monitor.reply(&refusal(links.sequence, -16)).unwrap();
+    let links = monitor.dump().unwrap();
+    monitor.replied(&refusal(links.sequence, -16)).unwrap();
     assert_eq!(reader.current(), Err(Unavailable));
     assert_eq!(seen[0].moves(), 3);
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Refused));
     // A dump that fails part-way ends in `NLMSG_DONE` with its error.
-    let links = monitor.request().unwrap();
+    let links = monitor.dump().unwrap();
     monitor
-        .reply(&build::message(
+        .replied(&build::message(
             3,
             MULTI,
             links.sequence,
@@ -442,20 +558,20 @@ fn a_dump_answered_with_an_error_is_refused_and_starts_again() {
         .unwrap();
     assert_eq!(seen[0].moves(), 4);
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Refused));
-    assert_ne!(monitor.request().unwrap().sequence, links.sequence);
+    assert_ne!(monitor.dump().unwrap().id, links.id);
 }
 
 #[test]
 fn a_malformed_or_truncated_dump_starts_again() {
     let (mut monitor, reader, seen) = started();
-    monitor.lost(Loss::Overflow).unwrap();
+    monitor.fault(Loss::Overflow).unwrap();
     resubscribe(&mut monitor);
-    let links = monitor.request().unwrap();
+    let links = monitor.dump().unwrap();
     monitor
-        .reply(&build::message(16, 0, links.sequence, &[0; 3]))
+        .replied(&build::message(16, 0, links.sequence, &[0; 3]))
         .unwrap();
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Malformed));
-    monitor.dump_failed(Loss::Truncated).unwrap();
+    monitor.dump_fault(Loss::Truncated).unwrap();
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Truncated));
     assert_eq!(reader.current(), Err(Unavailable));
     assert_eq!(seen[0].moves(), 4);
@@ -466,12 +582,12 @@ fn eight_failed_snapshots_in_a_row_stop_the_source() {
     let (make, seen) = probes();
     let (mut monitor, reader) = fresh(make);
     for _ in 1..SNAPSHOT_ATTEMPTS {
-        monitor.dump_failed(Loss::Failed).unwrap();
+        monitor.dump_fault(Loss::Failed).unwrap();
     }
-    assert_eq!(monitor.dump_failed(Loss::Failed), Err(Stopped));
+    assert_eq!(monitor.dump_fault(Loss::Failed), Err(Stopped));
     assert_eq!(reader.current(), Err(Unavailable));
-    assert_eq!(monitor.request(), None);
-    assert_eq!(monitor.lost(Loss::Overflow), Err(Stopped));
+    assert_eq!(monitor.dump(), None);
+    assert_eq!(monitor.fault(Loss::Overflow), Err(Stopped));
     for each in &seen {
         assert_eq!(each.stops(), 1);
     }
@@ -482,11 +598,12 @@ fn a_completed_snapshot_resets_the_count_of_failures() {
     let (make, _) = probes();
     let (mut monitor, reader) = fresh(make);
     for _ in 1..SNAPSHOT_ATTEMPTS {
-        monitor.dump_failed(Loss::Failed).unwrap();
+        monitor.dump_fault(Loss::Failed).unwrap();
     }
     answer_snapshot(&mut monitor);
+    monitor.fault(Loss::Resumed).unwrap();
     for _ in 1..SNAPSHOT_ATTEMPTS {
-        monitor.dump_failed(Loss::Failed).unwrap();
+        monitor.dump_fault(Loss::Failed).unwrap();
     }
     // Not stopped: the eighth snapshot is still asked for, and completes.
     answer_snapshot(&mut monitor);
@@ -498,9 +615,9 @@ fn changes_before_the_first_snapshot_publish_nothing_until_it_completes() {
     let (make, seen) = probes();
     let (mut monitor, reader) = fresh(make);
     monitor
-        .notification(&build::message(24, 0, 0, &[0; 12]))
+        .notified(&build::message(24, 0, 0, &[0; 12]))
         .unwrap();
-    monitor.lost(Loss::Overflow).unwrap();
+    monitor.fault(Loss::Overflow).unwrap();
     resubscribe(&mut monitor);
     assert_eq!(reader.current(), Err(Unavailable));
     answer_snapshot(&mut monitor);
@@ -513,19 +630,19 @@ fn completion_moves_even_when_the_tables_are_unchanged() {
     // A change after the subscription that the dump already shows is then
     // read as a refresh: only the completion's move covers it.
     let (mut monitor, reader, _) = started();
-    monitor.lost(Loss::Resumed).unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
     answer_snapshot(&mut monitor);
-    monitor.notification(&v4_address(0, 20, 0x80)).unwrap();
+    monitor.notified(&v4_address(0, 20, 0x80)).unwrap();
     assert_eq!(current(&reader), 3);
 }
 
 #[test]
 fn notifications_during_a_snapshot_still_move_the_generation() {
     let (mut monitor, reader, seen) = started();
-    monitor.lost(Loss::Overflow).unwrap();
+    monitor.fault(Loss::Overflow).unwrap();
     resubscribe(&mut monitor);
     monitor
-        .notification(&build::message(24, 0, 0, &[0; 12]))
+        .notified(&build::message(24, 0, 0, &[0; 12]))
         .unwrap();
     // The consumers are told, but nothing is readable before the snapshot.
     assert_eq!(reader.current(), Err(Unavailable));
@@ -537,21 +654,21 @@ fn notifications_during_a_snapshot_still_move_the_generation() {
 #[test]
 fn a_table_over_its_cap_treats_every_message_of_its_kind_as_a_change() {
     let (mut monitor, reader, _) = started();
-    monitor.lost(Loss::Overflow).unwrap();
+    monitor.fault(Loss::Overflow).unwrap();
     resubscribe(&mut monitor);
-    let links = monitor.request().unwrap();
+    let links = monitor.dump().unwrap();
     let mut datagram = Vec::new();
     for index in 0..=i32::try_from(super::LINKS_MAX).unwrap() {
         datagram.extend(up_link(links.sequence, index + 10));
     }
     datagram.extend(done(links.sequence, MULTI));
-    monitor.reply(&datagram).unwrap();
-    let addresses = monitor.request().unwrap();
-    monitor.reply(&done(addresses.sequence, MULTI)).unwrap();
+    monitor.replied(&datagram).unwrap();
+    let addresses = monitor.dump().unwrap();
+    monitor.replied(&done(addresses.sequence, MULTI)).unwrap();
     let barrier = monitor.barrier().unwrap();
-    monitor.notification(&ack(barrier.sequence)).unwrap();
+    monitor.notified(&ack(barrier)).unwrap();
     let before = current(&reader);
-    monitor.notification(&up_link(0, 10)).unwrap();
+    monitor.notified(&up_link(0, 10)).unwrap();
     assert_eq!(current(&reader), before + 1);
 }
 
@@ -560,10 +677,10 @@ fn stop_tells_every_consumer_and_refuses_everything_after() {
     let (mut monitor, reader, seen) = started();
     monitor.stop();
     assert_eq!(reader.current(), Err(Unavailable));
-    assert_eq!(monitor.request(), None);
-    assert_eq!(monitor.notification(&[]), Err(Stopped));
-    assert_eq!(monitor.reply(&[]), Err(Stopped));
-    assert_eq!(monitor.lost(Loss::Resumed), Err(Stopped));
+    assert_eq!(monitor.dump(), None);
+    assert_eq!(monitor.notified(&[]), Err(Stopped));
+    assert_eq!(monitor.replied(&[]), Err(Stopped));
+    assert_eq!(monitor.fault(Loss::Resumed), Err(Stopped));
     for each in &seen {
         assert_eq!(each.stops(), 1);
     }
@@ -572,27 +689,27 @@ fn stop_tells_every_consumer_and_refuses_everything_after() {
 #[test]
 fn an_overrun_in_a_dump_reply_of_any_sequence_starts_the_snapshot_again() {
     let (mut monitor, _reader, seen) = started();
-    monitor.lost(Loss::Resumed).unwrap();
-    let links = monitor.request().unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
+    let links = monitor.dump().unwrap();
     monitor
-        .reply(&build::message(4, 0, links.sequence.wrapping_add(9), &[]))
+        .replied(&build::message(4, 0, links.sequence.wrapping_add(9), &[]))
         .unwrap();
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Malformed));
-    assert_ne!(monitor.request().unwrap().sequence, links.sequence);
+    assert_ne!(monitor.dump().unwrap().id, links.id);
 }
 
 #[test]
 fn a_done_followed_by_malformed_bytes_completes_nothing() {
     let (mut monitor, reader, seen) = started();
-    monitor.lost(Loss::Resumed).unwrap();
-    let links = monitor.request().unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
+    let links = monitor.dump().unwrap();
     let mut datagram = up_link(links.sequence, 2);
     datagram.extend(done(links.sequence, MULTI));
-    monitor.reply(&datagram).unwrap();
-    let addresses = monitor.request().unwrap();
+    monitor.replied(&datagram).unwrap();
+    let addresses = monitor.dump().unwrap();
     let mut datagram = done(addresses.sequence, MULTI);
     datagram.extend([0; 15]);
-    monitor.reply(&datagram).unwrap();
+    monitor.replied(&datagram).unwrap();
     assert_eq!(reader.current(), Err(Unavailable));
     assert_eq!(seen[0].snapshots(), 1);
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Malformed));
@@ -612,7 +729,7 @@ fn a_link_s_group_master_or_name_changing_moves_the_generation() {
     // The same link, now naming its group, master and name: three
     // changes, then the same message again: none.
     monitor
-        .notification(&with(&[(27, &5_u32.to_ne_bytes())]))
+        .notified(&with(&[(27, &5_u32.to_ne_bytes())]))
         .unwrap();
     assert_eq!(current(&reader), 2);
     let full: [(u16, &[u8]); 3] = [
@@ -620,11 +737,11 @@ fn a_link_s_group_master_or_name_changing_moves_the_generation() {
         (10, &9_u32.to_ne_bytes()),
         (3, b"eth0\0"),
     ];
-    monitor.notification(&with(&full[..2])).unwrap();
+    monitor.notified(&with(&full[..2])).unwrap();
     assert_eq!(current(&reader), 3);
-    monitor.notification(&with(&full)).unwrap();
+    monitor.notified(&with(&full)).unwrap();
     assert_eq!(current(&reader), 4);
-    monitor.notification(&with(&full)).unwrap();
+    monitor.notified(&with(&full)).unwrap();
     assert_eq!(current(&reader), 4);
 }
 
@@ -635,7 +752,7 @@ fn halt_makes_the_generation_unavailable_without_calling_any_hook() {
     monitor.halt();
     assert!(monitor.is_stopped());
     assert_eq!(reader.current(), Err(Unavailable));
-    assert_eq!(monitor.lost(Loss::Resumed), Err(Stopped));
+    assert_eq!(monitor.fault(Loss::Resumed), Err(Stopped));
     for each in &seen {
         assert_eq!((each.moves(), each.stops()), (1, 0));
     }
@@ -644,24 +761,25 @@ fn halt_makes_the_generation_unavailable_without_calling_any_hook() {
 #[test]
 fn a_snapshot_publishes_only_when_its_barrier_comes_back_on_the_notify_socket() {
     let (mut monitor, reader, seen) = started();
-    monitor.lost(Loss::Resumed).unwrap();
-    let links = monitor.request().unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
+    let links = monitor.dump().unwrap();
     let mut datagram = up_link(links.sequence, 2);
     datagram.extend(done(links.sequence, MULTI));
-    monitor.reply(&datagram).unwrap();
-    let addresses = monitor.request().unwrap();
-    monitor.reply(&done(addresses.sequence, MULTI)).unwrap();
+    monitor.replied(&datagram).unwrap();
+    let addresses = monitor.dump().unwrap();
+    monitor.replied(&done(addresses.sequence, MULTI)).unwrap();
     // Dumped, but not published: the barrier has not come back.
-    assert_eq!(monitor.request(), None);
+    assert_eq!(monitor.dump(), None);
     let barrier = monitor.barrier().unwrap();
-    assert_eq!(barrier.bytes(), request_bytes(1, 5, barrier.sequence));
+    assert_eq!(
+        monitor.notify.attempt.unwrap().dispatch().bytes(),
+        request_bytes(1, 5, barrier)
+    );
     assert_eq!(reader.current(), Err(Unavailable));
     // Another acknowledgement is not the barrier.
-    monitor
-        .notification(&ack(barrier.sequence.wrapping_add(1)))
-        .unwrap();
+    monitor.notified(&ack(barrier.wrapping_add(1))).unwrap();
     assert_eq!(reader.current(), Err(Unavailable));
-    monitor.notification(&ack(barrier.sequence)).unwrap();
+    monitor.notified(&ack(barrier)).unwrap();
     assert_eq!(current(&reader), 3);
     assert_eq!(seen[0].snapshots(), 2);
 }
@@ -669,58 +787,58 @@ fn a_snapshot_publishes_only_when_its_barrier_comes_back_on_the_notify_socket() 
 #[test]
 fn a_loss_before_the_barrier_publishes_nothing() {
     let (mut monitor, reader, _) = started();
-    monitor.lost(Loss::Resumed).unwrap();
-    let links = monitor.request().unwrap();
-    monitor.reply(&done(links.sequence, MULTI)).unwrap();
-    let addresses = monitor.request().unwrap();
-    monitor.reply(&done(addresses.sequence, MULTI)).unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
+    let links = monitor.dump().unwrap();
+    monitor.replied(&done(links.sequence, MULTI)).unwrap();
+    let addresses = monitor.dump().unwrap();
+    monitor.replied(&done(addresses.sequence, MULTI)).unwrap();
     let barrier = monitor.barrier().unwrap();
-    monitor.lost(Loss::Overflow).unwrap();
+    monitor.fault(Loss::Overflow).unwrap();
     assert_eq!(monitor.barrier(), None);
-    monitor.notification(&ack(barrier.sequence)).unwrap();
+    monitor.notified(&ack(barrier)).unwrap();
     assert_eq!(reader.current(), Err(Unavailable));
 }
 
 /// Answers the outstanding snapshot's dumps with nothing and returns its
 /// barrier, unacknowledged.
 fn dump_to_barrier(monitor: &mut Monitor) -> u32 {
-    while let Some(dump) = monitor.request() {
-        monitor.reply(&done(dump.sequence, MULTI)).unwrap();
+    while let Some(dump) = monitor.dump() {
+        monitor.replied(&done(dump.sequence, MULTI)).unwrap();
     }
-    monitor.barrier().unwrap().sequence
+    monitor.barrier().unwrap()
 }
 
 #[test]
 fn a_link_or_address_notification_during_a_snapshot_has_it_taken_again() {
     for phase in 0..3 {
         let (mut monitor, reader, seen) = started();
-        monitor.lost(Loss::Resumed).unwrap();
-        let links = monitor.request().unwrap();
+        monitor.fault(Loss::Resumed).unwrap();
+        let links = monitor.dump().unwrap();
         if phase > 0 {
-            monitor.reply(&done(links.sequence, MULTI)).unwrap();
+            monitor.replied(&done(links.sequence, MULTI)).unwrap();
         }
         if phase > 1 {
-            let addresses = monitor.request().unwrap();
-            monitor.reply(&done(addresses.sequence, MULTI)).unwrap();
+            let addresses = monitor.dump().unwrap();
+            monitor.replied(&done(addresses.sequence, MULTI)).unwrap();
             assert!(monitor.barrier().is_some());
         }
-        let outstanding = monitor.request();
-        monitor.notification(&v4_address(0, 21, 0x80)).unwrap();
+        let outstanding = monitor.dump();
+        monitor.notified(&v4_address(0, 21, 0x80)).unwrap();
         // The snapshot runs on: one move for the change, and no loss.
-        assert_eq!(monitor.request(), outstanding, "{phase}");
+        assert_eq!(monitor.dump(), outstanding, "{phase}");
         assert_eq!(seen[0].moves(), 3);
         assert_eq!(seen[0].losses(), 1);
         // Its barrier comes back, and it is taken again, not published.
         let barrier = if phase > 1 {
-            monitor.barrier().unwrap().sequence
+            monitor.barrier().unwrap()
         } else {
             dump_to_barrier(&mut monitor)
         };
-        monitor.notification(&ack(barrier)).unwrap();
+        monitor.notified(&ack(barrier)).unwrap();
         assert_eq!(monitor.barrier(), None);
-        let again = monitor.request().unwrap();
+        let again = monitor.dump().unwrap();
         assert!(again.is_links());
-        assert_ne!(again.sequence, links.sequence);
+        assert_ne!(again.id, links.id);
         assert_eq!(reader.current(), Err(Unavailable));
         assert_eq!((seen[0].moves(), seen[0].losses()), (3, 1));
         answer_snapshot(&mut monitor);
@@ -731,15 +849,15 @@ fn a_link_or_address_notification_during_a_snapshot_has_it_taken_again() {
 #[test]
 fn churn_during_snapshots_never_stops_the_source() {
     let (mut monitor, reader, seen) = started();
-    monitor.lost(Loss::Resumed).unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
     // More dirty snapshots than the failures that stop the source, each
     // with more notifications than that.
     for round in 0..=SNAPSHOT_ATTEMPTS {
         let barrier = dump_to_barrier(&mut monitor);
         for _ in 0..=SNAPSHOT_ATTEMPTS {
-            monitor.notification(&up_link(0, 2)).unwrap();
+            monitor.notified(&up_link(0, 2)).unwrap();
         }
-        monitor.notification(&ack(barrier)).unwrap();
+        monitor.notified(&ack(barrier)).unwrap();
         assert!(!monitor.is_stopped(), "{round}");
     }
     assert_eq!(seen[0].losses(), 1);
@@ -755,27 +873,27 @@ fn a_barrier_refused_or_acknowledged_for_another_request_fails_the_snapshot() {
         build::message(2, 0x100, 0, &body)
     }] {
         let (mut monitor, reader, seen) = started();
-        monitor.lost(Loss::Resumed).unwrap();
+        monitor.fault(Loss::Resumed).unwrap();
         let barrier = dump_to_barrier(&mut monitor);
         let mut datagram = answer.clone();
         datagram[8..12].copy_from_slice(&barrier.to_ne_bytes());
-        monitor.notification(&datagram).unwrap();
+        monitor.notified(&datagram).unwrap();
         assert_eq!(reader.current(), Err(Unavailable));
         assert_eq!(seen[0].last_loss(), loss_code(Loss::Refused));
         assert_eq!(monitor.barrier(), None);
-        assert!(monitor.request().unwrap().is_links());
+        assert!(monitor.dump().unwrap().is_links());
     }
 }
 
 #[test]
 fn records_after_the_barrier_s_acknowledgement_are_applied_before_it_publishes() {
     let (mut monitor, reader, seen) = started();
-    monitor.lost(Loss::Resumed).unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
     let barrier = dump_to_barrier(&mut monitor);
     let readable = seen[0].readable();
     let mut datagram = ack(barrier);
     datagram.extend(up_link(0, 7));
-    monitor.notification(&datagram).unwrap();
+    monitor.notified(&datagram).unwrap();
     // The link's move was told while nothing was readable, against the
     // fresh tables, and the snapshot published last.
     assert_eq!(seen[0].readable(), readable);
@@ -790,7 +908,7 @@ fn a_barrier_answered_twice_in_one_datagram_is_refused() {
     let refused = |barrier: u32| refusal(barrier, -105);
     for first_ok in [true, false] {
         let (mut monitor, reader, seen) = started();
-        monitor.lost(Loss::Resumed).unwrap();
+        monitor.fault(Loss::Resumed).unwrap();
         let barrier = dump_to_barrier(&mut monitor);
         let (first, second) = if first_ok {
             (ack(barrier), refused(barrier))
@@ -799,22 +917,22 @@ fn a_barrier_answered_twice_in_one_datagram_is_refused() {
         };
         let mut datagram = first;
         datagram.extend(second);
-        monitor.notification(&datagram).unwrap();
+        monitor.notified(&datagram).unwrap();
         assert_eq!(reader.current(), Err(Unavailable), "{first_ok}");
         assert_eq!(seen[0].snapshots(), 1);
         assert_eq!(seen[0].last_loss(), loss_code(Loss::Refused));
-        assert!(monitor.request().unwrap().is_links());
+        assert!(monitor.dump().unwrap().is_links());
     }
 }
 
 #[test]
 fn a_barrier_s_acknowledgement_before_bad_bytes_publishes_nothing() {
     let (mut monitor, reader, seen) = started();
-    monitor.lost(Loss::Resumed).unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
     let barrier = dump_to_barrier(&mut monitor);
     let mut datagram = ack(barrier);
     datagram.extend(build::message(4, 0, 0, &[]));
-    monitor.notification(&datagram).unwrap();
+    monitor.notified(&datagram).unwrap();
     assert_eq!(reader.current(), Err(Unavailable));
     assert_eq!(seen[0].snapshots(), 1);
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Malformed));
@@ -823,13 +941,13 @@ fn a_barrier_s_acknowledgement_before_bad_bytes_publishes_nothing() {
 #[test]
 fn nothing_after_the_link_dump_s_terminator_is_applied_under_the_next_sequence() {
     let (mut monitor, reader, _) = started();
-    monitor.lost(Loss::Resumed).unwrap();
-    let links = monitor.request().unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
+    let links = monitor.dump().unwrap();
     // The address dump's terminator, before its request was sent.
     let mut datagram = done(links.sequence, MULTI);
-    datagram.extend(done(super::next_after(links.sequence), MULTI));
-    monitor.reply(&datagram).unwrap();
-    let addresses = monitor.request().unwrap();
+    datagram.extend(done(links.sequence + 1, MULTI));
+    monitor.replied(&datagram).unwrap();
+    let addresses = monitor.dump().unwrap();
     assert_eq!(addresses.dump, Dump::Addresses);
     assert_eq!(monitor.barrier(), None);
     assert_eq!(reader.current(), Err(Unavailable));
@@ -845,33 +963,33 @@ fn a_snapshot_s_tables_hold_what_its_dumps_returned() {
 #[test]
 fn a_route_notification_during_a_snapshot_keeps_it() {
     let (mut monitor, _reader, seen) = started();
-    monitor.lost(Loss::Resumed).unwrap();
-    let links = monitor.request().unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
+    let links = monitor.dump().unwrap();
     monitor
-        .notification(&build::message(24, 0, 0, &[0; 12]))
+        .notified(&build::message(24, 0, 0, &[0; 12]))
         .unwrap();
-    assert_eq!(monitor.request(), Some(links));
+    assert_eq!(monitor.dump(), Some(links));
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Resumed));
 }
 
 #[test]
 fn an_error_or_any_message_after_the_terminator_of_the_dump_refuses_it() {
     let (mut monitor, reader, seen) = started();
-    monitor.lost(Loss::Resumed).unwrap();
+    monitor.fault(Loss::Resumed).unwrap();
     // The link dump: its terminator, then an error of the same sequence.
-    let links = monitor.request().unwrap();
+    let links = monitor.dump().unwrap();
     let mut datagram = done(links.sequence, MULTI);
     datagram.extend(refusal(links.sequence, -16));
-    monitor.reply(&datagram).unwrap();
+    monitor.replied(&datagram).unwrap();
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Refused));
-    assert!(monitor.request().unwrap().is_links());
+    assert!(monitor.dump().unwrap().is_links());
     // The address dump: its terminator, then a link of the same sequence.
-    let links = monitor.request().unwrap();
-    monitor.reply(&done(links.sequence, MULTI)).unwrap();
-    let addresses = monitor.request().unwrap();
+    let links = monitor.dump().unwrap();
+    monitor.replied(&done(links.sequence, MULTI)).unwrap();
+    let addresses = monitor.dump().unwrap();
     let mut datagram = done(addresses.sequence, MULTI);
     datagram.extend(up_link(addresses.sequence, 4));
-    monitor.reply(&datagram).unwrap();
+    monitor.replied(&datagram).unwrap();
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Malformed));
     assert_eq!(monitor.barrier(), None);
     assert_eq!(reader.current(), Err(Unavailable));
@@ -887,7 +1005,7 @@ fn notifications_say_what_changed() {
         (v4_address(0, 21, 0x80), 2),
         (build::link(17, 2, 0, |_| {}), 1),
     ] {
-        monitor.notification(&message).unwrap();
+        monitor.notified(&message).unwrap();
         assert_eq!(seen[0].last_change(), change);
     }
 }
@@ -900,9 +1018,4 @@ fn request_bytes(kind: u16, flags: u16, sequence: u32) -> [u8; 16] {
     bytes[6..8].copy_from_slice(&flags.to_ne_bytes());
     bytes[8..12].copy_from_slice(&sequence.to_ne_bytes());
     bytes
-}
-
-#[test]
-fn a_wake_is_a_no_op_request_with_an_acknowledgement_and_sequence_zero() {
-    assert_eq!(super::wake(), request_bytes(1, 5, 0));
 }

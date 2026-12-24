@@ -1435,6 +1435,7 @@ fn clean() -> Fixture {
         ("ironafs-events", &[]),
         ("ironafs-auth", &["ironafs-time"]),
         ("ironafs-config", &[]),
+        ("ironafs-netgen", &["ironafs-time"]),
         (
             "ironafs-client",
             &[
@@ -1692,6 +1693,18 @@ const CASES: &[Case] = &[
             fixture.depend("ironafs-crypto", "outside-crypto-fixture");
         },
         expect: &[|found| is_third_party(found, "ironafs-crypto", "outside-crypto-fixture")],
+    },
+    Case {
+        name: "ironafs-netgen on a pure crate beyond ironafs-time",
+        plant: |fixture| fixture.depend("ironafs-netgen", "ironafs-events"),
+        expect: &[|found| {
+            is_edge(
+                found,
+                "ironafs-netgen",
+                "ironafs-events",
+                Rule::NetgenBeyondTime,
+            )
+        }],
     },
     Case {
         name: "ironafs-crypto on a workspace build dependency beyond ironafs-time",

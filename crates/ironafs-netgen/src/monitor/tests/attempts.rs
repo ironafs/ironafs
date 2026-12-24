@@ -1,0 +1,550 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The monitor's attempts, their one end each, and the faults of either
+//! socket (docs/specs/network-generation.md, 5.8, points 6 to 8), on
+//! samples and receives the test chooses.
+
+use alloc::vec::Vec;
+
+use ironafs_time::{ClockError, ClockKind};
+
+use super::{
+    Drive, Monitor, ack, current, done, dump_to_barrier, fresh, now, refusal, renew, sample,
+    started, up_link, v4_address,
+};
+use crate::attempt::{BARRIER_DEADLINE, DUMP_DEADLINE, Dispatch, Sample, Side};
+use crate::consumer::probe::{loss_code, probes};
+use crate::generation::Stopped;
+use crate::monitor::{Received, SNAPSHOT_ATTEMPTS};
+use crate::netlink::build;
+use crate::{Loss, Unavailable};
+
+/// `now`'s time, in milliseconds, and the deadlines after it.
+const START: u64 = 1_000;
+
+fn dump_deadline() -> u64 {
+    START + u64::try_from(DUMP_DEADLINE.as_millis()).unwrap()
+}
+
+fn barrier_deadline() -> u64 {
+    START + u64::try_from(BARRIER_DEADLINE.as_millis()).unwrap()
+}
+
+fn failed() -> Sample {
+    Err(ClockError::new(ClockKind::Awake))
+}
+
+/// `side`'s socket receives `received` at `sample`.
+fn receive_at(
+    monitor: &mut Monitor,
+    side: Side,
+    sample: &Sample,
+    received: Received<'_>,
+) -> Result<(), Stopped> {
+    let instance = monitor.socket(side).instance.unwrap();
+    monitor.received(side, instance, sample, received)
+}
+
+/// Makes `side`'s socket again if it must be, and commits what it wants.
+fn commit(monitor: &mut Monitor, side: Side) -> Option<Dispatch> {
+    if monitor.must_renew(side) {
+        monitor.installed(side).unwrap();
+    }
+    monitor.commit(side, &now()).unwrap()
+}
+
+/// A started source recovering from a resume, on a request socket whose
+/// next sequence is 1.
+macro_rules! recovering {
+    () => {{
+        let (mut monitor, reader, seen) = started();
+        monitor.resumed().unwrap();
+        monitor.installed(Side::Request).unwrap();
+        (monitor, reader, seen)
+    }};
+}
+
+#[test]
+fn a_dump_never_answered_ends_at_its_deadline_and_the_eighth_in_a_row_stops_the_source() {
+    let (make, seen) = probes();
+    let (mut monitor, reader) = fresh(make);
+    for round in 1..=SNAPSHOT_ATTEMPTS {
+        commit(&mut monitor, Side::Request).unwrap();
+        monitor
+            .expire(Side::Request, &Ok(sample(dump_deadline() - 1, 0)))
+            .unwrap();
+        assert_eq!(monitor.failures, round - 1);
+        assert!(!monitor.must_renew(Side::Request));
+        let late = Ok(sample(dump_deadline(), 0));
+        let ended = monitor.expire(Side::Request, &late);
+        if round < SNAPSHOT_ATTEMPTS {
+            assert_eq!(ended, Ok(()));
+            // Counted once however often it is looked at.
+            monitor.expire(Side::Request, &late).unwrap();
+            assert_eq!(monitor.failures, round);
+            assert!(monitor.must_renew(Side::Request));
+        } else {
+            assert_eq!(ended, Err(Stopped));
+        }
+    }
+    assert!(monitor.is_stopped());
+    assert_eq!(reader.current(), Err(Unavailable));
+    assert_eq!(seen[0].stops(), 1);
+}
+
+#[test]
+fn a_late_acknowledgement_never_publishes_whether_the_expiry_or_it_comes_first() {
+    for expiry_first in [true, false] {
+        let (mut monitor, reader, seen) = recovering!();
+        let barrier = dump_to_barrier(&mut monitor);
+        let late = Ok(sample(barrier_deadline(), 0));
+        if expiry_first {
+            monitor.expire(Side::Notify, &late).unwrap();
+        }
+        receive_at(
+            &mut monitor,
+            Side::Notify,
+            &late,
+            Received::Datagram(&ack(barrier)),
+        )
+        .unwrap();
+        assert_eq!(reader.current(), Err(Unavailable), "{expiry_first}");
+        assert_eq!(seen[0].snapshots(), 1);
+        assert_eq!(monitor.failures, 1);
+        // The notify socket stays: the late sequence matches nothing on it.
+        assert!(!monitor.must_renew(Side::Notify));
+    }
+}
+
+#[test]
+fn an_acknowledgement_just_before_the_deadline_publishes() {
+    let (mut monitor, reader, _) = recovering!();
+    let barrier = dump_to_barrier(&mut monitor);
+    receive_at(
+        &mut monitor,
+        Side::Notify,
+        &Ok(sample(barrier_deadline() - 1, 0)),
+        Received::Datagram(&ack(barrier)),
+    )
+    .unwrap();
+    assert_eq!(current(&reader), 3);
+}
+
+#[test]
+fn a_send_failure_and_an_expiry_of_one_attempt_count_once_and_spare_the_next() {
+    for send_first in [true, false] {
+        let (mut monitor, _reader, _) = recovering!();
+        let first = commit(&mut monitor, Side::Request).unwrap();
+        let late = Ok(sample(dump_deadline(), 0));
+        if send_first {
+            monitor.send_failed(first.id()).unwrap();
+            monitor.expire(Side::Request, &late).unwrap();
+        } else {
+            monitor.expire(Side::Request, &late).unwrap();
+            monitor.send_failed(first.id()).unwrap();
+        }
+        assert_eq!(monitor.failures, 1, "{send_first}");
+        let second = commit(&mut monitor, Side::Request).unwrap();
+        assert_ne!(second.id(), first.id());
+        // The same sequence, on another instance: only the id tells them
+        // apart.
+        assert_eq!(second.bytes(), first.bytes());
+        assert_ne!(second.instance(), first.instance());
+        monitor.send_failed(first.id()).unwrap();
+        assert_eq!(monitor.failures, 1);
+        assert_eq!(monitor.live_attempt(second.id()).unwrap().id, second.id());
+    }
+}
+
+#[test]
+fn a_clock_failure_since_the_registration_ends_the_attempt_even_at_a_good_sample() {
+    for bad in [Ok(sample(START, 1)), failed()] {
+        let (mut monitor, _reader, _) = recovering!();
+        commit(&mut monitor, Side::Request).unwrap();
+        monitor.expire(Side::Request, &bad).unwrap();
+        monitor.expire(Side::Request, &bad).unwrap();
+        assert_eq!(monitor.failures, 1);
+        assert!(monitor.request.attempt.is_none());
+    }
+    // An attempt registered after the failure latches the moved count.
+    let (mut monitor, _reader, _) = recovering!();
+    commit(&mut monitor, Side::Request).unwrap();
+    let returned = sample(START, 1);
+    monitor.expire(Side::Request, &Ok(returned)).unwrap();
+    monitor.installed(Side::Request).unwrap();
+    monitor.commit(Side::Request, &returned).unwrap().unwrap();
+    monitor.expire(Side::Request, &Ok(returned)).unwrap();
+    assert_eq!(monitor.failures, 1);
+    assert!(monitor.request.attempt.is_some());
+}
+
+#[test]
+fn a_deadline_past_the_clock_s_last_value_registers_nothing() {
+    let (mut monitor, _reader, _) = recovering!();
+    monitor.installed(Side::Request).unwrap();
+    let mut last = now();
+    last.awake = ironafs_time::AwakeInstant::from_nanos(u64::MAX);
+    assert_eq!(monitor.commit(Side::Request, &last), Ok(None));
+    assert!(monitor.request.attempt.is_none());
+    assert!(!monitor.must_renew(Side::Request));
+    // Nothing was used up: the first attempt is the socket's first.
+    let sent = monitor.commit(Side::Request, &now()).unwrap().unwrap();
+    assert_eq!(sent.bytes()[8..12], 1_u32.to_ne_bytes());
+}
+
+#[test]
+fn a_dump_s_record_is_applied_before_its_deadline_and_not_at_it() {
+    for (at, applied) in [(dump_deadline() - 1, 1), (dump_deadline(), 0)] {
+        let (mut monitor, _reader, _) = recovering!();
+        commit(&mut monitor, Side::Request).unwrap();
+        let record = up_link(1, 7);
+        receive_at(
+            &mut monitor,
+            Side::Request,
+            &Ok(sample(at, 0)),
+            Received::Datagram(&record),
+        )
+        .unwrap();
+        let snapshot = monitor.snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.links.entries.len(), applied, "{at}");
+        assert_eq!(monitor.request.attempt.is_some(), applied == 1);
+        assert_eq!(monitor.failures, u32::from(applied == 0));
+    }
+}
+
+#[test]
+fn notifications_are_applied_whatever_became_of_the_barrier() {
+    let (mut monitor, _reader, seen) = recovering!();
+    let barrier = dump_to_barrier(&mut monitor);
+    let mut datagram = build::message(24, 0, 0, &[0; 12]);
+    datagram.extend(ack(barrier));
+    receive_at(
+        &mut monitor,
+        Side::Notify,
+        &failed(),
+        Received::Datagram(&datagram),
+    )
+    .unwrap();
+    // The resume, the expiry, and the route.
+    assert_eq!((seen[0].losses(), seen[0].moves()), (2, 4));
+    assert_eq!(seen[0].last_change(), 3);
+    assert_eq!(seen[0].snapshots(), 1);
+}
+
+#[test]
+fn any_other_record_of_the_barrier_s_sequence_refuses_it_before_or_after_its_acknowledgement() {
+    let others: [fn(u32) -> Vec<u8>; 5] = [
+        |sequence| done(sequence, 0),
+        |sequence| up_link(sequence, 2),
+        |sequence| build::message(68, 0, sequence, &[0; 4]),
+        ack,
+        |sequence| refusal(sequence, -105),
+    ];
+    for (index, other) in others.into_iter().enumerate() {
+        for ack_first in [true, false] {
+            let (mut monitor, reader, seen) = recovering!();
+            let barrier = dump_to_barrier(&mut monitor);
+            let (mut datagram, second) = if ack_first {
+                (ack(barrier), other(barrier))
+            } else {
+                (other(barrier), ack(barrier))
+            };
+            datagram.extend(second);
+            monitor.notified(&datagram).unwrap();
+            assert_eq!(
+                reader.current(),
+                Err(Unavailable),
+                "{index}, acknowledgement first: {ack_first}"
+            );
+            assert_eq!(seen[0].snapshots(), 1);
+            assert_eq!(seen[0].last_loss(), loss_code(Loss::Refused));
+            assert_eq!(monitor.failures, 1);
+        }
+    }
+}
+
+#[test]
+fn a_datagram_with_no_record_of_the_barrier_s_sequence_leaves_it_live() {
+    let (mut monitor, reader, seen) = recovering!();
+    let barrier = dump_to_barrier(&mut monitor);
+    let mut datagram = build::message(24, 0, barrier + 1, &[0; 12]);
+    datagram.extend(ack(barrier + 1));
+    monitor.notified(&datagram).unwrap();
+    assert_eq!(seen[0].last_change(), 3);
+    assert_eq!(monitor.barrier(), Some(barrier));
+    assert_eq!(monitor.failures, 0);
+    assert_eq!(reader.current(), Err(Unavailable));
+    monitor.notified(&ack(barrier)).unwrap();
+    assert_eq!(current(&reader), 4);
+}
+
+/// The request socket, idle and with a dump live, and the notify socket,
+/// after a wait reported `error` and `hangup` and a receive returned
+/// `received`: a loss of the cause `loss` in each, the datagram unread and
+/// the socket to be made again; counted only where it ended a dump.
+#[track_caller]
+fn flags_resolve_as(error: bool, hangup: bool, received: Received<'_>, loss: Loss) {
+    let context = (error, hangup, received);
+    for side in [Side::Notify, Side::Request] {
+        let (mut monitor, reader, seen) = started();
+        monitor.flagged(side, error, hangup);
+        assert!(monitor.is_flagged(side));
+        monitor.receive(side, received).unwrap();
+        assert!(!monitor.is_flagged(side));
+        assert_eq!(reader.current(), Err(Unavailable), "{side:?} {context:?}");
+        assert_eq!((seen[0].losses(), seen[0].moves()), (1, 2));
+        assert_eq!(seen[0].last_loss(), loss_code(loss));
+        assert!(monitor.must_renew(side));
+        assert!(!monitor.must_renew(side.peer()));
+        assert_eq!(monitor.failures, 0);
+    }
+    let (mut monitor, _reader, seen) = recovering!();
+    commit(&mut monitor, Side::Request).unwrap();
+    monitor.flagged(Side::Request, error, hangup);
+    monitor.receive(Side::Request, received).unwrap();
+    assert_eq!(seen[0].last_loss(), loss_code(loss));
+    assert_eq!(monitor.failures, 1, "{context:?}");
+    assert!(monitor.must_renew(Side::Request));
+}
+
+#[test]
+fn an_error_is_explained_only_by_an_overflow_and_a_hangup_by_nothing() {
+    let route = build::message(24, 0, 0, &[0; 12]);
+    let every = [
+        Received::Datagram(&route),
+        Received::Nothing,
+        Received::Interrupted,
+        Received::Foreign,
+        Received::Overflow,
+        Received::Truncated,
+        Received::Failed,
+    ];
+    for received in every {
+        let explained = if received == Received::Overflow {
+            Loss::Overflow
+        } else {
+            Loss::Failed
+        };
+        flags_resolve_as(true, false, received, explained);
+        flags_resolve_as(false, true, received, Loss::Failed);
+        flags_resolve_as(true, true, received, Loss::Failed);
+    }
+}
+
+#[test]
+fn no_flag_is_held_when_the_wait_reported_neither() {
+    let (mut monitor, _reader, _) = started();
+    monitor.flagged(Side::Notify, false, false);
+    assert!(!monitor.is_flagged(Side::Notify));
+}
+
+#[test]
+fn an_unresolved_flag_on_the_other_socket_holds_the_publication_off() {
+    for received in [Received::Nothing, Received::Overflow] {
+        let (mut monitor, reader, seen) = recovering!();
+        let barrier = dump_to_barrier(&mut monitor);
+        monitor.flagged(Side::Request, true, received != Received::Overflow);
+        let mut datagram = build::message(24, 0, 0, &[0; 12]);
+        datagram.extend(ack(barrier));
+        monitor.notified(&datagram).unwrap();
+        // The route is applied, the acknowledgement is not.
+        assert_eq!(seen[0].last_change(), 3);
+        assert_eq!(reader.current(), Err(Unavailable));
+        assert_eq!(monitor.barrier(), Some(barrier));
+        monitor.receive(Side::Request, received).unwrap();
+        // The barrier went with its snapshot, uncounted, and its
+        // acknowledgement read now matches nothing.
+        assert!(monitor.notify.attempt.is_none());
+        assert_eq!(monitor.failures, 0);
+        monitor.notified(&ack(barrier)).unwrap();
+        assert_eq!(seen[0].snapshots(), 1);
+        super::answer_snapshot(&mut monitor);
+        assert_eq!(seen[0].snapshots(), 2);
+        assert!(reader.current().is_ok());
+    }
+}
+
+#[test]
+fn a_fault_of_the_idle_request_socket_withholds_the_generation_uncounted() {
+    for (received, loss) in [
+        (Received::Overflow, Loss::Overflow),
+        (Received::Truncated, Loss::Truncated),
+        (Received::Failed, Loss::Failed),
+    ] {
+        let (mut monitor, reader, seen) = started();
+        monitor.receive(Side::Request, received).unwrap();
+        assert_eq!(reader.current(), Err(Unavailable));
+        assert_eq!(seen[0].last_loss(), loss_code(loss));
+        assert_eq!(monitor.failures, 0);
+        // Nothing is asked for on the old socket.
+        assert_eq!(monitor.commit(Side::Request, &now()), Ok(None));
+        monitor.installed(Side::Request).unwrap();
+        assert!(monitor.commit(Side::Request, &now()).unwrap().is_some());
+    }
+}
+
+#[test]
+fn a_datagram_from_another_sender_changes_nothing() {
+    for side in [Side::Notify, Side::Request] {
+        let (mut monitor, reader, _) = started();
+        monitor.receive(side, Received::Foreign).unwrap();
+        assert_eq!(current(&reader), 1);
+        assert!(!monitor.must_renew(side));
+    }
+}
+
+#[test]
+fn a_failed_wait_is_one_loss_and_one_count_whether_or_not_it_ends_an_attempt() {
+    // An idle source; a live dump; a live barrier.
+    for (side, live) in [
+        (Side::Notify, false),
+        (Side::Request, false),
+        (Side::Request, true),
+        (Side::Notify, true),
+    ] {
+        let (mut monitor, reader, seen) = started();
+        let mut told = 0;
+        if live {
+            monitor.resumed().unwrap();
+            told = 1;
+            if side == Side::Request {
+                commit(&mut monitor, side).unwrap();
+            } else {
+                dump_to_barrier(&mut monitor);
+            }
+        }
+        monitor.wait_failed(side).unwrap();
+        assert_eq!(reader.current(), Err(Unavailable));
+        assert_eq!(seen[0].losses(), told + 1);
+        assert_eq!(monitor.failures, 1, "{side:?} {live}");
+        assert!(monitor.must_renew(side));
+        assert!(monitor.socket(side).attempt.is_none());
+    }
+}
+
+#[test]
+fn the_eighth_failed_wait_with_no_snapshot_completed_stops_the_source() {
+    for side in [Side::Notify, Side::Request] {
+        let (mut monitor, _reader, _) = started();
+        for _ in 1..SNAPSHOT_ATTEMPTS {
+            monitor.wait_failed(side).unwrap();
+        }
+        assert_eq!(monitor.wait_failed(side), Err(Stopped));
+    }
+}
+
+#[test]
+fn a_failed_dump_is_retried_only_on_a_fresh_socket_and_its_late_reply_is_ignored() {
+    let (mut monitor, _reader, seen) = recovering!();
+    let first = commit(&mut monitor, Side::Request).unwrap();
+    monitor.replied(&refusal(1, -16)).unwrap();
+    assert_eq!(monitor.failures, 1);
+    assert_eq!(seen[0].losses(), 2);
+    assert_eq!(monitor.commit(Side::Request, &now()), Ok(None));
+    let second = commit(&mut monitor, Side::Request).unwrap();
+    assert_ne!(second.instance(), first.instance());
+    // The old socket's answer carries the same sequence.
+    let mut late = up_link(1, 9);
+    late.extend(done(1, 0));
+    monitor
+        .received(
+            Side::Request,
+            first.instance(),
+            &Ok(now()),
+            Received::Datagram(&late),
+        )
+        .unwrap();
+    assert!(monitor.live_attempt(second.id()).is_some());
+    let snapshot = monitor.snapshot.as_ref().unwrap();
+    assert_eq!(snapshot.links.entries.len(), 0);
+}
+
+#[test]
+fn an_attempt_abandoned_before_its_send_counts_nothing_and_its_outcome_is_discarded() {
+    let (mut monitor, _reader, seen) = recovering!();
+    let sent = commit(&mut monitor, Side::Request).unwrap();
+    monitor.resumed().unwrap();
+    assert!(monitor.live_attempt(sent.id()).is_none());
+    assert!(monitor.must_renew(Side::Request));
+    monitor.send_failed(sent.id()).unwrap();
+    assert_eq!(monitor.recommit(sent.id(), &Ok(now())), Ok(None));
+    monitor.replied(&done(1, 0)).unwrap();
+    assert_eq!(monitor.failures, 0);
+    assert_eq!(seen[0].losses(), 2);
+}
+
+#[test]
+fn an_interrupted_send_is_committed_again_only_while_its_attempt_is_in_time() {
+    let (mut monitor, _reader, _) = recovering!();
+    let sent = commit(&mut monitor, Side::Request).unwrap();
+    let before = Ok(sample(dump_deadline() - 1, 0));
+    assert_eq!(monitor.recommit(sent.id(), &before), Ok(Some(sent)));
+    let late = Ok(sample(dump_deadline(), 0));
+    assert_eq!(monitor.recommit(sent.id(), &late), Ok(None));
+    assert_eq!(monitor.failures, 1);
+}
+
+#[test]
+fn a_socket_instance_issues_each_sequence_once_and_none_after_the_last() {
+    let (mut monitor, _reader, _) = recovering!();
+    // The abandoned snapshots take the first sequences of one instance,
+    // and barriers others on the notify socket's.
+    let first = dump_to_barrier(&mut monitor);
+    monitor.resumed().unwrap();
+    let second = dump_to_barrier(&mut monitor);
+    // The first snapshot's barrier took 1.
+    assert_eq!((first, second), (2, 3));
+    monitor.notify.next_sequence = Some(u32::MAX);
+    monitor.resumed().unwrap();
+    assert_eq!(dump_to_barrier(&mut monitor), u32::MAX);
+    let old = monitor.notify.instance;
+    monitor.resumed().unwrap();
+    while let Some(dump) = monitor.dump() {
+        monitor.replied(&done(dump.sequence, 0)).unwrap();
+    }
+    // Exhausted: a loss, uncounted, and a fresh socket before any attempt.
+    assert_eq!(monitor.commit(Side::Notify, &now()), Ok(None));
+    assert!(monitor.must_renew(Side::Notify));
+    assert_eq!(monitor.failures, 0);
+    renew(&mut monitor);
+    assert_ne!(monitor.notify.instance, old);
+    assert_eq!(dump_to_barrier(&mut monitor), 1);
+    // The request socket, at no cost: no loss, and only it made again.
+    monitor.resumed().unwrap();
+    monitor.installed(Side::Request).unwrap();
+    monitor.request.next_sequence = None;
+    assert_eq!(monitor.commit(Side::Request, &now()), Ok(None));
+    assert!(monitor.must_renew(Side::Request));
+    assert!(!monitor.must_renew(Side::Notify));
+    assert_eq!(monitor.failures, 0);
+}
+
+#[test]
+fn a_request_socket_that_cannot_be_made_is_a_failed_snapshot_and_a_notify_socket_a_stop() {
+    let (mut monitor, _reader, _) = started();
+    monitor.not_installed(Side::Request).unwrap();
+    assert_eq!(monitor.failures, 1);
+    assert_eq!(monitor.not_installed(Side::Notify), Err(Stopped));
+    assert!(monitor.is_stopped());
+}
+
+#[test]
+fn a_change_the_other_worker_must_act_on_changes_its_work() {
+    let (mut monitor, _reader, _) = started();
+    let idle = monitor.work(Side::Request);
+    monitor.notified(&v4_address(0, 21, 0x80)).unwrap();
+    assert_eq!(monitor.work(Side::Request), idle);
+    // A loss on the notify socket: no dump may start yet.
+    monitor.receive(Side::Notify, Received::Overflow).unwrap();
+    assert_eq!(monitor.work(Side::Request), idle);
+    // The fresh subscription asks for the first dump.
+    renew(&mut monitor);
+    let asked = monitor.work(Side::Request);
+    assert_ne!(asked, idle);
+    let barrier = monitor.work(Side::Notify);
+    dump_to_barrier(&mut monitor);
+    assert_ne!(monitor.work(Side::Notify), barrier);
+    monitor.stop();
+    assert_ne!(monitor.work(Side::Request), asked);
+}

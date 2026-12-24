@@ -9,7 +9,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ironafs_netgen::{Cause, Consumer, Consumers, Monitor, Move, Reader, StopRequest};
+use ironafs_netgen::{
+    Cause, Consumer, Consumers, Instance, Monitor, Move, Reader, Received, Side, StopRequest,
+    Stopped,
+};
+use ironafs_time::{AwakeInstant, BootInstant, Doubt, Stamp, WallTime};
 
 /// One message: a header of `kind`, `flags` and `sequence`, then `body`.
 fn message(kind: u16, flags: u16, sequence: u32, body: &[u8]) -> Vec<u8> {
@@ -33,19 +37,43 @@ fn route() -> Vec<u8> {
     message(24, 0, 0, &[0; 12])
 }
 
-/// Answers the first snapshot: both dumps empty, then the barrier's
-/// acknowledgement.
-fn first_snapshot(monitor: &mut Monitor) {
-    while let Some(request) = monitor.request() {
-        let done = message(3, 2, sequence(&request.bytes()), &0_i32.to_ne_bytes());
-        monitor.reply(&done).unwrap();
+/// One good sample: time does not matter here.
+fn now() -> Stamp {
+    Stamp {
+        boot: BootInstant::from_nanos(1),
+        awake: AwakeInstant::from_nanos(1),
+        wall: WallTime::UNIX_EPOCH,
+        doubt: Doubt { boot: 0, awake: 0 },
+        episodes: 0,
     }
-    let barrier = monitor.barrier().unwrap().bytes();
+}
+
+/// `side`'s socket, installed as `instance`, receives `datagram`.
+fn receive(
+    monitor: &mut Monitor,
+    side: Side,
+    instance: Instance,
+    datagram: &[u8],
+) -> Result<(), Stopped> {
+    monitor.received(side, instance, &Ok(now()), Received::Datagram(datagram))
+}
+
+/// Installs both sockets and answers the first snapshot: both dumps empty,
+/// then the barrier's acknowledgement. Returns the notify socket's
+/// instance.
+fn first_snapshot(monitor: &mut Monitor) -> Instance {
+    let notify = monitor.installed(Side::Notify).unwrap();
+    let request = monitor.installed(Side::Request).unwrap();
+    while let Some(sent) = monitor.commit(Side::Request, &now()).unwrap() {
+        let done = message(3, 2, sequence(sent.bytes()), &0_i32.to_ne_bytes());
+        receive(monitor, Side::Request, request, &done).unwrap();
+    }
+    let barrier = monitor.commit(Side::Notify, &now()).unwrap().unwrap();
     let mut body = 0_i32.to_ne_bytes().to_vec();
-    body.extend(barrier);
-    monitor
-        .notification(&message(2, 0x100, sequence(&barrier), &body))
-        .unwrap();
+    body.extend(barrier.bytes());
+    let answer = message(2, 0x100, sequence(barrier.bytes()), &body);
+    receive(monitor, Side::Notify, notify, &answer).unwrap();
+    notify
 }
 
 /// What the hooks saw: moves to a generation, and stops.
@@ -80,7 +108,7 @@ impl Consumer for Hook {
 
 /// A started monitor whose seven hooks count into one `Counts` and do
 /// `act` on a change, and its reader.
-fn started(act: &Arc<dyn Fn() + Send + Sync>) -> (Monitor, Reader, Arc<Counts>) {
+fn started(act: &Arc<dyn Fn() + Send + Sync>) -> (Monitor, Instance, Reader, Arc<Counts>) {
     let counts = Arc::new(Counts::default());
     let hook = |_: usize| -> Box<dyn Consumer> {
         Box::new(Hook {
@@ -98,17 +126,18 @@ fn started(act: &Arc<dyn Fn() + Send + Sync>) -> (Monitor, Reader, Arc<Counts>) 
         dns_flat_list: hook(6),
     };
     let (mut monitor, reader) = Monitor::new(|_| consumers);
-    monitor.subscribed();
-    first_snapshot(&mut monitor);
+    let notify = first_snapshot(&mut monitor);
     assert_eq!(reader.current().unwrap().get(), 1);
-    (monitor, reader, counts)
+    (monitor, notify, reader, counts)
 }
 
 #[test]
 fn a_hook_unwinding_from_a_move_halts_the_source_and_the_drop_tells_no_one() {
     let act: Arc<dyn Fn() + Send + Sync> = Arc::new(|| panic!("a planted panic in a hook"));
-    let (mut monitor, reader, counts) = started(&act);
-    let unwound = catch_unwind(AssertUnwindSafe(|| monitor.notification(&route())));
+    let (mut monitor, notify, reader, counts) = started(&act);
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        receive(&mut monitor, Side::Notify, notify, &route())
+    }));
     assert!(unwound.is_err());
     // Nothing stays readable, and neither a later call nor the drop calls
     // a hook again.
@@ -135,10 +164,13 @@ fn a_stop_asked_by_a_hook_happens_after_its_move_is_told_and_before_it_is_publis
             }
         };
         let act: Arc<dyn Fn() + Send + Sync> = Arc::new(ask);
-        let (mut monitor, reader, counts) = started(&act);
+        let (mut monitor, notify, reader, counts) = started(&act);
         *request.lock().unwrap() = Some(monitor.stop_request());
         let datagram = route().repeat(changes);
-        assert!(monitor.notification(&datagram).is_err(), "{changes}");
+        assert!(
+            receive(&mut monitor, Side::Notify, notify, &datagram).is_err(),
+            "{changes}"
+        );
         // The first change reached all seven consumers, a second none; the
         // stop was told, and nothing more was published.
         assert_eq!(counts.moves.load(Ordering::SeqCst), 7 + 7);
@@ -146,4 +178,19 @@ fn a_stop_asked_by_a_hook_happens_after_its_move_is_told_and_before_it_is_publis
         assert!(reader.current().is_err());
         assert!(monitor.is_stopped());
     }
+}
+
+#[test]
+fn a_stop_only_asked_for_is_not_a_stop_until_the_lock_hold_s_end_applies_it() {
+    let act: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let (mut monitor, _notify, reader, counts) = started(&act);
+    monitor.stop_request().ask();
+    assert!(monitor.stop_asked());
+    assert!(!monitor.is_stopped());
+    assert!(reader.current().is_ok());
+    assert_eq!(monitor.settle(), Err(Stopped));
+    assert!(!monitor.stop_asked());
+    assert!(monitor.is_stopped());
+    assert!(reader.current().is_err());
+    assert_eq!(counts.stops.load(Ordering::SeqCst), 7);
 }

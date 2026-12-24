@@ -8,9 +8,14 @@
 
 use alloc::string::ToString;
 
-use super::{NetworkGeneration, Publisher, Stopped, UNAVAILABLE, Unavailable};
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use super::{NetworkGeneration, Publisher, StopRequest, Stopped, UNAVAILABLE, Unavailable};
+use crate::Consumers;
 use crate::consumer::probe::probes;
-use crate::consumer::{Cause, Change, Loss};
+use crate::consumer::{Cause, Change, Consumer, Loss, Move};
 
 #[test]
 fn reader_is_unavailable_before_the_first_move() {
@@ -151,4 +156,37 @@ fn halt_makes_reads_fail_and_tells_no_consumer() {
     for each in &seen {
         assert_eq!((each.moves(), each.stops()), (1, 0));
     }
+}
+
+/// Asks for a stop when told of a move.
+struct Asker(Arc<AtomicBool>);
+
+impl Consumer for Asker {
+    fn moved(&mut self, change: Move) {
+        if matches!(change, Move::To(..)) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+#[test]
+fn a_move_during_which_a_stop_is_asked_is_never_stored() {
+    let (make, seen) = probes();
+    let asked = Arc::new(AtomicBool::new(false));
+    // The last hook asks, so every other one is told before it.
+    let hook = Asker(Arc::clone(&asked));
+    let (mut publisher, reader) = Publisher::new(|reader| Consumers {
+        dns_flat_list: Box::new(hook),
+        ..make(reader)
+    });
+    assert_eq!(publisher.advance(Cause::Snapshot), Ok(NetworkGeneration(1)));
+    publisher.stop_request = StopRequest { asked };
+    publisher.stop_request.asked.store(false, Ordering::SeqCst);
+    assert_eq!(
+        publisher.advance(Cause::Changed(Change::Route)),
+        Err(Stopped)
+    );
+    assert_eq!(publisher.stored, [1]);
+    assert_eq!(reader.current(), Err(Unavailable));
+    assert_eq!((seen[0].moves(), seen[0].stops()), (2, 1));
 }
