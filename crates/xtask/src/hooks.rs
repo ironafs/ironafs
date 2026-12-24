@@ -24,16 +24,20 @@ const HOOK_HEADER: &str = "\
 struct Hook {
     name: &'static str,
     command: &'static str,
+    /// The commands earlier versions wrote.
+    earlier: &'static [&'static str],
 }
 
 const HOOKS: [Hook; 2] = [
     Hook {
         name: "pre-push",
-        command: "exec cargo xtask pre-push \"$1\"\n",
+        command: "exec cargo xtask pre-push\n",
+        earlier: &["exec cargo xtask check\n"],
     },
     Hook {
         name: "commit-msg",
         command: "exec cargo xtask trailers commit \"$1\"\n",
+        earlier: &[],
     },
 ];
 
@@ -41,12 +45,13 @@ const RESERVE_BACKUP: &str =
     "reserve hook backup (inspect the backup and remove it if no longer needed)";
 
 /// Installs the pre-push and commit-msg hooks in the directory Git reports,
-/// and brings managed hooks with old contents up to date.
+/// and brings up to date the ones an earlier version wrote.
 ///
 /// # Errors
 ///
 /// Returns an error if Git, filesystem access or backup reporting fails.
-/// Replacing a foreign hook requires `force` and an unused backup path.
+/// Replacing a foreign hook, which a managed one becomes when it is edited,
+/// requires `force` and an unused backup path.
 pub(super) fn install(force: bool, output: &mut impl Write) -> Result<(), Error> {
     install_in(&hooks_directory()?, force, output)
 }
@@ -70,8 +75,8 @@ fn install_in(directory: &Path, force: bool, output: &mut impl Write) -> Result<
 }
 
 fn needs_install(hook: &Hook, path: &Path, force: bool) -> Result<bool, Error> {
-    match managed_hook_exists(path) {
-        Ok(managed) => Ok(force || !managed || !is_current(hook, path)?),
+    match installed_hook_exists(hook, path) {
+        Ok(installed) => Ok(force || !installed || !holds(path, hook.command)?),
         Err(Error::ForeignHook(_)) if force => {
             let backup = path.with_extension("xtask-backup");
             let error = match fs::symlink_metadata(&backup) {
@@ -97,7 +102,7 @@ fn install_hook(
         directory,
         hook.name,
         |file| write_hook(file, hook.command),
-        |staged| publish_hook(staged, path, force, output),
+        |staged| publish_hook(staged, hook, path, force, output),
         |operation, staged, error| Error::path_io(operation, staged)(error),
     )
 }
@@ -116,12 +121,13 @@ fn write_hook(file: &mut File, command: &str) -> io::Result<()> {
 
 fn publish_hook(
     staged: &mut Staged<'_, Disk>,
+    hook: &Hook,
     path: &Path,
     force: bool,
     output: &mut impl Write,
 ) -> Result<(), Error> {
     if force {
-        let backup = backup_foreign_hook(path)?;
+        let backup = backup_foreign_hook(hook, path)?;
         let replaced = staged
             .rename(path)
             .map_err(Error::path_io("replace hook", path));
@@ -134,10 +140,11 @@ fn publish_hook(
     }
 
     // A hard link publishes the complete hook and fails if a hook is at the
-    // path. A managed one there is replaced, which brings old contents up to date.
+    // path. One that an install wrote is replaced, which brings it up to date.
     match fs::hard_link(staged.path(), path) {
         Err(error)
-            if error.kind() == io::ErrorKind::AlreadyExists && managed_hook_exists(path)? =>
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && installed_hook_exists(hook, path)? =>
         {
             staged
                 .rename(path)
@@ -148,8 +155,8 @@ fn publish_hook(
 }
 
 /// Moves a foreign hook to its backup path, which must be unused.
-fn backup_foreign_hook(path: &Path) -> Result<Option<PathBuf>, Error> {
-    match managed_hook_exists(path) {
+fn backup_foreign_hook(hook: &Hook, path: &Path) -> Result<Option<PathBuf>, Error> {
+    match installed_hook_exists(hook, path) {
         Ok(_) => return Ok(None),
         Err(Error::ForeignHook(_)) => (),
         Err(error) => return Err(error),
@@ -211,10 +218,24 @@ fn managed_hook_exists(path: &Path) -> Result<bool, Error> {
     Err(Error::ForeignHook(path.to_path_buf()))
 }
 
-/// Whether the managed hook at `path` holds what an install writes now.
-fn is_current(hook: &Hook, path: &Path) -> Result<bool, Error> {
+/// Whether `path` holds exactly what this or an earlier version writes for
+/// `hook`. Any other hook there is foreign, an edited managed one included.
+fn installed_hook_exists(hook: &Hook, path: &Path) -> Result<bool, Error> {
+    if !managed_hook_exists(path)? {
+        return Ok(false);
+    }
+    for command in [&[hook.command], hook.earlier].concat() {
+        if holds(path, command)? {
+            return Ok(true);
+        }
+    }
+    Err(Error::ForeignHook(path.to_path_buf()))
+}
+
+/// Whether the hook at `path` is the managed one that runs `command`.
+fn holds(path: &Path, command: &str) -> Result<bool, Error> {
     let contents = fs::read(path).map_err(Error::path_io("read hook", path))?;
-    Ok(contents == format!("{HOOK_HEADER}{}", hook.command).as_bytes())
+    Ok(contents == format!("{HOOK_HEADER}{command}").as_bytes())
 }
 
 fn is_managed_hook(contents: &[u8]) -> bool {

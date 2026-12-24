@@ -135,7 +135,7 @@ fn install_adds_commit_msg_alongside_an_existing_managed_pre_push() {
     let directory = crate::fixture::test_dir("hook-install").unwrap();
     let pre_push = directory.join("pre-push");
     let commit_msg = directory.join("commit-msg");
-    let existing = format!("{HOOK_HEADER}exec cargo xtask pre-push \"$1\"\n");
+    let existing = format!("{HOOK_HEADER}exec cargo xtask pre-push\n");
     fs::write(&pre_push, &existing).unwrap();
 
     let mut output = Vec::new();
@@ -170,7 +170,7 @@ fn install_brings_a_managed_hook_with_old_contents_up_to_date() {
 
     assert_eq!(
         fs::read_to_string(&pre_push).unwrap(),
-        format!("{HOOK_HEADER}exec cargo xtask pre-push \"$1\"\n")
+        format!("{HOOK_HEADER}exec cargo xtask pre-push\n")
     );
     #[cfg(unix)]
     {
@@ -183,6 +183,35 @@ fn install_brings_a_managed_hook_with_old_contents_up_to_date() {
     }
     assert_eq!(entries(&directory), ["commit-msg", "pre-push"]);
     assert_eq!(output, [] as [u8; 0]);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn install_treats_an_edited_managed_hook_as_foreign() {
+    let directory = crate::fixture::test_dir("hook-edited").unwrap();
+    for (name, command) in [
+        ("pre-push", "exec cargo xtask check\n"),
+        ("commit-msg", "exec cargo xtask trailers commit \"$1\"\n"),
+    ] {
+        let path = directory.join(name);
+        let edited = format!("{HOOK_HEADER}./own-check || exit 1\n{command}");
+        fs::write(&path, &edited).unwrap();
+
+        let mut output = Vec::new();
+        assert!(matches!(
+            install_in(&directory, false, &mut output),
+            Err(Error::ForeignHook(foreign)) if foreign == path
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+
+        install_in(&directory, true, &mut output).unwrap();
+        let backup = directory.join(format!("{name}.xtask-backup"));
+        assert_eq!(fs::read_to_string(&backup).unwrap(), edited);
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!("moved existing hook to {}\n", backup.display())
+        );
+    }
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -242,7 +271,7 @@ fn forced_install_moves_both_foreign_hooks_and_refuses_an_existing_backup() {
             pre_push,
             pre_push_backup,
             "original pre-push",
-            "exec cargo xtask pre-push \"$1\"\n",
+            "exec cargo xtask pre-push\n",
         ),
         (
             commit_msg,
@@ -304,7 +333,7 @@ fn forced_install_succeeds_when_a_directory_then_holds_its_staged_name() {
     assert_eq!(fs::read(&backup).unwrap(), b"original pre-push");
     assert_eq!(
         fs::read_to_string(&pre_push).unwrap(),
-        format!("{HOOK_HEADER}exec cargo xtask pre-push \"$1\"\n")
+        format!("{HOOK_HEADER}exec cargo xtask pre-push\n")
     );
     assert_eq!(
         fs::read_to_string(directory.join("commit-msg")).unwrap(),
@@ -349,7 +378,7 @@ fn forced_install_reports_a_failed_backup_report_and_leaves_nothing_staged() {
     ));
     assert_eq!(
         fs::read_to_string(&pre_push).unwrap(),
-        format!("{HOOK_HEADER}exec cargo xtask pre-push \"$1\"\n")
+        format!("{HOOK_HEADER}exec cargo xtask pre-push\n")
     );
     assert_eq!(
         fs::read(directory.join("pre-push.xtask-backup")).unwrap(),

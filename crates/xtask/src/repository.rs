@@ -25,16 +25,20 @@ pub(crate) fn with_scratch<T>(
     check: &'static str,
     run: impl FnOnce(&Path, &Path) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let root = PathBuf::from(
-        git_text(Path::new("."), &["rev-parse", "--show-toplevel"])?.trim_end_matches(['\r', '\n']),
-    );
-    let root = root
-        .canonicalize()
-        .map_err(Error::path_io("locate repository", &root))?;
+    let root = root()?;
     let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
     fixture::with_fresh_dir(fixture::build_dir_of(&executable)?, check, |scratch| {
         run(&root, scratch)
     })
+}
+
+/// The canonical root directory of the repository xtask runs in.
+pub(crate) fn root() -> Result<PathBuf, Error> {
+    let root = PathBuf::from(
+        git_text(Path::new("."), &["rev-parse", "--show-toplevel"])?.trim_end_matches(['\r', '\n']),
+    );
+    root.canonicalize()
+        .map_err(Error::path_io("locate repository", &root))
 }
 
 /// Git paths are slash separated, including on Windows. Never let a tree

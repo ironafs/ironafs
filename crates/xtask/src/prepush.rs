@@ -6,21 +6,25 @@
 //!
 //! Two scans cover a push. gitleaks reads the ordinary commits' changes
 //! through its own `git log`, which gives each finding the fingerprint that
-//! `.gitleaksignore` takes. The commit messages, the annotated tags and the
-//! changes made only in a merge are no part of those changes, so they are
-//! read here and handed over as text.
+//! `.gitleaksignore` takes. The commit messages, the names and addresses of
+//! authors and committers, the annotated tags and the lines added only in a
+//! merge are no part of those changes, so they are read here and handed over
+//! as text.
 //!
-//! Not scanned: files Git treats as binary, file and branch names, and a
-//! commit the remote's tracking branches already hold.
+//! A commit counts as already sent only if Git says for this push that the
+//! remote has it. Tracking branches can be out of date or belong to another
+//! URL, so a new branch is scanned from its first commit.
+//!
+//! Not scanned: files Git treats as binary, file and branch names, and other
+//! commit headers, such as a signature.
 
-use std::ffi::OsStr;
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Stdio;
+use std::thread;
 
 use crate::fuzz::{REPOSITORY_ENV, git_in, is_git_id};
-use crate::{Command, Error, fixture, json, repository};
+use crate::{Command, Error, json, repository};
 
 #[cfg(test)]
 mod tests;
@@ -50,11 +54,12 @@ const LOG: [&str; 14] = [
     "--no-diff-merges",
 ];
 
-/// Each commit's message, under a line naming the commit.
-const MESSAGES: [&str; 1] = ["--format=%x00message of commit %H%n%B"];
+/// Each commit's author, committer and message, under a line naming the
+/// commit.
+const MESSAGES: [&str; 1] = ["--format=%x00names or message of commit %H%n%an%n%ae%n%cn%n%ce%n%B"];
 
-/// What each merge holds that none of its parents does, under a line naming
-/// the merge.
+/// How each merge differs from its parents, as a combined diff under a line
+/// naming the merge.
 const MERGES: [&str; 5] = [
     "--format=%x00changes made in merge commit %H",
     "--merges",
@@ -72,33 +77,21 @@ const ADVICE: &str = "take each secret out of the commits, and first revoke one 
 ///
 /// Returns an error if the input is malformed, gitleaks finds a secret or
 /// is not shown to have read everything, or a local check fails.
-pub(super) fn run(
-    remote: &OsStr,
-    input: &mut impl Read,
-    output: &mut impl Write,
-) -> Result<(), Error> {
-    let mut updates = String::new();
+pub(super) fn run(input: &mut impl Read, output: &mut impl Write) -> Result<(), Error> {
+    let mut updates = Vec::new();
     input
-        .read_to_string(&mut updates)
+        .read_to_end(&mut updates)
         .map_err(Error::io("read pre-push updates"))?;
-    repository::with_scratch(CHECK, |root, scratch| {
-        let gitleaks = Gitleaks {
-            program: Path::new("gitleaks"),
-            root,
-            scratch,
-        };
-        scan(&gitleaks, remote, &updates, output)
-    })?;
+    let gitleaks = Gitleaks {
+        program: Path::new("gitleaks"),
+        root: &repository::root()?,
+    };
+    scan(&gitleaks, &updates, output)?;
     crate::check::run(output)
 }
 
-/// Scans everything the updates send to `remote`.
-fn scan(
-    gitleaks: &Gitleaks<'_>,
-    remote: &OsStr,
-    updates: &str,
-    output: &mut impl Write,
-) -> Result<(), Error> {
+/// Scans everything the updates send.
+fn scan(gitleaks: &Gitleaks<'_>, updates: &[u8], output: &mut impl Write) -> Result<(), Error> {
     let root = gitleaks.root;
     let mut commits = Vec::new();
     let mut texts = Vec::new();
@@ -120,21 +113,26 @@ fn scan(
         let mut revisions = commits;
         revisions.push("--not".to_owned());
         revisions.append(&mut known);
-        revisions.extend(tracking(remote));
         count = git(root, &["rev-list"], &revisions)?.lines().count();
         if count != 0 {
             gitleaks.scan_changes(&revisions)?;
             texts.extend(entries(root, &MESSAGES, &revisions)?);
-            texts.extend(entries(root, &MERGES, &revisions)?);
+            let merges = entries(root, &MERGES, &revisions)?;
+            texts.extend(merges.iter().filter_map(|merge| added(merge)));
         }
     }
-    if !texts.is_empty() {
+    if texts.is_empty() {
+        writeln!(
+            output,
+            "{CHECK}: nothing to scan, the push sends no new commit or tag"
+        )
+    } else {
         gitleaks.scan_texts(&texts)?;
+        writeln!(
+            output,
+            "{CHECK}: gitleaks found no secret in {count} outgoing commits"
+        )
     }
-    writeln!(
-        output,
-        "{CHECK}: gitleaks found no secret in {count} outgoing commits"
-    )
     .map_err(Error::io("report secret scan"))
 }
 
@@ -147,14 +145,17 @@ struct Update<'a> {
 
 /// Reads Git's `<local ref> <local id> <remote ref> <remote id>` lines. The
 /// local ref is written as the caller gave it and may hold spaces, as
-/// `HEAD@{1 day ago}` does, so a line is read from its end.
-fn parse(updates: &str) -> Result<Vec<Update<'_>>, Error> {
+/// `HEAD@{1 day ago}` does, so a line is read from its end. Ref names need
+/// not be UTF-8.
+fn parse(updates: &[u8]) -> Result<Vec<Update<'_>>, Error> {
     let mut read = Vec::new();
     let mut violations = Vec::new();
-    for (index, line) in updates.lines().enumerate() {
-        let fields: Vec<_> = line.rsplitn(4, ' ').collect();
-        match fields.as_slice() {
-            [remote, _, local, _] if is_git_id(local) && is_git_id(remote) => {
+    for (index, line) in updates.split_inclusive(|byte| *byte == b'\n').enumerate() {
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        let mut fields = line.rsplitn(4, |byte| *byte == b' ');
+        let mut field = || fields.next();
+        match (field().and_then(id), field(), field().and_then(id), field()) {
+            (Some(remote), Some(_), Some(local), Some(_)) => {
                 read.push(Update { local, remote });
             }
             _ => violations.push(format!(
@@ -170,20 +171,14 @@ fn parse(updates: &str) -> Result<Vec<Update<'_>>, Error> {
     }
 }
 
+/// `field` as an object id.
+fn id(field: &[u8]) -> Option<&str> {
+    std::str::from_utf8(field).ok().filter(|id| is_git_id(id))
+}
+
 /// Git's stand-in for the side of an update that does not exist.
 fn is_zero(id: &str) -> bool {
     id.bytes().all(|byte| byte == b'0')
-}
-
-/// The option that leaves out what `remote`'s tracking branches hold. Only
-/// a plain name gets one: Git reads the value as a pattern, and an empty
-/// name would match every remote. Without it the scan covers more.
-fn tracking(remote: &OsStr) -> Option<String> {
-    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._/-".contains(&byte);
-    remote
-        .to_str()
-        .filter(|name| !name.is_empty() && name.bytes().all(plain))
-        .map(|name| format!("--remotes={name}"))
 }
 
 /// The commit `id` names, adding each annotated tag on the way to `texts`.
@@ -239,6 +234,33 @@ fn entries(root: &Path, options: &[&str], revisions: &[String]) -> Result<Vec<St
         .collect())
 }
 
+/// The first line of a [`MERGES`] entry and the lines the merge adds, or
+/// `None` if it adds none. A combined diff marks each line of a hunk with
+/// one column per parent, and one `@` more than that starts the hunk. A line
+/// that a parent holds is not added here: it is in that parent's history.
+fn added(merge: &str) -> Option<String> {
+    let mut lines = merge.split('\n');
+    let mut text = lines.next()?.to_owned();
+    let label = text.len();
+    let mut new_to_all = None;
+    for line in lines {
+        if line.starts_with("diff ") {
+            // The `+++` line of a file's header is not content.
+            new_to_all = None;
+        } else if line.starts_with('@') {
+            let marks = line.bytes().take_while(|byte| *byte == b'@');
+            new_to_all = Some("+".repeat(marks.skip(1).count()));
+        } else if let Some(content) = new_to_all
+            .as_deref()
+            .and_then(|columns| line.strip_prefix(columns))
+        {
+            text.push('\n');
+            text.push_str(content);
+        }
+    }
+    (text.len() > label).then_some(text)
+}
+
 /// Git in `root`, reading the objects a push sends and not their local
 /// replacements.
 fn git_command(root: &Path) -> Command {
@@ -259,11 +281,10 @@ fn git(root: &Path, args: &[&str], revisions: &[String]) -> Result<String, Error
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The scanner, run in the repository `root` with `scratch` for its input.
+/// The scanner, run in the repository `root`.
 struct Gitleaks<'a> {
     program: &'a Path,
     root: &'a Path,
-    scratch: &'a Path,
 }
 
 impl Gitleaks<'_> {
@@ -278,7 +299,7 @@ impl Gitleaks<'_> {
             revisions,
         )?;
         let options = format!("--log-opts={} {}", LOG.join(" "), revisions.join(" "));
-        match self.run(&["git", &options, "."], Stdio::null())? {
+        match self.run(&["git", &options, "."], "")? {
             None => Ok(()),
             Some(places) => Err(found(places, "gitleaks:")),
         }
@@ -289,17 +310,17 @@ impl Gitleaks<'_> {
     /// that the text is read to its end.
     fn scan_texts(&self, texts: &[String]) -> Result<(), Error> {
         let text = texts.join("\n");
-        if self.run_on(&text)?.is_some() {
+        if self.run(&["stdin"], &text)?.is_some() {
             let mut places = Vec::new();
             for text in texts {
-                if self.run_on(text)?.is_some() {
+                if self.run(&["stdin"], text)?.is_some() {
                     places.extend(text.lines().next().map(str::to_owned));
                 }
             }
             return Err(found(places, "in the"));
         }
         if self
-            .run_on(&format!("{text}\n{}\n", made_up_secret()))?
+            .run(&["stdin"], &format!("{text}\n{}\n", made_up_secret()))?
             .is_none()
         {
             return Err(incomplete(
@@ -309,21 +330,14 @@ impl Gitleaks<'_> {
         Ok(())
     }
 
-    fn run_on(&self, text: &str) -> Result<Option<Vec<String>>, Error> {
-        // A file for stdin avoids a full-pipe wait.
-        let path = self.scratch.join("text");
-        fixture::write_file(&path, text)?;
-        let input = File::open(&path).map_err(Error::path_io("open text to scan", &path))?;
-        self.run(&["stdin"], input.into())
-    }
-
-    /// One gitleaks run: `None` if it found nothing, else where it did.
-    fn run(&self, args: &[&str], input: Stdio) -> Result<Option<Vec<String>>, Error> {
+    /// One gitleaks run with `input` on its standard input: `None` if it
+    /// found nothing, else where it did.
+    fn run(&self, args: &[&str], input: &str) -> Result<Option<Vec<String>>, Error> {
         let mut command = Command::new(self.program);
         for name in REPOSITORY_ENV {
             command.env_remove(name);
         }
-        let output = command
+        let mut child = command
             .current_dir(self.root)
             .env("GIT_NO_REPLACE_OBJECTS", "1")
             // A configuration the caller uses elsewhere could have no rules.
@@ -333,8 +347,10 @@ impl Gitleaks<'_> {
             .args(["--no-banner", "--no-color", "--redact=100"])
             .args(["--log-level=error", &format!("--exit-code={FOUND}")])
             .args(["--report-format=json", "--report-path=-"])
-            .stdin(input)
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|error| {
                 if error.kind() == io::ErrorKind::NotFound {
                     Error::rule(
@@ -345,11 +361,35 @@ impl Gitleaks<'_> {
                     Error::io("run gitleaks")(error)
                 }
             })?;
-        judge(
+        let pipe = child.stdin.take();
+        // The input has its own thread while the output is drained, so no
+        // full pipe can hold both sides up. A pipe, not a file: the text may
+        // hold a secret.
+        let (written, output) = thread::scope(|scope| {
+            let writer = thread::Builder::new().spawn_scoped(scope, move || match pipe {
+                Some(mut pipe) => pipe.write_all(input.as_bytes()),
+                None => Err(io::ErrorKind::BrokenPipe.into()),
+            });
+            let output = child.wait_with_output();
+            let written = writer.and_then(|writer| {
+                writer
+                    .join()
+                    .unwrap_or_else(|_| Err(io::Error::other("the writing thread panicked")))
+            });
+            (written, output)
+        });
+        let output = output.map_err(Error::io("read gitleaks' output"))?;
+        let found = judge(
             output.status.code(),
             &String::from_utf8_lossy(&output.stdout),
             &String::from_utf8_lossy(&output.stderr),
-        )
+        )?;
+        match written {
+            Err(error) if found.is_none() => Err(incomplete(&format!(
+                "it was not given all the text: {error}"
+            ))),
+            _ => Ok(found),
+        }
     }
 }
 

@@ -238,7 +238,7 @@ fn run_task(
         args::Task::CheckWipe { self_test } => wipe::run(self_test, output),
         args::Task::InstallHook { force } => hooks::install(force, output),
         args::Task::UninstallHook => hooks::uninstall(),
-        args::Task::PrePush { remote } => prepush::run(&remote, &mut io::stdin().lock(), output),
+        args::Task::PrePush => prepush::run(&mut io::stdin().lock(), output),
         args::Task::Trailers(mode) => trailers::run(mode, output),
         args::Task::Cell(command) => cell::run(command, output),
     }

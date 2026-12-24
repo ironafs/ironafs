@@ -64,11 +64,8 @@ pub(super) enum Task {
         force: bool,
     },
     UninstallHook,
-    /// The managed `pre-push` hook, for a push to `remote`: its name, or
-    /// its URL if it has none.
-    PrePush {
-        remote: OsString,
-    },
+    /// The managed `pre-push` hook.
+    PrePush,
     Trailers(TrailerMode),
     Cell(CellCommand),
 }
@@ -92,7 +89,6 @@ pub(super) enum UsageError {
     MissingCommand,
     MissingRange,
     MissingHookSubcommand,
-    MissingRemote,
     MissingTrailerMode,
     MissingCommitMessagePath,
     MissingTarget,
@@ -112,7 +108,6 @@ impl fmt::Display for UsageError {
             Self::MissingRange => write!(formatter, "missing commit range"),
             Self::MissingCommand => write!(formatter, "missing command"),
             Self::MissingHookSubcommand => write!(formatter, "missing hooks subcommand"),
-            Self::MissingRemote => write!(formatter, "missing remote name"),
             Self::MissingTrailerMode => write!(formatter, "missing trailers mode"),
             Self::MissingCommitMessagePath => write!(formatter, "missing commit message file path"),
             Self::MissingWorkflowTool => write!(formatter, "missing workflow lint executable"),
@@ -137,7 +132,7 @@ impl fmt::Display for UsageError {
         }?;
         write!(
             formatter,
-            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | lint-workflows <actionlint> <shellcheck> [--self-test] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-length [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | reuse-report <base>..<head> | reuse-report --worktree [<base>] | reuse-report --require <base> <head> | reuse-report --self-test | hooks install [--force] | hooks uninstall | pre-push <remote> | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
+            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | lint-workflows <actionlint> <shellcheck> [--self-test] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-length [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | reuse-report <base>..<head> | reuse-report --worktree [<base>] | reuse-report --require <base> <head> | reuse-report --self-test | hooks install [--force] | hooks uninstall | pre-push | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
         )
     }
 }
@@ -202,9 +197,7 @@ pub(super) fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Tas
             self_test: parse_self_test(&mut arguments)?,
         },
         Some("hooks") => parse_hooks(&mut arguments)?,
-        Some("pre-push") => Task::PrePush {
-            remote: arguments.next().ok_or(UsageError::MissingRemote)?,
-        },
+        Some("pre-push") => Task::PrePush,
         Some("trailers") => Task::Trailers(parse_trailers(&mut arguments)?),
         Some("cell") => Task::Cell(parse_cell(&mut arguments)?),
         _ => return Err(UsageError::UnknownCommand(command)),
