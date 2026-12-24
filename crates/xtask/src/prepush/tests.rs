@@ -159,11 +159,17 @@ mod planted {
     /// there, it ends with status 3 and a report.
     const STAND_IN: &str = r#"#!/bin/sh
 export LC_ALL=C
-for arg; do case $arg in --log-opts=*) options=${arg#--log-opts=} ;; esac; done
-case " $* " in *" --ignore-gitleaks-allow "*) ;; *) exit 1 ;; esac
+for arg; do
+  case $arg in
+  --log-opts=*) options=${arg#--log-opts=} ;;
+  --ignore-gitleaks-allow) all=yes ;;
+  --redact=100) redacted=yes ;;
+  esac
+done
+[ "$all" ] || exit 1
 case $1 in
 git)
-  case " $* " in *" --redact=100 "*) ;; *) exit 1 ;; esac
+  [ "$redacted" ] || exit 1
   git log -p -U0 $options > "$0.read" || exit 1
   grep -Eq '^[+].*ghp_[0-9a-z]{36}' "$0.read" || exit 0
   echo '[{"Secret":"REDACTED","Fingerprint":"commit:file:rule:1"}]'

@@ -25,8 +25,8 @@
 //!
 //! Not scanned: files Git treats as binary, except in a merge, file and
 //! branch names, and other commit headers, such as a signature. gitleaks
-//! reads the lines each ordinary commit adds, so it does not find a secret
-//! whose parts come in different commits.
+//! reads the lines each ordinary commit adds, so it finds a secret whose
+//! parts come in different commits only where a merge makes it whole.
 
 use std::io::{self, Read, Write};
 use std::path::Path;
