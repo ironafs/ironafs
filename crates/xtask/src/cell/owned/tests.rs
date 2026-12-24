@@ -250,6 +250,11 @@ fn commit_refuses_an_image_without_this_runs_label_or_under_another_id() {
         );
         assert_eq!(run.removals(), Vec::<Vec<OsString>>::new());
     }
+    // True of another label and of another id.
+    assert_eq!(
+        Failure::NotOwned("db".to_owned()).to_string(),
+        "db is not shown to be this run's by its id and label, so it was not used or removed"
+    );
 }
 
 #[test]
