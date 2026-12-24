@@ -26,6 +26,8 @@ fn retries_check_fails_on_nonzero_retries() {
         "profile.ci = { retries = 1 }",
         "profile.default.retries = 0",
         "retries = +0",
+        "retries = \"0\"",
+        "retries = '0' # 0",
     ] {
         assert_eq!(
             profile_violations(&format!("# profiles\n  {line}\n")),
@@ -70,11 +72,9 @@ fn command_violations_pass_only_the_accepted_forms_of_zero() {
         " 0\n",
         " 0",
         "=0 x",
-        "=0\", \"x\"]",
         "\", \"0\"]",
         "\",\n    \"0\",",
-        "\").arg(\"0\")",
-        "\")\n    .arg(\"0\")",
+        "\", \"0\" ]",
     ] {
         assert_eq!(
             command_violations("f", &format!("{OPTION}{written}")),
@@ -106,6 +106,24 @@ fn command_violations_refuse_every_other_value() {
         "\", \"1\"]",
         "\", \"0\\u{31}\"]",
         "\", // none",
+        " 0,1",
+        "=0,1",
+        " 0)1",
+        "=0)1",
+        "=0\")1",
+        " 0]",
+        " 0\"",
+        "=0\"",
+        "=0\", \"x\"]",
+        "=0\" .replace('0', \"1\"))",
+        "\", \"0 1\"]",
+        "\", \"0,1\"]",
+        "\", \"0\")",
+        "\", \"0\"",
+        "\", \"0\" .replace('0', \"1\").as_str()]",
+        "\").arg(\"0\")",
+        "\").arg(\"0 1\")",
+        "\").arg(\"0\" .replace(\"0\", \"1\"))",
         "\").arg(\"1\")",
         "\").arg(count)",
     ] {
@@ -136,6 +154,17 @@ fn command_violations_catch_every_name_that_can_set_retries() {
 }
 
 #[test]
+fn command_violations_count_lines_past_a_letter_whose_upper_case_is_shorter() {
+    let name = concat!("nextest_", "retries");
+    assert_eq!(
+        command_violations("f", &format!("\u{131}\n{name}=1")),
+        [format!(
+            "f:2: names {VARIABLE}, which can set retries past this check"
+        )]
+    );
+}
+
+#[test]
 fn include_violations_catch_an_include_and_an_unreadable_line() {
     assert_eq!(
         include_violations(
@@ -150,7 +179,7 @@ fn include_violations_catch_an_include_and_an_unreadable_line() {
 }
 
 #[test]
-fn check_searches_a_file_that_is_not_utf8() {
+fn check_searches_a_file_that_is_not_utf8_and_refuses_utf16() {
     let root = test_dir("retries-bytes").unwrap();
     for file in [".config/nextest.toml", "crates/xtask/src/check.rs"] {
         write_file(&root.join(file), "").unwrap();
@@ -165,6 +194,16 @@ fn check_searches_a_file_that_is_not_utf8() {
     text.extend(format!("{OPTION} 1").bytes());
     fs::write(&binary, text).unwrap();
     assert_eq!(found(&root), [refused(".github/logo.png", 2, " 1")]);
+
+    for mark in [b"\xff\xfe", b"\xfe\xff"] {
+        fs::write(&binary, mark).unwrap();
+        let found = check(&root, &root.join("target"));
+        assert!(
+            matches!(&found, Err(Error::PathIo { path, source, .. })
+                if *path == binary && source.kind() == io::ErrorKind::InvalidData),
+            "{mark:?}: {found:?}"
+        );
+    }
     remove_dir(&root).unwrap();
 }
 

@@ -475,6 +475,23 @@ fn config_files_look_through_a_linked_cargo_directory() {
     let found = config_files(&root, &root.join("target")).unwrap();
 
     assert_eq!(found, [root.join(".cargo/config.toml")]);
+
+    // A link to nothing holds no configuration. One to itself cannot be
+    // read, which is an error.
+    fs::remove_file(root.join(".cargo")).unwrap();
+    std::os::unix::fs::symlink("missing", root.join(".cargo")).unwrap();
+    assert_eq!(
+        config_files(&root, &root.join("target")).unwrap(),
+        [] as [PathBuf; 0]
+    );
+    fs::remove_file(root.join(".cargo")).unwrap();
+    std::os::unix::fs::symlink(".cargo", root.join(".cargo")).unwrap();
+    let found = config_files(&root, &root.join("target"));
+    assert!(
+        matches!(&found, Err(crate::Error::PathIo { path, .. })
+            if *path == root.join(".cargo/config")),
+        "{found:?}"
+    );
     fs::remove_dir_all(&root).unwrap();
 }
 

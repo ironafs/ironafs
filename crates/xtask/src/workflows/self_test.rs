@@ -625,7 +625,7 @@ const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
 /// An approved base workflow: `source` without the two retries checks.
-fn approved_base(source: &str) -> Result<String, Error> {
+pub(super) fn approved_base(source: &str) -> Result<String, Error> {
     replace(
         "approved base without the retries checks",
         source,

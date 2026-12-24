@@ -20,16 +20,19 @@
 //! These files are matched as text, comments included, so a harmless
 //! spelling can be refused; the message says what to write. The check
 //! cannot see a name that a command puts together from parts or spells
-//! with escapes, or a file outside those places that a command runs.
+//! with escapes, or that a UTF-16 file without a byte order mark holds.
+//! Nor does it read a script elsewhere that a command runs, a file that
+//! cargo's `--config <file>` names, or settings outside the repository.
 
 mod self_test;
 
 use std::fs;
-use std::io::Write;
-use std::path::{MAIN_SEPARATOR, Path};
+use std::io::{self, Write};
+use std::path::Path;
 
 use crate::bans::Violation;
 use crate::bans::cargo_env::{self, Token, keys, tokens};
+use crate::seams::display_path;
 use crate::{Error, metadata, pure, rust_source};
 
 #[cfg(test)]
@@ -72,7 +75,12 @@ fn profile_violations(text: &str) -> Vec<String> {
         let plain_zero = matches!(
             tokens.as_slice(),
             [Token::Word(_), Token::Punct('='), Token::Word(value)] if value == "0"
-        );
+        )
+        // A token does not say whether it was quoted, and "0" is a string.
+        && line
+            .split('#')
+            .next()
+            .is_some_and(|code| code.trim_end().ends_with('0'));
         if keys(&tokens).contains(&"retries") && !plain_zero {
             found.push(format!(
                 "{PROFILES}:{number}: expected `retries = 0` on its own line, found `{}`",
@@ -84,23 +92,17 @@ fn profile_violations(text: &str) -> Vec<String> {
 }
 
 /// Whether `rest`, the text after the retry option, gives it 0 in one of
-/// the accepted forms: a space or `=` and the value, the next string of a
-/// list, or the next `.arg`. A quote after the 0 does not end a shell word,
-/// so what follows it must.
+/// the accepted forms: ` 0` or `=0`, then white space or the end of the
+/// text, or `"0"` as the next string of a list, then `,` or `]`.
 fn zero_follows(rest: &str) -> bool {
-    let next_string = |separator, open| {
-        rest.strip_prefix(separator)
-            .and_then(|next: &str| next.trim_ascii_start().strip_prefix(open))
-    };
-    rest.strip_prefix([' ', '='])
-        .or_else(|| next_string("\",", "\""))
-        .or_else(|| next_string("\")", ".arg(\""))
-        .and_then(|value| value.strip_prefix('0'))
-        .map(|after| after.strip_prefix('"').unwrap_or(after))
-        .is_some_and(|after| {
-            after.is_empty()
-                || after.starts_with(|c: char| c.is_ascii_whitespace() || ",])".contains(c))
-        })
+    if let Some(after) = rest.strip_prefix([' ', '=']) {
+        return after.strip_prefix('0').is_some_and(|end| {
+            end.is_empty() || end.starts_with(|c: char| c.is_ascii_whitespace())
+        });
+    }
+    rest.strip_prefix("\",")
+        .and_then(|next| next.trim_ascii_start().strip_prefix("\"0\""))
+        .is_some_and(|end| end.trim_ascii_start().starts_with([',', ']']))
 }
 
 /// Each use of the retry option in the text of `file` that is not one of
@@ -155,21 +157,25 @@ fn include_violations(file: &str, text: &str) -> Vec<String> {
 ///
 /// # Errors
 ///
-/// Returns an error if a file or directory is missing or cannot be read.
+/// Returns an error if a file or directory is missing or cannot be read, or
+/// if a file starts with a UTF-16 byte order mark.
 fn check(root: &Path, target_dir: &Path) -> Result<(Vec<String>, usize), Error> {
     // Every name looked for is ASCII, so a file that is not UTF-8 is still
-    // searched.
+    // searched, but UTF-16 would hide the names.
     let read = |file: &Path| {
         fs::read(file)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .and_then(|bytes| {
+                if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "it is UTF-16, which this check does not read; save it as UTF-8",
+                    ));
+                }
+                Ok(String::from_utf8_lossy(&bytes).into_owned())
+            })
             .map_err(Error::path_io("read file", file))
     };
-    let shown = |file: &Path| {
-        file.strip_prefix(root)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .replace(MAIN_SEPARATOR, "/")
-    };
+    let shown = |file: &Path| display_path(file.strip_prefix(root).unwrap_or(file));
     let mut violations = profile_violations(&read(&root.join(PROFILES))?);
     let (mut files, links) = pure::package_files(&root.join(GITHUB), target_dir)?;
     violations.extend(links.iter().map(|link| {

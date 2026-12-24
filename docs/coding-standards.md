@@ -230,17 +230,21 @@ number and is marked retired; new rules are appended.
         - Every file under `.github/`, each `.cargo/config` and
           `.cargo/config.toml` in the repository, and xtask's source are
           read as text, comments included. `--retries` must have 0 after
-          it, as `--retries 0` or `--retries=0` with the value ending
-          there (write a space or a line end), as `"--retries", "0"` in a
-          list, or as `.arg("--retries").arg("0")`. A quoted or escaped 0
-          in a shell command is refused.
+          it in one of three forms: `--retries 0` or `--retries=0`, each
+          with white space or the end of the file next, or
+          `"--retries", "0"` in a list. Every other spelling is refused,
+          such as `"--retries=0"` in quotes, `--retries "0"` and
+          `.arg("--retries").arg("0")`. So is a file that starts with a
+          UTF-16 byte order mark.
         - Those files may not name `NEXTEST_RETRIES`, or select another
           nextest configuration with `--config-file`, `--tool-config-file`
           or `NEXTEST_CONFIG_FILE`. A cargo configuration may not include
           another, and nothing under `.github/` may be a symbolic link.
-        - It does not see a name that is assembled from parts or spelled
-          with escapes, a script elsewhere that a command runs, or settings
-          outside the repository.
+        - It does not see a name that is assembled from parts, spelled
+          with escapes or held in a UTF-16 file without a byte order mark.
+          Nor does it read a script elsewhere that a command runs, a file
+          that cargo's `--config <file>` names, or settings outside the
+          repository.
       - Nextest terminates a test that runs too long, so a deadlock fails
         instead of hanging (`.config/nextest.toml`).
       - A timeout override cites the measured times it rests on. Heavy
