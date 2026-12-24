@@ -6,7 +6,7 @@
 //! gitleaks' place, so that these run without it; one ignored test runs the
 //! same pushes with the installed gitleaks.
 
-use super::{Update, added, fingerprints, judge, parse};
+use super::{Update, blobs, fields, judge, parse};
 use crate::Error;
 
 const LOCAL: &str = "1111111111111111111111111111111111111111";
@@ -85,38 +85,37 @@ fn parse_refuses_a_malformed_update() {
 }
 
 #[test]
-fn added_keeps_only_the_lines_new_to_every_parent() {
-    // Contents that look like headers, and headers that look like contents.
-    let two = "merge\n\ndiff --combined a\nindex 1,2..3\n--- a/a\n+++ b/a\n\
-               @@@ -1,2 -1,1 +1,4 @@@ context\n--removed\n- one had\n +other has\n\
-               +++ b/new\n++diff --combined x\n++@@@ y\n  both have\n\
-               diff --combined b\n--- a/b\n+++ b/b\n@@@ -0,0 -0,0 +1,1 @@@\n++last\n";
+fn blobs_reads_each_version_and_refuses_another_form() {
+    let zero = "0".repeat(40);
     assert_eq!(
-        added(two).unwrap(),
-        "merge\n+ b/new\ndiff --combined x\n@@@ y\nlast"
+        blobs(&format!(
+            ":::100644 000000 160000 120000 {LOCAL} {zero} {REMOTE} {REMOTE} MAM"
+        ))
+        .unwrap(),
+        [Some(LOCAL), None, None, Some(REMOTE)]
     );
-    let three = "merge\ndiff --combined a\n--- a/a\n+++ b/a\n\
-                 @@@@ -1,1 -1,1 -1,1 +1,2 @@@@\n---removed\n++ one has\n+++new\n";
-    assert_eq!(added(three).unwrap(), "merge\nnew");
-    for none in [
-        "merge\n",
-        "merge\ndiff --combined a\n--- a/a\n+++ /dev/null\n@@@ -1,1 -1,1 +0,0 @@@\n--gone\n",
+    for other in [
+        String::new(),
+        "::100644 100644 100644".to_owned(),
+        format!("::100644 100644 100644 {LOCAL} {LOCAL} MM"),
+        format!("::100644 100644 {LOCAL} {LOCAL} {REMOTE} MM"),
     ] {
-        assert_eq!(added(none), None);
+        assert_eq!(blobs(&other), None, "{other}");
     }
 }
 
 #[test]
 fn judge_is_clean_only_on_a_silent_zero_status() {
-    assert_eq!(judge(Some(0), "[]", "").unwrap(), None);
+    assert_eq!(judge(Some(0), "[]", "", "Secret").unwrap(), None);
     for (code, errors, reason) in [
         (Some(0), "git failed\n", "exit status 0, git failed"),
+        (Some(3), "git failed\n", "exit status 3, git failed"),
         (Some(1), "", "exit status 1, no message"),
         (Some(126), "unknown flag", "exit status 126, unknown flag"),
         (None, "", "a signal ended it"),
     ] {
         assert_eq!(
-            refusal(judge(code, "[]", errors)),
+            refusal(judge(code, "[]", errors, "Secret")),
             [format!(
                 "gitleaks did not complete the scan, so the push is refused: {reason}"
             )]
@@ -126,14 +125,19 @@ fn judge_is_clean_only_on_a_silent_zero_status() {
 
 #[test]
 fn judge_takes_a_finding_even_without_a_readable_report() {
-    assert_eq!(judge(Some(3), "not JSON", "").unwrap(), Some(Vec::new()));
+    assert_eq!(
+        judge(Some(3), "not JSON", "", "Fingerprint").unwrap(),
+        Some(Vec::new())
+    );
 }
 
 #[test]
-fn fingerprints_show_no_other_field_of_the_report() {
+fn fields_give_no_other_field_of_the_report() {
     let report = r#"[{"RuleID":"r","Match":"the line","Secret":"it","Fingerprint":"c:f:r:1"},
                      {"Fingerprint":"c:g:r:2"}]"#;
-    assert_eq!(fingerprints(report), ["c:f:r:1", "c:g:r:2"]);
+    assert_eq!(fields(report, "Fingerprint"), ["c:f:r:1", "c:g:r:2"]);
+    // The second finding has no such field, so what was found is not known.
+    assert_eq!(fields(report, "Secret"), [] as [&str; 0]);
 }
 
 #[cfg(unix)]
@@ -150,18 +154,24 @@ mod planted {
 
     /// gitleaks' part in a scan: it reads the changes through the `git log`
     /// options it is given, but not the messages there, or the text on
-    /// standard input, and ends with status 3 and a report if a token is
-    /// there.
+    /// standard input. If a token or two halves on lines of their own are
+    /// there, it ends with status 3 and a report.
     const STAND_IN: &str = r#"#!/bin/sh
+export LC_ALL=C
 for arg; do case $arg in --log-opts=*) options=${arg#--log-opts=} ;; esac; done
 case $1 in
-git) git log -p -U0 $options > "$0.read" || exit 1; lines='^[+].*' ;;
-stdin) cat > "$0.read"; lines= ;;
-esac
-if grep -Eq "${lines}ghp_[0-9a-z]{36}" "$0.read"; then
+git)
+  git log -p -U0 $options > "$0.read" || exit 1
+  grep -Eq '^[+].*ghp_[0-9a-z]{36}' "$0.read" || exit 0
   echo '[{"Secret":"REDACTED","Fingerprint":"commit:file:rule:1"}]'
-  exit 3
-fi
+  ;;
+stdin)
+  tr '\n' '|' > "$0.read"
+  found=$(grep -aEo 'ghp_[0-9a-z]{36}|one half[|]other half' "$0.read") || exit 0
+  echo "[$(echo "$found" | sed 's/.*/{"Secret":"&"}/' | paste -sd , -)]"
+  ;;
+esac
+exit 3
 "#;
 
     /// A repository with one pushed commit on `main`, a bare `origin`
@@ -234,13 +244,55 @@ fi
             self.scan(&fs::read(updates).unwrap())
         }
 
+        /// Commits the index as a merge of `parents` and scans a push of it to
+        /// a remote that holds them. Returns the merge's id too.
+        #[track_caller]
+        fn scan_merge(&self, parents: &[&str]) -> (String, Result<String, Error>) {
+            let tree = git_text(&self.work, &["write-tree"]).unwrap();
+            let mut args = vec!["commit-tree", "-m", "merge", tree.trim_end()];
+            let mut updates = Vec::new();
+            for parent in parents {
+                args.extend(["-p", parent]);
+                let id = self.id(parent);
+                updates.push(format!("refs/heads/p {id} refs/heads/p {id}\n"));
+            }
+            let merge = git_text(&self.work, &args).unwrap().trim_end().to_owned();
+            let absent = "0".repeat(40);
+            updates.push(format!(
+                "refs/heads/merge {merge} refs/heads/merge {absent}\n"
+            ));
+            let result = self.scan(updates.concat().as_bytes());
+            (merge, result)
+        }
+
+        /// Scans a merge that makes `merged` of the parents' `versions` of one
+        /// file.
+        #[track_caller]
+        fn scan_merged_file(
+            &self,
+            versions: &[&str],
+            merged: &str,
+        ) -> (String, Result<String, Error>) {
+            let parents: Vec<_> = versions
+                .iter()
+                .map(|version| {
+                    self.git(&["checkout", "-q", "-f", "--detach", "main"]);
+                    self.commit("a.txt", version, "parent")
+                })
+                .collect();
+            write_file(&self.work.join("a.txt"), merged).unwrap();
+            self.git(&["add", "a.txt"]);
+            self.scan_merge(&parents.iter().map(String::as_str).collect::<Vec<_>>())
+        }
+
         fn scan(&self, updates: &[u8]) -> Result<String, Error> {
             let gitleaks = Gitleaks {
                 program: &self.gitleaks,
                 root: &self.work,
             };
             let mut output = Vec::new();
-            scan(&gitleaks, updates, &mut output).map(|()| String::from_utf8(output).unwrap())
+            scan(&gitleaks, &mut &*updates, &mut output)
+                .map(|()| String::from_utf8(output).unwrap())
         }
     }
 
@@ -378,58 +430,107 @@ fi
             refusal(planted.push(&["origin", "one", "two"])),
             in_the(&format!("annotated tag {id}"))
         );
+        // Moving a tag the remote holds sends the new tag and no commit.
+        planted.git(&["push", "-q", "--no-verify", "origin", "one"]);
+        planted.git(&["tag", "-f", "-a", "-m", "still fine", "one"]);
+        assert_eq!(
+            planted.push(&["--force", "origin", "one"]).unwrap(),
+            clean(0)
+        );
+        planted.git(&["tag", "-f", "one", "two"]);
+        assert_eq!(
+            refusal(planted.push(&["--force", "origin", "one"])),
+            in_the(&format!("annotated tag {id}"))
+        );
     }
 
     #[test]
-    fn scan_refuses_a_secret_only_in_a_merge() {
+    fn scan_refuses_a_secret_that_only_a_merge_makes() {
         let planted = Planted::new("prepush-merge");
-        planted.git(&["checkout", "-q", "-b", "topic"]);
-        planted.commit("a.txt", "a\n", "a");
-        planted.git(&["checkout", "-q", "main"]);
-        planted.commit("b.txt", "b\n", "b");
-        planted.git(&["merge", "-q", "--no-commit", "topic"]);
-        let id = planted.commit("a.txt", &format!("{}\n", made_up_secret()), "merge");
+        let secret = made_up_secret();
+        let (one, other, whole) = ("one half\n", "other half\n", "one half\nother half\n");
+        let long = "a line\n".repeat(2000);
+        for (versions, merged) in [
+            // New to every parent, also at the end of a file without a final
+            // newline and after a NUL, in what Git takes for a text (it looks
+            // for a NUL near the start) and for a binary file.
+            (&["a\n", "b\n"][..], &*format!("a\n{secret}\nb\n")),
+            (&["a\n", "b\n"], &secret),
+            (&["a\n", "b\n"], &format!("{long}b\0{secret}\n")),
+            (&["a\n", "b\n"], &format!("a\nb\0c\n{secret}\n")),
+            // Put together from what two, three and four parents hold.
+            (&[one, other], whole),
+            (&["a\n", one, other], whole),
+            (&[one, "a\n", "b\n", other], whole),
+            // Put together with a line that every parent holds, or by taking
+            // out the line between.
+            (&["one half\na\n", "one half\nb\n"], whole),
+            (&["one half\na\nother half\n", "b\n"], whole),
+        ] {
+            let (id, result) = planted.scan_merged_file(versions, merged);
+            assert_eq!(
+                refusal(result),
+                in_the(&format!("changes merge commit {id} makes to \"a.txt\"")),
+                "{versions:?} {merged:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_passes_a_merge_of_a_secret_that_a_parent_holds() {
+        let planted = Planted::new("prepush-merge-held");
+        let secret = made_up_secret();
+        let held = format!("{secret}\na\n");
+        for (versions, merged) in [
+            // Beside a new line, taken out, and without its final newline.
+            (&[&*held, "b\n"][..], &*format!("{secret}\nnew\n")),
+            (&["b\n", "c\n", &held], &format!("{secret}\nnew\n")),
+            (&[&held, "b\n"], "a\nb\n"),
+            (&[&held, "b\n"], &secret),
+            (
+                &["one half\nother half\n", "b\n"],
+                "one half\nother half\nb\n",
+            ),
+        ] {
+            let (_, result) = planted.scan_merged_file(versions, merged);
+            assert_eq!(result.unwrap(), clean(1), "{versions:?} {merged:?}");
+        }
+    }
+
+    #[test]
+    fn scan_refuses_a_new_secret_beside_one_that_a_parent_holds() {
+        let planted = Planted::new("prepush-merge-beside");
+        let held = format!("{}\n", made_up_secret());
+        let merged = format!("{held}one half\nother half\n");
+        let (id, result) = planted.scan_merged_file(&[&held, "b\n"], &merged);
         assert_eq!(
-            refusal(planted.push(&["origin", "main"])),
-            in_the(&format!("changes made in merge commit {id}"))
-        );
-        // The same result as a merge of three parents.
-        let id = git_text(
-            &planted.work,
-            &[
-                "commit-tree",
-                "-p",
-                "HEAD^1",
-                "-p",
-                "HEAD^2",
-                "-p",
-                "HEAD~2",
-                "-m",
-                "merge",
-                "HEAD^{tree}",
-            ],
-        )
-        .unwrap();
-        let id = id.trim_end();
-        planted.git(&["reset", "-q", "--hard", id]);
-        assert_eq!(
-            refusal(planted.push(&["origin", "main"])),
-            in_the(&format!("changes made in merge commit {id}"))
+            refusal(result),
+            in_the(&format!("changes merge commit {id} makes to \"a.txt\""))
         );
     }
 
     #[test]
-    fn scan_passes_a_merge_that_removes_a_secret_the_remote_holds() {
-        let planted = Planted::new("prepush-merge-removal");
-        planted.commit("a.txt", &format!("{}\nkept\n", made_up_secret()), "a");
-        planted.git(&["push", "-q", "--no-verify", "origin", "main"]);
-        planted.git(&["checkout", "-q", "-b", "topic"]);
-        planted.commit("b.txt", "b\n", "b");
-        planted.git(&["checkout", "-q", "main"]);
-        planted.commit("c.txt", "c\n", "c");
-        planted.git(&["merge", "-q", "--no-commit", "topic"]);
-        planted.commit("a.txt", "kept\n", "merge");
-        assert_eq!(planted.push(&["origin", "main"]).unwrap(), clean(3));
+    fn scan_passes_a_merge_that_renames_a_file_or_changes_no_text() {
+        let planted = Planted::new("prepush-merge-rename");
+        let lines = "a line that stays\n".repeat(20);
+        planted.commit("a.txt", &format!("{}\n{lines}", made_up_secret()), "a");
+        let parents: Vec<_> = ["b.txt", "c.txt"]
+            .iter()
+            .map(|path| {
+                planted.git(&["checkout", "-q", "--detach", "main"]);
+                planted.commit(path, "parent\n", path)
+            })
+            .collect();
+        planted.git(&["mv", "a.txt", "d.txt"]);
+        let renamed = format!("{}\n{lines}new\n", made_up_secret());
+        write_file(&planted.work.join("d.txt"), &renamed).unwrap();
+        planted.git(&["add", "d.txt"]);
+        planted.git(&["update-index", "--chmod=+x", "base.txt"]);
+        planted.git(&["rm", "-q", "--cached", "c.txt"]);
+        let submodule = format!("160000,{},submodule", parents[0]);
+        planted.git(&["update-index", "--add", "--cacheinfo", &submodule]);
+        let (_, result) = planted.scan_merge(&[&parents[0], &parents[1]]);
+        assert_eq!(result.unwrap(), clean(1));
     }
 
     #[test]
@@ -485,6 +586,12 @@ fi
         let updates = fs::read_to_string(planted.dir.join("updates")).unwrap();
         let last = updates.lines().last().unwrap();
         assert!(last.starts_with("refs/heads/topic "), "{updates}");
+        // It is found behind a deletion too, in a ref whose name is not UTF-8.
+        let (zero, base, id) = ("0".repeat(40), planted.id("main~1"), planted.id("main"));
+        let mut updates = format!("(delete) {zero} refs/heads/old {base}\n").into_bytes();
+        updates.extend_from_slice(b"refs/heads/\xff ");
+        updates.extend_from_slice(format!("{id} refs/heads/main {base}\n").as_bytes());
+        assert_eq!(refusal(planted.scan(&updates)), in_changes());
     }
 
     #[test]
@@ -554,7 +661,7 @@ fi
             ("kill -9 $$", "a signal ended it"),
             (
                 "cat > /dev/null",
-                "it missed a made-up secret added after the commit messages",
+                "it missed a made-up secret added after the text",
             ),
         ] {
             script(&planted.gitleaks, &format!("#!/bin/sh\n{text}\n"));
@@ -622,11 +729,33 @@ fi
     }
 
     #[test]
+    fn scan_refuses_a_found_made_up_secret_when_the_text_was_not_all_read() {
+        let planted = Planted::new("prepush-unread-found");
+        commit_large_message(&planted);
+        script(
+            &planted.gitleaks,
+            &format!(
+                "#!/bin/sh\n[ \"$1\" = git ] && exit 0\n\
+                 echo '[{{\"Secret\":\"{}\"}}]'\nexit 3\n",
+                made_up_secret()
+            ),
+        );
+        assert_eq!(
+            refusal(planted.push(&["origin", "main"])),
+            [
+                "gitleaks did not complete the scan, so the push is refused: \
+                 it was not given all the text: Broken pipe (os error 32)"
+            ]
+        );
+    }
+
+    #[test]
     #[ignore = "needs gitleaks on PATH; run with --run-ignored only"]
     fn installed_gitleaks_passes_a_clean_push_and_refuses_each_secret() {
         let mut planted = Planted::new("prepush-installed");
         planted.gitleaks = PathBuf::from("gitleaks");
-        planted.commit("a.txt", "a\n", "a");
+        // No finding: the last word has no value.
+        planted.commit("a.txt", "a\n", "a\n\napi_key:");
         assert_eq!(planted.push(&["origin", "main"]).unwrap(), clean(1));
         planted.git(&["checkout", "-q", "-b", "message"]);
         let id = planted.commit("b.txt", "b\n", &made_up_secret());
@@ -643,5 +772,17 @@ fi
                 ADVICE.to_owned()
             ]
         );
+        let kind = ["RSA", "PRIVATE", "KEY"].join(" ");
+        let start = format!("-----BEGIN {kind}-----\n");
+        let rest = format!("{}\n-----END {kind}-----\n", "0123456789abcdef".repeat(4));
+        let key = format!("{start}{rest}");
+        let (id, result) = planted.scan_merged_file(&[&start, &rest], &key);
+        assert_eq!(
+            refusal(result),
+            in_the(&format!("changes merge commit {id} makes to \"a.txt\""))
+        );
+        let held = format!("%PDF-1.7\n{key}");
+        let (_, result) = planted.scan_merged_file(&[&held, "b\n"], &format!("{held}b\n"));
+        assert_eq!(result.unwrap(), clean(1));
     }
 }

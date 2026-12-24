@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use super::{Error, HOOK_HEADER, install_in, is_managed_hook, uninstall_in};
+use super::{Error, HOOK_HEADER, install_in, uninstall_in};
 use crate::files;
 use crate::files::tests::entries;
 
@@ -114,20 +114,27 @@ impl Write for Unwritable {
 }
 
 #[test]
-fn hook_recognizes_its_header_at_the_start() {
-    let mut contents = HOOK_HEADER.as_bytes().to_vec();
-    contents.extend_from_slice(b"exec cargo xtask check\n");
-
-    assert!(is_managed_hook(&contents));
-}
-
-#[test]
-fn hook_rejects_foreign_scripts_that_reference_xtask() {
-    let mut contents = b"#!/bin/sh\nexec cargo xtask check\n".to_vec();
-    assert!(!is_managed_hook(&contents));
-
-    contents.extend_from_slice(HOOK_HEADER.as_bytes());
-    assert!(!is_managed_hook(&contents));
+fn uninstall_removes_only_the_exact_text_of_a_version() {
+    let directory = crate::fixture::test_dir("hook-exact").unwrap();
+    let path = directory.join("pre-push");
+    for command in ["exec cargo xtask pre-push\n", "exec cargo xtask check\n"] {
+        fs::write(&path, format!("{HOOK_HEADER}{command}")).unwrap();
+        uninstall_in(&directory).unwrap();
+        assert_eq!(entries(&directory), [] as [&str; 0]);
+    }
+    for foreign in [
+        "#!/bin/sh\nexec cargo xtask pre-push\n".to_owned(),
+        format!("#!/bin/sh\n{HOOK_HEADER}exec cargo xtask pre-push\n"),
+        HOOK_HEADER.to_owned(),
+    ] {
+        fs::write(&path, &foreign).unwrap();
+        assert!(matches!(
+            uninstall_in(&directory),
+            Err(Error::ForeignHook(refused)) if refused == path
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), foreign);
+    }
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -187,7 +194,7 @@ fn install_brings_a_managed_hook_with_old_contents_up_to_date() {
 }
 
 #[test]
-fn install_treats_an_edited_managed_hook_as_foreign() {
+fn install_and_uninstall_treat_an_edited_managed_hook_as_foreign() {
     let directory = crate::fixture::test_dir("hook-edited").unwrap();
     for (name, command) in [
         ("pre-push", "exec cargo xtask check\n"),
@@ -200,6 +207,10 @@ fn install_treats_an_edited_managed_hook_as_foreign() {
         let mut output = Vec::new();
         assert!(matches!(
             install_in(&directory, false, &mut output),
+            Err(Error::ForeignHook(foreign)) if foreign == path
+        ));
+        assert!(matches!(
+            uninstall_in(&directory),
             Err(Error::ForeignHook(foreign)) if foreign == path
         ));
         assert_eq!(fs::read_to_string(&path).unwrap(), edited);
@@ -231,12 +242,13 @@ fn foreign_hook_blocks_install_and_uninstall_without_overwriting_either_hook() {
         pre_push.symlink_metadata().unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
-    fs::write(&pre_push, HOOK_HEADER).unwrap();
+    let managed = format!("{HOOK_HEADER}exec cargo xtask pre-push\n");
+    fs::write(&pre_push, &managed).unwrap();
     assert!(matches!(
         uninstall_in(&directory),
         Err(Error::ForeignHook(path)) if path == commit_msg
     ));
-    assert_eq!(fs::read_to_string(&pre_push).unwrap(), HOOK_HEADER);
+    assert_eq!(fs::read_to_string(&pre_push).unwrap(), managed);
     assert_eq!(fs::read(&commit_msg).unwrap(), b"foreign hook");
     assert_eq!(output, [] as [u8; 0]);
     fs::remove_dir_all(directory).unwrap();

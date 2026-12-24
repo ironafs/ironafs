@@ -64,19 +64,22 @@ installed earlier up to date. Use
 install, or that was edited since. This moves the existing hook to
 `pre-push.xtask-backup` or `commit-msg.xtask-backup` in the hooks directory
 and prints the backup path. The command refuses if that path is already in
-use. Use `cargo xtask hooks uninstall` to remove the managed hooks.
+use. Use `cargo xtask hooks uninstall` to remove the managed hooks. It
+refuses a hook that was edited since.
 
 The `pre-push` hook needs [gitleaks](https://github.com/gitleaks/gitleaks) on
 `PATH` and refuses a push that sends commits or tags without it. It scans the
 commits after the ones Git says the remote's updated refs hold, with their
-messages, authors and committers, annotated tags and lines added only in a
-merge, and refuses the push if it finds a secret or cannot finish. A new
-branch is scanned from its first commit: tracking branches are not trusted to
-say what the remote holds. Take the secret out of the commits, and first
+messages, authors and committers, annotated tags and what a merge makes that
+no parent holds, and refuses the push if it finds a secret or cannot finish.
+Tracking branches are not trusted to say what the remote holds: a new branch
+is scanned from its first commit, except for what the other refs of the same
+push show the remote has. Take the secret out of the commits, and first
 revoke one that was already pushed. If a finding in a file is not a secret,
-add the fingerprint the hook prints to `.gitleaksignore`, with the reason. The
-scan does not read files that Git treats as binary, file and branch names, or
-other commit headers such as a signature.
+add the fingerprint the hook prints to `.gitleaksignore`, with the reason.
+Outside merges, the scan does not read files that Git treats as binary. It
+never reads file and branch names, or other commit headers such as a
+signature.
 
 To run the checks individually, use the following commands.
 
