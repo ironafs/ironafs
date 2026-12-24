@@ -24,7 +24,7 @@ mod tests;
 /// One piece of a TOML line, outside comments: a key or a string (bare,
 /// or quoted and decoded), or a punctuation character.
 #[derive(Debug, PartialEq, Eq)]
-enum Token {
+pub(crate) enum Token {
     Word(String),
     Punct(char),
 }
@@ -32,7 +32,7 @@ enum Token {
 /// The tokens of one TOML `line`, up to any comment; `None` if a string
 /// in it does not close on the line or cannot be decoded, or it opens a
 /// multi-line string, whose lines `keys` could not tell from keys.
-fn tokens(line: &str) -> Option<Vec<Token>> {
+pub(crate) fn tokens(line: &str) -> Option<Vec<Token>> {
     let mut found = Vec::new();
     let mut rest = line;
     while let Some(c) = rest.chars().next() {
@@ -71,7 +71,7 @@ fn tokens(line: &str) -> Option<Vec<Token>> {
 /// Each key part `tokens` names: those of a table header (`[a.b]`,
 /// `[[a]]`), and the dotted key before each `=`, which in TOML is only
 /// ever a key's, inline tables' included.
-fn keys(tokens: &[Token]) -> Vec<&str> {
+pub(crate) fn keys(tokens: &[Token]) -> Vec<&str> {
     let mut found = Vec::new();
     if tokens.first() == Some(&Token::Punct('[')) {
         found.extend(

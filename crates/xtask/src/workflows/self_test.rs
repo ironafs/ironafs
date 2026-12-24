@@ -622,23 +622,15 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// The approved PR base retains both length checks and uses the prior
-/// dump-test comment.
+/// The approved PR base omits only the two retries checks.
 fn approved_pr_base() -> Result<String, Error> {
-    replace(
-        "approved PR base with the prior dump-test comment",
-        PR,
-        concat!(
-            "        # another uid, through nextest's target runner. The dump tests cover\n",
-            "        # exec resets. ADR 0005, sheet 11, requires the dump controls after\n",
-            "        # each attempted ID setter. Direct evidence for setter resets is\n",
-            "        # due separately. The set-id case's\n",
-        ),
-        concat!(
-            "        # another uid, through nextest's target runner. The direct id-change\n",
-            "        # reset is not observed: no site changes an id. The set-id case's\n",
-        ),
-    )
+    let (before, rest) = PR
+        .split_once("      - name: Check that no test is retried\n")
+        .ok_or_else(|| Error::self_test(CHECK, "retries step", Vec::new()))?;
+    let (_, after) = rest
+        .split_once("        run: cargo --locked xtask check-retries --self-test\n")
+        .ok_or_else(|| Error::self_test(CHECK, "retries self-test step", Vec::new()))?;
+    Ok(format!("{before}{after}"))
 }
 
 fn check_admission(output: &mut impl Write) -> Result<(), Error> {
@@ -681,12 +673,12 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     for (contents, positive, refusal) in [
         (
             base.as_str(),
-            "approved PR base with the prior dump-test comment",
+            "approved PR base without the retries checks",
             "approved PR base as a candidate",
         ),
         (
             base_without_ci_ok,
-            "approved PR base with the prior dump-test comment and without ci-ok",
+            "approved PR base without the retries checks or ci-ok",
             "approved PR base without ci-ok as a candidate",
         ),
     ] {

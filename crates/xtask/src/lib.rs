@@ -21,6 +21,7 @@ mod metadata;
 mod os;
 mod pure;
 mod repository;
+mod retries;
 mod reuse_report;
 mod rust_source;
 mod seams;
@@ -227,6 +228,7 @@ fn run_task(
         args::Task::CheckGrants { self_test } => grants::run(self_test, output),
         args::Task::CheckLength { self_test } => length::run(self_test, output),
         args::Task::CheckPure { self_test } => pure::run(self_test, output),
+        args::Task::CheckRetries { self_test } => retries::run(self_test, output),
         args::Task::CheckOs { self_test } => os::run(self_test, output),
         args::Task::CheckAbi {
             self_test,

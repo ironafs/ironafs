@@ -82,7 +82,7 @@
 //! and the pure crates cannot name the standard library (`check-pure`).
 
 mod canary;
-mod cargo_env;
+pub(crate) mod cargo_env;
 mod self_test;
 
 use std::ffi::OsStr;

@@ -16,16 +16,16 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
+    "59106ec0a4deae4b31d301528e9540bf7644fb3e",
+    "7e5f65203b222088f95283f5875b214867c56588",
+];
+// A manifest can use approved snapshots without the retries checks in
+// the base, default and prior roles.
+const PR_BASE_BLOBS: &[&str] = &[
     "03a1757f19f26a68fe45540eef60f99ab0e1bd45",
     "6afcdbf51c63ac9d9fd4c670f302cca162aacbe0",
 ];
-// A manifest can use approved snapshots with the prior dump-test
-// comment in the base, default and prior roles.
-const PR_BASE_BLOBS: &[&str] = &[
-    "827321e54bd80efe1a0135297f20f2827b2f419f",
-    "b72503af2bc7068afda0b6ddd3a05462aaa62a74",
-];
-const MAIN_BLOB: &str = "a926e80edf3290a27a3dc2fa46f00e8857f15e09";
+const MAIN_BLOB: &str = "9d1d0818135bd11b1d8ca4cbd9344884dc22d3e0";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";

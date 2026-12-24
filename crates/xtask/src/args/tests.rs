@@ -145,6 +145,14 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
             &["check-pure", "--self-test"][..],
             Task::CheckPure { self_test: true },
         ),
+        (
+            &["check-retries"][..],
+            Task::CheckRetries { self_test: false },
+        ),
+        (
+            &["check-retries", "--self-test"][..],
+            Task::CheckRetries { self_test: true },
+        ),
         (&["check-os"][..], Task::CheckOs { self_test: false }),
         (
             &["check-os", "--self-test"][..],
@@ -193,6 +201,10 @@ fn parse_rejects_extra_rule_check_arguments() {
         ),
         (
             &["check-pure", "--all"][..],
+            UsageError::UnexpectedArgument("--all".into()),
+        ),
+        (
+            &["check-retries", "--all"][..],
             UsageError::UnexpectedArgument("--all".into()),
         ),
         (

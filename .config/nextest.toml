@@ -5,11 +5,14 @@
 #
 # retries = 0 in every profile: a retry that passes hides a determinism
 # bug. A --retries option or NEXTEST_RETRIES overrides this, so acceptance
-# runs pass --retries 0 explicitly. CI selects --profile ci.
+# runs pass --retries 0 explicitly. `cargo xtask check-retries` refuses any
+# other value here, in CI, in cargo's configuration and in xtask. CI
+# selects --profile ci.
 # slow-timeout terminates instead of only warning: a deadlocked test
 # otherwise shows up as a job that never ends while the runner keeps
-# printing SLOW. A suite that needs longer gets its own override with the
-# reason, never a global increase.
+# printing SLOW. A suite that needs longer gets its own override citing its
+# measured times, never a global increase. Heavy tests join a
+# thread-capped test group instead.
 
 [profile.default]
 retries = 0
