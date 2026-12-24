@@ -38,10 +38,9 @@ const ID_LIMIT: usize = 64;
 
 /// The one name accepted for the first component of the engine's server, as
 /// JSON, so that nothing in or after a name can pass for the end of it.
-/// Docker gives the name (test cell specification, section 13, Q4). The call
-/// that asks for it here awaits the measurement Q6: how Docker, Podman
-/// behind a `docker` command and Podman's socket answer it. Any other answer
-/// is refused.
+/// As measured (test cell specification, section 13, Q6), Ubuntu's Docker
+/// 29.1.3 gives this name, and Podman 4.9.3 gives another on its socket and
+/// fails behind a `docker` command. Any other answer is refused.
 const COMPONENT: &str = "\"Engine\"";
 
 /// Why this machine, or the engine on it, may not run a cell command.
