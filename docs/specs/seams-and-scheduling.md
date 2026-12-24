@@ -3,7 +3,7 @@
 
 # The `Rpc` and `Disk` seams and the scheduling model
 
-Status: draft (2026-11-21). Raised in issue #71. Amended with the
+Status: draft (2026-12-24). Raised in issue #71. Amended with the
 interface types (#71's second part) to state the two `xtask` checks as
 built, with their limits: 5.2, point 5 (the token rules' place among
 the confinement checks, and the pure-crate rule: where a seam's name may
@@ -971,9 +971,12 @@ encoding is the simulator's specification's.
    - `Queue<T>`: bounded in bytes (C39, point 3). `push` never blocks: a
      full queue refuses the item, and the caller returns a retryable
      error and counts it (C39, point 2). `pop` waits.
-   - `Lock<T>`: mutual exclusion with a level from C39, point 4's order.
-     It never waits on a seam. A build with the lock observer on records
-     holders and checks the order.
+   - `Lock<T>`: mutual exclusion with a level from C39, point 4's order:
+     server, volume, object, chunk, then the one lock under which a reply
+     is last compared and claimed, then leaf. Locks of one level are
+     taken in ascending key order, and no lock is taken under a leaf. It
+     never waits on a seam. A build with the lock observer on records
+     holders and checks the order, between levels and within one.
 
 6. **The lock rule.** No core `Lock` is held at any yield point (5.6,
    point 3). This is stricter than C39, point 4. [OWN: under the baton
@@ -1347,38 +1350,35 @@ encoding is the simulator's specification's.
    depend on `ironafs-client` (5.2, points 2 and 5), so that code lives in
    a crate both may use; which one is section 13, Q2's.
 
-   **Callback overload** (C31; C16, points 1 and 6). An incoming call for
-   the callback service that the endpoint has received but cannot hand
-   to `accept` (the service's accept queue is full in bytes, or the
-   source is over its rate limit) is dropped by the loop, never
-   acknowledged as accepted. Before the drop, in the same transition, the
-   loop records the overload in a shared overload record (an
-   `ironafs-sync` primitive, so no core `Lock`): a counter and the bounded
-   set of source addresses, which overflows to "unknown source".
-   - **The record is part of the fence from the drop.** A fetch's ticket
-     records the record's counter with the break counters (C16, point
-     2), and every comparison of a ticket, at the fetch's install and at
-     submission (5.8, point 2), reads the record: a counter moved since
-     the ticket, with a recorded source matching the ticket's server or
-     an unknown source, fails the comparison as a moved break counter of
-     that server would.
-   - **No ticket over a pending overload.** The core keeps the record's
-     counter as of its last fold. At a read's admission and at every
-     ticket's creation, before the ticket captures any counter or any
-     callback trust, the core reads the record: if its counter is ahead
-     of the last fold, the core folds it then, in the same step (the
-     matching servers' callbacks marked suspect), and only then takes the
-     ticket. So a ticket never pairs the record's new counter with
-     callback trust from before the drop [ADR 0004 C16.1: Firm].
-   - **Out of process** (C16, point 6). Moving the record raises the
-     callback service's signal. That task, at its next step, pushes a
-     fence-epoch advance on the ordered stream of every binding in its
-     own process that holds data from the matching servers (of every
-     binding, if a source is unknown); the stream keeps space for an
-     advance, so it is never dropped.
+   **Callback overload** (C31; C16, points 1 and 6). An incoming packet
+   for the callback service that a cap refuses is an overload
+   ([rx.md](rx.md), 5.10, point 4). The loop never acknowledges it as
+   accepted, and does not drop it at once: it holds the datagram and
+   hands the service an `Overload` event (rx.md, 5.10, points 4 and 5).
+   The service marks the keys of the servers the source could be, at its
+   tick advances their suspect epochs, and only then confirms the event;
+   after that the loop drops what it held
+   ([callbacks.md](callbacks.md), 5.6, point 7). A datagram that cannot
+   be held makes the driver raise the socket's pause generation, by
+   itself, before it stops reading (rx.md, 5.10, point 6).
+   - **The fence is the tuple.** There is no overload counter and no
+     overload record. A fetch's ticket records the fence tuple (C16,
+     point 2), and an overload reaches it through the suspect epoch and
+     the pause generation (callbacks.md, 5.6, point 2). Every comparison
+     of a ticket, at the fetch's install and at submission (5.8, point
+     2), compares them: one that moved since the ticket fails the
+     comparison as a moved break counter would.
+   - **No ticket over a dropped packet.** The epoch moves before anything
+     held is dropped. So a ticket taken before the advance fails its
+     comparison, and one taken after it records the new epoch, under
+     which no entry of that server has been validated yet (callbacks.md,
+     5.6, points 4 and 6) [ADR 0004 C16.1: Firm].
+   - **Out of process** (C16, point 6). The advance of a suspect epoch
+     and the raise of a pause generation each move the fence epoch of
+     the bindings concerned (the contract specification, 5.9, point 7);
+     the stream keeps space for an advance, so it is never dropped.
 
-   The record's exact form and its matching are the callback service
-   specification's. The production loop is tested on loopback and in the
+   The production loop is tested on loopback and in the
    interoperability cell (O48, point 1).
 
 8. **Admission.** The ingress has lanes, each bounded in bytes (C39,
@@ -2241,7 +2241,7 @@ pub fn read_chunk<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
     let reply = cx.rpc.call(conn, &request, FETCH_REPLY_CAP, req.deadline, &req.cancel.watch()) // yield
         .map_err(|e| errors::for_fetch(e, ticket.server()))?;           // C46, point 3
     let data = proto::fs::fetch_data::decode(&reply.bytes)?;            // pure, fuzzed
-    // Installed only if no break counter, and no overload, moved since the
+    // Installed only if no value of the fence tuple moved since the
     // ticket (C16, point 2; C26, point 1). The callback lifetime counts from
     // `reply.first_sent`'s boot time (C26, point 2); none if `None`.
     let Some(install) = cx.objects.lock().finish_fetch(ticket, &data, reply.first_sent) else {
@@ -2258,7 +2258,7 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
 {
     for _ in 0..cx.limits.fence_retries {                               // C16, point 2: bounded
         let Some(reply) = read_chunk(cx, req)? else { continue };
-        match binding.submit(req.id, reply) {                           // yield, then check and start
+        match binding.submit(req.id, reply) {                           // yield, then lock, check and claim
             Submitted::Started => return Ok(()),                        // counts as delivered (C16, point 3)
             Submitted::Fenced => continue,                              // discarded, never served
         }
@@ -2271,34 +2271,37 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    `binding.submit`. Between them, other tasks and world events run in an
    order drawn from the seed, breaks included.
 
-   (Amended C39, point 4 has one more lock, under which a reply is last
-   compared and claimed. The compared values stay under it until the claim, but
-   for the two that no lock orders (namespace.md, 5.8: the pause generation and
-   the passing of time).
-   Point 2 below, which releases its lock first, is to follow: rows S1 and S2 of
-   [namespace.md](namespace.md), 5.8.)
-
-2. **The fence goes to the binding.** `Fenced<T>` carries the ticket: the
-   break counters of object, volume and server, the overload record's
-   counter, and the credential and rights generations (C16, point 3).
+2. **The fence goes to the binding.** `Fenced<T>` carries the ticket:
+   every entry the request read, with the fence tuple of each object (the
+   break counters of object and volume, the server's suspect epoch, the
+   pause and resume generations and the local volume epoch), and the
+   credential and rights generations (C16, point 3; the contract
+   specification, section 4).
    Nothing before submission is the fence; an earlier check is only a
    hint. `binding.submit` yields first; when the task next holds the
    baton, in that one step and with no further yield:
-   - for a binding in the daemon's process: the core compares the clocks
-     (C32, point 5), compares the ticket with the current counters and
-     the overload record (5.4, point 7) under the object lock, releases
-     it, and, if they match, records the submission start, claiming the
-     request's entry (5.7, point 4);
+   - for a binding in the daemon's process: the core takes the locks of
+     the contract specification's 5.9, point 1, in their order (the
+     servers', then the object locks, then the one lock), compares the
+     clocks (C32, point 5) and then the ticket under them, and, if they
+     match, records the submission start, claiming the request's entry
+     (5.7, point 4). It keeps the locks until it has claimed. So the
+     compared values stay as compared until the claim, but for the two
+     that no lock orders ([namespace.md](namespace.md), 5.8: the pause
+     generation and the passing of time). It releases them before the
+     completion is written;
    - for a binding in its own process: the model front end compares the
      reply's fence epoch with the latest it has applied (C16, point 6)
      and, if they are equal, records the submission start.
 
    A break recorded at any earlier step is effective and stops the reply;
    a reply whose start is recorded counts as delivered (C16, point 3)
-   [ADR 0004 C16.3: Firm]. How a production binding makes the check and
+   [ADR 0004 C16.3: Firm]. The simulator and production use this one
+   order of yield, locks, comparison, claim and release. How a production
+   binding makes the check and
    the write to the kernel one serialised step, without holding a core
    lock across the kernel write (C39, point 4), is the contract
-   specification's.
+   specification's (its 5.9).
 
 3. **A failed fence,** at the install or at submission, discards the
    reply; the read is retried, at most `fence_retries` times in all, then
@@ -2392,7 +2395,8 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    point 7).
 4. An off-path sender cannot raise callback trust: trust is earned only
    through a keepalive reply's evidence (5.4, point 1), and a callback
-   overload fences what it might have hidden (5.4, point 7).
+   overload moves the suspect epoch or the pause generation, which fences
+   what it might have hidden (5.4, point 7).
 5. The baton, the observer, the supervisor, the crash marker and the
    fault entry points are in no shipped artefact (C4, points 3 and 7;
    5.9, point 3).
@@ -2413,7 +2417,7 @@ listed with its crate.
 | C3, point 6, and its trigger | 5.6, points 4 and 11 | `ironafs-sim`: `replay::sample_read_replays_byte_identically`, `replay::planted_divergence_is_caught_at_its_decision` |
 | C4, points 1, 3, 4 and 7 | 5.2, points 1, 2, 4 and 5 | `xtask`: `check-deps --self-test`, `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
 | C16, points 2 and 3 | 5.8, points 2 and 3 | `ironafs-client`: `read::break_before_submission_is_fenced` (both binding roles) |
-| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_recorded_before_drop`, `read::overload_fences_install`, `read::no_ticket_over_pending_overload`; `binding::overload_pushes_epoch_advance` |
+| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_held_until_epoch_moves`, `read::overload_fences_install`, `read::ticket_after_overload_revalidates`; `binding::overload_pushes_epoch_advance` |
 | C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
 | C27, point 2 | 5.5, points 4 and 6 | `ironafs-client`: `read::bad_chunk_is_a_miss` (read errors on), `read::any_clean_read_error_is_a_miss` (each `DiskError` kind) |
 | C28, points 3 and 4 | 5.4, points 2 and 4 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |
@@ -2422,7 +2426,7 @@ listed with its crate.
 | C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
 | C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
 | C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-os`: `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
-| C39, point 4 | 5.3, point 6; 5.6, point 9 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails` |
+| C39, point 4 | 5.3, points 5 and 6; 5.6, point 9; 5.8, point 2 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails`, `lock_out_of_level_order_fails`, `leaf_lock_with_a_lock_under_it_fails`; `ironafs-client`: `submit::locks_kept_until_claim` |
 | C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |
 | C46, point 4 | 5.4, point 4; 5.5, point 1; 7, point 3 | `ironafs-client`: `rpc::verdict_wait_failure_is_no_reply`; the `Disk` conformance body's `part_inside_is_exact`, `part_past_end` and `whole_over_max` |
 | N7, point 2; point 5 read as the transport's acceptance (5.4, point 4, the close fence) | 5.4, points 4 and 5 | `ironafs-client`: `rpc::close_fences_queued_sends` (both orders of `close` and the owner's arbitration; `close` against a hold of the send lock; no datagram of the connection accepted by the transport after `close` returns) |
@@ -2782,19 +2786,23 @@ Mutations listed with a case are each run and must be caught.
    as an episode; trust compared on doubt counts only.
 
 9. **Callback overload.** A flood of callback calls from one known server
-   and from unknown sources, past the accept queue's cap and the rate
-   limit, with a real break among those dropped: no queue exceeds its
-   cap; no dropped call is acknowledged as accepted; the overload record
-   moves before the drop's step ends; no read reply that relies on the
-   affected servers' callbacks starts after that step without
-   revalidation. A fetch whose ticket predates the drop fails at its
-   install. For a binding in its own process, a fence-epoch advance is
-   pushed on its stream, and a reply sent before the drop and not yet
-   started is discarded. A read admitted, and its ticket taken, in the
-   step after the drop and before the core's scheduled fold revalidates.
-   Mutations: record the overload after the drop; compare tickets at
-   submission only; push no advance to a binding in its own process; take
-   a ticket without folding a pending overload.
+   and from unknown sources, past Rx's caps and the rate limit, with a
+   real break among those held: no queue exceeds its cap; no held or
+   dropped call is acknowledged as accepted; the suspect epoch of each
+   affected server moves before anything held for it is dropped, and
+   where a datagram cannot be held the pause generation rises before the
+   socket stops being read; no read reply that relies on the affected
+   servers' callbacks starts after that without revalidation. A fetch
+   whose ticket predates the advance fails at its install. For a binding
+   in its own process, a fence-epoch advance is pushed on its stream, and
+   a reply sent before the advance and not yet started is discarded. A
+   read admitted, and its ticket taken, after the advance revalidates. A
+   submission that has compared and not yet claimed keeps its locks: a
+   break recorded then waits for the claim, and finds the reply
+   delivered. Mutations: drop a held datagram before the epoch moves;
+   compare tickets at submission only; push no advance to a binding in
+   its own process; release the one lock between the comparison and the
+   claim.
 
 ### 10.6 Gaps
 
@@ -2884,13 +2892,14 @@ This page's own triggers:
 
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
-| S1 | DECISION | ADR 0004 (accepted 2026-11-20, with its amendments to 2026-11-21), [part 1](../adr/0004-architecture-1-core.md): C3, C4, C9, C16, C24, C26 to C32, C37 to C39, C46; Consequences, point 5 | all |
+| S1 | DECISION | ADR 0004 (accepted 2026-11-20, with its amendments to 2026-12-24), [part 1](../adr/0004-architecture-1-core.md): C3, C4, C9, C16, C24, C26 to C32, C37 to C39, C46; Consequences, point 5 | all |
 | S2 | DECISION | ADR 0004, [part 3](../adr/0004-architecture-3-operations.md): O41, O45, O47, O48, O50 | 1, 5.4, 5.5, 5.6, 8, 11 |
 | S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N7, N32 | 1, 5.4, 5.5, 9 |
 | S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7, 15 and 18 | 1, 5.4, 5.6, 9, 13 |
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
-| S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
+| S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
+| S8 | DECISION | [rx.md](rx.md), 5.10, points 4 to 6; [callbacks.md](callbacks.md), 5.6, points 2 and 7; [vfs-contract.md](vfs-contract.md), section 4 and 5.9; [namespace.md](namespace.md), 5.6.2, point 6 and 5.8, rows S1 and S2 | 5.3, 5.4, 5.8, 9, 10.5 |
 
 No outside document is cited for a fact this page relies on. Platform
 behaviour named here (per-handle writeback error reporting, directory
