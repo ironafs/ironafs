@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for reading a container's address, for steps that must print
-//! nothing, and for the settings script.
+//! Tests for reading a container's address and for steps that must print
+//! nothing.
 
 use super::{address, silent};
 use crate::cell::Failure;

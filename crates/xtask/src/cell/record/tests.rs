@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Tests for reading the tree's revision, running the host's tools, and
-//! printing each step as it ends.
+//! printing the packages, each step as it ends and the servers' logs.
 
 use std::fs;
 use std::io::{self, Write};
