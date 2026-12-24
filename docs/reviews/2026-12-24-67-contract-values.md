@@ -51,7 +51,7 @@ The other cases of 10.5 need the core.
 
 ## Evidence
 
-EXECUTED on the joined candidate, `6ab0ffd3`, on 2026-12-24, on macOS: `cargo xtask check` passed; 2599 tests passed and 1 was skipped. nextest marked two of the passed tests as leaky, both unit tests of `ironafs-events`, which this change does not touch: their output was still open 0.2 seconds after they ended, on a busy machine.
+EXECUTED on the joined candidate, `6ab0ffd3`, on 2026-12-24, on macOS: `cargo xtask check` passed; 2599 tests passed and 1 was skipped. nextest marked two of the passed tests as leaky, `errors_display_in_lower_case_with_no_value` and `with_refuses_a_static_value_outside_the_fields_choices`, unit tests of `ironafs-events`, which this change does not touch. The log gives 0.209 and 0.210 seconds for them. The cause was not looked for.
 
 EXECUTED on the reviewed head, joined with `main` as it was then, on 2026-12-24, on macOS, at `ed02bf99`:
 
