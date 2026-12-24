@@ -27,10 +27,25 @@
 //! branch names, and other commit headers, such as a signature. gitleaks
 //! reads the lines each ordinary commit adds, so it finds a secret whose
 //! parts come in different commits only where a merge makes it whole.
+//!
+//! The rules are gitleaks' defaults, whatever configuration the checkout or
+//! the caller has. `.gitleaksignore` is read as the checkout holds it, so a
+//! local change to it can hide a finding: the hook guards against a mistake,
+//! not against the person who pushes.
+//!
+//! A clean scan proves that Git could make every patch, that every outgoing
+//! commit's names and message were read, and that gitleaks read those texts
+//! to their end. It does not prove that gitleaks read the patches: one that
+//! fails only there, with status 0 and no message, passes.
+//!
+//! What Git and gitleaks say on standard error during the scan is never
+//! shown, since it can quote a file. Found text is held in ordinary memory,
+//! here as in those two, and is not wiped. The scan has no time limit: it
+//! runs in the terminal of the person who pushes, who can interrupt it.
 
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::thread;
 
 use crate::fuzz::{REPOSITORY_ENV, git_in, is_git_id};
@@ -66,9 +81,8 @@ const LOG: [&str; 14] = [
     "--no-diff-merges",
 ];
 
-/// Each commit's author, committer and message, under a line naming the
-/// commit.
-const MESSAGES: [&str; 1] = ["--format=%x00names or message of commit %H%n%an%n%ae%n%cn%n%ce%n%B"];
+/// Each commit's author, committer and message, under a line with its id.
+const MESSAGES: [&str; 1] = ["--format=%x00%H%n%an%n%ae%n%cn%n%ce%n%B"];
 
 /// Lists the files in which a merge differs from every parent, with each
 /// parent's version, found by content if the merge renamed the file.
@@ -81,6 +95,9 @@ const MERGED: [&str; 7] = [
     "-M",
     "-z",
 ];
+
+/// A gitleaks configuration that holds its default rules and nothing else.
+const RULES: &str = "[extend]\nuseDefault = true\n";
 
 const ADVICE: &str = "take each secret out of the commits, and first revoke one that was already \
                       pushed (.claude/skills/land-change/SKILL.md, section 0)";
@@ -96,8 +113,18 @@ pub(super) fn run(input: &mut impl Read, output: &mut impl Write) -> Result<(), 
         program: Path::new("gitleaks"),
         root: &repository::root()?,
     };
-    scan(&gitleaks, input, output)?;
-    crate::check::run(output)
+    scan_then_check(&gitleaks, input, output, crate::check::run)
+}
+
+/// Runs the local checks, `check`, only after a clean scan.
+fn scan_then_check<W: Write>(
+    gitleaks: &Gitleaks<'_>,
+    input: &mut impl Read,
+    output: &mut W,
+    check: impl FnOnce(&mut W) -> Result<(), Error>,
+) -> Result<(), Error> {
+    scan(gitleaks, input, output)?;
+    check(output)
 }
 
 /// Something outside the ordinary commits' changes that a push sends.
@@ -139,10 +166,12 @@ fn scan(
         let mut revisions = commits;
         revisions.push("--not".to_owned());
         revisions.append(&mut known);
-        count = git(root, &["rev-list"], &revisions)?.lines().count();
+        let listed = git(root, &["rev-list"], &revisions)?;
+        count = listed.lines().count();
         if count != 0 {
             gitleaks.scan_changes(&revisions)?;
-            texts.extend(messages(root, &revisions)?);
+            let log = git(root, &[&["log"], &LOG[..], &MESSAGES].concat(), &revisions)?;
+            texts.extend(messages(&log, &listed)?);
             for merge in git(root, &["rev-list", "--merges"], &revisions)?.lines() {
                 texts.extend(merged_files(root, merge)?);
             }
@@ -253,16 +282,27 @@ fn has_commit(root: &Path, id: &str) -> Result<bool, Error> {
         .map_err(Error::io("git cat-file -e"))
 }
 
-/// The names and message of each commit in `revisions`. Git writes none of
-/// them past a NUL, so only a NUL that starts an entry is in the log. Git
-/// makes no commit with one, and the rest of such a message is not read.
-fn messages(root: &Path, revisions: &[String]) -> Result<Vec<Text>, Error> {
-    let log = git(root, &[&["log"], &LOG[..], &MESSAGES].concat(), revisions)?;
-    Ok(log
+/// The names and message of each commit, from a `log` in the form of
+/// [`MESSAGES`]. It must hold the commits that `git rev-list` `listed`, in
+/// the same order. Git writes nothing past a NUL in a message, so only a NUL
+/// that starts an entry is in the log. Git makes no commit with one, and the
+/// rest of such a message is not read.
+fn messages(log: &str, listed: &str) -> Result<Vec<Text>, Error> {
+    let entries: Vec<_> = log
         .split('\0')
         .filter_map(|entry| entry.split_once('\n'))
-        .map(|(place, contents)| Text {
-            place: place.to_owned(),
+        .collect();
+    if entries.iter().map(|(id, _)| *id).ne(listed.lines()) {
+        return Err(Error::rule(
+            CHECK,
+            "git log did not give the names and message of exactly the outgoing commits, so the \
+             push is refused",
+        ));
+    }
+    Ok(entries
+        .into_iter()
+        .map(|(id, contents)| Text {
+            place: format!("names or message of commit {id}"),
             contents: contents.to_owned(),
             parents: Vec::new(),
         })
@@ -322,14 +362,38 @@ fn git_command(root: &Path) -> Command {
 
 /// Git's output, which holds text in any encoding.
 fn git(root: &Path, args: &[&str], revisions: &[String]) -> Result<String, Error> {
+    let output = git_output(root, args, revisions, Stdio::piped())?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Runs Git, which must succeed, with its standard output sent to `stdout`.
+fn git_output(
+    root: &Path,
+    args: &[&str],
+    revisions: &[String],
+    stdout: Stdio,
+) -> Result<Output, Error> {
     let output = git_command(root)
         .args(args)
         .args(revisions)
-        .stderr(Stdio::inherit())
+        .stdout(stdout)
+        .stderr(Stdio::null())
         .output()
         .map_err(Error::io("git"))?;
-    Error::check_status("git", output.status)?;
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    if output.status.success() {
+        Ok(output)
+    } else {
+        Err(Error::rule(
+            CHECK,
+            format!(
+                "`git {} {}` ended with {}, so the push is refused: its message is not shown, \
+                 since it could quote a secret; run the command by hand to see it",
+                args.join(" "),
+                revisions.join(" "),
+                output.status
+            ),
+        ))
+    }
 }
 
 /// The scanner, run in the repository `root`.
@@ -343,11 +407,13 @@ impl Gitleaks<'_> {
     fn scan_changes(&self, revisions: &[String]) -> Result<(), Error> {
         // gitleaks runs `git log` itself. The same command runs here first,
         // so that a range or an object Git cannot read refuses the push
-        // whatever gitleaks makes of that failure.
-        git(
+        // whatever gitleaks makes of that failure. The patches themselves can
+        // be the whole history, so they are not kept.
+        git_output(
             self.root,
             &[&["log", "-p", "-U0"], &LOG[..]].concat(),
             revisions,
+            Stdio::null(),
         )?;
         let options = format!("--log-opts={} {}", LOG.join(" "), revisions.join(" "));
         // Only the fingerprints are shown: other fields quote the found line.
@@ -415,8 +481,10 @@ impl Gitleaks<'_> {
             .current_dir(self.root)
             .env("GIT_NO_REPLACE_OBJECTS", "1")
             // A configuration the caller uses elsewhere could have no rules.
+            // gitleaks prefers the first variable to the second, and the
+            // second to a `.gitleaks.toml` in the checkout.
             .env_remove("GITLEAKS_CONFIG")
-            .env_remove("GITLEAKS_CONFIG_TOML")
+            .env("GITLEAKS_CONFIG_TOML", RULES)
             .args(args)
             .args(["--no-banner", "--no-color", "--ignore-gitleaks-allow"])
             .args(["--log-level=error", &format!("--exit-code={FOUND}")])
@@ -520,10 +588,7 @@ fn found(places: Vec<String>, prefix: &str) -> Error {
         violations.push("possible secret, at a place gitleaks did not name".to_owned());
     }
     violations.push(ADVICE.to_owned());
-    Error::Rules {
-        check: CHECK,
-        violations,
-    }
+    Error::rules(CHECK, &violations)
 }
 
 /// A GitHub token in form only, built here so that no scanner takes this

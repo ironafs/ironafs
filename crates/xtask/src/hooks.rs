@@ -107,9 +107,13 @@ fn install_hook(
     )
 }
 
+/// The whole hook that runs `command`.
+fn hook_text(command: &str) -> String {
+    format!("{HOOK_HEADER}{command}")
+}
+
 fn write_hook(file: &mut File, command: &str) -> io::Result<()> {
-    file.write_all(HOOK_HEADER.as_bytes())?;
-    file.write_all(command.as_bytes())?;
+    file.write_all(hook_text(command).as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -126,11 +130,14 @@ fn publish_hook(
     force: bool,
     output: &mut impl Write,
 ) -> Result<(), Error> {
+    let replace = |staged: &mut Staged<'_, Disk>| {
+        staged
+            .rename(path)
+            .map_err(Error::path_io("replace hook", path))
+    };
     if force {
         let backup = backup_foreign_hook(hook, path)?;
-        let replaced = staged
-            .rename(path)
-            .map_err(Error::path_io("replace hook", path));
+        let replaced = replace(staged);
         if let Some(backup) = backup {
             let reported = writeln!(output, "moved existing hook to {}", backup.display())
                 .map_err(Error::io("report hook backup"));
@@ -146,9 +153,7 @@ fn publish_hook(
             if error.kind() == io::ErrorKind::AlreadyExists
                 && installed_command(hook, path)?.is_some() =>
         {
-            staged
-                .rename(path)
-                .map_err(Error::path_io("replace hook", path))
+            replace(staged)
         }
         result => result.map_err(Error::path_io("install hook", path)),
     }
@@ -209,7 +214,7 @@ fn installed_command(hook: &Hook, path: &Path) -> Result<Option<&'static str>, E
         Ok(metadata) if metadata.is_file() => {
             let contents = fs::read(path).map_err(Error::path_io("read hook", path))?;
             for command in [&[hook.command], hook.earlier].concat() {
-                if contents == format!("{HOOK_HEADER}{command}").as_bytes() {
+                if contents == hook_text(command).as_bytes() {
                     return Ok(Some(command));
                 }
             }

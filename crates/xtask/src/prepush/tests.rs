@@ -6,7 +6,7 @@
 //! gitleaks' place, so that these run without it; one ignored test runs the
 //! same pushes with the installed gitleaks.
 
-use super::{Update, blobs, fields, judge, parse};
+use super::{Update, blobs, fields, judge, messages, parse};
 use crate::Error;
 
 const LOCAL: &str = "1111111111111111111111111111111111111111";
@@ -105,6 +105,42 @@ fn blobs_reads_each_version_and_refuses_another_form() {
 }
 
 #[test]
+fn messages_refuse_a_log_that_is_not_of_the_listed_commits() {
+    let listed = format!("{LOCAL}\n{REMOTE}\n");
+    let (first, second) = (format!("\0{LOCAL}\na\n"), format!("\0{REMOTE}\nb\n"));
+    let read = messages(&format!("{first}{second}"), &listed).unwrap();
+    let read: Vec<_> = read
+        .iter()
+        .map(|text| (&*text.place, &*text.contents))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (&*format!("names or message of commit {LOCAL}"), "a\n"),
+            (&*format!("names or message of commit {REMOTE}"), "b\n"),
+        ]
+    );
+    for log in [
+        String::new(),
+        first.clone(),
+        // An entry that ends within its id.
+        format!("{first}\0{REMOTE}"),
+        // As many entries, but one commit twice.
+        format!("{first}{first}"),
+        format!("{first}{second}{second}"),
+    ] {
+        assert_eq!(
+            refusal(messages(&log, &listed).map(|texts| texts.len())),
+            [
+                "git log did not give the names and message of exactly the outgoing commits, so \
+                 the push is refused"
+            ],
+            "{log:?}"
+        );
+    }
+}
+
+#[test]
 fn judge_is_clean_only_on_a_silent_zero_status() {
     assert_eq!(judge(Some(0), "[]", true, "Secret").unwrap(), None);
     let not_shown = "its message is not shown, since it could quote a secret";
@@ -150,13 +186,15 @@ mod planted {
     use super::refusal;
     use crate::Error;
     use crate::fixture::{self, git, write_file};
-    use crate::prepush::{ADVICE, Gitleaks, made_up_secret, scan};
+    use crate::fuzz::git_in;
+    use crate::prepush::{ADVICE, Gitleaks, LOG, made_up_secret, scan_then_check};
     use crate::repository::git_text;
 
     /// gitleaks' part in a scan: it reads the changes through the `git log`
     /// options it is given, but not the messages there, or the text on
     /// standard input. If a token or two halves on lines of their own are
-    /// there, it ends with status 3 and a report.
+    /// there, it ends with status 3 and a report. It fails if it is not given
+    /// the rules or an option it needs.
     const STAND_IN: &str = r#"#!/bin/sh
 export LC_ALL=C
 for arg; do
@@ -166,7 +204,7 @@ for arg; do
   --redact=100) redacted=yes ;;
   esac
 done
-[ "$all" ] || exit 1
+[ "$all" ] && [ "$GITLEAKS_CONFIG_TOML" ] || exit 1
 case $1 in
 git)
   [ "$redacted" ] || exit 1
@@ -295,19 +333,28 @@ exit 3
         }
 
         fn scan(&self, updates: &[u8]) -> Result<String, Error> {
+            self.scan_then_check(updates, |_| Ok(()))
+        }
+
+        /// Scans `updates` as the hook does, with `check` as the local checks.
+        fn scan_then_check(
+            &self,
+            updates: &[u8],
+            check: impl FnOnce(&mut Vec<u8>) -> Result<(), Error>,
+        ) -> Result<String, Error> {
             let gitleaks = Gitleaks {
                 program: &self.gitleaks,
                 root: &self.work,
             };
             let mut output = Vec::new();
-            scan(&gitleaks, &mut &*updates, &mut output)
+            scan_then_check(&gitleaks, &mut &*updates, &mut output, check)
                 .map(|()| String::from_utf8(output).unwrap())
         }
     }
 
     impl Drop for Planted {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
+            let _ = fixture::remove_dir(&self.dir);
         }
     }
 
@@ -326,6 +373,19 @@ exit 3
             format!("possible secret, in the {place}"),
             ADVICE.to_owned(),
         ]
+    }
+
+    /// The refusal when Git's `command` cannot read what it is given.
+    fn git_failed(command: &str) -> Vec<String> {
+        vec![format!(
+            "`git {command}` ended with exit status: 128, so the push is refused: its message is \
+             not shown, since it could quote a secret; run the command by hand to see it"
+        )]
+    }
+
+    /// The update line for a new ref at `id`.
+    fn new_ref(id: &str) -> String {
+        format!("refs/heads/t {id} refs/heads/t {}\n", "0".repeat(40))
     }
 
     /// The refusal for one finding of the stand-in in the changes.
@@ -627,16 +687,14 @@ exit 3
     #[test]
     fn scan_refuses_what_it_cannot_read() {
         let planted = Planted::new("prepush-unreadable");
-        let zero = "0".repeat(40);
         let absent = "1".repeat(40);
-        let update = |id: &str| format!("refs/heads/t {id} refs/heads/t {zero}\n");
-        assert!(matches!(
-            planted.scan(update(&absent).as_bytes()),
-            Err(Error::Failed { command: "git", .. })
-        ));
+        assert_eq!(
+            refusal(planted.scan(new_ref(&absent).as_bytes())),
+            git_failed(&format!("cat-file -t {absent}"))
+        );
         let blob = planted.id("HEAD:base.txt");
         assert_eq!(
-            refusal(planted.scan(update(&blob).as_bytes())),
+            refusal(planted.scan(new_ref(&blob).as_bytes())),
             [format!(
                 "{blob} is a blob, not a commit: the secret scan cannot read it, so the push is refused"
             )]
@@ -654,15 +712,82 @@ exit 3
         let blob = planted.id("HEAD:a.txt");
         let (start, rest) = blob.split_at(2);
         fs::remove_file(planted.work.join(".git/objects").join(start).join(rest)).unwrap();
-        let update = format!(
-            "refs/heads/main {} refs/heads/main {}\n",
-            planted.id("HEAD"),
-            planted.id("HEAD~1")
+        let (id, base) = (planted.id("HEAD"), planted.id("HEAD~1"));
+        let update = format!("refs/heads/main {id} refs/heads/main {base}\n");
+        assert_eq!(
+            refusal(planted.scan(update.as_bytes())),
+            git_failed(&format!("log -p -U0 {} {id} --not {base}", LOG.join(" ")))
         );
-        assert!(matches!(
-            planted.scan(update.as_bytes()),
-            Err(Error::Failed { command: "git", .. })
-        ));
+    }
+
+    /// The test runs itself again as a process of its own, since what Git
+    /// writes to an inherited standard error passes by this one.
+    #[test]
+    fn scan_never_shows_what_git_says() {
+        const CHILD: &str = "IRONAFS_PREPUSH_TEST_CHILD";
+        const MARKER: &str = "https://example.invalid/planted-marker";
+        let absent = "1".repeat(40);
+        if std::env::var_os(CHILD).is_some() {
+            let planted = Planted::new("prepush-git-message");
+            let attributes = planted.work.join(".git/info/attributes");
+            write_file(&attributes, &format!("*.txt {MARKER}\n")).unwrap();
+            // Git does quote the line, and succeeds.
+            let log = git_in(&planted.work).args(["log", "-p"]).output().unwrap();
+            assert!(log.status.success(), "{log:?}");
+            let message = String::from_utf8_lossy(&log.stderr);
+            assert!(message.contains(MARKER), "{message}");
+
+            assert_eq!(
+                refusal(planted.scan(new_ref(&planted.id("HEAD")).as_bytes())),
+                [
+                    "gitleaks did not complete the scan, so the push is refused: exit status 0, \
+                     its message is not shown, since it could quote a secret"
+                ]
+            );
+            assert_eq!(
+                refusal(planted.scan(new_ref(&absent).as_bytes())),
+                git_failed(&format!("cat-file -t {absent}"))
+            );
+            return;
+        }
+
+        let ran = crate::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "prepush::tests::planted::scan_never_shows_what_git_says",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let shown = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{shown}");
+        assert!(shown.contains("1 passed"), "{shown}");
+        let message = String::from_utf8_lossy(&ran.stderr);
+        assert!(!message.contains(MARKER), "{message}");
+        assert!(!message.contains(&absent), "{message}");
+    }
+
+    #[test]
+    fn scan_then_check_runs_the_checks_only_after_a_clean_scan() {
+        let planted = Planted::new("prepush-then-check");
+        let clean_update = new_ref(&planted.id("HEAD"));
+        let result = planted.scan_then_check(clean_update.as_bytes(), |output| {
+            assert_eq!(String::from_utf8_lossy(output), clean(1));
+            Err(Error::UnexpectedOutput("a local check"))
+        });
+        assert!(
+            matches!(result, Err(Error::UnexpectedOutput("a local check"))),
+            "{result:?}"
+        );
+
+        let id = planted.commit("a.txt", &made_up_secret(), "a");
+        let mut checked = false;
+        let result = planted.scan_then_check(new_ref(&id).as_bytes(), |_| {
+            checked = true;
+            Ok(())
+        });
+        assert_eq!(refusal(result), in_changes());
+        assert!(!checked);
     }
 
     #[test]
@@ -780,6 +905,12 @@ exit 3
     fn installed_gitleaks_passes_a_clean_push_and_refuses_each_secret() {
         let mut planted = Planted::new("prepush-installed");
         planted.gitleaks = PathBuf::from("gitleaks");
+        // Rules in the checkout that pass over a file change nothing.
+        write_file(
+            &planted.work.join(".gitleaks.toml"),
+            "[extend]\nuseDefault = true\n[[allowlists]]\npaths = ['c\\.txt']\n",
+        )
+        .unwrap();
         // No finding: the last word has no value.
         planted.commit("a.txt", "a\n", "a\n\napi_key:");
         assert_eq!(planted.push(&["origin", "main"]).unwrap(), clean(1));
@@ -800,6 +931,9 @@ exit 3
                 ADVICE.to_owned()
             ]
         );
+        let ignore = planted.work.join(".gitleaksignore");
+        write_file(&ignore, &format!("{id}:c.txt:github-pat:1\n")).unwrap();
+        assert_eq!(planted.push(&["origin", "change"]).unwrap(), clean(3));
         let kind = ["RSA", "PRIVATE", "KEY"].join(" ");
         let start = format!("-----BEGIN {kind}-----\n");
         let rest = format!("{}\n-----END {kind}-----\n", "0123456789abcdef".repeat(4));
