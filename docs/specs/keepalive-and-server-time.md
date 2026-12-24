@@ -3,7 +3,7 @@
 
 # Fileserver keepalive, callback trust and server time
 
-Status: draft (2026-11-21). Raised in issue #81. This is the first
+Status: draft (2026-12-24). Raised in issue #81. This is the first
 version, written from documents only. A second version adds the facts
 the observation lab records (#51) and the test cell's cases (#47)
 (section 13, Q1). Code that relies on a fact this version marks MISSING
@@ -926,9 +926,11 @@ point 7). Then, in order; the first failure decides `[OWN]`:
     `lowerings` (point 4; callbacks.md, 5.6, point 3); and a serve's
     decision, of any end that is due, the fence check and the branch
     from `trust`, `hold` and `lowerings` (callbacks.md, 5.6, points 4
-    and 5). A K step that records or checks a fence tuple takes the
-    fence table's lock inside K's, last, as that lock's leaf rule says
-    (callbacks.md, 5.6, point 2). A K step is
+    and 5). A K step that records or checks a fence tuple, or changes
+    `trust` or `lowerings`, takes inside K's lock the one lock under
+    which a reply is last compared and claimed, and a step that reads the
+    fence table takes that table's lock inside it, last, as a leaf
+    (callbacks.md, 5.6, point 2; C39, point 4 as amended). A K step is
     the same kind of single step as the callback service's tick
     (callbacks.md, 5.6, point 14). The fence check's clock comparison
     and the fresh sample of condition 7 are reads, not waits, and run
@@ -1519,6 +1521,10 @@ From the working decisions this rests on:
 - ADR 0004, C32: "M2 measurements against the test cell and through NAT
   show the intervals below serve stale data or cost too many
   revalidations."
+- ADR 0004, C39 (the K step's lock order, 5.6, point 10): "M2 load tests
+  show the fixed set starves a class of work, or lock-order checks find an
+  RPC wait under a lock that cannot be restructured, or the one lock of
+  point 4's last check is contended in them."
 - ADR 0004, C37: "the M2 sleep, hibernation, Modern Standby and VM-pause
   tests show a clock below does not behave as its documentation says,
   or a supported target lacks a valid pair."

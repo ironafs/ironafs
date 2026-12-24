@@ -3,7 +3,7 @@
 
 # The callback service: procedures and the allowlist
 
-Status: draft (2026-11-21). Raised in issue #66. This is the first
+Status: draft (2026-12-24). Raised in issue #66. This is the first
 version, written from documents only. Two revisions follow: one that
 settles the allowlist entries marked "pending" against the test cell
 (#47), and one that adds the request and reply layouts observed in the
@@ -59,6 +59,16 @@ ADR 0004, C6, points 1 and 4 (**Firm**):
 > 4. A fact about the AFS protocols that this ADR could not tie to a public
 >    source is an input to a specification, never something to code from.
 
+ADR 0004, C11, point 3 (**Working**, as amended on 2026-12-24):
+
+> 3. A node has one parent, so every directory a layer is shown is
+>    single-parented, also when one volume is mounted in two places or a
+>    server names one directory twice. A reverse index sends each callback
+>    break and each local change to every node of the file. It also leads
+>    from a volume's root, and from the volume, to every node that shows that
+>    root, until the layer lets go of the node or has been made to forget
+>    what it showed.
+
 ADR 0004, C16, points 1 to 3 (**Firm**):
 
 > 1. **Record first, notify after.** Break counters, staleness and
@@ -78,8 +88,8 @@ ADR 0004, C16, points 1 to 3 (**Firm**):
 
 (Partly superseded by [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md),
 decisions 2 and 4: what the last check compares for a reply that used nothing
-of a cell, and for a right that is still undecided. 5.6, point 2, which has every
-ticket add the grant, is to follow it.)
+of a cell, and for a right that is still undecided. 5.6, point 2, "What is not
+in the tuple", follows it.)
 
 ADR 0004, C25, point 3 (**Working**):
 
@@ -756,16 +766,25 @@ and nothing from the request is used beyond what the outcome names
    supported peer needs one. A CallBack that fails is malformed (rows M1
    and M2). Trailing bytes are a failure (xdr.md, 5.4, point 10).
 6. **File ids in a break.** Each named file id costs one work unit per
-   cell it is looked up in (5.2). Each is looked up in the
-   cache's node table of every context, in the cell of each server the
-   source could be; for a source that matches no known server, in every
-   cell `[OWN]`, since such a break can only suspend (C31's table, row
-   2) and a file id names no cell. A file id whose volume the client
+   cell it is looked up in (5.2). Each is looked up in the cell of each
+   server the source could be; for a source that matches no known server,
+   in every cell `[OWN]`, since such a break can only suspend (C31's
+   table, row 2) and a file id names no cell. In each such cell a file id
+   reaches three things ([namespace.md](namespace.md), 5.6.2, point 6,
+   "Where a change is sent") `[ADR 0004 C11.3: Working]`: the fence
+   records of that file id, in every context that holds one, also when no
+   node holds it; every node whose key holds it as its object; and every
+   node with a presentation of it, so that a break of a volume's root
+   reaches the mount points and the cell's entries that show that root. A
+   node is shared by all contexts and belongs to none; the counters are
+   each context's own. A file id whose volume the client
    holds a whole-volume promise for (5.1.3, point 3) breaks that volume
    `[OWN]`. A file id whose vnode number is 0 breaks its volume `[OWN]`:
    it can name no file the client holds, and reading it as the widest
    scope can only lower trust; whether servers send such ids is MISSING
-   (Q1). A file id that matches no node and no volume changes nothing
+   (Q1). A break of a volume reaches, in the same way, every node with a
+   presentation of a root in that volume. A file id that matches no fence
+   record, no node, no presentation and no volume changes nothing
    and is counted (`break_unknown_fid`); nothing is created for it.
 7. **No allocation for a refused or discarded call** beyond the record
    Rx's call already has `[OWN]`: points 1 to 4 read the request in
@@ -855,7 +874,10 @@ point 7). The service never sends a datagram itself.
    **What is not in the tuple** `[OWN]`. The tuple is the cache's part
    of a request's ticket; the ticket adds the credential and rights
    generations and the grant, which submission checks (C16, point 3; the
-   contract specification, #67). The fence table is keyed by context and
+   contract specification, #67, its 5.9). Where a right stayed undecided
+   the request's own fetch stands in for the grant, and a reply that used
+   nothing of a cell has none of the three to compare (ADR 0012,
+   decisions 2 and 4). The fence table is keyed by context and
    credential generation, so a check made with the request's current
    ones after a credential change finds no record and fails, but the
    generations are not values of the tuple. There is no overload
@@ -884,6 +906,22 @@ point 7). The service never sends a datagram itself.
    the rest of the object's current fence tuple, and compares every
    value with the recorded one. A recording (point 3) takes the same
    steps in the same order before it reads the tuple it records.
+   **The one lock** `[ADR 0004 C39.4: Working]`. A reply is last compared
+   and claimed under one lock ([namespace.md](namespace.md), 5.6.2, point
+   6; the contract specification, 5.9). Every step of this specification
+   that records, or may record, a value a reply is compared with takes
+   that lock while it does so: after the server-level lock it holds (the
+   K step's, point 11) and before the fence table's lock, which stays
+   the leaf. A check is such a step, because it may raise the resume
+   generation. So the one lock is taken by a call's recording and an
+   install (point 3), a serve's decision (points 4 and 5), an advance
+   (point 6) and the tick's advances (point 7), every row of point 9 that
+   raises a counter or moves an epoch, a retirement (point 10), every
+   lowering, end and raise of trust (point 11), and the exit of a hold
+   (point 12). So each of them is wholly before a submission's comparison
+   or wholly after its claim. The driver's raise of the pause generation
+   takes no lock and is not ordered by this one; a comparison loads it
+   once (point 11; namespace.md, 5.8, "What no lock orders").
    **The fence table's lock** `[OWN, within ADR 0004 C39.4: Working]`.
    Every recording, raise and check is made under one lock of the fence
    table, and the clock comparison, the raise of the resume generation,
@@ -1079,7 +1117,7 @@ point 7). The service never sends a datagram itself.
 
    | Row | Received | Effect | Reply |
    |---|---|---|---|
-   | B1 | CallBack from a known server, within the rate limit | record first: for each named file, the object's break counter rises in every context that holds it, its promise is suspended and its entry is suspect (C24, point 2); a volume read as 5.4, point 6, says: that volume's break counter rises the same way | empty result (5.5, point 1) |
+   | B1 | CallBack from a known server, within the rate limit | record first: for each named file, the object's break counter rises in every context that holds it, its promise is suspended and its entry is suspect (C24, point 2); a volume read as 5.4, point 6, says: that volume's break counter rises the same way. The invalidation goes to every node 5.4, point 6 names: those that hold the file as their object, and those with a presentation of it or, for a volume, of a root in it | empty result (5.5, point 1) |
    | B0 | CallBack from a known server naming no file, within the rate limit | as R1: every key of each server the source could be waits for the tick and advances there, before the reply `[ADR 0004 C31, row 3: Working]` | empty result, after the advance |
    | B2 | CallBack from a source that matches no known server, within its rate | as B1, for the named files only, in every cell (5.4, point 6) `[ADR 0004 C31, row 2; C34.6: Working]` | empty result |
    | B3 | CallBack from a known server, over the rate limit | waits for the tick: every key of the servers the source could be advances, then the reply (point 7) | empty result, after the advance |
@@ -1171,8 +1209,10 @@ point 7). The service never sends a datagram itself.
     under its lock at the server level of C39, point 4's order, with no
     RPC wait, disk write or kernel notification under it: the keepalive
     specification's 5.6, point 10. A K step that records or checks a
-    fence tuple takes the fence table's lock inside K's, last, as
-    point 2's leaf, and holds both until the step ends. So a call
+    fence tuple, or changes `trust` or `lowerings`, takes the one lock
+    inside K's, and a step that reads the fence table takes the table's
+    lock inside that, last, as point 2 says; it holds them until the step
+    ends. So a call
     records its tuple and K's `lowerings` together, before it is handed
     to the transport, and a lowering is wholly before or wholly after
     that recording; a serve's fence check and its choice of branch see
@@ -1188,7 +1228,9 @@ point 7). The service never sends a datagram itself.
       says, with or without packets on the ineligible connection.
     - When `hold` falls to 0, every key of the server is advanced at once
       (point 6; not at the tick), before the event that ended the hold
-      is reported. Every entry validated before or during the hold then
+      is reported. The exit is one step that holds the record lock of
+      every key of the server, taken in ascending key order, and then the
+      one lock (point 2). Every entry validated before or during the hold then
       has a recorded tuple older than the current one, so it is suspect
       until revalidated by a call sent after the hold ended (point 4). A
       reply to a call sent before the hold ended, on any connection,
@@ -1436,11 +1478,12 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 |---|---|---|
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 2 | fuzz targets (10.4); reject corpus (10.3) |
 | C6, points 1 and 4; N31, points 1 and 2 | every point labelled; layouts MISSING; nothing coded from an UNVERIFIED wire fact | review of this specification; the capture-backed revision (Q1) |
+| C11, point 3: a break reaches every node of the file, and every node that shows a root | 5.4, point 6; 5.6, point 9, row B1 | the namespace's cases N20 and N24 ([namespace.md](namespace.md), 10.5) |
 | C16, point 1: record first | 5.6, points 9 and 13 | C2 |
 | C16, point 2: fence on the object's, volume's and server's break counters | 5.6, points 2 and 3 | C2, C7, C13, C23 |
 | C16, point 3: the credential and rights generations are the ticket's, checked at submission | 5.6, point 2 ("What is not in the tuple") | the contract specification's (#67) |
 | C25, point 3: fetches in flight fenced by a new local epoch | 5.6, points 2 and 3 (the local volume epoch) | C25 |
-| C39, point 4: lock order; no lock across a wait | 5.6, point 2 (the fence table's lock, a leaf; the check needs the table held exclusively, which the compiler enforces) | none yet: no test exercises the lock order (10.6) |
+| C39, point 4: lock order; no lock across a wait | 5.6, point 2 (the one lock, taken by every step that may record; the fence table's lock, a leaf; the check needs the table held exclusively, which the compiler enforces); points 11 and 12 | the simulator's lock-order check ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 5); the namespace's cases N12 and N27. No test of this page's own exercises the order (10.6) |
 | C24, points 2, 3 and 6: weak evidence only suspends | 5.6, point 9 | C2, C3, C4 |
 | C24, point 7, and C31, row 5: nothing received raises trust; a probe is never authority over any data | 5.6, point 8 and point 9 (rows I1, I2, I4) and point 11 | C11 |
 | C26, points 2 and 3: expiry from send; no persistence | 5.1.4; 5.6, point 1 | C16 |
@@ -1774,7 +1817,9 @@ in the test cell's harness, each recorded under the venue rules of
   exist they run against the simulator's models.
 - The fence table's lock order (C39, point 4): no test takes another
   lock while the table's is held, or checks without it; the second is
-  kept by the compiler only.
+  kept by the compiler only. That every recording step takes the one
+  lock (5.6, point 2) is checked by the simulator's lock observer once
+  the cache's code exists (#91), not by a case here.
 
 ## 11. Revisit if
 
@@ -1793,6 +1838,10 @@ From the working decisions this rests on:
   revalidations."
 - ADR 0004, C34: "assumption A11 fails, or a negotiated extension (N22)
   supplies fileserver addresses other than IPv4."
+- ADR 0004, C11: "the M2a kernel tests show a kernel mishandles two node
+  ids for one file under different anchors or parents, a layer needs node
+  ids that outlive the daemon, or the table's records cost more memory
+  than its budgets allow in the M2a measurements."
 - ADR 0004, C39: "M2 load tests show the fixed set starves a class of
   work, or lock-order checks find an RPC wait under a lock that cannot be
   restructured, or the one lock of point 4's last check is contended in
@@ -1840,7 +1889,7 @@ This specification's own choices:
 | K3 | SPECIFICATION | M. Benjamin, "AFS Callback Extensions", draft-benjamin-extendedcallbackinfo-02, register of editions row E54: §1, §2, §3 (3.1 and 3.2), §4.1, §4.2.1, §4.5's prose before §4.5.1, and §5 to §7. Excluded by name: §4.2.2 to §4.4, §4.5.1, §4.5.2 and Appendix A (the draft's type definitions and constants). A lead only | 5.1, 5.8 |
 | X1 | SPECIFICATION | "Rx protocol specification draft", N. Zeldovich, updated by J. Altman, 24 July 2026, register of editions row E5. Cited by heading: "RPC Layer"; also read: "Introduction". Read only as the mechanically excerpted copy; its section "Historical Implementation Notes" was not read and is not cited (README, "Sources and provenance", rule 12). A lead only | 5.1.1, 5.8 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]` and `[DES-058]`, re-read against their sources' rows on 2026-11-21 (the service list, and the VL database's addresses) | 5.1, 5.4 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A11, A14; C4, C6, C16, C17, C23, C24, C25, C26, C30, C31, C32, C34, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O15, O23, O42 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N21, N22, N23, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A11, A14; C4, C6, C11, C16, C17, C23, C24, C25, C26, C30, C31, C32, C34, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O15, O23, O42 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N21, N22, N23, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md): decision 1, points 5, 6, 8 and 9; decision 2, points 3 and 5; tests 3 and 10 | 1, 5.6, 8, 9, 10 |
 | D3 | DECISION | [rx.md](rx.md): 5.2, 5.4, 5.6, 5.7, 5.9 to 5.12 and section 7; [xdr.md](xdr.md): 5.1, 5.2 and 5.4 | 2, 5, 6, 10 |
 | D4 | DECISION | the VL and FS read specification (#65): its 5.1.3, points 1, 3 and 6 (the file id, the promise words handed here, the UUID's encoding) | 5.1.3, 5.5 |
