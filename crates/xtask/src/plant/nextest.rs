@@ -12,10 +12,10 @@
 //! harness's own line for it says `FAILED`. That line, which nextest
 //! prints beside the report, is missing when the test's process exited or
 //! crashed. A nextest profile whose `run-extra-args` make the harness split
-//! the line gives no result either. How the test failed is not judged: a panic, a returned error
-//! and an unmet `should_panic` count alike, wherever they arose. A test
-//! that prints the harness's line itself before it exits is taken for a
-//! failed one.
+//! the line gives no result either. How the test failed is not judged: a
+//! panic, a returned error and an unmet `should_panic` count alike, wherever
+//! they arose. A test that prints the harness's line itself before it exits
+//! is taken for a failed one.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
