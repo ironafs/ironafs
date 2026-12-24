@@ -17,9 +17,9 @@
 //! The check opens the first by its name. Git lists the others: the tracked
 //! ones, and the untracked ones it does not ignore. Each is read as it is
 //! in the working tree. A symbolic link is refused, both as one of these
-//! files and in place of `.github`, `crates/xtask` or a `.cargo`. A cargo
-//! configuration may not include another file. If a file cannot be read, or
-//! there is none below `.github` or the xtask package, the check has no
+//! files and in place of `.github`, `crates/xtask` or a `.cargo`, and so is
+//! a cargo configuration that includes another. If a file cannot be read,
+//! or there is none below `.github` or the xtask package, the check has no
 //! result, unless another file shows a violation.
 //!
 //! In `.config/nextest.toml` only keys count, not comments. The files git
