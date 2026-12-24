@@ -4,6 +4,7 @@
 //! Tests for xtask diagnostics.
 
 use super::Error::{self, Rules, SelfTest, Unverified};
+use super::refusals;
 
 #[test]
 fn self_test_failure_keeps_fields_and_renders_found_lines() {
@@ -95,4 +96,25 @@ fn unverified_keeps_its_reasons_and_exits_with_status_2() {
         "check-example verified nothing, for 2 reasons:\n  z\n  a\nb"
     );
     assert_eq!(error.exit_code(), 2);
+}
+
+#[test]
+fn refusals_are_the_violations_of_the_named_check_alone() {
+    let found = || Err(Error::rules("check-example", &["z", "a"]));
+    assert_eq!(refusals("check-example", found()).unwrap(), ["z", "a"]);
+    assert_eq!(
+        refusals("check-example", Ok(())).unwrap(),
+        [] as [String; 0]
+    );
+    let other = refusals("check-other", found()).unwrap_err();
+    assert!(
+        matches!(
+            other,
+            Rules {
+                check: "check-example",
+                ..
+            }
+        ),
+        "{other:?}"
+    );
 }

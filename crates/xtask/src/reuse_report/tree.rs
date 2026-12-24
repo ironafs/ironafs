@@ -11,7 +11,7 @@ use crate::Error;
 use crate::fixture::{self, write_file};
 use crate::fuzz::{git_in, is_git_id};
 use crate::metadata;
-use crate::repository::{self, Sources, git_text, records};
+use crate::repository::{self, Sources, git_text, records, rust};
 
 use super::{CHECK, Inventory, diff, refusal};
 
@@ -47,10 +47,6 @@ pub(super) fn scoped(path: &str) -> bool {
         && ![".lock", ".md", ".mdx", ".rst", ".adoc"]
             .iter()
             .any(|suffix| path.ends_with(suffix))
-}
-
-pub(super) fn rust(path: &str) -> bool {
-    Path::new(path).extension().is_some_and(|ext| ext == "rs")
 }
 
 fn source_or_manifest(path: &str) -> bool {

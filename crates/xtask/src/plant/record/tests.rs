@@ -3,10 +3,9 @@
 
 //! Tests for reading the record and applying a plant to its file's text.
 
-use std::path::Path;
-
 use super::super::RECORD;
 use super::{Plant, guarded_source, parse};
+use crate::fixture::repository_file;
 
 const ENTRY: &str = "\
 guard: add refuses overflow
@@ -153,12 +152,10 @@ fn apply_refuses_an_anchor_that_is_gone_or_repeated() {
 /// this red in the ordinary test run.
 #[test]
 fn every_recorded_plant_applies_to_the_repository() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
-    let plants = parse(&read(RECORD)).unwrap();
+    let plants = parse(&repository_file(RECORD)).unwrap();
     let refused: Vec<String> = plants
         .iter()
-        .filter_map(|plant| plant.apply(&read(&plant.file)).err())
+        .filter_map(|plant| plant.apply(&repository_file(&plant.file)).err())
         .collect();
     assert_eq!(refused, [] as [String; 0]);
 }

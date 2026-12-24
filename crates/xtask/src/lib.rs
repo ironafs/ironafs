@@ -101,6 +101,22 @@ fn finding_lines<T: fmt::Display>(findings: &[T]) -> Vec<String> {
     findings.iter().map(ToString::to_string).collect()
 }
 
+/// The violations that `check` found, or none if it passed.
+///
+/// # Errors
+///
+/// Returns every other error of `result`.
+fn refusals(check: &str, result: Result<(), Error>) -> Result<Vec<String>, Error> {
+    match result {
+        Ok(()) => Ok(Vec::new()),
+        Err(Error::Rules {
+            check: found,
+            violations,
+        }) if found == check => Ok(violations),
+        Err(error) => Err(error),
+    }
+}
+
 impl Error {
     fn rule(check: &'static str, detail: impl Into<String>) -> Self {
         Self::Rules {
@@ -201,9 +217,7 @@ impl fmt::Display for Error {
             Self::Cell(failure) => write!(formatter, "cell: {failure}"),
             Self::Rules { check, violations } => {
                 write!(formatter, "{check} found {} violations:", violations.len())?;
-                violations
-                    .iter()
-                    .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+                cell::write_each(formatter, violations)
             }
             Self::Unverified { check, reasons } => {
                 write!(
@@ -211,9 +225,7 @@ impl fmt::Display for Error {
                     "{check} verified nothing, for {} reasons:",
                     reasons.len()
                 )?;
-                reasons
-                    .iter()
-                    .try_for_each(|reason| write!(formatter, "\n  {reason}"))
+                cell::write_each(formatter, reasons)
             }
             Self::SelfTest { check, case, found } => {
                 write!(
@@ -221,9 +233,7 @@ impl fmt::Display for Error {
                     "{check} --self-test: case \"{case}\" did not end as planted; found {}:",
                     found.len()
                 )?;
-                found
-                    .iter()
-                    .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+                cell::write_each(formatter, found)
             }
         }
     }

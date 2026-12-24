@@ -11,9 +11,9 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::Path;
 
 use super::CHECK;
+use crate::fixture::replace_one;
 use crate::repository;
 
 #[cfg(test)]
@@ -57,18 +57,12 @@ impl Plant {
     ///
     /// Returns the refusal if the anchor does not occur exactly once.
     pub(super) fn apply(&self, text: &str) -> Result<String, String> {
-        // `str::matches` would pass over an overlapping occurrence.
-        let found = text
-            .char_indices()
-            .filter_map(|(at, _)| text.get(at..))
-            .filter(|rest| rest.starts_with(&self.anchor));
-        match found.count() {
-            1 => Ok(text.replacen(&self.anchor, &self.change, 1)),
-            count => Err(format!(
+        replace_one(text, &self.anchor, &self.change).map_err(|count| {
+            format!(
                 "no result: {self}: the anchor occurs {count} times in {}, not once",
                 self.file
-            )),
-        }
+            )
+        })
     }
 }
 
@@ -165,6 +159,6 @@ fn guarded_source(file: &str) -> bool {
     let mut parts = file.split('/');
     parts.next() == Some("crates")
         && parts.nth(1) == Some("src")
-        && Path::new(file).extension() == Some("rs".as_ref())
+        && repository::rust(file)
         && !parts.any(|part| matches!(part, "tests" | "tests.rs"))
 }

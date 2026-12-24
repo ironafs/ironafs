@@ -20,7 +20,7 @@ use super::{
 };
 use crate::files::tests::entries;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
-use crate::{Error, finding_lines, repository};
+use crate::{Error, finding_lines, refusals, repository};
 
 const FILE: &str = "src/lib.rs";
 const SOURCE: &str = "one two\n";
@@ -114,13 +114,7 @@ fn probed(
 
 #[track_caller]
 fn assert_refused(result: Result<(), Error>, expected: &[&str]) {
-    match result {
-        Err(Error::Rules {
-            check: "plant",
-            violations,
-        }) => assert_eq!(violations, expected),
-        other => panic!("expected refused plants, got {other:?}"),
-    }
+    assert_eq!(refusals(CHECK, result).unwrap(), expected);
 }
 
 #[track_caller]
@@ -274,6 +268,41 @@ fn probe_names_the_failed_runner_before_a_file_it_cannot_restore() {
         "{result:?}"
     );
     assert_eq!(runs, 2);
+}
+
+#[test]
+fn probe_ends_without_a_verdict_at_a_file_it_cannot_restore() {
+    let tree = test_dir("plant-restore").unwrap();
+    let file = tree.join(FILE);
+    write_file(&file, SOURCE).unwrap();
+    // The next plant is in a file of its own, which could still be written.
+    let other = Plant {
+        file: "src/other.rs".to_owned(),
+        ..plant(2, "two", "TWO")
+    };
+    write_file(&tree.join(&other.file), SOURCE).unwrap();
+    let plants = [plant(1, "one", "ONE"), other];
+    let mut runs = Vec::new();
+    let result = probe(&tree, &plants, |tests| {
+        runs.push(tests.len());
+        if runs.len() == 2 {
+            fs::remove_file(&file).unwrap();
+            fs::create_dir(&file).unwrap();
+        }
+        let run = if tests.len() == 2 {
+            Run::Green
+        } else {
+            Run::Red
+        };
+        Ok(run.ended(tests))
+    });
+    assert!(
+        matches!(&result, Err(Error::PathIo { operation: "write copied file", path, .. })
+            if *path == file),
+        "{result:?}"
+    );
+    assert_eq!(runs, [2, 1], "neither the next plant nor the last run");
+    remove_dir(&tree).unwrap();
 }
 
 #[test]

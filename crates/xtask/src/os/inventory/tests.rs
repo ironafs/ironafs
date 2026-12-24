@@ -7,13 +7,9 @@
 use std::path::Path;
 
 use super::{AdrRow, BlockKind, Inventory, Status, adr_rows, parse, problems, split_cells};
+use crate::fixture::repository_file;
 use crate::os::{self, Violation};
 use crate::{Error, fixture};
-
-fn repository_file(path: &str) -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    std::fs::read_to_string(root.join(path)).unwrap()
-}
 
 fn inventory_text() -> String {
     repository_file("crates/ironafs-os/sites.json")

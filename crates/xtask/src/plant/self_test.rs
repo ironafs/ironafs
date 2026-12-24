@@ -14,7 +14,7 @@ use std::time::Duration;
 use super::record::Plant;
 use super::{CHECK, RECORD, could_not_run, probe_copy};
 use crate::fixture::{Fixture, git, write_file};
-use crate::{Command, Error};
+use crate::{Command, Error, refusals};
 
 const CRATE: &str = "guarded";
 /// Depends on [`CRATE`] and turns on its feature.
@@ -432,7 +432,10 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         .map(|(line, case)| case.plant(line))
         .collect();
     let mut report = Vec::new();
-    let failures = refusals(probe_copy(&root, scratch, &plants, LIMIT, &mut report))?;
+    let failures = refusals(
+        CHECK,
+        probe_copy(&root, scratch, &plants, LIMIT, &mut report),
+    )?;
     let report = String::from_utf8_lossy(&report);
     let mut verdicts = report.lines();
     let mut expected = Vec::new();
@@ -467,13 +470,10 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         verdict: "no result",
         end: "the anchor occurs 0 times in crates/guarded/src/lib.rs, not once",
     };
-    let found = refusals(probe_copy(
-        &root,
-        scratch,
-        &[stale.plant(1)],
-        LIMIT,
-        &mut Vec::new(),
-    ))?;
+    let found = refusals(
+        CHECK,
+        probe_copy(&root, scratch, &[stale.plant(1)], LIMIT, &mut Vec::new()),
+    )?;
     match found.as_slice() {
         [one] if one.starts_with(stale.verdict) && one.ends_with(stale.end) => {
             pass(format!("{}: {}", stale.name, stale.verdict))?;
@@ -492,23 +492,10 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
 
     // The text alone would not show a plant put in and taken out again.
     let case = "the guarded file itself is not written";
-    let after = fs::read_to_string(&path)
-        .map_err(Error::path_io("read fixture file", &path))
-        .map_err(could_not_run)?;
+    // Only the probe could have removed it or made it unreadable since.
+    let after = fs::read_to_string(&path).unwrap_or_else(|error| error.to_string());
     if after != SOURCE || last_written()? != written {
         return Err(Error::self_test(CHECK, case, vec![after]));
     }
     pass(case.to_owned())
-}
-
-/// The violations of a probe that found some, none for one that passed.
-fn refusals(result: Result<(), Error>) -> Result<Vec<String>, Error> {
-    match result {
-        Ok(()) => Ok(Vec::new()),
-        Err(Error::Rules {
-            check: CHECK,
-            violations,
-        }) => Ok(violations),
-        Err(error) => Err(error),
-    }
 }

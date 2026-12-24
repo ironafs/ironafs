@@ -15,13 +15,14 @@
 //! compiled files included. Do not count on a later run to clear it: delete
 //! the directory by hand once that process is gone, or use `cargo clean`.
 //!
-//! The named tests first run unplanted, together. Then each plant goes in
-//! alone, its one test runs, and the original text goes back. The tests
-//! run unplanted once more at the end. Every run builds the same packages
-//! with the same options. A plant is caught only if its test was green
-//! before and after, and failed with the plant in, as [`nextest`] judges
-//! it. Everything else fails the command: a plant whose test still passes
-//! survived, and an ending that proves neither is no result.
+//! The named tests first run unplanted, together. Then each plant whose test
+//! was green goes in alone, its one test runs, and the original text goes
+//! back. Those green tests run unplanted once more at the end. Every run
+//! builds the same packages with the same options. A plant is caught only
+//! if its test was green before and after, and failed with the plant in, as
+//! [`nextest`] judges it. Everything else fails the command: a plant whose
+//! test still passes survived, and an ending that proves neither is no
+//! result.
 //!
 //! The exit status is 0 if every plant was caught. It is 1 if the record is
 //! malformed or no longer fits the files, or if a plant was not caught
@@ -202,7 +203,8 @@ fn write_for_rebuild(path: &Path, text: &str) -> Result<(), Error> {
 ///
 /// Returns the plants that do not apply, before anything runs; that the
 /// tests were not green at the end; or why a file or the runner failed,
-/// which ends the probe.
+/// which ends the probe. If a file cannot be restored after a plant, that is
+/// all it says, even if the plant's own run had failed to build.
 fn probe(
     tree: &Path,
     plants: &[Plant],
