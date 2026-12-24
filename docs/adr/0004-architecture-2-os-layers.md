@@ -1361,7 +1361,8 @@ directories. A stable mapping gives the same answer to every tool.
 
 **Working**, except point 7, which is **Firm** (a security invariant).
 Revisit the rest if: an indexer or backup tool on a target OS ignores the
-exclusions, or acceptance tests find a traversal loop the bounds miss.
+exclusions, a common program opens the cells' entries without reading them
+and so contacts every cell (point 4), or acceptance tests find a traversal loop the bounds miss.
 Revisit point 8 if: research into how Windows clients and other SMB
 servers handle deletes through server-resolved directory links shows a
 safe narrower rule.
@@ -1380,8 +1381,8 @@ safe narrower rule.
    kernel resolves rely on the operating system's own hop limit.
 4. The root lists cells without contacting them. Lookup, get attributes
    and access on a cell's entry in the root return synthesised attributes
-   without contacting the cell (C12, point 2). Contact starts at a read of
-   the cell's directory or a lookup of a name inside it.
+   without contacting the cell (C12, point 2). Contact starts when the
+   cell's directory is opened or a name inside it is looked up.
 5. The filesystem type has a distinct name, and the packages install
    exclusions for the system's indexers.
 6. A read-only volume refuses writes with the OS's read-only error.

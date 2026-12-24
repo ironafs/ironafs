@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C19, C22, C40), proposed 2026-12-24.
 
 ## Context
 
@@ -399,12 +399,12 @@ interface can replace one.
    same interface. The production `Rng` (C3, point 3) is this source; the
    simulator seeds its own.
 
-   Exception (owner, 2026-11-20; dated): until a provider is adopted
+   Exception (owner, 2026-11-20, extended 2026-12-24 (#80); dated): until a provider is adopted
    under the dependency rule to back SHA-256 and HMAC-SHA-256, at the
    provider adoption planned for M5 or M6 (or at M2b's crypto decision,
    if the provider chosen there backs them), the implementation behind
    `ironafs-crypto` for SHA-256 and HMAC-SHA-256 is IronAFS's own, in
-   safe Rust, for two callers only:
+   safe Rust, for three callers only:
    - the control IPC schema digest: SHA-256 over the canonical bytes of
      the control endpoint's message definitions (C44, point 1),
      computed by the generator when the codecs are generated and kept
@@ -412,7 +412,13 @@ interface can replace one.
      Its input is public, and it is computed by `xtask`, not on a
      user's host. Where the digest is shown or compared is the IPC
      specification's, within C44;
-   - the installation key's opaque references (O6, point 2).
+   - the installation key's opaque references (O6, point 2);
+   - the digest of a directory's bytes that a listing handle holds in a
+     context without a credential (ADR 0012, decision 4): SHA-256,
+     computed on the user's host over bytes that came without
+     authentication, kept only in that handle, and compared only for
+     equality with the digest of a later read. It detects a change. It
+     is no proof of who sent the bytes.
 
    Before either function ships, it passes its vectors. SHA-256 passes
    IronAFS's own vectors, with inputs chosen by IronAFS and expected
@@ -432,7 +438,7 @@ interface can replace one.
    policy: no approved HMAC"), never the raw identifier; that setting
    refuses every cell anyway. Under `auto` on a host whose FIPS switch
    is on, it still runs, because O31, point 4, refuses rxkad and NTLM
-   there and these two callers protect no AFS traffic; that residual is
+   there and these three callers protect no AFS traffic; that residual is
    the owner's. At the provider's adoption the provider takes its
    place and it leaves the shipped build; it may stay in the tests as
    a cross-check. A source adopted earlier for other operations does
@@ -586,7 +592,9 @@ release.
 
 ### C8. Caller capabilities come from the core, from what the OS attests
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 1 has a caller
+capability name one binding and one live attested caller, where point 1
+names one credential context. The core selects the context for each cell.)
 
 1. A caller capability is an opaque value the core mints for one binding
    and one credential context (C40), when the layer presents the operating
@@ -700,21 +708,29 @@ rules out.
 ### C11. Node identity
 
 **Working.** Revisit if: the M2a kernel tests show a kernel mishandles two
-node ids for one file under different anchors, or a layer needs node ids
-that outlive the daemon.
+node ids for one file under different anchors or parents, a layer needs
+node ids that outlive the daemon, or the table's records cost more memory
+than its budgets allow in the M2a measurements.
 
-1. A node id is 64 bits. It maps to a key of cell, volume, vnode and
-   uniquifier, plus an **anchor**: how the volume was entered (the dynamic
-   root, a cell root, or a mount point). A mount point anchor is the node
-   id of that mount point, whose own key carries its own anchor, so the
-   anchor names the whole chain of mounts.
+1. A node id is 64 bits. **A node stands for one step of a path.** Its key
+   is the parent node, the name asked for, the object found (cell, volume,
+   vnode and uniquifier), its kind (a mount point is a kind of its own),
+   and whether the parent was used to enter a volume; if it was, also that
+   volume's root. The node's **anchor**, how its volume was entered,
+   follows from these, and names the whole chain of mounts. Several nodes
+   may name one file. The dynamic root and its entries are the client's
+   own nodes and hold no file object.
 2. A node id is never reused within one daemon instance, and is valid for
    that instance only. A daemon restart ends every layer's binding: the
    FUSE mount (L7), the FSKit items (L14), and the SMB sessions and their
    handles (L19).
-3. The anchor keeps every directory single-parented when one volume is
-   mounted in two places. A reverse index from file id to node ids sends
-   each callback break and each local change to every alias.
+3. A node has one parent, so every directory a layer is shown is
+   single-parented, also when one volume is mounted in two places or a
+   server names one directory twice. A reverse index sends each callback
+   break and each local change to every node of the file. It also leads
+   from a volume's root, and from the volume, to every node that shows that
+   root, until the layer lets go of the node or has been made to forget
+   what it showed.
 4. The node table is bounded. A layer pins the nodes it has handed to its
    operating system and unpins them when the system forgets them. Status
    and data for a pinned node can still be evicted.
@@ -729,13 +745,18 @@ that outlive the daemon.
    point 3, states. A chain that exceeds the bound or repeats a mount
    point is refused, never followed.
 9. A mount point resolves to a volume in the requesting context (C18,
-   point 1). The volume in a node's key is the one the mount point
-   resolved to in that context. Two contexts that resolve one mount point
-   to different volumes get different nodes.
-10. **A full node table.** Each node a layer pins is charged to the
-    pinning context's budget (C27, point 4). A new pin over that budget, or
-    in a table that is full, is refused with a retryable error (busy).
-    Pinned nodes are never evicted to make room.
+   point 1). The mount point's own node names the mount-point object and is
+   shared by all contexts. A node found through it names the root it was
+   found in, so two contexts that resolve one mount point to different
+   volumes get different nodes below it. A shared node decides nothing:
+   each caller operation proves the path to it with the caller's own
+   authority.
+10. **A full node table.** Each node's record is charged once, to the local
+    account whose operation first made it (C27, point 4), until the record
+    is removed. The dynamic root is charged to the pool. A new record over
+    that account's budget, or in a table that is full, is refused with a
+    retryable error (busy). A release never needs room. Pinned nodes are
+    never evicted to make room.
 
 Why: a kernel assumes a directory has one parent, and AFS lets a volume be
 mounted anywhere. The alias handling is reasoned, not tested; the M2a tests
@@ -766,7 +787,10 @@ on. Point 3 is our own addition.
 
 ### C13. Handles carry authority
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 2 says what a handle
+on the dynamic root is bound to, and its decision 4 what a handle in a
+context without a credential is bound to, where point 1 applies to every
+handle.)
 
 1. A handle is bound to its credential context (C40) and that context's
    credential generation, the node, the open mode, the binding, the rights
@@ -1144,7 +1168,9 @@ between servers and for local keys `[DES-048]` `[DRV-M25]`.
 
 ### C19. Nothing unauthenticated feeds an authenticated path
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 6 reads point 1 for
+each cell a path uses. A path may lead from a cell with a credential into
+one without, and never the other way.)
 
 1. Bytes, status, lookups, routing and grants obtained without
    authentication (Rx's null class) are never used to answer a request
@@ -1166,7 +1192,10 @@ show the refetch cost matters to users, and a design is shown that keeps
 C19.
 
 1. Data from an unauthenticated call lives only in that request's buffers:
-   no cache entry, no shared fetch, no reuse.
+   no cache entry, no shared fetch, no reuse. One thing outlives the
+   request: the values a handle opened in a context without a credential
+   holds for itself (ADR 0012, decision 4). They are only compared, and
+   are never served.
 2. Anonymous reads therefore fetch every time.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on
@@ -1217,7 +1246,9 @@ active context caches its own copy. That cost is accepted (Consequences).
 
 ### C22. Grants: per file, from the reader's own status reply
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 5 limits point 2 to
+uses that open no handle. Its decisions 2 and 4 replace points 6 and 7 for
+the listing of the dynamic root and for a listing without a credential.)
 
 1. Cached data is read only with a **grant**. A read grant is minted only
    from a status reply for that file, fetched in the reader's own context
@@ -1924,7 +1955,11 @@ restructured.
 3. Workers wait on one-shot reply slots with a deadline counted from
    arrival and a cancel token. Every queue is bounded in bytes.
 4. **No lock is held across an RPC wait, a disk write or a kernel
-   notification.** Lock order is server, volume, object, chunk.
+   notification.** Lock order is server, volume, object, chunk, then the
+   one lock under which a reply is last compared and claimed (the
+   namespace specification, 5.6.2, point 6), then leaf locks, under which
+   no other lock is taken. Locks of one level are taken in ascending key
+   order.
 5. A watchdog restarts a daemon that stops making progress. On Linux it
    is the service manager's `[DES-042]`, and the mount is then aborted and
    replaced as L7 describes.
@@ -1937,7 +1972,10 @@ that needs a reboot is avoided. Byte limits are coding standards rule 3.
 
 ### C40. One credential context, built from what the OS attests
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 1 keys a caller
+capability by its binding and its live attested caller, and its decision 2
+a handle on the dynamic root by binding, caller and node, where points 1
+and 7 key every capability and handle by context.)
 
 1. Tokens, Rx connections, caller capabilities, grants and cache
    namespaces are keyed by one daemon-issued **credential context** id.

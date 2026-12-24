@@ -1037,7 +1037,9 @@ adding it later means migrating every keyed store.
 
 ### N28. Operation grants, not rights letters
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 3 has the client
+itself answer read and search for the dynamic root and the entries in it,
+where point 4 backs every right with a server's grant.)
 
 1. AFS-3's caller access and mode restrictions are normalised at the
    protocol boundary into **operation grants**: one internal type, a set

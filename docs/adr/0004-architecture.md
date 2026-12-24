@@ -11,6 +11,10 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
+Proposed 2026-12-24 (#80): partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md)
+(C8, C13, C19, C22, C40 and N28, as its "What it supersedes" states), and
+amended: C5, point 1; C11, points 1, 3, 9 and 10; C20, point 1; C39,
+point 4; L32, point 4.
 
 ## Context
 
@@ -610,6 +614,24 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Proposed amendment, 2026-12-24 (#80), with ADR 0012: C5, point 1; C11,
+  points 1, 3, 9 and 10; C20, point 1; C39, point 4; L32, point 4.** The
+  namespace specification found that these points exclude each other or
+  leave a case open (its 5.8, rows A1 to A4 and A7 to A9). That
+  contradiction in the accepted text is the evidence.
+  - **C11:** a node stands for one step of a path; each record is charged
+    once, to the account that first made it. Its "Revisit if" gains the
+    parents and the memory cost.
+  - **C39, point 4:** one more level, for the last check of a reply.
+  - **C20, point 1, and C5, point 1:** what a handle opened without a login
+    holds, and its digest. The digest uses SHA-256 as the interface already
+    offers it, so the dated exception gains a third caller.
+  - **L32, point 4:** opening a cell's entry may contact the cell. Its
+    "Revisit if" gains programs that open entries and read nothing.
+  - All stay Working. None weakens a Firm decision: where one is touched,
+    ADR 0012 supersedes it.
+  - The review rounds and the sweep are recorded in ADR 0012's Review.
 
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
   2026-11-21 decision that SHA-256 uses IronAFS's own vectors with
