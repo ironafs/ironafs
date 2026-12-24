@@ -3,7 +3,7 @@
 
 # Volume incarnation evidence and the restore discriminator
 
-Status: draft (2026-11-21). Raised in issue #78.
+Status: draft (2026-12-24). Raised in issue #78.
 
 Kind: behaviour. It reads values that the VL and FS read specification
 ([vl-fs-read.md](vl-fs-read.md)) and the callback service
@@ -501,6 +501,22 @@ Eviction and the full table `[OWN]`:
    observation or a holder change is using. `last_used` is updated at the
    lookup, before the comparison, so a record in use is never idle.
 
+   **A reserved holder** ([namespace.md](namespace.md), 5.6.4, point 3).
+   A request that needs the record to stay, an open or a directory
+   snapshot, reserves a holder before its reply is submitted. The
+   reservation names the exact record and the `epoch` the request
+   observed, and is one such step: it is refused if the record is gone or
+   its `epoch` has changed since, and then the request's attempt ends and
+   is tried again. From that step the reservation counts as a holder, so
+   the record stays pinned (point 1). The winning claim of the request
+   moves the holder to the handle or the snapshot, and every other end of
+   the request gives it back; each is one such step, and neither needs
+   room. A reservation that would overflow `holders`, or that meets an
+   unrecorded volume, is refused with the retryable busy error (points 5
+   and 6). So no handle exists without a holder on the record its open
+   observed, and the step that claims a reply takes no lock of the
+   volume.
+
 ### 5.3 Versions
 
 Not applicable: nothing here is stored or sent (5.8). The values read are
@@ -519,7 +535,10 @@ in this order `[OWN]`:
    cached data, because its data is never cached (C20, point 1); its
    values are compared with nothing and kept nowhere, and its replies are
    fenced on the fence tuple's other five values (5.6, point 1, "A reply
-   that is never cached").
+   that is never cached"). What an open handle of a context without a
+   credential could be bound to is not settled, and no such handle is
+   opened until it is ([namespace.md](namespace.md), 5.6.4, point 3 and
+   Q15); this point stands as written until then.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
@@ -537,11 +556,13 @@ in this order `[OWN]`:
    (5.2, point 1). Journal records from an earlier run are
    5.8, point 3's.
 3. **Compared values.** A VL entry carries every value of 5.1.1 marked
-   "compared"; a file-service observation carries none of them (it carries
-   no VL entry, and the entry its call was routed by may be another
-   context's: the location cache, [vl-fs-read.md](vl-fs-read.md), 5.6,
-   point 3, and C33, point 7, is not said to be per context, so that entry
-   is not this context's evidence). Each compared value the observation
+   "compared"; a file-service observation carries none of them. It
+   carries no VL entry. The entry its call was routed by is the context's
+   own, because a kept location entry belongs to the context and
+   generation that fetched it ([vl-fs-read.md](vl-fs-read.md), 5.6, point
+   3; C18, point 1); but that entry was compared when it was fetched, and
+   a file-service reply adds no compared value to it. Each compared value
+   the observation
    carries is compared for equality with the record's. A value the
    observation does not carry is not compared and keeps the record's
    value. A value the record holds as "not observed" differs from every
@@ -621,9 +642,12 @@ Not applicable: nothing is encoded or sent.
    the fence table keeps per context and volume (its 5.6, point 3):
    - **Write.** Each outcome that sets, confirms or changes the epoch
      writes the record's `epoch` into that copy, in the same step, under
-     the volume's lock, taking the fence table's lock inside it (the
-     table's lock is a leaf in C39, point 4's order; the callback
-     specification, 5.6, point 2): "new" its first epoch; "confirmed"
+     the volume's lock. Inside it the step takes the one lock under which
+     a reply is last compared and claimed, and then the fence table's
+     lock (C39, point 4's order: volume, then the one lock, then a leaf;
+     the callback specification, 5.6, point 2). So an epoch change is
+     wholly before a reply's last comparison or wholly after its claim.
+     The outcomes write: "new" its first epoch; "confirmed"
      the same epoch, which puts back a copy the table evicted while the
      record lived; "ambiguous" the new one (point 3, step 3). A write is
      refused only when the fence table is exhausted, and then every check
@@ -672,7 +696,8 @@ Not applicable: nothing is encoded or sent.
    section 13, Q3, Q4 and Q10, what settles them.
 3. **An incarnation change,** in this order `[ADR 0004 C16.1: Firm]`.
    Steps 1 to 3 change state in the core, in one step under the core's
-   lock for the volume; only when all three are done does step 4 queue
+   lock for the volume, with the one lock taken inside it for all three
+   (point 1, "Write"); only when all three are done does step 4 queue
    anything, so every later operation, in any context, sees all three:
    1. the record's `epoch` takes the counter's next value, so every later
       operation of the context sees it; a chunk key under the old epoch
@@ -683,6 +708,7 @@ Not applicable: nothing is encoded or sent.
       other context gets (point 4);
    3. the fence table's copy of the context's epoch for the volume takes
       the new value, taking the fence table's lock inside the volume's
+      lock and the one lock
       (point 1, "The fence table's copy of the epoch"). The epoch is a
       value of the fence tuple (the callback specification, 5.6, point 2),
       so every fetch of the context in flight for the volume whose reply
@@ -741,9 +767,10 @@ Not applicable: nothing is encoded or sent.
      points 2 and 3). If any value changed while it was in flight, it
      fails its fence (C16, point 2): no branch below applies, it triggers
      nothing, and the refetch is retried. The check and the branch it
-     leads to are one step under the core's lock for the volume, the
-     fence table's lock taken inside it for the check, so nothing changes
-     between them;
+     leads to are one step under the core's lock for the volume. Inside
+     it the step takes the one lock, and inside that the fence table's
+     lock for the check (point 1, "Write"), so nothing changes between
+     them;
    - if the reply's data version is higher than the chunk's, the chunk is
      stale: the new bytes are installed under the new version, as for any
      changed file;
@@ -803,7 +830,8 @@ Not applicable: nothing is encoded or sent.
    verify by refetch (point 6), or a status reply in the context's own
    call that shows a version lower than that of a chunk of the file under
    wide suspicion. The status reply is checked against its fence as
-   point 6's refetch is, before this point applies, and carries no bytes,
+   point 6's refetch is, under the same locks in the same order, before
+   this point applies, and carries no bytes,
    so point 3, step 3, installs none. So the order of status and fetch
    calls ([vl-fs-read.md](vl-fs-read.md), 5.6, point 1) does not decide
    whether the volume's epoch changes.
@@ -1198,6 +1226,10 @@ From the working decisions this rests on:
   unnecessarily broad. **This version shows the first:** no field is
   known to tell (5.7). The trigger is raised as section 13, Q5, for the
   owner's design review of C25.
+- **C39** (the lock order of 5.6, points 1, 3, 6 and 8): M2 load tests
+  show the fixed set starves a class of work, or lock-order checks find an
+  RPC wait under a lock that cannot be restructured, or the one lock of
+  point 4's last check is contended in them.
 - **C26:** the specification gate of C25 shows a restore discriminator.
   Then clean chunks persist under point 4. Not met (5.7).
 - **C27:** M2a measurements show the filesystem-as-index layout or the
@@ -1236,7 +1268,7 @@ This specification's own choices are reopened if:
 | I3 | DOCUMENTATION | OpenAFS Administration Guide, "Dumping and Restoring Volumes" (HDRWQ240), section "About Restoring Volumes", register of editions row E11. A lead only | 5.1.1, 5.7 |
 | I4 | DOCUMENTATION | J. Altman, "AFS Dump Stream Format", last updated 4 August 2024, AFS Assigned Numbers Registry, register of editions row E55: "Summary", "Volume ID", "Volume Name", "Volume IDs", "Volume Timestamps", "Volume Next Uniquifier", "Full vs Incremental Volume dumps", "Vnode Data Version". A lead only | 5.1.1, 5.7 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[ADR-008]` and `[DES-057]`, re-read on 2026-11-21 (section 12.2) | 12.2 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C6, C11, C16, C18, C20, C21, C24, C25, C26, C27, C28, C29, C33, C37, C40 ([part 1](../adr/0004-architecture-1-core.md)); O13, O42, O45, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N27, N38, N39 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C6, C11, C16, C18, C20, C21, C24, C25, C26, C27, C28, C29, C33, C37, C39, C40 ([part 1](../adr/0004-architecture-1-core.md)); O13, O42, O45, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N27, N38, N39 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 8, 9 |
 | D3 | DECISION | [vl-fs-read.md](vl-fs-read.md): 5.1.3, 5.1.4, 5.2, 5.4, 5.9 and section 7; the callback specification (#66): 5.2 and 5.6, points 1 to 7 and 11 | 2, 4, 5, 8 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1, 2 and 15 | 6, 7, 10, 12 |
@@ -1394,10 +1426,10 @@ was found and is raised as section 13, Q3.
   confirms it, so the sharing can last as long as the record. Closing it
   needs an
   interface vl-fs-read.md does not define: which site of which entry a
-  file-service call was sent to, named as that entry names it, and
-  whether that entry is the context's own observation rather than
-  another context's, if the location cache is shared. Blocks: nothing in
-  M2a (C20); the authenticated cache of M2b. Recommendation: define that
+  file-service call was sent to, named as that entry names it. The entry
+  is the context's own observation: a kept location entry belongs to the
+  context and generation that fetched it (vl-fs-read.md, 5.6, point 3).
+  Blocks: nothing in M2a (C20); the authenticated cache of M2b. Recommendation: define that
   attribution in vl-fs-read.md (a site named in the entry's own form,
   with the entry's provenance), then compare it here as T2.
 
