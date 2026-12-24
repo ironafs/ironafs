@@ -33,7 +33,8 @@ mod abi;
 
 use core::ffi::{c_int, c_void};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io;
+use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 
@@ -378,10 +379,10 @@ fn adopt(descriptor: c_int) -> OwnedFd {
 /// the groups to join).
 fn bind_to(socket: BorrowedFd<'_>, local: &sockaddr_nl) -> io::Result<()> {
     let descriptor: c_int = socket.as_raw_fd();
-    let address: *const sockaddr = (&raw const *local).cast();
+    let pointer: *const sockaddr = (&raw const *local).cast();
     #[expect(unsafe_code, reason = "linux-rtnetlink")]
     // SAFETY: `bind(2)` reads `addrlen` bytes at `addr`, here one `struct
-    // sockaddr_nl` (`netlink(7)`), and writes nothing of ours. `address`
+    // sockaddr_nl` (`netlink(7)`), and writes nothing of ours. `pointer`
     // points to `local`, borrowed from the caller's zero-padded local for
     // the call, and `NAME_LENGTH` is its size, so the call reads only
     // memory it may read, and nothing keeps the pointer afterwards. The
@@ -390,7 +391,7 @@ fn bind_to(socket: BorrowedFd<'_>, local: &sockaddr_nl) -> io::Result<()> {
     // the call. A failure is -1 and errno, never undefined behaviour. The
     // call shares no state with other threads. The declaration is in
     // `abi`, proved by the ABI check.
-    let status = unsafe { abi::bind(descriptor, address, NAME_LENGTH) };
+    let status = unsafe { abi::bind(descriptor, pointer, NAME_LENGTH) };
     if status != 0 {
         // At once, with no call in between, on the thread that made it.
         return Err(abi::last_error());
@@ -405,11 +406,11 @@ fn send_to(socket: BorrowedFd<'_>, request: &[u8]) -> io::Result<usize> {
     let buffer: *const c_void = request.as_ptr().cast();
     let length: usize = request.len();
     let kernel: sockaddr_nl = KERNEL;
-    let address: *const sockaddr = (&raw const kernel).cast();
+    let pointer: *const sockaddr = (&raw const kernel).cast();
     #[expect(unsafe_code, reason = "linux-rtnetlink")]
     // SAFETY: `sendto(2)` reads `len` bytes at `buf` and `addrlen` bytes
     // at `dest_addr`, and writes nothing of ours. `buffer` and `length`
-    // are the caller's slice, borrowed for the call; `address` points to
+    // are the caller's slice, borrowed for the call; `pointer` points to
     // `kernel`, this function's local copy of `KERNEL`, the `struct
     // sockaddr_nl` naming the kernel (port id 0, no groups), and
     // `NAME_LENGTH` is its size; so the call
@@ -425,7 +426,7 @@ fn send_to(socket: BorrowedFd<'_>, request: &[u8]) -> io::Result<usize> {
             buffer,
             length,
             MSG_DONTWAIT,
-            address,
+            pointer,
             NAME_LENGTH,
         )
     };
