@@ -424,14 +424,10 @@ impl Gitleaks<'_> {
         }
     }
 
-    /// Scans `texts` together, and each alone only if that finds something:
-    /// to name the place, and to leave out what the parents hold and what
-    /// only the joining made.
+    /// Scans each of `texts` alone, since a rule that reads across the end of
+    /// one could pass over a secret at the start of the next. A secret that a
+    /// parent holds is left out.
     fn scan_texts(&self, texts: &[Text]) -> Result<(), Error> {
-        let contents: Vec<_> = texts.iter().map(|text| text.contents.as_str()).collect();
-        if self.secrets(&contents.join("\n"))?.is_empty() {
-            return Ok(());
-        }
         let mut places = Vec::new();
         for text in texts {
             let mut secrets = self.secrets(&text.contents)?;

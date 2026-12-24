@@ -384,6 +384,18 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     fs::write(path, contents).map_err(Error::path_io("write fixture file", path))
 }
 
+/// Makes a planted script runnable.
+///
+/// # Errors
+///
+/// Returns an error naming the path if its mode cannot be set.
+#[cfg(unix)]
+pub(crate) fn executable(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .map_err(Error::path_io("make runnable", path))
+}
+
 /// A fresh, empty directory for one check's self-test fixtures, private to
 /// this process.
 ///

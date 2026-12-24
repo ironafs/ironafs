@@ -180,7 +180,6 @@ fn fields_give_no_other_field_of_the_report() {
 #[cfg(unix)]
 mod planted {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
     use super::refusal;
@@ -363,7 +362,7 @@ exit 3
 
     fn script(path: &Path, text: &str) {
         write_file(path, text).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture::executable(path).unwrap();
     }
 
     fn clean(commits: usize) -> String {
@@ -778,6 +777,22 @@ exit 3
     }
 
     #[test]
+    fn scan_gives_gitleaks_each_text_alone() {
+        let planted = Planted::new("prepush-alone");
+        script(
+            &planted.gitleaks,
+            &STAND_IN.replace(
+                "  found=",
+                "  grep -q 'the first.*the second' \"$0.read\" && exit 1\n\
+                 \x20 grep -q 'the second.*the first' \"$0.read\" && exit 1\n  found=",
+            ),
+        );
+        planted.commit("a.txt", "a\n", "the first");
+        planted.commit("b.txt", "b\n", "the second");
+        assert_eq!(planted.push(&["origin", "main"]).unwrap(), clean(2));
+    }
+
+    #[test]
     fn scan_then_check_runs_the_checks_only_after_a_clean_scan() {
         let planted = Planted::new("prepush-then-check");
         let clean_update = new_ref(&planted.id("HEAD"));
@@ -952,6 +967,20 @@ exit 3
         assert_eq!(
             refusal(result),
             in_the(&format!("changes merge commit {id} makes to \"a.txt\""))
+        );
+        // A file that ends in a key word does not hide the next file's secret.
+        let parents = ["one", "two"].map(|parent| {
+            planted.git(&["checkout", "-q", "-f", "--detach", "main"]);
+            planted.commit("a.txt", parent, "parent")
+        });
+        write_file(&planted.work.join("a.txt"), "api_key:\n").unwrap();
+        let assigned = ["ACCESS_TOKEN", "\"k3Jx9QmW2vRt7LzP5nYb8HdC\"\n"].join(" = ");
+        write_file(&planted.work.join("b.txt"), &assigned).unwrap();
+        planted.git(&["add", "a.txt", "b.txt"]);
+        let (id, result) = planted.scan_merge(&[&parents[0], &parents[1]]);
+        assert_eq!(
+            refusal(result),
+            in_the(&format!("changes merge commit {id} makes to \"b.txt\""))
         );
         let held = format!("%PDF-1.7\n{key}");
         let (_, result) = planted.scan_merged_file(&[&held, "b\n"], &format!("{held}b\n"));
