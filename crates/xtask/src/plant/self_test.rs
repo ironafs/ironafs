@@ -401,6 +401,7 @@ fn planted_repository(scratch: &Path) -> Result<PathBuf, Error> {
         "guarded = { path = \"../guarded\", features = [\"wide\"] }",
     );
     fixture.file(USER, "src/lib.rs", Some(USER_SOURCE));
+    fixture.root_file(".config/nextest.toml", NEXTEST);
     let root = fixture
         .load(
             &scratch.join("fixture"),
@@ -411,7 +412,6 @@ fn planted_repository(scratch: &Path) -> Result<PathBuf, Error> {
     let root = root
         .canonicalize()
         .map_err(Error::path_io("locate fixture", &root))?;
-    write_file(&root.join(".config/nextest.toml"), NEXTEST)?;
     git(&root, &["init", "-q"])?;
     // Tracked, so that no ignore rule of the user's own hides a file.
     git(&root, &["add", "-f", "--", "."])?;
