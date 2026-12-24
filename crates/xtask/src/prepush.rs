@@ -106,8 +106,9 @@ const ADVICE: &str = "take each secret out of the commits, and first revoke one 
 ///
 /// # Errors
 ///
-/// Returns an error if the input is malformed, gitleaks finds a secret or
-/// is not shown to have read everything, or a local check fails.
+/// Returns an error if the input is malformed, gitleaks finds a secret, the
+/// scan is seen to be incomplete (the module text names what is not seen),
+/// or a local check fails.
 pub(super) fn run(input: &mut impl Read, output: &mut impl Write) -> Result<(), Error> {
     let gitleaks = Gitleaks {
         program: Path::new("gitleaks"),

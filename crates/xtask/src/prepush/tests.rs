@@ -186,7 +186,7 @@ mod planted {
     use super::refusal;
     use crate::Error;
     use crate::fixture::{self, git, write_file};
-    use crate::fuzz::git_in;
+    use crate::fuzz::{REPOSITORY_ENV, git_in};
     use crate::prepush::{ADVICE, Gitleaks, LOG, made_up_secret, scan_then_check};
     use crate::repository::git_text;
 
@@ -204,7 +204,10 @@ for arg; do
   --redact=100) redacted=yes ;;
   esac
 done
-[ "$all" ] && [ "$GITLEAKS_CONFIG_TOML" ] || exit 1
+[ "$all" ] && [ "$GITLEAKS_CONFIG_TOML" = '[extend]
+useDefault = true
+' ] || exit 1
+[ "$GITLEAKS_CONFIG$GIT_DIR$GIT_WORK_TREE$GIT_INDEX_FILE$GIT_COMMON_DIR" ] && exit 1
 case $1 in
 git)
   [ "$redacted" ] || exit 1
@@ -721,9 +724,10 @@ exit 3
     }
 
     /// The test runs itself again as a process of its own, since what Git
-    /// writes to an inherited standard error passes by this one.
+    /// writes to an inherited standard error passes by this one, and to give
+    /// the scan an environment that names another repository and other rules.
     #[test]
-    fn scan_never_shows_what_git_says() {
+    fn scan_shows_nothing_of_git_and_takes_no_caller_settings() {
         const CHILD: &str = "IRONAFS_PREPUSH_TEST_CHILD";
         const MARKER: &str = "https://example.invalid/planted-marker";
         let absent = "1".repeat(40);
@@ -731,8 +735,12 @@ exit 3
             let planted = Planted::new("prepush-git-message");
             let attributes = planted.work.join(".git/info/attributes");
             write_file(&attributes, &format!("*.txt {MARKER}\n")).unwrap();
-            // Git does quote the line, and succeeds.
-            let log = git_in(&planted.work).args(["log", "-p"]).output().unwrap();
+            // Git does quote the line, and succeeds. `--root` as in the scan:
+            // the one commit has no parent.
+            let log = git_in(&planted.work)
+                .args(["log", "-p", "--root"])
+                .output()
+                .unwrap();
             assert!(log.status.success(), "{log:?}");
             let message = String::from_utf8_lossy(&log.stderr);
             assert!(message.contains(MARKER), "{message}");
@@ -754,17 +762,18 @@ exit 3
         let ran = crate::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "prepush::tests::planted::scan_never_shows_what_git_says",
+                "prepush::tests::planted::scan_shows_nothing_of_git_and_takes_no_caller_settings",
             ])
             .env(CHILD, "1")
+            .envs(REPOSITORY_ENV.map(|name| (name, "elsewhere")))
+            .env("GITLEAKS_CONFIG", "elsewhere.toml")
+            .env("GITLEAKS_CONFIG_TOML", "title = \"no rules\"")
             .output()
             .unwrap();
         let shown = String::from_utf8_lossy(&ran.stdout);
         assert!(ran.status.success(), "{shown}");
         assert!(shown.contains("1 passed"), "{shown}");
-        let message = String::from_utf8_lossy(&ran.stderr);
-        assert!(!message.contains(MARKER), "{message}");
-        assert!(!message.contains(&absent), "{message}");
+        assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
     }
 
     #[test]
