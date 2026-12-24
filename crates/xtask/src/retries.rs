@@ -14,11 +14,12 @@
 //!   forms (`zero_follows`), and the options and variables that name
 //!   another nextest configuration, or set retries, may not appear.
 //!
-//! Git lists these files: the tracked ones, and the untracked ones it does
-//! not ignore. The check reads each as it is in the working tree and
-//! refuses a symbolic link among them. A cargo configuration may not
-//! include another file. If a file cannot be read, the check has no result,
-//! unless the others already show a violation.
+//! The check opens the first by its name. Git lists the others: the tracked
+//! ones, and the untracked ones it does not ignore. Each is read as it is
+//! in the working tree, and a symbolic link among them is refused. A cargo
+//! configuration may not include another file. If a file cannot be read, or
+//! there is none below `.github` or the xtask package, the check has no
+//! result, unless another file shows a violation.
 //!
 //! The files are matched as text, comments included, so a harmless
 //! spelling can be refused; the message says what to write. The check
@@ -159,13 +160,12 @@ fn include_violations(file: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `path` is `dir` or below it. Names are compared without regard
-/// to case here and in `is_cargo_config`, as some file systems do.
-fn within(path: &str, dir: &str) -> bool {
+/// Whether `path` is below `dir`, and not `dir` itself. Names are compared
+/// without regard to case, here and for the other inputs, as some file
+/// systems do.
+fn below(path: &str, dir: &str) -> bool {
     path.split_at_checked(dir.len())
-        .is_some_and(|(start, rest)| {
-            start.eq_ignore_ascii_case(dir) && (rest.is_empty() || rest.starts_with('/'))
-        })
+        .is_some_and(|(start, rest)| start.eq_ignore_ascii_case(dir) && rest.starts_with('/'))
 }
 
 /// Whether cargo run in some directory would read `path` as configuration.
@@ -185,13 +185,14 @@ fn is_cargo_dir(path: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case(".cargo"))
 }
 
-/// Whether the check reads the listed `path`. Git lists a `.cargo` itself
-/// when it is a file, a link or a nested repository, the last with a `/`
-/// at the end if untracked; `repository` refuses the link and the nested
-/// repository.
+/// Whether the check reads the listed `path`. Git lists one of the
+/// directories itself when it is a file, a link or a nested repository, the
+/// last with a `/` at the end if untracked; `repository` refuses the link
+/// and the nested repository.
 fn is_input(path: &str) -> bool {
-    within(path, GITHUB)
-        || within(path, XTASK)
+    [GITHUB, XTASK]
+        .iter()
+        .any(|dir| path.eq_ignore_ascii_case(dir) || below(path, dir))
         || is_cargo_config(path)
         || is_cargo_dir(path.trim_end_matches('/'))
 }
@@ -220,21 +221,18 @@ fn read(root: &Path, path: &str) -> Result<String, Error> {
 ///
 /// # Errors
 ///
-/// Returns every violation, followed by the files that could not be read;
-/// [`Error::Unverified`] if there is only the latter, or no file under
-/// `.github/` or in the xtask package; or why git could not list the files.
+/// Returns every violation, followed by what could not be read: a file, or
+/// `.github` or the xtask package if no file is below it. Returns
+/// [`Error::Unverified`] if there is only the latter, or why git could not
+/// list the files.
 fn check(root: &Path) -> Result<usize, Error> {
     let (paths, _) = repository::working_paths(CHECK, root, is_input)?;
-    for dir in [GITHUB, XTASK] {
-        if !paths.iter().any(|path| within(path, dir)) {
-            return Err(Error::unverified(
-                CHECK,
-                &[format!("{dir}: no file to read")],
-            ));
-        }
-    }
     let mut violations = Vec::new();
-    let mut unread = Vec::new();
+    let mut unread: Vec<_> = [GITHUB, XTASK]
+        .iter()
+        .filter(|dir| !paths.iter().any(|path| below(path, dir)))
+        .map(|dir| format!("{dir}/: no file to read"))
+        .collect();
     for path in iter::once(PROFILES).chain(paths.iter().map(String::as_str)) {
         match read(root, path) {
             Ok(text) if path == PROFILES => violations.extend(profile_violations(&text)),
@@ -269,12 +267,23 @@ fn check(root: &Path) -> Result<usize, Error> {
 ///
 /// # Errors
 ///
-/// As [`run_at`]; from the self-test, the case that failed.
+/// As [`run_at`], or as [`self_test::run`]. Either gives
+/// [`Error::Unverified`] if it could not start; failing to remove the
+/// self-test's directory afterwards is an error of its own.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    if self_test {
-        return repository::with_scratch(CHECK, |_, scratch| self_test::run(scratch, output));
+    if !self_test {
+        return run_at(&repository::root().map_err(could_not_run)?, output);
     }
-    run_at(&repository::root().map_err(could_not_run)?, output)
+    let mut started = false;
+    let result = repository::with_scratch(CHECK, |_, scratch| {
+        started = true;
+        self_test::run(scratch, output)
+    });
+    if started {
+        result
+    } else {
+        result.map_err(could_not_run)
+    }
 }
 
 /// Checks the repository at `root`, a canonical path, and reports a pass.
@@ -293,10 +302,10 @@ fn run_at(root: &Path, output: &mut impl Write) -> Result<(), Error> {
 }
 
 /// `error` as the reason the check verified nothing, unless it says already
-/// what the check found.
+/// what the check or its self-test found.
 fn could_not_run(error: Error) -> Error {
     match error {
-        Error::Rules { .. } | Error::Unverified { .. } => error,
+        Error::Rules { .. } | Error::SelfTest { .. } | Error::Unverified { .. } => error,
         other => Error::unverified(CHECK, &[other]),
     }
 }

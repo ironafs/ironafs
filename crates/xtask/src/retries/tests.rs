@@ -7,8 +7,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::self_test::{CONFIG_OPTION, OPTION, VARIABLE, refused};
-use super::{check, command_violations, include_violations, profile_violations, run_at};
+use super::self_test::{self, CONFIG_OPTION, OPTION, VARIABLE, refused};
+use super::{
+    below, check, command_violations, include_violations, profile_violations, run, run_at,
+};
 use crate::Error;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
 
@@ -191,6 +193,42 @@ fn include_violations_catch_an_include_and_an_unreadable_line() {
     );
 }
 
+#[test]
+fn below_holds_for_what_a_directory_contains_in_any_case_and_for_nothing_else() {
+    for (dir, inside, outside) in [
+        (
+            ".github",
+            [
+                ".github/ci.yml",
+                ".github/workflows/ci.yml",
+                ".GitHub/ci.yml",
+            ],
+            [".github", ".GITHUB", ".github2/ci.yml", "a/.github/ci.yml"],
+        ),
+        (
+            "crates/xtask",
+            [
+                "crates/xtask/a.rs",
+                "crates/xtask/src/a.rs",
+                "Crates/XTask/a.rs",
+            ],
+            [
+                "crates/xtask",
+                "crates/XTASK",
+                "crates/xtask2/a.rs",
+                "crates",
+            ],
+        ),
+    ] {
+        for path in inside {
+            assert!(below(path, dir), "{path}");
+        }
+        for path in outside {
+            assert!(!below(path, dir), "{path}");
+        }
+    }
+}
+
 /// A new repository for one test, with an empty file in each place the
 /// check cannot do without. Git ignores nothing there but what the test
 /// says, whatever the user's own settings ignore.
@@ -317,7 +355,10 @@ fn check_refuses_a_link_in_each_place_it_reads() {
     std::os::unix::fs::symlink("tools/github", root.join(".github")).unwrap();
     assert_eq!(
         found(&root),
-        [".github: expected a regular repository file"]
+        [
+            ".github: expected a regular repository file",
+            ".github/: no file to read"
+        ]
     );
     remove_dir(&root).unwrap();
 }
@@ -345,12 +386,29 @@ fn check_verifies_nothing_without_a_place_it_must_read() {
     let root = repository("retries-missing");
     assert_eq!(check(&root).unwrap(), 3);
     for (file, expected) in [
-        ("crates/xtask/src/check.rs", "crates/xtask: no file to read"),
-        (".github/ci.yml", ".github: no file to read"),
+        (
+            "crates/xtask/src/check.rs",
+            "crates/xtask/: no file to read",
+        ),
+        (".github/ci.yml", ".github/: no file to read"),
     ] {
         fs::remove_file(root.join(file)).unwrap();
         assert_eq!(unverified(&root), [expected]);
         write_file(&root.join(file), "").unwrap();
+    }
+    remove_dir(&root).unwrap();
+}
+
+#[test]
+fn check_verifies_nothing_if_a_file_stands_for_a_directory_it_must_read() {
+    let root = repository("retries-file-for-directory");
+    for (dir, inside) in [(".github", "ci.yml"), ("crates/xtask", "src/check.rs")] {
+        let path = root.join(dir);
+        fs::remove_dir_all(&path).unwrap();
+        fs::write(&path, "").unwrap();
+        assert_eq!(unverified(&root), [format!("{dir}/: no file to read")]);
+        fs::remove_file(&path).unwrap();
+        write_file(&path.join(inside), "").unwrap();
     }
     remove_dir(&root).unwrap();
 }
@@ -394,4 +452,36 @@ fn run_at_fails_with_status_1_if_only_the_report_cannot_be_written() {
     );
     assert_eq!(error.exit_code(), 1);
     remove_dir(&root).unwrap();
+}
+
+#[test]
+fn self_test_verifies_nothing_if_it_cannot_plant_a_case() {
+    let root = test_dir("retries-no-scratch").unwrap();
+    let file = root.join("file");
+    fs::write(&file, "").unwrap();
+    let error = self_test::run(&file, &mut Vec::new()).unwrap_err();
+    assert!(
+        matches!(&error, Error::Unverified { reasons, .. }
+            if matches!(reasons.as_slice(), [only] if only.starts_with("create fixture directory at "))),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 2);
+    remove_dir(&root).unwrap();
+}
+
+#[test]
+fn self_test_fails_with_status_1_if_only_its_report_cannot_be_written() {
+    let mut full: &mut [u8] = &mut [];
+    let error = run(true, &mut full).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            Error::Io {
+                operation: "report check-retries self-test",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 1);
 }

@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::{CHECK, check};
+use super::{CHECK, check, could_not_run};
 use crate::fixture::{git, write_file};
 use crate::{Command, Error};
 
@@ -207,28 +207,44 @@ fn exits() -> [Exit; 5] {
     ]
 }
 
-/// Takes one step in the repository at `root`, and runs this executable's
-/// `check-retries` there, as a user would.
+/// Takes one step in the repository at `root`, and runs `check-retries`
+/// there.
 ///
 /// # Errors
 ///
-/// Returns a self-test failure if the exit status or the text is another.
+/// As [`ends`], or why the file could not be changed.
 fn exit_status(root: &Path, (name, file, text, status, says): &Exit) -> Result<(), Error> {
     let path = root.join(file);
     match text {
         Some(text) => write_file(&path, text)?,
         None => fs::remove_file(&path).map_err(Error::path_io("remove fixture file", &path))?,
     }
+    ends(root, &[CHECK], name, *status, says)
+}
+
+/// Runs this executable with `arguments` in `dir`, as a user would.
+///
+/// # Errors
+///
+/// Returns a self-test failure of the case `name` if the exit status is not
+/// `status` or the output lacks `says`, or why it could not be run.
+fn ends(
+    dir: &Path,
+    arguments: &[&str],
+    name: &'static str,
+    status: i32,
+    says: &str,
+) -> Result<(), Error> {
     let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
     let output = Command::new(executable)
-        .arg(CHECK)
-        .current_dir(root)
+        .args(arguments)
+        .current_dir(dir)
         .stdin(Stdio::null())
         .output()
         .map_err(Error::io("run xtask check-retries"))?;
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
-    if output.status.code() != Some(*status) || !text.contains(says) {
+    if output.status.code() != Some(status) || !text.contains(says) {
         let found = vec![output.status.to_string(), text];
         return Err(Error::self_test(CHECK, name, found));
     }
@@ -239,15 +255,16 @@ fn exit_status(root: &Path, (name, file, text, status, says): &Exit) -> Result<(
 ///
 /// # Errors
 ///
-/// Returns the first case that did not end as planted, or why the
-/// fixtures could not be written.
+/// Returns the first case that did not end as planted,
+/// [`Error::Unverified`] if a case could not be set up or run, or why the
+/// report could not be written.
 pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let mut report = |line: String| {
         writeln!(output, "{line}").map_err(Error::io("report check-retries self-test"))
     };
     let clean = clean();
     let case = "a tree without retries";
-    let found = check_planted(&clean, &dir.join("clean"))?;
+    let found = check_planted(&clean, &dir.join("clean")).map_err(could_not_run)?;
     if !found.is_empty() {
         return Err(Error::self_test(CHECK, case, found));
     }
@@ -261,7 +278,8 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
                 *text = text.replacen(from, to, 1);
             }
         }
-        let found = check_planted(&planted, &dir.join(format!("case-{index}")))?;
+        let found =
+            check_planted(&planted, &dir.join(format!("case-{index}"))).map_err(could_not_run)?;
         if found != [expected.as_str()] {
             return Err(Error::self_test(CHECK, name, found));
         }
@@ -269,11 +287,20 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     }
 
     let root = dir.join("exit");
-    plant(&clean, &root)?;
+    plant(&clean, &root).map_err(could_not_run)?;
     for exit in &exits() {
-        exit_status(&root, exit)?;
+        exit_status(&root, exit).map_err(could_not_run)?;
         report(format!("passed: {}: exit status {}", exit.0, exit.3))?;
     }
+
+    // Git stops at a `.git` file that leads nowhere, so it finds no
+    // repository here, nor the one around this directory.
+    let outside = dir.join("outside");
+    write_file(&outside.join(".git"), "gitdir: missing\n").map_err(could_not_run)?;
+    let case = "the self-test outside a repository";
+    let says = "xtask: check-retries verified nothing, for 1 reasons:\n  git failed with ";
+    ends(&outside, &[CHECK, "--self-test"], case, 2, says).map_err(could_not_run)?;
+    report(format!("passed: {case}: exit status 2"))?;
     report(format!(
         "{CHECK} --self-test: the clean tree passed and {} planted cases failed as planted",
         cases.len()
