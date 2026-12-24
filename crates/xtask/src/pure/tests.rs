@@ -476,14 +476,15 @@ fn config_files_look_through_a_linked_cargo_directory() {
 
     assert_eq!(found, [root.join(".cargo/config.toml")]);
 
-    // A link to nothing holds no configuration. One to itself cannot be
-    // read, which is an error.
+    // A link to nothing and a file hold no configuration. A link to itself
+    // cannot be read, which is an error.
+    let none: [PathBuf; 0] = [];
     fs::remove_file(root.join(".cargo")).unwrap();
     std::os::unix::fs::symlink("missing", root.join(".cargo")).unwrap();
-    assert_eq!(
-        config_files(&root, &root.join("target")).unwrap(),
-        [] as [PathBuf; 0]
-    );
+    assert_eq!(config_files(&root, &root.join("target")).unwrap(), none);
+    fs::remove_file(root.join(".cargo")).unwrap();
+    fs::write(root.join(".cargo"), "").unwrap();
+    assert_eq!(config_files(&root, &root.join("target")).unwrap(), none);
     fs::remove_file(root.join(".cargo")).unwrap();
     std::os::unix::fs::symlink(".cargo", root.join(".cargo")).unwrap();
     let found = config_files(&root, &root.join("target"));

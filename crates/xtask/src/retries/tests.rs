@@ -28,6 +28,7 @@ fn retries_check_fails_on_nonzero_retries() {
         "retries = +0",
         "retries = \"0\"",
         "retries = '0' # 0",
+        "\"retries\" = 0",
     ] {
         assert_eq!(
             profile_violations(&format!("# profiles\n  {line}\n")),

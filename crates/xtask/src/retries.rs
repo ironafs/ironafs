@@ -20,9 +20,11 @@
 //! These files are matched as text, comments included, so a harmless
 //! spelling can be refused; the message says what to write. The check
 //! cannot see a name that a command puts together from parts or spells
-//! with escapes, or that a UTF-16 file without a byte order mark holds.
-//! Nor does it read a script elsewhere that a command runs, a file that
-//! cargo's `--config <file>` names, or settings outside the repository.
+//! with escapes, or that a UTF-16 file without a byte order mark holds. It
+//! runs nothing, so it cannot see code that changes or drops an accepted 0
+//! before nextest gets it. Nor does it read a script elsewhere that a
+//! command runs, a file that cargo's `--config <file>` names, or settings
+//! outside the repository.
 
 mod self_test;
 
@@ -31,7 +33,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crate::bans::Violation;
-use crate::bans::cargo_env::{self, Token, keys, tokens};
+use crate::bans::cargo_env::{self, keys, tokens};
 use crate::seams::display_path;
 use crate::{Error, metadata, pure, rust_source};
 
@@ -72,15 +74,13 @@ fn profile_violations(text: &str) -> Vec<String> {
             ));
             continue;
         };
-        let plain_zero = matches!(
-            tokens.as_slice(),
-            [Token::Word(_), Token::Punct('='), Token::Word(value)] if value == "0"
-        )
-        // A token does not say whether it was quoted, and "0" is a string.
-        && line
+        // The line's own text, since a token does not say whether it was
+        // quoted, and "0" is a string.
+        let plain_zero = line
             .split('#')
             .next()
-            .is_some_and(|code| code.trim_end().ends_with('0'));
+            .and_then(|code| code.split_once('='))
+            .is_some_and(|(key, value)| key.trim() == "retries" && value.trim() == "0");
         if keys(&tokens).contains(&"retries") && !plain_zero {
             found.push(format!(
                 "{PROFILES}:{number}: expected `retries = 0` on its own line, found `{}`",

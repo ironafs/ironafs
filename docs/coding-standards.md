@@ -241,8 +241,9 @@ number and is marked retired; new rules are appended.
           or `NEXTEST_CONFIG_FILE`. A cargo configuration may not include
           another, and nothing under `.github/` may be a symbolic link.
         - It does not see a name that is assembled from parts, spelled
-          with escapes or held in a UTF-16 file without a byte order mark.
-          Nor does it read a script elsewhere that a command runs, a file
+          with escapes or held in a UTF-16 file without a byte order mark,
+          or code that changes or drops an accepted 0 before nextest gets
+          it. Nor does it read a script elsewhere that a command runs, a file
           that cargo's `--config <file>` names, or settings outside the
           repository.
       - Nextest terminates a test that runs too long, so a deadlock fails

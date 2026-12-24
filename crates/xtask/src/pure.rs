@@ -469,7 +469,12 @@ pub(crate) fn config_files(root: &Path, target_dir: &Path) -> Result<Vec<PathBuf
                 for file in ["config", "config.toml"].map(|name| path.join(name)) {
                     match file.symlink_metadata() {
                         Ok(_) => found.push(file),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        // The second kind: `.cargo` is itself a file.
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                            ) => {}
                         Err(error) => return Err(Error::path_io("read file type", &file)(error)),
                     }
                 }
