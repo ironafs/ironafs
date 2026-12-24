@@ -208,6 +208,19 @@ fn covers_takes_a_rename_in_either_direction_as_the_same_names() {
 }
 
 #[test]
+fn covers_no_name_that_was_not_purged() {
+    let rename_to = |to: &[u8]| {
+        entries(Entries::Rename {
+            from: name(b"a"),
+            to: name(to),
+        })
+    };
+    let one = entries(Entries::Name(name(b"a")));
+    assert!(!one.covers(&entries(Entries::Name(name(b"b")))));
+    assert!(!rename_to(b"b").covers(&rename_to(b"c")));
+}
+
+#[test]
 fn one_name_never_covers_a_rename() {
     let rename = entries(Entries::Rename {
         from: name(b"a"),
