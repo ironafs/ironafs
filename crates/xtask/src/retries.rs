@@ -8,45 +8,47 @@
 //!
 //! - `.config/nextest.toml`, whose `retries` keys may only say
 //!   `retries = 0`, each on a line of its own;
-//! - every file under `.github/`, the cargo configuration files in the
-//!   repository, and xtask's own source, since `cargo xtask check` runs
-//!   nextest. There the retry option must have 0 after it in one of a few
-//!   exact forms (`zero_follows`), and the options and variables that name
+//! - every file under `.github/`, every cargo configuration file, and every
+//!   file of the xtask package, since `cargo xtask check` runs nextest.
+//!   There the retry option must have 0 after it in one of a few exact
+//!   forms (`zero_follows`), and the options and variables that name
 //!   another nextest configuration, or set retries, may not appear.
 //!
-//! A cargo configuration may not include another file, and nothing under
-//! `.github/` may be a symbolic link, since neither would be read.
+//! Git lists these files: the tracked ones, and the untracked ones it does
+//! not ignore. The check reads each as it is in the working tree and
+//! refuses a symbolic link among them. A cargo configuration may not
+//! include another file.
 //!
-//! These files are matched as text, comments included, so a harmless
+//! The files are matched as text, comments included, so a harmless
 //! spelling can be refused; the message says what to write. The check
 //! cannot see a name that a command puts together from parts or spells with
 //! escapes, or that a UTF-16 file without a byte order mark holds. It does
 //! not execute the commands it reads, so it cannot see code that changes or
-//! drops an accepted 0 before nextest gets it. Nor does it read a script
-//! elsewhere that a command runs, a file that cargo's `--config <file>`
-//! names, or settings outside the repository.
+//! drops an accepted 0 before nextest gets it. Nor does it read a file that
+//! git ignores, a repository nested in this one, a script elsewhere that a
+//! command runs, a file that cargo's `--config <file>` names, or settings
+//! outside the repository.
 
 mod self_test;
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::Path;
 
 use crate::bans::Violation;
-use crate::bans::cargo_env::{self, keys, tokens};
-use crate::seams::display_path;
-use crate::{Error, metadata, pure, rust_source};
+use crate::bans::cargo_env::{self, keys, numbered};
+use crate::{Error, repository};
 
 #[cfg(test)]
 mod tests;
 
 const CHECK: &str = "check-retries";
 
-/// Relative to the workspace root: nextest's configuration, GitHub's
-/// directory and xtask's source.
+/// Relative to the repository root: nextest's configuration, GitHub's
+/// directory and the xtask package.
 const PROFILES: &str = ".config/nextest.toml";
 const GITHUB: &str = ".github";
-const XTASK: &str = "crates/xtask/src";
+const XTASK: &str = "crates/xtask";
 
 /// nextest's retry option, and the variables and options that set retries
 /// or name another configuration, each in two parts because the check reads
@@ -64,11 +66,9 @@ const REFUSED: [&str; 4] = [
 /// key is a retry policy. A line the reader cannot decode is refused, as it
 /// could hold such a key.
 fn profile_violations(text: &str) -> Vec<String> {
-    // TOML skips a leading byte order mark; so does this.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut found = Vec::new();
-    for (line, number) in text.lines().zip(1..) {
-        let Some(tokens) = tokens(line) else {
+    for (number, line, tokens) in numbered(text) {
+        let Some(tokens) = tokens else {
             found.push(format!(
                 "{PROFILES}:{number}: cannot read this line, so it could set retries"
             ));
@@ -91,16 +91,20 @@ fn profile_violations(text: &str) -> Vec<String> {
     found
 }
 
-/// Whether `rest`, the text after the retry option, gives it 0 in one of
-/// the accepted forms: ` 0` or `=0`, then white space or the end of the
-/// text, or `"0"` as the next string of a list, then `,` or `]`.
-fn zero_follows(rest: &str) -> bool {
+/// Whether the retry option between `before` and `rest` has 0 in one of the
+/// accepted forms: ` 0` or `=0`, then white space or the end of the text,
+/// or, with the option a whole string of a list, `"0"` as the next string,
+/// then `,` or `]`.
+fn zero_follows(before: &str, rest: &str) -> bool {
     if let Some(after) = rest.strip_prefix([' ', '=']) {
         return after.strip_prefix('0').is_some_and(|end| {
             end.is_empty() || end.starts_with(|c: char| c.is_ascii_whitespace())
         });
     }
-    rest.strip_prefix("\",")
+    before
+        .ends_with('"')
+        .then_some(rest)
+        .and_then(|rest| rest.strip_prefix("\","))
         .and_then(|next| next.trim_ascii_start().strip_prefix("\"0\""))
         .is_some_and(|end| end.trim_ascii_start().starts_with([',', ']']))
 }
@@ -112,8 +116,9 @@ fn command_violations(file: &str, text: &str) -> Vec<String> {
     let line_at = |at: usize| text.bytes().take(at).filter(|&byte| byte == b'\n').count() + 1;
     let mut found = Vec::new();
     for (at, _) in text.match_indices(OPTION) {
+        let before = text.get(..at).unwrap_or_default();
         let rest = text.get(at + OPTION.len()..).unwrap_or_default();
-        if !zero_follows(rest) {
+        if !zero_follows(before, rest) {
             found.push(format!(
                 "{file}:{}: write `{OPTION} 0` with a space after it, or `\"{OPTION}\", \"0\"` \
                  in a list; found `{OPTION}{}`",
@@ -152,48 +157,85 @@ fn include_violations(file: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Reads every place under `root` that can set retries. Returns the
-/// violations and the number of files read.
+/// Whether `path` is `dir` or below it. Names are compared without regard
+/// to case here and in `is_cargo_config`, as some file systems do.
+fn within(path: &str, dir: &str) -> bool {
+    path.split_at_checked(dir.len())
+        .is_some_and(|(start, rest)| {
+            start.eq_ignore_ascii_case(dir) && (rest.is_empty() || rest.starts_with('/'))
+        })
+}
+
+/// Whether cargo run in some directory would read `path` as configuration.
+fn is_cargo_config(path: &str) -> bool {
+    path.rsplit_once('/').is_some_and(|(dir, name)| {
+        is_cargo_dir(dir)
+            && cargo_env::NAMES
+                .iter()
+                .any(|known| name.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Whether the last name of `path` is `.cargo`.
+fn is_cargo_dir(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case(".cargo"))
+}
+
+/// Whether the check reads the listed `path`. Git lists a `.cargo` itself
+/// when it is a file, a link or a nested repository, the last with a `/`
+/// at the end if untracked; `repository` refuses the link and the nested
+/// repository.
+fn is_input(path: &str) -> bool {
+    within(path, GITHUB)
+        || within(path, XTASK)
+        || is_cargo_config(path)
+        || is_cargo_dir(path.trim_end_matches('/'))
+}
+
+/// The text of the file at `path`. Every name looked for is ASCII, so a
+/// file that is not UTF-8 is still searched, but UTF-16 would hide them.
 ///
 /// # Errors
 ///
-/// Returns an error if a file or directory is missing or cannot be read, or
-/// if a file starts with a UTF-16 byte order mark.
-fn check(root: &Path, target_dir: &Path) -> Result<(Vec<String>, usize), Error> {
-    // Every name looked for is ASCII, so a file that is not UTF-8 is still
-    // searched, but UTF-16 would hide the names.
-    let read = |file: &Path| {
-        fs::read(file)
-            .and_then(|bytes| {
-                if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "it is UTF-16, which this check does not read; save it as UTF-8",
-                    ));
-                }
-                Ok(String::from_utf8_lossy(&bytes).into_owned())
-            })
-            .map_err(Error::path_io("read file", file))
-    };
-    let shown = |file: &Path| display_path(file.strip_prefix(root).unwrap_or(file));
-    let mut violations = profile_violations(&read(&root.join(PROFILES))?);
-    let (mut files, links) = pure::package_files(&root.join(GITHUB), target_dir)?;
-    violations.extend(links.iter().map(|link| {
-        format!(
-            "{}: a symbolic link, which this check does not follow",
-            shown(link)
-        )
-    }));
-    let configs = pure::config_files(root, target_dir)?;
-    for file in &configs {
-        violations.extend(include_violations(&shown(file), &read(file)?));
+/// Returns an error if `path` is missing, is no regular file, cannot be
+/// read or starts with a UTF-16 byte order mark.
+fn read(root: &Path, path: &str) -> Result<String, Error> {
+    let file = repository::working_file(CHECK, root, path)?;
+    let bytes = fs::read(&file).map_err(Error::path_io("read file", &file))?;
+    if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+        return Err(Error::rule(
+            CHECK,
+            format!("{path}: UTF-16, which this check does not read; save it as UTF-8"),
+        ));
     }
-    files.extend(configs);
-    rust_source::files(&root.join(XTASK), &|_| false, &mut files)?;
-    for file in &files {
-        violations.extend(command_violations(&shown(file), &read(file)?));
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Reads every place in the repository at `root`, a canonical path, that
+/// can set retries. Returns the violations and the number of files read.
+///
+/// # Errors
+///
+/// Returns an error if git cannot list the files, if one cannot be read
+/// (`read`), or if there is none under `.github/` or in the xtask package.
+fn check(root: &Path) -> Result<(Vec<String>, usize), Error> {
+    let (paths, _) = repository::working_paths(CHECK, root, is_input)?;
+    for dir in [GITHUB, XTASK] {
+        if !paths.iter().any(|path| within(path, dir)) {
+            return Err(Error::rule(CHECK, format!("{dir}: no file to read")));
+        }
     }
-    Ok((violations, files.len() + 1))
+    let mut violations = profile_violations(&read(root, PROFILES)?);
+    for path in &paths {
+        let text = read(root, path)?;
+        if is_cargo_config(path) {
+            violations.extend(include_violations(path, &text));
+        }
+        violations.extend(command_violations(path, &text));
+    }
+    Ok((violations, paths.len() + 1))
 }
 
 /// Checks this repository, or with `self_test` proves on planted files that
@@ -203,20 +245,21 @@ fn check(root: &Path, target_dir: &Path) -> Result<(Vec<String>, usize), Error> 
 ///
 /// Returns the violations found, or why the check could not run.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    let workspace = metadata::load(None, &[])?;
-    if self_test {
-        return self_test::run(&workspace.target_dir, output);
-    }
-    let (violations, files) = check(&workspace.root, &workspace.target_dir)?;
-    if !violations.is_empty() {
-        return Err(Error::Rules {
-            check: CHECK,
-            violations,
-        });
-    }
-    writeln!(
-        output,
-        "{CHECK}: {files} files read; no violation of the retry rule found"
-    )
-    .map_err(Error::io("report check-retries"))
+    repository::with_scratch(CHECK, |root, scratch| {
+        if self_test {
+            return self_test::run(scratch, output);
+        }
+        let (violations, files) = check(root)?;
+        if !violations.is_empty() {
+            return Err(Error::Rules {
+                check: CHECK,
+                violations,
+            });
+        }
+        writeln!(
+            output,
+            "{CHECK}: {files} files read; no violation of the retry rule found"
+        )
+        .map_err(Error::io("report check-retries"))
+    })
 }

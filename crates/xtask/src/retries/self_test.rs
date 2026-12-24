@@ -10,7 +10,7 @@ use std::path::Path;
 
 use super::{CHECK, check};
 use crate::Error;
-use crate::fixture::{self, write_file};
+use crate::fixture::{git, write_file};
 
 // The planted spellings are written here again, and not taken from the
 // check, so that a misspelled name there is caught. Each is in two parts
@@ -22,7 +22,9 @@ pub(super) const CONFIG_OPTION: &str = concat!("--config", "-file");
 const PROFILES: &str = ".config/nextest.toml";
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 const CARGO: &str = ".cargo/config.toml";
+const OLD_CARGO: &str = "tools/.cargo/config";
 const SOURCE: &str = "crates/xtask/src/check.rs";
+const SHARED: &str = "crates/xtask/shared.rs";
 
 /// The violation for the option with `rest` after it on its line.
 pub(super) fn refused(file: &str, line: usize, rest: &str) -> String {
@@ -33,7 +35,9 @@ pub(super) fn refused(file: &str, line: usize, rest: &str) -> String {
 }
 
 /// The planted files, each a path and its text, that set no retry.
-fn clean() -> [(&'static str, String); 4] {
+fn clean() -> [(&'static str, String); 6] {
+    let alias = format!("[alias]\nt = [\"nextest\", \"run\", \"{OPTION}\", \"0\"]\n");
+    let source = format!("[\n    \"{OPTION}\",\n    \"0\",\n]\n");
     [
         (
             PROFILES,
@@ -45,11 +49,10 @@ fn clean() -> [(&'static str, String); 4] {
             WORKFLOW,
             format!("run: cargo nextest run {OPTION} 0 --locked\n"),
         ),
-        (
-            CARGO,
-            format!("[alias]\nt = [\"nextest\", \"run\", \"{OPTION}\", \"0\"]\n"),
-        ),
-        (SOURCE, format!("[\n    \"{OPTION}\",\n    \"0\",\n]\n")),
+        (CARGO, alias.clone()),
+        (OLD_CARGO, alias),
+        (SOURCE, source.clone()),
+        (SHARED, source),
     ]
 }
 
@@ -57,7 +60,7 @@ fn clean() -> [(&'static str, String); 4] {
 /// its replacement, and the one violation expected.
 type Case = (&'static str, &'static str, &'static str, String, String);
 
-fn cases() -> [Case; 9] {
+fn cases() -> [Case; 12] {
     [
         (
             "a profile with retries = 1",
@@ -79,6 +82,13 @@ fn cases() -> [Case; 9] {
             " 0 ",
             " 1 ".to_owned(),
             refused(WORKFLOW, 1, " 1 --locked"),
+        ),
+        (
+            "a retry in a workflow comment",
+            WORKFLOW,
+            "run: ",
+            format!("# cargo nextest run {OPTION} 1\nrun: "),
+            refused(WORKFLOW, 1, " 1"),
         ),
         (
             "a workflow environment that sets the variable",
@@ -109,6 +119,13 @@ fn cases() -> [Case; 9] {
             refused(CARGO, 2, "\", \"1\"]"),
         ),
         (
+            "a cargo alias with one retry in a file without an extension",
+            OLD_CARGO,
+            "\"0\"",
+            "\"1\"".to_owned(),
+            refused(OLD_CARGO, 2, "\", \"1\"]"),
+        ),
+        (
             "a cargo configuration that includes another",
             CARGO,
             "[alias]",
@@ -124,20 +141,23 @@ fn cases() -> [Case; 9] {
             "\"1\"".to_owned(),
             refused(SOURCE, 2, "\","),
         ),
+        (
+            "an xtask command with one retry outside src",
+            SHARED,
+            "\"0\"",
+            "\"1\"".to_owned(),
+            refused(SHARED, 2, "\","),
+        ),
     ]
 }
 
-/// Runs the self-test in a fixture directory under `target_dir`.
+/// Runs the self-test in the scratch directory `dir`.
 ///
 /// # Errors
 ///
 /// Returns the first case that did not end as planted, or why the
 /// fixtures could not be written.
-pub(super) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    fixture::with_fresh_dir(target_dir, CHECK, |dir| run_in(dir, output))
-}
-
-fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
+pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let mut report = |line: String| {
         writeln!(output, "{line}").map_err(Error::io("report check-retries self-test"))
     };
@@ -169,10 +189,15 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     ))
 }
 
-/// Writes one case's files under `dir` and runs the check there.
+/// Writes one case's files to a new repository at `dir` and checks it.
 fn check_planted(files: &[(&str, String)], dir: &Path) -> Result<Vec<String>, Error> {
     for (path, text) in files {
         write_file(&dir.join(path), text)?;
     }
-    Ok(check(dir, &dir.join("target"))?.0)
+    git(dir, &["init", "-q"])?;
+    git(dir, &["add", "-f", "-A"])?;
+    let root = dir
+        .canonicalize()
+        .map_err(Error::path_io("locate planted repository", dir))?;
+    Ok(check(&root)?.0)
 }

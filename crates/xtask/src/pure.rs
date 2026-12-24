@@ -434,16 +434,13 @@ pub(crate) fn toolchain_targets(text: &str) -> Result<Vec<String>, Error> {
 }
 
 /// Every cargo configuration file under `root`: `config` or `config.toml`
-/// in a `.cargo` directory, which may be a symbolic link, since cargo
-/// follows it. No other link to a directory is entered. The target
-/// directory, `.git` and nested checkouts (a directory holding its own
-/// `.git`) are not entered; cargo reads a nested checkout's configuration
-/// only when run inside it.
+/// in a `.cargo` directory. The target directory, `.git` and nested
+/// checkouts (a directory holding its own `.git`) are not entered; cargo
+/// reads a nested checkout's configuration only when run inside it.
 ///
 /// # Errors
 ///
-/// Returns an error if a directory cannot be listed, or if a linked
-/// `.cargo` cannot be searched.
+/// Returns an error if a directory cannot be listed.
 pub(crate) fn config_files(root: &Path, target_dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
@@ -464,19 +461,6 @@ pub(crate) fn config_files(root: &Path, target_dir: &Path) -> Result<Vec<PathBuf
                 let nested_checkout = path.join(".git").symlink_metadata().is_ok();
                 if name != ".git" && path != target_dir && !nested_checkout {
                     pending.push(path);
-                }
-            } else if name == ".cargo" {
-                for file in ["config", "config.toml"].map(|name| path.join(name)) {
-                    match file.symlink_metadata() {
-                        Ok(_) => found.push(file),
-                        // The second kind: `.cargo` is itself a file.
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                            ) => {}
-                        Err(error) => return Err(Error::path_io("read file type", &file)(error)),
-                    }
                 }
             } else if (name == "config" || name == "config.toml")
                 && dir.file_name().is_some_and(|parent| parent == ".cargo")

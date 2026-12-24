@@ -464,38 +464,6 @@ fn config_files_skip_the_target_directory_git_and_nested_checkouts() {
     fs::remove_dir_all(&root).unwrap();
 }
 
-#[cfg(unix)]
-#[test]
-fn config_files_look_through_a_linked_cargo_directory() {
-    let root = crate::fixture::test_dir("pure-linked-configs").unwrap();
-    fs::create_dir_all(root.join("tools/settings")).unwrap();
-    fs::write(root.join("tools/settings/config.toml"), "").unwrap();
-    std::os::unix::fs::symlink("tools/settings", root.join(".cargo")).unwrap();
-
-    let found = config_files(&root, &root.join("target")).unwrap();
-
-    assert_eq!(found, [root.join(".cargo/config.toml")]);
-
-    // A link to nothing and a file hold no configuration. A link to itself
-    // cannot be read, which is an error.
-    let none: [PathBuf; 0] = [];
-    fs::remove_file(root.join(".cargo")).unwrap();
-    std::os::unix::fs::symlink("missing", root.join(".cargo")).unwrap();
-    assert_eq!(config_files(&root, &root.join("target")).unwrap(), none);
-    fs::remove_file(root.join(".cargo")).unwrap();
-    fs::write(root.join(".cargo"), "").unwrap();
-    assert_eq!(config_files(&root, &root.join("target")).unwrap(), none);
-    fs::remove_file(root.join(".cargo")).unwrap();
-    std::os::unix::fs::symlink(".cargo", root.join(".cargo")).unwrap();
-    let found = config_files(&root, &root.join("target"));
-    assert!(
-        matches!(&found, Err(crate::Error::PathIo { path, .. })
-            if *path == root.join(".cargo/config")),
-        "{found:?}"
-    );
-    fs::remove_dir_all(&root).unwrap();
-}
-
 fn package(name: &str, member: bool, dependencies: &[&str]) -> Package {
     Package {
         id: name.into(),

@@ -32,7 +32,7 @@ pub(crate) enum Token {
 /// The tokens of one TOML `line`, up to any comment; `None` if a string
 /// in it does not close on the line or cannot be decoded, or it opens a
 /// multi-line string, whose lines `keys` could not tell from keys.
-pub(crate) fn tokens(line: &str) -> Option<Vec<Token>> {
+fn tokens(line: &str) -> Option<Vec<Token>> {
     let mut found = Vec::new();
     let mut rest = line;
     while let Some(c) = rest.chars().next() {
@@ -66,6 +66,16 @@ pub(crate) fn tokens(line: &str) -> Option<Vec<Token>> {
         };
     }
     Some(found)
+}
+
+/// Each line of the TOML `text`: its number, its text and its `tokens`.
+pub(crate) fn numbered(text: &str) -> impl Iterator<Item = (usize, &str, Option<Vec<Token>>)> {
+    // TOML skips a leading byte order mark; so does this.
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .zip(1..)
+        .map(|(line, number)| (number, line, tokens(line)))
 }
 
 /// Each key part `tokens` names: those of a table header (`[a.b]`,
@@ -121,21 +131,19 @@ fn line_of(violation: &Violation) -> usize {
 /// alias named for clippy beside an `[env]` table is refused too, which
 /// costs a rename.
 pub(crate) fn violations(text: &str) -> Vec<Violation> {
-    // TOML skips a leading byte order mark; so does this.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = Vec::new();
     let mut found = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        match tokens(line) {
+    for (number, line, tokens) in numbered(text) {
+        match tokens {
             Some(tokens) => lines.push((
-                index + 1,
+                number,
                 keys(&tokens)
                     .into_iter()
                     .map(str::to_owned)
                     .collect::<Vec<_>>(),
             )),
             None => found.push(Violation::Unreadable {
-                line: index + 1,
+                line: number,
                 text: line.to_owned(),
             }),
         }
@@ -167,7 +175,7 @@ pub(crate) fn violations(text: &str) -> Vec<Violation> {
 
 /// The names cargo looks for in each `.cargo` directory. Cargo prefers
 /// `config` when both are there; both are read.
-const NAMES: [&str; 2] = ["config", "config.toml"];
+pub(crate) const NAMES: [&str; 2] = ["config", "config.toml"];
 
 /// The cargo configuration files cargo run in any of `dirs` would probe:
 /// both names in the `.cargo` directory of each directory and every one

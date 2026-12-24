@@ -226,8 +226,7 @@ pub(super) fn report(
     census.finish(output)
 }
 
-/// `path` with `/` between its parts on every system.
-pub(crate) fn display_path(path: &Path) -> String {
+fn display_path(path: &Path) -> String {
     path.to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/")
 }

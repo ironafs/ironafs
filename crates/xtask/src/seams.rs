@@ -58,7 +58,6 @@
 //! constructors (`check-bans`) is the second net.
 
 mod census;
-pub(crate) use census::display_path;
 mod fixtures;
 mod self_test;
 

@@ -4,14 +4,14 @@
 //! Git paths, regular working files and exact source blobs shared by
 //! the repository checks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::Error;
 use crate::fixture::{self, write_file};
-use crate::fuzz::git_in;
+use crate::fuzz::{git_in, git_ls_files};
 
 pub(crate) type Sources = BTreeMap<String, String>;
 
@@ -62,6 +62,41 @@ pub(crate) fn records(text: &str) -> Result<impl Iterator<Item = &str>, Error> {
         return Err(Error::UnexpectedOutput("git path list"));
     }
     Ok(text.split_terminator('\0'))
+}
+
+/// The paths of a git listing that `keep` selects, each checked.
+pub(crate) fn paths(
+    check: &'static str,
+    text: &str,
+    keep: impl Fn(&str) -> bool,
+) -> Result<BTreeSet<String>, Error> {
+    records(text)?
+        .filter(|path| keep(path))
+        .map(|path| checked(check, path).map(str::to_owned))
+        .collect()
+}
+
+/// The working files under `root` that `keep` selects: every tracked file
+/// still present and every untracked one git does not ignore. The second
+/// set holds the untracked ones alone.
+pub(crate) fn working_paths(
+    check: &'static str,
+    root: &Path,
+    keep: impl Fn(&str) -> bool,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), Error> {
+    let list = |options: &[&str]| {
+        let bytes = git_ls_files(root, options, Path::new("."))?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|_| Error::UnexpectedOutput("git ls-files"))?;
+        paths(check, text, &keep)
+    };
+    let mut present = list(&["--cached"])?;
+    for deleted in list(&["--deleted"])? {
+        present.remove(&deleted);
+    }
+    let untracked = list(&["--others", "--exclude-standard"])?;
+    present.extend(untracked.iter().cloned());
+    Ok((present, untracked))
 }
 
 /// Resolve a checked path only within the canonical repository root.

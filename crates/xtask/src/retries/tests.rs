@@ -6,12 +6,12 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::self_test::{CONFIG_OPTION, OPTION, VARIABLE, refused};
 use super::{check, command_violations, include_violations, profile_violations};
 use crate::Error;
-use crate::fixture::{remove_dir, test_dir, write_file};
+use crate::fixture::{git, remove_dir, test_dir, write_file};
 
 #[test]
 fn retries_check_fails_on_nonzero_retries() {
@@ -68,19 +68,19 @@ fn profile_violations_refuse_a_line_they_cannot_read() {
 
 #[test]
 fn command_violations_pass_only_the_accepted_forms_of_zero() {
-    for written in [
-        " 0 --locked",
-        " 0\n",
-        " 0",
-        "=0 x",
-        "\", \"0\"]",
-        "\",\n    \"0\",",
-        "\", \"0\" ]",
+    for (before, after) in [
+        ("", " 0 --locked"),
+        ("", " 0\n"),
+        ("", " 0"),
+        ("", "=0 x"),
+        ("[\"", "\", \"0\"]"),
+        ("[\"", "\",\n    \"0\","),
+        ("[\"", "\", \"0\" ]"),
     ] {
         assert_eq!(
-            command_violations("f", &format!("{OPTION}{written}")),
+            command_violations("f", &format!("{before}{OPTION}{after}")),
             [] as [&str; 0],
-            "{written:?}"
+            "{before:?} {after:?}"
         );
     }
 }
@@ -128,10 +128,23 @@ fn command_violations_refuse_every_other_value() {
         "\").arg(\"1\")",
         "\").arg(count)",
     ] {
+        let quote = if written.starts_with('"') { "\"" } else { "" };
         assert_eq!(
-            command_violations("f", &format!("a\nb {OPTION}{written}")),
+            command_violations("f", &format!("a\nb {quote}{OPTION}{written}")),
             [refused("f", 2, written)],
             "{written:?}"
+        );
+    }
+}
+
+#[test]
+fn command_violations_refuse_a_list_string_that_does_not_open_at_the_option() {
+    let rest = "\", \"0\"]";
+    for before in ["", "[\"run "] {
+        assert_eq!(
+            command_violations("f", &format!("{before}{OPTION}{rest}")),
+            [refused("f", 1, rest)],
+            "{before:?}"
         );
     }
 }
@@ -179,16 +192,35 @@ fn include_violations_catch_an_include_and_an_unreadable_line() {
     );
 }
 
-#[test]
-fn check_searches_a_file_that_is_not_utf8_and_refuses_utf16() {
-    let root = test_dir("retries-bytes").unwrap();
-    for file in [".config/nextest.toml", "crates/xtask/src/check.rs"] {
+/// A new repository for one test, with an empty file in each place the
+/// check cannot do without.
+fn repository(test: &str) -> PathBuf {
+    let root = test_dir(test).unwrap().canonicalize().unwrap();
+    for file in [
+        ".config/nextest.toml",
+        ".github/ci.yml",
+        "crates/xtask/src/check.rs",
+    ] {
         write_file(&root.join(file), "").unwrap();
     }
+    git(&root, &["init", "-q"]).unwrap();
+    root
+}
+
+/// What the check refuses in the repository, whether or not it ended there.
+#[track_caller]
+fn found(root: &Path) -> Vec<String> {
+    match check(root) {
+        Ok((violations, _)) | Err(Error::Rules { violations, .. }) => violations,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[test]
+fn check_searches_a_file_that_is_not_utf8_and_refuses_utf16() {
+    let root = repository("retries-bytes");
     let binary = root.join(".github/logo.png");
-    write_file(&binary, "").unwrap();
     fs::write(&binary, b"\x89PNG\xff\n").unwrap();
-    let found = |root: &Path| check(root, &root.join("target")).unwrap().0;
     assert_eq!(found(&root), [] as [&str; 0]);
 
     let mut text = b"\xff\n".to_vec();
@@ -198,60 +230,124 @@ fn check_searches_a_file_that_is_not_utf8_and_refuses_utf16() {
 
     for mark in [b"\xff\xfe", b"\xfe\xff"] {
         fs::write(&binary, mark).unwrap();
-        let found = check(&root, &root.join("target"));
-        assert!(
-            matches!(&found, Err(Error::PathIo { path, source, .. })
-                if *path == binary && source.kind() == io::ErrorKind::InvalidData),
-            "{mark:?}: {found:?}"
+        assert_eq!(
+            found(&root),
+            [".github/logo.png: UTF-16, which this check does not read; save it as UTF-8"],
+            "{mark:?}"
         );
     }
     remove_dir(&root).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
-fn check_refuses_links_in_github_and_reads_through_a_linked_cargo_directory() {
-    use std::os::unix::fs::symlink;
-
-    let root = test_dir("retries-links").unwrap();
-    for (file, text) in [
-        (".config/nextest.toml", String::new()),
-        ("crates/xtask/src/check.rs", String::new()),
-        (".github/ci.yml", String::new()),
-        ("tools/cargo/config.toml", format!("a = \"{OPTION} 1\"\n")),
-    ] {
-        write_file(&root.join(file), &text).unwrap();
-    }
-    symlink("../tools", root.join(".github/dir")).unwrap();
-    symlink("../tools/cargo/config.toml", root.join(".github/file")).unwrap();
-    symlink("tools/cargo", root.join(".cargo")).unwrap();
+fn check_reads_a_cargo_configuration_named_in_any_case() {
+    let root = repository("retries-case");
+    let text = format!("a = \"nextest run {OPTION} 1\"\n");
+    write_file(&root.join("tools/.Cargo/Config.toml"), &text).unwrap();
     assert_eq!(
-        check(&root, &root.join("target")).unwrap().0,
-        [
-            ".github/dir: a symbolic link, which this check does not follow".to_owned(),
-            ".github/file: a symbolic link, which this check does not follow".to_owned(),
-            refused(".cargo/config.toml", 1, " 1\""),
-        ]
+        found(&root),
+        [refused("tools/.Cargo/Config.toml", 1, " 1\"")]
     );
     remove_dir(&root).unwrap();
 }
 
 #[test]
-fn check_fails_without_a_place_it_must_read() {
-    let root = test_dir("retries-missing").unwrap();
-    for (missing, next) in [
-        (".config/nextest.toml", ".config/nextest.toml"),
-        (".github", ".github/ci.yml"),
-        ("crates/xtask/src", "crates/xtask/src/check.rs"),
+fn check_reads_files_in_a_directory_cargo_builds_into() {
+    for (test, target, file) in [
+        ("retries-target-cargo", ".cargo", ".cargo/config.toml"),
+        ("retries-target-github", ".github/out", ".github/out/ci.yml"),
     ] {
-        let found = check(&root, &root.join("target"));
-        assert!(
-            matches!(&found, Err(Error::PathIo { path, source, .. })
-                if *path == root.join(missing) && source.kind() == io::ErrorKind::NotFound),
-            "{missing}: {found:?}"
-        );
-        write_file(&root.join(next), "").unwrap();
+        let root = repository(test);
+        let setting = format!("build.target-dir = \"{target}\"\n");
+        write_file(&root.join(".cargo/config.toml"), &setting).unwrap();
+        let before = if file == ".cargo/config.toml" {
+            setting
+        } else {
+            "\n".to_owned()
+        };
+        write_file(&root.join(file), &format!("{before}# {OPTION} 1\n")).unwrap();
+        assert_eq!(found(&root), [refused(file, 2, " 1")]);
+        remove_dir(&root).unwrap();
     }
-    assert_eq!(check(&root, &root.join("target")).unwrap(), (Vec::new(), 3));
+}
+
+#[test]
+fn check_reads_an_ignored_file_only_if_it_is_tracked() {
+    let root = repository("retries-ignored");
+    write_file(&root.join(".gitignore"), "local.yml\n").unwrap();
+    write_file(&root.join(".github/local.yml"), &format!("{OPTION} 1\n")).unwrap();
+    assert_eq!(found(&root), [] as [&str; 0]);
+    git(&root, &["add", "-f", "--", ".github/local.yml"]).unwrap();
+    assert_eq!(found(&root), [refused(".github/local.yml", 1, " 1")]);
+    remove_dir(&root).unwrap();
+}
+
+#[test]
+fn check_passes_over_a_plain_file_named_cargo() {
+    let root = repository("retries-cargo-file");
+    write_file(&root.join(".cargo"), "it's no configuration\n").unwrap();
+    assert_eq!(found(&root), [] as [&str; 0]);
+    remove_dir(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn check_refuses_a_link_in_each_place_it_reads() {
+    let root = repository("retries-links");
+    write_file(&root.join("tools/cargo/config.toml"), "").unwrap();
+    for (link, target) in [
+        (".cargo", "tools/cargo"),
+        ("tools/.cargo", "cargo"),
+        (".github/dir", "../tools"),
+        (".github/.cargo/config.toml", "missing"),
+        ("crates/xtask/shared.rs", "../../tools/cargo/config.toml"),
+    ] {
+        let path = root.join(link);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, &path).unwrap();
+        assert_eq!(
+            found(&root),
+            [format!("{link}: expected a regular repository file")]
+        );
+        fs::remove_file(&path).unwrap();
+    }
+    fs::rename(root.join(".github"), root.join("tools/github")).unwrap();
+    std::os::unix::fs::symlink("tools/github", root.join(".github")).unwrap();
+    assert_eq!(
+        found(&root),
+        [".github: expected a regular repository file"]
+    );
+    remove_dir(&root).unwrap();
+}
+
+#[test]
+fn check_refuses_a_nested_repository_named_cargo() {
+    let root = repository("retries-nested");
+    write_file(&root.join(".cargo/config.toml"), "").unwrap();
+    git(&root.join(".cargo"), &["init", "-q"]).unwrap();
+    assert_eq!(found(&root), ["unsupported repository path \".cargo/\""]);
+    remove_dir(&root).unwrap();
+}
+
+#[test]
+fn check_fails_without_a_place_it_must_read() {
+    let root = repository("retries-missing");
+    assert_eq!(check(&root).unwrap(), (Vec::new(), 3));
+    for (file, expected) in [
+        ("crates/xtask/src/check.rs", "crates/xtask: no file to read"),
+        (".github/ci.yml", ".github: no file to read"),
+    ] {
+        fs::remove_file(root.join(file)).unwrap();
+        assert_eq!(found(&root), [expected]);
+        write_file(&root.join(file), "").unwrap();
+    }
+    let profiles = root.join(".config/nextest.toml");
+    fs::remove_file(&profiles).unwrap();
+    let missing = check(&root);
+    assert!(
+        matches!(&missing, Err(Error::PathIo { path, source, .. })
+            if *path == profiles && source.kind() == io::ErrorKind::NotFound),
+        "{missing:?}"
+    );
     remove_dir(&root).unwrap();
 }

@@ -228,8 +228,10 @@ number and is marked retired; new rules are appended.
         - In `.config/nextest.toml`, a `retries` key may only say
           `retries = 0`, on its own line.
         - Every file under `.github/`, each `.cargo/config` and
-          `.cargo/config.toml` in the repository, and xtask's source are
-          read as text, comments included. `--retries` must have 0 after
+          `.cargo/config.toml`, and every file of the xtask package are
+          read as text, comments included. These are the files git tracks,
+          and the untracked ones it does not ignore; their names are
+          compared without regard to case. `--retries` must have 0 after
           it in one of three forms: `--retries 0` or `--retries=0`, each
           with white space or the end of the file next, or
           `"--retries", "0"` in a list. Every other spelling is refused,
@@ -239,12 +241,14 @@ number and is marked retired; new rules are appended.
         - Those files may not name `NEXTEST_RETRIES`, or select another
           nextest configuration with `--config-file`, `--tool-config-file`
           or `NEXTEST_CONFIG_FILE`. A cargo configuration may not include
-          another, and nothing under `.github/` may be a symbolic link.
+          another. None of the files, nor `.github` or a `.cargo`, may be a
+          symbolic link.
         - It does not see a name that is assembled from parts, spelled
           with escapes or held in a UTF-16 file without a byte order mark,
           or code that changes or drops an accepted 0 before nextest gets
-          it. Nor does it read a script elsewhere that a command runs, a file
-          that cargo's `--config <file>` names, or settings outside the
+          it. Nor does it read a file that git ignores, a repository nested
+          in this one, a script elsewhere that a command runs, a file that
+          cargo's `--config <file>` names, or settings outside the
           repository.
       - Nextest terminates a test that runs too long, so a deadlock fails
         instead of hanging (`.config/nextest.toml`).
