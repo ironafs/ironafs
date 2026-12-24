@@ -783,8 +783,9 @@ pub(super) fn run(
     })
 }
 
-/// A negative control of the matrix: the clean fixture built with a
-/// changed plan, compared with the full plan's triples.
+/// A negative control of the matrix: the clean fixture with its plan changed
+/// before the build, or its output after it, compared with the full plan's
+/// triples.
 struct Control {
     name: &'static str,
     change: for<'a> fn(&mut Plan<'a>, &'a Workspace),

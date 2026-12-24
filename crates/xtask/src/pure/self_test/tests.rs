@@ -116,7 +116,7 @@ fn remove_first_dep_info_fails_when_the_file_cannot_be_removed() {
 /// that differ only in the process id their names end with. Only that id is
 /// replaced before the lines are compared.
 #[test]
-fn missing_dep_info_control_prints_one_line_whatever_its_directory() {
+fn missing_dep_info_control_prints_one_line_whatever_the_process_id() {
     let scratch = test_dir("pure-dep-info-line").unwrap();
     let toolchain = toolchain_sysroot(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
     let targets = ["x86_64-unknown-linux-gnu".to_owned()];
@@ -124,20 +124,18 @@ fn missing_dep_info_control_prints_one_line_whatever_its_directory() {
         .iter()
         .position(|control| control.name == NAME)
         .unwrap();
+    let named = |id: &str| scratch.join(format!("check-pure-{id}"));
     // With the separator after it, so that only the whole name matches.
-    let named = |id: &str| {
-        let dir = scratch.join(format!("check-pure-{id}"));
-        format!("{}{MAIN_SEPARATOR}", dir.display())
-    };
-    let shown = named("PID");
+    let prefix = |dir: &Path| format!("{}{MAIN_SEPARATOR}", dir.display());
+    let shown = prefix(&named("PID"));
     let printed = |process: u32| {
-        let dir = scratch.join(format!("check-pure-{process}"));
+        let dir = named(&process.to_string());
         core_sysroot(&toolchain, &targets, &dir.join(SYSROOT)).unwrap();
         let mut output = Vec::new();
         run_controls(&CONTROLS[control..=control], &targets, &dir, &mut output).unwrap();
         String::from_utf8(output)
             .unwrap()
-            .replace(&named(&process.to_string()), &shown)
+            .replace(&prefix(&dir), &shown)
     };
     let [one, other] = [printed(1), printed(23456)];
     remove_dir(&scratch).unwrap();
