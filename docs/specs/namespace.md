@@ -2796,7 +2796,9 @@ to remove what nothing holds (5.6.1, point 8).
 - Two tests of ADR 0012 are not this page's. The end of a caller, with
   its capabilities, contexts and handles (its test 3), is the contract's
   ([vfs-contract.md](vfs-contract.md), 10.5). An item on a per-user mount
-  (its test 10) is the macOS layer's.
+  (its test 10) is the macOS layer's. The runs of its test 2 on a binding
+  in its own process, where a reply is stopped or kept by the fence epoch,
+  are the adapter endpoint's (ADR 0004, S1).
 - No crossing case passes against a real cell before Q1 and Q2 here, and
   Q8 of [vl-fs-read.md](vl-fs-read.md), are settled.
 - L1 and V13's SMB run: the SMB specification.

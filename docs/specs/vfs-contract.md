@@ -1037,6 +1037,16 @@ says how the step is made.
    is the client's own (the dynamic root, a cell's entry in it) has no
    file object and adds no object lock. No volume lock is taken.
 
+   | Reply of | Lock set |
+   |---|---|
+   | `lookup`, `create`, `make_directory`, `symlink`, `open` (with a name) | the parent and the entry's node |
+   | `link` | the node and the new parent |
+   | `rename`, `rename_handle` | both parents, the moved node, and the replaced node if any |
+   | `unlink`, `remove_directory` | the parent and the removed node |
+   | `read_directory` | the directory |
+   | `copy_range` | both files |
+   | every other operation | the node it names, or its handle's node |
+
    **The locks of a submission, in order** [ADR 0004 C39.4: Working]:
    1. the record locks of every key of each server whose state the reply
       used, in ascending key order: the server level. A cached object is
@@ -1047,16 +1057,6 @@ says how the step is made.
    3. the one lock, under which the reply is compared and claimed;
    4. leaf locks, each held for one operation and with no lock taken under
       it. The fence table's lock is one (point 3).
-
-   | Reply of | Lock set |
-   |---|---|
-   | `lookup`, `create`, `make_directory`, `symlink`, `open` (with a name) | the parent and the entry's node |
-   | `link` | the node and the new parent |
-   | `rename`, `rename_handle` | both parents, the moved node, and the replaced node if any |
-   | `unlink`, `remove_directory` | the parent and the removed node |
-   | `read_directory` | the directory |
-   | `copy_range` | both files |
-   | every other operation | the node it names, or its handle's node |
 
 2. **The submission step.** `Binding::submit(request, Fenced<Reply>)`
    does, in order, with no yield from step 1 to step 5:
@@ -1089,7 +1089,8 @@ says how the step is made.
         configuration's revision, the membership revision of the dynamic
         root's list and the DNS client's generation pair, where the
         request used them;
-      - the request's selection for each cell it used (5.3, point 9), or
+      - the request's selection for each cell it used
+        ([namespace.md](namespace.md), 5.6.2, point 3; 5.3, point 9), or
         its handle's state; and that the caller record or the handle is
         still live;
       - that no node the reply names or returns, no handle's node and no
@@ -1810,7 +1811,10 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
 Mint check waits on section 13, Q4; the Windows and macOS mapping tests wait
-on their layers.
+on their layers. Of ADR 0012's tests, the SMB half of point 18, the runs
+of its test 2 on a binding in its own process and every run in which a
+layer makes several calls for one request wait for S1 and S2 (Q11), and
+its test 10 for the macOS layer.
 
 ## 11. Revisit if
 
