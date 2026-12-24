@@ -581,8 +581,8 @@ node inside a cell exists, until:
 - every amendment of 5.8 has landed.
 
 Until then an operation that needs one fails with `not supported`, and
-nothing is sent. The client's own answers at the dynamic root (5.6.3, point
-4) are behind a smaller gate of their own. They and point 4's `not
+nothing is sent. The client's own answers at the dynamic root (5.6.3, points
+3 and 4) are behind a smaller gate of their own. They and point 4's `not
 supported` answers need these rows of 5.8, and only these: A1 and N1 (the
 entry node and its record), A4 and V11 (its charge), A5 and V1 (a capability
 that names the caller), A7, V3, V4, V9, S1 and S2 (the reply's check and
@@ -807,12 +807,10 @@ follows is the table, `[OWN]` where a row says so.
    recorded context and generation, the cell's admission now, the
    incarnation and the rights (C13, point 2); a change of the caller's
    selection in another cell does not touch it. No path is proven for a
-   binding operation. What the client answers by itself (5.6.3, point 4)
-   needs no cell's authority, but a caller operation that names an entry
-   node proves that entry's edge all the same (point 9), from the list
-   and the substitutions as they are now, with no contact. For the
-   dynamic root there is no edge to prove. On a refused cell, local
-   clean-up still completes (point 7).
+   binding operation. What the client answers by itself (5.6.3, points 3
+   and 4) needs no cell's authority; an entry node's edge is proven all
+   the same (point 9). On a refused cell, local clean-up still completes
+   (point 7).
 
    **Admission, in one order** `[OWN]`. Wherever a request would use a
    cell's state, at an entry by its name and at a crossing alike, three
@@ -1034,11 +1032,10 @@ follows is the table, `[OWN]` where a row says so.
    lookup inside it, a crossing into it, and every operation on a node or
    handle retained inside it that uses the cell's state fail with
    `CellRefused` ([config-schema.md](config-schema.md), section 7), before
-   any other admission rule (point 3). Two
-   kinds of operation do not:
-   - what the client answers by itself, and what it refuses with
-     `not supported` on its own nodes, are the same for a refused cell
-     (5.6.3, point 4);
+   any other admission rule (point 3). Two kinds of operation do not:
+   - what the client answers by itself for a listed name, and what it
+     refuses with `not supported` on its own nodes, are the same for a
+     refused cell (5.6.3, points 3 and 4);
    - local clean-up completes locally, with no call: the binding operations
      that wait on nothing (`forget`, `release`, `release_directory`,
      `reclaim`, `cancel`, `pin`, `unpin`, `acknowledge` and `purge_failed`;
@@ -1063,8 +1060,8 @@ follows is the table, `[OWN]` where a row says so.
      the root it resolved, with the rights and the incarnation it
      established for itself (5.6.4, point 3). An open whose own right on the
      object it opens stays undecided has no rights to bind (C13, point 1)
-     and fails with `access`; whether a fetch at the open may stand for that
-     right is the owner's (Q21).
+     and fails with `access` `[OWN; gated: C22.2]`; whether a fetch at the
+     open may stand for that right is the owner's (Q21).
    - **Denied:** no call is sent, and the step fails with `access`.
 
    The root entered is then read under its own status reply, as any
@@ -1127,9 +1124,8 @@ follows is the table, `[OWN]` where a row says so.
    - **One walk, from the dynamic root down,** each edge under the step
      authority of its own cell (point 3), never started again within one
      attempt. For each edge the caller's own results must give:
-     - for an entry node: its name, substituted now where it is `@cell` or
-       `@sys` (5.6.5), is a listed name (5.6.3, point 5) and gives the
-       record's cell and path kind. This needs no contact;
+     - for an entry node: steps 1 to 3 of 5.6.3, point 3, run now on its
+       name, give the record's cell and path kind. This needs no contact;
      - for a crossed edge: the crossing, resolved for this caller (an
        entry node: the VL entry; a mount point: its target, the version
        this caller reached the holding volume in, and the VL entry),
@@ -1158,7 +1154,6 @@ follows is the table, `[OWN]` where a row says so.
      directory that denied it, and nothing below is asked. Two
      observations of one entry that differ within one attempt end the
      attempt.
-   - **What it costs** is bounded by point 11.
    - **Handles and the client's own nodes.** A handle's path is proven
      once, when it is opened; its later operations prove no path and are
      checked as point 3 says of a handle operation (C13, points 1 and 2).
@@ -1250,14 +1245,31 @@ follows is the table, `[OWN]` where a row says so.
    Mount Points": UNVERIFIED]` `[M1 "EXAMPLES": UNVERIFIED]`. IronAFS
    enters `root.cell` for every cell `[OWN]`; a per-cell override is not
    offered in M2a (section 11).
-3. **`@cell` at the root** is looked up as the home cell's name (5.6.5,
-   point 7); `.@cell` is not a substitution and is an ordinary name.
-4. **No contact before need** `[ADR 0004 L32.4: Working]`. What the
-   client answers by itself (below) contacts no cell and derives no
-   authority for one (5.6.2, point 3). Get-attributes on an entry node
-   always answers with synthesised directory attributes, also once the
-   cell root has been entered in this context `[OWN]`: L32, point 4 makes
-   no exception, and it keeps `/afs` listings cheap.
+3. **Looking a name up on the dynamic root** `[OWN]`: the first step that
+   applies is the answer.
+   1. `@sys` gives the entry of the first name in the system-name list
+      that is listed, else `SysnameNoMatch`, and goes no further. `@cell`
+      becomes the home cell's name, else `HomeCellUnset`, and goes on.
+   2. After one leading dot, if any, the name must be a cell name exactly
+      as [config-syntax.md](config-syntax.md), 5.7 writes it. Anything
+      else (`.@cell`, an upper-case or dot-ended spelling of a cell) is
+      `CellUnknown`, with no query and nothing cached. So a cell has one
+      spelling under `/afs`, and a node's key, the listing and a later
+      proof cannot differ.
+   3. A listed name gives its entry, whether its cell is refused or not.
+   4. A name that a refusal in force covers (`is_refused`,
+      [config-schema.md](config-schema.md), 5.8, point 4) is
+      `CellRefused`, with no query.
+   5. Otherwise the name is discovered (5.6.2, point 7): its entry, that
+      point's errors, or `busy` when it cannot be listed (5.2).
+
+   Steps 1 to 3 send nothing, and they alone are the proof of an entry
+   node's edge (5.6.2, point 9).
+4. **No contact before need** `[ADR 0004 L32.4: Working]`.
+   Get-attributes on an entry node always answers with synthesised
+   directory attributes, also once the cell root has been entered in this
+   context `[OWN]`: L32, point 4 makes no exception, and it keeps `/afs`
+   listings cheap.
 
    **What `access` answers** `[ADR 0004 N28.4: Firm]`. On the dynamic
    root and on an entry node, `access` with an empty mask says that the
@@ -1274,13 +1286,14 @@ follows is the table, `[OWN]` where a row says so.
    node, the target parent of a rename through a handle). Binding
    operations are not meant: `forget`, `reclaim`, `pin`, `unpin`,
    `acknowledge`, `purge_failed` and the releases keep the contract's own
-   rules on these nodes.
+   rules on these nodes, and `volume_sync` naming one of them names no
+   volume: it has nothing to flush and completes.
    1. What the contract refuses whatever the node, a reserved operation
       or capability ([vfs-contract.md](vfs-contract.md), 5.6, point 8), is
       refused by that rule first.
    2. The client answers these by itself, contacting no cell, for a
       refused cell as for any other: on the dynamic root, the lookup of a
-      name (below), get attributes, `access`, `rights`,
+      name (point 3), get attributes, `access`, `rights`,
       `open_directory` and the listing through its handle (point 6); on
       an entry node, get attributes, `access` and `rights`.
    3. Three operations enter a cell through its entry node, and only they
@@ -1295,22 +1308,7 @@ follows is the table, `[OWN]` where a row says so.
       contact and before any admission, whatever its other operand, and
       whether the cell is refused, entered or neither.
 
-   The lookup of a name on the dynamic root gives the entry of a listed
-   name, refused or not. For `@cell` and `@sys`, 5.6.5's result or error
-   stands, and nothing is discovered. For any other name that is not
-   listed: one that is no
-   valid cell name ([config-syntax.md](config-syntax.md), 5.7, after the
-   one leading dot of 5.6.3, point 1; `.@cell` is such a name) fails with
-   `CellUnknown`, with no query and nothing put into the negative cache;
-   one that a machine-wide refusal covers
-   ([config-schema.md](config-schema.md), 5.2.7, point 2) fails with
-   `CellRefused`, before any discovery; any other is discovered, and
-   gives its entry, or the errors of 5.6.2, point 7, or `busy` when the
-   name cannot be listed (5.2).
-
-   What a program wants of a cell's root beyond its names it gets
-   through that handle, or from a node inside the cell. What a writable
-   mount needs directly in a cell's root is M3's to add.
+   What a writable mount needs directly in a cell's root is M3's to add.
 
    **An amendment this draft proposes** `[OWN; gated: L32.4]` (Q16). Here
    the first VL lookup is made when a name is looked up inside
@@ -1334,16 +1332,13 @@ follows is the table, `[OWN]` where a row says so.
    **A held entry keeps its cell's name listed** `[OWN]`. A cell found by
    discovery stays a listed name while any entry node for it is held,
    whatever becomes of the DNS answer or of a route: their expiry or
-   eviction does not unprove the entry's edge. Whatever needs the cell
-   itself still has to get a current outcome of the location service
-   (5.6.2, point 7). The table of
-   discovered names is bounded (5.2); a name that no configuration holds
+   eviction does not unprove the entry's edge. The table of discovered
+   names is bounded (5.2); a name that no configuration holds
    may be dropped once no node holds it and its discovery entry is gone.
    A cell's index is never used again. The list has a membership revision,
    which rises whenever a name is added to it or dropped from it, under
    the lock of 5.6.2, point 6; a lookup or a proof that consults the list
-   records it. A listing through a handle uses the list the handle was
-   opened on (point 6).
+   records it.
 6. **The dynamic root's own handle** `[OWN; gated: C13.1, C40.7]`. A
    listing needs a handle, and `/afs` has no cell, no context and no
    volume to bind one to, as C13, point 1 and C40, point 7 ask of every
@@ -1450,10 +1445,9 @@ follows is the table, `[OWN]` where a row says so.
    core's lookup of one name in a directory under `/afs`, the dynamic
    root included, on every surface except the replica. Not in a listing:
    a listing shows the directory's entries as they are `[OWN]`. At the
-   dynamic root, which has no directory object, `@sys` is matched only
-   against the names the root already lists, in memory, with no cell
-   discovery, no DNS query and no grant check (the root is IronAFS's
-   own, L32, point 4) `[OWN]`; `@cell` is point 7.
+   dynamic root, which has no directory object, 5.6.3, point 3 says what
+   each of the two names gives; no grant is checked there (the root is
+   IronAFS's own, L32, point 4) `[OWN]`.
 2. **Which names** `[OWN]`. A component that is exactly the four octets
    `@sys`, or exactly the five octets `@cell`. A component that only
    contains or starts with them (`bin@sys`, `@sys.old`) is an ordinary
@@ -1487,7 +1481,7 @@ follows is the table, `[OWN]` where a row says so.
      link's text is one lookup, so points 1 to 5 apply to it as to any
      lookup, within the visited set of 5.6.1, point 7.
 7. **`@cell`** is looked up as the home cell's name, in the directory
-   asked (at the dynamic root, the home cell's entry). With no home cell
+   asked (at the dynamic root by 5.6.3, point 3). With no home cell
    configured, a lookup of `@cell` fails with `not found`, and is never
    looked up literally (point 5) `[OWN]`. A home cell that is refused
    stays the home cell, and requests to it fail with the refusal's reason
@@ -1642,9 +1636,9 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
    | `VersionAbsent` | 5.6.2, point 4: on any row, or for a dynamic-root name, the version chosen has id 0 | `not found` |
    | the VL lookup's errors | [vl-fs-read.md](vl-fs-read.md), 5.9 and section 7 | as that specification maps them |
    | `VlEntryInconsistent` | 5.6.2, point 4: two versions with one id, or a site for a version whose id is 0 | `Protocol` |
-   | `CellRefused` | 5.6.2, point 7: an operation that uses the state of a refused cell, or the lookup on the dynamic root of an unlisted name that a machine-wide refusal covers (5.6.3, point 4); never local clean-up | `SecurityFloor`, with the refusal's reason in the side channel |
+   | `CellRefused` | 5.6.2, point 7: an operation that uses the state of a refused cell, or step 4 of 5.6.3, point 3; never local clean-up | `SecurityFloor`, with the refusal's reason in the side channel |
    | `CellDiscoveryLimit` | 5.6.2, point 11: one discovery too many in one request | `not supported`, until the contract has a value for an exhausted bound |
-   | `CellUnknown` | 5.6.2, point 7: a conclusive "not a cell" answer for the name, listed or not; or `DiscoveryOff` or `NotLookedUp` where the name is not a listed one; or, on the dynamic root, a name that is no valid cell name (5.6.3, point 4) | `not found` |
+   | `CellUnknown` | 5.6.2, point 7: a conclusive "not a cell" answer for the name, listed or not; or `DiscoveryOff` or `NotLookedUp` where the name is not a listed one; or step 2 of 5.6.3, point 3 | `not found` |
    | `CellDiscoveryFailed` | 5.6.2, point 7: discovery ended without an answer, or a listed cell has no source of servers | `busy` for the DNS client's `Busy`, `timed out` for its `Timeout`, else `unreachable` |
    | `NodeUnproven` | 5.6.2, point 9: the caller's own results, kept or obtained again in this request, do not give the node's record for some edge of its path | `stale` |
    | `DirectoryCycle` | 5.6.4, point 2: an entry whose object is the root of its volume, its own directory, or a directory above it in that volume | `Protocol` |
@@ -1900,9 +1894,10 @@ to remove what nothing holds (5.6.1, point 8).
   naming another cell that only discovery finds: a request that crosses them
   all starts at most 33 discoveries, the cell root's own included, and a
   33rd crossing starts none (D2). On SMB, the caller having a credential in
-  none of the cells: 32 mount points and 32 links in turn, each leading to a
-  cell not seen before, the links through `/afs`: the 34th discovery is not
-  started, and the request fails with `CellDiscoveryLimit`.
+  none of the cells: 32 mount points and 32 links in turn, the links
+  through `/afs`, leading to at least 34 cells that have no configured
+  servers and were not seen before, each discovery succeeding: the 34th
+  is not started, and the request fails with `CellDiscoveryLimit`.
 - **V14 an entry that contradicts itself.** `#v1` in an RO containing
   version, with an entry whose read/write and read-only ids are both 41:
   `VlEntryInconsistent`, and no file-service call. The same, once
@@ -2239,10 +2234,11 @@ to remove what nothing holds (5.6.1, point 8).
   kept directory fail with the refusal's reason. `forget`, `reclaim` and
   `unpin` of the kept directory and of the entry node itself, and
   `release_directory` and `unsubscribe` of a handle opened on it before the
-  reload, complete as they always do, and the references are gone. With a
-  machine-wide value that refuses every cell, a lookup on `/afs` of a name
-  that is not listed fails with the refusal's reason, and no DNS query is
-  sent. Nothing is sent to `b.example`.
+  reload, complete as they always do, and the references are gone. A
+  lookup on `/afs` of a name that is not listed and that a refusal covers,
+  machine-wide or kept for that one cell from a rejected reload, fails
+  with the refusal's reason, and no DNS query is sent. Nothing is sent to
+  `b.example`.
 - **R6 no state of a cell without its authority.** Caller U's entries for
   `b.example` are warm. A second caller's lookup inside `/afs/b.example`
   reads none of them: every answer it gets comes from its own calls. A
@@ -2256,11 +2252,11 @@ to remove what nothing holds (5.6.1, point 8).
   handle is refused. While C13, point 1 stands as it is, the open fails
   with `not supported`.
 - **R8 a name that stands for a cell.** Cells `h` and `g` are both
-  listed. With home cell `h`, a caller looks
-  up `/afs/@cell` and the layer keeps the node. The home cell is changed
-  to `g` by a reload. A request by node on the kept node (get attributes
-  included, which contacts no cell), or on a node below it, fails with
-  `NodeUnproven`; a new lookup of `@cell` reaches `g`'s entry.
+  listed. With home cell `h`, a caller looks up `/afs/@cell` and the layer
+  keeps the node. The home cell is changed to `g` by a reload. A request by
+  node on the kept node (get attributes included, which contacts no cell),
+  or on a node below it, fails with `NodeUnproven`; a new lookup of `@cell`
+  reaches `g`'s entry.
 - **R9 a discovered cell outlives its answer.** A cell found only by DNS
   has its entry node held. Its answer expires and is evicted: lookup and
   get attributes on the entry still answer, with no query. Once no node
@@ -2291,9 +2287,10 @@ to remove what nothing holds (5.6.1, point 8).
 - **Y6 list change.** With the list changed from `[a]` to `[b]`, the
   next lookup of `@sys` reaches `b`; the FUSE layer answered the first
   lookup with no entry validity.
-- **Y7 `@cell`.** With home cell `h`, `/afs/@cell` reaches `/afs/h`;
-  with none configured, `not found`; `/afs/.@cell` is an ordinary name,
-  no valid cell name, and fails with `not found`, with no query sent.
+- **Y7 `@cell`.** With home cell `h`, a listed cell, `/afs/@cell` reaches
+  `/afs/h`; a home cell with no table of its own is discovered as its
+  name would be; with none configured, `not found`. `/afs/.@cell`,
+  `/afs/H` and `/afs/h.` fail with `not found`, with no query sent.
 - **Y8 empty default.** With no administrator's list and the default
   still MISSING (5.6.5, point 10), `@sys` fails with `not found`.
 - **Y9 not in targets.** A target `#@sys` is `MountTargetInvalid` (T7).
