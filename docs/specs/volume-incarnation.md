@@ -466,27 +466,26 @@ Eviction and the full table `[OWN]`:
    journal records are detached from it first (C18, point 9), and from
    then on their recorded incarnation is treated as 5.8, point 3, treats
    a record from an earlier run: unconfirmed, and kept quarantined.
-5. **Unrecorded.** A context reaches it only when the shared part is full
-   or it is at its own cap, every record it holds is pinned (it holds a
-   holder on each volume it has a record for), and no idle context's
-   shared-part record can be reclaimed. The observation's values are
-   compared with nothing, no `epoch` is taken, and nothing the request
-   fetches is cached, as C20, point 1, treats unauthenticated data; its
-   replies are fenced on the fence tuple's other five values (5.6, point
-   1, "A reply that is never cached"). A request that would make a holder
-   on an unrecorded volume (an open, a directory snapshot, a journal
-   record) is refused with the retryable busy error, as a pin over budget
-   is (C11, point 10), because a holder needs a record to pin. **Bound:**
-   the state ends as soon as the context releases one holder, or another
-   context's shared-part records go idle for
-   `inc.records.idle_reclaim_after`; a context with a floor that holds
-   holders on fewer than `inc.records.floor_per_context` volumes never
-   reaches it. The cost falls on that context alone. **Residual:** an
-   active context is never reclaimed, so other contexts that keep using
-   their records can hold the shared part full indefinitely; a context is
-   then limited to its floor, and a context without a floor (more than
-   `inc.records.floors_max` contexts in use) can be left with no record at
-   all, reading uncached and refused busy for holders.
+5. **Unrecorded.** A context reaches it only when the shared part is full or it
+   is at its own cap, every record it holds is pinned (it holds a holder on each
+   volume it has a record for), and no idle context's shared-part record can be
+   reclaimed. The observation's values are compared with nothing, no `epoch` is
+   taken, and nothing the request fetches is cached, as C20, point 1, treats
+   unauthenticated data; its replies are fenced on the fence tuple's other five
+   values (5.6, point 1, "A reply that is never cached"). A request that would
+   make a holder on an unrecorded volume (an open, a directory snapshot, a
+   journal record) is refused with the retryable busy error, as a new node
+   record over budget is (C11, point 10), because a holder needs a record to
+   pin. **Bound:** the state ends as soon as the context releases one holder, or
+   another context's shared-part records go idle for
+   `inc.records.idle_reclaim_after`; a context with a floor that holds holders
+   on fewer than `inc.records.floor_per_context` volumes never reaches it. The
+   cost falls on that context alone. **Residual:** an active context is never
+   reclaimed, so other contexts that keep using their records can hold the
+   shared part full indefinitely; a context is then limited to its floor, and a
+   context without a floor (more than `inc.records.floors_max` contexts in use)
+   can be left with no record at all, reading uncached and refused busy for
+   holders.
 6. **Holders.** `holders` is a `u32`. Adding a holder that would overflow
    it is refused with the retryable busy error, and the count is never
    wrapped (section 6, A2). Each holder's own owner bounds how many

@@ -1461,23 +1461,22 @@ bounded revalidation.
   sent is a failed keepalive and lowers trust.
 - **KA20 Hostile replies.** Every reply of the reject corpus, in turn:
   no panic, the outcomes of 10.3.
-- **KA23 Diagnose in the user projection.** Two credential contexts, A
-  and B, in two cells. A has called fileserver X over IPv4 only; B
-  alone has called fileserver Y, in B's cell, and X over IPv6. X's IPv4
-  key has two failed keepalives, the last `Aborted`. `afs diagnose` run
-  by A's user, in the human and the `--json` forms, reports A's cell and
-  X's IPv4 key only, and sends no call to Y or to X over IPv6; it shows
-  nothing of Y, B's cell or X's IPv6 key, and for X no trust earned by
-  keepalives, no failure count, no last failed outcome and no sample
-  age; its skew check says "not measured" with its reason. In the
-  administrator's projection the same run shows both cells, both of X's
-  keys and Y, each K with its keepalive state and failures. In the
-  capture-backed version, once 5.7, point 1's gate passes, the same
-  setup after X's IPv4 key holds a skew sample in warning, taken by the
-  keepalives that A's call made due there: A's user projection says only that the fileserver skew check
-  is in the administrator's projection, exactly as for a key with no
-  sample, and shows neither the sample's existence nor its result; the
-  administrator's projection shows the sample and its warning.
+- **KA23 Diagnose in the user projection.** Two credential contexts, A and B, in
+  two cells, of two callers who share no context. A has called fileserver X over
+  IPv4 only; B alone has called fileserver Y, in B's cell, and X over IPv6. X's
+  IPv4 key has two failed keepalives, the last `Aborted`. `afs diagnose` run by
+  A's user, in the human and the `--json` forms, reports A's cell and X's IPv4
+  key only, and sends no call to Y or to X over IPv6; it shows nothing of Y, B's
+  cell or X's IPv6 key, and for X no trust earned by keepalives, no failure
+  count, no last failed outcome and no sample age; its skew check says "not
+  measured" with its reason. In the administrator's projection the same run
+  shows both cells, both of X's keys and Y, each K with its keepalive state and
+  failures. In the capture-backed version, once 5.7, point 1's gate passes, the
+  same setup after X's IPv4 key holds a skew sample in warning, taken by the
+  keepalives that A's call made due there: A's user projection says only that
+  the fileserver skew check is in the administrator's projection, exactly as for
+  a key with no sample, and shows neither the sample's existence nor its result;
+  the administrator's projection shows the sample and its warning.
 
 **Test-cell and lab cases**, in the capture-backed version (#51) and the
 test cell (#47), recorded under [README](README.md), "Sources and

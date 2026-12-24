@@ -3,7 +3,7 @@
 
 # 0004, part 3: Operations, security and lifecycle
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O22, O23), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): O45, point 3.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O16, O22, O23), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): O35, point 1 and O45, point 3.
 
 This part decides how IronAFS is observed, managed, secured, upgraded,
 tested and phased. The core is in part 1, the OS layers and the
@@ -570,7 +570,8 @@ locally under O12 to O14.
 
 ### O16. A user sees only their own state
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: under points 1 and 3, the record of a
+request that used no cell is tied to the attested caller instead.)
 
 1. Every diagnostic surface has two projections. A user sees only the
    state and events of the credential context (C40) the request comes
@@ -1264,11 +1265,13 @@ data has been told what they are reading.
 ### O35. Errors a user can act on
 
 **Working.** Revisit if: a platform offers a richer per-request error
-channel, or desktop notifications prove to be noise in user testing.
+channel, or desktop notifications prove to be noise in user testing, or a cause
+recorded for a caller without a context is shown to tell something of a cell.
 
 1. IronAFS assumes a failed OS request reports only the platform's error
    code to the application, so each mapped error also has a side channel.
-   The daemon records the cause for that credential context. `afs status`
+   The daemon records the cause for that credential context, or, for a request
+   that used no cell, for the attested caller (ADR 0012). `afs status`
    prints it, and a rate-limited desktop notification
    states it, with the cell, the time and the remedy.
 2. An expired token is a permission error (`EACCES` on Unix), never an I/O
@@ -1622,15 +1625,16 @@ handle's opener from the end of a context.
      specification for the callback service states it, and the case
      "break lost in every retransmission, keepalives succeed" is run;
    - no private cache entry is used outside its credential context and
-     generation (C18); no grant is used outside its credential context
-     and generation, or for a file, incarnation or operation other than
-     its own (C22, point 1); and no delivery starts after the change of
-     its grant's epochs is effective at its binding, as the first
-     invariant defines it (C16, points 3 and 6); a pool entry is read only with the reader's own shared-pool
-     grant from authoritative evidence (C21, point 6; C22, point 1); a
-     handle passed to another process acts in the opener's
-     context (C18, point 3), or, on the dynamic root, only while its opener
-     and binding live (ADR 0012, decision 2);
+     generation (C18); no grant is used outside its credential context and
+     generation, or for a file, incarnation or operation other than its own
+     (C22, point 1); and no delivery starts after the change of its grant's
+     epochs is effective at its binding, as the first invariant defines it (C16,
+     points 3 and 6); a pool entry is read only with the reader's own
+     shared-pool grant from authoritative evidence (C21, point 6; C22, point 1);
+     a handle passed to another process acts in the opener's context for its
+     open object (C18, point 3; for another node it names, ADR 0012, decision 5,
+     point 4), or, on the dynamic root, only while its opener and binding live
+     (ADR 0012, decision 2);
    - weak evidence never evicts or retires another context's state (C24,
      point 3), save the handle revocation that follows a demonstrated
      purge failure (C15, point 6; C24, point 6);

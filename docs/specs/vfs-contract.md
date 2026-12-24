@@ -277,7 +277,7 @@ named, and nothing else happens.
 | Byte-range locks held | 4,096 per credential context | `Busy` | [OWN] point 9 |
 | `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
-| Open handles per binding | the context's budget (C27, point 4). A handle on the dynamic root has no context: its limits are row V10 of [namespace.md](namespace.md), 5.8 | `Busy` | [ADR 0004 C27.4: Working]; row V10 |
+| Open handles per binding | the budget of the local account whose context opened it, one for all its contexts (C27, point 4). A handle on the dynamic root has no context: its limits are row V10 of [namespace.md](namespace.md), 5.8 | `Busy` | [ADR 0004 C27.4: Working]; row V10 |
 | Pinned nodes | the pinning context's budget (to become the account that first made the record: C11, point 10 as amended; row V11 of [namespace.md](namespace.md), 5.8). A pin adds no node record, so C11, point 10 does not refuse it: `Busy` is for the limit on pins themselves | `Busy` | [ADR 0004 C27.4: Working]; the pin limit: #91 |
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
@@ -547,7 +547,7 @@ C13.2, C13.3: Firm].
    | `reclaim` | node | nothing |
    | `cancel` | `RequestId` | none: it has no reply |
    | `volume_sync` | node (any node of the volume), or the whole binding | nothing, or the commit errors of 5.12, point 6 |
-   | `pin`, `unpin` | node | nothing; `pin` may fail with `Busy` (C11, point 10 as amended; row V11 of [namespace.md](namespace.md), 5.8) |
+   | `pin`, `unpin` | node | nothing; `pin` may fail with `Busy` (5.2, "Pinned nodes": the limit on pins, or a count that would overflow, [namespace.md](namespace.md), section 6, row A6) |
    | `acknowledge` | `Ack` (5.10) | none |
    | `purge_failed` | `PurgeFailed` (5.10, point 5): a node and the revision delivered, or a node the binding holds and the overflow's revision | none |
 

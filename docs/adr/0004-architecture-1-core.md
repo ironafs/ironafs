@@ -1107,7 +1107,8 @@ own rule on top.
 **Firm.** (Partly superseded by ADR 0012, as its "What it supersedes" states:
 the list of names a handle on the dynamic root holds is no private entry of
 point 1; under point 3, an operation by path has one context for each cell it
-uses, and a passed handle on the dynamic root has none.)
+uses, a passed handle on the dynamic root has none, and another node that a
+handle operation names is proven in the contexts of the caller who asks.)
 
 1. Every private cache entry carries the id and credential generation of
    the credential context (C40) that fetched it, and is read only under
