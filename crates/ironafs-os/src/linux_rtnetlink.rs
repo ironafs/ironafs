@@ -31,7 +31,7 @@
 
 mod abi;
 
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_int, c_short, c_uint, c_void};
 use std::fs::File;
 use std::io;
 use std::io::{Read, Write};
@@ -115,6 +115,13 @@ const _: () = assert!(
         && POLL_RULES.invalid == LINUX_POLL.invalid
 );
 
+/// What a route socket is for, which decides the groups it joins.
+#[derive(Clone, Copy)]
+enum Role {
+    Notify,
+    Request,
+}
+
 /// A route-netlink socket, close-on-exec: a notify socket subscribed to
 /// the fixed group set, or a request socket.
 #[derive(Debug)]
@@ -132,7 +139,7 @@ impl RouteSocket {
     /// [`RouteError::Open`] or [`RouteError::Bind`], with the errno; no
     /// descriptor is left open.
     pub fn notify() -> Result<Self, RouteError> {
-        Self::bound(GROUPS)
+        Self::bound(Role::Notify)
     }
 
     /// A socket that joins no group, for requests and their answers.
@@ -147,13 +154,12 @@ impl RouteSocket {
     /// # Ok::<(), ironafs_os::RouteError>(())
     /// ```
     pub fn request() -> Result<Self, RouteError> {
-        Self::bound(0)
+        Self::bound(Role::Request)
     }
 
-    fn bound(groups: u32) -> Result<Self, RouteError> {
+    fn bound(role: Role) -> Result<Self, RouteError> {
         let socket = open().map_err(RouteError::Open)?;
-        let local = address(groups);
-        bind_to(socket.as_fd(), &local).map_err(RouteError::Bind)?;
+        bind_to(socket.as_fd(), role).map_err(RouteError::Bind)?;
         Ok(Self { socket })
     }
 
@@ -223,14 +229,13 @@ impl RouteSocket {
     /// [`RouteError::Readiness`] if it reported what sheet 23 does not
     /// allow. An interrupted wait is [`Waited::Interrupted`].
     pub fn wait(&self, wake: &Wake, timeout: Duration) -> Result<Waited, RouteError> {
-        let mut entries = [asked(self.socket.as_fd()), asked(wake.descriptor.as_fd())];
-        let count = match poll_on(&mut entries, milliseconds(timeout)) {
-            Ok(0) => return Ok(Waited::TimedOut),
-            Ok(count) => count,
-            Err(error) => return wait_failed(RULES, error),
-        };
-        let [socket, woken] = entries;
-        judged(POLL_RULES, count, socket.revents, woken.revents).map(Waited::Ready)
+        match poll_on(self.socket.as_fd(), wake.descriptor.as_fd(), timeout) {
+            Ok((0, _, _)) => Ok(Waited::TimedOut),
+            Ok((count, socket, woken)) => {
+                judged(POLL_RULES, count, socket, woken).map(Waited::Ready)
+            }
+            Err(error) => wait_failed(RULES, error),
+        }
     }
 }
 
@@ -283,27 +288,6 @@ impl Wake {
     }
 }
 
-/// A netlink address: the family, port id 0 and `groups`, every other
-/// field zero. Bound with port id 0, it lets the kernel choose the
-/// socket's port id; sent to, it is the kernel.
-fn address(groups: u32) -> sockaddr_nl {
-    sockaddr_nl {
-        nl_family: FAMILY,
-        nl_pad: 0,
-        nl_pid: 0,
-        nl_groups: groups,
-    }
-}
-
-/// The kernel's address, the only one a send names: the family, port id 0
-/// and no groups, every other field zero.
-const KERNEL: sockaddr_nl = sockaddr_nl {
-    nl_family: FAMILY,
-    nl_pad: 0,
-    nl_pid: 0,
-    nl_groups: 0,
-};
-
 /// The receive's sender address before the call: every field zero, the
 /// family included, so only an address the call wrote can pass the
 /// checks.
@@ -314,19 +298,6 @@ fn unwritten() -> sockaddr_nl {
         nl_pid: 0,
         nl_groups: 0,
     }
-}
-
-/// A wait's entry for `descriptor`: zero-initialised, then the descriptor
-/// and `POLLIN`, nothing else asked for.
-fn asked(descriptor: BorrowedFd<'_>) -> pollfd {
-    let mut entry = pollfd {
-        fd: 0,
-        events: 0,
-        revents: 0,
-    };
-    entry.fd = descriptor.as_raw_fd();
-    entry.events = POLLIN;
-    entry
 }
 
 /// A new route-netlink socket, close-on-exec, owned.
@@ -348,13 +319,14 @@ fn open() -> io::Result<OwnedFd> {
 
 /// A new wake's descriptor, close-on-exec, non-blocking, owned.
 fn make_wake() -> io::Result<OwnedFd> {
+    let initial: c_uint = 0;
     #[expect(unsafe_code, reason = "linux-rtnetlink")]
     // SAFETY: `eventfd(2)` takes two integers and reads no memory of ours;
     // any values are answered with a new descriptor or -1 and errno, never
     // undefined behaviour. Its arguments are the row's: an initial value of
     // 0, and `EFD_CLOEXEC | EFD_NONBLOCK`. The call shares no state with
     // other threads. The declaration is in `abi`, proved by the ABI check.
-    let descriptor = unsafe { abi::eventfd(0, WAKE_FLAGS) };
+    let descriptor = unsafe { abi::eventfd(initial, WAKE_FLAGS) };
     if descriptor < 0 {
         // At once, with no call in between, on the thread that made it.
         return Err(abi::last_error());
@@ -375,22 +347,32 @@ fn adopt(descriptor: c_int) -> OwnedFd {
     }
 }
 
-/// Binds `socket` to `local` (port id 0, so the kernel chooses one, and
-/// the groups to join).
-fn bind_to(socket: BorrowedFd<'_>, local: &sockaddr_nl) -> io::Result<()> {
+/// Binds `socket` to port id 0, so the kernel chooses one, and to the
+/// groups `role` joins: the fixed set, or none.
+fn bind_to(socket: BorrowedFd<'_>, role: Role) -> io::Result<()> {
     let descriptor: c_int = socket.as_raw_fd();
-    let pointer: *const sockaddr = (&raw const *local).cast();
+    let groups: u32 = match role {
+        Role::Notify => GROUPS,
+        Role::Request => 0,
+    };
+    let local = sockaddr_nl {
+        nl_family: FAMILY,
+        nl_pad: 0,
+        nl_pid: 0,
+        nl_groups: groups,
+    };
+    let pointer: *const sockaddr = (&raw const local).cast();
     #[expect(unsafe_code, reason = "linux-rtnetlink")]
     // SAFETY: `bind(2)` reads `addrlen` bytes at `addr`, here one `struct
     // sockaddr_nl` (`netlink(7)`), and writes nothing of ours. `pointer`
-    // points to `local`, borrowed from the caller's zero-padded local for
-    // the call, and `NAME_LENGTH` is its size, so the call reads only
-    // memory it may read, and nothing keeps the pointer afterwards. The
-    // cast to `struct sockaddr *` is how every address is passed
-    // (`bind(2)`). `descriptor` is borrowed from the caller's `OwnedFd` for
-    // the call. A failure is -1 and errno, never undefined behaviour. The
-    // call shares no state with other threads. The declaration is in
-    // `abi`, proved by the ABI check.
+    // points to `local`, this function's own initialised value, which
+    // lives past the call, and `NAME_LENGTH` is its size, so the call
+    // reads only memory it may read, and nothing keeps the pointer
+    // afterwards. The cast to `struct sockaddr *` is how every address is
+    // passed (`bind(2)`). `descriptor` is borrowed from the caller's
+    // `OwnedFd` for the call. A failure is -1 and errno, never undefined
+    // behaviour. The call shares no state with other threads. The
+    // declaration is in `abi`, proved by the ABI check.
     let status = unsafe { abi::bind(descriptor, pointer, NAME_LENGTH) };
     if status != 0 {
         // At once, with no call in between, on the thread that made it.
@@ -399,23 +381,27 @@ fn bind_to(socket: BorrowedFd<'_>, local: &sockaddr_nl) -> io::Result<()> {
     Ok(())
 }
 
-/// One `sendto` call of `request` on `socket`, to the kernel ([`KERNEL`]),
-/// with `MSG_DONTWAIT`: the bytes it sent.
+/// One `sendto` call of `request` on `socket`, to the kernel (port id 0,
+/// no groups), with `MSG_DONTWAIT`: the bytes it sent.
 fn send_to(socket: BorrowedFd<'_>, request: &[u8]) -> io::Result<usize> {
     let descriptor: c_int = socket.as_raw_fd();
     let buffer: *const c_void = request.as_ptr().cast();
     let length: usize = request.len();
-    let kernel: sockaddr_nl = KERNEL;
+    let kernel = sockaddr_nl {
+        nl_family: FAMILY,
+        nl_pad: 0,
+        nl_pid: 0,
+        nl_groups: 0,
+    };
     let pointer: *const sockaddr = (&raw const kernel).cast();
     #[expect(unsafe_code, reason = "linux-rtnetlink")]
     // SAFETY: `sendto(2)` reads `len` bytes at `buf` and `addrlen` bytes
     // at `dest_addr`, and writes nothing of ours. `buffer` and `length`
     // are the caller's slice, borrowed for the call; `pointer` points to
-    // `kernel`, this function's local copy of `KERNEL`, the `struct
-    // sockaddr_nl` naming the kernel (port id 0, no groups), and
-    // `NAME_LENGTH` is its size; so the call
-    // reads only memory it may read, and nothing keeps either pointer
-    // afterwards. The flags are `MSG_DONTWAIT` alone, so the call does not
+    // `kernel`, this function's own initialised `struct sockaddr_nl`
+    // naming the kernel (port id 0, no groups), and `NAME_LENGTH` is its
+    // size; so the call reads only memory it may read, and nothing keeps
+    // either pointer afterwards. The flags are `MSG_DONTWAIT` alone, so the call does not
     // wait for buffer space. `descriptor` is borrowed from the socket's
     // `OwnedFd` for the call. A failure is -1 and errno, never undefined
     // behaviour. The call shares no state with other threads. The
@@ -459,27 +445,48 @@ fn receive_message(socket: BorrowedFd<'_>, message: &mut msghdr) -> io::Result<u
     usize::try_from(count).map_err(|_| abi::last_error())
 }
 
-/// One `poll` call on the two `entries`, for `timeout` milliseconds: the
-/// count it returned.
-fn poll_on(entries: &mut [pollfd; 2], timeout: c_int) -> io::Result<c_int> {
-    let pointer: *mut pollfd = entries.as_mut_ptr();
+/// One `poll` call that asks for `POLLIN` on `route` and on `wake`, for
+/// at most `limit`: the count it returned, and what it reported on each.
+fn poll_on(
+    route: BorrowedFd<'_>,
+    wake: BorrowedFd<'_>,
+    limit: Duration,
+) -> io::Result<(c_int, c_short, c_short)> {
+    let mut entries = [
+        pollfd {
+            fd: route.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        },
+        pollfd {
+            fd: wake.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        },
+    ];
+    let pointer: *mut pollfd = (&raw mut entries).cast();
+    let timeout: c_int = milliseconds(limit);
+    // `poll(2)` reads a negative timeout as no limit.
+    if timeout < 0 {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
     #[expect(unsafe_code, reason = "linux-rtnetlink")]
     // SAFETY: `poll(2)` reads `nfds` entries at `fds` and writes each
     // entry's `revents`, and nothing else of ours. `pointer` points to
-    // `entries`, exclusively borrowed for the call: exactly `ENTRIES` (2)
-    // zero-initialised `struct pollfd`, the route socket's and the wake's
-    // descriptors with `POLLIN` asked, each descriptor borrowed by
-    // `RouteSocket::wait` from its owner for the whole call; so the call
-    // reads and writes only memory it may, and nothing keeps the pointer
-    // afterwards. `timeout` comes from `route::milliseconds`, which is
-    // never negative, so the wait is never infinite. A failure is -1 and
-    // errno, never undefined behaviour. The call shares no state with
-    // other threads. The declarations are in `abi`, proved by the ABI
-    // check.
+    // `entries`, this function's own array, unused by anything else during
+    // the call: exactly `ENTRIES` (2) initialised `struct pollfd`, the
+    // route socket's and the wake's descriptors with `POLLIN` asked, each
+    // borrowed from its owner for the whole call; so the call reads and
+    // writes only memory it may, and nothing keeps the pointer afterwards.
+    // `timeout` was just checked not to be negative, so the wait is never
+    // infinite. A failure is -1 and errno, never undefined behaviour. The
+    // call shares no state with other threads. The declarations are in
+    // `abi`, proved by the ABI check.
     let count = unsafe { abi::poll(pointer, ENTRIES, timeout) };
     if count < 0 {
         // At once, with no call in between, on the thread that made it.
         return Err(abi::last_error());
     }
-    Ok(count)
+    let [route, wake] = entries;
+    Ok((count, route.revents, wake.revents))
 }

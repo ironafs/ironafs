@@ -1073,7 +1073,7 @@
             "kind": "call",
             "operation": "abi::eventfd",
             "arguments": [
-              "0",
+              "initial",
               "WAKE_FLAGS"
             ]
           },
@@ -1089,7 +1089,7 @@
             "operation": "abi::bind",
             "arguments": [
               "descriptor",
-              "address",
+              "pointer",
               "NAME_LENGTH"
             ]
           },
@@ -1101,7 +1101,7 @@
               "buffer",
               "length",
               "MSG_DONTWAIT",
-              "address",
+              "pointer",
               "NAME_LENGTH"
             ]
           },
