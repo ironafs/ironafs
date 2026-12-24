@@ -23,6 +23,9 @@ use crate::Error;
 use crate::fixture::{self, Fixture};
 use crate::metadata::Workspace;
 
+#[cfg(test)]
+mod tests;
+
 const CHECK: &str = "check-pure";
 
 /// The pure crate the cases plant in. No other pure crate depends on it,
@@ -836,10 +839,15 @@ const CONTROLS: &[Control] = &[
 /// Changes what cargo left behind before the check reads it.
 type Tamper = fn(&[Built]) -> Result<(), Error>;
 
-/// Removes the dependency-info file of the first library of the planted
-/// crate cargo reported, so that build shows nothing it read.
+/// Removes the dependency-info file of the planted crate's first library in
+/// the order of the triples, so that build shows nothing it read. Cargo
+/// reports the libraries in the order their builds finish, which varies.
 fn remove_first_dep_info(reported: &[Built]) -> Result<(), Error> {
-    let Some(found) = reported.iter().find(|found| found.triple.name == TOP) else {
+    let Some(found) = reported
+        .iter()
+        .filter(|found| found.triple.name == TOP)
+        .min_by_key(|&found| &found.triple)
+    else {
         return Err(Error::self_test(
             CHECK,
             "a run whose dependency-info file is gone",
@@ -856,13 +864,16 @@ fn remove_first_dep_info(reported: &[Built]) -> Result<(), Error> {
 /// extra-crate control builds as if it were pure.
 const EXTRA: &str = "ironafs-net";
 
+/// The sysroot below the self-test's directory.
+const SYSROOT: &str = "sysroot";
+
 fn run_in(
     dir: &Path,
     toolchain: &Path,
     targets: &[String],
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    let sysroot = dir.join("sysroot");
+    let sysroot = dir.join(SYSROOT);
     core_sysroot(toolchain, targets, &sysroot)?;
     let build = Build {
         sysroot: &sysroot,
@@ -912,7 +923,7 @@ fn run_in(
         }
     }
 
-    run_controls(&build, dir, output)?;
+    run_controls(CONTROLS, targets, dir, output)?;
     run_later(&build, dir, output)?;
 
     let mut none = Fixture::default();
@@ -941,8 +952,23 @@ fn run_in(
 
 /// Builds the clean fixture with each control's changed plan, and requires
 /// each to fail the matrix, and only the matrix.
-fn run_controls(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    for (index, control) in CONTROLS.iter().enumerate() {
+///
+/// Cargo hashes the compiler flags into the names of the files a finding
+/// shows, and `dir` is named after the process. So the sysroot in `dir` is
+/// given relative to the workspace, two levels below `dir`, where cargo runs
+/// the compiler for workspace crates, the only ones a control builds.
+fn run_controls(
+    controls: &[Control],
+    targets: &[String],
+    dir: &Path,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    let sysroot = Path::new("../..").join(SYSROOT);
+    let build = Build {
+        sysroot: &sysroot,
+        targets,
+    };
+    for (index, control) in controls.iter().enumerate() {
         let mut fixture = clean();
         fixture.add_crate(EXTRA, &[]);
         fixture.file(EXTRA, "src/lib.rs", Some("#![no_std]\npub fn f() {}\n"));
