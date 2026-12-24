@@ -144,7 +144,7 @@ It also noted that the two checks of 5.11 do not exist yet, which was known.
   - capabilities, against the doc-tests: a public `binding` field on `HandleCap`; default capabilities; a handle passed as a caller.
 - **Fix round 2**, `0fa7ceec`: five reuse findings. It changes no behaviour, and Neon checked each changed place. The evidence is the run at `0fa7ceec` above.
 - **Fix round 3**, `f6731e35`: one reuse finding of GLM's list. `Extension::bytes` is now `Extension::as_bytes`, the name its neighbours have. EXECUTED: the crate's 63 tests, its doc-tests and `clippy` passed. Neon read it with the whole change. The owner allowed further fix rounds as needed on 2026-12-24: "you can do it as many times as you think it's needed".
-- **Fix round 4**, `ed02bf99`: tests only, for the three minors of the whole-change read. It is under the same permission of the owner. The evidence is the run at `ed02bf99` above.
+- **Fix round 4**, `ed02bf99`: tests only, for the three minors of the whole-change read. It is under the same permission of the owner. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 130 is the pull request of the earlier draft of this change. The evidence is the run at `ed02bf99` above.
 
 The reuse findings came from GPT's first consistency pass on `dfdcb564`; kind: consistency between parts.
 
