@@ -384,13 +384,17 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     fs::write(path, contents).map_err(Error::path_io("write fixture file", path))
 }
 
-/// `text` with its one `from`, which is not empty, replaced by `to`.
+/// `text` with its one `from` replaced by `to`.
 ///
 /// # Errors
 ///
 /// Returns how often `from` occurs if that is not once. Occurrences that
-/// overlap count too, which `str::matches` would pass over.
+/// overlap count too, which `str::matches` would pass over. An empty `from`
+/// names no place and counts as none.
 pub(crate) fn replace_one(text: &str, from: &str, to: &str) -> Result<String, usize> {
+    if from.is_empty() {
+        return Err(0);
+    }
     let found = text
         .char_indices()
         .filter_map(|(at, _)| text.get(at..))
