@@ -16,8 +16,8 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "cf4954cc9d9c0c0ad26f506d3e57d2e515347951",
-    "e9113f9e91f93abc466aef4e63a3df20bdc95142",
+    "4104bec0856bf5462cce8a0004d6aa560201cbb8",
+    "98a43846bb673cfe4bcac139fdfa571eff4459c8",
 ];
 // A manifest can use the approved snapshots without the route-socket
 // tests in the base, default and prior roles.
@@ -25,7 +25,7 @@ const PR_BASE_BLOBS: &[&str] = &[
     "03a1757f19f26a68fe45540eef60f99ab0e1bd45",
     "6afcdbf51c63ac9d9fd4c670f302cca162aacbe0",
 ];
-const MAIN_BLOB: &str = "5804a88285d81368d2d417e830de1f75f319b31f";
+const MAIN_BLOB: &str = "2040bcf1decb45ac749272ac8b7e9b77ba9a158c";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";

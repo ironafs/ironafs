@@ -598,10 +598,11 @@ jobs:
         # datagram reaches the others.
         run: |
           status=0
-          sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-            unshare --net -- cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 \
-            --no-tests fail --locked --run-ignored only --test-threads 1 -E 'test(/^linux_rtnetlink::/) - test(/::measure::/)' \
-            > netns.log 2>&1 || status=$?
+          {
+            sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+              unshare --net -- cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 \
+              --no-tests fail --locked --run-ignored only --test-threads 1 -E 'test(/^linux_rtnetlink::/) - test(/::measure::/)'
+          } > netns.log 2>&1 || status=$?
           cat netns.log
           test "$status" -eq 0
           for test in \
@@ -616,9 +617,11 @@ jobs:
         # addresses, routes and rules, one at a time. Each is checked by name.
         run: |
           status=0
-          sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-            unshare --net -- cargo nextest run -p ironafs-net --target "$TARGET" --profile ci --retries 0 \
-            --no-tests fail --locked --run-ignored only --test-threads 1 > monitor-netns.log 2>&1 || status=$?
+          {
+            sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+              unshare --net -- cargo nextest run -p ironafs-net --target "$TARGET" --profile ci --retries 0 \
+              --no-tests fail --locked --run-ignored only --test-threads 1
+          } > monitor-netns.log 2>&1 || status=$?
           cat monitor-netns.log
           test "$status" -eq 0
           for test in an_address_a_route_and_a_policy_rule_each_move_the_generation \
