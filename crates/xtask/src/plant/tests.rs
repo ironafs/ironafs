@@ -212,7 +212,8 @@ fn mutation_probe_not_applied_reports_no_result() {
 
 /// Cargo builds a source again only if it is newer than the last build,
 /// whose time each scripted run takes from a file it writes. That file is
-/// dated an hour ahead, as if the clock had been set back since the build.
+/// dated ten years ahead, as if the clock had been set back since the
+/// build.
 #[test]
 fn probe_dates_each_written_text_past_every_earlier_build() {
     let tree = test_dir("plant-dates").unwrap();
@@ -230,7 +231,7 @@ fn probe_dates_each_written_text_past_every_earlier_build() {
             }
             write_file(&build, "").unwrap();
             let file = fs::File::options().write(true).open(&build).unwrap();
-            file.set_modified(dated(&build) + Duration::from_hours(1))
+            file.set_modified(dated(&build) + Duration::from_hours(10 * 365 * 24))
                 .unwrap();
             Ok(script.next().unwrap().ended(tests))
         },
