@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What names a file and a credential context in the cache (ADR 0004,
-//! C11, point 1; N38, point 2).
+//! What names a file, a credential context and an account in the cache
+//! (ADR 0004, C11, point 1; C27, point 4; N38, point 2).
 //!
 //! Volume, vnode and uniquifier are distinct unsigned 32-bit types under
 //! the `afs3` protocol identifier, never bare integers (N38, point 2). A
@@ -61,20 +61,14 @@ pub enum PathKind {
     ReadWrite,
 }
 
-/// A volume's version (namespace specification, section 4), held only in a
-/// context's binding, never on a node (5.6.2, point 6).
+/// A local account, by an id the daemon gives one account instance and
+/// never gives another: a recycled uid or SID is a new instance (C18, point
+/// 7). Budgets are per account, over all its contexts (C27, point 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Version {
-    /// Read/write.
-    ReadWrite,
-    /// Read-only.
-    ReadOnly,
-    /// Backup.
-    Backup,
-}
+pub struct AccountId(pub u64);
 
-/// A credential context at one generation (C18, point 1; C40): what pins
-/// and bindings are charged to.
+/// A credential context at one generation (C18, point 1; C40): what
+/// private cache state is kept under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ContextKey {
     /// The context.

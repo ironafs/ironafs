@@ -1,144 +1,252 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The node table (ADR 0004, C11): the node ids the core hands the layers,
-//! what each one names, and what keeps it in the table.
+//! The node table (ADR 0004, C11; namespace specification, 5.6.1, 5.6.2,
+//! point 6, 5.6.3, point 5, and 5.6.4, point 2): the node ids the core
+//! hands the layers, what each one stands for, and what keeps it in the
+//! table.
 //!
 //! - **Ids.** A [`NodeId`] is 64 bits, allocated in increasing order from
 //!   1 and never reused within one table (C11, point 2). The daemon keeps
-//!   one table for its whole life, so ids are unique within its instance. When the counter
-//!   would pass `u64::MAX`, new nodes are refused, never wrapped.
-//! - **Keys.** A node inside a volume is keyed by its [`FileId`] and its
-//!   anchor: the mount-point or dynamic-root entry node the volume was
-//!   entered through (C11, point 1). The dynamic root and its entry nodes
-//!   are IronAFS's own (namespace specification, 5.6.3, point 5).
-//! - **Root nodes** are the root directories of entered volumes. A layer is
-//!   never given one: it holds the mount-point or entry node, and each
-//!   context's binding leads from that node to the root node it resolved
-//!   (5.6.2, points 6 and 9), so two contexts that resolve one mount point
-//!   to different volumes get different root nodes (C11, point 9). A root
-//!   node holds its anchor chain (5.6.1, point 4).
-//! - **Aliases.** A reverse index from file id to every node with that file
-//!   id (C11, point 3), ordered so a volume's nodes are one range.
-//! - **Retention.** A record names only nodes older than itself: its
-//!   parent and containing root, or a root's anchor. A node stays while a
-//!   record names it, while a context holds it, or if it is the dynamic
-//!   root (5.6.1, point 8). Only such a node's identity stays: its status
-//!   and data are the caches' and may be evicted (C11, point 4).
-//! - **Charges.** A pin or a binding is held by one context, and holds the
-//!   node and every node it names, transitively. Each node a context holds
-//!   is charged once to that context, against the budget the caller gives
-//!   (C11, point 10; 5.6.1, point 8). A rebinding is charged its net
-//!   change. A new pin or binding over the budget,
-//!   or a new node in a full table where nothing can be evicted, is refused
-//!   with [`NodeError::Busy`]. A held node is never evicted to make room.
+//!   one table for its whole life, so ids are unique within its instance.
+//!   When the counter would pass `u64::MAX`, new nodes are refused, never
+//!   wrapped.
+//! - **Keys.** A node is one step of a path (C11, point 1): its
+//!   [`NodeKey`] is the parent node, the name asked for, the object found,
+//!   its kind, and, for a name found in the root directory of a volume
+//!   entered through the parent, that root. A name that leads to another
+//!   object, kind or root gives another node, and one object found in two
+//!   places has two.
+//! - **A volume's root has no node.** A layer holds the mount-point or
+//!   entry node, which is shared by every context. What a context resolved
+//!   it to is that context's own private state and is not in this table
+//!   (C11, point 9).
+//! - **A record never changes and decides nothing.** It holds no context,
+//!   version, status or right. It names its parent and its anchor, the
+//!   mount-point or entry node its volume was entered through, so `..` and
+//!   the chain of mounts are read from the table.
+//! - **One parent, no loop.** A key whose object is the directory it
+//!   stands in, a directory above that one below the anchor, or the root
+//!   of its volume is refused ([`NodeError::DirectoryCycle`]). A crossing
+//!   past [`MAX_MOUNT_DEPTH`] mount points, or of one already crossed, is
+//!   refused by [`NodeTable::check_crossing`], which the caller asks before
+//!   it sends anything; no node is made past such a crossing either.
+//! - **The reverse index** leads from an object, and from a volume, to
+//!   every node whose key holds it (C11, point 3), and, through
+//!   presentations, from a volume's root and from the volume to every node
+//!   that shows that root in a binding ([`NodeTable::present`]).
+//! - **Retention.** A record stays while another names it as its parent,
+//!   while a binding holds it (by a reference, a pin or a handle), or while
+//!   a request at work does. A node's anchor is above its parent or is its
+//!   parent, so it stays too. The dynamic root always stays. The rest are
+//!   removed when room is needed, or by [`NodeTable::remove_unheld`].
+//! - **Charges** (C11, point 10; 5.6.1, point 8). A record is charged once,
+//!   to the [`Payer`] whose operation made it, until it is removed. What a
+//!   binding holds on a node, and a presentation, are charged the same way.
+//!   What would pass the account's budget or the table's is refused with
+//!   [`NodeError::Busy`], once every record that nothing holds has been
+//!   removed and there is still no room. A release never needs room, and
+//!   a held node is never removed to make any.
 //!
-//! **Bounds.** At most [`Limits::nodes`] records (at most [`MAX_NODES`]),
-//! one key and one reverse-index entry each; a root record carries one
-//! inline [`MountChain`] of at most [`MAX_MOUNT_DEPTH`] identities. At most
-//! [`Limits::contexts`] contexts (at most [`MAX_CONTEXTS`]) hold anything;
-//! each holds, pins and binds at most as many nodes as its charge, which
-//! is at most its budget and at most the table's size.
+//! **Bounds**, in bytes, for each account and in all: [`Limits`]. The bytes
+//! are the table's own count, [`RECORD_BYTES`], [`HOLD_BYTES`] and
+//! [`PRESENTATION_BYTES`] and the length of a record's name, not a
+//! measurement of the allocator. A walk up a path visits at most
+//! [`MAX_PATH_DEPTH`] records, and one up a chain at most
+//! [`MAX_MOUNT_DEPTH`].
 
-mod chain;
+mod holds;
 
-pub use chain::{MAX_MOUNT_DEPTH, MountChain};
-
-use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
-use core::ops::Bound;
+use core::mem::size_of;
 
-use ironafs_vfs::NodeId;
+use ironafs_vfs::{BindingId, MAX_NAME_BYTES, Name, NodeId};
 
-use crate::{CellIndex, ContextKey, FileId, PathKind, Uniquifier, Version, Vnode, VolumeId};
+use crate::{AccountId, CellIndex, FileId, PathKind, Uniquifier, Vnode, VolumeId};
+
+use holds::Hold;
 
 #[cfg(test)]
 mod tests;
 
-/// The most nodes a table may be built for: 2^24 [OWN: far above any
-/// pinned working set one machine's kernels hold, and small enough that
-/// the table's memory stays bounded at a few gigabytes in the worst case].
-pub const MAX_NODES: u32 = 1 << 24;
+/// The most mount points crossed below a cell root, `ns.mount.depth_max`
+/// (namespace specification, 5.2): crossing 32 is allowed, crossing the
+/// 33rd is refused.
+pub const MAX_MOUNT_DEPTH: usize = 32;
 
-/// The most contexts that may hold nodes at once: 2^16 [OWN: far above the
-/// credential contexts one machine has at once].
-pub const MAX_CONTEXTS: u32 = 1 << 16;
+/// The most components of a node's path below the dynamic root,
+/// `ns.path.depth_max` (namespace specification, 5.2).
+pub const MAX_PATH_DEPTH: u16 = 255;
 
 /// The id of the dynamic root, the first id allocated.
 pub const DYNAMIC_ROOT: NodeId = NodeId(1);
 
-/// A table's bounds.
+/// What an entry of a B-tree is counted as, in entries: its nodes may be
+/// less than half full and have links of their own `[OWN]`.
+const TREE_FACTOR: u64 = 3;
+
+/// The bytes a record is charged, besides its name's length: the record,
+/// its shared key, and its entries in the table's maps and indexes.
+pub const RECORD_BYTES: u64 = TREE_FACTOR
+    * (size_of::<(NodeId, Record)>()
+        + size_of::<(Arc<NodeKey>, NodeId)>()
+        + size_of::<(FileId, NodeId)>()
+        + size_of::<(Payer, NodeId)>()
+        + size_of::<(Payer, u64)>()) as u64
+    + (size_of::<NodeKey>() + 2 * size_of::<usize>()) as u64;
+
+/// The bytes charged for what one binding holds on one node.
+pub const HOLD_BYTES: u64 = TREE_FACTOR
+    * (size_of::<((NodeId, BindingId), Hold)>()
+        + size_of::<(BindingId, NodeId)>()
+        + size_of::<(Payer, u64)>()) as u64;
+
+/// The bytes a presentation is charged.
+pub const PRESENTATION_BYTES: u64 = TREE_FACTOR
+    * (size_of::<((NodeId, BindingId, FileId), Payer)>()
+        + size_of::<(FileId, NodeId, BindingId)>()
+        + size_of::<(Payer, u64)>()) as u64;
+
+/// The smallest budget of an account: room for one node of any name, held
+/// by one binding, with one presentation.
+pub const MIN_ACCOUNT_BYTES: u64 =
+    RECORD_BYTES + MAX_NAME_BYTES as u64 + HOLD_BYTES + PRESENTATION_BYTES;
+
+/// The smallest table: the dynamic root and one account's smallest budget.
+pub const MIN_NODE_BYTES: u64 = RECORD_BYTES + MIN_ACCOUNT_BYTES;
+
+/// The largest table: 4 GiB `[OWN]`, millions of nodes, far above any
+/// pinned working set one machine's kernels hold.
+pub const MAX_NODE_BYTES: u64 = 1 << 32;
+
+/// The table's bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Limits {
-    /// The most records, the dynamic root included: 2 to [`MAX_NODES`].
-    pub nodes: u32,
-    /// The most contexts holding nodes at once: 1 to [`MAX_CONTEXTS`].
-    pub contexts: u32,
+    /// The bytes in all: [`MIN_NODE_BYTES`] to [`MAX_NODE_BYTES`].
+    pub bytes: u64,
+    /// The bytes one account may be charged: [`MIN_ACCOUNT_BYTES`] to
+    /// `bytes`.
+    pub account_bytes: u64,
+    /// The pins in all, over every binding.
+    pub pins: u64,
 }
 
-/// What a node is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NodeKind {
-    /// `/afs`.
+/// Who is charged (C27, point 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Payer {
+    /// The pool, for what is the client's own: the dynamic root, and what
+    /// a binding holds on it without a caller. Only the table's own bound
+    /// applies.
+    Pool,
+    /// A local account.
+    Account(AccountId),
+}
+
+/// The kind of object a node names, as far as its key tells kinds apart
+/// (namespace specification, 5.6.2, point 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ObjectKind {
+    /// A directory.
+    Directory,
+    /// A mount point, before and after any crossing.
+    MountPoint,
+    /// A regular file.
+    File,
+    /// A symbolic link.
+    SymbolicLink,
+    /// Any other kind.
+    Special,
+}
+
+/// What a node is: its key in the table (C11, point 1).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NodeKey {
+    /// `/afs`, the client's own directory of cells.
     DynamicRoot,
-    /// A dynamic-root name: a cell on one path (5.6.3, point 5).
+    /// A name in the dynamic root, which leads to a cell on one path. It
+    /// holds no file object.
     Entry {
-        /// The cell.
+        /// The name exactly as the layer asked for it.
+        name: Name,
+        /// The cell it led to.
         cell: CellIndex,
         /// The path it enters.
         path: PathKind,
     },
-    /// The root directory of a volume entered through `anchor`.
-    Root {
-        /// The root directory's file id.
-        file: FileId,
-        /// The mount-point or entry node it was entered through.
-        anchor: NodeId,
-    },
-    /// A node found by lookup in a directory of a volume entered through
-    /// `anchor`.
-    Child {
-        /// Its file id.
-        file: FileId,
-        /// The mount-point or entry node its volume was entered through.
-        anchor: NodeId,
+    /// An object found by name in a directory of a volume.
+    Object {
+        /// The node of the directory it was found in; for a volume's root
+        /// directory, the mount-point or entry node the volume was entered
+        /// through.
+        parent: NodeId,
+        /// The name exactly as the layer asked for it.
+        name: Name,
+        /// The object found.
+        object: FileId,
+        /// Its kind.
+        kind: ObjectKind,
+        /// The root of the volume entered through `parent`, if the object
+        /// was found in that root directory.
+        crossed: Option<FileId>,
     },
 }
 
-/// Why the node table refused a change. A refusal changes no pin, binding
-/// or charge, and makes or evicts no record.
+impl NodeKey {
+    /// The object, for a node that has one.
+    #[must_use]
+    pub const fn object(&self) -> Option<FileId> {
+        match self {
+            Self::Object { object, .. } => Some(*object),
+            Self::DynamicRoot | Self::Entry { .. } => None,
+        }
+    }
+
+    /// The bytes a record with this key is charged.
+    fn cost(&self) -> Option<u64> {
+        let name = match self {
+            Self::DynamicRoot => 0,
+            Self::Entry { name, .. } | Self::Object { name, .. } => name.as_bytes().len(),
+        };
+        u64::try_from(name).ok()?.checked_add(RECORD_BYTES)
+    }
+}
+
+/// Why the node table refused a change. A refusal makes no node and
+/// changes no hold; one for want of room has removed what nothing held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeError {
-    /// Crossing would take a root past [`MAX_MOUNT_DEPTH`] mount points.
+    /// Crossing would pass [`MAX_MOUNT_DEPTH`] mount points.
     MountDepthExceeded,
     /// Crossing would repeat a mount point already in the chain.
     MountCycle,
-    /// Over the context's budget, a full table with nothing to evict, too
-    /// many contexts, or a pin count at its maximum: retry later.
+    /// The path would have more than [`MAX_PATH_DEPTH`] components.
+    PathDepthExceeded,
+    /// The object is the directory it stands in, one above it in its
+    /// volume, or its volume's root.
+    DirectoryCycle,
+    /// No room in the account's budget or in the table, the pins in all at
+    /// their limit, or a count at its maximum: retry later.
     Busy,
     /// No node id is left: the counter reached `u64::MAX`.
     IdsExhausted,
     /// The node is not in the table.
     UnknownNode,
+    /// The binding does not hold the node.
+    NotHeld,
     /// A volume id of 0, which names no volume.
     VersionAbsent,
     /// The node cannot anchor a volume: only a mount-point node or an entry
     /// node can.
     NotAnAnchor,
+    /// The parent is not the node of a directory in a volume.
+    NotADirectory,
     /// An entry node's root must be in the entry's own cell.
     CellMismatch,
-    /// The node given as a directory is not in the volume of the root
-    /// given.
+    /// The object is not in the volume of the directory it was found in.
     NotInVolume,
-    /// The key names a node of another kind: a directory entry naming its
-    /// volume's root, or a root whose key a found node already has.
-    KindConflict,
-    /// The file is already in the table under another parent.
-    ParentChanged,
-    /// The context holds no pin on the node.
-    NotPinned,
     /// Limits out of range.
     InvalidLimits,
 }
@@ -148,22 +256,50 @@ impl fmt::Display for NodeError {
         formatter.write_str(match self {
             Self::MountDepthExceeded => "too many mount points crossed",
             Self::MountCycle => "mount point already crossed",
+            Self::PathDepthExceeded => "path too deep",
+            Self::DirectoryCycle => "directory inside itself",
             Self::Busy => "busy, try again",
             Self::IdsExhausted => "node ids exhausted",
             Self::UnknownNode => "unknown node",
+            Self::NotHeld => "node not held by the binding",
             Self::VersionAbsent => "volume version absent",
             Self::NotAnAnchor => "node cannot anchor a volume",
+            Self::NotADirectory => "parent is not a directory",
             Self::CellMismatch => "root in another cell",
-            Self::NotInVolume => "directory not in the root's volume",
-            Self::KindConflict => "node of another kind",
-            Self::ParentChanged => "file under another parent",
-            Self::NotPinned => "node not pinned",
+            Self::NotInVolume => "object not in the directory's volume",
             Self::InvalidLimits => "limits out of range",
         })
     }
 }
 
 impl core::error::Error for NodeError {}
+
+/// One node's record. Everything but the counts is fixed when it is made.
+#[derive(Debug)]
+struct Record {
+    key: Arc<NodeKey>,
+    /// `None` for the dynamic root alone.
+    parent: Option<NodeId>,
+    /// `None` for the dynamic root and the entry nodes.
+    anchor: Option<NodeId>,
+    /// The components of its path below the dynamic root.
+    components: u16,
+    payer: Payer,
+    /// How many records name this one as their parent.
+    named_by: u32,
+    /// How many bindings hold it.
+    bindings: u32,
+    /// How many holds requests at work have on it.
+    work: u32,
+}
+
+/// Where a new node stands.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    parent: NodeId,
+    anchor: Option<NodeId>,
+    components: u16,
+}
 
 /// The bounded node table.
 #[derive(Debug)]
@@ -172,59 +308,58 @@ pub struct NodeTable {
     /// The next id to allocate; `None` once `u64::MAX` is allocated.
     next_id: Option<u64>,
     records: BTreeMap<NodeId, Record>,
-    keys: BTreeMap<Key, NodeId>,
-    /// The reverse index: (file id, node) for every node with a file id.
-    aliases: BTreeSet<(FileId, NodeId)>,
-    /// Nodes no record names, no context holds, and not the dynamic root.
-    evictable: BTreeSet<NodeId>,
-    contexts: BTreeMap<ContextKey, Holder>,
+    keys: BTreeMap<Arc<NodeKey>, NodeId>,
+    /// (object, node) for every node whose key holds an object.
+    objects: BTreeSet<(FileId, NodeId)>,
+    /// The nodes nothing keeps, by who is charged for them.
+    unheld: BTreeSet<(Payer, NodeId)>,
+    /// What each binding holds on each node.
+    holds: BTreeMap<(NodeId, BindingId), Hold>,
+    /// The same pairs, by binding.
+    held: BTreeSet<(BindingId, NodeId)>,
+    /// The pins in all.
+    pins: u64,
+    /// Each presentation, and who is charged for it.
+    presentations: BTreeMap<(NodeId, BindingId, FileId), Payer>,
+    /// The same, by root.
+    shown: BTreeSet<(FileId, NodeId, BindingId)>,
+    /// The bytes charged in all, and to each payer that has any.
+    bytes: u64,
+    charges: BTreeMap<Payer, u64>,
 }
 
-/// What a node is keyed by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
-    DynamicRoot,
-    Entry(CellIndex, PathKind),
-    File(FileId, NodeId),
+/// The least and the greatest file id of a volume.
+const fn volume_range(cell: CellIndex, volume: VolumeId) -> (FileId, FileId) {
+    let first = FileId {
+        cell,
+        volume,
+        vnode: Vnode(0),
+        uniquifier: Uniquifier(0),
+    };
+    let last = FileId {
+        cell,
+        volume,
+        vnode: Vnode(u32::MAX),
+        uniquifier: Uniquifier(u32::MAX),
+    };
+    (first, last)
 }
 
-#[derive(Debug)]
-struct Record {
-    kind: NodeKind,
-    /// The parent, for an entry or a child.
-    parent: Option<NodeId>,
-    /// The containing root, for a child.
-    containing_root: Option<NodeId>,
-    /// The anchor chain, for a root.
-    chain: Option<Box<MountChain>>,
-    /// How many records name this one.
-    named_by: u32,
-    /// How many contexts hold it.
-    held_by: u32,
-}
-
-/// What one context holds.
-#[derive(Debug, Default)]
-struct Holder {
-    /// For each node held, how many of the context's pins and bindings hold
-    /// it. The charge is the number of entries.
-    holds: BTreeMap<NodeId, u32>,
-    /// Pin counts.
-    pins: BTreeMap<NodeId, u32>,
-    /// Bindings: from the mount-point or entry node to the root node and
-    /// the version chosen.
-    bindings: BTreeMap<NodeId, (NodeId, Version)>,
+/// Whether two file ids are in one volume of one cell.
+fn same_volume(one: &FileId, other: &FileId) -> bool {
+    (one.cell, one.volume) == (other.cell, other.volume)
 }
 
 impl NodeTable {
-    /// A table holding only the dynamic root, [`DYNAMIC_ROOT`].
+    /// A table holding only the dynamic root, [`DYNAMIC_ROOT`], charged to
+    /// the pool.
     ///
     /// # Errors
     ///
     /// [`NodeError::InvalidLimits`] if a limit is out of range.
     pub fn new(limits: Limits) -> Result<Self, NodeError> {
-        if !(2..=MAX_NODES).contains(&limits.nodes)
-            || !(1..=MAX_CONTEXTS).contains(&limits.contexts)
+        if !(MIN_NODE_BYTES..=MAX_NODE_BYTES).contains(&limits.bytes)
+            || !(MIN_ACCOUNT_BYTES..=limits.bytes).contains(&limits.account_bytes)
         {
             return Err(NodeError::InvalidLimits);
         }
@@ -233,13 +368,17 @@ impl NodeTable {
             next_id: Some(DYNAMIC_ROOT.0),
             records: BTreeMap::new(),
             keys: BTreeMap::new(),
-            aliases: BTreeSet::new(),
-            evictable: BTreeSet::new(),
-            contexts: BTreeMap::new(),
+            objects: BTreeSet::new(),
+            unheld: BTreeSet::new(),
+            holds: BTreeMap::new(),
+            held: BTreeSet::new(),
+            pins: 0,
+            presentations: BTreeMap::new(),
+            shown: BTreeSet::new(),
+            bytes: 0,
+            charges: BTreeMap::new(),
         };
-        let root = table.make(Key::DynamicRoot, NodeKind::DynamicRoot, None, None, None)?;
-        // The dynamic root is never evicted.
-        table.evictable.remove(&root);
+        table.insert(NodeKey::DynamicRoot, None, Payer::Pool)?;
         Ok(table)
     }
 
@@ -255,539 +394,371 @@ impl NodeTable {
         self.records.is_empty()
     }
 
-    /// What `node` is, or `None` if it is not in the table.
+    /// The bytes charged in all.
     #[must_use]
-    pub fn kind(&self, node: NodeId) -> Option<NodeKind> {
-        self.records.get(&node).map(|record| record.kind)
+    pub const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// The bytes charged to `payer`.
+    #[must_use]
+    pub fn charged(&self, payer: Payer) -> u64 {
+        self.charges.get(&payer).copied().unwrap_or(0)
+    }
+
+    /// What `node` stands for, or `None` if it is not in the table.
+    #[must_use]
+    pub fn key(&self, node: NodeId) -> Option<&NodeKey> {
+        self.records.get(&node).map(|record| &*record.key)
     }
 
     /// The answer to `..` (namespace specification, 5.6.4, point 2): the
-    /// dynamic root for the dynamic root and an entry node, the recorded
-    /// parent for a node found by lookup, and `None` for a root node, which
-    /// no layer holds, or a node not in the table.
+    /// node's own parent, and the dynamic root for the dynamic root;
+    /// `None` for a node not in the table.
     #[must_use]
     pub fn parent(&self, node: NodeId) -> Option<NodeId> {
-        let record = self.records.get(&node)?;
-        match record.kind {
-            NodeKind::DynamicRoot => Some(DYNAMIC_ROOT),
-            NodeKind::Root { .. } => None,
-            NodeKind::Entry { .. } | NodeKind::Child { .. } => record.parent,
-        }
+        self.records
+            .get(&node)
+            .map(|record| record.parent.unwrap_or(DYNAMIC_ROOT))
     }
 
-    /// The root node of the volume `node` was found in.
+    /// The mount-point or entry node through which the volume `node` stands
+    /// in was entered; `None` for the dynamic root, an entry node, or a node
+    /// not in the table.
     #[must_use]
-    pub fn containing_root(&self, node: NodeId) -> Option<NodeId> {
-        self.records.get(&node)?.containing_root
+    pub fn anchor(&self, node: NodeId) -> Option<NodeId> {
+        self.records.get(&node)?.anchor
     }
 
-    /// A root node's anchor chain.
-    #[must_use]
-    pub fn chain(&self, root: NodeId) -> Option<&MountChain> {
-        self.records.get(&root)?.chain.as_deref()
-    }
-
-    /// The entry node for `cell` on `path`, made if absent.
-    ///
-    /// # Errors
-    ///
-    /// [`NodeError::Busy`] or [`NodeError::IdsExhausted`] if a node is made
-    /// and none can be.
-    pub fn entry(&mut self, cell: CellIndex, path: PathKind) -> Result<NodeId, NodeError> {
-        let key = Key::Entry(cell, path);
-        if let Some(&node) = self.keys.get(&key) {
-            return Ok(node);
-        }
-        self.make(
-            key,
-            NodeKind::Entry { cell, path },
-            Some(DYNAMIC_ROOT),
-            None,
-            None,
-        )
-    }
-
-    /// The node of the file `vnode`, `uniquifier` found by lookup in
-    /// directory `parent` of the volume whose root node is `root`, made if
-    /// absent. `parent` is `root`'s anchor for a name in the root
-    /// directory, else a node found in that volume.
-    ///
-    /// # Errors
-    ///
-    /// [`NodeError::UnknownNode`]; [`NodeError::NotInVolume`] if `root` is
-    /// not a root node or `parent` is not in its volume;
-    /// [`NodeError::KindConflict`] if the file is the root directory;
-    /// [`NodeError::ParentChanged`] if the node exists under another
-    /// parent; [`NodeError::Busy`] or [`NodeError::IdsExhausted`] if a node
-    /// is made and none can be.
-    pub fn child(
-        &mut self,
-        parent: NodeId,
-        root: NodeId,
-        vnode: Vnode,
-        uniquifier: Uniquifier,
-    ) -> Result<NodeId, NodeError> {
-        let root_record = self.records.get(&root).ok_or(NodeError::UnknownNode)?;
-        let parent_record = self.records.get(&parent).ok_or(NodeError::UnknownNode)?;
-        let NodeKind::Root {
-            file: root_file,
-            anchor,
-        } = root_record.kind
-        else {
-            return Err(NodeError::NotInVolume);
-        };
-        if parent != anchor && parent_record.containing_root != Some(root) {
-            return Err(NodeError::NotInVolume);
-        }
-        let file = FileId {
-            vnode,
-            uniquifier,
-            ..root_file
-        };
-        let key = Key::File(file, anchor);
-        if let Some(&node) = self.keys.get(&key) {
-            let record = self.records.get(&node).ok_or(NodeError::UnknownNode)?;
-            return match record.kind {
-                NodeKind::Child { .. } if record.parent == Some(parent) => Ok(node),
-                NodeKind::Child { .. } => Err(NodeError::ParentChanged),
-                _ => Err(NodeError::KindConflict),
-            };
-        }
-        self.make(
-            key,
-            NodeKind::Child { file, anchor },
-            Some(parent),
-            Some(root),
-            None,
-        )
-    }
-
-    /// Crosses `from`, a mount-point node or an entry node, into the volume
-    /// root `root` that `context` resolved it to with `version`, and binds
-    /// `from` to that root node in `context` (5.6.2, points 6 and 9). The
-    /// binding replaces any earlier one of `context` for `from`. The root
-    /// node is charged to `context` against `budget`.
+    /// Whether the volume behind `node`, a mount-point or entry node, may
+    /// be entered (namespace specification, 5.6.1, points 1 to 4). It is
+    /// asked before anything is sent. An entry node's always may.
     ///
     /// # Errors
     ///
     /// [`NodeError::UnknownNode`]; [`NodeError::NotAnAnchor`];
-    /// [`NodeError::VersionAbsent`] for volume 0;
-    /// [`NodeError::CellMismatch`] for an entry node and a root in another
-    /// cell; [`NodeError::MountDepthExceeded`] or
-    /// [`NodeError::MountCycle`] (5.6.1, point 1);
-    /// [`NodeError::KindConflict`]; [`NodeError::Busy`];
-    /// [`NodeError::IdsExhausted`].
-    pub fn cross(
-        &mut self,
-        context: ContextKey,
-        budget: u32,
-        from: NodeId,
-        root: FileId,
-        version: Version,
-    ) -> Result<NodeId, NodeError> {
-        let from_record = self.records.get(&from).ok_or(NodeError::UnknownNode)?;
-        let chain = match from_record.kind {
-            NodeKind::Entry { cell, .. } => {
-                if root.volume.0 == 0 {
-                    return Err(NodeError::VersionAbsent);
-                }
-                if root.cell != cell {
-                    return Err(NodeError::CellMismatch);
-                }
-                MountChain::empty()
-            }
-            NodeKind::Child { file, .. } => {
-                if root.volume.0 == 0 {
-                    return Err(NodeError::VersionAbsent);
-                }
-                let containing = from_record
-                    .containing_root
-                    .and_then(|node| self.chain(node))
-                    .ok_or(NodeError::UnknownNode)?;
-                containing.extended(file)?
-            }
-            NodeKind::DynamicRoot | NodeKind::Root { .. } => return Err(NodeError::NotAnAnchor),
+    /// [`NodeError::MountDepthExceeded`], tested first, then
+    /// [`NodeError::MountCycle`].
+    pub fn check_crossing(&self, node: NodeId) -> Result<(), NodeError> {
+        let record = self.records.get(&node).ok_or(NodeError::UnknownNode)?;
+        let mount_point = match &*record.key {
+            NodeKey::Entry { .. } => return Ok(()),
+            NodeKey::Object {
+                object,
+                kind: ObjectKind::MountPoint,
+                ..
+            } => object,
+            NodeKey::Object { .. } | NodeKey::DynamicRoot => return Err(NodeError::NotAnAnchor),
         };
-        let key = Key::File(root, from);
-        let existing = match self.keys.get(&key) {
-            Some(&node) => {
-                let record = self.records.get(&node).ok_or(NodeError::UnknownNode)?;
-                if record.chain.as_deref() != Some(&chain) {
-                    return Err(NodeError::KindConflict);
-                }
-                Some(node)
-            }
-            None => None,
-        };
-        let old = self
-            .contexts
-            .get(&context)
-            .and_then(|holder| holder.bindings.get(&from).map(|&(root, _)| root));
-        if let Some(node) = existing
-            && old == Some(node)
-        {
-            self.set_binding(context, from, node, version);
-            return Ok(node);
+        // An entry node ends the chain and is no mount point.
+        let above = core::iter::successors(record.anchor, |node| self.anchor(*node))
+            .take(MAX_MOUNT_DEPTH)
+            .filter_map(|node| self.key(node)?.object());
+        let mut depth = 0_usize;
+        let mut repeated = false;
+        for crossed in above {
+            depth = depth.saturating_add(1);
+            repeated |= crossed == *mount_point;
         }
-        // Every check runs before the root is made, so a refusal evicts
-        // nothing and spends no id. A root names only its anchor, so a new
-        // root holds itself and what `from` holds.
-        let (prospective, unmade) = match existing {
-            Some(node) => (self.closure(node), 0),
-            None => (self.closure(from), 1),
-        };
-        self.check_hold(context, budget, &prospective, unmade, old)?;
-        let node = match existing {
-            Some(node) => node,
-            None => self.make(
-                key,
-                NodeKind::Root {
-                    file: root,
-                    anchor: from,
-                },
-                None,
-                None,
-                Some(Box::new(chain)),
-            )?,
-        };
-        let closure = self.closure(node);
-        self.apply_hold(context, closure);
-        if let Some(old_root) = old {
-            self.release(context, old_root);
-        }
-        self.set_binding(context, from, node, version);
-        Ok(node)
-    }
-
-    /// `context`'s binding of `from`: the root node and the version chosen.
-    #[must_use]
-    pub fn binding(&self, context: ContextKey, from: NodeId) -> Option<(NodeId, Version)> {
-        self.contexts.get(&context)?.bindings.get(&from).copied()
-    }
-
-    /// Ends `context`'s binding of `from`, if any; returns whether there
-    /// was one.
-    pub fn unbind(&mut self, context: ContextKey, from: NodeId) -> bool {
-        let Some((root, _)) = self
-            .contexts
-            .get_mut(&context)
-            .and_then(|holder| holder.bindings.remove(&from))
-        else {
-            return false;
-        };
-        self.release(context, root);
-        true
-    }
-
-    /// Pins `node` for `context`, charged against `budget`.
-    ///
-    /// # Errors
-    ///
-    /// [`NodeError::UnknownNode`]; [`NodeError::Busy`] over the budget,
-    /// with too many contexts, or at the pin count's maximum.
-    pub fn pin(&mut self, context: ContextKey, budget: u32, node: NodeId) -> Result<(), NodeError> {
-        if !self.records.contains_key(&node) {
-            return Err(NodeError::UnknownNode);
-        }
-        let count = self
-            .contexts
-            .get(&context)
-            .and_then(|holder| holder.pins.get(&node).copied())
-            .unwrap_or(0);
-        let next = count.checked_add(1).ok_or(NodeError::Busy)?;
-        if count == 0 {
-            self.hold(context, budget, node)?;
-        }
-        if let Some(holder) = self.contexts.get_mut(&context) {
-            holder.pins.insert(node, next);
-        }
-        Ok(())
-    }
-
-    /// Removes one of `context`'s pins on `node`.
-    ///
-    /// # Errors
-    ///
-    /// [`NodeError::NotPinned`] if `context` holds none.
-    pub fn unpin(&mut self, context: ContextKey, node: NodeId) -> Result<(), NodeError> {
-        let holder = self
-            .contexts
-            .get_mut(&context)
-            .ok_or(NodeError::NotPinned)?;
-        let count = holder.pins.get_mut(&node).ok_or(NodeError::NotPinned)?;
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-            holder.pins.remove(&node);
-            self.release(context, node);
-        }
-        Ok(())
-    }
-
-    /// Ends every pin and binding of `context`.
-    pub fn release_context(&mut self, context: ContextKey) {
-        let Some(holder) = self.contexts.remove(&context) else {
-            return;
-        };
-        for node in holder.holds.keys() {
-            self.unhold_one(*node);
-        }
-    }
-
-    /// How many nodes are charged to `context`.
-    #[must_use]
-    pub fn charge(&self, context: ContextKey) -> u32 {
-        self.contexts.get(&context).map_or(0, |holder| {
-            u32::try_from(holder.holds.len()).unwrap_or(u32::MAX)
-        })
-    }
-
-    /// Every node with file id `file`: the aliases a callback break or a
-    /// local change reaches (C11, point 3), in increasing id order.
-    #[must_use]
-    pub fn aliases(&self, file: &FileId) -> Vec<NodeId> {
-        self.aliases
-            .range((*file, NodeId(0))..=(*file, NodeId(u64::MAX)))
-            .map(|&(_, node)| node)
-            .collect()
-    }
-
-    /// Every node of `volume` in `cell`, in file id order.
-    #[must_use]
-    pub fn volume_nodes(&self, cell: CellIndex, volume: VolumeId) -> Vec<NodeId> {
-        let first = FileId {
-            cell,
-            volume,
-            vnode: Vnode(0),
-            uniquifier: Uniquifier(0),
-        };
-        let last = FileId {
-            cell,
-            volume,
-            vnode: Vnode(u32::MAX),
-            uniquifier: Uniquifier(u32::MAX),
-        };
-        self.aliases
-            .range((
-                Bound::Included((first, NodeId(0))),
-                Bound::Included((last, NodeId(u64::MAX))),
-            ))
-            .map(|&(_, node)| node)
-            .collect()
-    }
-
-    /// Makes a record, evicting one unheld node no record names if the
-    /// table is full, never one the new record names.
-    fn make(
-        &mut self,
-        key: Key,
-        kind: NodeKind,
-        parent: Option<NodeId>,
-        containing_root: Option<NodeId>,
-        chain: Option<Box<MountChain>>,
-    ) -> Result<NodeId, NodeError> {
-        let anchor = match kind {
-            NodeKind::Root { anchor, .. } => Some(anchor),
-            _ => None,
-        };
-        let named = [parent, containing_root, anchor];
-        let id = self.next_id.ok_or(NodeError::IdsExhausted)?;
-        let full = u32::try_from(self.records.len()).map_or(true, |len| len >= self.limits.nodes);
-        if full {
-            let victim = self
-                .evictable
-                .iter()
-                .copied()
-                .find(|node| !named.contains(&Some(*node)))
-                .ok_or(NodeError::Busy)?;
-            self.evict(victim);
-        }
-        let node = NodeId(id);
-        self.next_id = id.checked_add(1);
-        for target in named.into_iter().flatten() {
-            if let Some(record) = self.records.get_mut(&target) {
-                record.named_by = record.named_by.saturating_add(1);
-                self.evictable.remove(&target);
-            }
-        }
-        if let NodeKind::Root { file, .. } | NodeKind::Child { file, .. } = kind {
-            self.aliases.insert((file, node));
-        }
-        self.records.insert(
-            node,
-            Record {
-                kind,
-                parent,
-                containing_root,
-                chain,
-                named_by: 0,
-                held_by: 0,
-            },
-        );
-        self.keys.insert(key, node);
-        self.evictable.insert(node);
-        Ok(node)
-    }
-
-    /// Removes an evictable record and stops it naming others.
-    fn evict(&mut self, node: NodeId) {
-        self.evictable.remove(&node);
-        let Some(record) = self.records.remove(&node) else {
-            return;
-        };
-        let key = match record.kind {
-            NodeKind::DynamicRoot => Key::DynamicRoot,
-            NodeKind::Entry { cell, path } => Key::Entry(cell, path),
-            NodeKind::Root { file, anchor } | NodeKind::Child { file, anchor } => {
-                self.aliases.remove(&(file, node));
-                Key::File(file, anchor)
-            }
-        };
-        self.keys.remove(&key);
-        for target in Self::named(&record) {
-            if let Some(named) = self.records.get_mut(&target) {
-                named.named_by = named.named_by.saturating_sub(1);
-                if named.named_by == 0 && named.held_by == 0 && target != DYNAMIC_ROOT {
-                    self.evictable.insert(target);
-                }
-            }
-        }
-    }
-
-    /// The nodes a record names.
-    fn named(record: &Record) -> impl Iterator<Item = NodeId> {
-        let anchor = match record.kind {
-            NodeKind::Root { anchor, .. } => Some(anchor),
-            _ => None,
-        };
-        [record.parent, record.containing_root, anchor]
-            .into_iter()
-            .flatten()
-    }
-
-    /// `node` and every node it names, transitively. Every record names
-    /// only older nodes, so the walk ends; it visits each node once.
-    fn closure(&self, node: NodeId) -> BTreeSet<NodeId> {
-        let mut seen = BTreeSet::new();
-        let mut stack = Vec::from([node]);
-        while let Some(next) = stack.pop() {
-            if !seen.insert(next) {
-                continue;
-            }
-            if let Some(record) = self.records.get(&next) {
-                stack.extend(Self::named(record));
-            }
-        }
-        seen
-    }
-
-    /// Adds one hold of `context` on `node` and everything it names,
-    /// charging each newly held node against `budget`.
-    fn hold(&mut self, context: ContextKey, budget: u32, node: NodeId) -> Result<(), NodeError> {
-        let closure = self.closure(node);
-        self.check_hold(context, budget, &closure, 0, None)?;
-        self.apply_hold(context, closure);
-        Ok(())
-    }
-
-    /// Whether `context` may hold `closure` and `unmade` nodes not yet in
-    /// the table within `budget`, once its hold on `releasing` (a root it
-    /// is rebinding away from) is dropped: the net charge is compared, so a
-    /// rebinding is never charged for both roots at once.
-    fn check_hold(
-        &self,
-        context: ContextKey,
-        budget: u32,
-        closure: &BTreeSet<NodeId>,
-        unmade: usize,
-        releasing: Option<NodeId>,
-    ) -> Result<(), NodeError> {
-        let Some(holder) = self.contexts.get(&context) else {
-            let contexts = u32::try_from(self.contexts.len()).unwrap_or(u32::MAX);
-            if contexts >= self.limits.contexts {
-                return Err(NodeError::Busy);
-            }
-            let total = closure.len().checked_add(unmade).ok_or(NodeError::Busy)?;
-            return Self::within(total, budget);
-        };
-        let dropped: BTreeSet<NodeId> = releasing
-            .map_or_default(|root| self.closure(root))
-            .into_iter()
-            .filter(|node| holder.holds.get(node) == Some(&1))
-            .collect();
-        let fresh = closure
-            .iter()
-            .filter(|node| !holder.holds.contains_key(node) || dropped.contains(node))
-            .count();
-        let total = holder
-            .holds
-            .len()
-            .checked_sub(dropped.len())
-            .and_then(|kept| kept.checked_add(fresh))
-            .and_then(|total| total.checked_add(unmade))
-            .ok_or(NodeError::Busy)?;
-        Self::within(total, budget)
-    }
-
-    fn within(total: usize, budget: u32) -> Result<(), NodeError> {
-        if u32::try_from(total).map_or(true, |total| total > budget) {
-            Err(NodeError::Busy)
+        if depth >= MAX_MOUNT_DEPTH {
+            Err(NodeError::MountDepthExceeded)
+        } else if repeated {
+            Err(NodeError::MountCycle)
         } else {
             Ok(())
         }
     }
 
-    /// Adds one hold of `context` on every node of `closure`.
-    fn apply_hold(&mut self, context: ContextKey, closure: BTreeSet<NodeId>) {
-        let holder = self.contexts.entry(context).or_default();
-        for target in closure {
-            let count = holder.holds.entry(target).or_insert(0);
-            *count = count.saturating_add(1);
-            if *count == 1
-                && let Some(record) = self.records.get_mut(&target)
-            {
-                record.held_by = record.held_by.saturating_add(1);
-                self.evictable.remove(&target);
-            }
-        }
+    /// The node with this key, if the table has one.
+    #[must_use]
+    pub fn find(&self, key: &NodeKey) -> Option<NodeId> {
+        self.keys.get(key).copied()
     }
 
-    /// Removes one hold of `context` on `node` and everything it names.
-    fn release(&mut self, context: ContextKey, node: NodeId) {
-        let closure = self.closure(node);
-        let Some(holder) = self.contexts.get_mut(&context) else {
-            return;
+    /// The node with this key, made and charged to `payer` if absent. A
+    /// node that is found stays charged to whoever first made it. Nothing
+    /// holds a new node yet: the caller takes its hold in the same step, or
+    /// the next need of room may remove it.
+    ///
+    /// # Errors
+    ///
+    /// For a node that is not there yet: [`NodeError::UnknownNode`] for its
+    /// parent; [`NodeError::NotADirectory`] or [`NodeError::NotAnAnchor`]
+    /// for a parent of the wrong kind; [`NodeError::VersionAbsent`] and
+    /// [`NodeError::CellMismatch`] for the root crossed into;
+    /// [`NodeError::NotInVolume`]; [`NodeError::PathDepthExceeded`]; what
+    /// [`NodeTable::check_crossing`] refuses; [`NodeError::DirectoryCycle`];
+    /// [`NodeError::IdsExhausted`]; [`NodeError::Busy`].
+    pub fn find_or_make(&mut self, key: NodeKey, payer: Payer) -> Result<NodeId, NodeError> {
+        if let Some(node) = self.find(&key) {
+            return Ok(node);
+        }
+        let place = self.place(&key)?;
+        self.insert(key, Some(place), payer)
+    }
+
+    /// Every node of `object`: what a break or a local change of it
+    /// reaches, with [`NodeTable::showing`] (C11, point 3), in increasing
+    /// id order.
+    #[must_use]
+    pub fn aliases(&self, object: &FileId) -> Vec<NodeId> {
+        self.objects
+            .range((*object, NodeId(0))..=(*object, NodeId(u64::MAX)))
+            .map(|&(_, node)| node)
+            .collect()
+    }
+
+    /// Every node whose object is in `volume` of `cell`, in file id order.
+    #[must_use]
+    pub fn volume_nodes(&self, cell: CellIndex, volume: VolumeId) -> Vec<NodeId> {
+        let (first, last) = volume_range(cell, volume);
+        self.objects
+            .range((first, NodeId(0))..=(last, NodeId(u64::MAX)))
+            .map(|&(_, node)| node)
+            .collect()
+    }
+
+    /// Removes every record that nothing keeps, each leaf before its
+    /// parent, and returns how many (namespace specification, 5.6.1, point
+    /// 8).
+    pub fn remove_unheld(&mut self) -> usize {
+        let before = self.len();
+        while let Some(&(_, node)) = self.unheld.first() {
+            self.remove(node);
+        }
+        before.saturating_sub(self.len())
+    }
+
+    /// Where a node with `key` stands, or why it cannot be made.
+    fn place(&self, key: &NodeKey) -> Result<Place, NodeError> {
+        let (parent, found) = match key {
+            // The table is never without it, so it is always found.
+            NodeKey::DynamicRoot => return Err(NodeError::NotADirectory),
+            NodeKey::Entry { .. } => (DYNAMIC_ROOT, None),
+            NodeKey::Object {
+                parent,
+                object,
+                crossed,
+                ..
+            } => (*parent, Some((object, crossed.as_ref()))),
         };
-        let mut dropped = Vec::new();
-        for target in closure {
-            if let Some(count) = holder.holds.get_mut(&target) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    holder.holds.remove(&target);
-                    dropped.push(target);
+        let above = self.records.get(&parent).ok_or(NodeError::UnknownNode)?;
+        let anchor = match found {
+            None => None,
+            Some((object, Some(root))) => {
+                Self::check_root(&above.key, root)?;
+                if !same_volume(object, root) {
+                    return Err(NodeError::NotInVolume);
+                }
+                Some(parent)
+            }
+            Some((object, None)) => {
+                let NodeKey::Object {
+                    object: directory,
+                    kind: ObjectKind::Directory,
+                    ..
+                } = &*above.key
+                else {
+                    return Err(NodeError::NotADirectory);
+                };
+                if !same_volume(object, directory) {
+                    return Err(NodeError::NotInVolume);
+                }
+                above.anchor
+            }
+        };
+        let components = above.components.saturating_add(1);
+        if components > MAX_PATH_DEPTH {
+            return Err(NodeError::PathDepthExceeded);
+        }
+        match found {
+            None => {}
+            Some((object, Some(root))) => {
+                self.check_crossing(parent)?;
+                if object == root {
+                    return Err(NodeError::DirectoryCycle);
                 }
             }
+            Some((object, None)) => self.check_loop(parent, object)?,
         }
-        if holder.holds.is_empty() {
-            self.contexts.remove(&context);
-        }
-        for target in dropped {
-            self.unhold_one(target);
-        }
+        Ok(Place {
+            parent,
+            anchor,
+            components,
+        })
     }
 
-    /// One context stopped holding `node`.
-    fn unhold_one(&mut self, node: NodeId) {
-        if let Some(record) = self.records.get_mut(&node) {
-            record.held_by = record.held_by.saturating_sub(1);
-            if record.held_by == 0 && record.named_by == 0 && node != DYNAMIC_ROOT {
-                self.evictable.insert(node);
+    /// Whether the volume of `root` can be entered through a node with the
+    /// key `through`.
+    fn check_root(through: &NodeKey, root: &FileId) -> Result<(), NodeError> {
+        let entry_cell = match through {
+            NodeKey::Entry { cell, .. } => Some(*cell),
+            NodeKey::Object {
+                kind: ObjectKind::MountPoint,
+                ..
+            } => None,
+            NodeKey::Object { .. } | NodeKey::DynamicRoot => return Err(NodeError::NotAnAnchor),
+        };
+        if root.volume.0 == 0 {
+            return Err(NodeError::VersionAbsent);
+        }
+        if entry_cell.is_some_and(|cell| cell != root.cell) {
+            return Err(NodeError::CellMismatch);
+        }
+        Ok(())
+    }
+
+    /// Refuses `object` as an entry of `directory` if it is that directory,
+    /// one above it below their anchor, or the root of their volume
+    /// (namespace specification, 5.6.4, point 2).
+    fn check_loop(&self, directory: NodeId, object: &FileId) -> Result<(), NodeError> {
+        let mut at = directory;
+        for _ in 0..MAX_PATH_DEPTH {
+            let Some(NodeKey::Object {
+                parent,
+                object: above,
+                crossed,
+                ..
+            }) = self.key(at)
+            else {
+                return Err(NodeError::UnknownNode);
+            };
+            if above == object || crossed.as_ref() == Some(object) {
+                return Err(NodeError::DirectoryCycle);
+            }
+            if crossed.is_some() {
+                return Ok(());
+            }
+            at = *parent;
+        }
+        Err(NodeError::PathDepthExceeded)
+    }
+
+    /// Makes the record of a key the table does not have.
+    fn insert(
+        &mut self,
+        key: NodeKey,
+        place: Option<Place>,
+        payer: Payer,
+    ) -> Result<NodeId, NodeError> {
+        let id = self.next_id.ok_or(NodeError::IdsExhausted)?;
+        let cost = key.cost().ok_or(NodeError::Busy)?;
+        let parent = place.map(|place| place.parent);
+        self.make_room(payer, cost, parent)?;
+        if let Some(above) = parent.and_then(|parent| self.records.get_mut(&parent)) {
+            above.named_by = above.named_by.checked_add(1).ok_or(NodeError::Busy)?;
+        }
+        self.charge(payer, cost);
+        self.next_id = id.checked_add(1);
+        let node = NodeId(id);
+        if let Some(object) = key.object() {
+            self.objects.insert((object, node));
+        }
+        let key = Arc::new(key);
+        self.keys.insert(Arc::clone(&key), node);
+        self.records.insert(
+            node,
+            Record {
+                key,
+                parent,
+                anchor: place.and_then(|place| place.anchor),
+                components: place.map_or(0, |place| place.components),
+                payer,
+                named_by: 0,
+                bindings: 0,
+                work: 0,
+            },
+        );
+        self.settle(node);
+        if let Some(parent) = parent {
+            self.settle(parent);
+        }
+        Ok(node)
+    }
+
+    /// Makes room for `cost` bytes more, charged to `payer`, by removing
+    /// records that nothing keeps, never `keep`: the payer's own first, so
+    /// that an account's need falls on itself where it can (C27, point 4),
+    /// then any, since one of them may stand below one of the payer's.
+    fn make_room(
+        &mut self,
+        payer: Payer,
+        cost: u64,
+        keep: Option<NodeId>,
+    ) -> Result<(), NodeError> {
+        while !self.has_room(payer, cost) {
+            let free = |entry: &&(Payer, NodeId)| Some(entry.1) != keep;
+            let own = (payer, NodeId(0))..=(payer, NodeId(u64::MAX));
+            let &(_, node) = self
+                .unheld
+                .range(own)
+                .find(free)
+                .or_else(|| self.unheld.iter().find(free))
+                .ok_or(NodeError::Busy)?;
+            self.remove(node);
+        }
+        Ok(())
+    }
+
+    fn has_room(&self, payer: Payer, cost: u64) -> bool {
+        let within = |charged: u64, limit: u64| {
+            charged
+                .checked_add(cost)
+                .is_some_and(|total| total <= limit)
+        };
+        within(self.bytes, self.limits.bytes)
+            && (payer == Payer::Pool || within(self.charged(payer), self.limits.account_bytes))
+    }
+
+    /// Charges `cost` bytes, for which [`Self::make_room`] found room.
+    fn charge(&mut self, payer: Payer, cost: u64) {
+        self.bytes = self.bytes.saturating_add(cost);
+        let charged = self.charges.entry(payer).or_insert(0);
+        *charged = charged.saturating_add(cost);
+    }
+
+    /// Ends a charge of `cost` bytes.
+    fn discharge(&mut self, payer: Payer, cost: u64) {
+        self.bytes = self.bytes.saturating_sub(cost);
+        if let Some(charged) = self.charges.get_mut(&payer) {
+            *charged = charged.saturating_sub(cost);
+            if *charged == 0 {
+                self.charges.remove(&payer);
             }
         }
     }
 
-    fn set_binding(&mut self, context: ContextKey, from: NodeId, root: NodeId, version: Version) {
-        if let Some(holder) = self.contexts.get_mut(&context) {
-            holder.bindings.insert(from, (root, version));
+    /// Lists `node` as unheld, or not, as its counts now say.
+    fn settle(&mut self, node: NodeId) {
+        let Some(record) = self.records.get(&node) else {
+            return;
+        };
+        let entry = (record.payer, node);
+        let kept =
+            node == DYNAMIC_ROOT || record.named_by > 0 || record.bindings > 0 || record.work > 0;
+        if kept {
+            self.unheld.remove(&entry);
+        } else {
+            self.unheld.insert(entry);
+        }
+    }
+
+    /// Removes a record that nothing keeps and ends its charge.
+    fn remove(&mut self, node: NodeId) {
+        let Some(record) = self.records.remove(&node) else {
+            return;
+        };
+        self.unheld.remove(&(record.payer, node));
+        self.keys.remove(&record.key);
+        if let Some(object) = record.key.object() {
+            self.objects.remove(&(object, node));
+        }
+        self.discharge(record.payer, record.key.cost().unwrap_or(0));
+        if let Some(parent) = record.parent {
+            if let Some(above) = self.records.get_mut(&parent) {
+                above.named_by = above.named_by.saturating_sub(1);
+            }
+            self.settle(parent);
         }
     }
 }

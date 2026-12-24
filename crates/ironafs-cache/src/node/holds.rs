@@ -1,0 +1,325 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What keeps a node in the table besides the nodes below it, and the
+//! presentations that lead from a volume's root to the nodes that show it
+//! (namespace specification, 5.6.1, point 8, and 5.6.2, point 6).
+//!
+//! - **A binding holds a node** by the references its replies gave the
+//!   layer, by the layer's pins, and by the handles it opened through the
+//!   node. The three are counted apart and end apart; the binding lets go of
+//!   the node when all are gone.
+//! - **A request at work** holds the records it reads, for no binding.
+//! - **A presentation** says that a reply to a binding showed a volume's
+//!   root through a mount-point or entry node. It is used to send
+//!   invalidations and proves nothing. It ends when the binding lets go of
+//!   the node. Ending it any sooner is not offered here, so a change of a
+//!   root may reach a node that no longer shows it, never miss one that
+//!   does.
+//! - **Releases** need no room, and give back what they release at once. One
+//!   that names more than is held releases what is held and says so: the
+//!   caller counts a layer's fault (contract specification, 5.6, point 4).
+
+use alloc::vec::Vec;
+
+use ironafs_vfs::{BindingId, NodeId};
+
+use crate::{CellIndex, FileId, VolumeId};
+
+use super::{HOLD_BYTES, NodeError, NodeTable, PRESENTATION_BYTES, Payer, volume_range};
+
+/// What one binding holds on one node: never all zero in the table.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Hold {
+    references: u64,
+    pins: u64,
+    handles: u64,
+    payer: Payer,
+}
+
+/// Which of a hold's counts an operation changes.
+#[derive(Clone, Copy, Debug)]
+enum Count {
+    References,
+    Pins,
+    Handles,
+}
+
+impl Hold {
+    const fn new(payer: Payer) -> Self {
+        Self {
+            references: 0,
+            pins: 0,
+            handles: 0,
+            payer,
+        }
+    }
+
+    const fn count(&mut self, count: Count) -> &mut u64 {
+        match count {
+            Count::References => &mut self.references,
+            Count::Pins => &mut self.pins,
+            Count::Handles => &mut self.handles,
+        }
+    }
+
+    /// Every count at its maximum.
+    #[cfg(test)]
+    pub(super) const fn fill(&mut self) {
+        self.references = u64::MAX;
+        self.pins = u64::MAX;
+        self.handles = u64::MAX;
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.references == 0 && self.pins == 0 && self.handles == 0
+    }
+}
+
+impl NodeTable {
+    /// Gives `binding` one reference on `node`: a reply named the node to
+    /// the layer. The first hold of a binding on a node is charged to
+    /// `payer` until the binding lets go of the node.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeError::UnknownNode`]; [`NodeError::Busy`] without room, or at
+    /// the count's maximum.
+    pub fn reference(
+        &mut self,
+        binding: BindingId,
+        node: NodeId,
+        payer: Payer,
+    ) -> Result<(), NodeError> {
+        self.add(binding, node, payer, Count::References)
+    }
+
+    /// Takes `count` references of `binding` on `node` back. Returns
+    /// whether it held that many; if not, it now holds none.
+    pub fn forget(&mut self, binding: BindingId, node: NodeId, count: u64) -> bool {
+        self.subtract(binding, node, Count::References, count)
+    }
+
+    /// Records a handle that `binding` opened through `node`, charged as
+    /// [`NodeTable::reference`] is.
+    ///
+    /// # Errors
+    ///
+    /// As [`NodeTable::reference`].
+    pub fn open_handle(
+        &mut self,
+        binding: BindingId,
+        node: NodeId,
+        payer: Payer,
+    ) -> Result<(), NodeError> {
+        self.add(binding, node, payer, Count::Handles)
+    }
+
+    /// Ends one handle's hold. Returns whether there was one.
+    pub fn close_handle(&mut self, binding: BindingId, node: NodeId) -> bool {
+        self.subtract(binding, node, Count::Handles, 1)
+    }
+
+    /// Pins `node`, which `binding` holds. A pin makes no record and is
+    /// charged to nobody.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeError::NotHeld`]; [`NodeError::Busy`] at the limit on pins or
+    /// at the count's maximum.
+    pub fn pin(&mut self, binding: BindingId, node: NodeId) -> Result<(), NodeError> {
+        let hold = self
+            .holds
+            .get_mut(&(node, binding))
+            .ok_or(NodeError::NotHeld)?;
+        if self.pins >= self.limits.pins {
+            return Err(NodeError::Busy);
+        }
+        let pins = self.pins.checked_add(1).ok_or(NodeError::Busy)?;
+        hold.pins = hold.pins.checked_add(1).ok_or(NodeError::Busy)?;
+        self.pins = pins;
+        Ok(())
+    }
+
+    /// Ends one pin of `binding` on `node`. Returns whether there was one.
+    pub fn unpin(&mut self, binding: BindingId, node: NodeId) -> bool {
+        self.subtract(binding, node, Count::Pins, 1)
+    }
+
+    /// Whether `binding` holds `node`.
+    #[must_use]
+    pub fn holds(&self, binding: BindingId, node: NodeId) -> bool {
+        self.holds.contains_key(&(node, binding))
+    }
+
+    /// The bindings that hold `node`, in id order: where an event for the
+    /// node is sent.
+    #[must_use]
+    pub fn holders(&self, node: NodeId) -> Vec<BindingId> {
+        self.holds
+            .range((node, BindingId(0))..=(node, BindingId(u64::MAX)))
+            .map(|(&(_, binding), _)| binding)
+            .collect()
+    }
+
+    /// Ends everything `binding` holds: it is gone.
+    pub fn release_binding(&mut self, binding: BindingId) {
+        let nodes: Vec<NodeId> = self
+            .held
+            .range((binding, NodeId(0))..=(binding, NodeId(u64::MAX)))
+            .map(|&(_, node)| node)
+            .collect();
+        for node in nodes {
+            self.let_go(binding, node);
+        }
+    }
+
+    /// Holds `node` for a request at work.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeError::UnknownNode`]; [`NodeError::Busy`] at the count's
+    /// maximum.
+    pub fn begin_work(&mut self, node: NodeId) -> Result<(), NodeError> {
+        let record = self.records.get_mut(&node).ok_or(NodeError::UnknownNode)?;
+        record.work = record.work.checked_add(1).ok_or(NodeError::Busy)?;
+        self.settle(node);
+        Ok(())
+    }
+
+    /// Ends one hold of a request at work. Returns whether there was one.
+    pub fn end_work(&mut self, node: NodeId) -> bool {
+        let Some(record) = self.records.get_mut(&node) else {
+            return false;
+        };
+        let Some(work) = record.work.checked_sub(1) else {
+            return false;
+        };
+        record.work = work;
+        self.settle(node);
+        true
+    }
+
+    /// Records that a reply to `binding` showed the volume root `root`
+    /// through `node`, once for the three, charged to `payer` until it ends.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeError::UnknownNode`]; [`NodeError::NotAnAnchor`],
+    /// [`NodeError::VersionAbsent`] or [`NodeError::CellMismatch`] if no
+    /// such root can be behind the node; [`NodeError::NotHeld`];
+    /// [`NodeError::Busy`] without room.
+    pub fn present(
+        &mut self,
+        binding: BindingId,
+        node: NodeId,
+        root: FileId,
+        payer: Payer,
+    ) -> Result<(), NodeError> {
+        let through = self.key(node).ok_or(NodeError::UnknownNode)?;
+        Self::check_root(through, &root)?;
+        if !self.holds(binding, node) {
+            return Err(NodeError::NotHeld);
+        }
+        if self.presentations.contains_key(&(node, binding, root)) {
+            return Ok(());
+        }
+        self.make_room(payer, PRESENTATION_BYTES, None)?;
+        self.charge(payer, PRESENTATION_BYTES);
+        self.presentations.insert((node, binding, root), payer);
+        self.shown.insert((root, node, binding));
+        Ok(())
+    }
+
+    /// Every node that shows the volume root `root`, with the binding it
+    /// shows it in, in node id order.
+    #[must_use]
+    pub fn showing(&self, root: &FileId) -> Vec<(NodeId, BindingId)> {
+        self.shown_between(*root, *root)
+    }
+
+    /// The same for every root in `volume` of `cell`.
+    #[must_use]
+    pub fn volume_showing(&self, cell: CellIndex, volume: VolumeId) -> Vec<(NodeId, BindingId)> {
+        let (first, last) = volume_range(cell, volume);
+        self.shown_between(first, last)
+    }
+
+    fn shown_between(&self, first: FileId, last: FileId) -> Vec<(NodeId, BindingId)> {
+        self.shown
+            .range((first, NodeId(0), BindingId(0))..=(last, NodeId(u64::MAX), BindingId(u64::MAX)))
+            .map(|&(_, node, binding)| (node, binding))
+            .collect()
+    }
+
+    /// Adds one to a count of `binding` on `node`.
+    fn add(
+        &mut self,
+        binding: BindingId,
+        node: NodeId,
+        payer: Payer,
+        count: Count,
+    ) -> Result<(), NodeError> {
+        if let Some(hold) = self.holds.get_mut(&(node, binding)) {
+            let value = hold.count(count);
+            *value = value.checked_add(1).ok_or(NodeError::Busy)?;
+            return Ok(());
+        }
+        if self.key(node).is_none() {
+            return Err(NodeError::UnknownNode);
+        }
+        self.make_room(payer, HOLD_BYTES, Some(node))?;
+        let record = self.records.get_mut(&node).ok_or(NodeError::UnknownNode)?;
+        record.bindings = record.bindings.checked_add(1).ok_or(NodeError::Busy)?;
+        self.charge(payer, HOLD_BYTES);
+        let mut hold = Hold::new(payer);
+        *hold.count(count) = 1;
+        self.holds.insert((node, binding), hold);
+        self.held.insert((binding, node));
+        self.settle(node);
+        Ok(())
+    }
+
+    /// Takes `by` from a count of `binding` on `node`, or all of it if it is
+    /// less, and returns whether it was not.
+    fn subtract(&mut self, binding: BindingId, node: NodeId, count: Count, by: u64) -> bool {
+        let Some(hold) = self.holds.get_mut(&(node, binding)) else {
+            return by == 0;
+        };
+        let value = hold.count(count);
+        let before = *value;
+        *value = before.saturating_sub(by);
+        if matches!(count, Count::Pins) {
+            self.pins = self.pins.saturating_sub(before.min(by));
+        }
+        if hold.is_empty() {
+            self.let_go(binding, node);
+        }
+        by <= before
+    }
+
+    /// Ends what `binding` holds on `node`, and what the node shows in it.
+    fn let_go(&mut self, binding: BindingId, node: NodeId) {
+        let Some(hold) = self.holds.remove(&(node, binding)) else {
+            return;
+        };
+        self.held.remove(&(binding, node));
+        self.pins = self.pins.saturating_sub(hold.pins);
+        self.discharge(hold.payer, HOLD_BYTES);
+        let shown: Vec<(FileId, Payer)> = self
+            .presentations
+            .range((node, binding, FileId::default())..)
+            .take_while(|&(&(of, by, _), _)| (of, by) == (node, binding))
+            .map(|(&(_, _, root), &payer)| (root, payer))
+            .collect();
+        for (root, payer) in shown {
+            self.presentations.remove(&(node, binding, root));
+            self.shown.remove(&(root, node, binding));
+            self.discharge(payer, PRESENTATION_BYTES);
+        }
+        if let Some(record) = self.records.get_mut(&node) {
+            record.bindings = record.bindings.saturating_sub(1);
+        }
+        self.settle(node);
+    }
+}

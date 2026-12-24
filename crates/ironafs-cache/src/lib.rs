@@ -5,8 +5,9 @@
 //! over the state directory (C3, point 3; C4, point 7).
 //!
 //! It holds:
-//! - the node table ([`NodeTable`]; C11): node ids, their keys and
-//!   aliases, anchor chains, pins and each context's mount-point bindings;
+//! - the node table ([`NodeTable`]; C11): node ids, what each stands
+//!   for, the reverse index from objects and volume roots to nodes, and
+//!   what holds each node and pays for it;
 //! - the fence ([`FenceTable`], [`FenceTuple`]; C16, point 2): each
 //!   context's object and volume break counters and local volume epochs,
 //!   the resume generation, the client-wide suspect epoch source, and the
@@ -33,9 +34,12 @@ pub use fence::{
     ClockWatch, EpochSource, FenceError, FenceLimits, FenceTable, FenceTuple, MAX_FENCE_BYTES,
     MIN_FENCE_BYTES, PauseGeneration, SLOT_BYTES, Server, Stamp, Suspicion, VolumeEpoch,
 };
-pub use identity::{CellIndex, ContextKey, FileId, PathKind, Uniquifier, Version, Vnode, VolumeId};
+pub use identity::{
+    AccountId, CellIndex, ContextKey, FileId, PathKind, Uniquifier, Vnode, VolumeId,
+};
 pub use node::{
-    DYNAMIC_ROOT, Limits, MAX_CONTEXTS, MAX_MOUNT_DEPTH, MAX_NODES, MountChain, NodeError,
-    NodeKind, NodeTable,
+    DYNAMIC_ROOT, HOLD_BYTES, Limits, MAX_MOUNT_DEPTH, MAX_NODE_BYTES, MAX_PATH_DEPTH,
+    MIN_ACCOUNT_BYTES, MIN_NODE_BYTES, NodeError, NodeKey, NodeTable, ObjectKind,
+    PRESENTATION_BYTES, Payer, RECORD_BYTES,
 };
 pub use store_path::{MAX_COMPONENTS, MAX_NAME_BYTES, StoreDir, StoreName, StorePath};
