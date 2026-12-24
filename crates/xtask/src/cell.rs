@@ -33,7 +33,7 @@ mod machine;
 mod owned;
 mod pin;
 mod runtime;
-pub(crate) use runtime::read_capped;
+pub(crate) use runtime::{line_at, read_capped};
 mod state;
 
 use std::fmt;
@@ -367,7 +367,10 @@ impl fmt::Display for Failure {
 }
 
 /// Writes each of `failures` on its own line, indented.
-fn write_each(formatter: &mut fmt::Formatter<'_>, failures: &[Failure]) -> fmt::Result {
+pub(crate) fn write_each<T: fmt::Display>(
+    formatter: &mut fmt::Formatter<'_>,
+    failures: &[T],
+) -> fmt::Result {
     failures
         .iter()
         .try_for_each(|failure| write!(formatter, "\n  {failure}"))

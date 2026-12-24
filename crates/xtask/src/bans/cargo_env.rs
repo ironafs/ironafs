@@ -70,12 +70,7 @@ fn tokens(line: &str) -> Option<Vec<Token>> {
 
 /// Each line of the TOML `text`: its number, its text and its `tokens`.
 pub(crate) fn numbered(text: &str) -> impl Iterator<Item = (usize, &str, Option<Vec<Token>>)> {
-    // TOML skips a leading byte order mark; so does this.
-    text.strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .lines()
-        .zip(1..)
-        .map(|(line, number)| (number, line, tokens(line)))
+    super::numbered_lines(text).map(|(number, line)| (number, line, tokens(line)))
 }
 
 /// Each key part `tokens` names: those of a table header (`[a.b]`,

@@ -41,6 +41,7 @@ use std::path::Path;
 
 use crate::bans::Violation;
 use crate::bans::cargo_env::{self, keys, numbered};
+use crate::cell::line_at;
 use crate::{Error, pure, repository};
 
 #[cfg(test)]
@@ -117,7 +118,6 @@ fn zero_follows(before: &str, rest: &str) -> bool {
 /// the accepted forms of 0, and each mention, in any case, of a name in
 /// `REFUSED`: Windows ignores the case of a variable's name.
 fn command_violations(file: &str, text: &str) -> Vec<String> {
-    let line_at = |at: usize| text.bytes().take(at).filter(|&byte| byte == b'\n').count() + 1;
     let mut found = Vec::new();
     for (at, _) in text.match_indices(OPTION) {
         let before = text.get(..at).unwrap_or_default();
@@ -126,7 +126,7 @@ fn command_violations(file: &str, text: &str) -> Vec<String> {
             found.push(format!(
                 "{file}:{}: write `{OPTION} 0` with a space after it, or `\"{OPTION}\", \"0\"` \
                  in a list; found `{OPTION}{}`",
-                line_at(at),
+                line_at(text.as_bytes(), at),
                 rest.lines().next().unwrap_or_default()
             ));
         }
@@ -136,7 +136,7 @@ fn command_violations(file: &str, text: &str) -> Vec<String> {
         for (at, _) in upper.match_indices(&name.to_ascii_uppercase()) {
             found.push(format!(
                 "{file}:{}: names {name}, which can set retries past this check",
-                line_at(at)
+                line_at(text.as_bytes(), at)
             ));
         }
     }
@@ -166,7 +166,9 @@ fn include_violations(file: &str, text: &str) -> Vec<String> {
 /// systems do.
 fn below(path: &str, dir: &str) -> bool {
     path.split_at_checked(dir.len())
-        .is_some_and(|(start, rest)| start.eq_ignore_ascii_case(dir) && rest.starts_with('/'))
+        .is_some_and(|(start, rest)| {
+            start.eq_ignore_ascii_case(dir) && rest.starts_with('/') && rest != "/"
+        })
 }
 
 /// Whether cargo run in some directory would read `path` as configuration.
@@ -195,10 +197,11 @@ fn is_searched(path: &str) -> bool {
 /// so when it is a link, a plain file or a nested repository, the last with
 /// a `/` at the end if untracked.
 fn is_directory_name(path: &str) -> bool {
-    [GITHUB, XTASK]
-        .iter()
-        .any(|dir| path.eq_ignore_ascii_case(dir))
-        || is_cargo_dir(path.trim_end_matches('/'))
+    let path = path.trim_end_matches('/');
+    is_cargo_dir(path)
+        || [GITHUB, XTASK]
+            .iter()
+            .any(|dir| path.eq_ignore_ascii_case(dir))
 }
 
 /// The text of the file at `path`, or `None` for a plain file in place of a
@@ -224,16 +227,23 @@ fn read(root: &Path, path: &str) -> Result<Option<String>, Error> {
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
+/// What a scan of the repository found.
+struct Scan {
+    /// The number of files read.
+    files: usize,
+    violations: Vec<String>,
+    /// What could not be read: a file, or `.github` or the xtask package if
+    /// no file is below it.
+    unread: Vec<String>,
+}
+
 /// Reads every place in the repository at `root`, a canonical path, that
-/// can set retries, and returns the number of files read.
+/// can set retries.
 ///
 /// # Errors
 ///
-/// Returns every violation, followed by what could not be read: a file, or
-/// `.github` or the xtask package if no file is below it. Returns
-/// [`Error::Unverified`] if there is only the latter, or why git could not
-/// list the files.
-fn check(root: &Path) -> Result<usize, Error> {
+/// Returns why git could not list the files.
+fn scan(root: &Path) -> Result<Scan, Error> {
     let (paths, _) = repository::working_paths(CHECK, root, |path| {
         is_searched(path) || is_directory_name(path)
     })?;
@@ -265,6 +275,25 @@ fn check(root: &Path) -> Result<usize, Error> {
             Err(error) => unread.push(error.to_string()),
         }
     }
+    Ok(Scan {
+        files,
+        violations,
+        unread,
+    })
+}
+
+/// Scans the repository at `root` and returns the number of files read.
+///
+/// # Errors
+///
+/// As [`scan`]; or every violation, followed by what could not be read; or
+/// [`Error::Unverified`] if there is only the latter.
+fn check(root: &Path) -> Result<usize, Error> {
+    let Scan {
+        files,
+        mut violations,
+        unread,
+    } = scan(root)?;
     if !violations.is_empty() {
         violations.extend(unread);
         return Err(Error::Rules {

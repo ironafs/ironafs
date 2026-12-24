@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::Error;
 use crate::fixture::{self, write_file};
-use crate::fuzz::{git_in, git_ls_files};
+use crate::fuzz::{git_in, git_ls_files_text};
 
 pub(crate) type Sources = BTreeMap<String, String>;
 
@@ -89,10 +89,8 @@ pub(crate) fn working_paths(
     keep: impl Fn(&str) -> bool,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), Error> {
     let list = |options: &[&str]| {
-        let bytes = git_ls_files(root, options, Path::new("."))?;
-        let text =
-            std::str::from_utf8(&bytes).map_err(|_| Error::UnexpectedOutput("git ls-files"))?;
-        paths(check, text, &keep)
+        let text = git_ls_files_text(root, options, Path::new("."))?;
+        paths(check, &text, &keep)
     };
     let mut present = list(&["--cached"])?;
     for deleted in list(&["--deleted"])? {

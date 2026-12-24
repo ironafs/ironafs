@@ -472,16 +472,15 @@ pub(crate) fn checked_output(run: &mut impl Run, step: &Step) -> Result<String, 
     }
     String::from_utf8(ran.stdout).map_err(|error| Failure::UnexpectedOutput {
         step: step.name,
-        line: utf8_error_line(error.as_bytes(), error.utf8_error()),
+        line: line_at(error.as_bytes(), error.utf8_error().valid_up_to()),
     })
 }
 
-/// The 1-based line of `bytes` where text that is not UTF-8 starts, by
-/// `error`, the error reading `bytes` as UTF-8 gave.
-pub(crate) fn utf8_error_line(bytes: &[u8], error: std::str::Utf8Error) -> usize {
+/// The 1-based line of `bytes` that the offset `at` is on.
+pub(crate) fn line_at(bytes: &[u8], at: usize) -> usize {
     bytes
-        .get(..error.valid_up_to())
-        .map_or(1, |valid| valid.split(|byte| *byte == b'\n').count())
+        .get(..at)
+        .map_or(1, |before| before.split(|byte| *byte == b'\n').count())
 }
 
 /// One of `step`'s output streams, as [`read_capped`] read it at the

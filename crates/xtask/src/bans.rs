@@ -368,13 +368,18 @@ pub(crate) const TIME_CRATE_EXEMPT: &[&str] = &[
 /// Where `ironafs-time`'s own clippy.toml is, from the workspace root.
 pub(crate) const TIME_CRATE_CONFIG: &str = "crates/ironafs-time/clippy.toml";
 
-/// Configuring lines with their physical line numbers and original text,
-/// after skipping a single leading byte order mark.
-fn config_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+/// Each line of the TOML `text` with its physical line number, after
+/// skipping a single leading byte order mark, as TOML does.
+fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    text.lines().enumerate().filter_map(|(index, line)| {
+    (1..).zip(text.lines())
+}
+
+/// The lines of `numbered_lines` that configure something.
+fn config_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    numbered_lines(text).filter(|(_, line)| {
         let trimmed = line.trim();
-        (!trimmed.is_empty() && !trimmed.starts_with('#')).then_some((index + 1, line))
+        !trimmed.is_empty() && !trimmed.starts_with('#')
     })
 }
 

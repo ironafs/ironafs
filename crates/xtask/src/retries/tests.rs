@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use super::self_test::{self, CONFIG_OPTION, OPTION, VARIABLE, refused};
 use super::{
-    CHECK, below, check, command_violations, could_not_run, include_violations, profile_violations,
-    run, run_at, settle,
+    CHECK, below, check, command_violations, could_not_run, include_violations, is_directory_name,
+    profile_violations, run, run_at, settle,
 };
 use crate::Error;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
@@ -205,7 +205,13 @@ fn below_holds_for_what_a_directory_contains_in_any_case_and_for_nothing_else() 
                 ".github/workflows/ci.yml",
                 ".GitHub/ci.yml",
             ],
-            [".github", ".GITHUB", ".github2/ci.yml", "a/.github/ci.yml"],
+            [
+                ".github",
+                ".GITHUB",
+                ".github/",
+                ".github2/ci.yml",
+                "a/.github/ci.yml",
+            ],
         ),
         (
             "crates/xtask",
@@ -217,6 +223,7 @@ fn below_holds_for_what_a_directory_contains_in_any_case_and_for_nothing_else() 
             [
                 "crates/xtask",
                 "crates/XTASK",
+                "crates/xtask/",
                 "crates/xtask2/a.rs",
                 "crates",
             ],
@@ -228,6 +235,16 @@ fn below_holds_for_what_a_directory_contains_in_any_case_and_for_nothing_else() 
         for path in outside {
             assert!(!below(path, dir), "{path}");
         }
+    }
+}
+
+#[test]
+fn is_directory_name_holds_with_and_without_a_slash_at_the_end() {
+    for dir in [".github", "crates/xtask", ".cargo", "tools/.cargo"] {
+        for path in [dir.to_owned(), format!("{dir}/"), dir.to_ascii_uppercase()] {
+            assert!(is_directory_name(&path), "{path}");
+        }
+        assert!(!is_directory_name(&format!("{dir}/a")), "{dir}");
     }
 }
 
@@ -374,15 +391,28 @@ fn check_refuses_a_link_in_each_place_it_reads() {
         fs::remove_file(&path).unwrap();
         fs::rename(root.join(moved), &path).unwrap();
     }
+    let profiles = ".config/nextest.toml";
+    fs::remove_file(root.join(profiles)).unwrap();
+    std::os::unix::fs::symlink("../tools/cargo/config.toml", root.join(profiles)).unwrap();
+    assert_eq!(
+        found(&root),
+        [format!("{profiles}: expected a regular repository file")]
+    );
     remove_dir(&root).unwrap();
 }
 
 #[test]
-fn check_refuses_a_nested_repository_named_cargo() {
+fn check_refuses_a_nested_repository_in_place_of_a_directory() {
     let root = repository("retries-nested");
     write_file(&root.join(".cargo/config.toml"), "").unwrap();
-    git(&root.join(".cargo"), &["init", "-q"]).unwrap();
-    assert_eq!(found(&root), ["unsupported repository path \".cargo/\""]);
+    for dir in [".cargo", ".github", "crates/xtask"] {
+        git(&root.join(dir), &["init", "-q"]).unwrap();
+        assert_eq!(
+            found(&root),
+            [format!("unsupported repository path \"{dir}/\"")]
+        );
+        remove_dir(&root.join(dir).join(".git")).unwrap();
+    }
     remove_dir(&root).unwrap();
 }
 
@@ -517,7 +547,7 @@ fn check_planted_tells_a_file_it_cannot_read_from_a_finding() {
     let found = self_test::check_planted(&files, &dir.join("finding")).unwrap();
     assert_eq!(found, [refused(".github/ci.yml", 1, " 1")]);
 
-    files[0].1.clear();
+    // The retry stays, and is no result of a case that was not read whole.
     files.pop();
     let error = self_test::check_planted(&files, &dir.join("unread")).unwrap_err();
     assert!(

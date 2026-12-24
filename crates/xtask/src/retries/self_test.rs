@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::{CHECK, check, could_not_run};
+use super::{CHECK, could_not_run, scan};
 use crate::fixture::{git, write_file};
 use crate::{Command, Error};
 
@@ -316,20 +316,21 @@ fn plant(files: &[(&str, String)], dir: &Path) -> Result<(), Error> {
     git(dir, &["add", "-f", "-A"])
 }
 
-/// Plants one case at `dir` and returns what the check finds there.
+/// Plants one case at `dir` and returns the violations found there.
 ///
 /// # Errors
 ///
-/// Returns why the case could not be planted, or why the check could not
-/// read it.
+/// Returns why the case could not be planted, or [`Error::Unverified`] if
+/// not all of it could be read, whatever the rest shows.
 pub(super) fn check_planted(files: &[(&str, String)], dir: &Path) -> Result<Vec<String>, Error> {
     plant(files, dir)?;
     let root = dir
         .canonicalize()
         .map_err(Error::path_io("locate planted repository", dir))?;
-    match check(&root) {
-        Ok(_) => Ok(Vec::new()),
-        Err(Error::Rules { violations, .. }) => Ok(violations),
-        Err(error) => Err(error),
+    let found = scan(&root)?;
+    if found.unread.is_empty() {
+        Ok(found.violations)
+    } else {
+        Err(Error::unverified(CHECK, &found.unread))
     }
 }
