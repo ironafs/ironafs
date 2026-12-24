@@ -27,7 +27,6 @@ Partly superseded by
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
 Amended 2026-12-15 (#343): point 2, sheets 1 and 24.
-Amended 2026-12-24 (#80): the words of the linked-token test, after ADR 0004, C41.
 
 ## Context
 
@@ -3199,6 +3198,10 @@ no macOS or Windows component's status: that is the owner's (below).
 
 
 ## Review
+
+- **Correction, 2026-12-24 (#80): sheet 19, the linked-token test.** "One
+  context" is now "one context in each cell", as ADR 0004, C41, point 1 has it
+  after ADR 0012. No decision of this ADR changes.
 
 - **Amended 2026-12-15 (#343): point 2, sheets 1 and 24.**
   Under point 7.2, the sheets specify the source predicates already named

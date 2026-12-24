@@ -544,9 +544,11 @@ that change; and the open conflict covers every refusal of a cell, not only a
 cell refused by its configuration.
 
 **Fix round 9,** for GPT's one minor point of round 9: the linked-token test of ADR
-0005 still said "one context". The controller did not ask for it by itself. The
-owner had said on the same day: "if it's wording and other stuff like that, you
-have my permission to do it".
+0005 still said "one context". The controller did not ask for it by itself. It
+rests on the message of 2026-12-24 with which the owner allowed fix round 7 of
+this ADR, and which goes on: "if it's wording and other stuff like that, you have
+my permission to do it? and smaller ones". GPT passed the fix, with two minor
+points on where ADR 0005 notes it and on this paragraph; both are corrected.
 
 **Supersession sweep, 2026-12-24.** Searched in the whole repository: each
 changed point by its number, "server, volume, object, chunk", "no cache entry,
