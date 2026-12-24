@@ -6,9 +6,13 @@
 //! scripted; `plant --self-test` covers the real one.
 
 use std::fs;
+use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 use super::nextest::Ended;
 use super::record::Plant;
+#[cfg(unix)]
+use super::{RECORD, recorded};
 use super::{copy_working_files, probe};
 use crate::files::tests::entries;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
@@ -31,18 +35,14 @@ impl Run {
     fn ended(self, plants: &[&Plant]) -> Ended {
         let (code, event) = match self {
             Self::Green => (0, r#""event":"ok""#),
-            Self::Red => (
-                100,
-                r#""event":"failed","stdout":"thread 'TEST' (1) panicked at t.rs:1:2:\n""#,
-            ),
+            Self::Red => (100, r#""event":"failed""#),
             Self::Unbuilt => (101, ""),
             Self::FailedElsewhere => (100, r#""event":"ok""#),
         };
         let line = |plant: &&Plant| {
             format!(
                 "{{\"type\":\"test\",\"name\":\"a::a${}\",{event}}}\n",
-                plant.test,
-                event = event.replace("TEST", &plant.test)
+                plant.test
             )
         };
         Ended {
@@ -135,8 +135,8 @@ fn probe_plants_each_defect_alone_between_two_green_runs() {
     );
     assert_eq!(
         report,
-        "plant: caught: line 1: guard 1 (a t1): panicked at t.rs:1:2\n\
-         plant: caught: line 2: guard 2 (a t2): panicked at t.rs:1:2\n\
+        "plant: caught: line 1: guard 1 (a t1): its test failed\n\
+         plant: caught: line 2: guard 2 (a t2): its test failed\n\
          plant: 2 plants caught\n"
     );
 }
@@ -168,7 +168,7 @@ fn probe_plants_nothing_on_a_red_baseline() {
     let (result, _, runs) = probed("plant-red", &[plant(1, "one", "ONE")], &[Run::Red]);
     assert_refused(
         result,
-        &["no result: line 1: guard 1 (a t1): red before the plant, panicked at t.rs:1:2"],
+        &["no result: line 1: guard 1 (a t1): red before the plant"],
     );
     assert_eq!(runs, [run("t1", SOURCE)]);
 }
@@ -208,6 +208,59 @@ fn mutation_probe_not_applied_reports_no_result() {
     );
     assert_eq!(report, "");
     assert_eq!(runs, [], "nothing runs while an anchor is stale");
+}
+
+/// Cargo builds a source again only if it is newer than the last build,
+/// whose time each scripted run takes from a file it writes. Halving the
+/// seconds compares them as a file system with two-second times would.
+#[test]
+fn probe_dates_each_written_text_past_every_earlier_build() {
+    let tree = test_dir("plant-dates").unwrap();
+    let (source, build) = (tree.join(FILE), tree.join("build"));
+    write_file(&source, SOURCE).unwrap();
+    let kept = |path: &Path| {
+        let modified = fs::metadata(path).unwrap().modified().unwrap();
+        modified.duration_since(UNIX_EPOCH).unwrap().as_secs() / 2
+    };
+    let mut newer = Vec::new();
+    let mut script = [Run::Green, Run::Red, Run::Red, Run::Green].into_iter();
+    probe(
+        &tree,
+        &[plant(1, "one", "ONE"), plant(2, "two", "TWO")],
+        |tests| {
+            if build.exists() {
+                newer.push(kept(&source) > kept(&build));
+            }
+            write_file(&build, "").unwrap();
+            Ok(script.next().unwrap().ended(tests))
+        },
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(newer, [true; 3], "two plants and the last original text");
+    remove_dir(&tree).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn recorded_refuses_a_record_behind_a_link() {
+    let root = test_dir("plant-record").unwrap().canonicalize().unwrap();
+    let record = root.join(RECORD);
+    write_file(
+        &record,
+        "guard: g\nfile: crates/a/src/lib.rs\nanchor: x\nchange: y\npackage: a\ntest: t\n",
+    )
+    .unwrap();
+    assert_eq!(recorded(&root).unwrap().len(), 1);
+
+    let target = root.join("elsewhere.txt");
+    fs::rename(&record, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &record).unwrap();
+    assert_refused(
+        recorded(&root).map(drop),
+        &["tests/planted-defects.txt: expected a regular repository file"],
+    );
+    remove_dir(&root).unwrap();
 }
 
 #[test]

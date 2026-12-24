@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `plant --self-test`: probes a small crate through cargo and nextest,
-//! exactly as the repository is probed, with one plant for each way a
-//! plant can end.
+//! `plant --self-test`: probes a small workspace through cargo and
+//! nextest, by the same [`probe_copy`] as the repository, with plants that
+//! end in different ways.
 
 use std::fs;
 use std::io::Write;
@@ -15,6 +15,8 @@ use crate::Error;
 use crate::fixture::{Fixture, git};
 
 const CRATE: &str = "guarded";
+/// Depends on [`CRATE`] and turns on its feature.
+const USER: &str = "user";
 const FILE: &str = "crates/guarded/src/lib.rs";
 const UNBUILT: &str = "crates/guarded/src/unbuilt.rs";
 const SOURCE: &str = "\
@@ -45,6 +47,17 @@ mod tests {
     }
 
     #[test]
+    #[should_panic]
+    fn eight_panics() {
+        assert!(super::below(8));
+    }
+
+    #[test]
+    fn feature_is_on() {
+        assert!(cfg!(feature = \"wide\"));
+    }
+
+    #[test]
     fn count_down_ends() {
         super::count_down(3);
     }
@@ -61,6 +74,16 @@ mod tests {
 }
 ";
 
+const USER_SOURCE: &str = "\
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn eight_is_refused_here() {
+        assert!(!guarded::below(8));
+    }
+}
+";
+
 /// A short time limit, for the plant that never ends.
 const NEXTEST: &str =
     "[profile.default]\nslow-timeout = { period = \"1s\", terminate-after = 1 }\n";
@@ -71,27 +94,60 @@ struct Case {
     file: &'static str,
     anchor: &'static str,
     change: &'static str,
+    package: &'static str,
     test: &'static str,
     verdict: &'static str,
     /// How the verdict's line ends.
     end: &'static str,
 }
 
-const CASES: [Case; 9] = [
+const CASES: [Case; 12] = [
     Case {
         name: "its test fails",
         file: FILE,
         anchor: "n < 8",
         change: "n <= 8",
+        package: CRATE,
         test: "tests::eight_is_refused",
         verdict: "caught",
-        end: "panicked at crates/guarded/src/lib.rs:19:9",
+        end: "its test failed",
+    },
+    Case {
+        name: "a test of another package fails",
+        file: FILE,
+        anchor: "n < 8",
+        change: "n <= 8",
+        package: USER,
+        test: "tests::eight_is_refused_here",
+        verdict: "caught",
+        end: "its test failed",
+    },
+    Case {
+        name: "its test no longer panics as it should",
+        file: FILE,
+        anchor: "n < 8",
+        change: "n <= 8",
+        package: CRATE,
+        test: "tests::eight_panics",
+        verdict: "caught",
+        end: "its test failed",
+    },
+    Case {
+        name: "its test needs a feature that another package turns on",
+        file: FILE,
+        anchor: "n < 8",
+        change: "n <= 8",
+        package: CRATE,
+        test: "tests::feature_is_on",
+        verdict: "survived",
+        end: "its test passed, or this build has no crates/guarded/src/lib.rs",
     },
     Case {
         name: "only another test would fail",
         file: FILE,
         anchor: "n < 8",
         change: "n <= 8",
+        package: CRATE,
         test: "tests::nine_is_refused",
         verdict: "survived",
         end: "its test passed, or this build has no crates/guarded/src/lib.rs",
@@ -101,6 +157,7 @@ const CASES: [Case; 9] = [
         file: UNBUILT,
         anchor: "n < 8",
         change: "n <= 8",
+        package: CRATE,
         test: "tests::eight_is_refused",
         verdict: "survived",
         end: "its test passed, or this build has no crates/guarded/src/unbuilt.rs",
@@ -110,6 +167,7 @@ const CASES: [Case; 9] = [
         file: FILE,
         anchor: "n < 8",
         change: "n < eight",
+        package: CRATE,
         test: "tests::eight_is_refused",
         verdict: "no result",
         end: "the build failed: error[E0425]: cannot find value `eight` in this scope",
@@ -119,33 +177,37 @@ const CASES: [Case; 9] = [
         file: FILE,
         anchor: "n -= 1;",
         change: "n -= 0;",
+        package: CRATE,
         test: "tests::count_down_ends",
         verdict: "no result",
         end: "the test was stopped: time limit exceeded",
     },
     Case {
-        name: "its test exits without a panic",
+        name: "its test exits",
         file: FILE,
         anchor: "n < 8",
-        change: "{ drop(std::panic::catch_unwind(|| panic!())); std::process::exit(7) }",
+        change: "std::process::exit(7)",
+        package: CRATE,
         test: "tests::eight_is_refused",
         verdict: "no result",
         end: "the test ended its own process",
     },
     Case {
-        name: "its test returns an error after a caught panic",
+        name: "its test returns an error",
         file: FILE,
         anchor: "Ok(n)",
-        change: "{ drop(std::panic::catch_unwind(|| panic!())); Err(n) }",
+        change: "Err(n)",
+        package: CRATE,
         test: "tests::seven_is_returned",
-        verdict: "no result",
-        end: "the test failed without a panic",
+        verdict: "caught",
+        end: "its test failed",
     },
     Case {
         name: "its test does not exist",
         file: FILE,
         anchor: "n < 8",
         change: "n <= 8",
+        package: CRATE,
         test: "tests::missing",
         verdict: "no result",
         end: "before the plant, no test of this name ran",
@@ -155,9 +217,10 @@ const CASES: [Case; 9] = [
         file: FILE,
         anchor: "n < 8",
         change: "n <= 8",
+        package: CRATE,
         test: "tests::red_already",
         verdict: "no result",
-        end: "red before the plant, panicked at crates/guarded/src/lib.rs:34:9",
+        end: "red before the plant",
     },
 ];
 
@@ -169,14 +232,14 @@ impl Case {
             file: self.file.to_owned(),
             anchor: self.anchor.to_owned(),
             change: self.change.to_owned(),
-            package: CRATE.to_owned(),
+            package: self.package.to_owned(),
             test: self.test.to_owned(),
         }
     }
 }
 
-/// Probes the crate and compares every verdict, then checks that a stale
-/// anchor is refused and that the crate itself was never written.
+/// Probes the crates and compares every verdict, then checks that a stale
+/// anchor is refused and that the guarded file itself was not written.
 ///
 /// # Errors
 ///
@@ -186,9 +249,20 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
     fixture.add_crate(CRATE, &[]);
     fixture.file(CRATE, "src/lib.rs", Some(SOURCE));
     fixture.file(CRATE, "src/unbuilt.rs", Some(SOURCE));
+    fixture.manifest_tail(CRATE, "\n[features]\nwide = []\n");
+    fixture.add_crate(USER, &[]);
+    fixture.dependency_line(
+        USER,
+        "guarded = { path = \"../guarded\", features = [\"wide\"] }",
+    );
+    fixture.file(USER, "src/lib.rs", Some(USER_SOURCE));
     fixture.root_file(".config/nextest.toml", NEXTEST);
     let root = fixture
-        .load(&scratch.join("fixture"), CHECK, "the guarded crate")?
+        .load(
+            &scratch.join("fixture"),
+            CHECK,
+            "the guarded crate and its user",
+        )?
         .root;
     let root = root
         .canonicalize()
@@ -242,6 +316,7 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         file: FILE,
         anchor: "n < 9",
         change: "n <= 9",
+        package: CRATE,
         test: "tests::eight_is_refused",
         verdict: "no result",
         end: "the anchor occurs 0 times in crates/guarded/src/lib.rs, not once",
@@ -259,8 +334,8 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         _ => return Err(Error::self_test(CHECK, stale.name, found)),
     }
 
-    // A plant put in and taken out again leaves the text as it was.
-    let case = "the working files are never written";
+    // The text alone would not show a plant put in and taken out again.
+    let case = "the guarded file itself is not written";
     let after = fs::read_to_string(&path).map_err(Error::path_io("read fixture file", &path))?;
     if after != SOURCE || last_written()? != written {
         return Err(Error::self_test(CHECK, case, vec![after]));

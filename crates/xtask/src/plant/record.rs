@@ -157,8 +157,10 @@ fn entry(block: &[(usize, &str)]) -> Result<Plant, String> {
     })
 }
 
-/// Whether `file` is what a plant may change: Rust source of a crate, but
-/// not its tests, where a change could make the named test fail by itself.
+/// Whether `file` is what a plant may change: a `.rs` file under a crate's
+/// `src`, but no `tests.rs` and nothing in a `tests` directory, where a
+/// change could make the named test fail by itself. Only the path is
+/// looked at, so test code inside another source file is not refused.
 fn guarded_source(file: &str) -> bool {
     let mut parts = file.split('/');
     parts.next() == Some("crates")

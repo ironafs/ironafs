@@ -12,19 +12,27 @@
 //! The named tests first run unplanted, together. Then each plant goes in
 //! alone, its one test runs, and the original text goes back. The tests
 //! run unplanted once more at the end. Every run builds the same packages
-//! in the same way, so the plant is the only difference between a green
-//! run and a red one. A plant is caught only if its test was green before
-//! and after, and failed by a panic, as [`nextest`] judges it. Everything
-//! else fails the command: a plant whose test still passes survived, and
-//! an ending that proves neither is no result.
+//! with the same options. A plant is caught only if its test was green
+//! before and after, and failed with the plant in, as [`nextest`] judges
+//! it. Everything else fails the command: a plant whose test still passes
+//! survived, and an ending that proves neither is no result.
+//!
+//! So a caught plant shows that the named test fails with the change and
+//! passes without it. Why it failed is not shown. The record is reviewed
+//! text, and an entry or a test written to mislead is not detected: one
+//! that changes test code inside a source file, a test that reads the
+//! source when it runs or prints the harness's own lines, or an ignored
+//! test of the same name in another binary.
 
 mod nextest;
 mod record;
 mod self_test;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::{Error, repository};
 use nextest::{Ended, Outcome};
@@ -49,12 +57,20 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         if self_test {
             return self_test::run(scratch, output);
         }
-        let path = repository::working_file(CHECK, root, RECORD)?;
-        let text =
-            fs::read_to_string(&path).map_err(Error::path_io("read planted defects", &path))?;
-        let plants = record::parse(&text).map_err(|refused| Error::rules(CHECK, &refused))?;
-        probe_copy(root, scratch, &plants, output)
+        probe_copy(root, scratch, &recorded(root)?, output)
     })
+}
+
+/// Reads the plants recorded in the repository at `root`.
+///
+/// # Errors
+///
+/// Returns the refused entries, or why the record is not a regular file
+/// that can be read.
+fn recorded(root: &Path) -> Result<Vec<Plant>, Error> {
+    let path = repository::working_file(CHECK, root, RECORD)?;
+    let text = fs::read_to_string(&path).map_err(Error::path_io("read planted defects", &path))?;
+    record::parse(&text).map_err(|refused| Error::rules(CHECK, &refused))
 }
 
 /// Probes `plants` on a copy of the working files of `root`, made and
@@ -72,7 +88,7 @@ fn probe_copy(
     let tree = scratch.join("tree");
     let build = scratch.join("build");
     copy_working_files(root, &tree)?;
-    let packages = plants.iter().map(|plant| plant.package.as_str()).collect();
+    let packages: BTreeSet<_> = plants.iter().map(|plant| plant.package.as_str()).collect();
     probe(
         &tree,
         plants,
@@ -94,6 +110,22 @@ fn copy_working_files(root: &Path, tree: &Path) -> Result<(), Error> {
         fs::copy(&from, &to).map_err(Error::path_io("copy working file", &from))?;
     }
     Ok(())
+}
+
+/// Writes `text` to the copied file at `path` so that cargo builds it
+/// again. Cargo takes a source for unchanged unless it is newer than the
+/// last build, and a file system can keep times to the second, or to two.
+/// The file is therefore dated two seconds past its writing: later than
+/// every build before it, at that precision too.
+fn write_for_rebuild(path: &Path, text: &str) -> Result<(), Error> {
+    let dated = || {
+        fs::write(path, text)?;
+        // A second handle: Windows may set the time of the write only when
+        // the first is closed.
+        let file = fs::File::options().write(true).open(path)?;
+        file.set_modified(file.metadata()?.modified()? + Duration::from_secs(2))
+    };
+    dated().map_err(Error::path_io("write copied file", path))
 }
 
 /// Applies each plant to `tree` in turn, with `run` running the tests of
@@ -132,14 +164,11 @@ fn probe(
         verdicts.push(match before.outcome(plant) {
             Outcome::Passed => {
                 green.push(plant);
-                let write = |text: &str| {
-                    fs::write(path, text).map_err(Error::path_io("write copied file", path))
-                };
-                write(planted)?;
+                write_for_rebuild(path, planted)?;
                 let ended = run(&[plant]);
-                write(original)?;
+                write_for_rebuild(path, original)?;
                 match ended?.outcome(plant) {
-                    Outcome::Panicked(at) => format!("caught: {plant}: panicked at {at}"),
+                    Outcome::Failed => format!("caught: {plant}: its test failed"),
                     Outcome::Passed => format!(
                         "survived: {plant}: its test passed, or this build has no {}",
                         plant.file
@@ -147,9 +176,7 @@ fn probe(
                     Outcome::Unproven(reason) => format!("no result: {plant}: {reason}"),
                 }
             }
-            Outcome::Panicked(at) => {
-                format!("no result: {plant}: red before the plant, panicked at {at}")
-            }
+            Outcome::Failed => format!("no result: {plant}: red before the plant"),
             Outcome::Unproven(reason) => {
                 format!("no result: {plant}: before the plant, {reason}")
             }

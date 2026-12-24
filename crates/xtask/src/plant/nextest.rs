@@ -1,14 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Runs the tests that plants name, and judges from nextest's own report
-//! how each ended.
+//! Runs the tests that plants name, and judges from nextest's report
+//! whether each passed or failed.
 //!
 //! The report is nextest's libtest-style JSON, which nextest still calls
-//! experimental and enables by an environment variable. Output this module
-//! cannot read proves nothing, so a change of that format can only turn a
-//! verdict into "no result". Whether the test harness itself reported a
-//! test as failed is only in the text nextest prints beside that report.
+//! experimental and enables by an environment variable. A line of it that
+//! is not JSON, or no event for the named test, gives no result.
+//!
+//! A test failed if the report says so, nextest did not stop it, and the
+//! harness's own line for it says `FAILED`. That line, which nextest
+//! prints beside the report, is missing when the test's process exited or
+//! crashed. How the test failed is not judged: a panic, a returned error
+//! and an unmet `should_panic` count alike, wherever they arose. A test
+//! that prints the harness's line itself before it exits is taken for a
+//! failed one.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -36,8 +42,7 @@ const BUILD_FAILED: i32 = 101;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Passed,
-    /// The harness reported it failed by its own panic, at this place.
-    Panicked(String),
+    Failed,
     /// Neither is shown, for this reason.
     Unproven(String),
 }
@@ -75,8 +80,9 @@ pub(super) fn run(
     })
 }
 
-/// The nextest command of [`run`], whatever the caller's settings:
-/// `inherited` names the variables of its environment.
+/// The nextest command of [`run`]. It overrides the caller's settings that
+/// are known to change what is built, run or printed; `inherited` names
+/// the variables of the caller's environment.
 fn command(
     tree: &Path,
     build: &Path,
@@ -104,7 +110,9 @@ fn command(
         command.args(["--package", package]);
     }
     for name in inherited {
-        if name.to_string_lossy().starts_with("NEXTEST_") {
+        // Windows reads a variable by its name in any case.
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("NEXTEST_") {
             command.env_remove(name);
         }
     }
@@ -119,8 +127,9 @@ fn command(
         // A plant may leave a name unused.
         .env("CARGO_BUILD_WARNINGS", "warn")
         .env_remove("CARGO_BUILD_TARGET")
-        // With one thread, the harness splits the line that `failure`
-        // looks for.
+        // With one thread, the harness prints the name before the test
+        // runs, and what the test prints can split the line that
+        // `failure` looks for.
         .env("RUST_TEST_THREADS", "2")
         .stdin(Stdio::null());
     Ok(command)
@@ -160,14 +169,14 @@ impl Ended {
                 match text("event") {
                     Some("ok") => ended.push(Outcome::Passed),
                     Some("failed") => {
-                        ended.push(self.failure(plant, text("reason"), text("stdout")));
+                        ended.push(self.failure(plant, text("reason")));
                     }
                     _ => {}
                 }
             }
         }
         match (ended.pop(), ended.len()) {
-            (Some(Outcome::Panicked(_)), 0) if self.code != Some(TESTS_FAILED) => {
+            (Some(Outcome::Failed), 0) if self.code != Some(TESTS_FAILED) => {
                 Err("the test failed but the run did not".to_owned())
             }
             (Some(outcome), 0) => Ok(outcome),
@@ -180,34 +189,21 @@ impl Ended {
         }
     }
 
-    /// How the test of `plant`, which failed, did so. nextest gives a
+    /// What a `failed` event for the test of `plant` shows. nextest gives a
     /// `reason` only when it ended the test itself, as it does at the time
-    /// limit. Its report calls every other failure the same, and `output`
-    /// can hold the message of a panic that was caught or was another
-    /// thread's. So a panic counts only if the harness reported the test as
-    /// failed, which a test that ended its process never reaches; and only
-    /// if the test's own thread panicked and no error it returned follows.
-    fn failure(&self, plant: &Plant, reason: Option<&str>, output: Option<&str>) -> Outcome {
+    /// limit.
+    fn failure(&self, plant: &Plant, reason: Option<&str>) -> Outcome {
         if let Some(reason) = reason {
             return Outcome::Unproven(format!("the test was stopped: {reason}"));
         }
         // Text the test printed can stand before it on the line.
-        let reported = format!("test {} ... FAILED", plant.test);
-        if !self.stderr.lines().any(|line| line.ends_with(&reported)) {
-            return Outcome::Unproven("the test ended its own process".to_owned());
+        let reported = ["", " - should panic"]
+            .map(|expected| format!("test {}{expected} ... FAILED", plant.test));
+        let mut lines = self.stderr.lines();
+        if lines.any(|line| reported.iter().any(|end| line.ends_with(end))) {
+            Outcome::Failed
+        } else {
+            Outcome::Unproven("the test ended its own process".to_owned())
         }
-        let thread = format!("thread '{}' ", plant.test);
-        let mut panicked = None;
-        for line in output.unwrap_or_default().lines() {
-            if let Some(rest) = line.strip_prefix(&thread) {
-                panicked = rest.split_once("panicked at ").map(|(_, at)| at);
-            } else if line.starts_with("Error: ") {
-                panicked = None;
-            }
-        }
-        panicked.map_or_else(
-            || Outcome::Unproven("the test failed without a panic".to_owned()),
-            |at| Outcome::Panicked(at.trim_end_matches(':').replace('\\', "/")),
-        )
     }
 }

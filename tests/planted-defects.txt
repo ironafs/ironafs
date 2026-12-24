@@ -6,10 +6,12 @@
 # working files: the test must pass without the plant and fail with it.
 #
 # An entry is six lines in this order: guard, file, anchor, change, package,
-# test. The file is a crate's Rust source and no test code. The anchor is
-# text that occurs exactly once in it, and the change replaces it. The test is
-# its full name in its binary. Entries are separated by an empty line or a
-# comment.
+# test. The file is a `.rs` file under a crate's `src`, but no `tests.rs` and
+# nothing in a `tests` directory; that the anchor is not test code inside
+# another file is for the reviewer to see. The anchor is text that occurs
+# exactly once in the file, and the change replaces it. The test is its full
+# name in its binary, and no other test binary of the package may have a test
+# of that name. Entries are separated by an empty line or a comment.
 
 # ironafs-time: checked time arithmetic never wraps (ADR 0004, C38) and a
 # deadline passes at its instant.
