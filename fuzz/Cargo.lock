@@ -68,9 +68,18 @@ dependencies = [
  "ironafs-config",
  "ironafs-crypto",
  "ironafs-fuse",
+ "ironafs-netgen",
+ "ironafs-time",
  "ironafs-vfs",
  "ironafs-xdr",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "ironafs-netgen"
+version = "0.0.0"
+dependencies = [
+ "ironafs-time",
 ]
 
 [[package]]

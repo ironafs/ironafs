@@ -13,6 +13,8 @@ crate	ironafs-config	decoders
 crate	ironafs-crypto	none	No decoder. SHA-256 and HMAC-SHA-256 share a split property.
 crate	ironafs-events	none	Encodes events for log sinks and decodes no input: ServerText::from_wire only counts server bytes and keeps none of them.
 crate	ironafs-fuse	decoders
+crate	ironafs-net	none	Hands route datagrams to ironafs-netgen, whose target reads them, and decodes nothing itself.
+crate	ironafs-netgen	decoders
 crate	ironafs-os	sites
 crate	ironafs-rx	none	The Rpc interface only; the packet codec is not written.
 crate	ironafs-sim	tooling	The deterministic simulator and its replay; test-only, never built into a shipped binary.
@@ -26,6 +28,7 @@ decoder	ironafs-config	crates/ironafs-config/src/cell_name.rs	new	ironafs-config
 decoder	ironafs-config	crates/ironafs-config/src/schema/reader.rs	validate_local	ironafs-config_local
 decoder	ironafs-config	crates/ironafs-config/src/schema/reader.rs	validate_policy_source	ironafs-config_policy_source
 decoder	ironafs-fuse	crates/ironafs-fuse/src/session.rs	decode	ironafs-fuse_codec
+decoder	ironafs-netgen	crates/ironafs-netgen/src/monitor.rs	received	ironafs-netgen_received
 decoder	ironafs-vfs	crates/ironafs-vfs/src/name/linux.rs	decode	ironafs-vfs_name_linux
 decoder	ironafs-xdr	crates/ironafs-xdr/src/decode.rs	decode_traced	ironafs-xdr_decode
 property	ironafs-crypto	ironafs-crypto_sha256_split	Streaming SHA-256 and HMAC-SHA-256 match one call for every split. The 4096-byte budget covers a count byte, up to 15 two-byte cuts and a message of several 64-byte blocks.
@@ -45,6 +48,7 @@ target	ironafs-config_policy_source	cap	262144	malloc_limit_mb	4	4 MiB is the ne
 target	ironafs-config_syntax	cap	262144
 target	ironafs-crypto_sha256_split	cap	4096
 target	ironafs-fuse_codec	cap	4096
+target	ironafs-netgen_received	cap	65536
 target	ironafs-os_clock	fixed_width	18
 target	ironafs-os_fdpass	cap	63
 target	ironafs-os_peercred	fixed_width	41

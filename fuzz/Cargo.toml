@@ -32,6 +32,8 @@ libfuzzer-sys = "=0.4.13"
 ironafs-config = { path = "../crates/ironafs-config", version = "=0.0.0" }
 ironafs-crypto = { path = "../crates/ironafs-crypto", version = "=0.0.0" }
 ironafs-fuse = { path = "../crates/ironafs-fuse", version = "=0.0.0" }
+ironafs-netgen = { path = "../crates/ironafs-netgen", version = "=0.0.0" }
+ironafs-time = { path = "../crates/ironafs-time", version = "=0.0.0" }
 ironafs-vfs = { path = "../crates/ironafs-vfs", version = "=0.0.0" }
 ironafs-xdr = { path = "../crates/ironafs-xdr", version = "=0.0.0" }
 
@@ -73,6 +75,13 @@ bench = false
 [[bin]]
 name = "ironafs-fuse_codec"
 path = "fuzz_targets/ironafs-fuse_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-netgen_received"
+path = "fuzz_targets/ironafs-netgen_received.rs"
 test = false
 doc = false
 bench = false
