@@ -3,7 +3,7 @@
 
 //! Tests of `linux-peercred` (ADR 0005, sheet 13) that Miri runs too,
 //! through the call's stand-in: a socket pair in one process names this
-//! process. The length checks are `peer`'s. The tests that need the running
+//! process. The length and type checks are `peer`'s. The tests that need the running
 //! kernel (another uid, miswrapped sockets) are in `kernel`; the failure
 //! paths, through the stand-in, in `stand_in`.
 

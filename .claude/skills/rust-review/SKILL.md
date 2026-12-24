@@ -1,12 +1,13 @@
 ---
 name: rust-review
-description: Use when writing or reviewing Rust code in this repo — the house-rules checklist. Triggers on "review", "check my code", before committing nontrivial Rust changes, and before pushing an implementer's or a model lane's diff (its consistency pass).
+description: Use for the Rust house rules, and for every change in the consistency pass's scope (`docs/workflow.md` §3a); Rust-specific checks apply where relevant. Triggers on "review", "check my code", before committing nontrivial Rust changes, and before pushing an implementer's or a model lane's diff (its consistency pass).
 ---
 
 # Rust house-rules review
 
 Walk-through order for a change. The rules, with their numbers, are in
-`docs/coding-standards.md`; ADR 0001 and `docs/workflow.md` §3a–3c apply too.
+`docs/coding-standards.md`; ADRs 0001 and 0007 and `docs/workflow.md` §3a–3c
+apply too.
 Cite a rule number in any `#[expect(..., reason)]`.
 
 ## Every change
@@ -25,7 +26,9 @@ Cite a rule number in any `#[expect(..., reason)]`.
    no trailing period.
 5. **SPDX header** present and in the form of `LICENSING.md`, "File
    headers": `GPL-3.0-or-later`. Nothing from OpenAFS,
-   AuriStor or kernel AFS/Rx source (ADR 0001's don't-copy rule); permissive
+   AuriStor or kernel AFS/Rx source (ADR 0001's don't-copy rule), and
+   nothing from the kernel's FUSE implementation or libfuse's
+   implementation files, which are not read either (ADR 0007); permissive
    third-party material keeps its notices and gets a `docs/provenance.md` row
    in the same commit.
 6. **Structure** (rules 10–12): each new item sits with the subject whose
@@ -57,32 +60,50 @@ Cite a rule number in any `#[expect(..., reason)]`.
 
 ## Consistency pass
 
-Run by someone other than the author, on the implementer's diff, before the
-review seats start.
+The controller starts the pass before review. The verdict writer and a
+verifier from a distinct non-author family follow `docs/workflow.md` §2,
+§3 step 5 and §3a. Both use the consistency pass routing row in every
+class. Apply the embargo rule and obtain the extra check after disclosure.
 
-- **Inventory** every new, removed or re-declared function, tests included.
-  The commands below are a first pass: the regex misses some forms, such as
-  `extern fn` without an ABI string or an attribute on the same line. Check
-  the result against the full diff.
-
-  ```sh
-  RE='(pub(\([^)]*\))?[[:space:]]+)?((const|async|unsafe|extern "[^"]*")[[:space:]]+)*fn[[:space:]]'
-  git diff <base> -- crates/ | grep -E "^[-+][[:space:]]*$RE"
-  git ls-files -z --others --exclude-standard -- crates/ |
-    xargs -0 grep -nE "^[[:space:]]*$RE" /dev/null
-  ```
-
-- **For each new function, find its nearest existing equivalent** and reuse
-  it, or extract the shared step. A partial copy that drops a step of the
-  original is the defect to look for.
-- **Compare with the neighbours** in the same module: error construction,
-  lock and check order, naming, doc comments, test fixtures. Tests, test
-  doubles and simulators are in scope; a fake that copies a production
-  sequence drifts like any other copy.
+- **Inventory by path.** Read the full diff with
+  `cargo xtask reuse-report <base>..<head>` from the merge base to the
+  pull request head. For the author's whole-change check use
+  `cargo xtask reuse-report --worktree <merge-base>`, including untracked files.
+  Reconcile the report with every path in scope (`docs/workflow.md` §3a).
+  Include removed, moved and re-declared items. Compare inline logic,
+  workflow steps, configuration entries and every manual row by hand.
+  Record the reason for a path with no changed site.
+- **For each changed site**, test fixtures, case lists and expected results
+  included, find the nearest existing equivalent or sibling. Reuse it, or
+  extract the shared step, where both implement the same behaviour; if they
+  stay separate, record the departure and its reason. Record the sites
+  compared and the result. A partial copy that drops a step of the original
+  is the defect to look for.
+- **Compare with the neighbours** in the same module. Check error style,
+  lock and check order, naming, doc comments, test layout and fixtures.
+  Tests, test doubles and simulators are in scope. A fake that copies a
+  production sequence drifts like any other copy.
+- **Siblings.** Entry points implementing the same input contract share a
+  reader; if they stay separate, check for the CI test of §3a (each reader
+  fed the same accepted, refused and missing-input cases, each asserted
+  against the expected outcome) and that it ran. Check each affected
+  workflow step against its expected success and failure behaviour (a
+  test-and-log step fails on a failed command and prints its log first),
+  then compare it with its siblings. A missing test, a wrong behaviour or
+  an unnamed difference is a finding.
 - **Departures** from the neighbours are named, with the reason, in the
   change's description; an unnamed one is a finding.
-- **Record** each finding with the item it should reuse or match, or which
-  sites were compared when nothing was found.
+- **Record** one verdict per added or changed function, `const`, `static`,
+  type and named closure in the form in `docs/reviews/README.md`. Name the
+  candidates inspected and account for the manual comparisons. Look beyond
+  the list where needed, even when no candidate reached the floor.
+  CI refuses `[new]` for a top score of 100 or more without exemptions.
+- **Verify** each label and reason against the pinned diff, code and full
+  report, even with no hits. Check actual use, the extension, sites
+  compared, necessity of a departure or the reuse target and disposition
+  of a finding, as applicable. A copy labelled `[reuses]` fails. Record
+  both seats' coverage against one list. Regenerate after scoped changes
+  and check the final set including revised reasons before finalisation.
 
 ## Async code additionally
 
@@ -101,6 +122,15 @@ review seats start.
     invariant it upholds.
 
 ## Before commit
+
+Before each commit, fixes included, isolate the intended contents. Run
+`cargo xtask reuse-report --worktree HEAD` and rerun after edits. Inspect
+strong matches and neighbours. Low or absent scores can hide partial
+copies. Trace each caller, including unchanged callers and calls through
+aliases or indirection. Report the command, base, comparisons and expected
+and observed behaviour at each caller for the controller to check against
+the commit. Reuse equivalents or explain departures in the handoff and PR.
+Retain the whole-change check above.
 
 20. `cargo fmt`, `cargo clippy --all-targets` (with `--target` for every OS
     when code behind an OS `cfg` is touched; `docs/workflow.md` §3b) with no warnings, `cargo doc` without warnings,

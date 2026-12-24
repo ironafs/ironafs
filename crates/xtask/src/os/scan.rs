@@ -16,11 +16,11 @@
 //!
 //! The reader also refuses what could put code out of its sight or make
 //! one target's code differ from what the compiler's file list shows:
-//! macros defined in the crate, `include!` and `#[path]`, assembly, a
+//! macros defined in the crate, file-loading macros and attributes, assembly, a
 //! `cfg` in a file that holds a site (other than the gate of its unit-test
 //! module), and `target_env` anywhere but the crate root's target
 //! allowlist, the gates by which a row's `abi.rs` chooses its C library's
-//! declarations (`#[cfg(target_env = "gnu")] mod gnu;` and
+//! declarations (the `gnu` module gated by `#[cfg(target_env = "gnu")]` and
 //! `pub(super) use gnu::...;`, and `musl`'s; ADR 0005, point 5.2, declares
 //! `struct msghdr` per C library), and the crate root's glibc-only gates.
 //! Those library files may hold no site, so a musl build compiles exactly
@@ -29,7 +29,7 @@
 //!
 //! A **glibc-only gate** is exactly `#[cfg(all(target_os = "linux",
 //! target_env = "gnu"))]`, or that condition inside `any(test, ...)`, on a
-//! `mod NAME;` or a `pub use NAME::...;` of the crate root. It leaves a row
+//! module declaration or a `pub use NAME::...;` of the crate root. It leaves a row
 //! out of the musl build where the row's evidence is withheld there (ADR
 //! 0005, sheet 14). The reader records each module and each import either
 //! form gates. `check-os` requires the modules of the first form to be
@@ -38,7 +38,13 @@
 //! gate) to hold no site and be no row's module; and each gated import to
 //! name a module behind the same form.
 
-use crate::rust_source::{Token, TokenKind, core_shadows, ident, matching, punct};
+use super::allowlist::allowlist_range;
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::grammar::{Facts, Kind, Parsed, Span, facts, items};
+use crate::rust_source::{
+    Token, TokenKind, cfg_test_attribute, core_shadows, ident, line, matching, punct,
+};
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +55,8 @@ pub(crate) const BLOCK_BODY: &str = "an unsafe block holds exactly one call of a
                                      plain arguments, and nothing else (ADR 0005, point 6.3)";
 pub(crate) const EXTERN_FORM: &str = "a foreign declaration is written \
                                       `unsafe extern \"<abi>\" { fn ...; }` (ADR 0005, point 2)";
+pub(crate) const IMPL_FORM: &str = "an unsafe impl is written `unsafe impl Trait for Type {`, \
+                                     with no generics, so its trait and type can be read";
 pub(crate) const EXTERN_ITEM: &str = "an extern block holds function declarations only \
                                       (ADR 0005, point 2)";
 pub(crate) const LINK: &str = "a #[link] attribute stands only on a foreign declaration block \
@@ -86,9 +94,11 @@ pub(crate) struct ExternItem {
 /// What a site is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SiteKind {
-    /// An `unsafe extern` block, its `#[link]` arguments as `key=value`
-    /// pairs joined by `;`, and its functions in source order.
+    /// An `unsafe extern` block: its ABI string, its `#[link]` arguments
+    /// as `key=value` pairs joined by `;`, and its functions in source
+    /// order.
     Extern {
+        abi: String,
         link: Option<String>,
         items: Vec<ExternItem>,
     },
@@ -98,8 +108,11 @@ pub(crate) enum SiteKind {
         operation: String,
         arguments: Vec<String>,
     },
-    /// An `unsafe impl`.
-    Impl,
+    /// An `unsafe impl`: its trait and its self type, each as written.
+    Impl {
+        trait_path: String,
+        self_type: String,
+    },
     /// An `unsafe fn` standing in for a foreign function under Miri: only
     /// in a Miri stand-in, named `<site id>: Miri stand-in`.
     StandInFn,
@@ -109,13 +122,23 @@ pub(crate) enum SiteKind {
 /// 6.5): `#[expect(unsafe_code, reason = "<site id>: Miri stand-in")]`.
 pub(crate) const STAND_IN: &str = ": Miri stand-in";
 
-/// One site, its name (`None` if it carries no named expectation) and the
-/// line of its `unsafe`.
+/// One site, its name (`None` if it carries no named expectation), the
+/// line of its `unsafe` and that token's index in the file's tokens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Site {
     pub(crate) id: Option<String>,
     pub(crate) line: usize,
+    pub(crate) at: usize,
     pub(crate) kind: SiteKind,
+    pub(crate) call: Option<CallSpan>,
+}
+
+/// Token ranges of a site's complete call and its operands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CallSpan {
+    pub(crate) callee: Span,
+    pub(crate) arguments: Vec<Span>,
+    pub(crate) end: usize,
 }
 
 /// A rule broken at a line.
@@ -131,15 +154,146 @@ pub(crate) struct Scan {
     pub(crate) sites: Vec<Site>,
     pub(crate) problems: Vec<Problem>,
     /// The modules the crate root's glibc-only gates leave out of a musl
-    /// build (`#[cfg(all(target_os = "linux", target_env = "gnu"))] mod
-    /// NAME;`).
+    /// build (declarations gated by `#[cfg(all(target_os = "linux", target_env = "gnu"))]`).
     pub(crate) glibc_only: Vec<String>,
     /// The modules the crate root's glibc-or-test gates leave out of a musl
     /// build that is not a test build (`#[cfg(any(test, all(target_os =
-    /// "linux", target_env = "gnu")))] mod NAME;`), each with its line.
+    /// "linux", target_env = "gnu")))]`), each with its line.
     pub(crate) glibc_or_test: Vec<(String, usize)>,
     /// The crate root's imports behind either gate (`pub use NAME::...;`).
     pub(crate) glibc_imports: Vec<GatedImport>,
+    /// The file's depth-zero items and imports (`grammar::facts`).
+    pub(crate) facts: Facts,
+    /// Every identifier the file holds, raw or not, with its line and token index.
+    pub(crate) words: BTreeMap<String, Vec<(usize, usize)>>,
+    /// Every path the file names outside its `use` items, as written, and
+    /// whether it is called there (`path_uses`).
+    pub(crate) uses: Vec<PathUse>,
+}
+
+/// One path a file names: as written, and whether a `(` follows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PathUse {
+    pub(crate) path: String,
+    pub(crate) called: bool,
+    pub(crate) callee: Span,
+    pub(crate) call: Option<CallSpan>,
+    pub(crate) line: usize,
+}
+
+/// The paths a file names outside its file-scope `use` items (`skipped`,
+/// each as its first token and the end just past it): each run of
+/// identifiers joined by `::`, not itself after `::` or `.`.
+fn path_uses(
+    tokens: &[Token],
+    skipped: &[(usize, usize)],
+    names: &BTreeSet<usize>,
+) -> Vec<PathUse> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(token) = tokens.get(at) {
+        if let Some((_, end)) = skipped.iter().find(|(start, _)| *start == at) {
+            at = *end;
+            continue;
+        }
+        let before = at.checked_sub(1).and_then(|before| tokens.get(before));
+        let after_path = before.is_some_and(|before| {
+            matches!(before.kind, TokenKind::PathSep) || punct(Some(before)) == Some('.')
+        });
+        // The name an item declares, at an item's start, is no use of it.
+        let declared = names.contains(&at);
+        // `<T as Trait>::f` names `f` through a type no import binds: the
+        // path is kept with that mark, so it resolves to nothing.
+        let qualified = punct(before) == Some('>') && matches!(token.kind, TokenKind::PathSep);
+        match plain_path(tokens, at).filter(|_| !after_path && !declared) {
+            Some((path, end)) => {
+                found.push(PathUse {
+                    path: if qualified {
+                        format!("<qualified>{path}")
+                    } else {
+                        path
+                    },
+                    called: calls_at(tokens, end),
+                    callee: (at, end),
+                    call: direct_call(tokens, (at, end)),
+                    line: token.line,
+                });
+                at = end.max(at + 1);
+            }
+            None => at += 1,
+        }
+    }
+    found
+}
+
+/// The index of the name every item of `parsed` declares, and those of the
+/// items inside its impls, traits and extern blocks, one level deep: Rust
+/// nests none of those in another, so a name nested deeper is read as a
+/// use, and nothing here recurses on the file's nesting.
+fn declared_names(tokens: &[Token], parsed: &Parsed) -> BTreeSet<usize> {
+    let mut found = item_names(tokens, parsed);
+    for item in &parsed.items {
+        if let (Kind::Impl(_) | Kind::Trait | Kind::ExternBlock, Some((open, close))) =
+            (&item.kind, item.body)
+        {
+            found.extend(item_names(tokens, &items(tokens, open + 1, close)));
+        }
+    }
+    found
+}
+
+/// The index of the name each item of `parsed` declares.
+fn item_names(tokens: &[Token], parsed: &Parsed) -> BTreeSet<usize> {
+    parsed
+        .items
+        .iter()
+        .filter_map(|item| item_name(tokens, item))
+        .collect()
+}
+
+/// The token declaring this item's name, allowing for modifiers.
+pub(crate) fn item_name(tokens: &[Token], item: &super::grammar::Item) -> Option<usize> {
+    let name = item.name.as_deref()?;
+    (item.keyword + 1..item.end.min(item.keyword + 4))
+        .find(|at| ident(tokens.get(*at)) == Some(name))
+}
+
+/// Whether a direct call opens at `end`, right after a path: `(`, with
+/// no turbofish between.
+fn calls_at(tokens: &[Token], end: usize) -> bool {
+    punct(tokens.get(end)) == Some('(')
+}
+
+/// The direct call starting at the callee, split at top-level commas.
+pub(super) fn direct_call(tokens: &[Token], callee: Span) -> Option<CallSpan> {
+    let open = callee.1;
+    let close = matching(tokens, open, '(', ')')?;
+    // A dropped literal leaves its mark on the token after it.
+    let literal_last = tokens.get(close).is_some_and(|token| token.after_literal);
+    let mut arguments = Vec::new();
+    let mut first = open + 1;
+    let mut at = open + 1;
+    while at < close {
+        match punct(tokens.get(at)) {
+            Some('(' | '[' | '{') => at = crate::rust_source::closing(tokens, at)?,
+            // An angle may hold commas of its own (`g::<A, B>`): not read.
+            Some('<') => return None,
+            Some(',') => {
+                arguments.push((first, at));
+                first = at + 1;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    if first < close || literal_last {
+        arguments.push((first, close));
+    }
+    Some(CallSpan {
+        callee,
+        arguments,
+        end: close + 1,
+    })
 }
 
 /// An import of the crate root behind a glibc-only or glibc-or-test gate.
@@ -291,6 +445,9 @@ const GLIBC_ONLY: (&[Shape], usize) = (
 /// `#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]`, for
 /// a module without sites that the gated rows and the tests use, and the
 /// position of `target_env` in it.
+/// It names `cfg` and `test` but is not the test gate (`is_test_gate`,
+/// through `rust_source::cfg_test_attribute`): it is one whole production
+/// gate, matched token for token as a shape, raw spellings refused.
 const GLIBC_ONLY_OR_TEST: (&[Shape], usize) = (
     &[
         Shape::Punct('#'),
@@ -344,7 +501,7 @@ enum Gate {
 }
 
 /// What the `target_env` at `index` gates, if it is in a glibc-only or
-/// glibc-or-test gate of the crate root on `mod NAME;` or `pub use
+/// glibc-or-test gate of the crate root on a module declaration or `pub use
 /// NAME::...;`.
 fn glibc_gate(tokens: &[Token], index: usize) -> Gate {
     for (shape, at) in [GLIBC_ONLY, GLIBC_ONLY_OR_TEST] {
@@ -397,7 +554,29 @@ fn glibc_gate(tokens: &[Token], index: usize) -> Gate {
 /// Reads the sites and problems of one file of the crate, at `place`.
 pub(crate) fn scan(tokens: &[Token], place: Place) -> Scan {
     let root = place == Place::Root;
-    let mut scan = Scan::default();
+    let facts = facts(tokens);
+    let skipped: Vec<(usize, usize)> = facts
+        .parsed
+        .items
+        .iter()
+        .filter(|item| item.kind == Kind::Use)
+        .map(|item| (item.keyword, item.end))
+        .collect();
+    let mut words: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+    for (at, token) in tokens.iter().enumerate() {
+        if let Some(word) = ident(Some(token)) {
+            words
+                .entry(word.to_owned())
+                .or_default()
+                .push((token.line, at));
+        }
+    }
+    let mut scan = Scan {
+        uses: path_uses(tokens, &skipped, &declared_names(tokens, &facts.parsed)),
+        words,
+        facts,
+        ..Scan::default()
+    };
     let allowlist = if root { allowlist_range(tokens) } else { None };
     let mut extern_end = 0;
     let mut cfg_lines = Vec::new();
@@ -505,7 +684,7 @@ pub(crate) fn outside_crate(tokens: &[Token]) -> Vec<Problem> {
 /// end of an extern block's body, inside which the reader skips the
 /// declarations' own `unsafe`.
 fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize> {
-    let line = tokens.get(index).map_or(0, |token| token.line);
+    let line = line(tokens, index);
     let start = statement_start(tokens, index);
     let attributes = tokens.get(start..index).unwrap_or_default();
     let names = expectation_names(attributes);
@@ -516,20 +695,23 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
         });
     }
     let id = names.into_iter().next();
-    let mut push = |kind| {
+    let mut push = |kind, call| {
         scan.sites.push(Site {
             id: id.clone(),
             line,
+            at: index,
             kind,
+            call,
         });
     };
     let next = tokens.get(index + 1);
     match (ident(next), punct(next)) {
         (Some("extern"), _) => {
-            let abi = matches!(
-                tokens.get(index + 2).map(|token| &token.kind),
-                Some(TokenKind::Str(_))
-            );
+            let abi_name = match tokens.get(index + 2).map(|token| &token.kind) {
+                Some(TokenKind::Str(abi)) => Some(abi.clone()),
+                _ => None,
+            };
+            let abi = abi_name.is_some();
             if abi && ident(tokens.get(index + 3)) == Some("fn") {
                 scan.problems.push(Problem {
                     line,
@@ -538,9 +720,7 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
                 return None;
             }
             let open = index + 3;
-            let close = (abi && punct(tokens.get(open)) == Some('{'))
-                .then(|| matching(tokens, open, '{', '}'))
-                .flatten();
+            let close = abi.then(|| matching(tokens, open, '{', '}')).flatten();
             let Some(close) = close else {
                 scan.problems.push(Problem {
                     line,
@@ -549,10 +729,14 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
                 return None;
             };
             match extern_items(tokens.get(open + 1..close).unwrap_or_default()) {
-                Some(items) => push(SiteKind::Extern {
-                    link: link_arguments(attributes),
-                    items,
-                }),
+                Some(items) => push(
+                    SiteKind::Extern {
+                        abi: abi_name.unwrap_or_default(),
+                        link: link_arguments(attributes),
+                        items,
+                    },
+                    None,
+                ),
                 None => scan.problems.push(Problem {
                     line,
                     what: EXTERN_ITEM,
@@ -561,27 +745,34 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
             Some(close + 1)
         }
         (_, Some('{')) => {
-            let call = matching(tokens, index + 1, '{', '}')
-                .and_then(|close| tokens.get(index + 2..close))
-                .and_then(one_call);
-            match call {
-                Some((operation, arguments)) => push(SiteKind::Block {
-                    operation,
-                    arguments,
-                }),
-                None => scan.problems.push(Problem {
+            if let Some((kind, call)) = unsafe_call(tokens, index) {
+                push(kind, Some(call));
+            } else {
+                scan.problems.push(Problem {
                     line,
                     what: BLOCK_BODY,
-                }),
+                });
             }
             None
         }
         (Some("impl"), _) => {
-            push(SiteKind::Impl);
+            match impl_header(tokens.get(index + 2..).unwrap_or_default()) {
+                Some((trait_path, self_type)) => push(
+                    SiteKind::Impl {
+                        trait_path,
+                        self_type,
+                    },
+                    None,
+                ),
+                None => scan.problems.push(Problem {
+                    line,
+                    what: IMPL_FORM,
+                }),
+            }
             None
         }
         (Some("fn"), _) if id.as_deref().is_some_and(|id| id.ends_with(STAND_IN)) => {
-            push(SiteKind::StandInFn);
+            push(SiteKind::StandInFn, None);
             None
         }
         _ => {
@@ -695,54 +886,103 @@ fn extern_items(body: &[Token]) -> Option<Vec<ExternItem>> {
     Some(items)
 }
 
-/// The path and arguments of a block body that is exactly one call of a
-/// path with plain arguments, and an optional `;`.
-fn one_call(body: &[Token]) -> Option<(String, Vec<String>)> {
-    let mut at = 0;
-    let mut path = String::new();
-    if matches!(
-        body.first().map(|token| &token.kind),
-        Some(TokenKind::PathSep)
-    ) {
-        path.push_str("::");
-        at = 1;
-    }
-    path.push_str(ident(body.get(at))?);
-    at += 1;
-    while matches!(
-        body.get(at).map(|token| &token.kind),
-        Some(TokenKind::PathSep)
-    ) {
-        path.push_str("::");
-        path.push_str(ident(body.get(at + 1))?);
-        at += 2;
-    }
-    if punct(body.get(at)) != Some('(') {
+/// The trait and self type of an `unsafe impl`, from the tokens after
+/// `impl`: `Trait for Type {`, each a path, with no generics.
+fn impl_header(tokens: &[Token]) -> Option<(String, String)> {
+    let (trait_path, at) = plain_path(tokens, 0)?;
+    if ident(tokens.get(at)) != Some("for") {
         return None;
     }
+    let (self_type, end) = plain_path(tokens, at + 1)?;
+    (punct(tokens.get(end)) == Some('{')).then_some((trait_path, self_type))
+}
+
+/// The path of identifiers joined by `::` starting at `at`, and where it
+/// ends: at the first token that does not continue it.
+pub(crate) fn plain_path(tokens: &[Token], mut at: usize) -> Option<(String, usize)> {
+    let mut path = String::new();
+    if matches!(
+        tokens.get(at).map(|token| &token.kind),
+        Some(TokenKind::PathSep)
+    ) {
+        path.push_str("::");
+        at += 1;
+    }
+    loop {
+        let word = ident(tokens.get(at)).filter(|word| *word != "for")?;
+        path.push_str(word);
+        at += 1;
+        // A `::` followed by anything but a name (`::<T>`) ends the path
+        // before it.
+        let continues = matches!(
+            tokens.get(at).map(|token| &token.kind),
+            Some(TokenKind::PathSep)
+        ) && ident(tokens.get(at + 1)).is_some();
+        if !continues {
+            return Some((path, at));
+        }
+        path.push_str("::");
+        at += 1;
+    }
+}
+
+fn unsafe_call(tokens: &[Token], at: usize) -> Option<(SiteKind, CallSpan)> {
+    let close = matching(tokens, at + 1, '{', '}')?;
+    let start = at + 2;
+    let (operation, arguments, call) = call_body(tokens.get(start..close)?, start)?;
+    Some((
+        SiteKind::Block {
+            operation,
+            arguments,
+        },
+        call,
+    ))
+}
+
+/// The path and arguments of a block body that is exactly one call of a
+/// path with plain arguments, and an optional `;`.
+fn call_body(body: &[Token], start: usize) -> Option<(String, Vec<String>, CallSpan)> {
+    let (path, at) = plain_path(body, 0)?;
     let close = matching(body, at, '(', ')')?;
     let mut arguments = Vec::new();
     let mut argument: Vec<String> = Vec::new();
-    for token in body.get(at + 1..close)? {
+    let mut spans = Vec::new();
+    let mut first = at + 1;
+    for (index, token) in body.iter().enumerate().take(close).skip(first) {
         let text = match &token.kind {
             TokenKind::Ident(name) => name.clone(),
             TokenKind::PathSep => "::".to_owned(),
             TokenKind::Str(text) => format!("\"{text}\""),
             TokenKind::Punct(',') => {
                 arguments.push(std::mem::take(&mut argument).join(" "));
+                spans.push((start + first, start + index));
+                first = index + 1;
                 continue;
             }
             TokenKind::Punct(next @ ('&' | '-')) => next.to_string(),
-            TokenKind::Punct(_) | TokenKind::Lifetime => return None,
+            TokenKind::Punct(_) | TokenKind::Lifetime | TokenKind::CStr(_) => return None,
         };
         argument.push(text);
     }
     if !argument.is_empty() {
         arguments.push(argument.join(" "));
+        spans.push((start + first, start + close));
+    } else if body.get(close).is_some_and(|token| token.after_literal) {
+        // A dropped literal is still an operand, even before `)`.
+        arguments.push(String::new());
+        spans.push((start + close, start + close));
     }
     let rest = body.get(close + 1..).unwrap_or_default();
     let ends = rest.is_empty() || (rest.len() == 1 && punct(rest.first()) == Some(';'));
-    ends.then_some((path, arguments))
+    ends.then_some((
+        path,
+        arguments,
+        CallSpan {
+            callee: (start, start + at),
+            arguments: spans,
+            end: start + close + 1,
+        },
+    ))
 }
 
 /// Whether the word at `index` is the first inside `#[` or `#![`.
@@ -780,36 +1020,17 @@ fn on_extern_block(tokens: &[Token], index: usize) -> bool {
     ident(tokens.get(at)) == Some("unsafe") && ident(tokens.get(at + 1)) == Some("extern")
 }
 
-/// Whether the `cfg` at `index` is `#[cfg(test)] mod tests;`.
+/// Whether the `cfg` at `index` gates the test module. The inner
+/// form `#![cfg(test)]` gates the whole file, not a test module, so it is
+/// not this gate.
 fn is_test_gate(tokens: &[Token], index: usize) -> bool {
-    let at = |offset: usize| tokens.get(index + offset);
-    opens_attribute(tokens, index)
-        && punct(at(1)) == Some('(')
-        && ident(at(2)) == Some("test")
-        && punct(at(3)) == Some(')')
-        && punct(at(4)) == Some(']')
-        && ident(at(5)) == Some("mod")
-        && ident(at(6)) == Some("tests")
-        && punct(at(7)) == Some(';')
-}
-
-/// The token range of the crate root's target allowlist: the attribute
-/// `#[cfg(not(any(...)))]` directly before the first `compile_error`.
-pub(crate) fn allowlist_range(tokens: &[Token]) -> Option<std::ops::Range<usize>> {
-    let call = tokens
-        .iter()
-        .position(|token| ident(Some(token)) == Some("compile_error"))?;
-    let close = call.checked_sub(1)?;
-    if punct(tokens.get(close)) != Some(']') {
-        return None;
-    }
-    let open = (0..close)
-        .rev()
-        .find(|&open| matching(tokens, open, '[', ']') == Some(close))?;
-    let hash = open.checked_sub(1)?;
-    let shape = punct(tokens.get(hash)) == Some('#')
-        && ident(tokens.get(open + 1)) == Some("cfg")
-        && punct(tokens.get(open + 2)) == Some('(')
-        && ident(tokens.get(open + 3)) == Some("not");
-    shape.then_some(hash..call)
+    index
+        .checked_sub(2)
+        .and_then(|hash| cfg_test_attribute(tokens, hash))
+        .is_some_and(|gate| {
+            !gate.inner
+                && ident(tokens.get(gate.end)) == Some("mod")
+                && ident(tokens.get(gate.end + 1)) == Some("tests")
+                && punct(tokens.get(gate.end + 2)) == Some(';')
+        })
 }

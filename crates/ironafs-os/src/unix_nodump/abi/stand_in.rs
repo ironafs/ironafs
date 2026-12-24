@@ -18,9 +18,10 @@
 use core::ffi::{c_int, c_ulong};
 use core::sync::atomic::{AtomicI32, Ordering};
 use std::cell::Cell;
-use std::io;
 
 use super::{PR_GET_DUMPABLE, PR_SET_DUMPABLE, RLIMIT_CORE, rlimit};
+pub(in crate::unix_nodump) use crate::stand_in_errno::last_error;
+use crate::stand_in_errno::{failed, refused};
 
 /// The next answer.
 #[derive(Clone, Copy, Debug)]
@@ -39,7 +40,6 @@ pub(in crate::unix_nodump) enum Plan {
 
 thread_local! {
     static PLAN: Cell<Plan> = const { Cell::new(Plan::Answer) };
-    static ERRNO: Cell<c_int> = const { Cell::new(0) };
 }
 
 /// The stand-in's dumpable attribute: 1, as a process starts.
@@ -60,11 +60,6 @@ fn take(applies: impl Fn(Plan) -> bool) -> Plan {
             Plan::Answer
         }
     })
-}
-
-/// The errno the last failed call set.
-pub(in crate::unix_nodump) fn last_error() -> io::Error {
-    io::Error::from_raw_os_error(ERRNO.with(Cell::get))
 }
 
 /// Reads the limit at `rlim` as `setrlimit` would.
@@ -122,20 +117,4 @@ pub(in crate::unix_nodump) unsafe fn prctl(
         }
         _ => refused(),
     }
-}
-
-/// A planned failure: -1, with `errno`.
-fn failed(errno: c_int) -> c_int {
-    ERRNO.with(|cell| cell.set(errno));
-    -1
-}
-
-/// `EINVAL`.
-const EINVAL: c_int = 22;
-
-/// A call of a shape the stand-in does not model: -1, with `EINVAL` as
-/// its errno, so no earlier errno is reported for it.
-fn refused() -> c_int {
-    ERRNO.with(|cell| cell.set(EINVAL));
-    -1
 }

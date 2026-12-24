@@ -1752,9 +1752,8 @@ and never sends a query where the host's policy does not:
 - **Q3. The crate row.** C4, point 6, leaves the crate's place to this
   specification, which settles a new pure crate, `ironafs-dns` (5.6.1).
   C4, point 1's crate table and the dependency check's crate list gain
-  the row; whether that is written as an amendment of C4, point 1
-  (Working) with this specification, or with the M2a amendments (#53), is
-  open.
+  the row. Whether the Working amendment of C4, point 1, goes with this
+  specification is open.
 - **Q4. The route answer for scoped cells.** 5.6.3, point 2, needs the
   network-generation source (#97) to say through which interface the
   route toward an address leaves. MISSING until its specification states

@@ -350,7 +350,7 @@ fn run_in(
     )?;
     found.extend(in_time_file(crate_config_drift(clippy_toml, time_config)));
     if !found.is_empty() {
-        return Err(failure(clean, &found));
+        return Err(Error::self_test_findings(CHECK, clean, &found));
     }
     report(format!(
         "passed: {clean}, and ironafs-time's own file is it without the constructor bans"
@@ -358,7 +358,7 @@ fn run_in(
     for (index, case) in CASES.iter().enumerate() {
         let planted = (case.plant)(clippy_toml);
         if planted == clippy_toml {
-            return Err(failure(case.name, &[]));
+            return Err(Error::self_test(CHECK, case.name, Vec::new()));
         }
         let case_dir = dir.join(format!("case-{index}"));
         let found = check_planted(
@@ -374,7 +374,7 @@ fn run_in(
                     report(format!("caught: {}: {violation}", case.name))?;
                 }
             }
-            _ => return Err(failure(case.name, &found)),
+            _ => return Err(Error::self_test_findings(CHECK, case.name, &found)),
         }
     }
     // `ironafs-time`'s own file: the root without the constructor bans
@@ -391,9 +391,10 @@ fn run_in(
         ),
     ];
     if !crate_config_drift(clippy_toml, &own).is_empty() {
-        return Err(failure(
+        return Err(Error::self_test(
+            CHECK,
             "the crate file as the root without the constructor bans",
-            &[],
+            Vec::new(),
         ));
     }
     report("passed: the crate file as the root without the constructor bans".to_owned())?;
@@ -408,7 +409,7 @@ fn run_in(
             ] => {
                 report(format!("caught: {name}: {found}"))?;
             }
-            _ => return Err(failure(name, &found)),
+            _ => return Err(Error::self_test_findings(CHECK, name, &found)),
         }
     }
     build_scripts(&dir.join("build"), toolchain_toml, &mut report)?;
@@ -487,12 +488,12 @@ fn build_scripts(
     let clean = "a build script that sets another variable";
     let found = build_planted(&dir.join("clean"), &sets("PLANTED"), toolchain_toml)?;
     if !found.is_empty() {
-        return Err(failure(clean, &found));
+        return Err(Error::self_test_findings(CHECK, clean, &found));
     }
     report(format!("passed: {clean}"))?;
     let mut caught = |case: &'static str, found: &[Found], refused: &dyn Fn(&Found) -> bool| {
         if found.is_empty() || !found.iter().all(refused) {
-            return Err(failure(case, found));
+            return Err(Error::self_test_findings(CHECK, case, found));
         }
         for violation in found {
             report(format!("caught: {case}: {violation}"))?;
@@ -570,7 +571,7 @@ fn cargo_configs(
         Some(("workspace/.cargo/config.toml", "[env]\nPLANTED = \"x\"\n")),
     )?;
     if !found.is_empty() {
-        return Err(failure(clean, &found));
+        return Err(Error::self_test_findings(CHECK, clean, &found));
     }
     report(format!("passed: {clean}"))?;
     let planted: [CargoCase; 3] = [
@@ -599,19 +600,11 @@ fn cargo_configs(
             found.file.ends_with(file.trim_end_matches("/unreadable")) && refused(&found.violation)
         };
         if found.is_empty() || !found.iter().all(planted_file) {
-            return Err(failure(case, &found));
+            return Err(Error::self_test_findings(CHECK, case, &found));
         }
         for violation in &found {
             report(format!("caught: {case}: {violation}"))?;
         }
     }
     Ok(())
-}
-
-fn failure(case: &'static str, found: &[Found]) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: found.iter().map(ToString::to_string).collect(),
-    }
 }

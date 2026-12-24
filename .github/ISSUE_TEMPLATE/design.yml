@@ -23,4 +23,6 @@ body:
       description: >-
         Where your facts come from (specifications, documentation, observed
         behaviour). Please do not paste code from other AFS implementations
-        (ADR 0001).
+        (ADR 0001), and do not quote or name the internals of the Linux
+        kernel's FUSE implementation or of libfuse's implementation files
+        (ADR 0007).

@@ -151,11 +151,6 @@ pub(super) const RTNLGRP_IPV6_RULE: u32 = 19;
 /// network-change monitor's specification (section 13, Q5).
 pub(super) const RTNLGRP_NEXTHOP: u32 = 32;
 
-/// The notify socket's group mask: the six `RTMGRP_*` masks, the IPv6
-/// rules' bit, `1 << (RTNLGRP_IPV6_RULE - 1)`, and the nexthops' bit,
-/// `1 << (RTNLGRP_NEXTHOP - 1)` (proved against that expression).
-pub(super) const NOTIFY_GROUPS: u32 = 2_147_747_281;
-
 /// `sizeof(struct sockaddr_nl)` (proved against that expression).
 pub(super) const SOCKADDR_NL_SIZE: socklen_t = 12;
 

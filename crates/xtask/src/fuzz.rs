@@ -3,13 +3,17 @@
 
 //! The fuzz step: replays every tracked seed of every fuzz target once,
 //! through cargo-fuzz on the fuzz crate's pinned nightly (coding standards
-//! rule 20; ADR 0004, O47).
+//! rule 20; ADR 0004, O47). The fuzz registry supplies the input-length
+//! bound and, when declared, the engine's per-allocation limit (testing.md
+//! D9). A target with no bound is a violation and is not replayed.
 //!
 //! A reproducer is never printed: the engine's output is captured and
 //! never written out, and a failure is reported by its target and the
 //! failing seed's digest, from `git hash-object` (ADR 0004, O30). When it
 //! runs given files, the engine writes no artefact of its own.
 
+pub(crate) mod manifest;
+pub(crate) mod registry;
 mod self_test;
 
 use std::fmt;
@@ -20,6 +24,7 @@ use std::path::{Path, PathBuf};
 use crate::fixture;
 use crate::metadata;
 use crate::{Command, Error};
+use registry::{Registry, TargetRow};
 
 #[cfg(test)]
 mod tests;
@@ -40,6 +45,11 @@ pub(crate) enum Violation {
     /// A line of the manifest that declares a target, or a `[[bin]]` table,
     /// whose name this reader cannot read: refused, never skipped.
     UnreadableTarget { line: usize },
+    /// A `[[bin]]` table whose path this reader cannot read, or that has
+    /// none or two.
+    UnreadablePath { line: usize },
+    /// A target declares no input-length bound in the fuzz registry.
+    NoBound { target: String },
     /// The manifest leaves Cargo free to find targets it declares nowhere.
     AutoBins,
     /// A target has no tracked seed.
@@ -48,6 +58,8 @@ pub(crate) enum Violation {
     /// seed as git's index holds it: untracked, changed, deleted, or not a
     /// regular file. What would be replayed is not what is tracked.
     UntrackedSeed { target: String, entry: PathBuf },
+    /// A tracked seed would be truncated by the engine.
+    SeedOverLimit { target: String, limit: u64 },
     /// The engine exited successfully but did not report running a seed.
     NotExecuted { target: String, seed: PathBuf },
     /// The engine reported a failure: only the target and the reproducer's
@@ -71,6 +83,17 @@ impl fmt::Display for Violation {
                  so it would not be replayed: declare each target as a [[bin]] table with one \
                  line name = \"<crate>_<subject>\""
             ),
+            Self::UnreadablePath { line } => write!(
+                formatter,
+                "{FUZZ_DIR}/{MANIFEST}:{line}: a fuzz target whose path this check cannot read: \
+                 give each [[bin]] table one line path = \"fuzz_targets/<target>.rs\""
+            ),
+            Self::NoBound { target } => write!(
+                formatter,
+                "{target}: no input-length bound in {}, so it was not replayed: give it one \
+                 target row (testing.md D9)",
+                registry::FILE
+            ),
             Self::AutoBins => write!(
                 formatter,
                 "{FUZZ_DIR}/{MANIFEST}: [package] does not set autobins = false, so Cargo could \
@@ -85,6 +108,10 @@ impl fmt::Display for Violation {
             Self::NoSeeds { target } => write!(
                 formatter,
                 "{target}: no tracked seed under {FUZZ_DIR}/{SEEDS}/{target}/, so nothing was replayed"
+            ),
+            Self::SeedOverLimit { target, limit } => write!(
+                formatter,
+                "{target}: a tracked seed exceeds the engine limit of {limit} bytes"
             ),
             Self::NotExecuted { target, seed } => write!(
                 formatter,
@@ -170,6 +197,63 @@ pub(crate) fn targets(manifest: &str) -> Result<Vec<String>, Violation> {
     }
     close_bin(bin, &mut names)?;
     Ok(names)
+}
+
+/// Each `[[bin]]` table's `name` and `path`, in order: `targets` with
+/// each table's path beside its name. A path is read as `targets` reads a
+/// name, and refused in the same forms; a table with no path is refused at
+/// its header's line, and one with a second path at that second line.
+///
+/// # Errors
+///
+/// Returns the first line it refuses.
+pub(crate) fn bin_paths(manifest: &str) -> Result<Vec<(String, String)>, Violation> {
+    let names = targets(manifest)?;
+    let paths = paths(manifest).map_err(|refused| match refused {
+        Violation::UnreadableTarget { line } => Violation::UnreadablePath { line },
+        other => other,
+    })?;
+    // `targets` accepted the same tables, so the counts agree.
+    Ok(names.into_iter().zip(paths).collect())
+}
+
+/// The `path` of each `[[bin]]` table, in order; a refusal is reported as
+/// an unreadable target at its line.
+fn paths(manifest: &str) -> Result<Vec<String>, Violation> {
+    let mut paths = Vec::new();
+    // The current `[[bin]]` table: its header's line, and its path if read.
+    let mut bin: Option<(usize, Option<String>)> = None;
+    for (line, text) in (1..).zip(manifest.lines()) {
+        let text = text.trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        if text.starts_with('[') {
+            close_bin(bin.take(), &mut paths)?;
+            let header = text.split('#').next().unwrap_or_default().trim();
+            if header == "[[bin]]" {
+                bin = Some((line, None));
+            }
+            continue;
+        }
+        let Some((_, path)) = &mut bin else {
+            continue;
+        };
+        let refused = Violation::UnreadableTarget { line };
+        let key = text.split('=').next().unwrap_or_default().trim();
+        if key.trim_matches(|c| c == '"' || c == '\'') != "path" {
+            continue;
+        }
+        if key != "path" || path.is_some() {
+            return Err(refused);
+        }
+        let value = text
+            .split_once('=')
+            .map_or("", |(_, value)| value.trim_start());
+        *path = Some(quoted_name(value).ok_or(refused)?.to_owned());
+    }
+    close_bin(bin, &mut paths)?;
+    Ok(paths)
 }
 
 /// Records the name of a finished `[[bin]]` table, or refuses a table
@@ -288,10 +372,12 @@ pub(crate) fn git_digest(fuzz_dir: &Path, seed: &Path) -> Option<String> {
         .ok()?;
     let id = String::from_utf8(output.stdout).ok()?;
     let id = id.trim_end_matches('\n');
-    (output.status.success()
-        && matches!(id.len(), 40 | 64)
-        && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    .then(|| id.to_owned())
+    (output.status.success() && is_git_id(id)).then(|| id.to_owned())
+}
+
+/// A full hexadecimal Git object id in a SHA-1 or SHA-256 repository.
+pub(crate) fn is_git_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The tracked seeds of one target, sorted, as paths relative to the fuzz
@@ -329,7 +415,11 @@ pub(crate) fn git_in(dir: &Path) -> Command {
 
 /// `git ls-files -z` with `options`, for the paths under `dir`, relative
 /// to `fuzz_dir`, in which it runs.
-fn git_ls_files(fuzz_dir: &Path, options: &[&str], dir: &Path) -> Result<Vec<u8>, Error> {
+pub(crate) fn git_ls_files(
+    fuzz_dir: &Path,
+    options: &[&str],
+    dir: &Path,
+) -> Result<Vec<u8>, Error> {
     const COMMAND: &str = "git ls-files";
     let output = git_in(fuzz_dir)
         .args(["ls-files", "-z"])
@@ -340,6 +430,17 @@ fn git_ls_files(fuzz_dir: &Path, options: &[&str], dir: &Path) -> Result<Vec<u8>
         .map_err(Error::io(COMMAND))?;
     Error::check_status(COMMAND, output.status)?;
     Ok(output.stdout)
+}
+
+/// The path and object id of a regular stage-zero index entry, or the
+/// offending path (the whole record if it lacks the path separator).
+pub(crate) fn staged_file(row: &str) -> Result<(&str, &str), &str> {
+    let (info, path) = row.split_once('\t').ok_or(row)?;
+    let fields: Vec<_> = info.split(' ').collect();
+    match fields.as_slice() {
+        ["100644" | "100755", id, "0"] if is_git_id(id) && !path.is_empty() => Ok((path, id)),
+        _ => Err(path),
+    }
 }
 
 /// One target's seeds from `git ls-files -z --stage` (`tracked`) and
@@ -367,14 +468,7 @@ pub(crate) fn seed_list(
     }
     let mut seeds = Vec::new();
     for entry in entries(tracked) {
-        // `<mode> <object> <stage>\t<path>`.
-        let Some((info, path)) = entry.split_once('\t') else {
-            return Err(refused(&entry));
-        };
-        let regular = matches!(info.split(' ').next(), Some("100644" | "100755"));
-        if !regular || !info.ends_with(" 0") {
-            return Err(refused(path));
-        }
+        let (path, _) = staged_file(&entry).map_err(refused)?;
         seeds.push(PathBuf::from(path));
     }
     seeds.sort();
@@ -390,30 +484,103 @@ pub(crate) fn in_fuzz_crate(fuzz_dir: &Path) -> Command {
     command
 }
 
-/// Replays one target's seeds, the engine's output captured, never shown.
-fn replay(
+/// Assembles a replay invocation with the tracked seed paths and the
+/// registered target's engine options.
+fn replay_command(
     fuzz_dir: &Path,
-    target: &str,
+    target: &TargetRow,
     seeds: &[PathBuf],
     artefacts: &Path,
-) -> Result<Result<(), Violation>, Error> {
-    fs::create_dir_all(artefacts)
-        .map_err(Error::path_io("create artefact directory", artefacts))?;
+) -> Command {
     let mut prefix = artefacts.as_os_str().to_owned();
     prefix.push("/");
     let mut artefact_prefix = std::ffi::OsString::from("-artifact_prefix=");
     artefact_prefix.push(&prefix);
-    let output = in_fuzz_crate(fuzz_dir)
-        .args(["fuzz", "run", target])
+    let mut command = in_fuzz_crate(fuzz_dir);
+    command
+        .args(["fuzz", "run", target.name.as_str()])
         .args(seeds)
         .arg("--")
         .arg(artefact_prefix)
+        .arg(format!("-max_len={}", target.bound.engine_limit()));
+    if let Some(limit) = target.malloc_limit_mb {
+        command.arg(format!("-malloc_limit_mb={limit}"));
+    }
+    command
+}
+
+/// Looks up the registry row that supplies a replay target's limits.
+///
+/// # Errors
+///
+/// Returns `NoBound` if the target lacks a registry row.
+fn registered_target<'r>(registry: &'r Registry, target: &str) -> Result<&'r TargetRow, Violation> {
+    registry.target(target).ok_or_else(|| Violation::NoBound {
+        target: target.to_owned(),
+    })
+}
+
+/// Whether every seed fits `limit` at its original length. The engine
+/// applies its limit to each explicit file too, so a seed over it would be
+/// truncated, and a truncated replay must not count as executing it.
+///
+/// # Errors
+///
+/// Returns an error if a seed's size cannot be read.
+pub(crate) fn within_limit(
+    fuzz_dir: &Path,
+    target: &str,
+    seeds: &[PathBuf],
+    limit: u64,
+) -> Result<Result<(), Violation>, Error> {
+    for seed in seeds {
+        if seed_size(fuzz_dir, seed)? > limit {
+            return Ok(Err(Violation::SeedOverLimit {
+                target: target.to_owned(),
+                limit,
+            }));
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// A tracked seed's length in bytes, `seed` relative to `fuzz_dir`.
+///
+/// # Errors
+///
+/// Returns an error naming the seed if its size cannot be read.
+pub(crate) fn seed_size(fuzz_dir: &Path, seed: &Path) -> Result<u64, Error> {
+    let path = fuzz_dir.join(seed);
+    Ok(fs::metadata(&path)
+        .map_err(Error::path_io("read tracked seed size", &path))?
+        .len())
+}
+
+/// Replays one target's seeds with its registered limits. Captured engine
+/// output supplies the verdict and stays out of the report.
+///
+/// # Errors
+///
+/// Returns an error if preflight or engine invocation cannot run.
+fn replay(
+    fuzz_dir: &Path,
+    target: &TargetRow,
+    seeds: &[PathBuf],
+    artefacts: &Path,
+) -> Result<Result<(), Violation>, Error> {
+    let limit = target.bound.engine_limit();
+    if let Err(violation) = within_limit(fuzz_dir, &target.name, seeds, limit)? {
+        return Ok(Err(violation));
+    }
+    fs::create_dir_all(artefacts)
+        .map_err(Error::path_io("create artefact directory", artefacts))?;
+    let output = replay_command(fuzz_dir, target, seeds, artefacts)
         .output()
         .map_err(Error::io("run cargo fuzz run"))?;
     let mut log = String::from_utf8_lossy(&output.stdout).into_owned();
     log.push_str(&String::from_utf8_lossy(&output.stderr));
     Ok(verdict(
-        target,
+        &target.name,
         seeds,
         output.status.success(),
         &log,
@@ -437,7 +604,8 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     let manifest_path = fuzz_dir.join(MANIFEST);
     let manifest = fs::read_to_string(&manifest_path)
         .map_err(Error::path_io("read fuzz manifest", &manifest_path))?;
-    let targets = plan(&manifest).map_err(|violation| rules(&[violation]))?;
+    let targets = plan(&manifest).map_err(|violation| Error::rules(CHECK, &[violation]))?;
+    let registry = read_registry(&workspace.root)?;
     // The lock file is used as committed: a stale one fails here, before
     // cargo-fuzz, which has no --locked, could rewrite it.
     let status = in_fuzz_crate(&fuzz_dir)
@@ -455,22 +623,46 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
 
     let artefacts = fixture::fresh_dir(&workspace.target_dir, CHECK)?;
     // Removed whatever the replay returned, an error included.
-    let result = replay_all(&fuzz_dir, &targets, &artefacts, output);
+    let result = replay_all(&fuzz_dir, &targets, &registry, &artefacts, output);
     fixture::remove_dir(&artefacts)?;
     result
 }
 
-/// Replays every seed of each of `targets`, each target's artefacts under
-/// `artefacts`, and reports.
+/// Reads the fuzz registry under `root`; a refused line fails the step.
+///
+/// # Errors
+///
+/// Returns why the registry could not be read, or every refused line.
+pub(crate) fn read_registry(root: &Path) -> Result<Registry, Error> {
+    let path = root.join(registry::FILE);
+    let text = fs::read_to_string(&path).map_err(Error::path_io("read fuzz registry", &path))?;
+    registry::parse(&text).map_err(|refused| Error::rules(CHECK, &refused))
+}
+
+/// Replays every seed of each target with its registered limits, putting
+/// the artefacts for each target under `artefacts`. A missing target row
+/// is a violation, so that target is skipped.
+///
+/// # Errors
+///
+/// Returns replay violations or an error that prevented running or reporting.
 fn replay_all(
     fuzz_dir: &Path,
     targets: &[String],
+    registry: &Registry,
     artefacts: &Path,
     output: &mut impl Write,
 ) -> Result<(), Error> {
     let mut violations = Vec::new();
     let mut replayed = 0_usize;
     for target in targets {
+        let row = match registered_target(registry, target) {
+            Ok(row) => row,
+            Err(violation) => {
+                violations.push(violation);
+                continue;
+            }
+        };
         let seeds = match seeds(fuzz_dir, target)? {
             Ok(seeds) => seeds,
             Err(violation) => {
@@ -484,7 +676,7 @@ fn replay_all(
             });
             continue;
         }
-        match replay(fuzz_dir, target, &seeds, &artefacts.join(target))? {
+        match replay(fuzz_dir, row, &seeds, &artefacts.join(target))? {
             Ok(()) => {
                 replayed += seeds.len();
                 writeln!(output, "{CHECK}: {target}: {} seeds ran clean", seeds.len())
@@ -494,7 +686,7 @@ fn replay_all(
         }
     }
     if !violations.is_empty() {
-        return Err(rules(&violations));
+        return Err(Error::rules(CHECK, &violations));
     }
     writeln!(
         output,
@@ -502,11 +694,4 @@ fn replay_all(
         targets.len()
     )
     .map_err(Error::io("report fuzz"))
-}
-
-fn rules(violations: &[Violation]) -> Error {
-    Error::Rules {
-        check: CHECK,
-        violations: violations.iter().map(ToString::to_string).collect(),
-    }
 }

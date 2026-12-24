@@ -10,6 +10,7 @@
 //! one `ucred` through `optval` (this process's id, and user and group 0)
 //! and its size through `optlen`; and returns 0. Anything else writes
 //! nothing and returns -1. So Miri checks the wrapper's pointers.
+//! It records the incoming `SO_PEERCRED` length for [`credential_room`].
 //!
 //! A test can [`plan`] an answer instead: for the type read, another type,
 //! a reported length other than 4, or a failure; for the credential read,
@@ -24,6 +25,8 @@ use std::io;
 use std::os::unix::net::UnixStream;
 
 use super::{SO_PEERCRED, SO_TYPE, SOCK_STREAM, SOL_SOCKET, socklen_t, ucred};
+pub(in crate::linux_peercred) use crate::stand_in_errno::last_error;
+use crate::stand_in_errno::{failed, refused};
 
 /// The next call's answer.
 #[derive(Clone, Copy, Debug)]
@@ -48,7 +51,7 @@ pub(in crate::linux_peercred) enum Plan {
 
 thread_local! {
     static PLAN: Cell<Plan> = const { Cell::new(Plan::Credentials) };
-    static ERRNO: Cell<c_int> = const { Cell::new(0) };
+    static CREDENTIAL_ROOM: Cell<Option<socklen_t>> = const { Cell::new(None) };
 }
 
 /// `ENOTCONN`.
@@ -57,6 +60,11 @@ const ENOTCONN: c_int = 107;
 /// Plans the next call's answer on this thread.
 pub(in crate::linux_peercred) fn plan(next: Plan) {
     PLAN.with(|plan| plan.set(next));
+}
+
+/// The incoming length of the last credential read on this thread, taken once.
+pub(in crate::linux_peercred) fn credential_room() -> Option<socklen_t> {
+    CREDENTIAL_ROOM.with(Cell::take)
 }
 
 /// The planned answer if `applies` accepts it, which then uses it; the
@@ -80,11 +88,6 @@ pub(in crate::linux_peercred) fn connected(_stream: &UnixStream) -> io::Result<(
         return Err(io::Error::from_raw_os_error(ENOTCONN));
     }
     Ok(())
-}
-
-/// The errno the last planned failure set.
-pub(in crate::linux_peercred) fn last_error() -> io::Error {
-    io::Error::from_raw_os_error(ERRNO.with(Cell::get))
 }
 
 /// `struct ucred`'s size, as the call reports it.
@@ -121,6 +124,9 @@ pub(in crate::linux_peercred) unsafe fn getsockopt(
     // SAFETY: the caller promises `optlen` is valid for one read; Miri
     // checks it.
     let room = unsafe { core::ptr::read(optlen) };
+    if optname == SO_PEERCRED {
+        CREDENTIAL_ROOM.with(|length| length.set(Some(room)));
+    }
     if room < needed {
         return refused();
     }
@@ -166,21 +172,4 @@ pub(in crate::linux_peercred) unsafe fn getsockopt(
     // SAFETY: as the read above, for one write.
     let () = unsafe { core::ptr::write(optlen, length) };
     0
-}
-
-/// A planned failure: -1, with `errno`.
-fn failed(errno: c_int) -> c_int {
-    ERRNO.with(|cell| cell.set(errno));
-    -1
-}
-
-/// `EINVAL`.
-const EINVAL: c_int = 22;
-
-/// A call of a shape the stand-in does not model: -1, with `EINVAL` as
-/// its errno, so no earlier errno (such as a planned `EINTR`) is reported
-/// for it.
-fn refused() -> c_int {
-    ERRNO.with(|cell| cell.set(EINVAL));
-    -1
 }

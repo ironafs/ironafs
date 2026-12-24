@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A macOS-only call site for the checker fixture.
+
+mod abi;
+
+use core::ffi::c_int;
+use abi::{RLIMIT_CORE, rlimit};
+
+fn zero_core_limit() -> c_int {
+    let limit = rlimit { rlim_cur: 0, rlim_max: 0 };
+    let pointer: *const rlimit = &raw const limit;
+    let resource: c_int = RLIMIT_CORE;
+    #[expect(unsafe_code, reason = "unix-nodump")]
+    // SAFETY: The limit is local and stays live for the call.
+    let status = unsafe { abi::setrlimit(resource, pointer) };
+    status
+}

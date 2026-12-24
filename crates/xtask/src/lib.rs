@@ -16,19 +16,26 @@ mod fuzz_deny;
 mod grants;
 mod hooks;
 mod json;
+mod length;
 mod metadata;
 mod os;
 mod pure;
+mod repository;
+mod reuse_report;
 mod rust_source;
 mod seams;
 mod trailers;
 mod wipe;
+mod workflows;
 
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+
+#[cfg(test)]
+mod tests;
 
 /// The subprocess builder for repository automation: xtask runs cargo,
 /// git, rustup and the checks' tools. Coding standards rule 7 bans
@@ -76,7 +83,33 @@ enum Error {
     },
 }
 
+/// Capture UTF-8 stdout only on success. The caller chooses where stderr goes.
+fn output_text(command: &mut Command, name: &'static str) -> Result<String, Error> {
+    let output = command.output().map_err(Error::io(name))?;
+    Error::check_status(name, output.status)?;
+    String::from_utf8(output.stdout).map_err(|_| Error::UnexpectedOutput(name))
+}
+
+/// Keep one entry per finding, including duplicates and embedded newlines.
+fn finding_lines<T: fmt::Display>(findings: &[T]) -> Vec<String> {
+    findings.iter().map(ToString::to_string).collect()
+}
+
 impl Error {
+    fn rule(check: &'static str, detail: impl Into<String>) -> Self {
+        Self::Rules {
+            check,
+            violations: vec![detail.into()],
+        }
+    }
+
+    fn rules<T: fmt::Display>(check: &'static str, violations: &[T]) -> Self {
+        Self::Rules {
+            check,
+            violations: finding_lines(violations),
+        }
+    }
+
     fn io(operation: &'static str) -> impl FnOnce(io::Error) -> Self {
         move |source| Self::Io { operation, source }
     }
@@ -87,6 +120,18 @@ impl Error {
             path: path.to_path_buf(),
             source,
         }
+    }
+
+    fn self_test(check: &'static str, case: &'static str, found: Vec<String>) -> Self {
+        Error::SelfTest { check, case, found }
+    }
+
+    fn self_test_findings<T: fmt::Display>(
+        check: &'static str,
+        case: &'static str,
+        found: &[T],
+    ) -> Self {
+        Self::self_test(check, case, finding_lines(found))
     }
 
     fn check_status(command: &'static str, status: ExitStatus) -> Result<(), Self> {
@@ -166,17 +211,28 @@ fn run_task(
     output: &mut impl Write,
 ) -> Result<(), Error> {
     match args::parse(arguments).map_err(Error::Usage)? {
+        args::Task::ReuseReport(mode) => reuse_report::run(&mode, output),
         args::Task::Check => check::run(output),
+        args::Task::LintWorkflows {
+            actionlint,
+            shellcheck,
+            self_test,
+        } => workflows::lint::run(&actionlint, &shellcheck, self_test, output),
+        args::Task::CheckWorkflows(mode) => workflows::run(&mode, output),
         args::Task::CheckBans { self_test } => bans::run(self_test, output),
         args::Task::CheckDeps { self_test } => deps::run(self_test, output),
         args::Task::CheckFuzzDeny { self_test } => fuzz_deny::run(self_test, output),
+        args::Task::CheckFuzzManifest { self_test } => fuzz::manifest::run(self_test, output),
         args::Task::Fuzz { self_test } => fuzz::run(self_test, output),
         args::Task::CheckGrants { self_test } => grants::run(self_test, output),
+        args::Task::CheckLength { self_test } => length::run(self_test, output),
         args::Task::CheckPure { self_test } => pure::run(self_test, output),
         args::Task::CheckOs { self_test } => os::run(self_test, output),
-        args::Task::CheckAbi { self_test, target } => {
-            abi::run(self_test, target.as_deref(), output)
-        }
+        args::Task::CheckAbi {
+            self_test,
+            target,
+            mode,
+        } => abi::run(self_test, target.as_deref(), mode, output),
         args::Task::CheckSeams { self_test } => seams::run(self_test, output),
         args::Task::CheckWipe { self_test } => wipe::run(self_test, output),
         args::Task::InstallHook { force } => hooks::install(force, output),
@@ -203,8 +259,12 @@ pub fn run(
     output: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> i32 {
-    match run_task(arguments, output) {
-        Ok(()) => 0,
+    let result = match std::env::var_os(wipe::capture::SESSION_ENV) {
+        Some(session) => wipe::capture::forward(Path::new(&session), arguments, diagnostics),
+        None => run_task(arguments, output).map(|()| 0),
+    };
+    match result {
+        Ok(status) => status,
         Err(error) => {
             let _ = writeln!(diagnostics, "xtask: {error}");
             error.exit_code()

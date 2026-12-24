@@ -1,0 +1,64 @@
+Package: ca-certificates
+Version: 20250419
+Architecture: all
+Description: Common CA certificates
+ Second line.
+Filename: pool/main/c/ca-certificates/ca-certificates_20250419_all.deb
+Size: 161704
+SHA256: ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184
+
+Package: krb5-admin-server
+Version: 1.21.3-5+deb13u1
+Architecture: amd64
+Filename: pool/main/k/krb5/krb5-admin-server_1.21.3-5+deb13u1_amd64.deb
+Size: 95188
+MD5sum: 40a6668be1d7de8b45305ac0f3568ae9
+SHA256: 40a6668be1d7de8b45305ac0f3568ae9f1ed9520ce457ff00b0a5fac77ffd1d6
+
+Package: krb5-kdc
+Version: 1.21.3-5+deb13u1
+Architecture: amd64
+Filename: pool/main/k/krb5/krb5-kdc_1.21.3-5+deb13u1_amd64.deb
+Size: 190828
+MD5sum: 5533f05f8d20cee3e5441b5934f131a3
+SHA256: 5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1
+
+Package: krb5-user
+Version: 1.21.3-5+deb13u1
+Architecture: amd64
+Filename: pool/main/k/krb5/krb5-user_1.21.3-5+deb13u1_amd64.deb
+Size: 120080
+MD5sum: dedac19418718f9db1a951be2967e774
+SHA256: dedac19418718f9db1a951be2967e77410f17898c0300b5c341bb37b841de72b
+
+Package: openafs-client
+Version: 1.8.13.2-1
+Architecture: amd64
+Filename: pool/main/o/openafs/openafs-client_1.8.13.2-1_amd64.deb
+Size: 1877300
+MD5sum: 214b7849ff7a9b595fb46856dc080702
+SHA256: 214b7849ff7a9b595fb46856dc08070211a43c4845799e42b5b74cd64246e0bc
+
+Package: openafs-dbserver
+Version: 1.8.13.2-1
+Architecture: amd64
+Filename: pool/main/o/openafs/openafs-dbserver_1.8.13.2-1_amd64.deb
+Size: 570428
+MD5sum: 71e52905f42c44b6b62ae1f5b1120cfe
+SHA256: 71e52905f42c44b6b62ae1f5b1120cfea19280a8369c267fcf9e52d23a061abc
+
+Package: openafs-fileserver
+Version: 1.8.13.2-1
+Architecture: amd64
+Filename: pool/main/o/openafs/openafs-fileserver_1.8.13.2-1_amd64.deb
+Size: 1315716
+MD5sum: 990c2ac0d1657bfc5e0e8f182bae5b78
+SHA256: 990c2ac0d1657bfc5e0e8f182bae5b78dae295222d7a20a5b4b12315097cceaa
+
+Package: openafs-krb5
+Version: 1.8.13.2-1
+Architecture: amd64
+Filename: pool/main/o/openafs/openafs-krb5_1.8.13.2-1_amd64.deb
+Size: 329792
+MD5sum: d50f8305a011b301d5cd2c24ae4823eb
+SHA256: d50f8305a011b301d5cd2c24ae4823eb2d4747e9f405c748264598f7c478e972

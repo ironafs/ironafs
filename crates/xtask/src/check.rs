@@ -4,6 +4,7 @@
 //! Runs local checks in order and reports missing optional tools.
 
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 
 use crate::{Command, Error};
@@ -17,6 +18,11 @@ mod tests;
 ///
 /// Returns the first check failure, including failure to start a required tool.
 pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
+    crate::workflows::run(&crate::workflows::Mode::Inspect, output)?;
+    crate::workflows::run(&crate::workflows::Mode::SelfTest, output)?;
+    workflow_lint(in_path, output)?;
+    crate::reuse_report::run(&crate::reuse_report::Mode::Worktree("HEAD".into()), output)?;
+    crate::reuse_report::run(&crate::reuse_report::Mode::SelfTest, output)?;
     run_command(
         Command::new("cargo").args(["fmt", "--all", "--check"]),
         "cargo fmt --all --check",
@@ -42,7 +48,9 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         crate::bans::run(self_test, output)?;
         crate::deps::run(self_test, output)?;
         crate::fuzz_deny::run(self_test, output)?;
+        crate::fuzz::manifest::run(self_test, output)?;
         crate::grants::run(self_test, output)?;
+        crate::length::run(self_test, output)?;
         crate::pure::run(self_test, output)?;
         crate::seams::run(self_test, output)?;
         crate::os::run(self_test, output)?;
@@ -53,8 +61,8 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     // runs it, unconditionally, on each Linux target that has rows.
     let (applies, host) = crate::abi::applies_here()?;
     if applies {
-        crate::abi::run(false, None, output)?;
-        crate::abi::run(true, None, output)?;
+        crate::abi::run(false, None, crate::abi::Mode::Complete, output)?;
+        crate::abi::run(true, None, crate::abi::Mode::Complete, output)?;
     } else {
         writeln!(
             output,
@@ -81,6 +89,27 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     } else {
         report_skipped("cargo-deny", output)
     }
+}
+
+fn workflow_lint(in_path: impl Fn(&str) -> bool, output: &mut impl Write) -> Result<(), Error> {
+    let mut ready = true;
+    for tool in ["actionlint", "shellcheck"] {
+        if !in_path(tool) {
+            report_skipped(tool, output)?;
+            ready = false;
+        }
+    }
+    if ready {
+        for self_test in [false, true] {
+            crate::workflows::lint::run(
+                Path::new("actionlint"),
+                Path::new("shellcheck"),
+                self_test,
+                output,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn run_command(command: &mut Command, name: &'static str) -> Result<(), Error> {

@@ -9,6 +9,218 @@ use super::{
     required_constants, scan_defines,
 };
 use crate::rust_source::tokens_with_strings;
+use std::fmt::Write;
+use std::path::Path;
+
+fn layout_of(source: &str, name: &str) -> Result<(usize, usize), String> {
+    let mut found = Declarations::default();
+    declarations(&tokens_with_strings(source).unwrap(), "C", &mut found)?;
+    super::layout(&CType::Named(name.to_owned()), &found, DataModel::Lp64, 0)
+}
+
+#[test]
+fn layout_of_a_self_referential_struct() {
+    assert_eq!(
+        layout_of(
+            "use core::ffi::c_int; #[repr(C)] struct node { next: *mut node, value: c_int }",
+            "node",
+        ),
+        Ok((16, 8))
+    );
+}
+
+#[test]
+fn layout_bounds_a_deep_pointer_chain() {
+    let source = format!(
+        "#[repr(C)] struct deep {{ next: {}u8 }}",
+        "*mut ".repeat(32)
+    );
+    assert_eq!(
+        layout_of(&source, "deep"),
+        Err("pointer type nests too deep".to_owned())
+    );
+}
+
+#[test]
+fn layout_of_a_wide_pointer_dag() {
+    let mut source = "#[repr(C)] struct Node0 { value: i32 }\n".to_owned();
+    for level in 1..=12 {
+        writeln!(source, "#[repr(C)] struct Node{level} {{").unwrap();
+        for field in 0..8 {
+            writeln!(source, "    edge{field}: *mut Node{},", level - 1).unwrap();
+        }
+        source.push_str("}\n");
+    }
+    assert_eq!(layout_of(&source, "Node12"), Ok((64, 8)));
+}
+
+#[test]
+fn layout_refuses_a_pointer_to_a_struct_with_a_str_tail() {
+    assert_eq!(
+        layout_of(
+            "#[repr(C)] struct Fat { len: usize, tail: str }
+             #[repr(C)] struct Holder { p: *const Fat }",
+            "Holder",
+        ),
+        Err("`str` is neither imported from core::ffi, a primitive integer, nor a struct or type alias of the declaration files".to_owned())
+    );
+}
+
+#[test]
+fn layout_refuses_a_pointer_to_a_struct_with_a_slice_tail() {
+    assert_eq!(
+        layout_of(
+            "#[repr(C)] struct Fat { len: usize, tail: [u8] }
+             #[repr(C)] struct Holder { p: *const Fat }",
+            "Holder",
+        ),
+        Err("line 1: a struct that cannot be read".to_owned())
+    );
+}
+
+#[test]
+fn layout_of_mutually_recursive_structs_through_pointers() {
+    let source = "#[repr(C)] struct Left { right: *const Right, value: i32 }
+                  #[repr(C)] struct Right { left: *mut Left }";
+    assert_eq!(layout_of(source, "Left"), Ok((16, 8)));
+    assert_eq!(layout_of(source, "Right"), Ok((8, 8)));
+
+    let source = "#[repr(C)] struct Outer { inner: Inner }
+                  #[repr(C)] struct Inner { outer: *const Outer }";
+    assert_eq!(layout_of(source, "Outer"), Ok((8, 8)));
+    assert_eq!(layout_of(source, "Inner"), Ok((8, 8)));
+}
+
+fn by_value_dag(levels: usize) -> String {
+    let mut source = "#[repr(C)] struct Node0 { value: u8 }\n".to_owned();
+    for level in 1..=levels {
+        writeln!(source, "#[repr(C)] struct Node{level} {{").unwrap();
+        for field in 0..10 {
+            writeln!(source, "    edge{field}: Node{},", level - 1).unwrap();
+        }
+        source.push_str("}\n");
+    }
+    source
+}
+
+#[test]
+fn layout_of_a_wide_by_value_dag() {
+    assert_eq!(layout_of(&by_value_dag(7), "Node7"), Ok((10_000_000, 1)));
+}
+
+#[test]
+fn layout_of_a_deeper_wide_by_value_dag() {
+    assert_eq!(layout_of(&by_value_dag(8), "Node8"), Ok((100_000_000, 1)));
+    assert_eq!(
+        layout_of(&by_value_dag(9), "Node9"),
+        Err("struct Node0 nests too deep".to_owned())
+    );
+}
+
+#[test]
+fn cached_layout_keeps_the_depth_bound() {
+    let mut source = by_value_dag(8);
+    source.push_str("#[repr(C)] struct Root { shallow: Node7, deep: Node8 }");
+    assert_eq!(
+        layout_of(&source, "Root"),
+        Err("struct Node0 nests too deep".to_owned())
+    );
+}
+
+#[test]
+fn only_one_primary_diagnostic_on_the_expression_can_prove_absence() {
+    use super::qualified::absent_diagnostic;
+    use std::path::Path;
+
+    let file = Path::new("probe-SCM_PIDFD.c");
+    let clang = "probe-SCM_PIDFD.c:12:29: error: use of undeclared identifier 'SCM_PIDFD'";
+    let gcc = "probe-SCM_PIDFD.c:12:29: error: 'SCM_PIDFD' undeclared here (not in a function)";
+    for (case, diagnostic, absent) in [
+        ("clang", clang.to_owned(), true),
+        ("gcc", gcc.to_owned(), true),
+        (
+            "the qualified name appears only in the GCC suggestion",
+            format!(
+                "{}; did you mean 'SCM_PIDFD'?",
+                gcc.replace("'SCM_PIDFD'", "'OTHER'")
+            ),
+            false,
+        ),
+        (
+            "the exact GCC error with a suggested identifier",
+            format!("{gcc}; did you mean 'SCM_RIGHTS'?"),
+            true,
+        ),
+        (
+            "a GCC suggestion containing more than an identifier",
+            format!("{gcc}; did you mean 'SCM_RIGHTS or OTHER'?"),
+            false,
+        ),
+        (
+            "an unknown suffix following a GCC suggestion",
+            format!("{gcc}; did you mean 'SCM_RIGHTS'? expected expression"),
+            false,
+        ),
+        (
+            "another token with the name in the filename",
+            clang.replace("'SCM_PIDFD'", "'OTHER'"),
+            false,
+        ),
+        (
+            "a note and source echo",
+            clang.replace(": error: ", ": note: ") + "\n   12 | " + clang,
+            false,
+        ),
+        (
+            "echo following an unrelated primary error",
+            "probe-SCM_PIDFD.c:12:29: error: expected expression\n   12 | ".to_owned() + clang,
+            false,
+        ),
+        (
+            "an unexpected form",
+            clang.replace("use of undeclared identifier", "unknown identifier"),
+            false,
+        ),
+        (
+            "a case-mismatched identifier",
+            clang.replace("'SCM_PIDFD'", "'scm_pidfd'"),
+            false,
+        ),
+        ("a wrong line", clang.replace(":12:29:", ":11:29:"), false),
+        (
+            "a wrong file",
+            clang.replace("probe-SCM_PIDFD.c", "header.h"),
+            false,
+        ),
+        ("a warning", clang.replace(": error:", ": warning:"), false),
+        (
+            "an additional primary error",
+            format!("{clang}\nheader.h:2:5: error: expected expression"),
+            false,
+        ),
+        (
+            "an additional fatal error",
+            format!("{clang}\ncc1: fatal error: header missing"),
+            false,
+        ),
+        (
+            "an unlocated driver error",
+            format!("error: cannot open input\n{clang}"),
+            false,
+        ),
+        (
+            "a diagnostic note and source echo after the error",
+            format!("{clang}\n   12 | NAME\nheader.h:1:1: note: expanded from here"),
+            true,
+        ),
+    ] {
+        assert_eq!(
+            absent_diagnostic(&diagnostic, file, 12, "SCM_PIDFD"),
+            absent,
+            "{case}"
+        );
+    }
+}
 
 const CLOCK: &str = "use core::ffi::{c_char, c_int, c_long};\n\
                      #[repr(C)]\n#[derive(Debug)]\n\
@@ -124,14 +336,34 @@ fn declarations_refuse_what_c_cannot_be_compared_with() {
             "use core::ffi::c_long as c_int;",
             "line 1: a renaming import",
         ),
-        (
-            "mod core { pub mod ffi { pub type c_int = u8; } }",
-            "line 1: an item, import or generic parameter named `core`",
-        ),
     ] {
         let error = refused(source);
         assert!(error.starts_with(phrase), "{source}: {error}");
     }
+}
+
+const CORE_SHADOW: &str = "an item, import or generic parameter named `core`, under which \
+                          `core::...` in this crate could name something other than the \
+                          core crate (ADR 0005, point 6.7)";
+
+#[test]
+fn declarations_report_the_core_shadowing_rule_at_the_item() {
+    assert_eq!(refused("\nmod core {}"), format!("line 2: {CORE_SHADOW}"));
+}
+
+#[test]
+fn compiled_source_reports_the_core_shadowing_rule_at_the_item() {
+    let file = std::path::Path::new("src").join("wrapper.rs");
+    assert_eq!(
+        super::compiled_source_problem(&file, "\nmod core {}"),
+        Some(format!("{}:2: {CORE_SHADOW}", file.display()))
+    );
+}
+
+#[test]
+fn c11_compiler_supplies_the_shared_standard_flag() {
+    let compiler = super::c11_compiler();
+    assert_eq!(compiler.get_args().collect::<Vec<_>>(), ["-std=c11"]);
 }
 
 #[test]
@@ -163,6 +395,32 @@ fn c_source_asserts_layout_member_types_constants_and_function_types() {
             "{line}\n{source}"
         );
     }
+}
+
+#[test]
+fn read_constant_keeps_unsuffixed_decimal_admission() {
+    use super::read_constant;
+
+    let read = |value| {
+        let tokens = tokens_with_strings(&format!("const VALUE: i32 = {value};")).unwrap();
+        read_constant(&tokens, 0).map(|((_, value), _)| value)
+    };
+    assert_eq!(
+        [
+            read("046"),
+            read("-0_46"),
+            read("0x2e"),
+            read("46i32"),
+            read("_46")
+        ],
+        [
+            Some("46".to_owned()),
+            Some("-46".to_owned()),
+            None,
+            None,
+            None
+        ]
+    );
 }
 
 #[test]
@@ -538,7 +796,7 @@ fn declarations_refuse_imports_whose_binding_is_not_established_structurally() {
     }
 }
 
-/// A row `row` whose declaration files are `files` (path under
+/// A row `row` whose declaration files are `files` (a path under
 /// `src/row/`, text), all read by the compiler unless listed in `unread`:
 /// what `row_declarations` makes of them.
 fn row_of(
@@ -547,11 +805,7 @@ fn row_of(
     unread: &[&str],
     target: &str,
 ) -> Result<Declarations, String> {
-    let root = std::env::temp_dir().join(format!(
-        "ironafs-xtask-abi-row-{name}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir(&format!("abi-row-{name}")).unwrap();
     let mut read = std::collections::BTreeSet::new();
     for (path, text) in files {
         let file = std::path::Path::new("src").join("row").join(path);
@@ -561,7 +815,7 @@ fn row_of(
             read.insert(file);
         }
     }
-    let found = super::row_declarations(&root, "row", &read, target).unwrap();
+    let found = super::read_row_declarations(&root, "row", &read, target).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
     found
 }
@@ -583,6 +837,42 @@ const MUSL: &str = "aarch64-unknown-linux-musl";
 fn at_file(file: &str) -> String {
     let path = std::path::Path::new("src").join("row").join(file);
     format!("{}: ", path.display())
+}
+
+#[test]
+fn row_file_domains_select_declarations_and_identifiers_by_identity() {
+    let root = crate::fixture::test_dir("abi-row-domains").unwrap();
+    let mut read = std::collections::BTreeSet::new();
+    for (path, source) in [
+        ("src/row/abi.rs", "const DECLARED: u8 = 1;"),
+        ("src/row.rs", "const WRAPPER: u8 = 2;"),
+        ("src/row_extra/abi.rs", "const DISTRACTOR: u8 = 3;"),
+    ] {
+        let file = std::path::PathBuf::from(path);
+        crate::fixture::write_file(&root.join(&file), source).unwrap();
+        read.insert(file);
+    }
+    let declarations = super::read_row_declarations(&root, "row", &read, GLIBC);
+    let identifiers = super::row_identifiers(&root, "row", &read);
+    crate::fixture::remove_dir(&root).unwrap();
+
+    let declared: Vec<_> = declarations
+        .unwrap()
+        .unwrap()
+        .constants
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        (declared, identifiers.unwrap().unwrap()),
+        (
+            vec!["DECLARED".to_owned()],
+            ["1", "2", "DECLARED", "WRAPPER", "const", "u8"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        )
+    );
 }
 
 #[test]
@@ -809,7 +1099,6 @@ fn the_macro_scan_reads_every_definition_the_assertions_read_and_gnu_s() {
 
 /// A crate directory holding `src/<module>.rs` with `text`, the files the
 /// compiler read for the row, and the directory for the generated C.
-#[cfg(target_os = "linux")]
 fn row_files(
     name: &str,
     module: &str,
@@ -818,10 +1107,8 @@ fn row_files(
     std::path::PathBuf,
     std::collections::BTreeSet<std::path::PathBuf>,
 ) {
-    let root =
-        std::env::temp_dir().join(format!("ironafs-xtask-abi-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("src")).unwrap();
+    let root = crate::fixture::test_dir(&format!("abi-{name}")).unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
     let file = std::path::Path::new("src").join(format!("{module}.rs"));
     std::fs::write(root.join(&file), text).unwrap();
     (root, [file].into_iter().collect())
@@ -838,7 +1125,7 @@ fn row_code(module: &str, headers: &[&str], defines: &[&str]) -> crate::os::inve
         qualified: Vec::new(),
         extern_blocks: Vec::new(),
         blocks: Vec::new(),
-        impls: 0,
+        impls: Vec::new(),
         structs: Vec::new(),
         constants: Vec::new(),
         aliases: Vec::new(),
@@ -861,7 +1148,7 @@ fn fact_problem_finds_a_gnu_only_macro_the_code_names_with_or_without_the_row_s_
             &Declarations::default(),
             &root,
             &compiled,
-            DataModel::Lp64,
+            "aarch64-unknown-linux-gnu",
             &root,
         )
         .unwrap();
@@ -890,7 +1177,7 @@ fn clock_boottime_is_a_required_fact_and_asserted_under_the_default_source() {
         &Declarations::default(),
         &root,
         &compiled,
-        DataModel::Lp64,
+        "aarch64-unknown-linux-gnu",
         &root,
     )
     .unwrap();
@@ -1096,5 +1383,462 @@ fn c_source_refuses_an_array_parameter_and_a_zero_length_array() {
     assert_eq!(
         c_source("row", &[], &[], &[], &empty, DataModel::Lp64).unwrap_err(),
         "an array of no elements, which C11 does not allow"
+    );
+}
+
+fn checked_inventory() -> crate::os::inventory::Inventory {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    crate::os::read_inventory(&root, &root.join("crates/ironafs-os"))
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn invalid_inventory_writes_no_abi_or_build_input() {
+    let root = crate::fixture::test_dir("abi-invalid-inventory").unwrap();
+    let mut fixture = crate::fixture::Fixture::default();
+    fixture.add_crate("ironafs-os", &[]);
+    let manifest = fixture.write(&root).unwrap();
+    let workspace_root = manifest.parent().unwrap();
+    let target = "aarch64-unknown-linux-gnu";
+    let mut tested = 0;
+    let live = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (index, case) in crate::os::inventory::fixtures::cases(&live)
+        .unwrap()
+        .into_iter()
+        .enumerate()
+    {
+        if case.expected.is_empty() {
+            continue;
+        }
+        tested += 1;
+        case.pair.write(workspace_root).unwrap();
+        let workspace = crate::metadata::load(Some(&manifest), &[]).unwrap();
+        let proof = root.join(format!("proof-{index}"));
+        std::fs::create_dir(&proof).unwrap();
+        let mut output = Vec::new();
+        let result = super::check_target(
+            &workspace,
+            target,
+            super::Mode::Complete,
+            &proof,
+            &mut output,
+        );
+        let crate::Error::Rules { check, violations } = result.unwrap_err() else {
+            panic!("{}: expected a rule refusal", case.name);
+        };
+        assert_eq!(check, super::CHECK, "{}", case.name);
+        assert_eq!(violations, case.expected, "{}", case.name);
+        assert!(output.is_empty(), "{}", case.name);
+        assert_eq!(
+            std::fs::read_dir(&proof).unwrap().count(),
+            0,
+            "{}",
+            case.name
+        );
+        assert!(
+            !workspace.target_dir.join(super::BUILD_DIR).exists(),
+            "{}",
+            case.name
+        );
+    }
+    assert!(tested > 0);
+    crate::fixture::remove_dir(&root).unwrap();
+}
+
+#[test]
+fn wholly_approved_fdpass_supplies_no_selection_or_qualified_probe() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::fixture::test_dir("abi-staged-fdpass").unwrap();
+    let mut fixture = crate::fixture::Fixture::default();
+    fixture.add_crate("ironafs-os", &[]);
+    let manifest = fixture.write(&root).unwrap();
+    let workspace = crate::metadata::load(Some(&manifest), &[]).unwrap();
+    let pair = crate::os::inventory::fixtures::staged_fdpass(&source).unwrap();
+    pair.write(&workspace.root).unwrap();
+    let inventory =
+        super::read_inventory(&workspace, &workspace.root.join("crates/ironafs-os")).unwrap();
+    let row = inventory.rows.first().unwrap();
+    assert_eq!(row.id, "linux-fdpass");
+    assert_eq!(
+        row.approved_headers.as_deref().unwrap(),
+        ["sys/socket.h", "sys/uio.h"]
+    );
+    assert!(row.columns[0].contains("`withheld(linux_musl, sheet14)`"));
+    assert!(row.columns[1].contains("`qualified_abi_name(SCM_PIDFD, sheet14)`"));
+    assert!(row.code.is_none());
+    assert!(!super::withheld_on_musl(row));
+    for target in crate::os::ALLOWLIST {
+        assert_eq!(super::rows_to_prove(&inventory, target), [] as [&str; 0]);
+    }
+    let target = "aarch64-unknown-linux-musl";
+    let proof = root.join("proof");
+    std::fs::create_dir(&proof).unwrap();
+    let mut output = Vec::new();
+    let error = super::check_target(
+        &workspace,
+        target,
+        super::Mode::Complete,
+        &proof,
+        &mut output,
+    )
+    .unwrap_err();
+    let crate::Error::Rules { check, violations } = error else {
+        panic!("expected an empty selection refusal");
+    };
+    assert_eq!(check, super::CHECK);
+    assert_eq!(
+        violations,
+        [format!(
+            "no row with a foreign item is implemented on {target}, so this run proves nothing"
+        )]
+    );
+    assert_eq!(
+        super::prove_withheld(row, target, &proof).unwrap(),
+        super::Proof::Failed("linux-fdpass: no C headers recorded for the withheld row".to_owned(),)
+    );
+    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(std::fs::read_dir(&proof).unwrap().count(), 0);
+    assert!(!workspace.target_dir.join(super::BUILD_DIR).exists());
+    crate::fixture::remove_dir(&root).unwrap();
+}
+
+#[test]
+fn linux_random_and_fdpass_preambles_keep_their_checked_c_inputs() {
+    let inventory = checked_inventory();
+    let fdpass = inventory
+        .rows
+        .iter()
+        .find(|row| row.id == "linux-fdpass")
+        .unwrap();
+    let code = fdpass.code.as_ref().unwrap();
+    assert_eq!(code.qualified, ["SCM_PIDFD"]);
+    assert!(super::withheld_on_musl(fdpass));
+    let baseline = super::qualified::baseline(
+        fdpass,
+        code,
+        "aarch64-unknown-linux-musl",
+        super::Mode::Complete,
+    )
+    .unwrap();
+    assert!(baseline.starts_with(concat!(
+        "/* Generated by `cargo xtask check-abi` for ironafs-os site linux-fdpass; never linked. */\n",
+        "#define _GNU_SOURCE 1\n#define _DEFAULT_SOURCE 1\n#define _DARWIN_C_SOURCE 1\n",
+        "#include <stddef.h>\n#include <stdint.h>\n#include <sys/types.h>\n",
+        "#include <sys/socket.h>\n#include <sys/uio.h>\n",
+    )));
+    let random = inventory
+        .rows
+        .iter()
+        .find(|row| row.id == "linux-random")
+        .unwrap();
+    let code = random.code.as_ref().unwrap();
+    let target = "aarch64-unknown-linux-gnu";
+    let model = DataModel::of(target);
+    let assertions = super::preamble(&random.id, &code.defines, code.headers_for(target), model);
+    let macros = super::preamble(
+        &random.id,
+        &super::scan_defines(&code.defines),
+        code.headers_for(target),
+        model,
+    );
+    assert_eq!(c_directives(&assertions), RANDOM_DIRECTIVES);
+    assert_eq!(
+        c_directives(&macros),
+        [&["#define _GNU_SOURCE 1"][..], RANDOM_DIRECTIVES].concat()
+    );
+}
+
+const RANDOM_DIRECTIVES: &[&str] = &[
+    "#define _DEFAULT_SOURCE 1",
+    "#define _DARWIN_C_SOURCE 1",
+    "#include <stddef.h>",
+    "#include <stdint.h>",
+    "#include <sys/types.h>",
+    "#include <errno.h>",
+    "#include <unistd.h>",
+    "#include <sys/syscall.h>",
+];
+
+fn c_directives(source: &str) -> Vec<&str> {
+    source
+        .lines()
+        .filter(|line| line.starts_with("#define ") || line.starts_with("#include "))
+        .collect()
+}
+
+#[test]
+fn darwin_nodump_reports_stale_linux_facts_and_accepts_its_platform_record() {
+    use crate::os::inventory::fixtures::{DARWIN_NODUMP, DARWIN_NODUMP_ABI, darwin_nodump};
+    let live = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (root, mut files) = row_files("darwin-nodump", "unix_nodump", DARWIN_NODUMP);
+    let abi = std::path::PathBuf::from("src/unix_nodump/abi.rs");
+    crate::fixture::write_file(&root.join(&abi), DARWIN_NODUMP_ABI).unwrap();
+    files.insert(abi);
+    darwin_nodump(&live).unwrap().write(&root).unwrap();
+    let inventory = crate::os::read_inventory(&root, &root.join("crates/ironafs-os"))
+        .unwrap()
+        .unwrap();
+    let row = inventory.rows.first().unwrap();
+    let target = "aarch64-apple-darwin";
+    let code = row.code.as_ref().unwrap();
+    let found = super::read_row_declarations(&root, &code.module, &files, target)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        super::fact_differences(super::Recorded::from(code), &found),
+        (Vec::new(), Vec::new())
+    );
+    let mut stale = code.clone();
+    stale
+        .constants
+        .extend(["PR_GET_DUMPABLE".to_owned(), "PR_SET_DUMPABLE".to_owned()]);
+    assert_eq!(
+        super::fact_differences(super::Recorded::from(&stale), &found),
+        (
+            vec!["PR_GET_DUMPABLE".to_owned(), "PR_SET_DUMPABLE".to_owned()],
+            Vec::new(),
+        )
+    );
+    crate::fixture::remove_dir(&root).unwrap();
+}
+
+fn include_names(source: &str) -> Vec<&str> {
+    source
+        .lines()
+        .filter_map(|line| line.strip_prefix("#include <")?.strip_suffix('>'))
+        .collect()
+}
+
+#[test]
+fn a_shared_rows_linux_headers_stay_out_of_a_darwin_input() {
+    let inventory = checked_inventory();
+    let row = inventory
+        .rows
+        .iter()
+        .find(|row| row.id == "unix-nodump")
+        .unwrap();
+    let code = row.code.as_ref().unwrap();
+    let darwin = "aarch64-apple-darwin";
+    assert!(!row.implemented_on(darwin));
+    for target in crate::os::ALLOWLIST {
+        let expected: &[&str] = if target.contains("-linux-") {
+            &["sys/resource.h", "sys/prctl.h"]
+        } else {
+            &[]
+        };
+        assert_eq!(code.headers_for(target), expected, "{target}");
+    }
+    assert_eq!(
+        include_names(
+            &super::qualified::baseline(row, code, darwin, super::Mode::Complete).unwrap()
+        ),
+        ["stddef.h", "stdint.h", "sys/types.h"]
+    );
+
+    // A future Darwin setrlimit proof would supply its own approved header.
+    let darwin_headers = ["sys/resource.h".to_owned()];
+    let source = c_source(
+        &row.id,
+        &[],
+        &darwin_headers,
+        &[],
+        &Declarations::default(),
+        DataModel::of(darwin),
+    )
+    .unwrap();
+    assert_eq!(
+        include_names(&source),
+        ["stddef.h", "stdint.h", "sys/types.h", "sys/resource.h"]
+    );
+    let windows = "x86_64-pc-windows-msvc";
+    let source = super::preamble(
+        &row.id,
+        &code.defines,
+        &["windows.h".to_owned()],
+        DataModel::of(windows),
+    );
+    assert_eq!(
+        include_names(&source),
+        ["stddef.h", "stdint.h", "windows.h"]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn checked_row_headers_reach_the_macro_scan_and_c_assertions_in_order() {
+    let inventory = checked_inventory();
+    let row = inventory
+        .rows
+        .iter()
+        .find(|row| row.id == "linux-random")
+        .unwrap();
+    let code = row.code.as_ref().unwrap();
+    let target = super::host_target().unwrap();
+    let (root, _) = row_files("checked-random-headers", &code.module, "");
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-os");
+    let arch = target.split('-').next().unwrap();
+    let files = [
+        "src/linux_random.rs".into(),
+        "src/linux_random/abi.rs".into(),
+        "src/linux_random/abi/foreign.rs".into(),
+        "src/linux_random/number.rs".into(),
+        format!("src/linux_random/number/{arch}.rs").into(),
+    ]
+    .into_iter()
+    .collect();
+    let declarations = super::read_row_declarations(&crate_dir, &code.module, &files, &target)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        super::fact_problem(
+            &row.id,
+            code,
+            &declarations,
+            &crate_dir,
+            &files,
+            &target,
+            &root
+        )
+        .unwrap(),
+        None
+    );
+    let proof = super::prove_declarations(
+        row,
+        code,
+        declarations,
+        &target,
+        super::Mode::Complete,
+        &root,
+    )
+    .unwrap();
+    assert!(matches!(proof, super::Proof::Proved(_)), "{proof:?}");
+
+    let expected = [
+        "stddef.h",
+        "stdint.h",
+        "sys/types.h",
+        "errno.h",
+        "unistd.h",
+        "sys/syscall.h",
+    ];
+    let scanned = std::fs::read_to_string(root.join("linux-random-macros.c")).unwrap();
+    let asserted = std::fs::read_to_string(root.join("linux-random.c")).unwrap();
+    assert_eq!(include_names(&scanned), expected);
+    assert_eq!(include_names(&asserted), expected);
+    assert_eq!(
+        c_directives(&scanned),
+        [&["#define _GNU_SOURCE 1"][..], RANDOM_DIRECTIVES].concat()
+    );
+    assert_eq!(c_directives(&asserted), RANDOM_DIRECTIVES);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[test]
+fn checked_row_headers_reach_the_native_musl_absence_probe_in_order() {
+    let inventory = checked_inventory();
+    let row = inventory
+        .rows
+        .iter()
+        .find(|row| row.id == "linux-fdpass")
+        .unwrap();
+    let target = super::host_target().unwrap();
+    let (root, _) = row_files("checked-fdpass-headers", "fdpass", "");
+    let proof = super::prove_withheld(row, &target, &root).unwrap();
+    assert!(matches!(proof, super::Proof::Withheld(_)), "{proof:?}");
+    let expected = [
+        "stddef.h",
+        "stdint.h",
+        "sys/types.h",
+        "sys/socket.h",
+        "sys/uio.h",
+    ];
+    for name in [
+        "linux-fdpass-headers.c",
+        "linux-fdpass-SCM_PIDFD.c",
+        "linux-fdpass-SCM_PIDFD-macro.c",
+    ] {
+        let source = std::fs::read_to_string(root.join(name)).unwrap();
+        assert_eq!(include_names(&source), expected);
+        assert_eq!(
+            c_directives(&source),
+            [
+                "#define _GNU_SOURCE 1",
+                "#define _DEFAULT_SOURCE 1",
+                "#define _DARWIN_C_SOURCE 1",
+                "#include <stddef.h>",
+                "#include <stdint.h>",
+                "#include <sys/types.h>",
+                "#include <sys/socket.h>",
+                "#include <sys/uio.h>",
+            ]
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn skip_visibility_steps_over_a_restricted_visibility() {
+    let read = |source: &str| crate::rust_source::tokens(source).unwrap();
+    // `pub(in crate::a) x`: past the `)`, at `x`.
+    let tokens = read("pub(in crate::a) x");
+    assert_eq!(super::skip_visibility(&tokens, 0), 7);
+    assert_eq!(super::skip_visibility(&read("pub x"), 0), 1);
+    assert_eq!(super::skip_visibility(&read("x"), 0), 0);
+    // An unclosed visibility runs to the end.
+    let unclosed = read("pub(crate x");
+    assert_eq!(super::skip_visibility(&unclosed, 0), unclosed.len());
+}
+
+#[test]
+fn skip_visibility_steps_over_nested_and_crossed_groups_with_the_shared_matcher() {
+    let read = |source: &str| crate::rust_source::tokens(source).unwrap();
+    // A nested group: past the outer `)`, at `x`, not at the inner `)`.
+    assert_eq!(super::skip_visibility(&read("pub(in (crate)) x"), 0), 7);
+    // Crossed delimiters close nothing: the scan runs to the end, as an
+    // unclosed visibility does.
+    let crossed = read("pub([)] x");
+    assert_eq!(super::skip_visibility(&crossed, 0), crossed.len());
+}
+
+#[test]
+fn read_functions_steps_over_an_attribute_holding_a_bracketed_group() {
+    let read = |source: &str| crate::rust_source::tokens(source).unwrap();
+    let mut found = Declarations::default();
+    super::read_functions(&read("#[doc = stringify!([x])] fn f(a: u8);"), &mut found).unwrap();
+    assert_eq!(
+        found
+            .functions
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect::<Vec<_>>(),
+        ["f"]
+    );
+    // An attribute whose brackets never close is not read.
+    let mut unclosed = Declarations::default();
+    assert_eq!(
+        super::read_functions(&read("#[doc = 1 fn f(a: u8);"), &mut unclosed),
+        None
+    );
+}
+
+#[test]
+fn read_functions_reads_a_return_arrow_only_when_its_characters_touch() {
+    let read = |source: &str| crate::rust_source::tokens(source).unwrap();
+    let mut touching = Declarations::default();
+    super::read_functions(&read("fn f() -> u8;"), &mut touching).unwrap();
+    assert!(
+        touching
+            .functions
+            .iter()
+            .all(|function| function.returns.is_some())
+    );
+    assert_eq!(touching.functions.len(), 1);
+    // `- >` is a minus and a greater-than, not an arrow.
+    let mut spaced = Declarations::default();
+    assert_eq!(
+        super::read_functions(&read("fn f() - > u8;"), &mut spaced),
+        None
     );
 }

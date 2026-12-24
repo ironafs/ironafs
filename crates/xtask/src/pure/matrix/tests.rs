@@ -13,7 +13,7 @@ use super::{
 use crate::json;
 use crate::metadata::{Member, Workspace};
 
-fn triple(name: &str, target: &str, profile: &str) -> Triple {
+pub(in crate::pure) fn triple(name: &str, target: &str, profile: &str) -> Triple {
     Triple {
         name: name.into(),
         target: target.into(),
@@ -59,7 +59,7 @@ fn compare_reports_each_missing_and_extra_triple() {
     assert_eq!(compare(&want, &want), [] as [Gap; 0]);
 }
 
-fn workspace(root: &Path) -> Workspace {
+pub(in crate::pure) fn workspace(root: &Path) -> Workspace {
     Workspace {
         root: root.to_path_buf(),
         target_dir: root.join("target"),
@@ -68,10 +68,10 @@ fn workspace(root: &Path) -> Workspace {
             id: "path+file:///w/crates/ironafs-xdr#0.0.0".into(),
             dir: root.join("crates/ironafs-xdr"),
             lib_root: Some(root.join("crates/ironafs-xdr/src/lib.rs")),
+            targets: Vec::new(),
             target_kinds: vec!["lib".into()],
             editions: vec!["2024".into()],
             build_script: None,
-            declared_dependencies: Vec::new(),
             renamed: Vec::new(),
         }],
         packages: vec![],

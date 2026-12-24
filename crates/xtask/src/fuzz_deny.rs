@@ -64,7 +64,8 @@ pub(crate) const NAMED: &[Named] = &[
                # jobserver.\n  \
                { crate = \"libc@0.2.191\" },\n  \
                # In the lock file through jobserver on Windows only, where fuzzing never\n  \
-               # runs; probes the compiler for cfg flags.\n  \
+               # runs; reads CARGO_CFG_SANITIZE and emits the getrandom_msan cfg, and\n  \
+               # runs no compiler.\n  \
                { crate = \"getrandom@0.4.3\" },\n\
                ]\n",
     },
@@ -228,10 +229,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     }
     let violations = check(&workspace.root, NAMED);
     if !violations.is_empty() {
-        return Err(Error::Rules {
-            check: CHECK,
-            violations: violations.iter().map(ToString::to_string).collect(),
-        });
+        return Err(Error::rules(CHECK, &violations));
     }
     writeln!(
         output,

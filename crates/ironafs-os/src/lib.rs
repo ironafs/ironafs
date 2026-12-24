@@ -72,8 +72,7 @@ mod clock;
 #[cfg(not(miri))]
 mod descriptors;
 mod dump;
-// The errno of the Miri stand-ins of `linux_udp6`, `linux_statvfs` and
-// `linux_rtnetlink`.
+// The errno of the Linux Miri stand-ins.
 #[cfg(miri)]
 #[cfg(target_os = "linux")]
 mod stand_in_errno;
@@ -95,10 +94,12 @@ mod udp6;
 mod linux_clock;
 #[cfg(target_os = "linux")]
 mod linux_dontdump;
-// Withheld on musl: its headers do not name `SCM_PIDFD`, so `check-abi`
-// has no evidence there and the site is not compiled (ADR 0005, sheet 14).
+// Approved-only on musl. The gate keeps the row out of musl builds and
+// check-abi requires proof that its headers lack `SCM_PIDFD` (ADR 0005, sheet 14).
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod linux_fdpass;
+#[cfg(target_os = "linux")]
+mod linux_mount;
 #[cfg(target_os = "linux")]
 mod linux_peercred;
 #[cfg(target_os = "linux")]
@@ -113,6 +114,11 @@ mod mem_wipe;
 #[cfg(target_os = "linux")]
 mod unix_nodump;
 
+#[cfg(all(test, not(miri)))]
+mod tests;
+#[cfg(all(test, not(miri)))]
+use tests::determinism;
+
 pub use clock::{ClockError, OsClock};
 pub use dump::DumpError;
 #[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
@@ -123,6 +129,8 @@ pub use linux_clock::read_clock;
 pub use linux_dontdump::SecretBuffer;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub use linux_fdpass::{receive_fd, send_fd};
+#[cfg(target_os = "linux")]
+pub use linux_mount::mount_fuse;
 #[cfg(target_os = "linux")]
 pub use linux_peercred::peer_credentials;
 #[cfg(target_os = "linux")]

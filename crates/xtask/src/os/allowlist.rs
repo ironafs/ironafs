@@ -14,9 +14,11 @@
 //! that refuses, by triple, the targets whose cfg set equals a listed one's.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
+use super::MUSL_GNU;
 use super::pin::Pinned;
-use crate::rust_source::{Token, TokenKind, ident, matching, punct};
+use crate::rust_source::{Token, TokenKind, ident, line, matching, opening, punct};
 
 #[cfg(test)]
 mod tests;
@@ -56,13 +58,9 @@ pub(crate) fn accepts(expression: &Expression, cfg: &Cfg) -> bool {
     }
 }
 
-/// The guard of the crate root's `#[cfg(not(<guard>))] compile_error!`.
-///
-/// # Errors
-///
-/// Returns why the root has no such guard, or one this reader cannot
-/// evaluate exactly.
-pub(crate) fn guard(tokens: &[Token]) -> Result<Expression, String> {
+/// The token range from `#` through `]` directly before the first
+/// `compile_error` token.
+fn guard_attribute(tokens: &[Token]) -> Result<Range<usize>, &'static str> {
     let call = tokens
         .iter()
         .position(|token| ident(Some(token)) == Some("compile_error"))
@@ -70,16 +68,40 @@ pub(crate) fn guard(tokens: &[Token]) -> Result<Expression, String> {
     let close = call
         .checked_sub(1)
         .ok_or("no attribute stands directly before compile_error!")?;
-    let open = (0..call)
-        .find(|&at| {
-            punct(tokens.get(at)) == Some('#') && matching(tokens, at + 1, '[', ']') == Some(close)
-        })
+    let open = opening(tokens, close)
+        .filter(|&bracket| punct(tokens.get(bracket)) == Some('['))
+        .and_then(|bracket| bracket.checked_sub(1))
+        .filter(|&hash| punct(tokens.get(hash)) == Some('#'))
         .ok_or("no attribute stands directly before compile_error!")?;
-    top_level_alone(tokens, open)?;
+    Ok(open..call)
+}
+
+/// The guard's token span in the live `ironafs-os` crate root.
+pub(super) const CRATE_ROOT_GUARD_SPAN: Range<usize> = 0..113;
+
+/// The scanner's exemption spans an attribute shaped like `#[cfg(not(...))]`.
+/// The guard evaluator checks the placement and predicate separately.
+pub(super) fn allowlist_range(tokens: &[Token]) -> Option<Range<usize>> {
+    let span = guard_attribute(tokens).ok()?;
+    let cfg = span.start + 2;
+    let shape = ident(tokens.get(cfg)) == Some("cfg")
+        && punct(tokens.get(cfg + 1)) == Some('(')
+        && ident(tokens.get(cfg + 2)) == Some("not");
+    shape.then_some(span)
+}
+
+/// The guard of the crate root's `#[cfg(not(<guard>))] compile_error!`.
+///
+/// # Errors
+///
+/// Returns why the root has no such guard, or one this reader cannot
+/// evaluate exactly.
+pub(crate) fn guard(tokens: &[Token]) -> Result<Expression, String> {
+    let span = guard_attribute(tokens)?;
+    top_level_alone(tokens, span.start)?;
     no_conditional_crate_attribute(tokens)?;
-    let start = open + 2;
-    let (expression, next) = read(tokens, start)?;
-    if next != close {
+    let (expression, next) = read(tokens, span.start + 2)?;
+    if next != span.end - 1 {
         return Err("the attribute before compile_error! holds more than one cfg".to_owned());
     }
     match expression {
@@ -151,10 +173,8 @@ fn top_level_alone(tokens: &[Token], open: usize) -> Result<(), String> {
     match punct(tokens.get(before)) {
         Some(';' | '}') => Ok(()),
         Some(']') => {
-            let start = (0..before)
-                .rev()
-                .find(|&at| matching(tokens, at, '[', ']') == Some(before))
-                .ok_or("an unbalanced attribute before the guard")?;
+            let start =
+                opening(tokens, before).ok_or("an unbalanced attribute before the guard")?;
             let inner = start.checked_sub(2).is_some_and(|hash| {
                 punct(tokens.get(hash)) == Some('#') && punct(tokens.get(hash + 1)) == Some('!')
             });
@@ -187,10 +207,7 @@ pub(crate) fn musl_keys(
     root: &std::path::Path,
 ) -> Result<BTreeSet<String>, crate::Error> {
     let mut keys = BTreeSet::new();
-    for (musl, gnu) in [
-        ("x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"),
-        ("aarch64-unknown-linux-musl", "aarch64-unknown-linux-gnu"),
-    ] {
+    for (musl, gnu) in MUSL_GNU {
         let musl = parse_cfg(&print_cfg(pinned, root, musl)?);
         let gnu = parse_cfg(&print_cfg(pinned, root, gnu)?);
         keys.extend(musl.symmetric_difference(&gnu).map(|(key, _)| key.clone()));
@@ -225,7 +242,7 @@ fn print(
 /// contents. Returns it and the index after it.
 fn read(tokens: &[Token], at: usize) -> Result<(Expression, usize), String> {
     let name = ident(tokens.get(at)).ok_or("a cfg predicate that is not a name")?;
-    let line = tokens.get(at).map_or(0, |token| token.line);
+    let line = line(tokens, at);
     if punct(tokens.get(at + 1)) == Some('=') {
         return match tokens.get(at + 2).map(|token| &token.kind) {
             Some(TokenKind::Str(value)) => {

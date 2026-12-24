@@ -70,6 +70,9 @@ another user's AFS rights. A layer is a translator and holds no authority.
    RHEL 7's kernel reports 7.23 yet carries LSEEK from 7.24, so a minor
    number alone does not say which features exist (`[PLT-M10]`, corrected
    form).
+   (Note, 2026-11-30, ADR 0007: the two claims on RHEL 7's kernel,
+   `[PLT-031]` and `[PLT-M10]`, are pending under #287, which blocks the
+   first work that relies on either. This point's text is unchanged.)
 10. libfuse documents a deadlock when an invalidate-entry or delete
     notification is sent from a related operation's own path or under a
     lock that operation needs. Invalidate-inode instead waits for the
@@ -279,6 +282,10 @@ Why: 7.23 is what the oldest candidate kernel ships `[PLT-031]`, and
 invalidation predates it `[PLT-034]`. Point 3: `[PLT-M10]`. Point 4:
 `[DES-024]` `[DES-031]`. Point 6: passthrough takes I/O out of the daemon,
 where authorisation lives `[DRV-008]`.
+
+(Note, 2026-11-30, ADR 0007: `[PLT-031]` and `[PLT-M10]`, cited here
+for the floor and for point 3, are pending under #287. L2's points are
+unchanged.)
 
 ### L3. `/afs` never grants local privilege on a POSIX layer
 

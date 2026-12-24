@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The errno of the Miri stand-ins of `linux-udp6`, `linux-statvfs` and
-//! `linux-rtnetlink` (ADR 0005, point 6.5): set by a planned failure or a
-//! refused call, on this thread, and read back as the C library's errno
-//! would be. It holds no site.
+//! The Linux Miri stand-ins that model errno share one cell per thread
+//! (ADR 0005, point 6.5). Each stand-in keeps its own plans and
+//! observations. This module holds no site.
 
 use core::ffi::c_int;
 use std::cell::Cell;
 use std::io;
+
+#[cfg(test)]
+mod tests;
 
 thread_local! {
     static ERRNO: Cell<c_int> = const { Cell::new(0) };
@@ -22,6 +24,12 @@ pub(crate) fn set_errno(errno: c_int) {
 /// The errno the last planned failure or refusal set.
 pub(crate) fn last_error() -> io::Error {
     io::Error::from_raw_os_error(ERRNO.with(Cell::get))
+}
+
+/// A planned failure returns -1 with the requested errno.
+pub(crate) fn failed(errno: c_int) -> c_int {
+    set_errno(errno);
+    -1
 }
 
 /// `EINVAL`.

@@ -7,12 +7,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::inventory::{Block, BlockKind, Code, ExternBlock, Inventory, Row, Status};
-use super::scan::{ExternItem, scan};
+use super::scan::ExternItem;
 use super::{CrateFile, Violation, compare};
-use crate::rust_source::tokens_with_strings;
+
+mod rtnetlink;
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
+
+/// Change the first occurrence of `from` and require the plant to take effect.
+#[track_caller]
+pub(super) fn planted(source: &str, from: &str, to: &str) -> String {
+    let changed = source.replacen(from, to, 1);
+    assert_ne!(changed, source, "the plant changed nothing: {from}");
+    changed
+}
 
 fn row(id: &str, implemented: bool, code: Option<Code>) -> Row {
     let status = if implemented {
@@ -23,11 +32,26 @@ fn row(id: &str, implemented: bool, code: Option<Code>) -> Row {
     Row {
         number: "1".into(),
         id: id.into(),
-        columns: Default::default(),
-        open: false,
+        columns: if implemented {
+            clock_columns()
+        } else {
+            Default::default()
+        },
         status: BTreeMap::from([(LINUX.to_owned(), status)]),
+        approved_headers: None,
         code,
     }
+}
+
+/// The clause cells of a row for `clock_gettime`, as point 2 writes them.
+fn clock_columns() -> [String; 5] {
+    [
+        "`targets(linux)`".into(),
+        "`decl(clock_gettime, \"int(clockid_t, struct timespec *)\")`".into(),
+        "`items(c_library)`".into(),
+        "`items(C, unsafe)`".into(),
+        "`call(clock_gettime, 1)`".into(),
+    ]
 }
 
 fn clock_code() -> Code {
@@ -38,6 +62,7 @@ fn clock_code() -> Code {
         expressions: Vec::new(),
         qualified: Vec::new(),
         extern_blocks: vec![ExternBlock {
+            abi: "C".into(),
             link: None,
             items: vec![ExternItem {
                 name: "clock_gettime".into(),
@@ -49,7 +74,7 @@ fn clock_code() -> Code {
             operation: "clock_gettime".into(),
             arguments: vec!["id".into(), "tp".into()],
         }],
-        impls: 0,
+        impls: Vec::new(),
         structs: vec!["timespec".into()],
         constants: Vec::new(),
         aliases: Vec::new(),
@@ -73,13 +98,7 @@ const CLOCK: &str = "#[expect(unsafe_code, reason = \"linux-clock\")]\n\
                      let status = unsafe { clock_gettime(id, tp) };\n status\n}\n";
 
 fn file(path: &str, source: &str) -> CrateFile {
-    CrateFile {
-        path: PathBuf::from(path),
-        scan: scan(
-            &tokens_with_strings(source).unwrap(),
-            super::scan::Place::Other,
-        ),
-    }
+    CrateFile::read(PathBuf::from(path), source).unwrap()
 }
 
 fn compiled(paths: &[&str]) -> BTreeMap<String, BTreeSet<PathBuf>> {
@@ -90,11 +109,22 @@ fn compiled(paths: &[&str]) -> BTreeMap<String, BTreeSet<PathBuf>> {
     ])
 }
 
+/// The clause problems among `found`, in order.
+fn binding_problems(found: &[Violation]) -> Vec<&str> {
+    found
+        .iter()
+        .filter_map(|violation| match violation {
+            Violation::Binding { what, .. } => Some(what.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn compare_passes_code_equal_to_the_implemented_rows_on_each_target() {
     let files = [file("src/linux_clock.rs", CLOCK)];
     assert_eq!(
-        compare(&inventory(), &files, &compiled(&["src/linux_clock.rs"])),
+        compare(&inventory(), &files, &compiled(&["src/linux_clock.rs"])).violations,
         []
     );
 }
@@ -102,11 +132,19 @@ fn compare_passes_code_equal_to_the_implemented_rows_on_each_target() {
 #[test]
 fn compare_fails_a_row_implemented_but_missing_from_a_target() {
     let files = [file("src/linux_clock.rs", CLOCK)];
-    let found = compare(&inventory(), &files, &compiled(&[]));
+    let found = compare(&inventory(), &files, &compiled(&[])).violations;
     assert!(
-        matches!(found.as_slice(), [Violation::NotCompiled { .. }, Violation::NotCompiled { .. }, Violation::Mismatch { target, id, found, .. }]
+        matches!(found.as_slice(), [Violation::NotCompiled { .. }, Violation::NotCompiled { .. }, .., Violation::Mismatch { target, id, found, .. }]
             if target == LINUX && id == "linux-clock" && found.is_empty()),
         "{found:?}"
+    );
+    // The row's clauses fail too: nothing compiled declares or calls it.
+    assert_eq!(
+        binding_problems(&found),
+        [
+            "does not declare `clock_gettime`, which the row requires here",
+            "holds 0 call blocks of `clock_gettime` where the row requires 1",
+        ]
     );
 }
 
@@ -122,7 +160,8 @@ fn compare_fails_code_for_an_approved_only_row() {
         &inventory(),
         &files,
         &compiled(&["src/linux_clock.rs", "src/linux_peercred.rs"]),
-    );
+    )
+    .violations;
     assert!(
         matches!(found.as_slice(), [Violation::Mismatch { id, expected, .. }]
             if id == "linux-peercred" && expected.is_empty()),
@@ -134,10 +173,19 @@ fn compare_fails_code_for_an_approved_only_row() {
 fn compare_fails_a_swapped_declaration_with_the_same_block_count() {
     let swapped = CLOCK.replace("clock_gettime", "clock_settime");
     let files = [file("src/linux_clock.rs", &swapped)];
-    let found = compare(&inventory(), &files, &compiled(&["src/linux_clock.rs"]));
+    let found = compare(&inventory(), &files, &compiled(&["src/linux_clock.rs"])).violations;
     assert!(
-        matches!(found.as_slice(), [Violation::Mismatch { id, .. }] if id == "linux-clock"),
+        matches!(found.as_slice(), [.., Violation::Mismatch { id, .. }] if id == "linux-clock"),
         "{found:?}"
+    );
+    assert_eq!(
+        binding_problems(&found),
+        [
+            "declares `clock_settime`, which the row does not allow here (point 7.1)",
+            "does not declare `clock_gettime`, which the row requires here",
+            "holds 0 call blocks of `clock_gettime` where the row requires 1",
+            "holds 1 call block of `clock_settime`, which the row does not count here",
+        ]
     );
 }
 
@@ -169,7 +217,7 @@ fn compare_fails_unnamed_unknown_and_misplaced_sites() {
             .map(|file| file.path.display().to_string())
             .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let found = compare(&inventory(), &files, &compiled(&paths));
+        let found = compare(&inventory(), &files, &compiled(&paths)).violations;
         assert!(check(&found), "{name}: {found:?}");
     }
 }
@@ -226,11 +274,7 @@ fn guard_violations_compare_the_guard_with_the_list_s_verdict_by_whole_cfg_set()
 fn build_script_problem_needs_cargo_s_script_to_be_the_crate_s_own_file() {
     use super::build_script_problem;
 
-    let dir = std::env::temp_dir().join(format!(
-        "ironafs-xtask-os-build-script-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::fixture::test_dir("os-build-script").unwrap();
     std::fs::create_dir_all(dir.join("other")).unwrap();
     let script = dir.join("build.rs");
     std::fs::write(&script, "fn main() {}\n").unwrap();
@@ -289,4 +333,64 @@ fn pinned_runs_build_apart_from_check_abi() {
         .find(|(name, _)| *name == "CARGO_BUILD_BUILD_DIR")
         .and_then(|(_, value)| value);
     assert_eq!(build_dir, Some(private.as_os_str()));
+}
+
+#[test]
+fn musl_key_uses_exempts_only_the_crate_root_guard() {
+    let source = "#[cfg(not(target_feature = \"crt-static\"))]\ncompile_error!(\"targets\");\n\
+                  #[cfg(target_feature = \"crt-static\")]\nmod musl_only;\n";
+    let keys = ["target_feature".to_owned()].into_iter().collect();
+    let root = std::path::Path::new("src/lib.rs");
+    assert_eq!(
+        super::musl_key_uses(root, source, &keys),
+        [super::Violation::Rule {
+            file: root.to_path_buf(),
+            line: 3,
+            what: super::MUSL_KEY,
+        }]
+    );
+}
+
+#[test]
+fn compare_binds_an_implemented_row_s_code_to_its_clauses() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let columns = super::inventory::adr_row_cells(&root, "linux-clock")
+        .unwrap()
+        .unwrap();
+    let swapped = CLOCK.replace("clock_gettime", "clock_settime");
+    let mut code = clock_code();
+    for item in code
+        .extern_blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.items)
+    {
+        "clock_settime".clone_into(&mut item.name);
+    }
+    for block in &mut code.blocks {
+        "clock_settime".clone_into(&mut block.operation);
+    }
+    code.constants = vec!["CLOCK_BOOTTIME".into(), "CLOCK_MONOTONIC".into()];
+    let mut clock = row("linux-clock", true, Some(code));
+    clock.columns = columns;
+    let inventory = Inventory { rows: vec![clock] };
+    let files = [file("src/linux_clock.rs", &swapped)];
+    let found = compare(&inventory, &files, &compiled(&["src/linux_clock.rs"])).violations;
+    let what: Vec<&str> = found
+        .iter()
+        .map(|violation| match violation {
+            Violation::Binding { target, id, what } if target == LINUX && id == "linux-clock" => {
+                what.as_str()
+            }
+            _ => "",
+        })
+        .collect();
+    assert_eq!(
+        what[..4],
+        [
+            "declares `clock_settime`, which the row does not allow here (point 7.1)",
+            "does not declare `clock_gettime`, which the row requires here",
+            "holds 0 call blocks of `clock_gettime` where the row requires 1",
+            "holds 1 call block of `clock_settime`, which the row does not count here",
+        ]
+    );
 }

@@ -23,17 +23,17 @@
 use core::ffi::c_int;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::io;
 use std::os::fd::{BorrowedFd, IntoRawFd, OwnedFd};
 
 use super::{MSG_CMSG_CLOEXEC, MSG_NOSIGNAL, SCM_RIGHTS, SOL_SOCKET, cmsghdr, iovec, msghdr};
 use crate::linux_fdpass::{Control, ONE, SPACE, TWO};
+pub(in crate::linux_fdpass) use crate::stand_in_errno::last_error;
+use crate::stand_in_errno::{refused, set_errno};
 
 thread_local! {
     /// The messages sent and not yet received on this thread.
     static QUEUE: RefCell<VecDeque<(u8, Vec<OwnedFd>)>> = const { RefCell::new(VecDeque::new()) };
     static PLAN: Cell<Plan> = const { Cell::new(Plan::Answer) };
-    static ERRNO: Cell<c_int> = const { Cell::new(0) };
     static CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -61,11 +61,6 @@ pub(in crate::linux_fdpass) fn calls() -> usize {
     CALLS.with(Cell::get)
 }
 
-/// The errno the last planned failure set.
-pub(in crate::linux_fdpass) fn last_error() -> io::Error {
-    io::Error::from_raw_os_error(ERRNO.with(Cell::get))
-}
-
 /// Counts a call and answers it as planned: `Some(-1)` for a planned
 /// failure, with its errno set, or `None` to answer as the kernel.
 fn planned() -> Option<isize> {
@@ -86,7 +81,7 @@ fn planned() -> Option<isize> {
             errno
         }
     };
-    ERRNO.with(|cell| cell.set(errno));
+    set_errno(errno);
     Some(-1)
 }
 
@@ -225,15 +220,4 @@ pub(in crate::linux_fdpass) unsafe fn recvmsg(
     // SAFETY: as the read of `msg` above, for one write.
     let () = unsafe { core::ptr::write(msg, message) };
     1
-}
-
-/// `EINVAL`.
-const EINVAL: c_int = 22;
-
-/// A call of a shape the stand-in does not model: -1, with `EINVAL` as
-/// its errno, so no earlier errno (such as a planned `EINTR`) is reported
-/// for it.
-fn refused() -> isize {
-    ERRNO.with(|cell| cell.set(EINVAL));
-    -1
 }

@@ -15,9 +15,8 @@
 //!   wrong size or sign, an alias of `c_char` naming a typedef of the
 //!   other sign, and aliases of integers naming typedefs of `_Bool` and
 //!   `double`. Each must fail with the assertion that names it;
-//! - by the probe of qualified constants: a name the headers do not define
-//!   is reported unnamed (so its row is withheld), and one they define is
-//!   not;
+//! - by the probe of qualified constants and the row's evidence rules:
+//!   absent names, usable declarations, broken macros and incomplete proof;
 //! - by the comparison with sites.json's record: a type alias the
 //!   declarations state but the record leaves out, and one the record
 //!   holds but no declaration states;
@@ -50,14 +49,16 @@ use std::io::Write;
 use std::path::Path;
 
 use super::{
-    DataModel, Declarations, Recorded, applies_here, c_source, compile, declarations,
-    fact_differences, header_macros, required_constants, row_declarations, unnamed,
+    CHECK, CType, DataModel, Declarations, Recorded, Struct, applies_here, c_source, compile,
+    declarations, fact_differences, header_macros, layout, preamble, read_row_declarations,
+    required_constants, struct_layout,
 };
 use crate::Error;
+use crate::abi::qualified::unnamed;
 use crate::fixture;
 use crate::rust_source::tokens_with_strings;
 
-const CHECK: &str = "check-abi";
+mod qualified;
 
 const HEADERS: &[&str] = &[
     "errno.h",
@@ -254,6 +255,7 @@ enum Stage {
 ///
 /// Returns the first case that did not end as planted.
 pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
+    shared_layout_cases(output)?;
     if cfg!(windows) {
         let (applies, host) = applies_here()?;
         if applies {
@@ -279,6 +281,8 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     array_fixture(dir, output)?;
     let planted_count = compiler_stage(dir, output)?;
     char_sign_and_probe(dir, output)?;
+    qualified_name_cases(dir, output)?;
+    qualified::run(dir, output)?;
     non_integer_aliases(dir, output)?;
     array_as_pointer(dir, output)?;
     for (name, from, to, phrase) in READER {
@@ -317,6 +321,101 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
             READER.len()
         ),
     )
+}
+
+/// Inputs constructed directly so the layout checks run independently of the reader.
+fn shared_layout_cases(output: &mut impl Write) -> Result<(), Error> {
+    let named = |name: &str| CType::Named(name.to_owned());
+    let bytes = |count| CType::Array {
+        of: Box::new(named("u8")),
+        count,
+    };
+    let found = Declarations::default();
+    let model = DataModel::Lp64;
+    for (case, a, b, expected) in [
+        (
+            "ABI field-rounding overflow",
+            bytes(usize::MAX),
+            named("u16"),
+            "struct Overflow.b: field alignment overflows",
+        ),
+        (
+            "ABI offset-addition overflow",
+            bytes(usize::MAX),
+            named("u8"),
+            "struct Overflow.b: field end overflows",
+        ),
+        (
+            "ABI final struct-rounding overflow",
+            named("u16"),
+            bytes(usize::MAX - 2),
+            "struct Overflow: final alignment overflows",
+        ),
+    ] {
+        let item = Struct {
+            name: "Overflow".to_owned(),
+            fields: vec![("a".to_owned(), a), ("b".to_owned(), b)],
+        };
+        expect_refusal(
+            case,
+            struct_layout(&item, &found, model, 0),
+            expected,
+            output,
+        )?;
+    }
+
+    let case = "ABI empty struct";
+    let tokens = tokens_with_strings("#[repr(C)] struct Empty {}")
+        .map_err(|error| failure(case, error.to_string()))?;
+    expect_refusal(
+        case,
+        declarations(&tokens, "C", &mut Declarations::default()),
+        "line 1: struct Empty has no fields",
+        output,
+    )?;
+
+    let pointer = CType::Pointer {
+        constant: true,
+        to: Box::new(named("Missing")),
+    };
+    expect_refusal(
+        "ABI unresolved pointee",
+        layout(&pointer, &found, model, 0),
+        "`Missing` is neither imported from core::ffi, a primitive integer, nor a struct or type alias \
+         of the declaration files",
+        output,
+    )?;
+
+    let case = "ABI pointer to a struct with a dynamically sized tail";
+    let mut found = Declarations::default();
+    let tokens = tokens_with_strings(
+        "#[repr(C)] struct Fat { len: usize, tail: str }
+         #[repr(C)] struct Holder { p: *const Fat }",
+    )
+    .map_err(|error| failure(case, error.to_string()))?;
+    declarations(&tokens, "C", &mut found).map_err(|error| failure(case, error))?;
+    expect_refusal(
+        case,
+        layout(&named("Holder"), &found, model, 0),
+        "`str` is neither imported from core::ffi, a primitive integer, nor a struct or type alias \
+         of the declaration files",
+        output,
+    )
+}
+
+fn expect_refusal<T: std::fmt::Debug>(
+    case: &'static str,
+    actual: Result<T, String>,
+    expected: &str,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    match actual {
+        Err(error) if error == expected => report(output, format!("caught: {case}: {error}")),
+        actual => Err(failure(
+            case,
+            format!("expected `{expected}`, got {actual:?}"),
+        )),
+    }
 }
 
 /// The row's code (here, a root file beside the fixture) names `EINTR`, a
@@ -446,7 +545,7 @@ fn foreign_import_case(dir: &Path, output: &mut impl Write) -> Result<(), Error>
         for (file, text) in files.iter().zip(texts) {
             fixture::write_file(&crate_dir.join(&module).join(file), &text)?;
         }
-        row_declarations(&crate_dir, "row", &read, TARGET)
+        read_row_declarations(&crate_dir, "row", &read, TARGET)
     };
     let own = "use super::timespec;";
     if let Err(error) = attempt(GNU_EXPORT, own)? {
@@ -528,7 +627,8 @@ fn char_sign_and_probe(dir: &Path, output: &mut impl Write) -> Result<(), Error>
     let headers: Vec<String> = HEADERS.iter().map(|header| (*header).to_owned()).collect();
     let names = ["EINTR".to_owned(), UNNAMED_NAME.to_owned()];
     let name = "a qualified constant the headers do not name";
-    match unnamed("self-test", &[], &headers, &names, DataModel::Lp64, "", dir)? {
+    let base = preamble("self-test", &[], &headers, DataModel::Lp64);
+    match unnamed("self-test", &base, &names, dir)? {
         Ok(absent) if absent == [UNNAMED_NAME] => report(
             output,
             format!("withheld by the probe: {name}; a named one (EINTR) was not"),
@@ -540,6 +640,70 @@ fn char_sign_and_probe(dir: &Path, output: &mut impl Write) -> Result<(), Error>
             ));
         }
         Err(error) => return Err(failure(name, error)),
+    }
+    Ok(())
+}
+
+/// The C compiler must distinguish an absent name from a broken or
+/// unusable macro, including when its diagnostic quotes the name itself.
+fn qualified_name_cases(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
+    let names = [UNNAMED_NAME.to_owned()];
+    let headers = HEADERS
+        .iter()
+        .map(|header| (*header).to_owned())
+        .collect::<Vec<_>>();
+    let base = preamble("qualified-fixture", &[], &headers, DataModel::Lp64);
+    for (case, setup, expected) in [
+        (
+            "a genuinely absent name",
+            String::new(),
+            Ok(names.as_slice()),
+        ),
+        (
+            "an object macro",
+            format!("#define {UNNAMED_NAME} 4\n"),
+            Ok(&[][..]),
+        ),
+        (
+            "an enum",
+            format!("enum {{ {UNNAMED_NAME} = 4 }};\n"),
+            Ok(&[][..]),
+        ),
+        (
+            "a different-name expansion",
+            format!("#define {UNNAMED_NAME} WRONG_NAME\n"),
+            Err("inconclusive qualified-name probe"),
+        ),
+        (
+            "a function-like macro",
+            format!("#define {UNNAMED_NAME}(x) (x)\n"),
+            Err("qualified-name macro check"),
+        ),
+        (
+            "a self-referential macro",
+            format!("#define {UNNAMED_NAME} {UNNAMED_NAME}\n"),
+            Err("qualified-name "),
+        ),
+        (
+            "a malformed baseline",
+            "int broken = ;\n".to_owned(),
+            Err("qualified-name baseline failed"),
+        ),
+    ] {
+        let found = unnamed("qualified-fixture", &format!("{base}{setup}"), &names, dir)?;
+        match (found, expected) {
+            (Ok(actual), Ok(expected)) if actual == expected => {}
+            (Err(error), Err(phrase)) if error.contains(phrase) => report(
+                output,
+                format!("caught by the qualified-name probe: {case}"),
+            )?,
+            (found, expected) => {
+                return Err(failure(
+                    case,
+                    format!("the probe returned {found:?}, expected {expected:?}"),
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -745,11 +909,8 @@ fn stage_of(
     file: &Path,
     typedefs: &str,
 ) -> Result<Stage, Error> {
-    let tokens = tokens_with_strings(source).map_err(|error| Error::SelfTest {
-        check: CHECK,
-        case: "reading the fixture",
-        found: vec![error.to_string()],
-    })?;
+    let tokens = tokens_with_strings(source)
+        .map_err(|error| Error::self_test(CHECK, "reading the fixture", vec![error.to_string()]))?;
     let mut found = Declarations::default();
     if let Err(error) = declarations(&tokens, "C", &mut found) {
         return Ok(Stage::Reader(error));
@@ -794,9 +955,5 @@ fn report(output: &mut dyn Write, line: impl std::fmt::Display) -> Result<(), Er
 }
 
 fn failure(case: &'static str, why: String) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: vec![why],
-    }
+    Error::self_test(CHECK, case, vec![why])
 }

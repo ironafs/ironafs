@@ -11,7 +11,7 @@
 //! reading need not be at or above the awake clock's.
 
 use super::abi::{CLOCK_BOOTTIME, CLOCK_MONOTONIC};
-use super::{clock_id, read_clock};
+use super::{read, read_clock};
 use crate::clock::OsClock;
 
 /// Reads `clock` until it changes, at most a million times; returns the
@@ -45,6 +45,8 @@ fn read_clock_awake_advances_and_never_goes_back() {
 fn clock_id_reads_the_boot_clock_from_clock_boottime_and_awake_from_clock_monotonic() {
     // No run without a suspend can tell the two apart by their readings, so
     // the mapping is asserted here and the constants by the ABI check.
-    assert_eq!(clock_id(OsClock::Boot), CLOCK_BOOTTIME);
-    assert_eq!(clock_id(OsClock::Awake), CLOCK_MONOTONIC);
+    let (boot_id, _) = read(OsClock::Boot).unwrap();
+    let (awake_id, _) = read(OsClock::Awake).unwrap();
+    assert_eq!(boot_id, CLOCK_BOOTTIME);
+    assert_eq!(awake_id, CLOCK_MONOTONIC);
 }

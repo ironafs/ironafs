@@ -75,14 +75,19 @@
 //! scalar, or a union or enum item (no shipped file holds any of these);
 //! TODO(#179): establish it for those shapes too.
 
+mod qualified;
 mod self_test;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use crate::metadata::{self, Workspace};
+use crate::os::inventory::{Code, Inventory, Row, withheld_on_musl};
+use crate::os::scan::CORE;
 use crate::os::{self, Built};
 use crate::rust_source::{self, Token, TokenKind, ident, matching, punct};
 use crate::{Command, Error};
@@ -91,6 +96,18 @@ use crate::{Command, Error};
 mod tests;
 
 const CHECK: &str = "check-abi";
+
+/// Whether this check is the full proof or the glibc 2.28 compatibility run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    Complete,
+    LegacyGlibc228,
+}
+
+/// Whether an explicit target can select the glibc 2.28 compatibility run.
+pub(super) fn legacy_target(target: &str) -> bool {
+    os::ALLOWLIST.contains(&target) && target.ends_with("-linux-gnu")
+}
 
 /// The target-directory subdirectory `check-abi` builds the crate in, with
 /// the compiler Cargo selects; `check-os`'s pinned runs use their own.
@@ -187,11 +204,17 @@ pub(crate) enum DataModel {
 }
 
 impl DataModel {
-    fn of(target: &str) -> Self {
+    pub(crate) fn of(target: &str) -> Self {
         if target.contains("-windows-") {
             Self::Llp64
         } else {
             Self::Lp64
+        }
+    }
+
+    fn pointer_size(self) -> usize {
+        match self {
+            Self::Lp64 | Self::Llp64 => 8,
         }
     }
 }
@@ -214,10 +237,7 @@ pub(crate) fn declarations(
     found: &mut Declarations,
 ) -> Result<(), String> {
     if let Some(line) = rust_source::core_shadows(tokens).first() {
-        return Err(format!(
-            "line {line}: an item, import or generic parameter named `core`, under which \
-             `core::ffi` would not be the core crate's"
-        ));
+        return Err(format!("line {line}: {CORE}"));
     }
     if let Some(token) = tokens.iter().enumerate().find_map(|(at, token)| {
         (ident(Some(token)) == Some("mod") && !token.raw && punct(tokens.get(at + 2)) == Some('{'))
@@ -243,6 +263,9 @@ pub(crate) fn declarations(
                 }
                 let (item, next) = read_struct(tokens, at)
                     .ok_or_else(|| format!("line {line}: a struct that cannot be read"))?;
+                if item.fields.is_empty() {
+                    return Err(format!("line {line}: struct {} has no fields", item.name));
+                }
                 found.structs.push(item);
                 at = next;
             }
@@ -430,7 +453,7 @@ fn read_imports(tokens: &[Token], found: &mut Declarations) -> Result<(), String
     Ok(())
 }
 
-/// Checks that the attributes before the `struct` at `at` include
+/// Checks that the attributes before the `struct` at `at` contain
 /// `#[repr(C)]` and no other `repr`.
 fn repr_c_only(tokens: &[Token], at: usize) -> Result<(), String> {
     let start = tokens
@@ -482,10 +505,7 @@ fn skip_visibility(tokens: &[Token], mut at: usize) -> usize {
     if ident(tokens.get(at)) == Some("pub") {
         at += 1;
         if punct(tokens.get(at)) == Some('(') {
-            while tokens.get(at).is_some() && punct(tokens.get(at)) != Some(')') {
-                at += 1;
-            }
-            at += 1;
+            at = rust_source::closing(tokens, at).map_or(tokens.len(), |close| close + 1);
         }
     }
     at
@@ -589,16 +609,12 @@ fn read_constant(tokens: &[Token], at: usize) -> Option<((String, String), usize
         value.push('-');
         next += 1;
     }
-    let digits = ident(tokens.get(next))?;
-    if !digits
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || byte == b'_')
-    {
+    let word = ident(tokens.get(next).filter(|token| !token.raw))?;
+    let (number, 10, None) = rust_source::integer_literal(word)? else {
         return None;
-    }
+    };
     // Rust reads `046` as forty-six, C as an octal thirty-eight: the value
     // is emitted as its normalized decimal, never as written.
-    let number: u128 = digits.replace('_', "").parse().ok()?;
     value.push_str(&number.to_string());
     if punct(tokens.get(next + 1)) != Some(';') {
         return None;
@@ -636,10 +652,12 @@ fn read_functions(body: &[Token], found: &mut Declarations) -> Option<()> {
     let mut at = 0;
     while at < body.len() {
         while punct(body.get(at)) == Some('#') {
-            while body.get(at).is_some() && punct(body.get(at)) != Some(']') {
-                at += 1;
-            }
-            at += 1;
+            let open = if punct(body.get(at + 1)) == Some('!') {
+                at + 2
+            } else {
+                at + 1
+            };
+            at = matching(body, open, '[', ']')? + 1;
         }
         at = skip_visibility(body, at);
         if matches!(ident(body.get(at)), Some("safe" | "unsafe")) {
@@ -679,7 +697,7 @@ fn read_functions(body: &[Token], found: &mut Declarations) -> Option<()> {
                 }
             }
         }
-        let returns = if punct(body.get(at)) == Some('-') && punct(body.get(at + 1)) == Some('>') {
+        let returns = if punct(body.get(at)) == Some('-') && rust_source::ends_arrow(body, at + 1) {
             let (returned, next) = read_type(body, at + 2)?;
             at = next;
             Some(returned)
@@ -702,7 +720,7 @@ fn read_functions(body: &[Token], found: &mut Declarations) -> Option<()> {
 
 /// The C spelling, size and alignment of a named type, or `None` for a
 /// name with no C type here (a struct is looked up separately).
-fn scalar(name: &str, model: DataModel) -> Option<(&'static str, usize)> {
+pub(crate) fn scalar(name: &str, model: DataModel) -> Option<(&'static str, usize)> {
     let long = match model {
         DataModel::Lp64 => 8,
         DataModel::Llp64 => 4,
@@ -727,8 +745,8 @@ fn scalar(name: &str, model: DataModel) -> Option<(&'static str, usize)> {
         "u32" => ("uint32_t", 4),
         "i64" => ("int64_t", 8),
         "u64" => ("uint64_t", 8),
-        "usize" => ("size_t", 8),
-        "isize" => ("ssize_t", 8),
+        "usize" => ("size_t", model.pointer_size()),
+        "isize" => ("ssize_t", model.pointer_size()),
         _ => return None,
     })
 }
@@ -786,7 +804,7 @@ fn member_check(
 }
 
 /// What a type's name refers to.
-enum Resolved<'a> {
+pub(crate) enum Resolved<'a> {
     /// A `core::ffi` type or a primitive integer, by its name.
     Scalar(&'a str),
     /// A struct of the declaration files.
@@ -806,7 +824,10 @@ const PRIMITIVES: &[&str] = &[
 /// a name imported from `core::ffi` or written `core::ffi::<name>`; a
 /// primitive integer is itself; any other name must be a struct the
 /// declaration files declare.
-fn resolve<'a>(name: &'a str, declarations: &'a Declarations) -> Result<Resolved<'a>, String> {
+pub(crate) fn resolve<'a>(
+    name: &'a str,
+    declarations: &'a Declarations,
+) -> Result<Resolved<'a>, String> {
     if let Some(rest) = name.strip_prefix("core::ffi::") {
         return if rest.contains("::") {
             Err(format!("`{name}` is no type of core::ffi"))
@@ -842,8 +863,8 @@ fn resolve<'a>(name: &'a str, declarations: &'a Declarations) -> Result<Resolved
 }
 
 /// Whether a scalar is unsigned (`Some(true)`), signed (`Some(false)`), or
-/// differs by target (`c_char`).
-fn unsigned(name: &str) -> Option<bool> {
+/// differs by target (`c_char`). Call only after `scalar` accepts the name.
+pub(crate) fn unsigned(name: &str) -> Option<bool> {
     match name {
         "c_char" => None,
         "u8" | "u16" | "u32" | "u64" | "usize" | "c_uchar" | "c_ushort" | "c_uint" | "c_ulong"
@@ -873,20 +894,84 @@ fn unmapped_expressions(
     Ok(())
 }
 
+enum StructLayout {
+    Visiting,
+    Done {
+        size: usize,
+        align: usize,
+        depth: usize,
+    },
+}
+
+#[derive(Default)]
+struct LayoutMemo {
+    structs: BTreeMap<String, StructLayout>,
+    pointees: BTreeSet<String>,
+}
+
+impl LayoutMemo {
+    fn validate_pointees(
+        &mut self,
+        declarations: &Declarations,
+        model: DataModel,
+    ) -> Result<(), String> {
+        // Lay out named pointees after the current by-value walk finishes.
+        // A pointer breaks the by-value dependency regardless of the root.
+        while let Some(name) = self.pointees.pop_first() {
+            if !self.structs.contains_key(&name) {
+                layout_type(&CType::Named(name), declarations, model, 0, self)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The size and alignment of a type under `repr(C)`.
-fn layout(
+pub(crate) fn layout(
     found: &CType,
     declarations: &Declarations,
     model: DataModel,
     depth: usize,
 ) -> Result<(usize, usize), String> {
+    let mut memo = LayoutMemo::default();
+    let result = layout_type(found, declarations, model, depth, &mut memo)?;
+    memo.validate_pointees(declarations, model)?;
+    Ok(result)
+}
+
+fn layout_type(
+    found: &CType,
+    declarations: &Declarations,
+    model: DataModel,
+    depth: usize,
+    memo: &mut LayoutMemo,
+) -> Result<(usize, usize), String> {
     match found {
-        CType::Pointer { .. } => Ok((8, 8)),
+        CType::Pointer { to, .. } => {
+            if depth > 8 {
+                return Err("pointer type nests too deep".to_owned());
+            }
+            if let CType::Named(name) = to.as_ref() {
+                match resolve(name, declarations)? {
+                    Resolved::Scalar(name) if name != "c_void" && scalar(name, model).is_none() => {
+                        return Err(format!("`{name}` has no C type this check knows"));
+                    }
+                    Resolved::Struct(name) if !memo.structs.contains_key(name) => {
+                        memo.pointees.insert(name.to_owned());
+                    }
+                    _ => {}
+                }
+            } else {
+                layout_type(to, declarations, model, depth + 1, memo)?;
+            }
+            let size = model.pointer_size();
+            Ok((size, size))
+        }
         CType::Array { of, count } => {
             if *count == 0 {
                 return Err("an array of no elements, which C11 does not allow".to_owned());
             }
-            let (size, align) = layout(of, declarations, model, depth)?;
+            let (size, align) = layout_type(of, declarations, model, depth, memo)?;
             let total = size
                 .checked_mul(*count)
                 .ok_or_else(|| "an array larger than memory".to_owned())?;
@@ -901,18 +986,31 @@ fn layout(
                 if depth > 8 {
                     return Err(format!("type {name} nests too deep"));
                 }
-                layout(aliased, declarations, model, depth + 1)
+                layout_type(aliased, declarations, model, depth + 1, memo)
             }
             Resolved::Struct(name) => {
+                if depth > 8 {
+                    return Err(format!("struct {name} nests too deep"));
+                }
+                let depth = depth + 1;
+                match memo.structs.get(name) {
+                    Some(StructLayout::Visiting) => {
+                        return Err(format!("struct {name} nests too deep"));
+                    }
+                    // Reuse the layout only if it was checked with at most this much room.
+                    Some(StructLayout::Done {
+                        size,
+                        align,
+                        depth: checked,
+                    }) if depth <= *checked => return Ok((*size, *align)),
+                    _ => {}
+                }
                 let item = declarations
                     .structs
                     .iter()
                     .find(|item| item.name == name)
                     .ok_or_else(|| format!("struct {name} is not declared"))?;
-                if depth > 8 {
-                    return Err(format!("struct {name} nests too deep"));
-                }
-                struct_layout(item, declarations, model, depth + 1)
+                layout_struct(item, declarations, model, depth, memo)
                     .map(|(size, align, _)| (size, align))
             }
         },
@@ -920,23 +1018,50 @@ fn layout(
 }
 
 /// A struct's size, alignment and field offsets under `repr(C)`.
-fn struct_layout(
+pub(crate) fn struct_layout(
     item: &Struct,
     declarations: &Declarations,
     model: DataModel,
     depth: usize,
 ) -> Result<(usize, usize, Vec<usize>), String> {
+    let mut memo = LayoutMemo::default();
+    let result = layout_struct(item, declarations, model, depth, &mut memo)?;
+    memo.validate_pointees(declarations, model)?;
+    Ok(result)
+}
+
+fn layout_struct(
+    item: &Struct,
+    declarations: &Declarations,
+    model: DataModel,
+    depth: usize,
+    memo: &mut LayoutMemo,
+) -> Result<(usize, usize, Vec<usize>), String> {
     let mut offset = 0_usize;
     let mut align = 1_usize;
     let mut offsets = Vec::new();
-    for (_, field) in &item.fields {
-        let (size, field_align) = layout(field, declarations, model, depth)?;
-        offset = offset.next_multiple_of(field_align);
+    let name = &item.name;
+    memo.structs.insert(name.clone(), StructLayout::Visiting);
+    for (field_name, field) in &item.fields {
+        let (size, field_align) = layout_type(field, declarations, model, depth, memo)?;
+        if field_align == 0 {
+            return Err(format!("struct {name}.{field_name}: zero field alignment"));
+        }
+        offset = offset
+            .checked_next_multiple_of(field_align)
+            .ok_or_else(|| format!("struct {name}.{field_name}: field alignment overflows"))?;
         offsets.push(offset);
-        offset += size;
+        offset = offset
+            .checked_add(size)
+            .ok_or_else(|| format!("struct {name}.{field_name}: field end overflows"))?;
         align = align.max(field_align);
     }
-    Ok((offset.next_multiple_of(align), align, offsets))
+    let size = offset
+        .checked_next_multiple_of(align)
+        .ok_or_else(|| format!("struct {name}: final alignment overflows"))?;
+    memo.structs
+        .insert(name.clone(), StructLayout::Done { size, align, depth });
+    Ok((size, align, offsets))
 }
 
 /// The assertions of one struct: its size and alignment, and each named
@@ -1038,51 +1163,6 @@ fn tail_array(found: &CType, tail: &OpaqueTail, declarations: &Declarations) -> 
     *count == tail.count && resolved == tail.element
 }
 
-/// Which of `names` the row's headers, with its feature macros, do not
-/// declare on the target the compiler is for. First the headers alone,
-/// with `identity`'s checks that the compiler is the target's, must
-/// compile; then one probe each uses the name as a C expression, so a
-/// macro and an enumeration constant both count, and a probe that fails
-/// only because the name is undeclared marks it unnamed. `Err` for a
-/// failure of the headers or the identity checks, or a probe that failed
-/// for any other reason.
-///
-/// # Errors
-///
-/// Returns an error if a probe cannot be written or compiled.
-pub(crate) fn unnamed(
-    row: &str,
-    defines: &[String],
-    headers: &[String],
-    names: &[String],
-    model: DataModel,
-    identity: &str,
-    dir: &Path,
-) -> Result<Result<Vec<String>, String>, Error> {
-    let base = format!("{}{identity}", preamble(row, defines, headers, model));
-    if names.is_empty() {
-        return Ok(Ok(Vec::new()));
-    }
-    if let Err(error) = compile(&base, &dir.join(format!("{row}-headers.c")))? {
-        return Ok(Err(error));
-    }
-    let mut absent = Vec::new();
-    for name in names {
-        let source =
-            format!("{base}_Static_assert(sizeof({name}) > 0, \"{row}: {name} is declared\");\n");
-        match compile(&source, &dir.join(format!("{row}-{name}.c")))? {
-            Ok(()) => {}
-            // GCC: "'NAME' undeclared"; Clang: "use of undeclared
-            // identifier 'NAME'".
-            Err(error) if error.contains("undeclared") && error.contains(name.as_str()) => {
-                absent.push(name.clone());
-            }
-            Err(error) => return Ok(Err(error)),
-        }
-    }
-    Ok(Ok(absent))
-}
-
 /// The C11 file of assertions for one row.
 ///
 /// # Errors
@@ -1101,21 +1181,24 @@ pub(crate) fn c_source(
         let _ = writeln!(source, "_Static_assert({condition}, \"{row}: {what}\");");
     };
     for (name, aliased) in &declarations.aliases {
-        let (size, align) = layout(aliased, declarations, model, 0)?;
-        assert(
-            format!("sizeof({name}) == {size}"),
-            format!("sizeof({name})"),
-        );
-        assert(
-            format!("_Alignof({name}) == {align}"),
-            format!("_Alignof({name})"),
-        );
         let CType::Named(aliased_name) = aliased else {
             return Err(format!("`{name}` aliases a type that is not a scalar"));
         };
         let Resolved::Scalar(scalar_name) = resolve(aliased_name, declarations)? else {
             return Err(format!("`{name}` aliases a type that is not a scalar"));
         };
+        let (_, size) = scalar(scalar_name, model).ok_or_else(|| match scalar_name {
+            "c_void" => "`c_void` has no size".to_owned(),
+            _ => format!("`{scalar_name}` has no C type this check knows"),
+        })?;
+        assert(
+            format!("sizeof({name}) == {size}"),
+            format!("sizeof({name})"),
+        );
+        assert(
+            format!("_Alignof({name}) == {size}"),
+            format!("_Alignof({name})"),
+        );
         // Every alias names an integer: `^` is a constraint violation on a
         // floating or pointer type under every flag, and `2 != 1` after the
         // casts refuses `_Bool`, which a cast of -1 would let pass as
@@ -1251,9 +1334,8 @@ pub(crate) fn header_macros(
     file: &Path,
 ) -> Result<Result<std::collections::BTreeSet<String>, String>, Error> {
     crate::fixture::write_file(file, &preamble(row, &scan_defines(defines), headers, model))?;
-    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
-    let output = Command::new(compiler)
-        .args(["-std=c11", "-E", "-dM"])
+    let output = c11_compiler()
+        .args(["-E", "-dM"])
         .arg(file)
         .output()
         .map_err(Error::io("run the C preprocessor"))?;
@@ -1269,6 +1351,14 @@ pub(crate) fn header_macros(
     Ok(Ok(object_macros(&String::from_utf8_lossy(&output.stdout))))
 }
 
+/// The C compiler and language standard for preprocessing and assertions.
+fn c11_compiler() -> Command {
+    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let mut command = Command::new(compiler);
+    command.arg("-std=c11");
+    command
+}
+
 /// Compiles `source` with the platform's C compiler (`$CC`, or `cc`),
 /// warnings as errors, syntax only; returns the compiler's first error line
 /// on failure.
@@ -1278,13 +1368,7 @@ pub(crate) fn header_macros(
 /// Returns an error if the file cannot be written or the compiler cannot
 /// be started.
 pub(crate) fn compile(source: &str, file: &Path) -> Result<Result<(), String>, Error> {
-    crate::fixture::write_file(file, source)?;
-    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
-    let output = Command::new(compiler)
-        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only"])
-        .arg(file)
-        .output()
-        .map_err(Error::io("run the C compiler"))?;
+    let output = compile_output(source, file, false)?;
     if output.status.success() {
         return Ok(Ok(()));
     }
@@ -1294,6 +1378,21 @@ pub(crate) fn compile(source: &str, file: &Path) -> Result<Result<(), String>, E
         .find(|line| line.contains("error"))
         .unwrap_or("the C compiler failed with no error line")
         .to_owned()))
+}
+
+/// Run the syntax check, fixing diagnostic formatting when the result is
+/// to be parsed by the qualified-name probe.
+fn compile_output(source: &str, file: &Path, pin_diagnostics: bool) -> Result<Output, Error> {
+    crate::fixture::write_file(file, source)?;
+    let mut command = c11_compiler();
+    command.args(["-Wall", "-Wextra", "-Werror", "-fsyntax-only"]);
+    if pin_diagnostics {
+        command.arg("-fdiagnostics-color=never").env("LC_ALL", "C");
+    }
+    command
+        .arg(file)
+        .output()
+        .map_err(Error::io("run the C compiler"))
 }
 
 /// The host's target triple, from `rustc -vV`.
@@ -1486,29 +1585,58 @@ pub(crate) fn identity(target: &str) -> String {
     checks
 }
 
-/// The declarations of a row's module on one target: every file under
-/// `src/<module>/` that the compiler read.
-fn row_declarations(
+fn load_row_declaration_file(
+    crate_dir: &Path,
+    file: &Path,
+) -> Result<Result<Vec<Token>, String>, Error> {
+    let path = crate_dir.join(file);
+    let text = fs::read_to_string(&path).map_err(Error::path_io("read source file", &path))?;
+    Ok(rust_source::tokens_with_strings(&text)
+        .map_err(|error| format!("{}: {error}", file.display())))
+}
+
+/// Loads the compiler-read declaration files under `src/<module>/` for check-abi.
+fn read_row_declarations(
     crate_dir: &Path,
     module: &str,
     read: &std::collections::BTreeSet<PathBuf>,
     target: &str,
 ) -> Result<Result<Declarations, String>, Error> {
-    let abi = abi_of(DataModel::of(target));
-    let directory = Path::new("src").join(module);
     let mut files = Vec::new();
-    for file in read.iter().filter(|file| file.starts_with(&directory)) {
-        let path = crate_dir.join(file);
-        let text = fs::read_to_string(&path).map_err(Error::path_io("read source file", &path))?;
-        let tokens = match rust_source::tokens_with_strings(&text) {
+    for file in read
+        .iter()
+        .filter(|file| os::in_module_directory(file, module))
+    {
+        let tokens = match load_row_declaration_file(crate_dir, file)? {
             Ok(tokens) => tokens,
-            Err(error) => return Ok(Err(format!("{}: {error}", file.display()))),
+            Err(error) => return Ok(Err(error)),
         };
+        files.push((file, tokens));
+    }
+    Ok(row_declarations(
+        files
+            .iter()
+            .map(|(file, tokens)| (file.as_path(), tokens.as_slice())),
+        target,
+    ))
+}
+
+/// Reads the declarations of a row's module from its selected files' tokens.
+///
+/// # Errors
+///
+/// Returns a file-prefixed diagnostic for a refused declaration or an unresolved type.
+pub(crate) fn row_declarations<'a>(
+    selected: impl IntoIterator<Item = (&'a Path, &'a [Token])>,
+    target: &str,
+) -> Result<Declarations, String> {
+    let abi = abi_of(DataModel::of(target));
+    let mut files = Vec::new();
+    for (file, tokens) in selected {
         let mut one = Declarations::default();
-        if let Err(error) = declarations(&tokens, abi, &mut one) {
-            return Ok(Err(format!("{}: {error}", file.display())));
-        }
-        files.push((file.clone(), one));
+        declarations(tokens, abi, &mut one)
+            .map_err(|error| format!("{}: {error}", file.display()))?;
+        files.push((file.to_path_buf(), one));
     }
     let mut found = Declarations::default();
     for (index, (file, one)) in files.iter().enumerate() {
@@ -1520,10 +1648,10 @@ fn row_declarations(
                 found.constants.extend(one.constants);
                 found.functions.extend(one.functions);
             }
-            Err(error) => return Ok(Err(format!("{}: {error}", file.display()))),
+            Err(error) => return Err(format!("{}: {error}", file.display())),
         }
     }
-    Ok(Ok(found))
+    Ok(found)
 }
 
 /// How many re-exports a name is followed through before the chain is
@@ -1649,13 +1777,8 @@ fn row_identifiers(
     module: &str,
     read: &std::collections::BTreeSet<PathBuf>,
 ) -> Result<Result<std::collections::BTreeSet<String>, String>, Error> {
-    let root = Path::new("src").join(format!("{module}.rs"));
-    let directory = Path::new("src").join(module);
     let mut used = std::collections::BTreeSet::new();
-    for file in read
-        .iter()
-        .filter(|file| **file == root || file.starts_with(&directory))
-    {
+    for file in read.iter().filter(|file| os::in_module(file, module)) {
         let path = crate_dir.join(file);
         let text = fs::read_to_string(&path).map_err(Error::path_io("read source file", &path))?;
         match rust_source::tokens(&text) {
@@ -1676,43 +1799,37 @@ fn row_identifiers(
 /// to prove; `cargo xtask check` then skips it, and a CI lane that runs it
 /// fails.
 ///
-/// # Errors
-///
-/// Returns an error if the copy cannot be read, or its problems.
-pub(crate) fn rows_to_prove(workspace: &Workspace, target: &str) -> Result<Vec<String>, Error> {
-    let crate_dir = os::crate_dir(workspace)?;
-    let inventory = match os::read_inventory(&workspace.root, &crate_dir)? {
-        Ok(inventory) => inventory,
-        Err(problems) => {
-            return Err(Error::Rules {
-                check: CHECK,
-                violations: problems.iter().map(ToString::to_string).collect(),
-            });
-        }
-    };
-    Ok(inventory
+fn rows_to_prove<'a>(inventory: &'a Inventory, target: &str) -> Vec<&'a str> {
+    inventory
         .rows
         .iter()
         .filter(|row| {
             row.implemented_on(target)
-                && row
-                    .code
-                    .as_ref()
-                    .is_some_and(|code| !code.extern_blocks.is_empty())
+                && row.code.as_ref().is_some_and(|code| {
+                    code.extern_blocks
+                        .iter()
+                        .any(|block| !block.items.is_empty())
+                })
         })
-        .map(|row| row.id.clone())
-        .collect())
+        .map(|row| row.id.as_str())
+        .collect()
+}
+
+fn read_inventory(workspace: &Workspace, crate_dir: &Path) -> Result<Inventory, Error> {
+    os::read_inventory(&workspace.root, crate_dir)?
+        .map_err(|problems| Error::rules(CHECK, &problems))
 }
 
 /// Whether this host has anything for `check-abi` to prove.
 ///
 /// # Errors
 ///
-/// As `rows_to_prove`, and if the host's triple cannot be read.
+/// Returns an error if the inventory is invalid or the host's triple cannot be read.
 pub(crate) fn applies_here() -> Result<(bool, String), Error> {
     let workspace = metadata::load(None, &[])?;
     let host = host_target()?;
-    let rows = rows_to_prove(&workspace, &host)?;
+    let inventory = read_inventory(&workspace, &os::crate_dir(&workspace)?)?;
+    let rows = rows_to_prove(&inventory, &host);
     Ok((!rows.is_empty(), host))
 }
 
@@ -1726,8 +1843,15 @@ pub(crate) fn applies_here() -> Result<(bool, String), Error> {
 pub(super) fn run(
     self_test: bool,
     target: Option<&str>,
+    mode: Mode,
     output: &mut impl Write,
 ) -> Result<(), Error> {
+    if mode == Mode::LegacyGlibc228 && (self_test || !target.is_some_and(legacy_target)) {
+        return Err(Error::Rules {
+            check: CHECK,
+            violations: vec!["--legacy-glibc-2-28 requires an explicit GNU target".to_owned()],
+        });
+    }
     let workspace = metadata::load(None, &[])?;
     let dir = crate::fixture::fresh_dir(&workspace.target_dir, CHECK)?;
     let result = if self_test {
@@ -1737,7 +1861,7 @@ pub(super) fn run(
             Some(target) => target.to_owned(),
             None => host_target()?,
         };
-        check_target(&workspace, &target, &dir, output)
+        check_target(&workspace, &target, mode, &dir, output)
     };
     crate::fixture::remove_dir(&dir)?;
     result
@@ -1746,6 +1870,7 @@ pub(super) fn run(
 fn check_target(
     workspace: &Workspace,
     target: &str,
+    mode: Mode,
     dir: &Path,
     output: &mut impl Write,
 ) -> Result<(), Error> {
@@ -1759,64 +1884,61 @@ fn check_target(
             "{target} is not a target of ADR 0005, point 5.3: run this check on one that is"
         )]));
     }
-    let to_prove = rows_to_prove(workspace, target)?;
+    let inventory = read_inventory(workspace, &crate_dir)?;
+    let to_prove = rows_to_prove(&inventory, target);
     if to_prove.is_empty() {
         return Err(fail(vec![format!(
             "no row with a foreign item is implemented on {target}, so this run proves nothing"
         )]));
     }
-    let inventory = match os::read_inventory(&workspace.root, &crate_dir)? {
-        Ok(inventory) => inventory,
-        Err(problems) => return Err(fail(problems.iter().map(ToString::to_string).collect())),
-    };
     let build_dir = workspace.target_dir.join(BUILD_DIR);
     let read = match os::files_for(None, workspace, &crate_dir, &build_dir, target)? {
         Built::Files(files) => files,
         Built::Refused(error) => return Err(fail(vec![format!("{target}: {error}")])),
     };
     let mut checked = Vec::new();
-    let mut withheld = Vec::new();
+    let mut incomplete = Vec::new();
     let mut violations = Vec::new();
+    let musl = target.ends_with("-linux-musl");
     // `core::ffi` names C's types only where no file of the crate shadows
     // `core`, a glob import from another file included.
     for file in &read {
         let path = crate_dir.join(file);
         let text = fs::read_to_string(&path).map_err(Error::path_io("read source file", &path))?;
-        match rust_source::tokens(&text) {
-            Ok(tokens) => {
-                if let Some(line) = rust_source::core_shadows(&tokens).first() {
-                    violations.push(format!(
-                        "{}:{line}: an item, import or generic parameter named `core`, under \
-                         which `core::ffi` would not be the core crate's",
-                        file.display()
-                    ));
-                }
-            }
-            Err(error) => violations.push(format!("{}: {error}", file.display())),
+        if let Some(problem) = compiled_source_problem(file, &text) {
+            violations.push(problem);
         }
     }
-    for row in inventory
-        .rows
-        .iter()
-        .filter(|row| to_prove.contains(&row.id))
-    {
-        match prove_row(row, &crate_dir, &read, target, dir)? {
-            Some(Proof::Proved(proved)) => checked.push(proved),
-            Some(Proof::Withheld(why)) => withheld.push(why),
-            Some(Proof::Failed(problem)) => violations.push(problem),
-            None => {}
+    for row in &inventory.rows {
+        let proof = if musl && withheld_on_musl(row) {
+            prove_withheld(row, target, dir)?
+        } else if to_prove.contains(&row.id.as_str()) {
+            prove_row(row, &crate_dir, &read, target, mode, dir)?
+        } else {
+            continue;
+        };
+        match proof {
+            Proof::Proved(proved) => checked.push(proved),
+            Proof::Partial(why) => incomplete.push(format!("partial {why}")),
+            Proof::Withheld(why) => incomplete.push(format!("withheld {why}")),
+            Proof::Failed(problem) => violations.push(problem),
         }
+    }
+    if (musl || mode == Mode::LegacyGlibc228) && incomplete.len() != 1 {
+        violations.push(format!(
+            "{target}: expected one {} result for {}, found {} incomplete results",
+            if musl { "withheld" } else { "partial" },
+            qualified::FDPASS_ROW,
+            incomplete.len()
+        ));
     }
     if !violations.is_empty() {
         return Err(fail(violations));
     }
     let mut report =
         |line: String| writeln!(output, "{line}").map_err(Error::io("report check-abi"));
-    for why in withheld {
-        report(format!(
-            "check-abi: {target}: withheld {why}: MISSING evidence, so the row does not ship on \
-             this target"
-        ))?;
+    for evidence in incomplete {
+        report(format!("check-abi: {target}: {evidence}"))?;
     }
     report(format!(
         "check-abi: {target}: the system's C compiler accepted {}",
@@ -1824,32 +1946,42 @@ fn check_target(
     ))
 }
 
+fn compiled_source_problem(file: &Path, text: &str) -> Option<String> {
+    match rust_source::tokens(text) {
+        Ok(tokens) => rust_source::core_shadows(&tokens)
+            .first()
+            .map(|line| format!("{}:{line}: {CORE}", file.display())),
+        Err(error) => Some(format!("{}: {error}", file.display())),
+    }
+}
+
 /// What the check found for one row.
+#[derive(Debug, PartialEq, Eq)]
 enum Proof {
     /// What the C compiler accepted.
     Proved(String),
-    /// The row and the qualified constants the target's headers do not
-    /// name.
+    /// The legacy lane's omitted assertion, after all others passed.
+    Partial(String),
+    /// The approved musl row whose qualified constant is absent.
     Withheld(String),
     /// Why the row failed.
     Failed(String),
 }
 
-/// Proves one row's declarations on `target`; `None` for a row with no
-/// code.
+/// Proves an implemented row from its compiled declaration files.
 fn prove_row(
-    row: &os::inventory::Row,
+    row: &Row,
     crate_dir: &Path,
     read: &std::collections::BTreeSet<PathBuf>,
     target: &str,
+    mode: Mode,
     dir: &Path,
-) -> Result<Option<Proof>, Error> {
+) -> Result<Proof, Error> {
+    let failed = |problem: String| Ok(Proof::Failed(format!("{}: {problem}", row.id)));
     let Some(code) = row.code.as_ref() else {
-        return Ok(None);
+        return failed("no declarations recorded for the implemented row".to_owned());
     };
-    let model = DataModel::of(target);
-    let failed = |problem: String| Ok(Some(Proof::Failed(format!("{}: {problem}", row.id))));
-    let mut found = match row_declarations(crate_dir, &code.module, read, target)? {
+    let mut found = match read_row_declarations(crate_dir, &code.module, read, target)? {
         Ok(found) => found,
         Err(error) => return failed(error),
     };
@@ -1858,7 +1990,7 @@ fn prove_row(
         .filter(|tail| tail.row == row.id)
         .copied()
         .collect();
-    if let Some(problem) = fact_problem(&row.id, code, &found, crate_dir, read, model, dir)? {
+    if let Some(problem) = fact_problem(&row.id, code, &found, crate_dir, read, target, dir)? {
         return failed(problem);
     }
     let declared: Vec<&str> = code
@@ -1881,48 +2013,106 @@ fn prove_row(
             read_names.join(", ")
         ));
     }
-    match unnamed(
-        &row.id,
-        &code.defines,
-        &code.headers,
-        &code.qualified,
-        model,
-        &identity(target),
-        dir,
-    )? {
-        Ok(absent) if absent.is_empty() => {}
-        Ok(absent) => {
-            return Ok(Some(Proof::Withheld(format!(
-                "{}: its headers do not name {}",
-                row.id,
-                absent.join(", ")
-            ))));
-        }
+    prove_declarations(row, code, found, target, mode, dir)
+}
+
+/// Proves the validated declaration list. Only the legacy socket row may
+/// remove an assertion, and only after its name has been proved absent.
+fn prove_declarations(
+    row: &Row,
+    code: &Code,
+    mut found: Declarations,
+    target: &str,
+    mode: Mode,
+    dir: &Path,
+) -> Result<Proof, Error> {
+    let failed = |problem: String| Ok(Proof::Failed(format!("{}: {problem}", row.id)));
+    if let Err(error) = qualified::named_assertions(code, &found) {
+        return failed(error);
+    }
+    let base = match qualified::baseline(row, code, target, mode) {
+        Ok(base) => base,
         Err(error) => return failed(error),
+    };
+    let absent = match qualified::unnamed(&row.id, &base, &code.qualified, dir)? {
+        Ok(absent) => absent,
+        Err(error) => return failed(error),
+    };
+    let legacy_socket = mode == Mode::LegacyGlibc228 && row.id == qualified::FDPASS_ROW;
+    if legacy_socket {
+        if absent != [qualified::PIDFD] {
+            return failed(format!(
+                "the headers name {}; revisit the glibc 2.28 exception",
+                qualified::PIDFD
+            ));
+        }
+        found.constants.retain(|(name, _)| name != qualified::PIDFD);
+        if found.constants.is_empty()
+            && found.structs.is_empty()
+            && found.functions.is_empty()
+            && found.aliases.is_empty()
+        {
+            return failed("no independent ABI assertion remains".to_owned());
+        }
+    } else if !absent.is_empty() {
+        return failed(format!("MISSING {}", absent.join(", ")));
     }
     let source = match c_source(
         &row.id,
         &code.defines,
-        &code.headers,
+        code.headers_for(target),
         &code.expressions,
         &found,
-        model,
+        DataModel::of(target),
     ) {
         Ok(source) => format!("{source}{}", identity(target)),
         Err(error) => return failed(error),
     };
-    Ok(Some(
-        match compile(&source, &dir.join(format!("{}.c", row.id)))? {
-            Ok(()) => Proof::Proved(format!(
-                "{} ({} structs, {} constants, {} functions)",
-                row.id,
-                found.structs.len(),
-                found.constants.len(),
-                found.functions.len()
-            )),
-            Err(error) => Proof::Failed(format!("{}: {error}", row.id)),
-        },
-    ))
+    if let Err(error) = compile(&source, &dir.join(format!("{}.c", row.id)))? {
+        return failed(error);
+    }
+    if legacy_socket {
+        Ok(Proof::Partial(format!(
+            "{}: MISSING {}",
+            row.id,
+            qualified::PIDFD
+        )))
+    } else {
+        Ok(Proof::Proved(format!(
+            "{} ({} structs, {} constants, {} functions)",
+            row.id,
+            found.structs.len(),
+            found.constants.len(),
+            found.functions.len()
+        )))
+    }
+}
+
+/// Probes the approved musl row's headers without reading Rust
+/// declarations from a module that the target does not compile.
+fn prove_withheld(row: &Row, target: &str, dir: &Path) -> Result<Proof, Error> {
+    let failed = |problem: String| Ok(Proof::Failed(format!("{}: {problem}", row.id)));
+    let Some(code) = row.code.as_ref() else {
+        return failed("no C headers recorded for the withheld row".to_owned());
+    };
+    let base = match qualified::socket_row(row, code)
+        .and_then(|()| qualified::baseline(row, code, target, Mode::Complete))
+    {
+        Ok(base) => base,
+        Err(error) => return failed(error),
+    };
+    match qualified::unnamed(&row.id, &base, &code.qualified, dir)? {
+        Ok(absent) if absent == [qualified::PIDFD] => Ok(Proof::Withheld(format!(
+            "{}: MISSING {}",
+            row.id,
+            qualified::PIDFD
+        ))),
+        Ok(_) => failed(format!(
+            "the headers name {}; revisit withholding",
+            qualified::PIDFD
+        )),
+        Err(error) => failed(error),
+    }
 }
 
 /// Why the row's C facts are not the ones its compiled code needs, if they
@@ -1935,7 +2125,7 @@ fn fact_problem(
     found: &Declarations,
     crate_dir: &Path,
     read: &std::collections::BTreeSet<PathBuf>,
-    model: DataModel,
+    target: &str,
     dir: &Path,
 ) -> Result<Option<String>, Error> {
     // The facts the row must assert come from its compiled code: every C
@@ -1944,8 +2134,8 @@ fn fact_problem(
     let macros = match header_macros(
         row,
         &code.defines,
-        &code.headers,
-        model,
+        code.headers_for(target),
+        DataModel::of(target),
         &dir.join(format!("{row}-macros.c")),
     )? {
         Ok(macros) => macros,

@@ -1,0 +1,71 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Findings that are not secrets. Each line is one gitleaks fingerprint.
+# 311834a7: the "key" fields of Project Wycheproof's published HMAC-SHA-256
+# test vectors (tests/conformance/wycheproof-hmac-sha256/, unmodified, digest
+# pinned in its SOURCE.md). Public test data, matched by generic-api-key.
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:35
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:46
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:57
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:68
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:79
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:90
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:101
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:112
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:123
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:134
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:145
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:156
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:167
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:178
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:189
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:200
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:211
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:222
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:233
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:244
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:255
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:266
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:277
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:288
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:299
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:310
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:321
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:937
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:948
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:959
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:970
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:981
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:992
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1003
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1014
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1025
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1036
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1047
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1058
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1069
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1080
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1091
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1102
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1113
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1124
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1135
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1146
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1157
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1168
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1179
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1190
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1201
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1212
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1223
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1850
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1861
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1883
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1905
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1927
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1938
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1949
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1971
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1982
+311834a7cc8a4cd95bd6f678eaf0e1d834124095:crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/hmac_sha256_test.json:generic-api-key:1993

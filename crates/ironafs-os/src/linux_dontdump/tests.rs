@@ -11,7 +11,7 @@
 use std::cell::Cell;
 use std::io;
 
-use super::{BLOCK, SecretBuffer, exclude_with};
+use super::{BLOCK, SecretBuffer, dont_dump, exclude_with};
 use crate::dump::DumpError;
 
 #[cfg(not(miri))]
@@ -43,6 +43,17 @@ fn exclude_with_advises_the_whole_64_kib_aligned_allocation() {
     assert_eq!(length, 64 * 1024);
     assert_eq!(address, buffer.as_slice().as_ptr().addr());
     assert_eq!(SecretBuffer::SIZE, BLOCK);
+}
+
+#[test]
+fn dont_dump_refuses_a_range_other_than_one_block_before_the_call() {
+    let mut short = vec![0_u8; 4096];
+    let error = dont_dump(&mut short).unwrap_err();
+    assert_eq!(error.raw_os_error(), None);
+    assert_eq!(
+        error.to_string(),
+        "a dont-dump range other than one 64 KiB block"
+    );
 }
 
 #[test]

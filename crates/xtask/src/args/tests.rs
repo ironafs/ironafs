@@ -110,12 +110,28 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
             Task::CheckFuzzDeny { self_test: true },
         ),
         (
+            &["check-fuzz-manifest"][..],
+            Task::CheckFuzzManifest { self_test: false },
+        ),
+        (
+            &["check-fuzz-manifest", "--self-test"][..],
+            Task::CheckFuzzManifest { self_test: true },
+        ),
+        (
             &["check-grants"][..],
             Task::CheckGrants { self_test: false },
         ),
         (
             &["check-grants", "--self-test"][..],
             Task::CheckGrants { self_test: true },
+        ),
+        (
+            &["check-length"][..],
+            Task::CheckLength { self_test: false },
+        ),
+        (
+            &["check-length", "--self-test"][..],
+            Task::CheckLength { self_test: true },
         ),
         (&["check-bans"][..], Task::CheckBans { self_test: false }),
         (
@@ -142,6 +158,10 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
     ] {
         assert_eq!(parse(args.iter().map(OsString::from)), Ok(task));
     }
+}
+
+#[test]
+fn parse_rejects_extra_rule_check_arguments() {
     for (args, error) in [
         (
             &["check-deps", "--force"][..],
@@ -154,6 +174,18 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
         (
             &["check-fuzz-deny", "--all"][..],
             UsageError::UnexpectedArgument("--all".into()),
+        ),
+        (
+            &["check-fuzz-manifest", "--all"][..],
+            UsageError::UnexpectedArgument("--all".into()),
+        ),
+        (
+            &["check-length", "--all"][..],
+            UsageError::UnexpectedArgument("--all".into()),
+        ),
+        (
+            &["check-length", "--self-test", "extra"][..],
+            UsageError::UnexpectedArgument("extra".into()),
         ),
         (
             &["check-bans", "--all"][..],
@@ -180,6 +212,7 @@ fn parse_routes_check_abi_with_and_without_a_target() {
             Task::CheckAbi {
                 self_test: false,
                 target: None,
+                mode: super::Mode::Complete,
             },
         ),
         (
@@ -187,6 +220,7 @@ fn parse_routes_check_abi_with_and_without_a_target() {
             Task::CheckAbi {
                 self_test: true,
                 target: None,
+                mode: super::Mode::Complete,
             },
         ),
         (
@@ -194,6 +228,7 @@ fn parse_routes_check_abi_with_and_without_a_target() {
             Task::CheckAbi {
                 self_test: false,
                 target: Some("aarch64-unknown-linux-musl".into()),
+                mode: super::Mode::Complete,
             },
         ),
         (&["check-wipe"][..], Task::CheckWipe { self_test: false }),
@@ -212,6 +247,71 @@ fn parse_routes_check_abi_with_and_without_a_target() {
         ),
     ] {
         assert_eq!(parse(args.iter().map(OsString::from)), Err(error));
+    }
+}
+
+#[test]
+fn parse_routes_legacy_abi_only_with_an_explicit_gnu_target() {
+    for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
+        for args in [
+            ["check-abi", "--target", target, "--legacy-glibc-2-28"],
+            ["check-abi", "--legacy-glibc-2-28", "--target", target],
+        ] {
+            assert!(
+                matches!(
+                    parse(args.into_iter().map(OsString::from)),
+                    Ok(Task::CheckAbi { self_test: false, target: Some(ref found), mode: super::Mode::LegacyGlibc228 })
+                        if found == target
+                ),
+                "{args:?}"
+            );
+        }
+    }
+    for (args, error) in [
+        (
+            &["check-abi", "--legacy-glibc-2-28"][..],
+            UsageError::MissingTarget,
+        ),
+        (
+            &["check-abi", "--self-test", "--legacy-glibc-2-28"][..],
+            UsageError::UnexpectedArgument("--legacy-glibc-2-28".into()),
+        ),
+        (
+            &[
+                "check-abi",
+                "--target",
+                "x86_64-unknown-linux-musl",
+                "--legacy-glibc-2-28",
+            ][..],
+            UsageError::UnexpectedArgument("x86_64-unknown-linux-musl".into()),
+        ),
+        (
+            &[
+                "check-abi",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--legacy-glibc-2-28",
+                "--target",
+                "aarch64-unknown-linux-gnu",
+            ][..],
+            UsageError::UnexpectedArgument("--target".into()),
+        ),
+        (
+            &[
+                "check-abi",
+                "--legacy-glibc-2-28",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--legacy-glibc-2-28",
+            ][..],
+            UsageError::UnexpectedArgument("--legacy-glibc-2-28".into()),
+        ),
+    ] {
+        assert_eq!(
+            parse(args.iter().map(OsString::from)),
+            Err(error),
+            "{args:?}"
+        );
     }
 }
 
@@ -246,4 +346,139 @@ fn usage_names_the_cell_command() {
 
     assert_eq!(usage.lines().next(), Some("missing cell subcommand"));
     assert!(usage.ends_with(" | cell pin"));
+}
+
+#[test]
+fn parse_workflow_lint_requires_both_tools_and_only_allows_self_test() {
+    for self_test in [false, true] {
+        let mut args = vec!["lint-workflows", "bin/actionlint", "bin/shellcheck"];
+        if self_test {
+            args.push("--self-test");
+        }
+        assert_eq!(
+            parse(args.into_iter().map(OsString::from)),
+            Ok(Task::LintWorkflows {
+                actionlint: "bin/actionlint".into(),
+                shellcheck: "bin/shellcheck".into(),
+                self_test,
+            })
+        );
+    }
+    for args in [
+        &["lint-workflows"][..],
+        &["lint-workflows", "actionlint"],
+        &["lint-workflows", "actionlint", ""],
+        &["lint-workflows", "actionlint", "--self-test"],
+    ] {
+        assert_eq!(
+            parse(args.iter().map(OsString::from)),
+            Err(UsageError::MissingWorkflowTool)
+        );
+    }
+    assert_eq!(
+        parse(
+            ["lint-workflows", "actionlint", "shellcheck", "--ignore"]
+                .into_iter()
+                .map(OsString::from)
+        ),
+        Err(UsageError::UnexpectedArgument("--ignore".into()))
+    );
+}
+
+#[test]
+fn parse_routes_workflow_modes_and_rejects_mixed_options() {
+    use crate::workflows::Mode;
+
+    for (arguments, expected) in [
+        (
+            &["check-workflows"][..],
+            Ok(Task::CheckWorkflows(Mode::Inspect)),
+        ),
+        (
+            &["check-workflows", "--self-test"][..],
+            Ok(Task::CheckWorkflows(Mode::SelfTest)),
+        ),
+        (
+            &["check-workflows", "--manifest", "input.json"][..],
+            Ok(Task::CheckWorkflows(Mode::Admit("input.json".into()))),
+        ),
+        (
+            &["check-workflows", "--manifest"][..],
+            Err(UsageError::MissingWorkflowManifest),
+        ),
+        (
+            &["check-workflows", "--self-test", "--manifest"][..],
+            Err(UsageError::UnexpectedArgument("--manifest".into())),
+        ),
+    ] {
+        assert_eq!(parse(arguments.iter().map(OsString::from)), expected);
+    }
+}
+
+#[test]
+fn parse_reuse_report_pins_both_ends_or_selects_the_worktree() {
+    use crate::reuse_report::Mode;
+    for (args, mode) in [
+        (&["a..b"][..], Mode::Range("a".into(), "b".into())),
+        (
+            &["--require", "abc1234", "deadbeef"][..],
+            Mode::Require("abc1234".into(), "deadbeef".into()),
+        ),
+        (
+            &["--worktree", "origin/main"][..],
+            Mode::Worktree("origin/main".into()),
+        ),
+        (&["--worktree"][..], Mode::Worktree("HEAD".into())),
+        (&["--self-test"][..], Mode::SelfTest),
+    ] {
+        assert_eq!(
+            parse(
+                std::iter::once("reuse-report")
+                    .chain(args.iter().copied())
+                    .map(OsString::from)
+            ),
+            Ok(Task::ReuseReport(mode))
+        );
+    }
+}
+
+#[test]
+fn parse_reuse_report_rejects_ambiguous_ranges_and_extra_options() {
+    for (args, error) in [
+        (&["--require"][..], UsageError::MissingRange),
+        (&["--require", "base"][..], UsageError::MissingRange),
+        (
+            &["--require", "base", "--bad"][..],
+            UsageError::UnexpectedArgument("--bad".into()),
+        ),
+        (
+            &["--require", "base", "head", "record.md"][..],
+            UsageError::UnexpectedArgument("record.md".into()),
+        ),
+    ] {
+        assert_eq!(
+            parse(
+                std::iter::once("reuse-report")
+                    .chain(args.iter().copied())
+                    .map(OsString::from)
+            ),
+            Err(error)
+        );
+    }
+    for bad in ["a", "..b", "a..", "a...b", "a..b..c", "--bad..b"] {
+        assert_eq!(
+            parse(["reuse-report", bad].into_iter().map(OsString::from)),
+            Err(UsageError::UnexpectedArgument(bad.into()))
+        );
+    }
+    for option in ["--self-test", "--worktree", "a..b"] {
+        assert_eq!(
+            parse(
+                ["reuse-report", option, "--extra"]
+                    .into_iter()
+                    .map(OsString::from)
+            ),
+            Err(UsageError::UnexpectedArgument("--extra".into()))
+        );
+    }
 }

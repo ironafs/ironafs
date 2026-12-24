@@ -1,0 +1,27 @@
+RFC 4231 test vector values
+
+The publisher's statement, as published in RFC 4231:
+
+   Copyright (C) The Internet Society (2005).
+
+   This document is subject to the rights, licenses and restrictions
+   contained in BCP 78, and except as set forth therein, the authors
+   retain all their rights.
+
+The controller read the RFC Editor's text on 2026-12-21 at 10:01 UTC.
+https://www.rfc-editor.org/rfc/rfc4231.txt
+
+The controller read the RFC Editor's errata listing on 2026-12-21 at
+10:02 UTC.
+https://errata.rfc-editor.org/search/?rfc_number=4231
+
+Verdict: UNVERIFIED. The intake found no licence statement that reaches
+the extracted values. This record preserves the terms found and the
+owner's admission decision.
+
+The owner decided on #77 on 2026-11-22 to carry RFC 4231 values in
+IronAFS's own fixture format with a citation to the RFC. The owner
+reaffirmed the terms decision on 2026-12-21 and approved P5 that day.
+P5 permits one test-only data child with integration integrity checks
+and unit computation tests on the same revision.
+https://github.com/ironafs/ironafs/issues/77

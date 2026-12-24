@@ -30,7 +30,31 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 ironafs-config = { path = "../crates/ironafs-config", version = "=0.0.0" }
+ironafs-crypto = { path = "../crates/ironafs-crypto", version = "=0.0.0" }
+ironafs-fuse = { path = "../crates/ironafs-fuse", version = "=0.0.0" }
+ironafs-vfs = { path = "../crates/ironafs-vfs", version = "=0.0.0" }
 ironafs-xdr = { path = "../crates/ironafs-xdr", version = "=0.0.0" }
+
+[[bin]]
+name = "ironafs-config_cell_name"
+path = "fuzz_targets/ironafs-config_cell_name.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-config_local"
+path = "fuzz_targets/ironafs-config_local.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-config_policy_source"
+path = "fuzz_targets/ironafs-config_policy_source.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "ironafs-config_syntax"
@@ -40,8 +64,36 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ironafs-crypto_sha256_split"
+path = "fuzz_targets/ironafs-crypto_sha256_split.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-fuse_codec"
+path = "fuzz_targets/ironafs-fuse_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-os_clock"
+path = "fuzz_targets/ironafs-os_clock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ironafs-os_fdpass"
 path = "fuzz_targets/ironafs-os_fdpass.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-os_peercred"
+path = "fuzz_targets/ironafs-os_peercred.rs"
 test = false
 doc = false
 bench = false
@@ -56,6 +108,20 @@ bench = false
 [[bin]]
 name = "ironafs-os_sender"
 path = "fuzz_targets/ironafs-os_sender.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-os_statvfs"
+path = "fuzz_targets/ironafs-os_statvfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-vfs_name_linux"
+path = "fuzz_targets/ironafs-vfs_name_linux.rs"
 test = false
 doc = false
 bench = false

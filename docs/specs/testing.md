@@ -35,7 +35,17 @@ ADR 0004, C3 (**Working**), points 2 and 6:
 > 6. One deterministic simulator drives points 1 to 3 through the injected
 >    interfaces. It is a deliverable of M2a (O45).
 
-ADR 0004, C4 (**Working**), point 7, its third sentence:
+ADR 0004, C4 (**Working**), point 3, the first sentence of its
+`ironafs-disk` paragraph; point 4, its fifth item; point 7, its third
+sentence:
+
+> `ironafs-disk` is the one home of the Cargo feature `fault`.
+
+> - no shipped crate reaches `ironafs-sim` or `ironafs-test-support`
+>   through normal or build dependencies, directly or through other
+>   crates. This rule does not follow development-only edges; the
+>   rules that forbid a declaration of any kind still apply (the
+>   gate-only phase, point 3; the next rule; ADR 0005, point 1.4);
 
 > The simulator is a test-only workspace crate, `ironafs-sim`, which is
 > never shipped.
@@ -108,8 +118,7 @@ stated where it applies:
 
 1. Pure crates are `#![no_std]` with `alloc`. Their unit tests in `src/`
    name only `core` and `alloc`; tests that need `std` live in `tests/it/`
-   (5.1, point 1). The decision is being written into C4, point 1, by an
-   amendment (issue #53); this page follows the decision now.
+   (5.1, point 1). ADR 0004, C4, point 1, states the pure-crate rule.
 2. Pure-crate unit tests may use `ironafs-test-support`'s `Property` and
    `Source`; its other helpers only from `tests/it/` (5.1, point 2).
 3. The mutation tool is cargo-mutants, pinned (5.4, point 4).
@@ -318,11 +327,38 @@ item that does not apply says why in one line. Ids are stable.
   input, re-encoding gives the input (D3); on error, the offset is
   within the input; and the decoder's memory accounting, where its
   specification defines one, stays within the message's budget for every
-  input, accepted or not. The
-  target's maximum input length, which the engine takes as an option
-  `[E44: CONFIRMED]`, is the message cap plus one, and its
-  tracked seeds include inputs at the cap and at the cap plus one, so the
-  engine starts at the boundary instead of having to find it.
+  input, accepted or not. For a property target, assert the property's
+  invariants, no panic, and the same result for the same input. The
+  engine takes its maximum input length as an option `[E44: CONFIRMED]`.
+  Each target declares exactly one input-length bound in
+  `fuzz/decoders.tsv` (10.6), of one of two kinds:
+  - `cap N`: track seeds of N and N+1 bytes and set `-max_len=N+1`. N
+    is the decoder's input cap, a documented FUSE harness budget for
+    fuzz inputs only, the cap on the bounded foreign-result fixture
+    for fdpass (#250), or a property target's input budget, stated in
+    its row's reason.
+  - `fixed_width N`: for a fixed-width owned fixture, track a seed of
+    N bytes and set `-max_len=N`.
+
+  The `target` row takes at most one `malloc_limit_mb` suffix. The two
+  forms use literal tabs between fields.
+
+  ```text
+  target	<name>	<bound-kind>	<N>
+  target	<name>	<bound-kind>	<N>	malloc_limit_mb	<M>	<reason>
+  ```
+
+  `M` is the allocation threshold in MiB, written in ASCII decimal digits
+  only. It ranges from 1 to 2,147,483,647 inclusive because the registered
+  page leaves the option's type unspecified and this range keeps `M` within
+  a signed 32-bit integer `[OWN]`. Omitting the suffix uses the engine
+  default. Zero is invalid because it tells libFuzzer to use the RSS limit
+  as its allocation threshold `[E44: CONFIRMED]`. The reason occupies one
+  nonempty field with no leading or trailing whitespace. Review checks that
+  it explains the value from the target's expected largest allocation or
+  memory budget. The threshold applies to a single allocation
+  `[E44: CONFIRMED]`. The input-length bound and the decoder's
+  memory-accounting assertion keep their own rules.
 - **D10 Stack:** the largest valid input decodes on a thread with the
   small stack its specification names.
 
@@ -610,10 +646,10 @@ Everything in 5.2.1, plus:
    the [README](README.md) sets out ("Test vectors and fuzz targets")
    `[T3: owner's decision 8]`. rxkad's cipher has no published corpus; its
    vectors come from its specification and from observed exchanges.
-6. **Fuzz seed replay.** Every pull request runs each fuzz target's
-   tracked seeds through the target's assertions as an ordinary test,
-   without the engine, so the targets stay building and their seeds stay
-   passing on the stable toolchain.
+   For RFC 4231 cases 1–7, use the split between the file integrity
+   integration test and the private computation unit tests on the same
+   revision, under the [README's RFC 4231 exception](README.md#published-conformance-corpora).
+6. **Fuzz seed replay.** Every pull request runs each fuzz target's tracked seeds through the target's assertions as ordinary tests on the stable toolchain, without the fuzzing engine. The pull request also runs each tracked seed once through its fuzz binary under sanitizers, as specified in 5.5, point 5.
 7. **The regression corpus.** Every bug fix adds its minimal reproducer in
    one of the forms of 5.1, point 5, shown red before the fix. Its name
    says what it checks, not which issue found it. It runs on every pull
@@ -858,7 +894,7 @@ by nature.
 
 | Tier | Trigger | What runs | Budget | Venue |
 |---|---|---|---|---|
-| Pull request | every push to a pull request, and `main` | build; Clippy for Linux, macOS and Windows targets; nextest (unit, integration, generated, regression, fuzz seed replay); doc-tests; native build and tests on each operating system whose `cfg` code exists (rule 15); the layer smoke once the layer exists; the inventory ratchet; simulator scenarios on fixed seeds; counted benchmarks; every `xtask` check and its `--self-test`; the pure crates' build against `core` and `alloc` only, and the check of their `src/` files (5.1, point 1); the pull-request workflow check (point 11); mutation testing over the diff (report only); freshness (advisory) | property tests 256 cases each; simulator 8 fixed seeds per applicable (scenario, topology, profile), 256 per race scenario; D5 per 5.2.1; each job under 20 minutes of wall time | GitHub-hosted runners only (O49, point 3) |
+| Pull request | every push to a pull request, and `main` | build; Clippy for Linux, macOS and Windows targets; nextest (unit, integration, generated, regression, fuzz seed replay); one pass of each fuzz target's tracked seeds through its sanitizer-enabled fuzz binary (5.5, point 5); doc-tests; native build and tests on each operating system whose `cfg` code exists (rule 15); the layer smoke once the layer exists; the inventory ratchet; simulator scenarios on fixed seeds; counted benchmarks; every `xtask` check and its `--self-test`; the pure crates' build against `core` and `alloc` only, and the check of their `src/` files (5.1, point 1); the pull-request workflow check (point 11); mutation testing over the diff (report only); freshness (advisory) | property tests 256 cases each; simulator 8 fixed seeds per applicable (scenario, topology, profile), 256 per race scenario; D5 per 5.2.1; each job under 20 minutes of wall time | GitHub-hosted runners only (O49, point 3) |
 | Nightly | schedule | property tests with a fresh seed; fresh simulator seeds; event-sequence fuzzing; each fuzz target for its stated time; mutation testing, sharded; the coverage report; cross-target replay comparison; timed benchmarks once fixed hardware exists | property tests 25,600 cases each; simulator 64 fresh seeds per applicable (scenario, topology, profile); fuzzing 10 minutes per target; every D5 prefix | hosted Linux runners; timed benchmarks on the fixed machine (O49, point 2) |
 | Weekly | schedule | each fuzz target for its longer time, from its tracked seeds (point 6); the interoperability harness with every fault case of O48, point 2 | fuzzing 60 minutes per target | hosted Linux runners with the test cell (L40) |
 | Phase gate and pre-release | each phase gate, and before a release candidate | the per-OS acceptance cases and the layer gates (L13, L22, L41); the interoperability matrix; the compatibility corpora on every supported version; a soak against the simulator and the real cell; the inventory, coverage and mutation reports and the seam and ban census (point 10); freshness (required) | as the gate's manifest lists; the soak 24 hours | to M3: hosted Linux runners with the containerised cell (O48, point 1) and a Linux guest (L40, point 2), and disposable Windows guests for the SMB spike. From M4: the private CI repository's isolated runners at reviewed revisions (O49, point 4), disposable guests, and labs (O49, point 5) |
@@ -931,15 +967,46 @@ by nature.
    replacing any run already waiting; without a group, runs overlap
    `[E46: CONFIRMED]`. A replaced run never ran, so it is not a complete
    run for the freshness check (point 3).
-5. **Fuzzing.** The engine runs only in scheduled jobs, time-boxed per
-   target through its total-time option `[E44: CONFIRMED]`; pull requests replay the tracked seeds (5.3, point 6). Each
-   target runs as its own invocation, so one target's crash never skips
-   the rest; each is recorded as ran, crashed or not run. A check matches
-   registered targets, fuzz binaries, tracked seed directories and run
-   lines one to one, each line with its time and input-length bounds, and
-   checks that a job's fuzzing time plus a build reserve fits its timeout.
-   When a tier cannot run every target, targets rotate, each with a
-   maximum age; one past its age fails the freshness check.
+5. **Fuzzing.** In addition to stable replay (5.3, point 6), every pull
+   request runs the tracked seeds once through each sanitizer-enabled fuzz
+   binary. Before invoking the engine, replay refuses a seed whose original
+   length exceeds the engine limit derived from the target's input-length
+   bound (D9). For a target with a `malloc_limit_mb` suffix, replay adds
+   exactly one `-malloc_limit_mb=M` using the registered value. For a target
+   without the suffix, replay omits the option. A pass requires a successful
+   exit and evidence that every seed ran. If a successful exit lacks that
+   evidence, replay reports the target and a seed the engine did not report
+   running. On an engine failure, replay reports the target and the failing
+   seed's digest when it can identify the seed. It withholds the engine
+   output (O30).
+
+   `check-fuzz-manifest` reconciles the decoders, properties, crate and OS-site
+   classifications, and per-target input-length bounds in
+   `fuzz/decoders.tsv` with registered targets, fuzz binaries and tracked
+   seed directories. Every declared decoder pairs with a target. Every
+   registered target pairs with one decoder, site or property row, one binary
+   and one nonempty seed directory, and has one `target` row with exactly one
+   input-length bound. The checker validates the complete optional suffix
+   through the shared registry parser. The parser uses the same
+   duplicate-key check for both forms of
+   the row and refuses an unknown suffix key with its own line-specific
+   diagnostic. Every `none` or `tooling` classification carries its reason.
+   Review accounts for added, changed and removed decoders against
+   `fuzz/decoders.tsv` before merge.
+
+   Time-boxed mutation runs only in scheduled jobs, using the engine's
+   total-time option per target `[E44: CONFIRMED]`. Each scheduled target
+   runs as its own invocation, so one target's crash never skips the rest.
+   Each invocation is recorded as ran, crashed or not run. The scheduled
+   runner (#75) reads the same optional allocation limit from the registry
+   and applies it as in replay.
+   The scheduled-run check (10.6) matches run lines to `fuzz/decoders.tsv`
+   targets one to one per tier or rotation cycle. It checks that each line
+   has a time and input-length bound and fails on a missing, different or
+   unexpected allocation limit. It also checks that every scheduled job's
+   actual fuzzing slice plus a build reserve fits its timeout. When a tier
+   cannot run every target, targets rotate, each with a maximum age. One
+   past its age fails the freshness check.
 6. **The fuzz corpus.** Until the private CI repository exists, every
    scheduled fuzz run, nightly and weekly, starts from the target's
    tracked seeds, and the working corpus it builds ends with its runner:
@@ -959,9 +1026,16 @@ by nature.
    long campaign builds; that cost is accepted until a private place to
    keep it exists, because a carried corpus on hosted runners is readable
    by pull requests]`.
-7. **Third-party test servers** (O48, point 1) are pinned by image digest,
-   and the `xtask` command re-verifies the digest at every start, so a
-   replaced or poisoned image fails closed.
+7. **Third-party test servers** (O48, point 1) run from an image built in
+   the same run. Its base image is pinned by digest and pulled and started
+   only by that digest, which the container engine enforces. Every package
+   it adds is pinned by version and SHA-256. The `xtask` command checks the
+   package hashes before installing, checks the installed packages in the
+   committed image, and starts servers only by the image id that this run's
+   commit returned. The image is never kept, pushed, cached or used by
+   another run, and the command refuses a machine that is not marked as
+   single-use. A replaced base image or package therefore fails closed. A
+   pinned package that misbehaves while installing is not detected.
 8. **Build caches.** Warnings are denied in CI through Cargo's
    `CARGO_BUILD_WARNINGS=deny` (rule 6), never through compiler flags
    (`RUSTFLAGS`) added only in CI, so CI builds what a developer builds;
@@ -1118,15 +1192,16 @@ arithmetic, which D7 tests.
 
 | Quoted decision | Kept by | What fails if it is broken |
 |---|---|---|
-| Constraint 4 | 5.2.1, D2, D4, D5, D9; 5.3, point 2 | the reject corpus; the fuzz target's assertions; a decoder with no fuzz target (a check lists decoders and targets) |
+| Constraint 4 | 5.2.1, D2, D4, D5, D9; 5.3, point 2; `check-fuzz-manifest` | The reject corpus and the fuzz target's assertions fail on violations. `check-fuzz-manifest` lists the declared decoders and targets and fails on a declared decoder without its pair. |
 | C3, point 2 | 5.2.2, M1 to M4 | a planted divergence in a cache type, caught by M1 or M3; the transition-coverage check on an uncovered pair |
 | C3, point 6; O45, point 3 | 5.3, point 3; 5.4, points 1 and 8 | an uncaught invariant mutation switch; a case-manifest entry at count zero; the two-process replay test |
-| C4, point 7 | `check-deps`; 8, point 2 | a shipped crate depending on `ironafs-sim` or `ironafs-test-support` |
+| C4, point 4 | `check-deps` | a shipped crate reaching `ironafs-sim` or `ironafs-test-support` through normal or build dependencies, directly or through other crates (a development dependency is outside this rule) |
+| C4, point 7 | `check-deps`, by C4, point 4's rule on test-only crates; separately, 8, point 2's check over each shipped binary's release build, which proves its test-only switches absent and says nothing of the simulator's other code | a shipped crate reaching `ironafs-sim` through normal or build dependencies; a test-only switch in a shipped binary's release build |
 | O22; O46, points 1 and 3 | 5.2.8, N1 to N3 | the refusal-coverage check; an unmapped point, or a missing or failed gate result, keeps the mode out |
-| O45, point 6 | 5.3, point 3; 5.5, point 5 | the event-sequence fuzz target is a registered fuzz target, so its missing run line fails the fuzz manifest check |
+| O45, point 6 | 5.3, point 3; 5.5, point 5 | the event-sequence fuzz target is a registered fuzz target, so its missing run line fails the scheduled-run check (10.6) |
 | O47, point 1 | 5.2.2, M1; 5.2.4, C2 | a planted divergence between client and model |
 | O47, point 2 | 5.4, points 2 and 9 | a property whose required label is under its minimum; the generator's known-answer test |
-| O47, point 3 | 5.2.1, D9; 5.5, point 5 | the fuzz manifest check on a decoder or target without its pair |
+| O47, point 3 | 5.2.1, D9; 5.5, point 5; `check-fuzz-manifest`; controller and non-author consistency reviewer comparison against `fuzz/decoders.tsv` | `check-fuzz-manifest` fails on a declared decoder without its pair or a registered target without its pair. For every pull request that changes a production input boundary, a foreign-output site, a governing fuzz contract, or the registry, the controller and the non-author consistency reviewer compare the affected production source and governing specifications and ADRs with `fuzz/decoders.tsv`. Before merge they account for every added, changed, and removed decoder. |
 | O48, point 5 | 5.2.5, L3 and L4 | a gate result with no venue named is missing evidence |
 | O49, point 1 | 5.6, point 1 | a planted skip of work changes a count |
 | O49, points 2 and 3 | 5.5 table and point 11; 5.6, points 3 and 5 | point 3: the pull-request workflow check, on a runner label not in the hosted list or a timed benchmark in a pull-request workflow. Point 2: no check yet, since timed benchmarks run by hand until fixed hardware exists (owner's decision 7); a gap, tracked in #38, whose check comes with that hardware (section 11) |
@@ -1186,7 +1261,8 @@ build each part (10.6). Each has its paired passing case.
 - `unclassified_failure_is_restricted`,
   `listed_test_panic_without_record_is_restricted`;
 - `fault_feature_absent_in_shipped_build`;
-- `server_image_digest_mismatch_fails`;
+- `server_package_hash_mismatch_fails`,
+  `server_from_other_image_id_fails`;
 - the `--self-test` of every new `xtask` command.
 
 ### 10.1 Golden vectors
@@ -1229,18 +1305,28 @@ How each step of the procedure is checked:
 
 ### 10.6 Gaps
 
-Every test of section 10 is written by the issue that builds its part, and
-none is written yet: the inventory ratchet (#72); mutation testing and the
-planted-defect probe (#73); coverage (#74); the scheduled workflows, the
-freshness check, the runner and the reporter (#75); the flaky-test rule
-and the retries check (#76); the fuzz crate and its manifest check (#45);
-the simulator (#79, #96); the timed-benchmark harness (#38); and, in
-issues not yet filed, the seam conformance bodies (for the seams of #71
-and #99), the pure-crate source check and the pull-request workflow
-check (additions to closed issues #46 and #1), the refusal-coverage
-check, the differential listing check, the release-build check of the
-fault feature, and the seam and ban census. Each issue not yet filed is
-named here by its number when it is filed.
+Every test of section 10 is written by the issue that builds its part.
+The status of each part is listed below.
+
+| Part | Implemented | Remaining |
+|---|---|---|
+| Inventory ratchet | — | Ratchet and its acceptance tests (#72). |
+| Mutation testing and planted-defect probe | — | Mutation testing and the planted-defect probe (#73). |
+| Coverage | — | Coverage checks and reports (#74). |
+| Scheduled testing | — | Scheduled workflows (including scheduled fuzzing), freshness check, runner and reporter (#75). #75 also adds the scheduled-run manifest check and its missing-run-line and timeout-budget tests. |
+| Flaky-test rule and retries check | [Coding standards rule 15](../coding-standards.md) forbids retries and the [Nextest profiles](../../.config/nextest.toml) set retries to zero. | Flaky-test rule amendment and automated retries check (#76). |
+| Fuzz crate and registry | The [fuzz crate](../../fuzz/Cargo.toml) landed as part of #45. Stable nextest replay and sanitizer replay with [`xtask fuzz`](../../crates/xtask/src/fuzz.rs) are in place. The [registry](../../fuzz/decoders.tsv) declares each crate's classification, each decoder and OS site with its target, and each target's one input-length bound. [`check-fuzz-manifest`](../../crates/xtask/src/fuzz/manifest.rs) reconciles it with the workspace, the targets, the seeds, the site list and ADR 0008's appendix, and prints the census. Sanitizer replay checks the original seed lengths and sets `-max_len` from each target's registered bound. A target without a bound fails before replay. These checks run independently of scheduled run lines (#45). | D9 and 5.5, point 5 specify the optional allocation limit, its validation and its use in replay. #435 validates the suffix and forwards the flag, and its [review record](../reviews/2026-12-15-435-fuzz-malloc-limit.md#o30-evidence-for-explicit-file-enforcement) measured enforcement in explicit-file replay on the pinned Linux x64 and Arm64 sanitizer builds. #75 adds scheduled run lines, their manifest check and timeout budgets, reads the same registered limit for scheduled runs and checks for a missing, different or unexpected limit. |
+| Simulator | — | Simulator (#79, #96). |
+| Timed-benchmark harness | The [injected-clock timing module](../../crates/ironafs-test-support/src/timing.rs) landed in #155. | Harness, including warm-up, iterations, statistics and JSON Lines records (#38). |
+| Pure-crate test-support source check | The [source check](../../crates/xtask/src/pure.rs) and its [self-test](../../crates/xtask/src/pure/self_test.rs) landed in #155, an addition to #46. | — |
+| Pull-request workflow check | — | Check that every workflow triggered by a pull request uses hosted runner labels and runs no timed benchmark (#155, an addition to #1). |
+| Seam conformance bodies | — | Conformance bodies for the seams of #71 and #99, fault runs and the fault feature (#156). |
+| Refusal-coverage check | — | Refusal-coverage check. No supplier has been filed. |
+| Differential listing check | — | Differential listing check. No supplier has been filed. |
+| Release-build check of the fault feature | — | Prove the fault entry points absent from shipped release builds (#238). |
+| Seam and ban census | The [early census](../../crates/xtask/src/seams/census.rs) lists written seam declarations and implementations (#156). [`check-bans`](../../crates/xtask/src/bans.rs) verifies the planted calls for the bans. | Full phase-gate census of seams and bans, including seam callers, conformance and fault evidence and the ban-to-plant inventory (5.5, point 10). No supplier has been filed for the full census. |
+
+Each issue not yet filed is named here by its number when it is filed.
 
 ## 11. Revisit if
 
@@ -1252,7 +1338,12 @@ From the working decisions this page rests on:
 - **C4:** "a boundary below forces a dependency that point 4 forbids, the
   first implementation of a crate shows it has no content of its own, or
   no log sink outside Linux still needs a site in `ironafs-os` (then the
-  safe log transport could live in a crate without `unsafe`)."
+  safe log transport could live in a crate without `unsafe`). For
+  `ironafs-disk` (point 3), also revisit if: a second production driver
+  needs fault or crash-point entry points (then a fault-provider crate
+  shared by the drivers is reconsidered), the `Disk` driver needs an edge
+  point 3 does not list, or #99 closes with the crate still in its
+  gate-only phase."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour
   costs more than the tests return."

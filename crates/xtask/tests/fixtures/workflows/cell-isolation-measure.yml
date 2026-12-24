@@ -1,0 +1,111 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Cell first-push measurement
+
+on:
+  push:
+    branches: [m2a-269-cell-trust]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/m2a-269-cell-trust'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare and measure the native base
+        id: measure
+        shell: bash
+        run: |
+          umask 077
+          stage="$HOME/ironafs-cell-first-push"
+          capture="$GITHUB_WORKSPACE/cell-first-push-evidence.txt"
+          if ! mkdir -m 0700 -- "$stage" 2>/dev/null; then
+            printf 'first-push diagnostic: private job directory unavailable\n'
+            exit 1
+          fi
+          printf 'owned=yes\n' >> "$GITHUB_OUTPUT"
+          if [[ -e "$capture" || -L "$capture" ]]; then
+            printf 'first-push diagnostic: capture path already exists\n'
+            exit 1
+          fi
+          provision() {
+            if ! command -v getfacl >/dev/null; then
+              sudo apt-get update || return 1
+              sudo apt-get install --no-install-recommends -y acl || return 1
+            fi
+            rustup toolchain install --profile minimal --no-self-update --no-update
+          }
+          if ! provision > "$stage/provision.log" 2>&1; then
+            printf 'first-push diagnostic: venue provisioning failed\n'
+            exit 1
+          fi
+          printf 'capture=yes\n' >> "$GITHUB_OUTPUT"
+          IRONAFS_CELL_MEASUREMENT_VENUE='${{ matrix.runner }}' \
+            env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+            cargo test --locked -p xtask --lib \
+            cell::measurement::first_push::hosted::measure_first_push -- --ignored --exact \
+            > "$stage/measure.log" 2>&1
+      - name: Validate and publish the job frame
+        if: always()
+        shell: bash
+        run: |
+          umask 077
+          stage="$HOME/ironafs-cell-first-push"
+          capture="$GITHUB_WORKSPACE/cell-first-push-evidence.txt"
+          # This copy checks publication. The Rust measurement checks its own pin.
+          expected=482bcc58dc8033dfa99f49981d5830f2f48d17d6b7db8b86b2c90f73e13592af
+          if [[ '${{ steps.measure.outputs.owned == 'yes' }}' != true ]]; then
+            printf 'first-push diagnostic: job produced no owned capture\n'
+            exit 1
+          fi
+          clean() {
+            local failed=0
+            rm -f -- "$stage/provision.log" "$stage/measure.log" "$stage/validate.log" "$stage/verified-frame" 2>/dev/null || failed=1
+            if [[ '${{ steps.measure.outputs.capture == 'yes' }}' == true ]]; then
+              rm -f -- "$capture" 2>/dev/null || failed=1
+            fi
+            if (( failed )); then
+              printf 'first-push diagnostic: private job file cleanup failed\n'
+              exit 1
+            fi
+            # A preserved measurement directory contains a failed teardown's ledger.
+            if [[ -L "$stage/measurement" ]] || { [[ ! -d "$stage/measurement" ]] && ! rmdir -- "$stage" 2>/dev/null; }; then
+              printf 'first-push diagnostic: private job directory cleanup failed\n'
+              exit 1
+            fi
+          }
+          trap clean EXIT
+          if [[ '${{ steps.measure.outputs.capture == 'yes' }}' != true || ! -s "$capture" ]]; then
+            printf 'first-push diagnostic: job produced no evidence frame\n'
+            exit 1
+          fi
+          if ! rm -f -- "$stage/verified-frame" 2>/dev/null; then
+            printf 'first-push diagnostic: prior verified frame could not be removed\n'
+            exit 1
+          fi
+          if ! IRONAFS_CELL_MEASUREMENT_VENUE='${{ matrix.runner }}' IRONAFS_FIRST_PUSH_FRAME_PIN="$expected" \
+            env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+            cargo test --locked -p xtask --lib \
+            cell::measurement::first_push::hosted::validate_first_push_frame -- --ignored --exact \
+            > "$stage/validate.log" 2>&1 ||
+            ! grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured;' "$stage/validate.log" 2>/dev/null ||
+            [[ ! -s "$stage/verified-frame" ]]; then
+            printf 'first-push diagnostic: evidence frame unavailable or invalid\n'
+            exit 1
+          fi
+          if ! cat -- "$stage/verified-frame" 2>/dev/null; then
+            printf 'first-push diagnostic: validated frame could not be published\n'
+            exit 1
+          fi
+          grep -Fxq 'decision=qualify' "$stage/verified-frame" 2>/dev/null

@@ -95,16 +95,16 @@ local-ipc-windows.md.
    | Connections in handshake per caller key: `AwaitHello` and `AwaitBinding` on every operating system (on Windows from the capture), and `Closing` or `Draining` entered from one of them without ever being `Open` | 4 | 16 | close without reading further |
    | Open connections per caller key | 16 | 64 | `HelloReply` `BUSY`, then close |
    | Listening pipe instances (Windows) | 2 | 8 | n/a: the daemon never creates more |
-   | Handshake deadline: from accept until the connection is `Open` or its refusal is queued | 5 s | 30 s | close; no reply |
-   | Frame deadline: from a frame's first byte until its last, read or discarded, not counting time the daemon holds the frame at its envelope (5.6.4, rule 1) | 10 s | 60 s | close |
-   | Write deadline: no byte of queued output written for this long | 30 s | 300 s | close; requests in flight are cancelled (5.6.3) |
+   | Handshake deadline: from accept until first Open or first cutoff `c` (D1/D2/O3, 5.6.4) | 5 s | 30 s | close; no reply |
+   | Frame deadline: first observed byte through last observed read or discard byte, with incomplete-frame parking under D5 (5.6.4) | 10 s | 60 s | close |
+   | Write deadline: output waiting with no observed positive write progress for this long (D5) | 30 s | 300 s | close under C1 or D3. O5/S8 govern cancellation |
    | Closing deadline: from entering `Closing` until the connection is closed | 5 s | 30 s | close, whatever is still queued |
-   | Request deadline: from a `REQUEST`'s arrival until its result (5.6.4) | 60 s | 3,600 s | `DeadlineExceeded` (5.6.3, rule 3) |
-   | Requests in flight per connection | 16 | 256 | `TooManyRequests` for the extra request; the connection stays |
-   | Requests in flight per caller key, those still running after their connection closed included | 32 | 512 | `TooManyRequests`; the connection stays |
-   | Executor queue: admitted requests waiting for a worker, all callers (5.6.4) | 256 | 4,096 | `Busy`, retryable, counted; the connection stays |
-   | Parts per streaming request | 4,096 | the row's `parts_max` (point 11) | the stream ends; its terminal reply reports the early end |
-   | Part bytes per streaming request | 4 MiB | the row's `stream_bytes_max` (point 11) | the stream ends; its terminal reply reports the early end |
+   | Request deadline: fixed due instant from completion of the length prefix (5.6.4, rules 2 and 4) | 60 s | 3,600 s | the S/B slot decision and F1 publication (5.6.4) |
+   | Requests in flight per connection | 16 | 256 | `TooManyRequests` for a live refusal (5.4, points 6 and 9a) |
+   | Requests in flight per caller key, those still running after their connection closed included | 32 | 512 | as for the per-connection limit |
+   | Executor queue: admitted requests waiting for a worker, all callers (5.6.4) | 256 | 4,096 | counted refusal, submit retryable `Busy` under O2 (5.6.4) |
+   | Parts per streaming request | 4,096 | the row's `parts_max` (point 11) | the stream ends under its slot decision (5.6.4) |
+   | Part bytes per streaming request | 4 MiB | the row's `stream_bytes_max` (point 11) | the stream ends under its slot decision (5.6.4) |
    | Output queued per connection (encoded frames not yet written, each with its entry) | 2 MiB | 16 MiB | back-pressure (5.2.1, rule 4) |
    | In-flight bytes per caller key (5.2.1) | 16 MiB | 256 MiB, and half of the next row (point 9) | as a failed reservation (5.2.1) |
    | In-flight bytes, all connections (5.2.1) | 64 MiB | 1 GiB | as a failed reservation (5.2.1) |
@@ -235,10 +235,18 @@ account at the capture (5.4, point 2).
      more from the connection but a `CANCEL` (5.6.4, rule 1), so a
      client is refused at most as fast as it reads its refusals. The
      next frame therefore starts at the right byte on every path.
+   - **A binding request refused in AwaitBinding** at 5.4, points 9a,
+     10 or 11 also discards exactly its remaining body in that fixed
+     buffer. B3/F3 (5.6.4, rule 4) check cutoff before appending the
+     reserved refusal and entering Closing. It acquires no request
+     place, T or worker.
    - **An admitted `REQUEST`** makes one reservation: its body's
      `length` − 16 bytes; T bytes of **terminal capacity**; and the
      row's decode charge, bytes and heap requests (5.2, point 7). If it
-     fails, the request is refused as `Busy`, as above. The largest such
+     fails, the applicable pre-admission refusal above offers `Busy`.
+     Success installs Pending before decode. For binding apply B3/B4
+     at admission, before any body read. Rule 3 of 5.6.4 checks
+     expiry after the body checks and before handoff. The largest such
      reservation an endpoint can make is R (5.2, point 9), which the
      generator emits.
    - **An admitted `NOTICE`** reserves its body bytes and its row's
@@ -272,11 +280,11 @@ account at the capture (5.4, point 2).
    allocates it, and a mutating handler before its first change. The
    working set of a non-streaming request includes its largest encoded
    reply and that frame's queue entry, so a reply, once built, never
-   needs another reservation. A failed reservation ends the request as
-   `Busy`, nothing applied, from its terminal capacity. An endpoint
-   specification may name a request whose reply after a committed effect
-   differs (an outcome that cannot be confirmed in time); its reply is
-   still paid from the handler's working set.
+   needs another reservation. A failed reservation offers `Busy`
+   as a refusal to the slot under 5.6.4, rule 4. When selected, `Busy` uses T and nothing was applied.
+   The binding handler prepares its verdict and, on success, the
+   complete entry and encoded reply within its acquired working set W.
+   B6 alone can consume the capability and insert the entry.
 4. **Output.**
    - A queued frame's whole charge is its framed size plus
      `ipc.overhead.frame` for its queue entry. A reply, a part and a
@@ -285,16 +293,12 @@ account at the capture (5.4, point 2).
      mandatory event is charged to its mandatory occupancy instead,
      against M, which the allowance already holds (below); it is never
      in ordinary occupancy.
-   - An admitted request holds its terminal capacity until its one
-     `REPLY` is queued or suppressed (5.4, point 13). Any terminal reply
-     that is not the handler's own built reply (an error, `Busy`,
-     `Cancelled`, `DeadlineExceeded`, a stream's early end) is encoded
-     into it, and the capacity then is that queued frame's charge, entry
-     included, until the frame is written or discarded: nothing is
-     reserved anew and nothing is released in between. This holds on
-     every path that releases a request's other reservations early (a
-     full executor, 5.6.4, rule 3). When the handler's own reply is
-     queued instead, the capacity is released.
+   - F1/F2/F5 (5.6.4, rule 4) govern the admitted request's terminal
+     capacity T. On append, its framework or fallback frame, including
+     its entry, takes that charge in both accounts. A handler-built
+     result takes its frame and entry from W. Suppression and a closed
+     slot with no intent each return unused T once when safe. The
+     connection's reserved reply slot is a separate part of A.
    - **One lock.** Every append to a connection's queue (the check of
      headroom, the charge and the append itself) is one step under the
      connection's output lock, the lock that 5.4, point 13's closing
@@ -306,17 +310,20 @@ account at the capture (5.4, point 2).
      is encoded. A `PART` that does not fit waits: its handler blocks at
      a cancellation point until the queue has room, the request is
      cancelled, its deadline passes or the connection closes. A `PART`
-     whose reservation fails ends the stream; the terminal reply reports
-     the early end. An `EVENT` whose row is **droppable** and that does
+     whose reservation fails offers the stream's declared early end. The
+     slot decision precedes selection of the encoder (5.5, point 6). An `EVENT` whose row is **droppable** and that does
      not fit, or whose reservation fails, is dropped and counted under
      the endpoint's rule. So no nonterminal frame takes the queue past
      its budget.
    - **No `PART` after its reply.** The step that appends a request's
      terminal `REPLY`, from whichever path completed its slot, marks the
      request's reply as queued, under the output lock. A `PART`'s append
-     step checks that mark first; if it is set, the part is not
-     appended, its charge is released (its buffer zeroed if the row is
-     secret-bearing, 5.5, point 7), and the handler stops as at a
+     step runs O3/O4 and the S rows under O2's locks (5.6.4, rule 4)
+     even with room in the queue. Check cutoff and the mark in that
+     hold. Either bars the append, as does expiry on any Pending slot
+     or a Claimed outcome-unknown slot. If barred, zero any
+     secret-bearing buffer (5.5, point 7), then release the part's
+     charge. The handler stops as at a
      cancellation point. So every `PART` is queued before its request's
      `REPLY` or not at all (local-ipc.md, 5.6.3, rule 2), whichever path
      completed the slot and whenever the handler last checked for
@@ -378,13 +385,12 @@ account at the capture (5.4, point 2).
    accounts, when its bytes are freed, with the checked counters of
    section 6. A buffer the operating system still owns (an overlapped
    read or write on Windows) is freed, and its reservation released,
-   only at that operation's terminal completion (ADR 0005, sheet 18). A
-   request keeps its request slots (per connection while the connection
-   lives, per caller key always), its executor place and every byte it
-   reserved until its worker has returned, whether or not its connection
-   is still open and whether or not a reply was sent (5.6.4, rule 5). A
-   connection keeps its allowance and its place in the connection counts
-   until its release (5.6.2).
+   only after that operation's terminal completion and the end of its
+   use (5.5, point 7). F2 to F5 and D1/D4 (5.6.4, rule 4) govern
+   ownership through append, suppression, close and worker return.
+   The connection retains its allowance, acquired open-per-caller
+   place and connection count through release. It returns held
+   handshake places on first Open or, if it never opened, at release.
 6. **What is measured.** Every guarantee of this section is in
    requested bytes, as the XDR profile's ledger counts them (xdr.md 5.2,
    point 9), not the capacity an allocator returns `[D3 §5.2.9]`. An
@@ -499,9 +505,11 @@ The order of checks is local-ipc.md, 5.4. This part holds its points 2,
     says. A **request-level failure** leaves the connection open and
     fails only the request: a part that would pass a limit, a failed
     staging reservation, an unknown critical extension in a part
-    (point 18), or the request deadline of point 20, which for a stream
-    is its stream deadline. This is the **one failure transition** of a
-    request, streaming or not, taken at most once per request id: on
+    (point 18), or local expiry before terminal-envelope acceptance
+    (point 20, L2). For a stream the request deadline is its stream
+    deadline. Point 20, L3 governs expiry after acceptance. For the
+    listed failures, this is the **one failure transition** of a request,
+    streaming or not, taken at most once per request id: on
     the first request-level failure the client releases what it staged,
     marks the request failed, queues one `CANCEL` (the only one that id
     ever gets), and starts the grace period `ipc.client.cancel_grace`
@@ -516,18 +524,43 @@ The order of checks is local-ipc.md, 5.4. This part holds its points 2,
     daemon within this specification never passes it, since it enforces
     the same row limits. It can outlast the grace period: a claimed
     request on an outcome-unknown row ignores the `CANCEL` until the
-    daemon's request deadline (5.6.4, rule 4), and a `CANCEL` behind
+    daemon's request deadline while live (5.6.4, rule 4). A `CANCEL` behind
     another frame waits while the daemon's reads are paused (5.6.4,
     rule 1). Aligning the grace period with the daemon's legal window
     is open (13.1, B6).
-20. **Every request, at the client,** has a request deadline the caller
-    of the client library sets, at most 3,600 s `[OWN]`. When it passes
-    without a `REPLY` the client reports the request as failed with an
-    unknown outcome (5.6.3, rule 4) and takes point 19's one failure
-    transition for that request id, nothing else: the same single
-    `CANCEL`, the same grace period, and from then on that id's frames
-    are read by envelope only, bodies discarded, until its `REPLY`'s
-    envelope closes it.
+20. <a name="client-publication"></a>**Every request, at the client,** has a deadline set by the caller
+    of the client library, at most 3,600 s `[OWN]`.
+
+    **L1.** The client's request deadline runs on its own awake clock from
+    writing the request. Serialize terminal-envelope acceptance, publication of
+    the checked result, deadline notification and connection-end notification
+    with the request's client lock. Read the local clock at each decision
+    including immediately before publication. An arrived envelope can be offered
+    to this lock while still awaiting acceptance. A fully validated value can
+    await publication. A checked, in-time published 19 means nothing applied
+    even on an outcome-unknown row. A checked, in-time published 21 (U,
+    DeadlineOutcomeUnknown) means possibly applied. Both are per-request
+    outcomes. L2–L4 do not publish an unchecked code. Never notify an id twice.
+
+    | Row | First observable while unnotified | Notification and ownership handoff |
+    |---|---|---|
+    | L2 | Local deadline due, before terminal-envelope acceptance | Notify local unknown once. Use the failed-id transition of point 19 (one cancellation request and routing by envelope). If the terminal envelope is already the one being offered, pass **that very envelope** once to failed-id routing in this receive operation. Its checked identity closes the id on that drain path. Discard its remaining body through its existing owner. If none has arrived, route the first later terminal envelope the same way. |
+    | L3 | Terminal envelope has been accepted, local expiry wins before checked publication, including after body validation | Notify local unknown once. Consume this terminal occurrence exactly once. There is no outstanding second terminal reply and no new CANCEL for this expiry. The existing receiving operation retains responsibility for any remaining body, decoded value, borrows, staging, wipe and release. If a body was already decoded, do not reread it. An invalid frame or later connection end still has the applicable connection disposition and cannot notify this id again. Detailed receive transitions and id reuse remain open under §13.1, B3 and B6. |
+    | L4 | Connection ends before a mutating reply can be published | Notify an unnotified id once. The client queries daemon state before assuming the mutation's outcome. A local unknown or published U on a row declared outcome-unknown uses the action specified by that endpoint. A published 19 requires no unknown-outcome recovery. A later connection end never re-notifies a completed id. The state query establishes daemon state. Recovering the original reply requires its own endpoint guarantee. |
+
+    **L5.** Draft control 1.0 and its synthetic 1.1 fixture define 19 and 21 (U)
+    with the same meanings. Emit only statuses defined by the negotiated
+    version. A real predecessor with different semantics requires a separate
+    verified compatibility contract before approval. Both deadline statuses use
+    the common RESULT_ERROR/IpcError encoding, contract zero, the existing
+    bounds and fixed human-readable diagnostics under local-ipc.md §5.1.6 point
+    2, local-ipc.md §7 point 2 and ADR 0004 O16. The diagnostic text carries no
+    request-derived data, key material, another caller's names or paths outside
+    the caller's projection. The fixed diagnostics are “request deadline
+    exceeded” for code 19 and “request deadline exceeded, outcome unknown” for
+    code 21 (DeadlineOutcomeUnknown). Unknown numeric codes display as number
+    plus text. Adapter peers use the exact single version and byte equality of
+    the whole-set schema digest on each end. The control digest is diagnostic.
 
 ### 5.5 Encoding
 
@@ -609,21 +642,24 @@ applied to the IPC endpoints; the mechanisms are `[OWN]`.
      output budget, or its
      reserved reply slot full) the daemon still reads the next frame's
      length and envelope into the record, which needs no reservation. If
+     the envelope fails 5.4, point 8, its fatal disposition still
+     applies. In AwaitBinding, the gate of 5.4, point 6 then applies,
+     including to a `CANCEL` or a second binding request. In Open, if
      that frame is a `CANCEL`, it is handled at once; any other frame
      waits at its envelope, body unread, until reading resumes. At
      most one envelope is read ahead. So a `CANCEL` that is the next
-     frame is always handled. One that follows another frame is not: it
+     frame in Open is always handled. One following another frame
      waits behind that frame until output drains, and until then the
      stream is ended only by its own budgets, its request deadline or
      the write deadline. This limit is accepted `[OWN]`: reading past a
      frame would need its body buffered, which is what the pause
      refuses. A frame whose body the daemon had begun to read when the
      pause began is read to its end, since its bytes are reserved, and
-     is handled when reading resumes. A frame waiting at its envelope
-     is waiting on the daemon, not on its sender, so its frame deadline
-     does not run while it waits and resumes, with the time it had
-     left, when reading resumes; a stalled reader is still closed by
-     the write deadline.
+     is handled when reading resumes. D5 of rule 4 governs the first
+     and last byte observations, an incomplete frame's saved budget and
+     its resumption. A completed frame has no frame deadline even when
+     it waits for handoff. The write deadline remains active on waiting
+     output.
 2. **Arrival and the request deadline.** The ingress thread records a
    frame's arrival when its 4-byte length is complete (5.4, point 7). An
    admitted request's deadline is its arrival plus the request deadline
@@ -632,19 +668,15 @@ applied to the IPC endpoints; the mechanisms are `[OWN]`.
    reading the frame, waiting in the executor's queue and running all
    count. The frame and write deadlines of 5.2, point 8 govern the
    transport only.
-3. **Handoff without waiting.** After 5.4, point 12's checks the ingress
-   thread first compares the request's deadline with the clock: a
-   request already past it (its body arrived slowly) is answered
-   `DeadlineExceeded` from its terminal capacity and is not offered.
-   Otherwise it offers the request to the executor with one call that
-   returns at once. A worker compares the deadline again when it takes a
-   request, before any of the handler runs. The executor is bounded: its
-   workers are a fixed set (ADR 0004, C39, point 1) and its queue holds
-   at most the executor-queue budget of 5.2, point 8.
-   - If the queue is full, the request is answered `Busy` from its
-     terminal capacity (which stays charged as that frame's, 5.2.1,
-     rule 4), its other reservations are released, and the refusal is
-     counted. `Busy` is retryable (section 4): nothing was applied.
+3. **Handoff without waiting.** After 5.4, point 12, take O2's
+   pre-handoff step with T already reserved. Only a live, unexpired
+   Pending slot is offered to the executor in one call that returns at
+   once. A full queue is a counted refusal. Submit `Busy` in O2's
+   separate refusal step. At dequeue take O2's worker check before
+   starting any handler. All three checks apply O3/O4, using the
+   non-binding or binding rows there. Only an eligible live refusal
+   selects `Busy`. The executor has a fixed set of workers (ADR 0004,
+   C39, point 1) and its queue holds at most the executor-queue budget.
    - The queue is kept per caller key and served round-robin over the
      keys, one request per key per round. A caller's requests in flight,
      queued or running, are at most its per-caller budget, which is at
@@ -658,10 +690,9 @@ applied to the IPC endpoints; the mechanisms are `[OWN]`.
      one is left for the others. With one worker only the round-robin
      order is promised. Several callers together can still hold every
      worker until their deadlines (section 8).
-   - A queued request whose deadline passes, whose `CANCEL` arrives or
-     whose connection closes before a worker takes it is removed
-     without running; nothing was applied, and it is answered
-     `DeadlineExceeded` or `Cancelled`, or on a close not at all.
+   - Remove a queued request settled before a worker starts. Its slot
+     transition selects any terminal intent. F1/F5 govern publication
+     and release of the places actually acquired.
    - **A `NOTICE`** is never offered to the executor. Its consumer runs
      on the ingress thread inside the frame's turn, never waits, and
      does work bounded by the frame's size. A consumer that needs more
@@ -671,75 +702,301 @@ applied to the IPC endpoints; the mechanisms are `[OWN]`.
      (5.2.1, rule 2). The notice's body and decode charge stay reserved,
      in both accounts, until the consumer has returned and any queued
      copy has been consumed.
-4. **The one-shot result slot.** Each admitted request has one slot
-   (ADR 0004, C39, point 3), completed exactly once. From Pending it is
-   completed by whichever comes first: the handler's result, a
-   `CANCEL`, the request deadline, or the connection's close (5.6.3,
-   rule 3). The table below gives every transition, those from Claimed
-   included, and it, not this sentence, is the rule.
-   - **The commit claim.** The slot is Pending, Claimed or Completed,
-     and every transition is one step under the slot's lock (for a
-     binding request, its connection's output lock, 5.4, point 6). A mutating
-     handler makes one claim, immediately before its first change. The
-     claim succeeds only if, at that step, the slot is Pending, the
-     clock is before the request's absolute deadline, and the
-     connection is neither `Closing` nor closed. The clock and the
-     state are read in the step itself, so a deadline or close whose
-     timer or notification has not yet run still fails the claim.
-     After a failed claim the handler changes nothing. If the slot was
-     Pending, the same step completes it as the cause says
-     (`DeadlineExceeded`, or no reply on a close); if it was already
-     Completed, the claim alters nothing.
-   - **Completed is final.** No event changes a Completed slot or its
-     published outcome: a later result, claim, `CANCEL`, deadline or
-     close does nothing.
-   - **Every step reads the clock and the connection's state itself,**
-     under the slot's lock; none relies on a timer having run. A step
-     that finds the deadline passed, or the connection `Closing` or
-     closed, takes the deadline's or the close's row below instead of
-     its own. The one exception is the handler's result on a Claimed
-     slot of an ordinary row, which is the handler's whatever the
-     clock says.
+4. <a name="server-transitions"></a>**The one-shot result slot and connection cutoff.** Each admitted request
+   has one slot (ADR 0004, C39, point 3). The row names here also
+   identify the decisions used in the other parts and the §10.5 cases.
 
-     | From | By | To | Who publishes, and what |
-     |---|---|---|---|
-     | Pending | the handler's result (a read, or a refusal), before the deadline and not closing | Completed | the handler: its result |
-     | Pending | the handler's result, at or after the deadline or while closing | Completed | as the next row: `DeadlineExceeded`, or nothing on a close; the result is discarded. Nothing was applied |
-     | Pending | `CANCEL`, the deadline, or a close | Completed | that path: `Cancelled`, `DeadlineExceeded`, or nothing on a close. Nothing was applied |
-     | Pending | the handler's claim, passing the checks above | Claimed | nothing yet |
-     | Claimed, ordinary row | the handler's result, at any time | Completed | the handler: its result, the ordinary success reply included (suppressed if the connection is closing, 5.4, point 13) |
-     | Claimed, outcome-unknown row | the handler's result, before the deadline | Completed | the handler: its result |
-     | Claimed, outcome-unknown row | the handler's result, at or after the deadline | Completed | as the deadline's row for such a row: `DeadlineExceeded` marked outcome unknown; the result is discarded and counted |
-     | Claimed | `CANCEL` | Claimed | nothing; the `CANCEL` is ignored |
-     | Claimed | the deadline, on an ordinary row | Claimed | nothing; the handler's result follows |
-     | Claimed | the deadline, on a row its endpoint specification names as one whose outcome can be unknown (5.6.3, rule 4) | Completed | the deadline path: `DeadlineExceeded` marked outcome unknown. The handler's later result is discarded and counted |
-     | Claimed | a close | Claimed, then Completed by the handler | nothing is sent: the reply is suppressed (5.4, point 13) |
+   A daemon step observes the clock and locks (O), decides the connection
+   event (C), selects the slot transition (S for non-binding, B for binding
+   or Hello), publishes and accounts (F), then acts on the connection (D).
+   All effects under one lock hold become visible together. Record the slot
+   state and immutable terminal outcome, reply intent, funding and append,
+   connection state, handler authority and storage ownership separately.
+   A transport write, a worker return and the return of a transport borrow
+   are separate observations. The worker checks its cancel token and
+   deadline at cancellation points. Every handler wait is deadline-bounded.
 
-   - **After a claim** the handler finishes the change it claimed for
-     and then completes the slot; it starts no other work. On an
-     ordinary row that work waits on no peer and no server, which the
-     endpoint specification must show for each mutating row, so the
-     result follows the claim without a wait the deadline would have
-     to bound. A row whose change waits on a server is one the endpoint
-     specification names as outcome-unknown.
-   - So `Cancelled`, and `DeadlineExceeded` not marked outcome unknown,
-     always mean nothing was applied.
+   **O1.** Keep the connection state, its first enqueue cutoff instant `c` if
+   any, active handshake/frame/write/closing due instants, and output already
+   queued, including the reserved reply slot. A slot has a fixed deadline `d`
+   on the daemon's awake clock (length prefix complete plus the configured
+   request budget or the row's lower budget), its row kind,
+   Pending/Claimed/Completed, and, on completion, its immutable outcome.
+   Admission can leave the connection with no binding slot. Distinguish the
+   right to finish claimed work, an outstanding handler return and ownership of
+   its storage from the terminal state. This description specifies observations
+   and obligations, without prescribing new counters or allocations per
+   connection.
 
-   The worker is given the deadline and a cancel token and checks them
-   at its cancellation points; every wait a handler makes is bounded by
-   the deadline.
-5. **A request is charged until its worker returns.** Completing the
-   slot sends or suppresses the reply; it does not free the request.
-   Its per-caller request slot, its executor place and every byte it
-   reserved stay charged until the worker has actually returned (or,
-   for a request removed from the queue, at once), also after its
-   reply was sent, after a `CANCEL` or deadline, and after its
-   connection closed and was released. Its per-connection slot is held
-   likewise while the connection lives. So work that outlives its
-   reply or its connection is bounded by the same budgets as live
-   work: at most the executor's workers plus its queue, and per caller
-   at most that caller's budget, which stops a caller from starting new
-   work by abandoning old.
+   **O2.** Every non-binding slot step, including a claim, a timer, a result, a
+   cancellation or a dispatch with no append, takes the slot lock and then the
+   connection's output lock. A connection-only step takes the output lock. The
+   binding slot uses that same output lock exactly once. Only the binding
+   opening step also takes the endpoint settlement lock, after the output lock.
+   Read the awake clock as `now` after acquiring all locks for the step,
+   including after any wait for settlement. Take no distinct slot lock while
+   holding the output lock. A timer delivers an occasion to check these facts.
+   Its scheduled callback and the physical arrival of bytes supply neither the
+   clock reading nor an observed peer close.
+
+   Rule 3 uses these slot steps for every admitted request, with T already
+   reserved. Pre-admission checks and funding retain their order.
+
+   - **Before handoff**, after local-ipc.md §5.4 point 12's checks, run O3/O4.
+     Use S1/S2/S6 for a Pending non-binding slot, or S12 if already Completed.
+     A binding settled at admission skips the body checks and handoff.
+     For a binding that reaches this step use the shared lock once and
+     B1/B2/B4/B7. Only a check that leaves the slot Pending with no cutoff and
+     no expiry proceeds to the existing immediate executor offer. Every other
+     result leaves the request unoffered, including a close before d and an
+     already Completed slot.
+   - **If that offer reports a full queue**, submit Busy as a pre-worker
+     refusal to its own slot step. Read the clock and apply O3/O4 again under
+     the applicable locks. For non-binding use S1/S2/S4/S12. For binding use
+     the shared lock once and B1/B2/B4/B5. Only a live Pending slot with no
+     ranked cause selects Busy from the admitted T. B5 then takes D2. An
+     intervening cutoff, expiry or prior completion takes its own row. Apply
+     F1/F2/F5 to the selected outcome. The executor's refusal cannot append a
+     frame on its own.
+   - **At worker dequeue**, recheck under the same slot locks and O3/O4 before
+     running the handler. Only a still-Pending, live and unexpired request
+     proceeds, using S6 or B7. A check that settles close or expiry, or finds a
+     slot already Completed, takes the applicable S1/S2/S12 or B1/B2/B4 row and
+     starts no handler. Neither checking a binding request nor returning a
+     full-queue refusal is a binding opening step.
+
+   **O3.** If a prior `c` exists, retain its instant and original cutoff
+   disposition. Otherwise test all active connection deadlines at this reading
+   **before** any progress, publication, retirement or change of state. A
+   handshake, frame or write deadline due at or before `now` gives C1 for the
+   earliest due instant. Simultaneous earliest deadlines have one identical
+   immediate-close action and one recorded instant. Only if none is due, an
+   observed peer close, silent refusal, fatal event or stop in C2–C5
+   establishes the indicated first cutoff at `now`, **before** deciding the
+   affected slot. If neither applies there is no pre-existing cutoff for this
+   step. A refusal produced by a successful reply decision is a different event
+   boundary (D2). It appends its authorized reply and then creates its own
+   cutoff in the same hold. It never outranks an earlier C1–C5 decision.
+
+   **O4.** For a slot use the `c` established so far, if any. Rank **close**
+   when `c < d`. Otherwise rank **expiry** when `now ≥ d`. Otherwise rank
+   **none**. In particular an unset `c` permits expiry and equality ranks
+   expiry. The ranked cause fixes a terminal outcome only where S or B directs
+   it. Cutoff independently governs eligibility to append. A result computed
+   earlier but first offered now is observed in this step.
+
+   **O5.** On the first cutoff finish the affected Pending binding slot using
+   B1 in this same hold, including when the connection event has no explicit
+   slot argument. Leave an absent slot absent. Stop reading for new work and
+   signal cancellation points subject to S8. On unlocking, ingress dispatches
+   the cutoff once to each other non-binding slot still Pending or Claimed at
+   cutoff, using O2–O4. Handle a current non-binding slot as part of its own
+   step and exclude it from a second dispatch for the same cutoff. A slot
+   completed in the interval remains absorbing. Schedule the sweep once even if
+   multiple timers, progress observations or workers discover the same cutoff.
+   Keep the necessary request and connection records reachable through their
+   existing owners. A completed binding is never dispatched separately.
+
+   **Connection decisions before slot arbitration**
+
+   | Row | First applicable event, with O3 ordering | Connection result, output and slot input |
+   |---|---|---|
+   | C1 | Active handshake, frame or write deadline due before any first cutoff | Record earliest due instant, enter Closed immediately, no notice, no new write. Give the slot O4. |
+   | C2 | Peer close, before any first cutoff | Record observation instant, enter Closed immediately, no notice. Give the slot O4. |
+   | C3 | Silent handshake refusal from the applicable Hello length, magic or decode checks | Record observation instant, Closed immediately with no reply. No binding slot. |
+   | C4 | Fatal protocol disposition in **AwaitBinding or Open** (includes the binding gate, body decode and fatal extension dispositions) | Record observation instant, enter Closing. If the reserved reply slot is free, put exactly one closing notice there, after all previously queued output, using F3. If occupied, retain its original frame and position. Give any binding slot O4 before releasing the lock. |
+   | C5 | Daemon stop before any first cutoff | Record observation instant, enter Closing without notice, give the slot O4. |
+   | C6 | Earlier cutoff, or none of C1–C5 | Keep the existing disposition and use O4. Process a permitted drain or terminal-completion observation under D3/D4. No subsequent event creates a second cutoff or notice. With no cutoff continue to S/B and other live actions. |
+
+   **Non-binding slots**
+
+   In the table, “offer” means the sole handler result or the pre-worker/read
+   refusal for this admission. “Check” includes a deadline check and close
+   dispatch. `H` is a handler's own result. `U` denotes framework status 21
+   (DeadlineOutcomeUnknown), the post-claim deadline outcome on a row declared
+   outcome-unknown. An intent invokes F1 exactly once on transition to
+   Completed. A locally closed outcome has no reply intent. Inputs to a slot
+   are legitimate events for its current role, including late events on a
+   Completed slot. A mutating handler offers its single claim immediately
+   before its first change. A handler has at most one successful claim and one
+   actual return.
+
+   | Row | From, cause and event | New state, terminal reply intent, authority or result accounting |
+   |---|---|---|
+   | S1 | Pending, **close**, any | Completed(closed), no intent. A claim fails, no mutation. Dispose of a read/refusal result offered now or later via F4. |
+   | S2 | Pending, **expiry**, any | Completed(code 19), intent 19 from T. A claim fails, no mutation. Signal an unclaimed handler to stop at its next cancellation point. Dispose of an offered pre-claim result via F4. |
+   | S3 | Pending, **none**, claim | Claimed, no intent. A mutating handler alone receives authority for its one claimed mutation. |
+   | S4 | Pending, **none**, offer | Completed(offered result), intent using F2. An unclaimed handler can only report a read or refusal. |
+   | S5 | Pending, **none**, CANCEL | Completed(cancel result), intent from T, signal the handler to stop. Non-streaming uses Cancelled. The streaming row uses its declared cancellation form. No mutation. |
+   | S6 | Pending, **none**, check | Pending, no intent. A premature timer has no effect. |
+   | S7 | Claimed ordinary, any cause, return | Completed(H), intent H, including success. A cutoff can suppress this intent. |
+   | S8 | Claimed ordinary, any cause, CANCEL/check, or Claimed outcome-unknown, **close/none**, CANCEL/check | Claimed, no intent. Preserve authority to finish the claimed mutation. CANCEL cannot revoke it. Close, CANCEL or expiry at a bounded wait (including a PART waiting for output) can end that wait and stop further stream production. It starts no additional work, rolls back no claimed effect, and does not redirect the slot to an early-end terminal result. Ordinary post-claim work is locally bounded and waits on no peer or server. The endpoint must define how an outcome-unknown handler finishes the claimed operation when a local wait ends. |
+   | S9 | Claimed outcome-unknown, **none**, return | Completed(H), intent H. |
+   | S10 | Claimed outcome-unknown, **close**, return | Completed(H), intent H suppressed by F1. Count the one actual unpublished claimed return under F4. |
+   | S11 | Claimed outcome-unknown, **expiry**, return or CANCEL/check | Completed(U), intent U from T. A return offered now is discarded and accounted under F4. Otherwise leave that one obligation for the actual return under S12. Retain S8's claimed authority through its completion and its existing bounds. |
+   | S12 | Completed, any cause, any event | Preserve outcome. No second intent, claim or application effect from this event. The one outstanding return on a previously claimed U completion is discharged under F4. Release other unused inputs under F4/F5. |
+
+   Valid budget cuts in streaming work retain the row's declared early-end
+   form. At every competing terminal offer S1–S12 decide the result first. A
+   selection of 19 or U uses the common framework error even for a stream with
+   a declared RESULT_OK early end. Every PART append attempt takes O2's
+   slot and output locks and runs O3/O4 as a check, even without a wait.
+   A cutoff, the terminal-queued mark or expiry under S2/S11 bars the
+   append in that hold (5.2.1, rule 4). Stopping stream production
+   conveys no new authority to change the claimed mutation.
+
+   **Hello and binding slots**
+
+   Hello success/refusal uses the existing preallocated handshake record. The
+   Hello open-per-caller check and acquisition remain one admission-lock action
+   as in local-ipc.md §5.4 point 5. A successful Hello for an endpoint
+   requiring binding already holds that place while AwaitBinding. If a cutoff
+   wins after it was acquired, return the held place at connection release
+   under F5. Acquiring a place does not open a cut-off connection.
+
+   | Row | Preconditions after O3, in order within each phase | Slot, connection, funding and settlement result |
+   |---|---|---|
+   | B0 | Hello disposition for AwaitHello, including a delayed decision after a cutoff ended that phase | With an earlier or same-step cutoff, keep C's disposition and skip the entire Hello action. Only while still in AwaitHello with no cutoff, append the funded HelloReply first. For ACCEPTED enter Open and D1, or enter AwaitBinding retaining handshake time and places. For a reply-bearing refusal take D2 with that HelloReply as last output. |
+   | B1 | Binding event or affected binding, cutoff in effect | If Pending, close cause gives Completed(closed) with no intent. Expiry gives Completed(19) with T intent suppressed by F1. If absent or Completed, leave it so and create no intent. No validation, application or opening. Drop unused Prepare data when safe. Connection follows C/D. Applies in Closing, immediate Closed and a later release path through existing owners. |
+   | B2 | No cutoff, Completed binding or a delayed event for that slot after Open | Preserve settlement, state and slot. No new intent or handshake release. A fresh connection event still uses O3/C. |
+   | B3 | AwaitBinding, no slot, no cutoff, one matching binding REQUEST | After local-ipc.md §5.4 point 8 apply the existing one-binding-request gate before catalogue checks, including during a permitted read-ahead. Any other legal-envelope frame goes to C4/NotBound. For an eligible request, a point 9a refusal, point 10 refusal or failure of the **combined body + decode + T** reservation at point 11 has no slot. Consume exactly its remaining body by the existing bounded discard rule, then under O2/O3 use the connection reserve F3 and D2 if still live. If a connection deadline or close wins during discard, C applies with no new reply. On successful combined reservation, install Pending before body decode. If d is already due, B4 applies at admission. Exclude any second binding request while the first is in flight. |
+   | B4 | AwaitBinding, Pending, no cutoff, expiry | Completed(19), intent from T, then D2. No validation or apply. Covers admission, timer, opening, handoff and dequeue. At admission skip the body read and decode. Each binding slot observation checks this before a normal binding action. |
+   | B5 | AwaitBinding, Pending, no cutoff or expiry, pre-worker terminal or Prepare refuses | Completed(failure), intent from T, then D2. Covers an unknown critical extension, full executor, working-set reservation failure and a read-only negative verdict. Fatal dispositions were C4. |
+   | B6 | AwaitBinding, Pending, no cutoff or expiry, Prepare succeeded, serialized opening | Validate the prepared capability identity against live registration and revocation, mount/root, and target availability. A refusal is Completed(validation code), intent from T, then D2. On success consume the capability and insert the prepared registration entry, complete the slot with success, append its encoded successful reply from W, then enter Open and take D1. All in O2's one hold. No step after successful validation in this success branch can allocate, wait on a peer, or fail. |
+   | B7 | AwaitBinding, no cutoff, no preceding B action due | Retain state and existing slot. Before opening, the handler only reads, allocates within its acquired W and prepares its verdict, fully initialized entry and encoded success frame including queue entry. A positive verdict authorizes B6 validation only. The generator rejects an outcome-unknown binding row or a binding row of any kind other than plain request. Binding has no ordinary claim. Only B6 applies, bounded to one registration entry and with no I/O, callbacks or external wait. The endpoint specification must establish these prerequisites. |
+
+   The connection's frame gate operates whether a binding slot is present or
+   absent. Frame disposition is an input to C4 before B1–B7, so an observed
+   fatal event cannot turn into a request rejection with a live reply. In
+   AwaitBinding neither PART nor EVENT is emitted.
+
+   **Publication, storage and delivery**
+
+   **F1.** A newly terminal reply intent appends once under the current
+   output-lock hold if no cutoff is in effect at **that** point. Otherwise
+   suppress once. Record publication suppression separately by intent kind
+   (framework terminal or handler-built result). C4's reserved closing notice
+   is the only allowed cutoff-time insertion. A closed slot with no intent, an
+   already Completed event and subsequent non-delivery of an appended frame
+   create no suppression observation. Never sum wire suppression with F4's
+   handler-return count to derive slot accounting.
+
+   **F2.** T is *this admitted request's* terminal capacity. W here denotes the
+   handler's reserved working set (§5.2.1, rule 3). A framework reply or an
+   existing fallback terminal, including 19/U, uses T. Transferring T to its
+   frame and entry keeps the charge continuously in both accounts through
+   write/discard. A handler-built reply selected for append transfers the frame
+   and entry charge from W to output, releases the unused T when safe and needs
+   no further capacity check or allocation at append. The same funding applies
+   to a handler-built error already encoded in W. A binding failure always has
+   the explicit funding in B3/B5/B6. When a selected terminal is suppressed the
+   unpublished allocation has no queue owner. Give it and any unused
+   reservation back only under F4/F5. The connection notice/refusal reserve and
+   the handshake record have their own owners.
+
+   **F3.** A pre-admission binding refusal and a C4 fatal notice use the
+   connection's standing reserved reply slot outside ordinary occupancy. It
+   remains charged within the allowance. B3 discards through the existing fixed
+   buffer, wiping each completed chunk before reuse and applying D4 if a
+   transport still borrows it. An occupied slot cannot be replaced, and an
+   earlier frame retains its order relative to earlier and later appends. B3
+   may consume a new eligible request for refusal only when the reserve is
+   available under the existing read-pause rule. An in-flight valid terminal
+   reply funded by T/W can append above ordinary output headroom as §5.2.1
+   permits. The reserved notice, if appended, is last.
+
+   **F4.** Count a displaced **claimed outcome-unknown handler return** once,
+   at the actual return, in S10 (unpublished own result) or S11/S12 (own result
+   discarded in favor of U). Completing U without a result creates an
+   obligation, never a counted return by itself. One actual return discharges
+   it, even if the connection is already released. There is no such count for a
+   Pending read/refusal, an ordinary handler or a timely successful unknown
+   return. Each actual worker still relinquishes its results and references,
+   including uncounted discarded results. A counted return can coexist with a
+   counted suppression in a different measure. Neither is a storage-release
+   signal.
+
+   **F5.** Preserve each existing allocation/charge and its current owner until
+   its use and last borrow end, wipe where required, release exactly once in
+   the accounts that hold it. Bytes/entries explicitly transferred to output
+   stay with output. A still-running worker keeps its remaining
+   body/decode/work reservations, per-caller place and executor place through
+   actual return, even after publication or connection release, and its
+   per-connection place while the connection lives. An admitted request removed
+   before running returns only places actually acquired, drops decoded values,
+   and returns body/decode storage when borrows end. An admitted slot completed
+   as Completed(closed) under S1 or B1 has no reply intent. Return its unused T
+   exactly once in both accounts when its storage is safe to release, even when
+   no worker ran. This creates no F1 suppression observation. An unused T also
+   returns after suppression or an alternatively funded publication when safe.
+   Pre-admission refusal acquires none of the request's places or T. The
+   connection keeps its allowance, open-per-caller place if acquired, and
+   connection count until release. Return each held handshake place exactly
+   once, at first Open (D1) or, for never-Open, at release. Record which were
+   actually acquired.
+
+   **D1.** Entering Open retires the handshake deadline and returns held global
+   and per-caller handshake places. AwaitBinding retains them and its deadline.
+
+   **D2.** A live, funded refusal that closes the handshake or binding appends
+   first, then takes the first cutoff at the same `now`. Retire the handshake
+   deadline, enter Closing, start the closing budget, add no notice. A failure
+   with no authorized reply instead follows its silent/fatal C row. Every first
+   cutoff retires handshake and active ingress deadlines. Retirement of the
+   clock does not free a handshake place. Every entry to Closing also starts
+   its closing deadline and applies D3.
+
+   **D3.** In Closing drain the ordinary queue, any pre-existing reserved
+   reply, any handshake output, and a C4 notice if added, in append order,
+   including the balance of a write in progress. Before starting or advancing a
+   write, test the active write and closing deadlines. The first of queue
+   **and** reserved slot and handshake output drained, an unusable transport,
+   or either due deadline ends the drain and enters Closed. A later observation
+   never rewrites `c`. Immediate Closed starts no new writes. In either route
+   abandon unsent frames under F5 and return still-borrowed storage under D4.
+   An append makes a frame eligible for delivery. Only completed write progress
+   establishes bytes delivered.
+
+   **D4.** On Windows, Closed with outstanding operations passes to Draining,
+   requests cancellation once, starts no new operation and retains its borrowed
+   buffers, connection and held handshake places. A short positive completion
+   on a live path returns the buffer with its charge and records only that
+   progress. Continue from its offset while live. At close a late completion
+   returns the borrow and cannot activate new input or output. On abandonment,
+   or once all bytes are consumed/written and values borrowing them are gone,
+   wipe the applicable named buffer and release its charge. Terminal completion
+   of **every** started operation and disconnect precede connection
+   release/reuse. A never-completing operation stays counted, including held
+   handshake places, through the existing stuck diagnostic. On Linux/macOS
+   connection release at Closed follows the existing transport contract. In all
+   cases outstanding workers still have F5 obligations.
+
+   **D5.** Under O2/O3, establish the handshake due instant at accept. Start an
+   incoming frame's active budget when its **first** byte (including prefix) is
+   observed under the output lock. On every read completion check all active
+   deadlines before crediting bytes. The last observed byte retires the frame
+   deadline in that hold, including a zero-body envelope, completed discard,
+   and a frame waiting for its handler/handoff. An incomplete parked frame with
+   unread body saves its positive remaining budget and clears its active due
+   instant. On resume check other active deadlines first, then restore exactly
+   the saved time. Only a genuinely incomplete frame can resume. A body already
+   started when reading pauses follows the existing finish-and-hold rule. On a
+   write, start the write due instant when output first waits, renew only on
+   observed positive progress with output remaining, and clear when none
+   remains. Appending behind waiting output never renews it. Closing still
+   allows timely write progress under D3. At an active due instant, the
+   deadline wins over progress, parking, handoff or resume. A completion may
+   still return the transport borrow under D4. A stale timer after
+   progress/retirement rechecks the current active instants. For byte
+   observations a physical transfer time inferred outside the lock never
+   changes an instant retrospectively.
+
+5. **A request is charged until its worker returns.** F2 to F5 above
+   distinguish transferred output from the running worker's residual
+   holdings. The worker keeps its per-caller and executor places and,
+   while the connection lives, its per-connection place. It still
+   counts after cancellation, terminal publication or connection
+   release. A caller cannot start more work by abandoning old work.
 6. **No work past the worker's return.** When a handler returns, its
    request's work has ended. An operation whose effect continues in the
    daemon afterwards (a store that is "not yet stored", ADR 0004, C9)
@@ -798,7 +1055,9 @@ Item 7 of local-ipc.md, 10.2's list:
 7. For every reservation sequence the seeded generator makes (admit,
    refuse, decode, reply, cancel, close, in any order), each account
    returns to zero when the last charge is released, the two accounts
-   never disagree, and no caller's account passes its budget.
+   never disagree, and no caller's account passes its budget. For
+   request-owned T and W, distinguish transfers from releases and check
+   the actual final owner under F2 to F5, including R6 and B8/B12.
 
 ### 10.5 Acceptance cases
 
@@ -849,8 +1108,8 @@ Item 7 of local-ipc.md, 10.2's list:
   as bound exceeded and nothing queued is lost; with every row at
   exactly its bound, mandatory occupancy equals M and each append up to
   it succeeded; an append raced with the closing step is either queued
-  before the closing notice or answered not eligible, never reported
-  appended and unsent; an append in `AwaitBinding` is not eligible.
+  before the closing notice or answered not eligible. Observe any
+  later delivery separately (D3); an append in `AwaitBinding` is not eligible.
 - `stalled_reader`, `global_budget_exhausted`, `slow_peer`,
   `caps_per_caller`: the budgets of 5.2, point 8 and the reservation
   rules of 5.2.1, with allocator and counter checks: one caller at its
@@ -879,36 +1138,19 @@ Item 7 of local-ipc.md, 10.2's list:
   `CANCEL`, closes and deadlines; a reply queued for a client that
   sends nothing more is written without waiting for input; one caller
   never runs on more than half the workers, rounded up.
-- `executor_full_retryable`: with the queue full, a request is answered
-  `Busy` at once, counted, nothing applied, and the same request
+- `executor_full_retryable`: with the queue full and a live Pending
+  request before its deadline, the refusal selects `Busy` from T. The
+  refusal is counted, nothing was applied and the same request
   succeeds when sent again; one caller cannot take more than its share
   of the queue.
-- `request_deadline`: a handler held past the deadline: the reply is
-  `DeadlineExceeded`, counted from arrival (a frame sent slowly has less
-  time left); a request whose body took longer than the deadline to
-  arrive is answered `DeadlineExceeded` and never offered; a queued
-  request past its deadline never runs. A mutating stand-in handler
-  on an ordinary row, raced with `CANCEL` and with the deadline at
-  every point: the reply is `Cancelled` or `DeadlineExceeded` exactly
-  when nothing was applied, and the success reply exactly when the
-  change was. With the deadline's timer held back by the stand-in
-  clock, a claim made after the absolute deadline fails and nothing is
-  applied; so does a claim on a connection already `Closing`. With
-  the timer still held back, a read's result offered after the
-  deadline is answered `DeadlineExceeded`, and so is a claimed
-  outcome-unknown row's (marked outcome unknown), while a claimed
-  ordinary row's result is its own; in every case the reply is the
-  same as with the timer running on time. Nothing changes a Completed
-  slot. On a row
-  named outcome-unknown, a deadline after the claim gives
-  `DeadlineExceeded` marked outcome unknown, and the late result is
-  discarded. A notice
-  consumer's queue at its bound applies the row's overload rule and
-  the ingress thread does not wait.
+- `request_deadline`, `cancel_cases`: use the
+  [deadline and cancellation cases below](#request-deadlines-and-cancellation).
+  A notice consumer's queue at its bound still applies the row's
+  overload rule without making ingress wait.
 - `charged_until_worker_returns`: a caller that sends its budget of
   requests to a held handler and disconnects cannot start more from a
-  new connection until workers return; its bytes stay in its account
-  until then.
+  new connection until workers return. Each worker's residual storage
+  stays charged and output owns any transferred frame (F2/F5, case R6).
 - `client_stream_budget`: a stand-in daemon sends one part too many, one
   byte too many, a part with an unknown critical extension followed by
   more parts, and a stream that never ends: the client shows no part in
@@ -935,6 +1177,82 @@ Item 7 of local-ipc.md, 10.2's list:
   its frame times out, the connection closes, and the write's terminal
   completion arrives afterwards; the buffer is neither zeroed nor freed
   before that completion and is zeroed at it.
+
+#### Request deadlines and cancellation
+
+These are specification examples for a stand-in clock, local registration
+table, synthetic rows and instrumented buffer owners. Times in these
+examples and the binding and wire cases are arbitrary monotonic ticks. Capture the selected transition row, old/new slot
+and connection, first cutoff, queue before/after, notice and write-start
+order, mutation and apply counts, actual handler returns, rejected
+publications by intent kind, storage owner, and release count. Keep the
+server and client clocks independent. These are written cases. Executable
+cases belong to issue #95 and Windows measurements to the Windows gate.
+
+The cases for `request_deadline`, `cancel_cases` and
+`charged_until_worker_returns` use the names of 5.6.4, rule 4.
+U denotes code 21, T the admitted request's terminal capacity and W
+the worker's reserved working set.
+
+Use an ordinary row, an outcome-unknown mutating row and a read. In each row
+that claims, the stand-in counts changes to one local value. In the two
+paired traces below admit or claim before tick 5. Fix `d=5`, frame due at 10
+and worker return at 14. For the delivered variant handle the request timer
+at 5 and the frame deadline at 10. For the held variant deliver neither
+until the first output-lock observation at 12, then dispatch the cutoff.
+Inspect again following the actual return at 14.
+
+| Slot | Timer delivery | Slot after expiry and after return | F4 claimed-return count before/after return | F1 framework suppressions | Queue observation |
+|---|---|---|---|---|---|
+| Claimed outcome-unknown | Delivered | Completed(U) both times | 0 / 1 | 0 | U appended at 5 |
+| Claimed outcome-unknown | Held | Completed(U) both times | 0 / 1 | 1 | No append at 12 or 14 |
+| Pending read | Delivered | Completed(19) both times | 0 / 0 | 0 | 19 appended at 5 |
+| Pending read | Held | Completed(19) both times | 0 / 0 | 1 | No append at 12 or 14 |
+
+An appended reply in the delivered variants may be written before the cutoff
+or still queued at immediate close. Separate write observation determines
+which occurred. Repeat with return as the first post-expiry actor to cover
+S11 counting a return in the same step (exactly one). Repeat the
+close-dispatch notification and timer after return. Both counters retain
+their previous values. See [O3 to O5, S2/S11/S12,
+F1/F4/D3](#server-transitions).
+
+| Case | Stimulus and expected observations |
+|---|---|
+| R1. Unset cutoff | Without a due connection deadline, check at 4, d=5. Pending remains Pending. Claim at 4 succeeds. On a fresh Pending slot claim at 5 fails and completes 19 from T with zero changes. A live read/refusal at 4 completes its own result. A returning read at 5 completes 19 and gives back the unused result. Separately, start with an ordinary request whose prefix sets d=5. Hold its timer and let time reach d by the successful combined body/decode/T reservation. Observe Pending with T funded and no reply at reservation. Complete the required body and extension checks. With no cutoff, the post-admission pre-handoff check observes expiry, completes 19 from the existing T and appends once, with zero executor offers, worker starts or mutations. On a passing control finish the same checks and pre-handoff step at 4. Expect one offer and no deadline reply. A refused pre-admission reservation still follows its existing refusal path with no T or executor offer. |
+| R1a. Non-binding handoff and full executor | With d=5 and the first frame cutoff due at 3, hold timers and run the pre-handoff check at 4. It records c=3, completes the Pending slot as Completed(closed), and makes zero executor offers even though d is in the future. Repeat with a previously Completed slot and observe its original outcome and zero offers. Separately, allow one live offer at 4 to return queue full. Process the refusal at 4 with no intervening event. Expect one Busy from T, connection Open and no worker. Repeat with the refusal processed at 5 with no cutoff. Expect 19 from T. With a new cutoff before d, the delayed refusal yields no Busy, intent or append. With a completion already recorded, observe no second intent or append. |
+| R2. Earlier cutoff | Connection deadline due 5, d=10, first step at 12. Compare an on-time cutoff at 5. Pending claim fails, completed closed, zero mutations and no intent. A Claimed outcome-unknown stays Claimed through dispatch, returns its own H at 14, unpublished, F4=1, suppressed handler intent=1. An ordinary Claimed slot returns its own H after cutoff, unpublished, F4=0, suppressed handler intent=1. No new write starts. Also observe a live fatal disposition at 6 with d=7 and deliver request timer later. The cutoff records 6, retains its Closing drain and takes the close-first slot rows. |
+| R3. Later cutoff and tie | Hold timers across d=5 and connection due 10. Expect the held variants above. Repeat with c=d=7 and a step at 8. Pending completes 19 and Claimed outcome-unknown completes U, both suppressed. An ordinary Claimed handler preserves H. With an observed fatal event at 9 and d=7, record c=9 first, take expiry for the slot, suppress its intent. A later, newly noticed deadline never backdates c. |
+| R4. Locks held over both deadlines | Block the ordinary slot/output step from acquiring its required locks until after the clock crosses both d and a connection due instant, with timer deliveries held. Run both deadline orders and equality. The read occurs after both locks, earliest connection due becomes c, and R2/R3 apply. Run a claim against the same boundary. No mutation, failed Pending claim completed in the same hold. Separately run the [binding settlement-lock cases](local-ipc.md#binding-before-open). |
+| R5. Authority, cancellation and immutable completion | CANCEL while Pending before d gives Cancelled (or declared stream cancellation) and a later claim fails. CANCEL on a live Claimed ordinary or outcome-unknown handler before d preserves its mutation authority. Drop/expire a bounded wait while the claimed operation is finishing. Observe at most the one claimed change, no extra work, no replacement PART/early-end, then S7/S9/S10/S11 as applicable. A result appended before cutoff, a prior Cancelled slot and a prior 19/U retain their outcomes after all later callbacks. Each mutating handler receives authority only from its single successful claim. |
+| R6. Funding and delayed worker | Hold the worker through U publication or suppression, then close the connection. The queued frame owns its transferred T if appended. Its unused W/body, per-caller and executor places stay with their existing owners. A safe T released after suppression is released exactly once. Before worker return the same caller still accounts for the running request. The one return accounts the displaced result then releases residual request holdings. If a pending request was removed from the queue before running, there is no worker return or claimed-return count. On a fresh admitted ordinary Pending slot, close before d with no worker running (S1). Expect Completed(closed), no intent, no append and zero F1 suppression. Observe its unused T given back in *both* accounts once when safe, including after a repeated close/dispatch. Check both accounts and no duplicate give-back. |
+| R7. Dispatch | Start several non-binding slots at different phases. One observation records the first cutoff. Inspect that the cutoff's current slot was handled once, every other Pending or Claimed slot receives one post-unlock dispatch, and a result racing that dispatch preserves its terminal outcome. A second observer cannot start another dispatch or append a notice. |
+
+At worker dequeue, repeat the live, cutoff-before-d, expiry and
+already-Completed checks with a funded non-binding request. A live
+Pending slot proceeds under S6. All other checks start zero handlers
+and produce only the terminal outcome and funding of S1/S2/S12. In
+particular, with the deadline due and no cutoff, S2 publishes 19
+from T. Repeat for binding under the single shared lock. A live
+Pending binding proceeds under B7. B1/B2/B4 start no handler. A
+live expiry appends 19 from T and enters Closing. None of these queue
+checks takes the settlement lock.
+
+#### Closing, frame deadlines and transport ownership
+
+| Case | Stand-in observations |
+|---|---|
+| D6. Funded Hello refusal | Accept at 0 with h=10. Queue a reply-bearing refusal at 7, retire h and record c=7. With a closing budget through 18 and write deadline through 17, drain it at 11 even if the handshake timer wakes at 10. Never enter Open or AwaitBinding. Immediate silent refusal at 7 queues nothing. A refusal or accepted Hello first observed at 10 instead takes C1, no append and no new write. Separately, still in AwaitHello with no Hello disposition, deliver only the handshake timer at 10. Repeat with only an earlier active frame deadline due while Hello is incomplete. Each records the due instant, enters immediate Closed and starts no write. A delayed Hello disposition arriving after that cutoff keeps the recorded c, appends nothing and cannot enter AwaitBinding or Open. On the Windows path with a read still borrowed, keep the handshake places through Draining, then release once under D4/F5. |
+| D7. FIFO and immediate close | Queue a normal output, a reserved refusal, then an otherwise permitted funded ordinary terminal. With a fatal observation and the reserve occupied, the existing three remain and drain in insertion order, with no notice. With an empty reserve, earlier output precedes the newly reserved notice; test C4 in AwaitBinding and Open. With only daemon stop there is no notice. Hold a write, enter Closing, and expire the write or closing deadline separately. Keep c, start no later write. With a first connection deadline instead enter Closed immediately and start no writes even when output was queued. |
+| D8. Frame time | With budget 10 and first byte observed at 0, check last read or discard byte observed at 9, zero-body last envelope byte at 9, and a complete frame waiting for handoff until 12. In each case the former deadline at 10 is retired. Observe the last byte first at 10 instead. C1 wins, no handoff. With an incomplete envelope-complete frame parked at 4, restore six ticks on resume at 20 while other deadlines are live but not due. It expires at 26, including if its last byte arrives in that step. If an independent write deadline falls during the pause, resume cannot restore it. |
+| D9. Progress boundaries | On a first-byte completion under an already-due handshake deadline, do not start a new frame deadline. At time 10 with an active frame due 10 an attempted park loses to cutoff. A completed frame never resumes a partial-frame budget. Appends behind unwritten output do not extend its due instant. Positive write progress one tick before the due instant renews it when work remains. At equality cutoff wins before crediting progress or renewing the budget. An outstanding transport completion still returns the borrow. |
+| D10. Windows lifecycle | Run both never-Open handshake refusal and successful Open with a final read/write completion held through Closed. Before completion retain every borrowed buffer, charge, connection place and any handshake places still held. Draining requests cancellation once, accepts no new work, can report stuck without freeing anything. A short positive completion on the live control preserves data/offset and charge. After all outstanding completions, drop remaining users, wipe/return the buffers, disconnect and release exactly once. A never-Open instance returns each held handshake place only at release; an Open instance already returned them at Open. Repeat with multiple completions in reversed order. Verify no handle reuse before release. |
+
+The Windows stand-in checks ownership assertions only. Existing
+`short_completions_keep_bytes` and `pipe_pool` plus the Windows gate supply
+transport measurements. See [C1 to C6, D1 to D5 and F3 to
+F5](#server-transitions) and the [Windows
+gate](local-ipc-windows.md#105-acceptance-cases).
 
 ## 11. Revisit if
 
@@ -969,40 +1287,13 @@ second-family pass on the same text, and their quotes keep that
 text's line numbers. A **blocker** (B) is a major:
 implementation (issue #95) must not start on the sections it names until
 it is closed by a reviewed change to this specification. An **open
-item** (M) is a minor, recorded and not gating. B2 and B5 are in
-local-ipc.md, 13.1; where they name a place in this part, that place is
-gated too.
+item** (M) is a minor, recorded and not gating. The open blocker in
+local-ipc.md, 13.1 (B5), also gates the places it names in this part.
 
 - **B1. The result slot when a claimed, outcome-unknown handler returns
-  after close, and when expiry and close coincide.** Parts:
-  local-ipc-resources.md, 5.6.4, rule 4; local-ipc.md, 5.6.3, rule 3.
-  Quoted from the review, without its label:
-
-  > Defect: Completed is absorbing. On a live connection, a result
-  > offered at or after the deadline on a claimed outcome-unknown
-  > row correctly yields outcome unknown regardless of timer
-  > delivery. Once the connection is Closing, the new blanket rule
-  > redirects that handler's result to the close row. That row
-  > leaves completion to the handler, whose result has just been
-  > redirected. The rule also gives no precedence when it observes
-  > both expiry and close.
-  >
-  > Consequence: A worker can return with its slot still Claimed.
-  > Implementations can also disagree on the selected terminal outcome
-  > when expiry and close coincide.
-  >
-  > Fix asked: Specify the terminal transition for a claimed
-  > outcome-unknown handler returning after close, with wire output
-  > suppressed. Define expiry and close precedence under the slot lock.
-  > Test both orderings with the timer held back, and make 5.6.3 refer
-  > to the transition table for the first-cause rule.
-
-  Closes with: a terminal transition for that case with wire output
-  suppressed, a stated precedence between expiry and close under the
-  slot's lock, 5.6.3, rule 3 referring to the table for the first-cause
-  rule, and tests of both orders with the timer held back.
-  Gated until then: 5.6.4, rule 4 and every handler's use of the commit
-  claim; 5.6.3, rule 3.
+  after close, and when expiry and close coincide.** Closed in 5.6.4,
+  rule 4 (O2 to O5, S8, S10 to S12, F1 and F4) and local-ipc.md,
+  5.6.3, rule 3. See R1 to R4 in 10.5. B1's gate is lifted.
 
 - **B3. The client's reservation failures against its one failure
   transition.** Parts: local-ipc-resources.md, 5.4, point 19;
@@ -1238,5 +1529,5 @@ Reviewed in five rounds on 2026-11-21 by two non-author families, and
 not converged: one seat passed and one did not. The rounds, every
 finding and the decision to stop are in [the review
 record](../reviews/2026-11-21-m2a-62-local-ipc.md). Open here: blockers
-B1, B3, B4, B6, B7 and B8 and open items M2 and M3 (13.1); B2 and B5
-also name places in this part. This specification stays `draft`.
+B3, B4, B6, B7 and B8 and open items M2 and M3 (13.1). B5 also
+names places in this part. This specification stays `draft`.

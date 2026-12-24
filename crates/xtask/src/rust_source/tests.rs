@@ -4,9 +4,121 @@
 //! Tests for the Rust token reader and the `std` paths it finds.
 
 use super::{
-    LexError, Token, TokenKind, core_shadows, std_paths, tokens, tokens_with_strings, use_items,
-    use_paths,
+    CfgTest, DocComment, LexError, Token, TokenKind, angle_closing, cfg_test_attribute, closing,
+    core_shadows, doc_comments, ends_arrow, integer_literal, line, opening, punct, std_paths,
+    tokens, tokens_with_strings, use_items, use_paths,
 };
+
+const SEPARATED_TOKENS: &str = "a\n\n/* one\ntwo */ b\n\n\nc";
+
+#[test]
+fn doc_comments_report_line_and_block_forms_in_source_order() {
+    let source = r##"//! inner
+//// ordinary
+/// outer
+let a = "/// literal";
+let b = r#"/*! literal */"#;
+/* nested /** ordinary */ */
+/**/
+/** outer /* nested */ */
+/*! inner */
+/*** ordinary */
+"##;
+    assert_eq!(
+        doc_comments(source).unwrap(),
+        [
+            DocComment::Line {
+                line: 1,
+                start: 0,
+                inner: true,
+                text: " inner".into()
+            },
+            DocComment::Line {
+                line: 3,
+                start: 24,
+                inner: false,
+                text: " outer".into()
+            },
+            DocComment::Block { line: 8 },
+            DocComment::Block { line: 9 },
+        ]
+    );
+}
+
+#[test]
+fn doc_comments_refuse_unterminated_block_comments() {
+    assert_eq!(
+        doc_comments("/// line\n/*! unterminated").unwrap_err(),
+        LexError {
+            line: 2,
+            reason: "unterminated block comment"
+        }
+    );
+}
+
+#[test]
+fn line_keeps_source_locations_after_slicing() {
+    let lexed = tokens(SEPARATED_TOKENS).unwrap();
+    assert_eq!(line(&lexed[1..], 0), 4);
+    assert_eq!([0, 1, 2].map(|at| line(&lexed, at)), [1, 4, 7]);
+}
+
+#[test]
+fn line_returns_zero_for_absent_tokens() {
+    let lexed = tokens(SEPARATED_TOKENS).unwrap();
+    assert_eq!(line(&[], 0), 0);
+    assert_eq!(line(&lexed, lexed.len()), 0);
+    assert_eq!(line(&lexed, usize::MAX), 0);
+}
+
+#[test]
+fn integer_literal_reads_rust_digits_and_suffixes() {
+    for (word, value, radix, suffix) in [
+        ("046", 46, 10, None),
+        ("0b_10_11_u8", 11, 2, Some("u8")),
+        ("0o5_6i16", 46, 8, Some("i16")),
+        ("4_6__", 46, 10, None),
+        ("0x_2E_usize", 46, 16, Some("usize")),
+        ("0xff32", 0xff32, 16, None),
+        (
+            "0xFF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF",
+            u128::MAX,
+            16,
+            None,
+        ),
+    ] {
+        assert_eq!(
+            integer_literal(word),
+            Some((value, radix, suffix)),
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn integer_literal_refuses_invalid_or_incomplete_spellings() {
+    for word in [
+        "",
+        "_46",
+        "-46",
+        "+46",
+        "0X2e",
+        "0b102",
+        "0o8",
+        "0x_",
+        "0xu8",
+        "0xg",
+        "4.6",
+        "1e2",
+        "46f32",
+        "46u8extra",
+        "46 u8",
+        "46٣",
+        "340282366920938463463374607431768211456",
+    ] {
+        assert_eq!(integer_literal(word), None, "{word}");
+    }
+}
 
 fn idents(source: &str) -> Vec<String> {
     tokens(source)
@@ -64,22 +176,30 @@ fn tokens_count_lines_through_multi_line_comments_and_strings() {
             Token {
                 kind: TokenKind::Ident("a".into()),
                 line: 1,
-                raw: false
+                raw: false,
+                start: 0,
+                after_literal: false,
             },
             Token {
                 kind: TokenKind::Ident("b".into()),
                 line: 3,
-                raw: false
+                raw: false,
+                start: 16,
+                after_literal: false,
             },
             Token {
                 kind: TokenKind::Ident("c".into()),
                 line: 4,
-                raw: false
+                raw: false,
+                start: 24,
+                after_literal: true,
             },
             Token {
                 kind: TokenKind::PathSep,
                 line: 5,
-                raw: false
+                raw: false,
+                start: 26,
+                after_literal: false,
             },
         ]
     );
@@ -139,6 +259,87 @@ fn std_paths_find_expression_paths_and_ignore_other_crates() {
             ("std::net::UdpSocket::bind".into(), 1),
             ("std::thread::JoinHandle".into(), 2),
             ("std::time::Instant::now".into(), 3),
+        ]
+    );
+}
+
+#[test]
+fn std_paths_find_absolute_roots_after_operators_and_where() {
+    let source = "let _ = n > ::std::mem::size_of::<u8>();\n\
+                  let _ = n >> ::std::mem::size_of::<u16>();\n\
+                  let _ = 0 < n && n > ::std::mem::size_of::<u32>();\n\
+                  fn bounded() where ::std::sync::Arc<u8>: Clone {}\n\
+                  take(0 < n, n > ::std::mem::size_of::<u8>());\n";
+
+    assert_eq!(
+        paths(source),
+        [
+            ("std::mem::size_of".into(), 1),
+            ("std::mem::size_of".into(), 2),
+            ("std::mem::size_of".into(), 3),
+            ("std::sync::Arc".into(), 4),
+            ("std::mem::size_of".into(), 5),
+        ]
+    );
+}
+
+#[test]
+fn std_paths_ignore_names_after_angle_bracket_path_tails() {
+    let source = "let _ = Local::<Option<u8>>::std;\n\
+                  let _ = ConstLocal::<{ 8 >> 1 }>::std;\n\
+                  let _ = <fn() -> u8 as LocalTrait>::std;\n\
+                  let _ = <*const &&u8 as LocalTrait>::std;\n\
+                  let _ = Local::<u8, u16>::std;\n\
+                  let _ = <Local<u8, u16> as LocalTrait>::std;\n";
+
+    assert_eq!(paths(source), []);
+}
+
+#[test]
+fn std_paths_ignore_qualified_function_pointer_tails() {
+    let source = r"trait LocalTrait {
+    #[expect(non_upper_case_globals)]
+    const std: () = ();
+}
+impl<T> LocalTrait for T {}
+fn local_items() {
+    let _ = <fn(&u8) -> &&u8 as LocalTrait>::std;
+    let _ = <for<'a> fn(&'a u8) -> &'a &'a u8 as LocalTrait>::std;
+    let _ = <u8 as LocalTrait>::std;
+}";
+
+    // The bare declaration on line 3 is collected.
+    assert_eq!(paths(source), [("std".into(), 3)]);
+}
+
+#[test]
+fn std_paths_find_absolute_roots_after_higher_ranked_binders() {
+    let source = r"fn higher_ranked_trait<F>()
+where
+    F: for<'a> ::std::ops::Fn(&'a u8),
+{
+}
+fn higher_ranked_type()
+where
+    for<'a> ::std::slice::Iter<'a, u8>: Clone,
+{
+}
+fn ordinary()
+where
+    ::std::sync::Arc<u8>: Clone,
+{
+}
+fn logical(n: usize) {
+    let _ = 0 < n && n > ::std::mem::size_of::<u8>();
+}";
+
+    assert_eq!(
+        paths(source),
+        [
+            ("std::ops::Fn".into(), 3),
+            ("std::slice::Iter".into(), 8),
+            ("std::sync::Arc".into(), 13),
+            ("std::mem::size_of".into(), 17),
         ]
     );
 }
@@ -287,12 +488,205 @@ fn tokens_read_raw_and_non_ascii_lifetime_names_whole() {
 }
 
 #[test]
+fn tokens_read_non_alphanumeric_identifier_starts() {
+    let lexed = tokens("\u{2118}a r#\u{212e}b").unwrap();
+    let names: Vec<_> = lexed
+        .iter()
+        .map(|token| (super::ident(Some(token)), token.raw))
+        .collect();
+    assert_eq!(
+        names,
+        [(Some("\u{2118}a"), false), (Some("\u{212e}b"), true)]
+    );
+}
+
+#[test]
+fn tokens_keep_non_ascii_numeric_suffixes_and_raw_identifiers_whole() {
+    let string = "\"\\\"\"";
+    let hidden = r#"#[path = "./hidden.rs"]
+mod hidden;
+extern crate std;
+pub fn leak() -> (u32, std::process::ExitCode) { (hidden::secret(), std::process::ExitCode::SUCCESS) }"#;
+    let mut mismatches = Vec::new();
+    for (word, tail) in [
+        ("0_a\u{0301}r", string),
+        ("1.0a\u{0301}r", string),
+        ("0_a\u{200c}r", string),
+        ("0_a\u{0301}b", "'a"),
+        ("0_a\u{203f}b", "'a"),
+        ("r#a\u{0301}r", string),
+        ("r#a\u{0301}b", "'a"),
+        ("r#a\u{0301}r", "#use"),
+    ] {
+        let quote = if tail == "'a" { '\'' } else { '"' };
+        let source = format!(
+            "#![no_std]\npub const X: &str = stringify!({word}{tail});\n{hidden}\n// {quote});\n"
+        );
+        let lexed = tokens_with_strings(&source).unwrap();
+        let argument: Vec<_> = lexed
+            .iter()
+            .skip_while(|token| token.kind != TokenKind::Punct('('))
+            .skip(1)
+            .take_while(|token| token.kind != TokenKind::Punct(')'))
+            .map(|token| (token.kind.clone(), token.raw))
+            .collect();
+
+        // The reader keeps the decimal point as punctuation.
+        let mut expected = Vec::new();
+        if word.starts_with("1.") {
+            expected.push((TokenKind::Ident("1".into()), false));
+            expected.push((TokenKind::Punct('.'), false));
+        }
+        let name = word.trim_start_matches("1.").trim_start_matches("r#");
+        expected.push((TokenKind::Ident(name.into()), word.starts_with("r#")));
+        match tail {
+            "'a" => expected.push((TokenKind::Lifetime, false)),
+            "#use" => {
+                expected.push((TokenKind::Punct('#'), false));
+                expected.push((TokenKind::Ident("use".into()), false));
+            }
+            _ => expected.push((TokenKind::Str("\\\"".into()), false)),
+        }
+        let visible: Vec<_> = lexed
+            .iter()
+            .filter(|token| token.line >= 3)
+            .filter_map(|token| super::ident(Some(token)))
+            .collect();
+        if argument != expected
+            || visible
+                != [
+                    "path", "mod", "hidden", "extern", "crate", "std", "pub", "fn", "leak", "u32",
+                    "std", "process", "ExitCode", "hidden", "secret", "std", "process", "ExitCode",
+                    "SUCCESS",
+                ]
+        {
+            mismatches.push(format!("{word}{tail}: {argument:?}, visible: {visible:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn tokens_treat_rust_directional_marks_as_whitespace() {
+    let kinds = |source: &str| {
+        tokens(source).map(|result| {
+            result
+                .into_iter()
+                .map(|token| token.kind)
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut mismatches = Vec::new();
+    for mark in ['\u{200e}', '\u{200f}'] {
+        let checks = [
+            ("identifier boundary", !super::identifier_like(mark)),
+            (
+                "token separator",
+                kinds(&format!("a{mark}b")) == kinds("a b"),
+            ),
+            (
+                "literal suffix boundary",
+                tokens(&format!("\"a\"{mark}b")).is_ok_and(|result| {
+                    result.len() == 1
+                        && result.first().and_then(|token| super::ident(Some(token))) == Some("b")
+                }),
+            ),
+            (
+                "inner attribute at file start",
+                kinds(&format!("#!{mark}[no_std]")) == kinds("#![no_std]"),
+            ),
+            (
+                "frontmatter fence",
+                tokens(&format!("\n{mark}---\n---\n"))
+                    == Err(LexError {
+                        line: 2,
+                        reason: "a frontmatter fence, whose content the compiler skips unread",
+                    }),
+            ),
+            (
+                "opening comments",
+                super::opening_comments(&format!("{mark}// first\n{mark}/* second */\n"))
+                    .is_ok_and(|comments| comments == ["// first", "/* second */"]),
+            ),
+        ];
+        mismatches.extend(
+            checks
+                .into_iter()
+                .filter_map(|(name, passed)| (!passed).then_some((mark, name))),
+        );
+    }
+    assert!(
+        mismatches.is_empty(),
+        "wrong whitespace handling: {mismatches:?}"
+    );
+}
+
+#[test]
+fn tokens_reject_nonpattern_unicode_whitespace() {
+    let extras = [
+        '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}',
+        '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{202f}',
+        '\u{205f}', '\u{3000}',
+    ];
+    let expected_shebang = LexError {
+        line: 1,
+        reason: "a shebang line, which the compiler skips unread",
+    };
+    let expected_space = LexError {
+        line: 1,
+        reason: "Unicode whitespace outside Rust's Pattern_White_Space",
+    };
+    let mut mismatches = Vec::new();
+    for space in extras {
+        let source = format!("#!{space}[\"\npub fn fixture() {{}}\n//\"]\n");
+        if tokens(&source).as_ref().err() != Some(&expected_shebang) {
+            mismatches.push(format!("shebang with U+{:04X}", u32::from(space)));
+        }
+        if tokens(&format!("fn{space}fixture() {{}}")).as_ref().err() != Some(&expected_space) {
+            mismatches.push(format!("U+{:04X} in code", u32::from(space)));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "not refused as expected: {mismatches:?}"
+    );
+    assert_eq!(
+        super::opening_comments("\u{a0}// fixture"),
+        Err(expected_space)
+    );
+}
+
+#[test]
+fn tokens_accept_pattern_whitespace_and_allow_other_spaces_in_literals_and_comments() {
+    for space in [
+        '\t', '\n', '\x0b', '\x0c', '\r', ' ', '\u{85}', '\u{200e}', '\u{200f}', '\u{2028}',
+        '\u{2029}',
+    ] {
+        assert_eq!(idents(&format!("a{space}b")), ["a", "b"]);
+        assert_eq!(idents(&format!("#!{space}[no_std]")), ["no_std"]);
+    }
+    let source = "// \u{a0}\n/* \u{a0} */ \"\u{a0}\" '\u{a0}'";
+    assert_eq!(
+        tokens_with_strings(source)
+            .unwrap()
+            .into_iter()
+            .map(|token| token.kind)
+            .collect::<Vec<_>>(),
+        [TokenKind::Str("\u{a0}".into())]
+    );
+}
+
+#[test]
 fn tokens_refuse_a_shebang_line() {
     for source in [
         "#!/usr/bin/env run\nfn main() {}",
         "#! \"\nfn main() {}",
         "\u{feff}#!/bin/x \"\n",
-        "#!/*c*/[no_std]",
+        "#!/// doc\n[no_std]",
+        "#!//! doc\n[no_std]",
+        "#!/** doc */[no_std]",
+        "#!/*! doc */[no_std]",
+        "#!/* opened on the shebang\nfn fixture() {}",
     ] {
         assert_eq!(
             tokens(source),
@@ -342,6 +736,12 @@ fn tokens_read_an_inner_attribute_at_the_start_and_a_leading_byte_order_mark() {
     for source in [
         "#![no_std]",
         "#!  [no_std]",
+        "#!/* ordinary */[no_std]",
+        "#!/* outer\n/* nested */ */[no_std]",
+        "#!/**/[no_std]",
+        "#!/*** ordinary */[no_std]",
+        "#!// ordinary\n[no_std]",
+        "#!//// ordinary\n[no_std]",
         "\u{feff}#![no_std]",
         "\u{feff}fn f() {}",
     ] {
@@ -360,6 +760,9 @@ fn tokens_read_an_inner_attribute_at_the_start_and_a_leading_byte_order_mark() {
             .map(|token| &token.kind),
         Some(&TokenKind::Punct('#'))
     );
+    let lexed = tokens("#!/* first\n/* nested */ */\n[no_std]").unwrap();
+    assert_eq!(lexed.first().map(|token| token.line), Some(1));
+    assert_eq!(lexed.last().map(|token| token.line), Some(3));
 }
 
 #[test]
@@ -502,5 +905,326 @@ fn use_items_match_each_attribute_s_brackets_with_nesting_counted() {
             vec!["cfg(miri)".to_owned()],
             vec!["cfg(miri)".to_owned()],
         ]
+    );
+}
+
+/// The `<` and `>` of each generic list `generic_lists` finds, as written.
+fn list_ends(source: &str) -> Vec<(usize, usize)> {
+    super::generic_lists(&tokens(source).unwrap())
+}
+
+#[test]
+fn generic_lists_end_at_the_angle_the_compiler_closes() {
+    // The `>` of `=>` inside a braced const default closes nothing.
+    assert_eq!(
+        list_ends("struct S<const N: usize = { match 0 { _ => 1 } }, core = u8>(core);"),
+        [(2, 22)]
+    );
+    // Nor do a comparison or a shift inside a block.
+    assert_eq!(
+        list_ends("fn f<const N: bool = { 1 >= 2 }, U>() {}"),
+        [(2, 16)]
+    );
+    assert_eq!(list_ends("fn f<T: X<{ a >> b }>, U>() {}"), [(2, 16)]);
+    // A nested list closes at its own `>`; an arrow's `>` closes nothing.
+    assert_eq!(list_ends("struct S<T: X<Y>>(u8);"), [(2, 9)]);
+    assert_eq!(list_ends("fn f<F: Fn() -> u8>() {}"), [(2, 11)]);
+}
+
+#[test]
+fn core_shadows_finds_core_after_a_braced_const_default() {
+    let source = "struct S<const N: usize = { match 0 { _ => 1 } }, core = u8>(core);";
+    assert_eq!(core_shadows(&tokens(source).unwrap()), [1]);
+}
+
+/// The index of the `n`th (from 0) token that is the punctuation `c`.
+fn nth_punct(tokens: &[Token], c: char, n: usize) -> usize {
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| punct(Some(token)) == Some(c))
+        .nth(n)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn ends_arrow_is_true_on_thin_and_fat_arrows_only() {
+    for (source, expected) in [
+        ("a -> b", vec![true]),
+        ("a => b", vec![true]),
+        ("a > b", vec![false]),
+        ("a >= b", vec![false]),
+        ("a >> b", vec![false, false]),
+    ] {
+        let read = tokens(source).unwrap();
+        let found: Vec<bool> = read
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| punct(Some(token)) == Some('>'))
+            .map(|(at, _)| ends_arrow(&read, at))
+            .collect();
+        assert_eq!(found, expected, "{source}");
+    }
+    // A token after `-` that is not a `>` ends no arrow.
+    let read = tokens("a - b").unwrap();
+    assert!(!ends_arrow(&read, 2));
+}
+
+#[test]
+fn closing_pairs_each_delimiter_with_its_own_kind_and_nesting() {
+    for (source, expected) in [
+        ("( ( a ) )", 4),
+        ("[ [ ] ]", 3),
+        ("{ { } }", 3),
+        ("( [ { } ] )", 5),
+        ("{ ( [ ] ) [ ] }", 7),
+    ] {
+        assert_eq!(
+            closing(&tokens(source).unwrap(), 0),
+            Some(expected),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn closing_is_none_on_an_unmatched_opener_a_closer_and_a_non_bracket() {
+    for source in ["( a", ") a", "a )", "< a >"] {
+        assert_eq!(closing(&tokens(source).unwrap(), 0), None, "{source}");
+    }
+}
+
+#[test]
+fn opening_matches_with_nesting_never_the_nearest() {
+    let read = tokens("#[doc = stringify!([x])]").unwrap();
+    let last = read.len() - 1;
+    assert_eq!(opening(&read, last), Some(1));
+    assert_eq!(opening(&tokens("( ( ) )").unwrap(), 3), Some(0));
+    assert_eq!(opening(&tokens("( [ { } ] )").unwrap(), 5), Some(0));
+}
+
+#[test]
+fn opening_is_none_on_an_unmatched_closer_an_opener_and_a_non_bracket() {
+    assert_eq!(opening(&tokens("a )").unwrap(), 1), None);
+    assert_eq!(opening(&tokens("( a").unwrap(), 0), None);
+    assert_eq!(opening(&tokens("a").unwrap(), 0), None);
+    assert_eq!(opening(&tokens("a > b").unwrap(), 1), None);
+}
+
+#[test]
+fn angle_closing_skips_groups_and_arrows() {
+    for source in [
+        "S<{ match 0 { _ => 1 } }, core>",
+        "S<F: Fn() -> u8, T>",
+        "S<{ a > b }, c>",
+        "S<(a > b), c>",
+        "S<[u8; { 1 >> 2 }], c>",
+        "S<T: X<Y>>",
+    ] {
+        let read = tokens(source).unwrap();
+        let open = nth_punct(&read, '<', 0);
+        assert_eq!(angle_closing(&read, open), Some(read.len() - 1), "{source}");
+    }
+}
+
+#[test]
+fn angle_closing_is_none_when_unclosed_or_not_at_an_angle() {
+    for source in ["S<T", "S<(T>", "S<{ T >"] {
+        let read = tokens(source).unwrap();
+        assert_eq!(angle_closing(&read, 1), None, "{source}");
+    }
+    assert_eq!(angle_closing(&tokens("S<T>").unwrap(), 0), None);
+}
+
+#[test]
+fn cfg_test_attribute_reads_exactly_cfg_test() {
+    let read = |source: &str| cfg_test_attribute(&tokens(source).unwrap(), 0);
+    assert_eq!(
+        read("#[cfg(test)] mod tests;"),
+        Some(CfgTest {
+            inner: false,
+            end: 7
+        })
+    );
+    assert_eq!(
+        read("#![cfg(test)]"),
+        Some(CfgTest {
+            inner: true,
+            end: 8
+        })
+    );
+    for source in ["#[r#cfg(test)]", "#[cfg(r#test)]"] {
+        assert_eq!(
+            read(source),
+            Some(CfgTest {
+                inner: false,
+                end: 7
+            }),
+            "{source}"
+        );
+    }
+    for source in [
+        "#[cfg(any(test))]",
+        "#[cfg(any(test, feature = \"x\"))]",
+        "#[cfg(not(test))]",
+        "#[cfg(test, x)]",
+        "#[cfg(test)",
+        "#[cfg_attr(test, x)]",
+        "cfg(test)",
+    ] {
+        assert_eq!(read(source), None, "{source}");
+    }
+}
+
+/// The tokens marked as following a literal, written out.
+fn marked(read: &[Token]) -> Vec<String> {
+    read.iter()
+        .filter(|token| token.after_literal)
+        .map(|token| match &token.kind {
+            TokenKind::Ident(word) => word.clone(),
+            TokenKind::Punct(c) => c.to_string(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn tokens_mark_the_token_after_every_literal() {
+    let source = "f('a' < c, b\"x\" /* c */ | y, \"s\")";
+    assert_eq!(marked(&tokens(source).unwrap()), ["<", "|", ")"]);
+    // A kept string marks the token after it too, so a reader that drops
+    // the string later still sees the mark.
+    assert_eq!(
+        marked(&tokens_with_strings(source).unwrap()),
+        ["<", "|", ")"]
+    );
+}
+
+#[test]
+fn tokens_mark_a_raw_identifier_after_a_literal() {
+    assert_eq!(marked(&tokens("m!('a' r#x)").unwrap()), ["x"]);
+}
+
+#[test]
+fn closing_and_opening_refuse_crossed_delimiters_both_ways() {
+    // Every delimiter kind's nesting is checked, not only the pair asked
+    // for: a closer of another kind than the innermost open one ends the
+    // walk.
+    for source in ["( [ ) ]", "{ ) }", "( } )", "[ ( ] )"] {
+        let read = tokens(source).unwrap();
+        assert_eq!(closing(&read, 0), None, "{source}: forward");
+        assert_eq!(opening(&read, read.len() - 1), None, "{source}: backward");
+    }
+    let read = tokens("( [ ) ]").unwrap();
+    assert_eq!(closing(&read, 1), None);
+    assert_eq!(opening(&read, 2), None);
+}
+
+#[test]
+fn ends_arrow_needs_touching_characters() {
+    // `b = "a" > "b"`: the dropped string leaves `=` and `>` apart in the
+    // source, so the `>` is a comparison, through either reader.
+    for read in [
+        tokens("b = \"a\" > \"b\"").unwrap(),
+        tokens_with_strings("b = \"a\" > \"b\"")
+            .unwrap()
+            .into_iter()
+            .filter(|token| !matches!(token.kind, TokenKind::Str(_)))
+            .collect(),
+    ] {
+        let at = nth_punct(&read, '>', 0);
+        assert!(!ends_arrow(&read, at));
+    }
+    for (source, expected) in [("a = > b", false), ("a - > b", false), ("a -> b", true)] {
+        let read = tokens(source).unwrap();
+        assert_eq!(
+            ends_arrow(&read, nth_punct(&read, '>', 0)),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn angle_closing_is_none_on_a_stray_closer() {
+    for source in ["S<T)>", "S<T]>", "S<T}>"] {
+        assert_eq!(angle_closing(&tokens(source).unwrap(), 1), None, "{source}");
+    }
+}
+
+#[test]
+fn matchers_visit_each_token_once() {
+    let read = tokens("f(a, [b, {c}], (d)) <T, (U, V)>").unwrap();
+    let before = super::steps();
+    assert_eq!(closing(&read, 1), Some(15));
+    // Each of the 15 tokens from `(` to `)` once: no fewer (a counter
+    // that stopped counting), no more.
+    let forward = super::steps() - before;
+    assert_eq!(forward, 15, "{forward} steps");
+    let before = super::steps();
+    assert_eq!(opening(&read, 15), Some(1));
+    assert_eq!(super::steps() - before, 15);
+    let before = super::steps();
+    assert_eq!(angle_closing(&read, 16), Some(read.len() - 1));
+    // The angle's own walk, and once more for each group it skips.
+    let angle = super::steps() - before;
+    assert!(
+        read.len() - 16 <= angle && angle <= 2 * (read.len() - 16),
+        "{angle} steps"
+    );
+}
+
+#[test]
+fn spelled_tokens_preserve_literals_raw_names_and_lifetimes_without_comments() {
+    let source = r##"r#fn 'life /* gap */ 'é' '\n' b'Z' b"a" c"b" r#"c"# cr"d" br"e" "f""##;
+    let (tokens, text) = super::spelled_tokens(source).unwrap();
+    assert_eq!(
+        text,
+        [
+            "r#fn", "'life", "'é'", "'\\n'", "b'Z'", "b\"a\"", "c\"b\"", "r#\"c\"#", "cr\"d\"",
+            "br\"e\"", "\"f\""
+        ]
+    );
+    assert_eq!(tokens.len(), text.len());
+    assert_eq!(
+        tokens[2].start,
+        source.chars().position(|c| c == 'é').unwrap() - 1
+    );
+}
+
+#[test]
+fn opening_comments_keep_only_whole_comments_before_the_first_token() {
+    let source = "\u{feff}// α\r\n\n /* a /* b */ c */\n//! docs\nfn f() {} // late";
+    assert_eq!(
+        super::opening_comments(source).unwrap(),
+        ["// α\r", "/* a /* b */ c */", "//! docs"]
+    );
+    let (read, spelling) = super::spelled_tokens(source).unwrap();
+    assert_eq!(spelling, ["fn", "f", "(", ")", "{", "}"]);
+    assert_eq!(read, tokens(source).unwrap());
+    assert_eq!(read[0].line, 5);
+}
+
+#[test]
+fn opening_comments_stop_even_at_a_literal_the_token_reader_drops() {
+    for first in ["\"\"", "b\"\"", "'a'", "r#\"// inside\"#", "#[test]", "/"] {
+        let source = format!("// first\n{first}\n// late");
+        assert_eq!(
+            super::opening_comments(&source).unwrap(),
+            ["// first"],
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn opening_comments_refuse_an_unterminated_block_at_its_opening_line() {
+    assert_eq!(
+        super::opening_comments("// first\n/* open /* nested */"),
+        Err(LexError {
+            line: 2,
+            reason: "unterminated block comment"
+        })
     );
 }

@@ -1383,8 +1383,8 @@ was found and is raised as section 13, Q3.
   (Working); treating the reset as authoritative for other contexts
   would change C24, points 3, 4 or 6, and so need a superseding ADR.
   **Decided** (controller, 2026-11-21): C24 is kept as this version
-  reads it, and the amendment of C25, point 3's wording to match is
-  taken up in #53. The owner may override.
+  reads it, and C25, point 3, still needs a Working amendment to match.
+  The owner may override.
 - **Q11. Attributing a file-service reply to a site.** A switch to
   another site of a VL entry the client already holds (vl-fs-read.md,
   5.9, rows R7, R10 and R16) sends the context's calls to another server

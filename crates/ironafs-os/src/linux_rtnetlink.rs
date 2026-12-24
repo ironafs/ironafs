@@ -43,10 +43,10 @@ use crate::route::{
 };
 use abi::{
     AF_NETLINK, EAGAIN, EFD_CLOEXEC, EFD_NONBLOCK, EINTR, ENOBUFS, MSG_DONTWAIT, MSG_TRUNC,
-    NETLINK_ROUTE, NOTIFY_GROUPS, POLLERR, POLLHUP, POLLIN, POLLNVAL, RTMGRP_IPV4_IFADDR,
-    RTMGRP_IPV4_ROUTE, RTMGRP_IPV4_RULE, RTMGRP_IPV6_IFADDR, RTMGRP_IPV6_ROUTE, RTMGRP_LINK,
-    RTNLGRP_IPV6_RULE, RTNLGRP_NEXTHOP, SOCK_CLOEXEC, SOCK_RAW, SOCKADDR_NL_SIZE, iovec, msghdr,
-    nfds_t, pollfd, sa_family_t, sockaddr, sockaddr_nl, socklen_t,
+    NETLINK_ROUTE, POLLERR, POLLHUP, POLLIN, POLLNVAL, RTMGRP_IPV4_IFADDR, RTMGRP_IPV4_ROUTE,
+    RTMGRP_IPV4_RULE, RTMGRP_IPV6_IFADDR, RTMGRP_IPV6_ROUTE, RTMGRP_LINK, RTNLGRP_IPV6_RULE,
+    RTNLGRP_NEXTHOP, SOCK_CLOEXEC, SOCK_RAW, SOCKADDR_NL_SIZE, iovec, msghdr, nfds_t, pollfd,
+    sa_family_t, sockaddr, sockaddr_nl, socklen_t,
 };
 
 #[cfg(test)]
@@ -54,9 +54,16 @@ mod tests;
 
 /// The notify socket's groups: the owner's set (ADR 0005, sheet 23),
 /// with the nexthop group the network-change monitor's specification
-/// proposes (docs/specs/network-generation.md, 5.1, point 3), whose mask
-/// the ABI check proves against the kernel's header.
-const GROUPS: u32 = NOTIFY_GROUPS;
+/// proposes (docs/specs/network-generation.md, 5.1, point 3). The ABI check
+/// proves each mask and group number against the kernel's header.
+const GROUPS: u32 = RTMGRP_LINK
+    | RTMGRP_IPV4_IFADDR
+    | RTMGRP_IPV4_ROUTE
+    | RTMGRP_IPV4_RULE
+    | RTMGRP_IPV6_IFADDR
+    | RTMGRP_IPV6_ROUTE
+    | (1 << (RTNLGRP_IPV6_RULE - 1))
+    | (1 << (RTNLGRP_NEXTHOP - 1));
 
 /// The socket's type: raw (netlink's own), close-on-exec.
 const KIND: c_int = SOCK_RAW | SOCK_CLOEXEC;
@@ -73,19 +80,8 @@ const WAKE_FLAGS: c_int = EFD_CLOEXEC | EFD_NONBLOCK;
 /// The wait's entries: the route socket's and its wake's.
 const ENTRIES: nfds_t = 2;
 
-const _: () = assert!(
-    NAME_LENGTH as usize == size_of::<sockaddr_nl>()
-        && FAMILY as c_int == AF_NETLINK
-        && GROUPS
-            == RTMGRP_LINK
-                | RTMGRP_IPV4_IFADDR
-                | RTMGRP_IPV4_ROUTE
-                | RTMGRP_IPV4_RULE
-                | RTMGRP_IPV6_IFADDR
-                | RTMGRP_IPV6_ROUTE
-                | (1 << (RTNLGRP_IPV6_RULE - 1))
-                | (1 << (RTNLGRP_NEXTHOP - 1))
-);
+const _: () =
+    assert!(NAME_LENGTH as usize == size_of::<sockaddr_nl>() && FAMILY as c_int == AF_NETLINK);
 
 /// The C facts the send's and receive's checks compare with.
 const RULES: Rules = Rules {

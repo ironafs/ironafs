@@ -6,21 +6,29 @@ name: CI
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
-  push:
     branches: [main]
 
 permissions: {}
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-pr-${{ github.ref }}
+  cancel-in-progress: true
 
 defaults:
   run:
     shell: bash
 
+env:
+  NEXTEST_VERSION: '0.9.151'
+  NEXTEST_SHA256_X86_64: '1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4'
+  NEXTEST_SHA256_AARCH64: '3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd'
+
 jobs:
   lint:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -30,6 +38,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install Rust
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
@@ -53,6 +62,31 @@ jobs:
           install -m 0755 "${archive%.tar.gz}/cargo-deny" "$cargo_bin/cargo-deny"
       - name: Check dependencies
         run: cargo deny --locked check
+      - name: Lint every workflow with actionlint and ShellCheck
+        run: |
+          tools=$(mktemp -d)
+          actionlint_archive=actionlint_1.7.12_linux_amd64.tar.gz
+          shellcheck_archive=shellcheck-v0.11.0.linux.x86_64.tar.xz
+          (
+            cd "$tools" || exit
+            curl --fail --silent --show-error --location --output "$actionlint_archive" \
+              "https://github.com/rhysd/actionlint/releases/download/v1.7.12/$actionlint_archive"
+            curl --fail --silent --show-error --location --output "$shellcheck_archive" \
+              "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/$shellcheck_archive"
+            printf '%s  %s\n' \
+              8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 "$actionlint_archive" \
+              8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198 "$shellcheck_archive" > checksums
+            cat checksums
+            sha256sum --check --strict checksums
+            tar -xzf "$actionlint_archive" actionlint
+            tar -xJf "$shellcheck_archive" shellcheck-v0.11.0/shellcheck
+          )
+          cargo --locked xtask lint-workflows "$tools/actionlint" "$tools/shellcheck-v0.11.0/shellcheck"
+          cargo --locked xtask lint-workflows "$tools/actionlint" "$tools/shellcheck-v0.11.0/shellcheck" --self-test
+      - name: Check workflow execution routes
+        run: cargo --locked xtask check-workflows
+      - name: Prove the workflow check catches planted routes and inputs
+        run: cargo --locked xtask check-workflows --self-test
       - name: Check the clock and randomness bans fire
         run: cargo --locked xtask check-bans
       - name: Prove a removed or misspelt ban is caught
@@ -65,10 +99,18 @@ jobs:
         run: cargo --locked xtask check-grants
       - name: Prove the confinement catches planted violations
         run: cargo --locked xtask check-grants --self-test
+      - name: Check the length notes on tracked Rust files
+        run: cargo --locked xtask check-length
+      - name: Prove the length check catches missing and stale notes
+        run: cargo --locked xtask check-length --self-test
       - name: Check the fuzz crate's dependency policy against the root's
         run: cargo --locked xtask check-fuzz-deny
       - name: Prove a drifted fuzz dependency policy is caught
         run: cargo --locked xtask check-fuzz-deny --self-test
+      - name: Reconcile the fuzz registry with the crates, sites, targets and seeds
+        run: cargo --locked xtask check-fuzz-manifest
+      - name: Prove a fuzz registry that does not reconcile is caught
+        run: cargo --locked xtask check-fuzz-manifest --self-test
       - name: Prove the fuzz step fails when nothing ran and prints no reproducer
         run: cargo --locked xtask fuzz --self-test
       - name: Install the fuzz crate's pinned nightly
@@ -94,6 +136,10 @@ jobs:
         run: cargo --locked xtask check-os --self-test
 
   test:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: test
     # Linux only until OS-specific code exists; the Windows and macOS targets
     # are linted from Linux (coding standards rule 15 adds their runners).
@@ -105,6 +151,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install Rust
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
@@ -118,24 +165,44 @@ jobs:
           cargo clippy --all-targets --workspace --locked --target aarch64-unknown-linux-gnu
           cargo clippy --all-targets --workspace --locked --target x86_64-pc-windows-msvc
           cargo clippy --all-targets --workspace --locked --target aarch64-apple-darwin
-      - name: Install cargo-nextest
+      - &install-nextest
+        name: Install cargo-nextest
         run: |
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64) archive_sha256=${NEXTEST_SHA256_X86_64:-} ;;
+            aarch64) archive_sha256=${NEXTEST_SHA256_AARCH64:-} ;;
+            *) archive_sha256= ;;
+          esac
+          if [[ -z "${NEXTEST_VERSION:-}" || -z "$archive_sha256" ]]; then
+            printf 'missing cargo-nextest pin for %s\n' "$arch" >&2
+            exit 1
+          fi
+          archive="cargo-nextest-$NEXTEST_VERSION-$arch-unknown-linux-gnu.tar.gz"
           download_dir=$(mktemp -d)
           cd "$download_dir" || exit
-          archive=cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
           curl --fail --silent --show-error --location --output "$archive" \
-            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/$archive"
-          printf '%s  %s\n' 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4 "$archive" | sha256sum -c -
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/$archive"
+          printf '%s  %s\n' "$archive_sha256" "$archive" | sha256sum -c -
+          printf 'cargo-nextest archive: %s (SHA-256 %s)\n' "$archive" "$archive_sha256"
           tar -xzf "$archive"
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           install -d "$cargo_bin"
           install -m 0755 cargo-nextest "$cargo_bin/cargo-nextest"
+          version=$("$cargo_bin/cargo-nextest" --version)
+          printf 'cargo-nextest path: %s\n%s\n' "$cargo_bin/cargo-nextest" "$version"
+          case "${version%%$'\n'*}" in
+            "cargo-nextest $NEXTEST_VERSION"|"cargo-nextest $NEXTEST_VERSION "*) ;;
+            *) printf 'expected cargo-nextest %s\n' "$NEXTEST_VERSION" >&2; exit 1 ;;
+          esac
       - name: Prove mem-wipe's stores survive the release profile, x86_64 and aarch64 Linux
         # Each glibc target must report passed: a MISSING line exits 0 but
         # proves nothing. The musl targets are proved in their os-linux lanes.
         run: |
-          cargo --locked xtask check-wipe > check-wipe.log
+          status=0
+          cargo --locked xtask check-wipe > check-wipe.log || status=$?
           cat check-wipe.log
+          test "$status" -eq 0
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             grep -q "^$target: passed: " check-wipe.log
           done
@@ -161,28 +228,35 @@ jobs:
           dir="$RUNNER_TEMP/ironafs-cores"
           mkdir -m 0700 "$dir"
           collector="$RUNNER_TEMP/ironafs-core-collector"
-          printf '#!/bin/sh\nexec /usr/bin/cat > "$1"\n' > "$collector"
+          cat > "$collector" <<'SH'
+          #!/bin/sh
+          exec /usr/bin/cat > "$1"
+          SH
           chmod 0755 "$collector"
           ulimit -c unlimited
           export IRONAFS_CORE_DIR="$dir"
-          markers="unix_nodump::tests::kernel::disable_dumps_leaves_no_image_where_an_unprotected_child_leaves_its_marker
-          linux_dontdump::tests::kernel::dump_of_an_unprotected_child_holds_its_control_marker_and_not_its_secret_buffer"
-          filter=$(printf 'test(=%s) | ' $markers)
+          markers=(
+            unix_nodump::tests::kernel::disable_dumps_leaves_no_image_where_an_unprotected_child_leaves_its_marker
+            linux_dontdump::tests::kernel::dump_of_an_unprotected_child_holds_its_control_marker_and_not_its_secret_buffer
+          )
+          filter=$(printf 'test(=%s) | ' "${markers[@]}")
           for pattern in "$dir/core.%p" "|$collector $dir/core.%p"; do
             sudo sysctl -w kernel.core_pipe_limit=16 "kernel.core_pattern=$pattern"
             status=0
             cargo nextest run -p ironafs-os --profile ci --retries 0 --no-tests fail --locked --run-ignored only -E "${filter% | }" > markers.log 2>&1 || status=$?
             cat markers.log
             test "$status" -eq 0
-            for test in $markers; do
+            for test in "${markers[@]}"; do
               grep -Eq "^ +PASS .* ironafs-os $test\$" markers.log
             done
           done
       - name: Run the tests that need root, each named
         # The dumpable attribute after an exec under another uid (an
         # ordinary exec: 1) and after a set-id exec, and a peer under
-        # another uid, through nextest's target runner. The direct id-change
-        # reset is not observed: no site changes an id. The set-id case's
+        # another uid, through nextest's target runner. The dump tests cover
+        # exec resets. ADR 0005, sheet 11, requires the dump controls after
+        # each attempted ID setter. Direct evidence for setter resets is
+        # due separately. The set-id case's
         # helper is started under the test id (the id change happens
         # there), takes the controls and checks 0, then execs a set-user-id
         # copy with no id change of its own. fs.suid_dumpable is set to 2 on
@@ -200,19 +274,25 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
         run: |
           sudo sysctl -w fs.suid_dumpable=2
-          privileged="unix_nodump::tests::kernel::an_exec_as_another_user_resets_the_attribute_and_disable_dumps_restores_it
-          unix_nodump::tests::kernel::a_set_id_exec_resets_the_attribute_to_suid_dumpable_and_disable_dumps_restores_it
-          linux_peercred::tests::kernel::peer_credentials_name_a_peer_under_another_uid"
-          filter=$(printf 'test(=%s) | ' $privileged)
+          privileged=(
+            unix_nodump::tests::kernel::an_exec_as_another_user_resets_the_attribute_and_disable_dumps_restores_it
+            unix_nodump::tests::kernel::a_set_id_exec_resets_the_attribute_to_suid_dumpable_and_disable_dumps_restores_it
+            linux_peercred::tests::kernel::peer_credentials_name_a_peer_under_another_uid
+          )
+          filter=$(printf 'test(=%s) | ' "${privileged[@]}")
           status=0
           cargo nextest run -p ironafs-os --profile ci --retries 0 --no-tests fail --locked --run-ignored only -E "${filter% | }" > privileged.log 2>&1 || status=$?
           cat privileged.log
           test "$status" -eq 0
-          for test in $privileged; do
+          for test in "${privileged[@]}"; do
             grep -Eq "^ +PASS .* ironafs-os $test\$" privileged.log
           done
 
   os-linux:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: os-linux (${{ matrix.runner }}, ${{ matrix.target }})
     # The real-call tests and the ABI check of ironafs-os on each Linux
     # target ADR 0005 allows, each on its own architecture with its own C
@@ -220,52 +300,35 @@ jobs:
     # 24.04 and 26.04. Each lane names the target it proves, the sites
     # check-abi must have proved, and the native tests that must have run;
     # check-abi also checks that $CC is that target's compiler (its
-    # architecture and C library). A lane's withheld sites are those whose
-    # qualified constants its headers do not name (ADR 0005, sheet 14): the
-    # crate does not compile them for that target, so the lane checks that
-    # neither their tests nor check-abi's report name them.
+    # architecture and C library). On musl the lane checks that the
+    # approved-only row's tests are absent and that check-abi proves its
+    # qualified name absent (ADR 0005, sheet 14).
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
-            nextest: cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04
-            nextest: cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
             cc: musl-gcc
             withheld: linux-fdpass
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
-            nextest: cargo-nextest-0.9.151-aarch64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
-            nextest: cargo-nextest-0.9.151-aarch64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
             cc: musl-gcc
             withheld: linux-fdpass
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-26.04
-            nextest: cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-26.04
-            nextest: cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
             cc: musl-gcc
             withheld: linux-fdpass
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-26.04-arm
-            nextest: cargo-nextest-0.9.151-aarch64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-26.04-arm
-            nextest: cargo-nextest-0.9.151-aarch64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
             cc: musl-gcc
             withheld: linux-fdpass
     runs-on: ${{ matrix.runner }}
@@ -274,7 +337,7 @@ jobs:
       contents: read
     env:
       TARGET: ${{ matrix.target }}
-      SITES: linux-clock linux-random unix-nodump linux-dontdump linux-peercred linux-fdpass linux-udp6 linux-statvfs linux-rtnetlink
+      SITES: linux-clock linux-random unix-nodump linux-dontdump linux-peercred linux-fdpass linux-udp6 linux-statvfs linux-mount linux-rtnetlink
       WITHHELD: ${{ matrix.withheld }}
       NATIVE_TESTS: >-
         linux_clock::tests::read_clock_boot_advances_and_never_goes_back
@@ -293,6 +356,8 @@ jobs:
         linux_udp6::tests::kernel::a_port_held_by_another_ipv6_socket_is_in_use_and_nothing_stays_open
         linux_statvfs::tests::kernel::the_answer_for_proc_is_what_stat_says
         linux_statvfs::tests::kernel::the_answer_for_the_root_and_temporary_directories_is_what_stat_says
+        linux_statvfs::tests::kernel::a_descriptor_that_is_not_a_directory_s_is_refused_and_nothing_stays_open
+        linux_mount::tests::kernel::a_target_with_nul_is_refused_by_the_wrapper
         linux_rtnetlink::tests::kernel::a_dump_is_answered_on_the_request_socket_ending_in_done
         linux_rtnetlink::tests::kernel::an_address_dump_of_every_family_returns_the_host_s_addresses
         linux_rtnetlink::tests::kernel::a_dump_datagram_larger_than_the_buffer_is_truncated
@@ -306,6 +371,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install Rust and the target
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
@@ -326,24 +392,13 @@ jobs:
           ln -s /usr/include/linux /usr/include/asm-generic "$headers/"
           ln -s "/usr/include/$(uname -m)-linux-gnu/asm" "$headers/asm"
           echo "C_INCLUDE_PATH=$headers" >> "$GITHUB_ENV"
-      - name: Install cargo-nextest
-        env:
-          ARCHIVE: ${{ matrix.nextest }}
-          ARCHIVE_SHA256: ${{ matrix.nextest_sha256 }}
-        run: |
-          download_dir=$(mktemp -d)
-          cd "$download_dir" || exit
-          curl --fail --silent --show-error --location --output "$ARCHIVE" \
-            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/$ARCHIVE"
-          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum -c -
-          tar -xzf "$ARCHIVE"
-          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-          install -d "$cargo_bin"
-          install -m 0755 cargo-nextest "$cargo_bin/cargo-nextest"
+      - *install-nextest
       - name: Run ironafs-os's tests on the target, real system calls included
         run: |
-          cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked > nextest.log 2>&1
+          status=0
+          cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked > nextest.log 2>&1 || status=$?
           cat nextest.log
+          test "$status" -eq 0
           for test in $NATIVE_TESTS; do
             module="${test%%::*}"
             if [[ " $WITHHELD " == *" ${module//_/-} "* ]]; then
@@ -359,13 +414,17 @@ jobs:
         # sets the option, since no site of ADR 0005 does.
         run: |
           test=linux_fdpass::tests::kernel::a_pidfd_the_kernel_installs_is_closed_and_the_message_refused
-          cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked --run-ignored only -E "test(=$test)" > pidfd.log 2>&1 || { cat pidfd.log; exit 1; }
+          status=0
+          cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked --run-ignored only -E "test(=$test)" > pidfd.log 2>&1 || status=$?
           cat pidfd.log
+          test "$status" -eq 0
           grep -Eq "PASS .* ironafs-os $test\$" pidfd.log
       - name: Prove mem-wipe's stores survive the release profile on the target
         run: |
-          cargo --locked xtask check-wipe > check-wipe.log
+          status=0
+          cargo --locked xtask check-wipe > check-wipe.log || status=$?
           cat check-wipe.log
+          test "$status" -eq 0
           grep -q "^$TARGET: passed: " check-wipe.log
       - name: Lint ironafs-os for the target, its C library's declarations included
         env:
@@ -375,13 +434,24 @@ jobs:
         env:
           CC: ${{ matrix.cc || 'cc' }}
         run: |
-          cargo --locked xtask check-abi --target "$TARGET" > check-abi.log
+          status=0
+          cargo --locked xtask check-abi --target "$TARGET" > check-abi.log || status=$?
           cat check-abi.log
-          grep -q "^check-abi: $TARGET: the system's C compiler accepted " check-abi.log
+          test "$status" -eq 0
+          prefix="check-abi: $TARGET: "
+          summary_prefix="${prefix}the system's C compiler accepted "
+          test "$(grep -c "^$summary_prefix" check-abi.log)" -eq 1
+          summary=$(sed -n "s/^$summary_prefix//p" check-abi.log)
+          incomplete=$(sed -n "/^${prefix}withheld /p; /^${prefix}partial /p" check-abi.log)
+          case "$WITHHELD" in
+            linux-fdpass) test "$incomplete" = "${prefix}withheld linux-fdpass: MISSING SCM_PIDFD" ;;
+            '') test -z "$incomplete" ;;
+            *) exit 1 ;;
+          esac
           for site in $SITES; do
-            case " $WITHHELD " in
-              *" $site "*) if grep -q "$site" check-abi.log; then exit 1; fi ;;
-              *) grep -q "$site (" check-abi.log ;;
+            case "; $summary" in
+              *"; $site ("*) test "$site" != "$WITHHELD" ;;
+              *) test "$site" = "$WITHHELD" ;;
             esac
           done
       - name: Prove the declaration check catches planted mismatches
@@ -395,13 +465,17 @@ jobs:
         # planted file added to that build's file list).
         if: matrix.cc == 'musl-gcc'
         run: |
-          cargo --locked xtask check-os > check-os.log
+          status=0
+          cargo --locked xtask check-os > check-os.log || status=$?
           cat check-os.log
+          test "$status" -eq 0
           grep -Eq "^check-os: .* on [^;]*${TARGET}[,;]" check-os.log
-          cargo --locked xtask check-os --self-test > check-os-self-test.log
+          status=0
+          cargo --locked xtask check-os --self-test > check-os-self-test.log || status=$?
           cat check-os-self-test.log
+          test "$status" -eq 0
           grep -qx "caught: a site planted for a musl target alone (synthetic input: added to its build's file list): $TARGET" check-os-self-test.log
-      - name: Run linux-udp6's sandbox test under a filter that denies AF_INET6
+      - name: Run the isolated IPv6 and FUSE kernel tests
         # systemd's RestrictAddressFamilies answers a denied family's
         # socket() with EAFNOSUPPORT (systemd.exec(5)), as the daemon's own
         # unit would; the test binary runs as this user under it.
@@ -413,11 +487,46 @@ jobs:
               if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
                   print(item["executable"])')
           test -x "$binary"
-          sudo systemd-run --quiet --wait --pipe --collect -p User="$(id -un)" -p RestrictAddressFamilies='~AF_INET6' \
-            "$binary" --ignored --exact linux_udp6::tests::kernel::a_sandbox_that_denies_the_family_is_unsupported \
-            > sandbox.log 2>&1 || { cat sandbox.log; exit 1; }
+          status=0
+          {
+            sudo systemd-run --quiet --wait --pipe --collect -p User="$(id -un)" -p RestrictAddressFamilies='~AF_INET6' \
+              "$binary" --ignored --exact linux_udp6::tests::kernel::a_sandbox_that_denies_the_family_is_unsupported
+          } > sandbox.log 2>&1 || status=$?
           cat sandbox.log
+          test "$status" -eq 0
           grep -q '^test result: ok\. 1 passed;' sandbox.log
+
+          # Each FUSE case gets its own mount and PID namespace. This
+          # shell owns the mountpoint and removes it after they exit.
+          # Its parent must be searchable by the non-root requester.
+          outside=$(readlink /proc/self/ns/mnt)
+          test_dir=$(mktemp -d /tmp/ironafs-fuse.XXXXXXXXXX)
+          trap 'rmdir -- "$test_dir"' EXIT
+          run_mount_test() {
+            test_name="linux_mount::tests::kernel::$1"
+            shift
+            if ! output=$(sudo -n timeout --signal=KILL 20s unshare --mount --propagation private --pid --fork --kill-child -- \
+              "$@" env "IRONAFS_OS_TEST_OUTSIDE_MNT_NS=$outside" "IRONAFS_OS_TEST_MOUNT_DIR=$test_dir" \
+              "$binary" --ignored --exact "$test_name" 2>&1); then
+              printf '%s\n' "$output"
+              exit 1
+            fi
+            printf '%s\n' "$output"
+            grep -Fx "test $test_name ... ok" <<< "$output"
+            grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' <<< "$output"
+          }
+          # DAC override lets the mount process use the runner's private
+          # directory. The GETATTR case also switches the stat child to
+          # its own uid and gid and drops that child's capability bounds.
+          run_mount_test the_mount_serves_a_getattr_request \
+            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \
+            --no-new-privs --inh-caps=-all --ambient-caps=-all --
+          run_mount_test the_kernel_refuses_invalid_mount_arguments \
+            setpriv --bounding-set=-all,+sys_admin,+dac_override \
+            --no-new-privs --inh-caps=-all --ambient-caps=-all --
+          run_mount_test the_mount_without_cap_sys_admin_returns_eperm \
+            setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            --bounding-set=-all --inh-caps=-all --ambient-caps=-all
       - name: Run the filesystem tests of linux-statvfs on filesystems made for them
         # A tmpfs of one mebibyte, and an ext4 that reserves 5% for its
         # superuser (so a query of the wrong field is caught).
@@ -428,18 +537,25 @@ jobs:
           mkfs.ext4 -q -m 5 "$RUNNER_TEMP/reserved.img"
           sudo mount -o loop "$RUNNER_TEMP/reserved.img" /mnt/ironafs-reserved
           sudo chmod 1777 /mnt/ironafs-reserved
+          status=0
           IRONAFS_OS_TEST_TMPFS=/mnt/ironafs-tmpfs IRONAFS_OS_TEST_RESERVED=/mnt/ironafs-reserved \
             cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked \
-            --run-ignored only -E 'test(/^linux_statvfs::/)' > statvfs.log 2>&1 || { cat statvfs.log; exit 1; }
+            --run-ignored only -E 'test(/^linux_statvfs::/)' > statvfs.log 2>&1 || status=$?
           cat statvfs.log
-          grep -q ' 2 passed' statvfs.log
+          test "$status" -eq 0
+          for test in \
+            linux_statvfs::tests::kernel::a_filesystem_that_reserves_blocks_answers_only_the_unprivileged_share \
+            linux_statvfs::tests::kernel::a_tmpfs_of_known_size_measures_its_size_empty_and_nothing_full; do
+            grep -Eq "PASS .* ironafs-os $test\$" statvfs.log
+          done
       - name: Run the network-change monitor's unprivileged tests
         # The monitor (ironafs-net) over the target's route sockets: six
         # tests, before any step builds as root. Each is checked by name.
         run: |
-          cargo nextest run -p ironafs-net --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked \
-            > monitor.log 2>&1 || { cat monitor.log; exit 1; }
+          status=0
+          cargo nextest run -p ironafs-net --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked > monitor.log 2>&1 || status=$?
           cat monitor.log
+          test "$status" -eq 0
           for test in the_first_snapshot_publishes_a_generation \
             a_resume_moves_the_generation_then_a_snapshot_moves_it_again \
             a_hook_that_panics_leaves_nothing_readable_and_the_source_halted \
@@ -454,52 +570,77 @@ jobs:
         # run at 0, where only IPV6_V6ONLY lets them pass.
         run: |
           for value in 0 1; do
-            sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-              "TARGET=$TARGET" "IRONAFS_OS_TEST_BINDV6ONLY=$value" unshare --net -- sh -c '
-                sysctl -q -w net.ipv6.bindv6only="$IRONAFS_OS_TEST_BINDV6ONLY" && ip link set lo up &&
-                cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail \
-                  --locked --run-ignored all -E "test(/^linux_udp6::tests::kernel::/) - test(/sandbox/)"' \
-              > "udp6-$value.log" 2>&1 || { cat "udp6-$value.log"; exit 1; }
+            status=0
+            {
+              sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+                "TARGET=$TARGET" "IRONAFS_OS_TEST_BINDV6ONLY=$value" unshare --net -- sh -c '
+                  sysctl -q -w net.ipv6.bindv6only="$IRONAFS_OS_TEST_BINDV6ONLY" && ip link set lo up &&
+                  cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail \
+                    --locked --run-ignored all -E "test(/^linux_udp6::tests::kernel::/) - test(/sandbox/)"'
+            } > "udp6-$value.log" 2>&1 || status=$?
             cat "udp6-$value.log"
-            grep -q ' 7 passed' "udp6-$value.log"
+            test "$status" -eq 0
+            for test in \
+              linux_udp6::tests::kernel::an_ipv4_socket_bound_first_shares_its_port_with_this_one \
+              linux_udp6::tests::kernel::this_socket_bound_first_shares_its_port_with_an_ipv4_socket \
+              linux_udp6::tests::kernel::a_port_held_by_another_ipv6_socket_is_in_use_and_nothing_stays_open \
+              linux_udp6::tests::kernel::a_scoped_address_opens_no_descriptor \
+              linux_udp6::tests::kernel::the_socket_is_close_on_exec_and_carries_datagrams \
+              linux_udp6::tests::kernel::the_socket_takes_no_ipv4_traffic \
+              linux_udp6::tests::kernel::the_namespace_s_bindv6only_is_the_one_this_run_set; do
+              grep -Eq "PASS .* ironafs-os $test\$" "udp6-$value.log"
+            done
           done
       - name: Run the network-namespace tests of linux-rtnetlink, as root in a namespace of their own
         # After every unprivileged step, since it builds as root. One test at
         # a time: they share the namespace, and one's burst or forged
         # datagram reaches the others.
         run: |
+          status=0
           sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
             unshare --net -- cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 \
             --no-tests fail --locked --run-ignored only --test-threads 1 -E 'test(/^linux_rtnetlink::/) - test(/::measure::/)' \
-            > netns.log 2>&1 || { cat netns.log; exit 1; }
+            > netns.log 2>&1 || status=$?
           cat netns.log
-          grep -q ' 4 passed' netns.log
+          test "$status" -eq 0
+          for test in \
+            linux_rtnetlink::tests::kernel::each_change_of_link_address_route_and_rule_is_seen_on_the_notify_socket \
+            linux_rtnetlink::tests::kernel::a_nexthop_object_added_and_removed_is_seen_on_the_notify_socket \
+            linux_rtnetlink::tests::kernel::a_burst_the_socket_does_not_read_is_an_overflow \
+            linux_rtnetlink::tests::kernel::a_datagram_another_netlink_socket_sends_to_the_group_is_not_the_kernel_s; do
+            grep -Eq "PASS .* ironafs-os $test\$" netns.log
+          done
       - name: Run the network-change monitor's network-namespace tests, as root in a namespace of their own
         # The monitor (ironafs-net): two tests that change the namespace's
         # addresses, routes and rules, one at a time. Each is checked by name.
         run: |
+          status=0
           sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
             unshare --net -- cargo nextest run -p ironafs-net --target "$TARGET" --profile ci --retries 0 \
-            --no-tests fail --locked --run-ignored only --test-threads 1 > monitor-netns.log 2>&1 \
-            || { cat monitor-netns.log; exit 1; }
+            --no-tests fail --locked --run-ignored only --test-threads 1 > monitor-netns.log 2>&1 || status=$?
           cat monitor-netns.log
+          test "$status" -eq 0
           for test in an_address_a_route_and_a_policy_rule_each_move_the_generation \
             an_overflow_moves_the_generation_then_a_snapshot_moves_it_again; do
             grep -Eq "PASS .* ironafs-net::it monitor::$test\$" monitor-netns.log
           done
 
   os-linux-glibc-2-28:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: os-linux (glibc 2.28, ${{ matrix.target }})
     # The oldest glibc of the build goal (ADR 0004, L42, point 3; ADR 0005,
     # point 5.5): ironafs-os built and its tests run on AlmaLinux 8, on
     # each Linux architecture. Each lane proves the target it built and
     # the runtime it ran on, requires the named native tests of every site,
-    # and proves every site's declarations against glibc 2.28's headers
-    # (with the kernel's own, which linux-rtnetlink's need). The tests run
-    # under nextest, as everywhere else: some count this process's open
-    # descriptors, which holds only with a process to each test (libtest's
-    # threads share one). The conditional glibc 2.17 artefact is not offered
-    # until it is qualified separately.
+    # and proves the ABI assertions available against glibc 2.28's headers
+    # (with the kernel's own, which linux-rtnetlink's need).
+    # The tests run under nextest, as everywhere else: some count this
+    # process's open descriptors, which holds only with a process to each
+    # test (libtest's threads share one). The conditional glibc 2.17
+    # artefact is not offered until it is qualified separately.
     strategy:
       fail-fast: false
       matrix:
@@ -510,14 +651,10 @@ jobs:
             arch: x86_64
             runner: ubuntu-24.04
             image: docker.io/library/almalinux:8@sha256:974135fa35c47f8406ae9f81e8479fe0c372bdd64244a48770848466ceb694ce
-            nextest: cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
           - target: aarch64-unknown-linux-gnu
             arch: aarch64
             runner: ubuntu-24.04-arm
             image: docker.io/library/almalinux:8@sha256:34a85f19e05e28243249d45dd3842621741a43b110865ca80575c9b4e083cc29
-            nextest: cargo-nextest-0.9.151-aarch64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -527,7 +664,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       ARCH: ${{ matrix.arch }}
-      SITES: linux-clock linux-random unix-nodump linux-dontdump linux-peercred linux-fdpass linux-udp6 linux-statvfs linux-rtnetlink
+      SITES: linux-clock linux-random unix-nodump linux-dontdump linux-peercred linux-fdpass linux-udp6 linux-statvfs linux-mount linux-rtnetlink
       NATIVE_TESTS: >-
         linux_clock::tests::read_clock_boot_advances_and_never_goes_back
         linux_clock::tests::read_clock_awake_advances_and_never_goes_back
@@ -537,11 +674,16 @@ jobs:
         unix_nodump::tests::kernel::disable_dumps_reads_back_not_dumpable_and_zeroes_both_core_limits
         linux_dontdump::tests::secret_buffer_new_advises_its_whole_block_through_the_call
         linux_peercred::tests::kernel::peer_credentials_of_a_socket_pair_name_this_process_s_effective_ids
+        linux_peercred::tests::kernel::peer_credentials_refuse_a_listener_wrapped_as_a_stream
+        linux_peercred::tests::kernel::peer_credentials_refuse_a_reconnected_datagram_socket_of_a_pair
         linux_fdpass::tests::kernel::one_descriptor_arrives_close_on_exec_and_nothing_else_stays_open
+        linux_fdpass::tests::kernel::three_descriptors_are_truncated_and_what_was_delivered_is_closed
         linux_udp6::tests::kernel::an_ipv4_socket_bound_first_shares_its_port_with_this_one
         linux_udp6::tests::kernel::a_port_held_by_another_ipv6_socket_is_in_use_and_nothing_stays_open
         linux_statvfs::tests::kernel::the_answer_for_proc_is_what_stat_says
+        linux_statvfs::tests::kernel::the_answer_for_the_root_and_temporary_directories_is_what_stat_says
         linux_statvfs::tests::kernel::a_descriptor_that_is_not_a_directory_s_is_refused_and_nothing_stays_open
+        linux_mount::tests::kernel::a_target_with_nul_is_refused_by_the_wrapper
         linux_rtnetlink::tests::kernel::a_dump_is_answered_on_the_request_socket_ending_in_done
         linux_rtnetlink::tests::kernel::an_address_dump_of_every_family_returns_the_host_s_addresses
         linux_rtnetlink::tests::kernel::a_dump_datagram_larger_than_the_buffer_is_truncated
@@ -555,6 +697,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install a C toolchain and Rust
         run: |
           dnf --assumeyes install gcc glibc-headers kernel-headers
@@ -576,22 +719,9 @@ jobs:
           host=$("$HOME/.cargo/bin/rustc" -vV | sed -n 's/^host: //p')
           echo "rustc host: $host"
           test "$host" = "$TARGET"
-      - name: Install cargo-nextest
-        # The release binaries need glibc 2.27 at most (their symbol
-        # versions), so they run on glibc 2.28.
-        env:
-          ARCHIVE: ${{ matrix.nextest }}
-          ARCHIVE_SHA256: ${{ matrix.nextest_sha256 }}
-        run: |
-          download_dir=$(mktemp -d)
-          cd "$download_dir" || exit
-          curl --fail --silent --show-error --location --output "$ARCHIVE" \
-            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/$ARCHIVE"
-          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum -c -
-          tar -xzf "$ARCHIVE"
-          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-          install -d "$cargo_bin"
-          install -m 0755 cargo-nextest "$cargo_bin/cargo-nextest"
+      # The release binaries need glibc 2.27 at most (their symbol
+      # versions), so they run on glibc 2.28.
+      - *install-nextest
       - name: Run ironafs-os's tests on glibc 2.28, real system calls included
         # The log is printed before the status is tested, so a failure shows
         # its cause.
@@ -603,32 +733,49 @@ jobs:
           for test in $NATIVE_TESTS; do
             grep -Eq "PASS .* ironafs-os $test\$" nextest.log
           done
+          # Exercise libc mount even when the container has no FUSE device.
+          test=linux_mount::tests::kernel::the_mount_call_returns_eperm_in_a_restricted_container
+          status=0
+          "$HOME/.cargo/bin/cargo" nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 \
+            --no-tests fail --locked --run-ignored only -E "test(=$test)" > mount-denied.log 2>&1 || status=$?
+          cat mount-denied.log
+          test "$status" -eq 0
+          grep -Eq "PASS .* ironafs-os $test\$" mount-denied.log
       - name: Run ironafs-os's doctests on glibc 2.28
         run: |
-          "$HOME/.cargo/bin/cargo" test -p ironafs-os --doc --target "$TARGET" --locked > doc.log 2>&1 || { cat doc.log; exit 1; }
+          status=0
+          "$HOME/.cargo/bin/cargo" test -p ironafs-os --doc --target "$TARGET" --locked > doc.log 2>&1 || status=$?
           cat doc.log
+          test "$status" -eq 0
           grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' doc.log
       - name: Prove the declarations against glibc 2.28's headers
-        # glibc 2.28's headers do not name SCM_PIDFD, so check-abi withholds
-        # linux-fdpass here (ADR 0005, sheet 14): the lane requires that
-        # verdict and no proof of the row, and a proof of every other site.
-        env:
-          WITHHELD: linux-fdpass
+        # The lane requires partial evidence for linux-fdpass with only
+        # SCM_PIDFD missing and complete evidence for every other row
+        # (ADR 0005, sheet 14). A glibc 2.28 FUSE mount needs a separate
+        # Linux venue with /dev/fuse and a private mount namespace.
         run: |
-          "$HOME/.cargo/bin/cargo" --locked xtask check-abi --target "$TARGET" > check-abi.log
+          status=0
+          "$HOME/.cargo/bin/cargo" --locked xtask check-abi --target "$TARGET" --legacy-glibc-2-28 > check-abi.log || status=$?
           cat check-abi.log
-          grep -q "^check-abi: $TARGET: the system's C compiler accepted " check-abi.log
+          test "$status" -eq 0
+          prefix="check-abi: $TARGET: "
+          summary_prefix="${prefix}the system's C compiler accepted "
+          test "$(grep -c "^$summary_prefix" check-abi.log)" -eq 1
+          summary=$(sed -n "s/^$summary_prefix//p" check-abi.log)
+          incomplete=$(sed -n "/^${prefix}withheld /p; /^${prefix}partial /p" check-abi.log)
+          test "$incomplete" = "${prefix}partial linux-fdpass: MISSING SCM_PIDFD"
           for site in $SITES; do
-            case " $WITHHELD " in
-              *" $site "*)
-                grep -q "^check-abi: $TARGET: withheld $site: " check-abi.log
-                if grep -q "$site (" check-abi.log; then exit 1; fi
-                ;;
-              *) grep -q "$site (" check-abi.log ;;
+            case "; $summary" in
+              *"; $site ("*) test "$site" != linux-fdpass ;;
+              *) test "$site" = linux-fdpass ;;
             esac
           done
 
   miri:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: miri
     # The Miri job of coding standards rule 5, with the first crate that
     # holds unsafe (ADR 0005, point 6.5): each foreign call is replaced by
@@ -642,6 +789,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install the pinned nightly with Miri
         run: |
           rustup toolchain install nightly-2026-11-01 --profile minimal --component miri,rust-src --no-self-update
@@ -658,8 +806,10 @@ jobs:
           MIRIFLAGS: -Zmiri-permissive-provenance
         run: |
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-            cargo +nightly-2026-11-01 miri test --locked -p ironafs-os --lib --target "$target" > "miri-$target.log" 2>&1
+            status=0
+            cargo +nightly-2026-11-01 miri test --locked -p ironafs-os --lib --target "$target" > "miri-$target.log" 2>&1 || status=$?
             cat "miri-$target.log"
+            test "$status" -eq 0
             grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "miri-$target.log"
             for test in \
               linux_clock::tests::read_clock_boot_advances_and_never_goes_back \
@@ -694,12 +844,19 @@ jobs:
               linux_dontdump::tests::stand_in::a_failed_exclusion_hands_out_no_buffer \
               linux_dontdump::tests::stand_in::a_dropped_buffer_is_all_zero_when_its_memory_is_released \
               linux_fdpass::tests::stand_in::an_interrupted_send_and_receive_are_each_made_again \
+              linux_mount::tests::stand_in::mount_passes_fixed_flags_and_exact_c_strings \
+              linux_mount::tests::stand_in::a_target_with_nul_is_refused_before_the_call \
+              linux_mount::tests::stand_in::every_nonzero_result_returns_the_calls_errno \
               mem_wipe::tests::wipe_zeroes_every_byte_of_every_length_from_0_to_257; do
               grep -q "^test $test \.\.\. ok$" "miri-$target.log"
             done
           done
 
   trailers:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: trailers
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -709,22 +866,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
       - name: Install Rust
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
           rustc --version
           cargo --version
       - name: Check pull request trailers
-        if: github.event_name == 'pull_request'
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: cargo --locked xtask trailers pr
-      - name: Check landed commit trailers
-        if: github.event_name == 'push'
-        run: cargo --locked xtask trailers main
+      - name: Require the consistency pass
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: cargo --locked xtask reuse-report --require "$PR_BASE_SHA" "$PR_HEAD_SHA"
 
   fuzz:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: fuzz (${{ matrix.runner }})
     # Fuzzing runs on Linux runners, on the fuzz crate's pinned nightly (ADR
     # 0004, O47, point 4). Pull requests replay the tracked seeds once; the
@@ -742,6 +906,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install Rust
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
@@ -768,8 +933,8 @@ jobs:
       - name: Replay every fuzz target's tracked seeds
         run: cargo --locked xtask fuzz
 
-  ci-ok:
-    name: ci-ok
+  ci-pr-ok:
+    name: ci-pr-ok
     needs: [lint, test, os-linux, os-linux-glibc-2-28, miri, trailers, fuzz]
     if: always()
     runs-on: ubuntu-24.04
@@ -779,6 +944,9 @@ jobs:
     steps:
       - name: Require lint, test, os-linux, glibc 2.28, Miri, trailer and fuzz check success
         env:
+          EVENT_REPO_ID: ${{ github.event.repository.id }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          BASE_REPO_ID: ${{ github.event.pull_request.base.repo.id }}
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
           OS_LINUX_RESULT: ${{ needs.os-linux.result }}
@@ -787,5 +955,19 @@ jobs:
           TRAILERS_RESULT: ${{ needs.trailers.result }}
           FUZZ_RESULT: ${{ needs.fuzz.result }}
         run: |
+          [[ "$EVENT_REPO_ID" =~ ^[1-9][0-9]*$ && "$HEAD_REPO_ID" == "$EVENT_REPO_ID" && "$BASE_REPO_ID" == "$EVENT_REPO_ID" ]]
           printf 'lint: %s\ntest: %s\nos-linux: %s\nglibc 2.28: %s\nmiri: %s\ntrailers: %s\nfuzz: %s\n' "$LINT_RESULT" "$TEST_RESULT" "$OS_LINUX_RESULT" "$OLD_GLIBC_RESULT" "$MIRI_RESULT" "$TRAILERS_RESULT" "$FUZZ_RESULT"
           [[ "$LINT_RESULT" == success && "$TEST_RESULT" == success && "$OS_LINUX_RESULT" == success && "$OLD_GLIBC_RESULT" == success && "$MIRI_RESULT" == success && "$TRAILERS_RESULT" == success && "$FUZZ_RESULT" == success ]]
+
+  # Remove this compatibility job at stage C after the required check switches.
+  ci-ok:
+    name: ci-ok
+    needs: ci-pr-ok
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require PR CI success
+        env:
+          PR_RESULT: ${{ needs.ci-pr-ok.result }}
+        run: test "$PR_RESULT" = success

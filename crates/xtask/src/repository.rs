@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Git paths, regular working files and exact source blobs shared by
+//! the repository checks.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, Cursor, Read};
+use std::path::{Component, Path, PathBuf};
+
+use crate::Error;
+use crate::fixture::{self, write_file};
+use crate::fuzz::git_in;
+
+pub(crate) type Sources = BTreeMap<String, String>;
+
+pub(crate) fn git_text(dir: &Path, args: &[&str]) -> Result<String, Error> {
+    crate::output_text(git_in(dir).args(args), "git")
+}
+
+/// Run a check at the repository root with private scratch space beside
+/// the executable. Remove it even if the check failed.
+pub(crate) fn with_scratch<T>(
+    check: &'static str,
+    run: impl FnOnce(&Path, &Path) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let root = PathBuf::from(
+        git_text(Path::new("."), &["rev-parse", "--show-toplevel"])?.trim_end_matches(['\r', '\n']),
+    );
+    let root = root
+        .canonicalize()
+        .map_err(Error::path_io("locate repository", &root))?;
+    let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
+    fixture::with_fresh_dir(fixture::build_dir_of(&executable)?, check, |scratch| {
+        run(&root, scratch)
+    })
+}
+
+/// Git paths are slash separated, including on Windows. Never let a tree
+/// entry redirect a scratch write or introduce another report row.
+pub(crate) fn checked<'a>(check: &'static str, path: &'a str) -> Result<&'a str, Error> {
+    if path.is_empty()
+        || path.contains(['\\', '\n', '\r', '\t', ':'])
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+        || Path::new(path)
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(Error::rule(
+            check,
+            format!("unsupported repository path {path:?}"),
+        ));
+    }
+    Ok(path)
+}
+
+pub(crate) fn records(text: &str) -> Result<impl Iterator<Item = &str>, Error> {
+    if !text.is_empty() && !text.ends_with('\0') {
+        return Err(Error::UnexpectedOutput("git path list"));
+    }
+    Ok(text.split_terminator('\0'))
+}
+
+/// Resolve a checked path only within the canonical repository root.
+pub(crate) fn working_file(check: &'static str, root: &Path, path: &str) -> Result<PathBuf, Error> {
+    let file = root.join(path);
+    let info = file
+        .symlink_metadata()
+        .map_err(Error::path_io("inspect source", &file))?;
+    if !info.is_file()
+        || !file
+            .canonicalize()
+            .map_err(Error::path_io("resolve source", &file))?
+            .starts_with(root)
+    {
+        return Err(Error::rule(
+            check,
+            format!("{path}: expected a regular repository file"),
+        ));
+    }
+    Ok(file)
+}
+
+/// One batch per tree. Check each response against the requested object id
+/// before attaching it to a path. A file for stdin avoids a full-pipe wait.
+pub(crate) fn read_blobs(
+    root: &Path,
+    dir: &Path,
+    blobs: &BTreeMap<&str, &str>,
+    missing: impl Fn(&str) -> Error,
+) -> Result<Sources, Error> {
+    const GIT: &str = "git cat-file --batch";
+    let request = dir.join("objects");
+    let mut ids = String::new();
+    for id in blobs.values() {
+        ids.push_str(id);
+        ids.push('\n');
+    }
+    write_file(&request, &ids)?;
+    let input = fs::File::open(&request).map_err(Error::path_io("read object list", &request))?;
+    let output = git_in(root)
+        .args(["--no-replace-objects", "cat-file", "--batch"])
+        .stdin(input)
+        .output()
+        .map_err(Error::io(GIT))?;
+    Error::check_status(GIT, output.status)?;
+    let mut reply = Cursor::new(output.stdout);
+    let mut files = Sources::new();
+    let unexpected = || Error::UnexpectedOutput(GIT);
+    for (&path, &id) in blobs {
+        let mut header = String::new();
+        reply.read_line(&mut header).map_err(Error::io(GIT))?;
+        if header == format!("{id} missing\n") {
+            return Err(missing(path));
+        }
+        let size = header
+            .strip_prefix(&format!("{id} blob "))
+            .and_then(|s| s.strip_suffix('\n'))
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(unexpected)?;
+        let mut text = String::new();
+        let read = reply
+            .by_ref()
+            .take(size)
+            .read_to_string(&mut text)
+            .map_err(Error::path_io("read source blob", Path::new(path)))?;
+        let mut delimiter = [0];
+        reply.read_exact(&mut delimiter).map_err(Error::io(GIT))?;
+        if delimiter != *b"\n" || u64::try_from(read) != Ok(size) {
+            return Err(unexpected());
+        }
+        files.insert(path.to_owned(), text);
+    }
+    if !reply.fill_buf().map_err(Error::io(GIT))?.is_empty() {
+        return Err(unexpected());
+    }
+    Ok(files)
+}

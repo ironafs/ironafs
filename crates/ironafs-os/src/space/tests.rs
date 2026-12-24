@@ -5,6 +5,13 @@
 
 use super::{SpaceError, available};
 
+#[cfg(not(miri))]
+mod invariants;
+// The replay reads files from the checkout. The tests below run under Miri
+// isolation with in-memory inputs.
+#[cfg(not(miri))]
+mod seed_replay;
+
 #[test]
 fn available_multiplies_the_free_blocks_by_the_fragment_size() {
     assert_eq!(available(1000, 4096).unwrap(), 4_096_000);

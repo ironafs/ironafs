@@ -10,7 +10,23 @@ is issue #49, in the same pull request (#101). Amended 2026-11-21
 and where a received descriptor is an integer); amended 2026-11-22
 (#152): point 5.3 and Decision 4, the target gate; and amended
 2026-11-22 (#153): row 23 and its sheet, the route sockets' bounded
-wait.
+wait; amended 2026-11-24 (#146): sheet 14, complete GNU ABI proof,
+glibc 2.28 compatibility evidence and musl withholding; amended 2026-11-25
+(#187): point 2, the ordered Linux ABI header list.
+Amended 2026-12-05 (#246): point 2, each implemented site's fuzz
+classification. Partly superseded by
+[ADR 0008](0008-os-validator-fuzz-targets.md) (accepted 2026-12-05,
+point 6.5's list of validators that require fuzz targets).
+Amended 2026-12-05 (#180): point 2, the row clauses, point 6.7's
+description of the inventory, the Context pipe row, and sheets 19 and 20.
+Partly superseded by
+[ADR 0010](0010-linux-role-id-and-capability-validators.md) (accepted 2026-12-14,
+only point 6.5's validator list as extended by ADR 0008).
+Partly superseded by
+[ADR 0011](0011-linux-abi-headers-before-implementation.md) (accepted 2026-12-14,
+#401), limited to the Linux ABI header mirror in points 2 and 6.7.
+Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
+Amended 2026-12-15 (#343): point 2, sheets 1 and 24.
 
 ## Context
 
@@ -223,7 +239,7 @@ wait.
   | Windows | pipe security | `FILE_APPEND_DATA` and `FILE_CREATE_PIPE_INSTANCE` are the same bit, so `FILE_GENERIC_WRITE` must not be granted; with no descriptor the default grants read to Everyone and the anonymous account | [Named Pipe Security and Access Rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights); CONFIRMED 2026-11-20 (same) |
   | Windows | `ImpersonateNamedPipeClient` | impersonates "the security context of the last message read from the pipe"; error 1368, `ERROR_CANNOT_IMPERSONATE`: "Unable to impersonate using a named pipe until data has been read from that pipe"; on failure "no client requests should be executed" | [ImpersonateNamedPipeClient](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-impersonatenamedpipeclient), [System Error Codes 1300-1699](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1300-1699-); CONFIRMED 2026-11-20 (same, and a second family's check) |
   | Windows | token classes | `TokenUser`; `TOKEN_STATISTICS.AuthenticationId`, "an LUID assigned to the session this token represents"; `TokenLinkedToken` returns a handle that must be closed; at `SecurityAnonymous` the server "cannot impersonate or identify the client" | [TOKEN_INFORMATION_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-token_information_class), [TOKEN_STATISTICS](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-token_statistics), [Impersonation Levels](https://learn.microsoft.com/en-us/windows/win32/secauthz/impersonation-levels); CONFIRMED 2026-11-20 (same) |
-  | Windows | `GetNamedPipeServerProcessId`, `GetNamedPipeClientProcessId` | return a process id; a process id alone proves nothing, and it can be reused before a handle to the process is opened | [GetNamedPipeServerProcessId](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipeserverprocessid), [Process Handles and Identifiers](https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers); CONFIRMED 2026-11-20 (same) |
+  | Windows | `GetNamedPipeServerProcessId` | returns a process id; a process id alone proves nothing, and it can be reused before a handle to the process is opened | [GetNamedPipeServerProcessId](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipeserverprocessid), [Process Handles and Identifiers](https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers); CONFIRMED 2026-11-20 (same) |
   | Windows | overlapped I/O and `CancelIoEx` | an overlapped operation's `OVERLAPPED` structure and buffer must stay valid until the operation completes, a cancelled one included | [Synchronous and Overlapped I/O](https://learn.microsoft.com/en-us/windows/win32/ipc/synchronous-and-overlapped-input-and-output), [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex); cited by a second family's check, not read here: UNVERIFIED |
 
   `OpenThreadToken`, `RevertToSelf`, `GetTokenInformation`,
@@ -288,7 +304,8 @@ must prove.
 **Firm** (points 1, 2 and 5, security invariants: where `unsafe` may be,
 and that nothing unsafe leaves the crate). **Working** (points 3, 4, 6
 and 7).
-Revisit point 3 if: a caller needs policy inside a site to stay sound.
+Revisit point 3 if: a new mechanism needs a site or a site needs to
+know the caller’s policy to stay sound.
 Revisit point 7 if: a sink needs a site (a large-entry route), or a
 receiver qualifies a larger message limit than point 7's fallback.
 Revisit point 4 if: the upkeep of point 5.2 proves larger than expected
@@ -318,7 +335,13 @@ Revisit point 6 if: C33 is revisited.
    one IPv6-only UDP socket, reads one filesystem's free space, opens,
    writes to and reads from one route-notification socket, waits for it
    or a wake with a finite timeout, and overwrites
-   one byte buffer with zeros in a way the compiler keeps.
+   one byte buffer with zeros in a way the compiler keeps. On Linux,
+   it also applies and verifies an ID and supplementary-group transition,
+   clears and checks the calling thread’s effective, permitted and
+   inheritable capabilities, and probes user-namespace creation for
+   the calling process. The private A6 supervisor chooses the role
+   profiles, sequence, refusal policy and evidence. The launcher
+   applies the fixed profile.
    Which caller is an administrator, and which server is the daemon, is
    decided by its callers. What a clock jump means (C37, points 4 and 5),
    how DNS answers are ranked and cached (C33, points 1 and 6) and what is
@@ -433,45 +456,176 @@ Revisit point 6 if: C33 is revisited.
 6.7 enforces it. **Working:** each row. Revisit a row if: an operating
 system ships a safe interface that removes it (C5's trigger), a supported
 release changes the item's header or library (point 5.7), or the decision
-it serves is revisited (C23, C27, C33, C34, C37, O8, C43, C45). A row changes only as
-point 7 says.
+it serves is revisited (C23, C27, C33, C34, C37, O8, C43, C45),
+or the ABI proof needs a different direct C header. A row changes only
+as point 7 says.
 
 Every foreign item and every site is in this table. Anything not in it is
 not allowed. Rows 21 to 23 are the M2a sweep's further needs (owner,
 owner, 2026-11-20). Row 24 is the owner's cryptography decision
 (2026-11-20): the wipe that O28, point 2, needs. A *site* is one `unsafe extern` block, one `unsafe` block or
 one `unsafe impl`; its id is the text of its
-`#[expect(unsafe_code, reason = "…")]`. The last column counts the
+`#[expect(unsafe_code, reason = "…")]`. The Site counts column counts the
 `unsafe` blocks as written in the source (a private function called from
 two places is one block). Each row's safe interface, obligations and test
 are in its sheet below the table, under the same number.
 
-| # | Site id | Targets | Foreign item, as the OS documents it | Linked from | Declared | `unsafe` blocks |
-|---|---|---|---|---|---|---|
-| 1 | `linux-clock` | Linux, glibc and musl | `int clock_gettime(clockid_t, struct timespec *)`, called with `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` only | the C library | `unsafe fn` | one, in one private function taking the clock id |
-| 2 | `darwin-clock` | macOS | `uint64_t clock_gettime_nsec_np(clockid_t)`, called with `CLOCK_MONOTONIC_RAW` and `CLOCK_UPTIME_RAW` only | libSystem | `safe fn` | none |
-| 3 | `windows-tick` | Windows | `ULONGLONG GetTickCount64(void)` | Kernel32.dll | `safe fn` | none |
-| 4 | `windows-awake` | Windows | `VOID QueryUnbiasedInterruptTimePrecise(PULONGLONG)` | see point 5.4 | `unsafe fn` | one |
-| 5 | `darwin-oslog` | macOS | two functions of IronAFS's own C shim (point 4): create the log handles once; emit one entry (level, event id, public text, private text) | the shim, linked statically; it calls libSystem | `unsafe fn` | one per function |
-| 6 | `windows-dns` | Windows | `DNS_STATUS DnsQueryEx(PDNS_QUERY_REQUEST, PDNS_QUERY_RESULT, PDNS_QUERY_CANCEL)`, called asynchronously with a completion routine and a cancel handle (point 3.2); `DNS_STATUS DnsCancelQuery(PDNS_QUERY_CANCEL)`; `VOID DnsFree(PVOID, DNS_FREE_TYPE)`, called with `DnsFreeRecordList` only; one Rust `extern "system"` function passed as the completion routine | Dnsapi.dll | `unsafe fn` | one per call (three); one that takes back the context's reference (`Arc::from_raw`); one per read of memory Windows wrote (the result, a record header, SRV data, MX data, a wide string: five); and two `unsafe impl` (`Send` and `Sync` for the query block) |
-| 7 | `darwin-dns` | macOS | `DNSServiceQueryRecord`, `DNSServiceRefSockFD`, `DNSServiceProcessResult`, `DNSServiceRefDeallocate`, and `int poll(struct pollfd *, nfds_t, int)` on that one descriptor; one Rust `extern "C"` function passed as the reply callback (point 3.3) | libSystem | `unsafe fn` | one per call (five), and two in the callback (the context, the rdata) |
-| 8 | `linux-random` | Linux, glibc and musl | `long syscall(long, ...)` called with `SYS_getrandom`, the caller's buffer, a length of at most 256 and flags 0 only, every argument passed at register width | the C library | `unsafe fn` | one |
-| 9 | `darwin-random` | macOS | `int SecRandomCopyBytes(SecRandomRef, size_t, void *)` with a NULL `rnd` (`kSecRandomDefault`) only | Security.framework | `unsafe fn` | one |
-| 10 | `windows-random` | Windows | `NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG)` with a NULL handle and `BCRYPT_USE_SYSTEM_PREFERRED_RNG` only | Bcrypt.dll | `unsafe fn` | one |
-| 11 | `unix-nodump` | Linux, macOS | `int setrlimit(int, const struct rlimit *)` with `RLIMIT_CORE` and `{0, 0}` only; on Linux also `int prctl(int, ...)` with `PR_SET_DUMPABLE` and 0 only, and `PR_GET_DUMPABLE` for the read-back | the C library; libSystem | `unsafe fn` | one per call: one on macOS (`setrlimit`), three on Linux (`setrlimit`, and `prctl` to set and to read back) |
-| 12 | `linux-dontdump` | Linux | `int madvise(void *, size_t, int)` with `MADV_DONTDUMP` only, on the crate's own secret buffers, allocated in safe Rust with 64 KiB alignment and size (sheet 12) | the C library | `unsafe fn` | one |
-| 13 | `linux-peercred` | Linux | `int getsockopt(int, int, int, void *, socklen_t *)` with `SOL_SOCKET` and `SO_TYPE` (into an `int`, which must be `SOCK_STREAM`), then `SOL_SOCKET` and `SO_PEERCRED` (into a `struct ucred`), only, on a borrowed `UnixStream` | the C library | `unsafe fn` | two (one per option) |
-| 14 | `linux-fdpass` | Linux, glibc (withheld on musl, sheet 14) | `ssize_t sendmsg(int, const struct msghdr *, int)` and `ssize_t recvmsg(int, struct msghdr *, int)` carrying exactly one `SCM_RIGHTS` descriptor and one data byte, with `MSG_NOSIGNAL` on send and `MSG_CMSG_CLOEXEC` on receive; each received descriptor becomes an `OwnedFd` at once (L7, point 1), a pidfd the kernel installed with `SCM_PIDFD` included, which is then closed (sheet 14) | the C library | `unsafe fn` | one per call (two), and one that adopts a received descriptor (`OwnedFd::from_raw_fd`) |
-| 15 | `linux-mount` | Linux | `int mount(const char *, const char *, const char *, unsigned long, const void *)` for type `fuse` with `MS_NOSUID` and `MS_NODEV`, and the options `fd=`, `rootmode=`, `user_id=`, `group_id=` and `allow_other` (L7, point 1) | the C library | `unsafe fn` | one |
-| 16 | `darwin-peercred` | macOS | `int getsockopt(int, int, int, void *, socklen_t *)` with `SOL_LOCAL` and `LOCAL_PEERCRED` only, on a borrowed `UnixStream`, into a `struct xucred` (C43, point 4; control endpoint) | libSystem | `unsafe fn` | one |
-| 17 | `windows-pipe-create` | Windows | `CreateNamedPipeW` for the one control pipe, with a `SECURITY_ATTRIBUTES` naming a self-relative security descriptor built in safe Rust; the returned handle adopted as an `OwnedHandle` (C43, point 4) | see point 5.4 | `unsafe fn` | one for the call; one that adopts the handle (`OwnedHandle::from_raw_handle`) |
-| 18 | `windows-pipe-io` | Windows | overlapped `ConnectNamedPipe`, `ReadFile`, `WriteFile` and `CancelIoEx` on a pipe instance the driver owns (sheet 18); `DisconnectNamedPipe`; and the completion calls of the fixed driver, whose family the driver's own design chooses (sheet 18; an open owner decision, the pipe completion method). No completion routine (`ReadFileEx`, an APC) is used | see point 5.4 | `unsafe fn` | one per call; the count is fixed with the completion family, before code (point 7) |
-| 19 | `windows-pipe-caller` | Windows | `ImpersonateNamedPipeClient`, `OpenThreadToken` (with `TOKEN_QUERY` and `OpenAsSelf` true only), `RevertToSelf`, `GetTokenInformation` (classes `TokenUser`, `TokenStatistics`, `TokenImpersonationLevel`, `TokenElevationType`, `TokenLinkedToken` only), `CheckTokenMembership` (an explicit token handle and the built-in Administrators SID only), and `GetCurrentThread` (`safe fn`); optionally `GetNamedPipeClientProcessId`, for diagnostics only (C41, point 1) | see point 5.4 | `unsafe fn` (`GetCurrentThread`: `safe fn`) | one per call; one per adopted token handle (two); one per bounded read of a returned token structure or SID |
-| 20 | `windows-pipe-server` | Windows (in `afs`, the session agents and any token sender) | `GetNamedPipeServerProcessId` (twice), `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` only, `OpenProcessToken` with `TOKEN_QUERY` only, `GetTokenInformation` (`TokenUser` only) (C43, points 1, 2 and 4) | see point 5.4 | `unsafe fn` | one per call; one per adopted handle (two); one bounded SID read |
-| 21 | `linux-udp6` | Linux, glibc and musl | `int socket(int, int, int)` with `AF_INET6`, `SOCK_DGRAM \| SOCK_CLOEXEC` and 0 only; `int setsockopt(int, int, int, const void *, socklen_t)` with `IPPROTO_IPV6`, `IPV6_V6ONLY` and the value 1 only; `int bind(int, const struct sockaddr *, socklen_t)` with a wrapper-built `struct sockaddr_in6`; the descriptor adopted as an `OwnedFd` and returned as a `std::net::UdpSocket` (C30, point 1; C34, point 2) | the C library | `unsafe fn` | one per call (three); one that adopts the descriptor (`OwnedFd::from_raw_fd`) |
-| 22 | `linux-statvfs` | Linux, glibc and musl | `int fstatvfs(int, struct statvfs *)` on a borrowed descriptor of the chunk store's directory (C27, point 3) | the C library | `unsafe fn` | one |
-| 23 | `linux-rtnetlink` | Linux, glibc and musl | `socket` with `AF_NETLINK`, `SOCK_RAW \| SOCK_CLOEXEC` and `NETLINK_ROUTE` only; `bind` with a wrapper-built `struct sockaddr_nl` (the fixed group set on the notify socket, none on the request socket); `ssize_t sendto(int, const void *, size_t, int, const struct sockaddr *, socklen_t)` to the kernel's address only, with `MSG_DONTWAIT` only; `ssize_t recvmsg(int, struct msghdr *, int)` with `MSG_DONTWAIT` only, a `struct sockaddr_nl` for the sender and `MSG_TRUNC` checked; `int eventfd(unsigned int, int)` with 0 and `EFD_CLOEXEC \| EFD_NONBLOCK` only, for the wake descriptor; `int poll(struct pollfd *, nfds_t, int)` on exactly two entries, one route socket and its wake descriptor, `POLLIN` requested on each, with a timeout of 0 or more only; each descriptor adopted as an `OwnedFd` (C23, point 2; amended 2026-11-22) | the C library | `unsafe fn` | one per call (six); one that adopts a descriptor, a route socket's or the wake descriptor's (one private function) |
-| 24 | `mem-wipe` | every target | none: no foreign call. `core::ptr::write_volatile` of a zero byte through each `&mut u8` of the caller's slice, then `core::sync::atomic::compiler_fence(SeqCst)` (O28, point 2) | none | none | one (the volatile write, in a loop of safe code) |
+Each of the five text cells after the site id is a list of clauses.
+Write one clause in each code span, with a comma and a space between
+spans. A clause has a name and ordered operands, with one spelling for
+each operator. An unknown, duplicate or conflicting clause, a wrong
+operand kind or any text left over fails the check, on approved-only
+rows too. The inventory keeps an exact text mirror of each of the five
+cells.
+
+- **Targets.** `targets` selects groups from point 5.3. `linux_gnu`
+  and `linux_musl` each select their two triples, `linux` selects both
+  groups. `macos` and `windows` select the triples point 5.3 lists
+  for them (one and two respectively). `all` selects the whole list.
+  `withheld` names a group that stays approved-only under the named
+  sheet. The inventory gives one status for each applicable or
+  explicitly withheld triple within that domain. Row 14 is applicable
+  on GNU and withheld on musl.
+- **Foreign items, calls and restrictions.** `decl` names one foreign
+  item and gives its C signature where stated here. Point 5 applies to
+  every declaration. `callback` names an exact local Rust function and
+  its ABI. `safe_call` requires a direct use of the resolved item,
+  with the row's restrictions holding for every use, even on a row
+  with zero unsafe call blocks.
+- **Link and declarations.** `items` sets the link origin in the Link
+  cell and the ABI and safety in the Declarations cell. A declaration
+  default applies only to foreign items. `unsafe_items` sets the
+  default for the foreign items other than the ones named by `safe`.
+  The link kind and library must be known for each item and target,
+  including when point 5.4 supplies the evidence. `on` limits its
+  clause to the named target group.
+- **Site counts.** `call`, `read`, `adopt`, `write` and `impl`
+  give exact source counts of the stated operations or impls.
+  The foreign items and their linking are checked in their extern
+  blocks separately. A kind with no applicable term has count zero
+  unless the count is pending. Role names are local to the row. When
+  an operation serves several roles, the resolved operations and
+  their predicates must assign the sites to the roles uniquely.
+  Sites with identical predicates share one counted role. The
+  count in source and the number of times an operation must run
+  are separate obligations. An optional declaration and its use,
+  when expressly allowed, are one choice.
+
+`arg` and `pointee` constrain the actual operand or the object it
+points to. Operand indices start at zero. A count operand and the
+length of the object it describes are separate requirements.
+`bits` gives the exact bit union. In `fields`, each field occurs
+once and its value is a bare scalar or approved constant for equality,
+or a `one_of` set. The members of `one_of` are bare exact values
+or exact `bits` unions. `eq` is a predicate and is used in neither
+value slot. `every_field(field, predicate)` applies its predicate to
+the named field of every entry. A named C constant requires proof
+of its value for the target under point 5. `abi_names` names the
+additional C constants used by a reviewed obligation.
+`qualified_abi_name` requires the named assertion and the separate
+absence evidence as the named sheet directs.
+
+`source_proof` names an automatic source rule. `proof` names an
+obligation with specified evidence, and `reviewed` binds such an
+obligation to the actual operand of a matched operation. A site must
+still meet its stated operation, type, count and automatic predicates.
+Each named obligation requires its own current evidence for the source
+and target in question, including each required kind of execution.
+The block's role and the origin of its operands must be established
+from the code and the stated evidence. An annotation cannot supply
+either. A `consumer_scope` requires proof at the named caller
+boundaries as well as at the wrapper.
+
+The table determines the requirements before the inventory's
+implementation statuses and code observations are used. The check
+compares the observed code with the inventory and the implemented
+code with the table. Every required item and operation must be found,
+and every item and operation found must be allowed on that target.
+An approved-only target has no implementation. Point 2 and its sheets
+govern the requirements. The checker's own specification serves only
+to implement them. The ABI and platform checks still apply.
+
+`pending` names a known prerequisite for implementation. The settled
+clauses still apply. Row 18's completion family, its calls and its
+source count require the owner's decision before code (point 7).
+`ConnectNamedPipe`, `ReadFile`, `WriteFile` and `CancelIoEx` use
+overlapped I/O on the instance the driver owns (sheet 18).
+There is no completion routine (`ReadFileEx`, an APC). Row 23's
+calls and their stated arguments are fixed. The notify group set
+requires its own amendment before implementation. That amendment
+gives the exact group union for the notify socket in the cell,
+with zero groups for the request socket. The socket role must
+agree with the selected group value.
+
+The **Linux ABI headers** cell gives the ordered list of direct,
+row-specific C includes for point 5.6's Linux proof. It also governs
+a qualified absence probe, even for a row whose Linux implementation
+is withheld. The shared preamble's common includes are separate.
+A row with no approved Linux ABI headers says `none`. Otherwise the
+cell uses one code span per header, separated by exactly a comma and
+space. A name is one or more `/`-separated path components and ends in
+`.h`. Each component starts with an ASCII letter, digit or underscore
+followed by zero or more ASCII letters, digits, underscores, periods or
+hyphens. Empty spans, trailing delimiters and duplicate names fail.
+
+See [ADR 0011](0011-linux-abi-headers-before-implementation.md)
+for the mirror placement rule and its transition through #402.
+
+The inventory compares the parsed list byte for byte, in order and
+case-sensitively, with its sole mirror, `code.headers`. The five
+existing text columns do not carry a second copy of the header cell.
+Validate both lists independently before comparing them, rejecting
+malformed and duplicate names even if both lists match. A row without
+a code record has an empty effective mirror list. The approved cell
+retains its own list, so a nonempty cell with no code record fails.
+
+On Linux targets, the macro scan, C assertions and any qualified
+absence probe include the row-specific headers in order from that
+checked list. A mismatch fails inventory validation before any of those
+C inputs is generated. The list does not supply includes for macOS or
+Windows, which use their own approved proof inputs under point 5.
+A row covering Linux and another operating system uses this list only
+for its Linux C inputs. A row whose approved target scope excludes
+Linux, or that declares no foreign items, must say `none`. The
+inventory rejects headers on either kind of row even when the mirror
+matches the cell.
+
+Adding, removing, replacing or reordering a header changes the row
+under point 7 and requires owner acceptance before the code is written.
+The cell alone does not determine implementation status. An approved
+row may have no proof inputs yet, as for row 23. Before that row's
+Linux implementation is written, its amendment must name each needed
+header here. The cell does not replace any platform proof.
+
+| # | Site id | Targets | Foreign items, calls and restrictions | Link | Declarations | Site counts | Linux ABI headers |
+|---|---|---|---|---|---|---|---|
+| 1 | `linux-clock` | `targets(linux)` | `decl(clock_gettime, "int(clockid_t, struct timespec *)")`, `arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))`, `source_proof(clock_private_site)` | `items(c_library)` | `items(C, unsafe)` | `call(clock_gettime, 1)` | `time.h` |
+| 2 | `darwin-clock` | `targets(macos)` | `decl(clock_gettime_nsec_np, "uint64_t(clockid_t)")`, `safe_call(clock_gettime_nsec_np)`, `arg(clock_gettime_nsec_np, 0, one_of(CLOCK_MONOTONIC_RAW, CLOCK_UPTIME_RAW))` | `items(libSystem)` | `items(C, safe)` | `none()` | `none` |
+| 3 | `windows-tick` | `targets(windows)` | `decl(GetTickCount64, "ULONGLONG(void)")`, `safe_call(GetTickCount64)` | `items(raw_dylib("Kernel32.dll"))` | `items(system, safe)` | `none()` | `none` |
+| 4 | `windows-awake` | `targets(windows)` | `decl(QueryUnbiasedInterruptTimePrecise, "VOID(PULONGLONG)")` | `pending(windows_link_5_4)` | `items(system, unsafe)` | `call(QueryUnbiasedInterruptTimePrecise, 1)` | `none` |
+| 5 | `darwin-oslog` | `targets(macos)` | `decl(ironafs_os_log_init)`, `decl(ironafs_os_log_emit)`, `proof(log_handles_once)`, `proof(log_entry_fields)` | `items(static_shim("ironafs_oslog", libSystem))` | `items(C, unsafe)` | `call(ironafs_os_log_init, 1)`, `call(ironafs_os_log_emit, 1)` | `none` |
+| 6 | `windows-dns` | `targets(windows)` | `decl(DnsQueryEx, "DNS_STATUS(PDNS_QUERY_REQUEST, PDNS_QUERY_RESULT, PDNS_QUERY_CANCEL)")`, `decl(DnsCancelQuery, "DNS_STATUS(PDNS_QUERY_CANCEL)")`, `decl(DnsFree, "VOID(PVOID, DNS_FREE_TYPE)")`, `callback(crate::windows_dns::complete, system)`, `arg(DnsFree, 1, eq(DnsFreeRecordList))`, `proof(windows_dns_async_args)`, `proof(windows_dns_read_lifetimes)` | `items(raw_dylib("Dnsapi.dll"))` | `items(system, unsafe)` | `call(DnsQueryEx, 1)`, `call(DnsCancelQuery, 1)`, `call(DnsFree, 1)`, `adopt(std::sync::Arc::from_raw, dns_context, Arc<crate::windows_dns::QueryBlock>, all_origins(callback_param(crate::windows_dns::complete, 0), from_return(std::sync::Arc::into_raw)), 1)`, `read(core::ptr::read_unaligned, result, abi_type(DNS_QUERY_RESULT), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, record_header, abi_type(DNS_RECORDW_header), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, srv_data, abi_type(DNS_SRV_DATAW), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, mx_data, abi_type(DNS_MX_DATAW), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, wide_string, u16, reviewed(windows_dns_read_lifetimes), 1)`, `impl(core::marker::Send, crate::windows_dns::QueryBlock, 1)`, `impl(core::marker::Sync, crate::windows_dns::QueryBlock, 1)` | `none` |
+| 7 | `darwin-dns` | `targets(macos)` | `decl(DNSServiceQueryRecord)`, `decl(DNSServiceRefSockFD)`, `decl(DNSServiceProcessResult)`, `decl(DNSServiceRefDeallocate)`, `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `callback(crate::darwin_dns::reply, C)`, `arg(poll, 1, eq(1))`, `pointee(poll, 0, length(1))`, `proof(darwin_dns_poll_fd)`, `proof(darwin_dns_callback)` | `items(libSystem)` | `items(C, unsafe)` | `call(DNSServiceQueryRecord, 1)`, `call(DNSServiceRefSockFD, 1)`, `call(DNSServiceProcessResult, 1)`, `call(DNSServiceRefDeallocate, 1)`, `call(poll, 1)`, `read(shared_collector_ref, callback_context, crate::darwin_dns::Collector, callback_param(crate::darwin_dns::reply, 10), 1)`, `read(core::ptr::read_unaligned, callback_rdata, u8, callback_param(crate::darwin_dns::reply, 8), 1)` | `none` |
+| 8 | `linux-random` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arg(syscall, 0, eq(SYS_getrandom))`, `arg(syscall, 2, at_least(0))`, `arg(syscall, 2, at_most(256))`, `arg(syscall, 3, eq(0))`, `arity(syscall, 7)`, `operand_type(syscall, every, core::ffi::c_long)`, `proof(getrandom_buffer)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, 1)` | `errno.h`, `unistd.h`, `sys/syscall.h` |
+| 9 | `darwin-random` | `targets(macos)` | `decl(SecRandomCopyBytes, "int(SecRandomRef, size_t, void *)")`, `arg(SecRandomCopyBytes, 0, null())` | `items(framework("Security"))` | `items(C, unsafe)` | `call(SecRandomCopyBytes, 1)` | `none` |
+| 10 | `windows-random` | `targets(windows)` | `decl(BCryptGenRandom, "NTSTATUS(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG)")`, `arg(BCryptGenRandom, 0, null())`, `arg(BCryptGenRandom, 3, eq(BCRYPT_USE_SYSTEM_PREFERRED_RNG))` | `items(raw_dylib("Bcrypt.dll"))` | `items(system, unsafe)` | `call(BCryptGenRandom, 1)` | `none` |
+| 11 | `unix-nodump` | `targets(linux, macos)` | `decl(setrlimit, "int(int, const struct rlimit *)")`, `arg(setrlimit, 0, eq(RLIMIT_CORE))`, `pointee(setrlimit, 1, fields(rlim_cur, 0, rlim_max, 0))`, `on(linux, decl(prctl, "int(int, ...)"))`, `on(linux, arg(set_dumpable, 0, eq(PR_SET_DUMPABLE)))`, `on(linux, arg(set_dumpable, 1, eq(0)))`, `on(linux, arg(get_dumpable, 0, eq(PR_GET_DUMPABLE)))`, `on(linux, arity(set_dumpable, 5))`, `on(linux, arity(get_dumpable, 5))`, `on(linux, operand_type(set_dumpable, after(0), core::ffi::c_ulong))`, `on(linux, operand_type(get_dumpable, after(0), core::ffi::c_ulong))`, `on(linux, proof(dumpable_readback))` | `on(linux, items(c_library))`, `on(macos, items(libSystem))` | `items(C, unsafe)` | `call(setrlimit, 1)`, `on(linux, call(prctl, set_dumpable, 1))`, `on(linux, call(prctl, get_dumpable, 1))` | `sys/resource.h`, `sys/prctl.h` |
+| 12 | `linux-dontdump` | `targets(linux)` | `decl(madvise, "int(void *, size_t, int)")`, `arg(madvise, 1, eq(65536))`, `arg(madvise, 2, eq(MADV_DONTDUMP))`, `proof(dontdump_owned_aligned_buffer)` | `items(c_library)` | `items(C, unsafe)` | `call(madvise, 1)` | `sys/mman.h` |
+| 13 | `linux-peercred` | `targets(linux)` | `decl(getsockopt, "int(int, int, int, void *, socklen_t *)")`, `arg(stream_type, 1, eq(SOL_SOCKET))`, `arg(stream_type, 2, eq(SO_TYPE))`, `arg(peer_credentials, 1, eq(SOL_SOCKET))`, `arg(peer_credentials, 2, eq(SO_PEERCRED))`, `pointee(stream_type, 3, type(core::ffi::c_int))`, `pointee(stream_type, 4, eq(size_of(core::ffi::c_int)))`, `pointee(peer_credentials, 3, type(ucred))`, `pointee(peer_credentials, 4, eq(size_of(ucred)))`, `abi_names(SOCK_STREAM)`, `proof(linux_peercred_borrow_and_outputs)` | `items(c_library)` | `items(C, unsafe)` | `call(getsockopt, stream_type, 1)`, `call(getsockopt, peer_credentials, 1)` | `sys/socket.h` |
+| 14 | `linux-fdpass` | `targets(linux_gnu)`, `withheld(linux_musl, sheet14)` | `decl(sendmsg, "ssize_t(int, const struct msghdr *, int)")`, `decl(recvmsg, "ssize_t(int, struct msghdr *, int)")`, `arg(sendmsg, 2, eq(MSG_NOSIGNAL))`, `arg(recvmsg, 2, eq(MSG_CMSG_CLOEXEC))`, `abi_names(SOL_SOCKET, SCM_RIGHTS, MSG_CTRUNC)`, `qualified_abi_name(SCM_PIDFD, sheet14)`, `pointee(sendmsg, 1, type(msghdr))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(fdpass_message_and_adoption)` | `items(c_library)` | `items(C, unsafe)` | `call(sendmsg, 1)`, `call(recvmsg, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, received_fd, std::os::fd::OwnedFd, reviewed(fdpass_message_and_adoption), 1)` | `sys/socket.h`, `sys/uio.h` |
+| 15 | `linux-mount` | `targets(linux)` | `decl(mount, "int(const char *, const char *, const char *, unsigned long, const void *)")`, `pointee(mount, 2, c_string("fuse"))`, `arg(mount, 3, bits(MS_NOSUID, MS_NODEV))`, `proof(fuse_mount_options)` | `items(c_library)` | `items(C, unsafe)` | `call(mount, 1)` | `sys/mount.h` |
+| 16 | `darwin-peercred` | `targets(macos)` | `decl(getsockopt, "int(int, int, int, void *, socklen_t *)")`, `arg(getsockopt, 1, eq(SOL_LOCAL))`, `arg(getsockopt, 2, eq(LOCAL_PEERCRED))`, `pointee(getsockopt, 3, type(xucred))`, `pointee(getsockopt, 4, eq(size_of(xucred)))`, `proof(darwin_peercred_borrow_and_output)` | `items(libSystem)` | `items(C, unsafe)` | `call(getsockopt, 1)` | `none` |
+| 17 | `windows-pipe-create` | `targets(windows)` | `decl(CreateNamedPipeW)`, `proof(control_pipe_name)`, `proof(control_pipe_security_attributes)` | `pending(windows_link_5_4)` | `items(system, unsafe)` | `call(CreateNamedPipeW, 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, new_pipe, std::os::windows::io::OwnedHandle, guarded_return(CreateNamedPipeW, ne(INVALID_HANDLE_VALUE)), 1)` | `none` |
+| 18 | `windows-pipe-io` | `targets(windows)` | `decl(ConnectNamedPipe)`, `decl(ReadFile)`, `decl(WriteFile)`, `decl(CancelIoEx)`, `decl(DisconnectNamedPipe)`, `proof(overlapped_owned_instance)` | `pending(windows_link_5_4)` | `items(system, unsafe)` | `pending(pipe_completion_owner)` | `none` |
+| 19 | `windows-pipe-caller` | `targets(windows)` | `decl(ImpersonateNamedPipeClient)`, `decl(OpenThreadToken)`, `decl(RevertToSelf)`, `decl(GetTokenInformation)`, `decl(CheckTokenMembership)`, `decl(GetCurrentThread)`, `safe_call(GetCurrentThread)`, `arg(OpenThreadToken, 1, eq(TOKEN_QUERY))`, `arg(OpenThreadToken, 2, eq(TRUE))`, `operand_type(OpenThreadToken, 2, core::ffi::c_int)`, `arg(caller_length, 1, one_of(TokenUser, TokenStatistics, TokenImpersonationLevel, TokenElevationType, TokenLinkedToken))`, `arg(caller_length, 2, null())`, `arg(caller_length, 3, eq(0))`, `arg(caller_data, 2, non_null())`, `arg(caller_data, 3, at_least(1))`, `arg(caller_data, 3, at_most(1024))`, `arg(CheckTokenMembership, 0, non_null())`, `arg(caller_data, 1, one_of(TokenUser, TokenStatistics, TokenImpersonationLevel, TokenElevationType, TokenLinkedToken))`, `proof(caller_token_pair)`, `proof(caller_admin_membership)`, `proof(caller_token_reads)` | `pending(windows_link_5_4)` | `unsafe_items(system)`, `safe(GetCurrentThread, system)` | `call(ImpersonateNamedPipeClient, 1)`, `call(OpenThreadToken, 1)`, `call(RevertToSelf, 1)`, `call(GetTokenInformation, caller_length, 1)`, `call(GetTokenInformation, caller_data, 1)`, `call(CheckTokenMembership, 1)`, `read(core::ptr::read_unaligned, token_user_sid_pointer, abi_type(PSID), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_token_user_sid_pointer)), 1)`, `read(core::ptr::read_unaligned, sid_byte, u8, reviewed(caller_token_reads), 1)`, `read(core::ptr::read_unaligned, authentication_id, abi_type(LUID), reviewed(caller_token_reads), 1)`, `read(core::ptr::read_unaligned, impersonation_level, abi_integer(SECURITY_IMPERSONATION_LEVEL), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_impersonation_level)), 1)`, `read(core::ptr::read_unaligned, elevation_type, abi_integer(TOKEN_ELEVATION_TYPE), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_elevation_type)), 1)`, `read(core::ptr::read_unaligned, linked_token_handle, abi_type(HANDLE), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_linked_token_handle)), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, caller_token, std::os::windows::io::OwnedHandle, successful_out(OpenThreadToken, 3), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, linked_token, std::os::windows::io::OwnedHandle, from_read(linked_token_handle), 1)` | `none` |
+| 20 | `windows-pipe-server` | `targets(windows)`, `consumer_scope(server_check_in_token_senders)` | `decl(GetNamedPipeServerProcessId)`, `decl(OpenProcess)`, `decl(OpenProcessToken)`, `decl(GetTokenInformation)`, `arg(OpenProcess, 0, eq(PROCESS_QUERY_LIMITED_INFORMATION))`, `arg(OpenProcessToken, 1, eq(TOKEN_QUERY))`, `arg(server_length, 1, eq(TokenUser))`, `arg(server_length, 2, null())`, `arg(server_length, 3, eq(0))`, `arg(server_data, 2, non_null())`, `arg(server_data, 3, at_least(1))`, `arg(server_data, 3, at_most(1024))`, `arg(server_data, 1, eq(TokenUser))`, `proof(server_token_pair)`, `proof(server_token_reads)`, `proof(server_pid_twice)`, `proof(server_check_in_token_senders)` | `pending(windows_link_5_4)` | `items(system, unsafe)` | `call(GetNamedPipeServerProcessId, 1)`, `call(OpenProcess, 1)`, `call(OpenProcessToken, 1)`, `call(GetTokenInformation, server_length, 1)`, `call(GetTokenInformation, server_data, 1)`, `read(core::ptr::read_unaligned, token_user_sid_pointer, abi_type(PSID), reviewed(server_token_reads), 1)`, `read(core::ptr::read_unaligned, sid_byte, u8, reviewed(server_token_reads), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, server_process, std::os::windows::io::OwnedHandle, guarded_return(OpenProcess, non_null()), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, server_token, std::os::windows::io::OwnedHandle, successful_out(OpenProcessToken, 2), 1)` | `none` |
+| 21 | `linux-udp6` | `targets(linux)` | `decl(socket, "int(int, int, int)")`, `decl(setsockopt, "int(int, int, int, const void *, socklen_t)")`, `decl(bind, "int(int, const struct sockaddr *, socklen_t)")`, `arg(socket, 0, eq(AF_INET6))`, `arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))`, `arg(socket, 2, eq(0))`, `arg(setsockopt, 1, eq(IPPROTO_IPV6))`, `arg(setsockopt, 2, eq(IPV6_V6ONLY))`, `pointee(setsockopt, 3, eq(1))`, `pointee(setsockopt, 3, type(core::ffi::c_int))`, `arg(setsockopt, 4, eq(size_of(core::ffi::c_int)))`, `pointee(bind, 1, type(sockaddr_in6))`, `pointee(bind, 1, fields(sin6_family, AF_INET6, sin6_scope_id, 0))`, `arg(bind, 2, eq(size_of(sockaddr_in6)))`, `proof(udp6_bound_and_owned)` | `items(c_library)` | `items(C, unsafe)` | `call(socket, 1)`, `call(setsockopt, 1)`, `call(bind, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)` | `errno.h`, `sys/socket.h`, `netinet/in.h` |
+| 22 | `linux-statvfs` | `targets(linux)` | `decl(fstatvfs, "int(int, struct statvfs *)")`, `pointee(fstatvfs, 1, type(statvfs))`, `proof(statvfs_chunk_store_descriptor)` | `items(c_library)` | `items(C, unsafe)` | `call(fstatvfs, 1)` | `sys/statvfs.h` |
+| 23 | `linux-rtnetlink` | `targets(linux)`, `pending(netlink_group_set)` | `decl(socket)`, `decl(bind)`, `decl(sendto, "ssize_t(int, const void *, size_t, int, const struct sockaddr *, socklen_t)")`, `decl(recvmsg, "ssize_t(int, struct msghdr *, int)")`, `decl(eventfd, "int(unsigned int, int)")`, `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `arg(socket, 0, eq(AF_NETLINK))`, `arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))`, `arg(socket, 2, eq(NETLINK_ROUTE))`, `arg(sendto, 3, eq(MSG_DONTWAIT))`, `pointee(sendto, 4, type(sockaddr_nl))`, `pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))`, `arg(sendto, 5, eq(size_of(sockaddr_nl)))`, `arg(recvmsg, 2, eq(MSG_DONTWAIT))`, `arg(eventfd, 0, eq(0))`, `arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))`, `arg(poll, 1, eq(2))`, `arg(poll, 2, at_least(0))`, `pointee(poll, 0, length(2))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(bind, 1, type(sockaddr_nl))`, `pointee(bind, 1, fields(nl_family, AF_NETLINK))`, `arg(bind, 2, eq(size_of(sockaddr_nl)))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(netlink_bind_groups)`, `abi_names(MSG_TRUNC)`, `proof(netlink_receive_and_truncation)`, `proof(netlink_poll_roles)`, `proof(netlink_descriptor_adoption)` | `items(c_library)` | `items(C, unsafe)` | `call(socket, 1)`, `call(bind, 1)`, `call(sendto, 1)`, `call(recvmsg, 1)`, `call(eventfd, 1)`, `call(poll, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)` | `none` |
+| 24 | `mem-wipe` | `targets(all)` | `arg(core::ptr::write_volatile, 1, eq(0))`, `operand_type(core::ptr::write_volatile, 1, u8)`, `safe_call(core::sync::atomic::compiler_fence)`, `arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))`, `source_proof(wipe_exclusive_slice_and_order)` | `none()` | `none()` | `write(core::ptr::write_volatile, 1)` | `none` |
+| 25 | `linux-role-ids` | `targets(linux)` | `decl(setgroups, "int(size_t, const gid_t *)")`, `decl(setresgid, "int(gid_t, gid_t, gid_t)")`, `decl(setresuid, "int(uid_t, uid_t, uid_t)")`, `decl(getgroups, "int(int, gid_t *)")`, `decl(getresgid, "int(gid_t *, gid_t *, gid_t *)")`, `decl(getresuid, "int(uid_t *, uid_t *, uid_t *)")`, `arity(clear_groups, 2)`, `arg(clear_groups, 0, eq(0))`, `pointee(clear_groups, 1, type(gid_t))`, `arity(set_gids, 3)`, `arg(set_gids, 0, at_least(1))`, `arg(set_gids, 0, at_most(4294967294))`, `arg(set_gids, 1, at_least(1))`, `arg(set_gids, 1, at_most(4294967294))`, `arg(set_gids, 2, at_least(1))`, `arg(set_gids, 2, at_most(4294967294))`, `arity(set_uids, 3)`, `arg(set_uids, 0, at_least(1))`, `arg(set_uids, 0, at_most(4294967294))`, `arg(set_uids, 1, at_least(1))`, `arg(set_uids, 1, at_most(4294967294))`, `arg(set_uids, 2, at_least(1))`, `arg(set_uids, 2, at_most(4294967294))`, `arity(count_groups, 2)`, `arg(count_groups, 0, eq(0))`, `pointee(count_groups, 1, type(gid_t))`, `arity(read_gids, 3)`, `pointee(read_gids, 0, type(gid_t))`, `pointee(read_gids, 1, type(gid_t))`, `pointee(read_gids, 2, type(gid_t))`, `arity(read_uids, 3)`, `pointee(read_uids, 0, type(uid_t))`, `pointee(read_uids, 1, type(uid_t))`, `pointee(read_uids, 2, type(uid_t))`, `proof(role_id_transition)`, `proof(role_id_outputs)` | `items(c_library)` | `items(C, unsafe)` | `call(setgroups, clear_groups, 1)`, `call(setresgid, set_gids, 1)`, `call(setresuid, set_uids, 1)`, `call(getgroups, count_groups, 1)`, `call(getresgid, read_gids, 1)`, `call(getresuid, read_uids, 1)` | `grp.h`, `unistd.h` |
+| 26 | `linux-capabilities` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arity(cap_set, 7)`, `arg(cap_set, 0, eq(SYS_capset))`, `arg(cap_set, 3, eq(0))`, `arg(cap_set, 4, eq(0))`, `arg(cap_set, 5, eq(0))`, `arg(cap_set, 6, eq(0))`, `operand_type(cap_set, every, core::ffi::c_long)`, `arity(cap_get, 7)`, `arg(cap_get, 0, eq(SYS_capget))`, `arg(cap_get, 3, eq(0))`, `arg(cap_get, 4, eq(0))`, `arg(cap_get, 5, eq(0))`, `arg(cap_get, 6, eq(0))`, `operand_type(cap_get, every, core::ffi::c_long)`, `abi_names(_LINUX_CAPABILITY_VERSION_3, _LINUX_CAPABILITY_U32S_3)`, `proof(capability_buffers)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, cap_set, 1)`, `call(syscall, cap_get, 1)` | `unistd.h`, `sys/syscall.h`, `linux/capability.h` |
+| 29 | `linux-userns-probe` | `targets(linux)` | `decl(unshare, "int(int)")`, `arity(probe_userns, 1)`, `arg(probe_userns, 0, eq(CLONE_NEWUSER))`, `abi_names(EPERM)`, `proof(userns_result)` | `items(c_library)` | `items(C, unsafe)` | `call(unshare, probe_userns, 1)` | `sched.h`, `errno.h` |
 
 - **The boot clock** is `CLOCK_BOOTTIME`, `CLOCK_MONOTONIC_RAW` and
   `GetTickCount64`. **The awake clock** is `CLOCK_MONOTONIC`,
@@ -514,8 +668,46 @@ are in its sheet below the table, under the same number.
    nanosecond field outside 0 to 999 999 999 is an error. Conversion uses
    checked arithmetic (rule 2; C38, point 1). What a failed read means is
    C37, point 5's.
+
+   *Source predicate — `clock_private_site`.* The sole matched `clock_gettime`
+   call is in the private `read` helper. Its clock id is selected from the
+   wrapper's `OsClock` input, with `Boot` selecting `CLOCK_BOOTTIME` and
+   `Awake` selecting `CLOCK_MONOTONIC`. The helper's only production use
+   in the target's compiled crate, including child modules and shared
+   files, is the single direct call in the safe `read_clock` wrapper.
+   Any other call, import, indirect use or unresolved use is refused.
+   Before the matched call, `read` only selects the clock id, initializes
+   a distinct local of the row's ABI-checked `abi::timespec` type with
+   `tv_sec` and `tv_nsec` both zero, and forms the exclusive output pointer,
+   in that order and with no early exit.
+   It binds a `*mut abi::timespec` to the direct `&raw mut` borrow of that
+   local, with no cast or pointer arithmetic. The local and pointer have
+   no other use, write, alias or escape through the call. The pointer is
+   unused after the call. The first statement after the call is an `if` with
+   the sole condition `status != 0`, using the status bound by that call.
+   The branch consists only of returning `Err` with the result of
+   `std::io::Error::last_os_error()` on the same thread, before either field
+   is read. The `if` has no `else` branch. The next and final expression
+   returns `Ok` with the selected id and the unmodified fields of the same
+   local in `(tv_sec, tv_nsec)` order.
+   `read_clock` passes the same clock and the result of that read to the
+   shared `crate::clock::nanos`, dropping only the returned clock id on
+   success and forwarding a read error unchanged. Before validating fields,
+   `nanos` propagates a failed read as
+   `Err(ClockError::Failed { clock, error })`, preserving the selected clock
+   and the operating system error. It uses `u64::try_from` on both fields
+   and returns `Err` for negative seconds or nanoseconds outside
+   `0..1_000_000_000`. It computes the result by checked multiplication
+   of seconds by `1_000_000_000` followed by checked addition of
+   nanoseconds, returning `Err` on overflow in either operation.
+   The wrapper returns that conversion's result unchanged.
+
+   *Revisit if:* the clock wrapper changes its source shape or output
+   representation.
+
    *Test:* both clocks advance and never go back across reads; the stand-in
    returns each invalid `timespec` and a failure.
+   Fuzz classification is `ironafs-os_clock`.
 2. **`darwin-clock`.**
    *Interface:* as sheet 1.
    *Obligations:* none on memory (`safe fn`: an integer by value; an
@@ -596,6 +788,7 @@ are in its sheet below the table, under the same number.
    daemon: `EPERM` and `ENOSYS` returned by errno-returning filters give
    the named refusal; an injected blocking provider gives the one wait
    event, and then the unit's start timeout.
+   Fuzz classification is `none`. The call fills opaque bytes and the wrapper checks count and status.
 9. **`darwin-random`.** `SecRandomCopyBytes`, decided by the owner
    (owner, 2026-11-20; Alternatives).
    *Obligations:* pointer and length from the caller's exclusive slice;
@@ -633,9 +826,25 @@ are in its sheet below the table, under the same number.
     resets the attribute when the effective or filesystem user or group id
     changes `[DES-038]`
     ([PR_SET_DUMPABLE(2const)](https://man7.org/linux/man-pages/man2/PR_SET_DUMPABLE.2const.html)).
-    No site on this list changes an id, and safe Rust cannot; an amendment
-    that adds one must call this function again after it and check the
-    read-back.
+    Sheet 25 calls the existing in-crate operation immediately after each
+    attempted setter, including a failed or unexpected return, after
+    capturing errno where required. It preserves both transition and dump
+    errors and stops on either. In the supervisor, launcher and each
+    covered image the controls are applied first, before sensitive work.
+    Repeat after every possible reset, before exec and on a failed exec.
+    Any failure stops launch. For Linux require both core limits zero,
+    successful dump disable and a read-back of exactly zero. An ordinary
+    [exec](https://man7.org/linux/man-pages/man2/execve.2.html) can set
+    dumpability to 1 before the new image runs. #282 must verify
+    continuous protection across startup, setter and exec gaps under
+    O25 and O26, including the effective zero reset policy for ID resets,
+    inherited zero limits and exclusion of piped collection. Hold a
+    covered image when startup, read-back or gap protection cannot be
+    proved. Classify by whether it can hold credentials or data beyond
+    the invoking user’s own. An exclusion requires proof that the tool
+    is single-user and credential-free.
+    *Revisit if:* a new reset path appears or a startup, reset or
+    marker control fails.
     *Test:* the read-back; a child that sets the controls and is then
     killed with a dumping signal leaves no core file, with and without a
     piped dump handler (Linux). The piped case has a positive control: a
@@ -643,6 +852,10 @@ are in its sheet below the table, under the same number.
     a planted marker from a child run without the controls, and then
     receives no image at all from a child run with them. An absent core
     file alone is not the pass condition.
+    Fuzz classification is `none`. The read-back is the process's own dump setting.
+    #282 adds direct setter-reset and exec-gap controls with the same
+    positive collector control. The existing tests cover exec paths.
+    Direct setter-reset evidence is due with the implementation.
 12. **`linux-dontdump`.**
     *Interface:* a secret-buffer type that owns its memory, gives safe
     `&mut [u8]` access, and zeroes itself on drop with `wipe` (sheet 24),
@@ -665,6 +878,7 @@ are in its sheet below the table, under the same number.
     exclusion fails closed: the buffer is not handed out.
     *Test:* the call succeeds on each supported kernel; the marker test of
     O26, point 5, with the first layer switched off in a test build.
+    Fuzz classification is `none`. The call applies memory advice and the wrapper checks status.
 13. **`linux-peercred`.**
     *Interface:* given a borrowed `UnixStream`, the peer's `pid`, `uid`
     and `gid` as IronAFS's own types, or an error. Safe Rust can wrap any
@@ -701,6 +915,7 @@ are in its sheet below the table, under the same number.
     as a stream and refused; the stand-in returns a short length and an
     over-long length for each read, and a type other than
     `SOCK_STREAM`, each an error.
+    Fuzz classification is `ironafs-os_peercred`.
     *Revisit if* a site adds another descriptor type that carries peer
     credentials.
 14. **`linux-fdpass`.**
@@ -795,31 +1010,38 @@ are in its sheet below the table, under the same number.
     `SO_PASSPIDFD` (Linux 6.5 and later), a live receive on a socket on
     which a helper process has set the option (no site sets it) closes
     the pidfd the kernel installed, counted in `/proc/self/fd`.
+    Fuzz classification is `ironafs-os_fdpass`.
     *Constants, per target:* `SCM_PIDFD` (4) is named by glibc 2.39 and
     later in `<bits/socket.h>`, only under `_GNU_SOURCE`, which the row's
     check defines; older glibc headers and musl's (1.2.5 included) do not
     name it, and no installed user-space header does. It is proved by name
     on each target of point 5.3 (a target triple), against the headers of
     that target's ABI check (point 5.6), never by a value taken from
-    another target or library, and never through a C expression. On a
-    target where the row is implemented and whose headers do not declare
-    it, the check has no evidence, so it reports the row withheld there:
-    MISSING under point 5.6, and the site does not ship on that target.
-    On the musl targets the row is withheld by its status instead: it is
-    only approved there, not implemented, because musl's headers do not
-    name `SCM_PIDFD` (above). Nothing of the row is compiled, probed or
-    reported on musl: the crate gates its module to glibc, `check-os`
-    holds that gate to the copy's statuses, and `check-abi` proves only
-    the rows implemented on a target, so a musl lane's report does not name
-    the row. Probing musl's headers for the name, and requiring an absent
-    one before the row may stay withheld, is a follow-up of #57; it lands
-    before any musl release and before the next change to `check-abi`. A glibc build
-    on a host with older headers is the same target as one with newer
-    headers: the constant is the kernel's value and the target's evidence
-    is its ABI check's. `SO_TYPE` (3) and `SOCK_STREAM` (1), of row 13,
-    are named by both libraries.
-    *Revisit if* musl's headers name `SCM_PIDFD`, or a site sets
-    `SO_PASSPIDFD`.
+    another target or library, and never through a C expression.
+    An implemented GNU target requires complete ABI evidence under
+    point 5.6 from its lane whose headers declare the name. The
+    glibc 2.28 compatibility lane compiles the row using the Rust
+    constant and runs the native descriptor-passing test. When those
+    headers omit the name, the lane proves the other ABI assertions
+    and reports partial evidence. MISSING applies to the named
+    assertion in that lane. The GNU triple's row remains implemented
+    and its complete ABI evidence comes from the lane whose headers
+    name the constant. The older and newer glibc lanes share the
+    target triple and the value is the kernel's, independent of a
+    glibc symbol. The partial run alone gives no release clearance.
+    Points 5.5 to 5.7 still apply. If the compatibility lane's
+    headers name the constant, its partial check fails and the
+    exception is revisited.
+    On the musl targets the row stays approved-only and the crate's
+    glibc gate excludes it. `check-os` holds the gate to those statuses.
+    On each musl target, `check-abi` uses its own compiler and headers
+    to establish whether `SCM_PIDFD` is absent. It reports the row
+    withheld for a proved absence of that name. If the name becomes
+    available, the check fails and the withholding decision is
+    revisited. `SO_TYPE` (3) and `SOCK_STREAM` (1), of row 13, are
+    declared by both libraries.
+    *Revisit if* musl's headers or the glibc compatibility lane's
+    headers name `SCM_PIDFD`, or a site sets `SO_PASSPIDFD`.
 15. **`linux-mount`.**
     *Interface:* mount the FUSE filesystem at a path, given the FUSE
     device as a borrowed descriptor, the root mode and the numeric ids.
@@ -835,6 +1057,7 @@ are in its sheet below the table, under the same number.
     path is mounted, and that nothing can swap it, is that step's policy.
     *Test:* in a disposable namespace or virtual machine: a mount that
     serves one request; each refusal; a failure without privilege.
+    Fuzz classification is `none`. `mount` reads wrapper-owned inputs and the wrapper checks status and errno.
 
     Sheets 16 to 20 serve the control endpoint (C43, C45, point 1). They
     were approved by the owner for this ADR before any IPC code (owner,
@@ -1029,22 +1252,37 @@ are in its sheet below the table, under the same number.
       return, `RevertToSelf` is called on every path, each error path
       included; if it returns zero the process aborts, because a thread
       left under a caller's token must run nothing else.
-    - Each `GetTokenInformation` call uses a wrapper-owned buffer aligned
-      for the class's structure: one call for the size, one with a buffer
-      of that size, the returned length checked. The size is checked
-      against `MAX_TOKEN_INFO_LEN` = 1,024 bytes (confirmed by the owner,
-      2026-11-20; the classes
-      read are far smaller) before the buffer is allocated; a larger size
-      is an error. A SID
-      is copied out through raw pointers after its revision, its
-      sub-authority count (at most 15) and its total length are checked
-      against the buffer, and a SID pointer inside a returned structure
-      must point inside that same buffer; no Rust reference to memory
-      Windows wrote is formed.
-    - A level below identification is an error (`CallerUnknown`). The
-      linked token's handle, when the elevation type says there is one, is
-      adopted as an `OwnedHandle` at once, and only its statistics are
-      read (C41, point 1).
+    - **Token information.** One safe path pairs the size and data
+      queries, in that order, on the same handle and class. The size
+      query passes NULL and zero for the buffer and its length. Both
+      queries start with a zero returned-length local. The size query
+      must report insufficient buffer and a length from the ABI-proved
+      minimum for that class through `MAX_TOKEN_INFO_LEN` = 1,024
+      bytes. The wrapper allocates its own initialized buffer of that
+      size with the class's ABI-proved alignment. The data query must
+      succeed and return a length from that minimum through the
+      allocated length. Only that returned span is usable. Establish
+      that the call wrote each value the wrapper reads.
+    - **The SID.** Read only `TOKEN_USER.User.Sid`, as a raw pointer,
+      once the ABI-proved pointer field fits wholly in the returned
+      span. The SID must also fit in that span, apart from the fixed
+      `TOKEN_USER` record. Derive the byte addresses from the original
+      allocation and checked offsets. Check that the header fits
+      before reading it, then check the revision, sub-authority count
+      (at most 15) and full length before copying the SID. Use the same
+      bounded byte read site for the header and the copy. Form no Rust
+      reference to memory Windows wrote.
+    - **Source sites.** The six unsafe call blocks include one size
+      query and one data query, shared by the permitted classes.
+      The other unsafe blocks are the two handle adoptions and the
+      six bounded reads in the table. Read only
+      `TOKEN_STATISTICS.AuthenticationId` from a statistics result.
+      Read the impersonation level and elevation type as ABI-proved
+      integers and validate them before using either value.
+      A level below identification is an error (`CallerUnknown`).
+      When the elevation type says there is a linked token, read its
+      handle field once and adopt the valid handle as an `OwnedHandle`
+      at once. Only its statistics are read (C41, point 1).
     - **Administrators** (owner, 2026-11-20): `CheckTokenMembership` with the captured
       token's handle (never NULL, which would test the daemon's own
       thread) and the built-in Administrators SID, built as constant
@@ -1056,13 +1294,23 @@ are in its sheet below the table, under the same number.
     forced failure of each step in the stand-in, each showing the thread
     reverted; impersonation attempted before the prefix read, recording
     whether each supported release answers 1368 (UNVERIFIED until run).
+    The stand-in also exercises query order and class, the buffer cap
+    and alignment, a short or excessive returned length, an out-of-span
+    or overlapping SID pointer, an invalid SID revision or count, and a
+    SID that extends past the returned span. Check immediate, one-time
+    handle adoption and cleanup on failure. The Windows runs must show
+    that the values read are initialized and that the returned SID has
+    the required layout.
 20. **`windows-pipe-server`.**
     *Interface:* given the client's borrowed pipe handle and the pinned
-    service SID, "the server is the service" or an error. It runs in the
-    sender before any credential is read or sent (C43, point 1).
+    service SID, "the server is the service" or an error. It runs in
+    `afs`, the session agents and any other token sender before any
+    credential is read or sent (C43, point 1).
     *Obligations:*
-    - The pid out value is a zero-initialised local. The process handle
-      is opened with `PROCESS_QUERY_LIMITED_INFORMATION` only and adopted
+    - One source call block for `GetNamedPipeServerProcessId` is used
+      for both pid observations on the same pipe. The pid out value is
+      a zero-initialised local. The process handle is opened with
+      `PROCESS_QUERY_LIMITED_INFORMATION` only and adopted
       as an `OwnedHandle`, and is **held open until the pid has been read
       a second time from the same pipe handle and found equal**, so the
       pid cannot be reused between the two reads. The interval before
@@ -1071,8 +1319,12 @@ are in its sheet below the table, under the same number.
       the owner accepted on 2026-11-20, and the Windows gate must show how it is closed (for
       example that a pipe whose server has exited fails the second read)
       before the row ships.
-    - The token is opened with `TOKEN_QUERY` only, adopted at once, and
-      read under sheet 19's buffer rules. SIDs are compared as bytes in
+    - The token is opened with `TOKEN_QUERY` only and adopted at once.
+      The one size query block and the one data query block both use
+      `TokenUser` and follow sheet 19's token information rules. The
+      only read blocks are one bounded read of the
+      `TOKEN_USER.User.Sid` pointer field and one bounded SID byte
+      read under sheet 19's SID rules. SIDs are compared as bytes in
       safe Rust.
     - Any failure, access denied on the service's process included, is
       "not the service", and the sender sends nothing. The check is made
@@ -1082,7 +1334,10 @@ are in its sheet below the table, under the same number.
     gate to show that an unprivileged caller can make the check); a pipe
     of the same name held by another user's process; the server exiting
     and being replaced between connect and check; the stand-in changes
-    the pid between the reads. The residual interval before
+    the pid between the reads. Exercise the applicable token buffer,
+    SID and ownership cases of sheet 19, including the layout on
+    Windows. The sender tests cover the check on connection and
+    reconnect before credential activity. The residual interval before
     `OpenProcess` has its own case, because a changed pid does not
     exercise it. Its setup: the pipe's server exits after the first read
     and another process is observed, independently of the check (by the
@@ -1121,6 +1376,7 @@ are in its sheet below the table, under the same number.
     to the same port with `net.ipv6.bindv6only` at 0 and at 1; the port
     held by another socket; IPv6 disabled at boot; a sandbox that denies
     `AF_INET6`; a link-local address, refused with no socket created. macOS joins by amendment in M4.
+    Fuzz classification is `none`. The site opens and configures a socket.
 22. **`linux-statvfs`.**
     *Interface:* given a borrowed descriptor of the chunk store's own
     directory, the bytes available to an unprivileged user, or an error.
@@ -1136,6 +1392,7 @@ are in its sheet below the table, under the same number.
     C20).
     *Test:* a tmpfs of known size, empty and full (a value under the
     floor); a descriptor on another filesystem measures that one.
+    Fuzz classification is `ironafs-os_statvfs`.
 23. **`linux-rtnetlink`.** Amended 2026-11-22: the bounded wait, the
     wake descriptor and non-blocking sends and receives. **Working.**
     Revisit this row if: point 5.6's check finds a declaration of the
@@ -1416,6 +1673,27 @@ are in its sheet below the table, under the same number.
     slice's own iterator bounds the loop, so no pointer arithmetic is
     written; a `u8` has no invalid value and no drop. No foreign code is
     involved, so there is no stand-in: Miri checks the site itself.
+
+    *Source predicate — `wipe_exclusive_slice_and_order`.* The safe `wipe`
+    function takes one `&mut [u8]`. Its entire body is an unconditional loop
+    directly over that parameter's `iter_mut()`, with no adapters or
+    re-slicing, followed immediately by `compiler_fence(SeqCst)` as the
+    final statement. The loop visits the entire slice once and has no
+    early exit. Its sole action passes each yielded `&mut u8` straight to
+    the private one-byte helper. The fence runs on every path to return,
+    including for an empty slice, and is the sole call to
+    `core::sync::atomic::compiler_fence` in the target's compiled crate.
+    The helper's only production use in that crate is the direct call in
+    the loop. The helper's sole parameter is an `&mut u8`. Its entire body
+    binds a `*mut u8` directly from that reference and performs the matched
+    `core::ptr::write_volatile` of `0_u8` once as its final action. It has
+    no branch, early exit or other statement. There is no other use,
+    alias, cast, pointer arithmetic or escape of the reference or pointer
+    before, between or after those two statements. The volatile write
+    provides the overwrite guarantee.
+
+    *Revisit if:* the slice traversal, helper or fence placement changes.
+
     *Limits* (rule 8, written at the site): it wipes the addressed buffer
     only. Copies made by moves, spills to the stack and values in
     registers are not covered; the callers keep key material in one
@@ -1447,6 +1725,7 @@ are in its sheet below the table, under the same number.
     *Test:* Miri runs the site's real block over every length from 0
     to 257, each buffer first filled with a non-zero pattern, and
     asserts that every byte of the whole slice is zero afterwards.
+    Fuzz classification is `none`. The site writes zeros locally.
     *Release gate (in place of point 5.6):* this site has no foreign
     item, so point 5.6's C check has nothing to check; its gate is a
     release-assembly check, run on each shipping target. It builds the
@@ -1470,6 +1749,138 @@ are in its sheet below the table, under the same number.
     target, and it counts as not run. As with point 5.6, a target on which the check has
     not run is MISSING evidence (`docs/workflow.md` §3c), and the site
     does not ship there.
+
+The following sheets apply to the proposed A6 sites. Each result is
+must-use. Each declaration belongs to one unsafe C declaration block
+for its site, with one item per listed symbol. Each counted role has
+one private function with one unsafe call block. The counts are source
+counts. Variadic widths follow the row. Capture errno on −1
+immediately, on the calling thread, before any further call. Except
+for the outcomes specified in the sheets, require exactly zero and
+reject unexpected returns before using output. Keep conversions and
+validation in safe Rust. Each pointer addresses live initialized storage
+for the call alone, with exclusive access to each distinct writable
+output.
+
+Security effects require a fresh, single-threaded process through
+handoff or exit. There is no overlapping call or thread creation.
+The launcher checks `Threads: 1` in bounded
+[procfs status](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html)
+before namespace work, immediately before and after the drop, and
+at the probe. Ambiguity ends the launch. This caller obligation is
+independent of the safe API's soundness from any thread (point 1.2).
+Run native cases, including denials, in disposable children and
+verify one thread inside each child. Reuse the dump-test child harness
+and its status checks.
+
+25. **`linux-role-ids`.**
+    *Interface:* `pub fn transition_role(ids: RoleIds) -> Result<RoleSnapshot, RoleError>`.
+    `RoleIds` holds `uid: u32` and `gid: u32`. `RoleSnapshot` holds
+    `gids: [u32; 3]` and `uids: [u32; 3]` in real, effective, saved
+    order, with zero supplementary groups guaranteed on success.
+    `RoleError` has `InvalidIds`, `Call(IdOp, IdFailure)`,
+    `Dumps(IdOp, DumpError)`, `Both(IdOp, IdFailure, DumpError)`,
+    `Groups(i32)` and `Mismatch`. `IdFailure` is `Os(io::Error)`
+    or `Unexpected(i32)`. `IdOp` has `ClearGroups`, `SetGids`,
+    `SetUids`, `CountGroups`, `ReadGids` and `ReadUids`.
+    *Obligations, `role_id_transition`:* The caller selects the
+    profile. Check both expected IDs are in `1..=4294967294` before
+    mutation. Use libc's credential synchronization for the setters.
+    The only order is `setgroups(0, dummy)`, sheet 11, `setresgid`,
+    sheet 11, `setresuid`, sheet 11, `getgroups(0, dummy)`,
+    `getresgid`, `getresuid`. Each setter for an ID triple receives
+    three copies of the one validated ID. Immediately after every
+    attempted setter, including failure or unexpected return, capture
+    errno first when required and call the existing
+    `unix_nodump::disable_dumps()` with no intervening work.
+    A failed setter or dump check ends the sequence there, preserving
+    both errors if both fail. A partial transition is fatal. There
+    is no retry or handoff after a refusal.
+    *Obligations, `role_id_outputs`:* Use eight non-null pointers.
+    The two zero-size group calls use separate initialized `gid_t`
+    dummies. A positive group count returns `Groups` before any triple
+    read, and a count below −1 returns `Unexpected`. Pass six distinct,
+    initially zero writable locals of the correct types for the triples.
+    On success copy them into the owned snapshot and call
+    `role_ids::checked(expected: RoleIds, actual: RoleSnapshot) -> Result<RoleSnapshot, RoleError>`.
+    Recheck the expected ID ranges and require equality at each of the
+    six positions. [Group calls](https://man7.org/linux/man-pages/man2/getgroups.2.html) ·
+    [ID setters](https://man7.org/linux/man-pages/man2/setresuid.2.html) ·
+    [ID read-back](https://man7.org/linux/man-pages/man2/getresuid.2.html).
+    *Test:* Native success and denial, actual zero group count and both
+    saved IDs. Miri stand-ins force each failure, short transition,
+    unexpected result, errno change during dump reset, dump-only and
+    paired failures, residual groups and each mismatched ID. Assert
+    exactly where the sequence stops. Fuzz classification is
+    `ironafs-os_role_ids`, `fixed_width 32`. Use the owned fixture and
+    replay cases of [ADR 0010](0010-linux-role-id-and-capability-validators.md)
+    with the same production predicate.
+    *Revisit if:* a safe full transition ships, the ABI or profile
+    changes, or a transition, reset or verification control fails.
+
+26. **`linux-capabilities`.**
+    *Interface:* `pub fn clear_capabilities() -> Result<(), CapabilityError>`
+    clears and checks the calling thread. `CapabilityError` has
+    `Os(CapOp, io::Error)`, `Unexpected(CapOp, i64)`, `Header` and
+    `Residual`. `CapOp` is `CapSet` or `CapGet`.
+    *Obligations, `capability_buffers`:* Call `SYS_capset` then
+    `SYS_capget`, only for self. Slots 1 and 2 pass the non-null exposed
+    addresses of the live header and two-record array through
+    register-width `c_long`, preserving all address bits. Slots 3
+    through 6 are typed zeros. Use separate storage with initialized
+    V3/self headers, six zero set words and six all-ones get words.
+    The V3 header is 8 bytes, alignment 4, with `u32 version` at
+    offset 0 (`0x20080522`) and `int pid` at 4 (0). Each record is
+    12 bytes, alignment 4, with `u32` effective, permitted and
+    inheritable at 0, 4 and 8. Require `_LINUX_CAPABILITY_U32S_3` to
+    be 2, low word followed by high word. Discard failed output.
+    After successful set, check the observed header by value using
+    the same V3/self predicate as get. Refuse drift before get. After
+    successful get use
+    `capabilities::checked(header: CapHeader, words: [CapWord; 2]) -> Result<(), CapabilityError>`.
+    Require V3/self first and then all six words zero, including
+    unsupported bits. There is no version negotiation.
+    [Capability calls](https://man7.org/linux/man-pages/man2/capget.2.html) ·
+    [V3 UAPI](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/capability.h#L31-L44).
+    *Test:* Native clearance and denied or filtered calls. Miri forces
+    both failures, unexpected returns, modified headers and wrong pid,
+    and missing writes. There is no get after a failed or drifting set.
+    With V3/self, set one bit at a time in each low and high effective,
+    permitted and inheritable `u32` word. Require `Residual` for every bit
+    0–31 of every word. With V3/self and six zero words, require `Ok(())`
+    even with stale errno. Fuzz classification is
+    `ironafs-os_capabilities`, `fixed_width 32`. Use the owned fixture
+    and replay cases of [ADR 0010](0010-linux-role-id-and-capability-validators.md)
+    with the same production predicate.
+    *Revisit if:* a safe replacement ships, a capability layout or
+    operand changes, or a clearance control fails.
+
+The user-namespace probe is a separate site. Candidate privilege and
+mount operations require the floor evidence in the
+[#394 amendment record](../reviews/2026-12-14-394-a6-amendment.md#holds-and-earliest-dependent-work)
+before their own rows or sheets can be included.
+
+29. **`linux-userns-probe`.**
+    *Interface:* `pub fn probe_user_namespace() -> Result<UserNamespace, ProbeError>`
+    with `UserNamespace::{Created, Denied}` and
+    `ProbeError::{Os(io::Error), Unexpected(i32)}`.
+    *Obligations, `userns_result`:* The caller invokes the probe once
+    in a disposable nonroot, single-threaded process and terminates it
+    in every case. Call only `unshare(CLONE_NEWUSER)`. Zero means
+    `Created` and changes the calling process's user namespace.
+    −1 with `EPERM` means `Denied`. Other failures, including
+    `EINVAL`, and unexpected returns are errors. The launcher
+    separately establishes that denial is attributable to the intended
+    restriction.
+    [Namespace call](https://man7.org/linux/man-pages/man2/unshare.2.html).
+    *Test:* Native positive creation on a permitting basis and denial
+    under the effective restriction. Use Miri and caller controls for
+    unexpected returns, other errno, wrong cause, unexpected success
+    and inconclusive results. Fuzz classification is `none` for call
+    status only.
+    *Revisit if:* a safe equivalent ships, the operation or denial
+    semantics change, or a probe control fails.
+
 - **Two callbacks, both for DNS.** No other site passes a function
   pointer to foreign code, and no other foreign code calls into Rust. The
   macOS reply callback (point 3.3) is called only from within
@@ -2063,6 +2474,8 @@ Revisit point 2's per-C-library declaration of `struct pollfd` and
 `nfds_t` if point 5.6's check shows the glibc and musl declarations
 equal on every Linux target, or a declaration wrong on one (amended
 2026-11-22).
+Revisit point 2 if: a role-ID type, capability layout, syscall number
+or namespace constant differs on a supported target.
 Revisit point 3 if: a row of L37 to L39 is added, removed or qualified,
 or a compiler update changes which targets share a listed target's cfg
 set.
@@ -2094,8 +2507,12 @@ decision and a change to this point (point 7).
    the token classes' structures (`TOKEN_USER`, `TOKEN_STATISTICS`,
    `TOKEN_LINKED_TOKEN`, the elevation and impersonation-level
    enumerations) and the `SID` layout, and the value of
-   every constant, the system-call number of `getrandom` on each Linux
-   target included (318 on x86_64, 278 on aarch64; Context). `struct
+   every constant and Linux system-call number. The declarations and
+   proof also cover `uid_t`, `gid_t`, `size_t`, the V3 capability
+   header and data structures and their two-record count, and the
+   numbers of `capget` and `capset` (125 and 126 on x86_64, 90 and 91
+   on aarch64). The number of `getrandom` is 318 on x86_64 and 278 on
+   aarch64 (Context). `struct
    msghdr` and `struct cmsghdr` are declared per C library: glibc and musl
    give the same sizes and offsets on these targets but different field
    types and musl's padding fields (Context), which the wrapper zeroes.
@@ -2324,15 +2741,19 @@ decision and a change to this point (point 7).
    reviewed by a non-author family before code, the code reviewed, a
    security review, and the reviewer given this ADR's table to check the
    change against. A change elsewhere in the crate takes its own class.
-7. **The inventory is checked.** A machine-readable copy of this ADR's
-   table (site ids, block counts, and the "Foreign item" and "Linked
-   from" columns), kept in the crate, holds every row of the table and
-   is checked against it by review, so the copy matches the full table.
+7. **The inventory is checked.** A machine-readable copy kept in the
+   crate holds every row's site id and five text cells ("Targets",
+   "Foreign items, calls and restrictions", "Link", "Declarations"
+   and "Site counts"). The copy also holds the Linux ABI headers mirror
+   in `code.headers`. The inventory check compares the five cells with
+   the table exactly, which point 2 also requires.
    `cargo xtask check` compares the code with the copy: the site ids,
    the `unsafe` blocks and `unsafe impl`s found in the crate, and each
    `extern` block's item names, link names and library, per target,
    must match the copy's implemented rows exactly (below), and any
    difference fails.
+   See [ADR 0011](0011-linux-abi-headers-before-implementation.md)
+   for the scoped change to the mirror and code record in staged rows.
    - **Approved and implemented rows.** Sites land in stages (rows used
      from M2b, macOS joining in M4, row 18's count fixed by a change
      before code), so the machine-readable copy marks each row of this
@@ -2578,8 +2999,8 @@ no macOS or Windows component's status: that is the owner's (below).
 
 | Component | Linked how | (a): candidate Major Component | (b): serves-only route | (b): Standard Interface route | Status |
 |---|---|---|---|---|---|
-| Linux kernel (`syscall` for `getrandom`; the socket, `mount`, `madvise` and `prctl` calls through the C library) | not linked: system calls | The kernel is itself a Major Component; IronAFS talks to it and links none of it (ADR 0001, "Out of scope"). | not needed | not needed | CONFIRMED (GPLv3 §1 names the kernel; ADR 0001) |
-| glibc (rows 1, 8, 11 to 15, 21 to 23) | dynamically | OPEN: the kernel, as each distribution packages it, or another component; packaging and boundary not verified | OPEN: not relied on | Reads on its ISO C and POSIX functions (official standards; glibc's own source is public); OPEN per Linux-specific function | System Library reading UNVERIFIED. Its licence is LGPL-2.1-or-later, which is GPLv3-compatible, so the outcome does not depend on the reading: compatibility CONFIRMED (licence) |
+| Linux kernel (`syscall` for `getrandom`, `capset` and `capget`, with the other Linux calls in the closed list through the C library) | not linked: system calls | The kernel is itself a Major Component; IronAFS talks to it and links none of it (ADR 0001, "Out of scope"). | not needed | not needed | CONFIRMED (GPLv3 §1 names the kernel; ADR 0001) |
+| glibc (rows 1, 8, 11 to 15, 21 to 23, 25, 26 and 29) | dynamically | OPEN: the kernel, as each distribution packages it, or another component; packaging and boundary not verified | OPEN: not relied on | Reads on its ISO C and POSIX functions (official standards; glibc's own source is public); OPEN per Linux-specific function | System Library reading UNVERIFIED. Its licence is LGPL-2.1-or-later, which is GPLv3-compatible, so the outcome does not depend on the reading: compatibility CONFIRMED (licence) |
 | musl (static Linux build) | statically, into the binary | not assessed | not assessed | not assessed | The static build is assessed under musl's own licence (MIT, GPLv3-compatible) and its notices, which travel with the binary (ADR 0001, "Releases"), without relying on the System Libraries exception. CONFIRMED (licence); notices are the Linux packaging decision's |
 | macOS libSystem (clocks, dump limit, peer credentials, `poll`, `dns_sd`, unified logging) | dynamically | OPEN: ships with macOS; whether it is packaged with a Major Component (the kernel or the operating system's core) and not part of it is not verified. Apple's statement that it does not support statically linked binaries is UNVERIFIED (to be inspected at source). | OPEN: libSystem offers much more than enabling use with the kernel | OPEN: some calls are POSIX (`poll`, `setrlimit`, `getsockopt`; rows 7, 11, 16), others Apple's own (`clock_gettime_nsec_np`, `dns_sd`, unified logging; rows 2, 7, 5); per interface, not verified | owner's decision; UNVERIFIED |
 | macOS Security.framework (`SecRandomCopyBytes`, row 9) | dynamically | OPEN, as for libSystem | OPEN: a framework with broad functions | OPEN: not verified for this interface | owner's decision; UNVERIFIED |
@@ -2776,6 +3197,85 @@ no macOS or Windows component's status: that is the owner's (below).
 
 
 ## Review
+
+- **Amended 2026-12-15 (#343): point 2, sheets 1 and 24.**
+  Under point 7.2, the sheets specify the source predicates already named
+  in rows 1 and 24. The evidence is the existing operation and operand clauses
+  and the source in `crates/ironafs-os/src/linux_clock.rs`, `clock.rs` and
+  `mem_wipe.rs` at `ddb4a964`. The clock source forwards the selected
+  clock's checked read through `nanos`; the wipe source writes each byte
+  through the private helper and fences after the loop. The required
+  Class S review (GLM) passed the text, and the security review (Gemini)
+  passed it after one fix round that tightened both predicates to their
+  closed shapes; the rounds are recorded with #343's change in
+  `docs/reviews/`. The owner accepted the amendment on 2026-12-15 as it
+  stands at `3c7f6507` (`docs/adr/0005-ironafs-os.md` SHA-256 prefix
+  `b3e57cc347168765`).
+  - **Sweep.** At `ddb4a964`, searched the tracked tree for ADR 0005 by
+    number and path, both `source_proof` names, the two site names, and
+    the clock's `clock_gettime`, `timespec`, status and conversion terms
+    and the wipe's volatile write, slice traversal and fence terms.
+    Point 2's table and `crates/ironafs-os/sites.json` name both clauses.
+    The checker grammar, binding, gap list and fixtures under
+    `crates/xtask/src/os/` recognise the names and retain the pinned
+    gaps. ADR 0004 covers clock semantics and wipe callers. ADR 0008
+    covers validator tests, ADR 0011 preserves release evidence, and
+    `docs/specs/local-ipc-windows.md` names the wipe after I/O completes.
+    The #180 and #348 review records describe the grammar and the
+    remaining proof gaps. The sheets supply the predicate definitions.
+    No conflicting rule or duplicate predicate definition needs an update.
+  - **Sheet 1.** The maintainer's session includes the clock predicate
+    in the strongest-row Class S review before recording the owner's
+    decision. Contributors and their agents use it for the Linux clock
+    checker. Bots compare the row on Linux and retain its source-rule
+    gap until the checker proves it. The native tests and ABI checks
+    still apply.
+  - **Sheet 24.** The maintainer's session includes the wipe predicate
+    in the same Class S review before recording the owner's decision.
+    Contributors and their agents use it for the wipe checker on all
+    listed targets. Bots retain the row's source-rule gap until the
+    checker proves it. Miri and the release-assembly shipping gate
+    still apply.
+
+- **Proposed amendment, 2026-12-14 (#394): 1.3, 2 and 5.2.** Adds the
+  Linux role ID transition, capability clearance and user-namespace
+  probe, and revises sheet 11 for startup, setters and exec. The three
+  staged rows have approved statuses on all four Linux triples. The
+  header mirror follows #401 and #402, the two owned validators follow
+  #403, and the ordered identity fixture follows #393. The
+  [amendment record](../reviews/2026-12-14-394-a6-amendment.md)
+  records the base, comparison, holds and per-site evidence plan.
+  These are Working changes. Point 7.3's Firm rules apply, including
+  the limited supersessions already accepted for points 2, 6.5 and 6.7.
+  The [round table](../reviews/2026-12-14-394-a6-amendment.md#amendment-review-rounds) records round 1, the fix verifications, the consistency pass, the scoped security re-check and the whole-change read.
+  The owner accepted the amendment on 2026-12-15 under #394 criterion 6.
+  PR #416 was squash-merged as `f26e7485e108e2d23e370ee2f3d861c13ce1c2fe`.
+  Its tree `5fc3191589801708f0c5ffaf0ebff83925f3f2e2` matches the tree of
+  the reviewed PR head `3c6c7cf7`.
+  - **Sweep.** At `571d16a1` and `3f21e721`, searched the entire
+    tracked repository for ADR 0005 by number and path, §1.3's old
+    mechanism list and “a caller needs policy inside a site to stay
+    sound”, §2 sheet 11's “no site on this list changes an id” and
+    split-line variants, and §5.2's “IronAFS owns the ABI correctness”
+    and “the system-call number of getrandom on each Linux”. The
+    [sweep record](../reviews/2026-12-14-394-a6-amendment.md#supersession-sweep)
+    gives the full search terms, every old-rule file read in full and
+    each disposition. It includes the historical #57 review and the
+    two frozen reuse fixtures. ADR 0011 governs the earlier mirror
+    rule. The dated #49 C5.5 quote is in [Consequences](#consequences).
+    In `.github/workflows/ci.yml:257`, `.github/workflows/ci-main.yml:248`
+    and `crates/xtask/tests/fixtures/workflows/mixed-ci.yml:214`,
+    “no site changes an id” describes an exec-only test and predates
+    proposed row 25. The workflow checker pins the exact blobs.
+    **Refresh the pinned dump-test workflow comments after #394**
+    ([#415](https://github.com/ironafs/ironafs/issues/415)) covers these references. Direct setter-reset
+    evidence remains due at implementation.
+  - **Actors.** The maintainer verifies acceptance and inventory before
+    #282 picks up the bindings. Contributors and their agents follow
+    the per-setter dump order and put no code on an approved-only
+    target. Bots validate all row identities and mirrors. The current
+    CI dump tests still exercise exec. The direct setter and
+    continuous-protection controls must run under #282 before use.
 
 The full record, with every round and the findings of the final rounds,
 is [docs/reviews/2026-11-21-adr-0005-review.md](../reviews/2026-11-21-adr-0005-review.md).
@@ -3186,3 +3686,42 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
       minors (a missing citation of the shared `retried` helper, one
       origin, one overbroad sentence), fixed in the commit after it;
       under the stop rule the rounds stop there.
+- **Amendment, 2026-11-24 (#146): sheet 14's ABI evidence.**
+  The owner accepted the exact sheet text before implementation, on
+  base `a234490` (patch SHA-256 prefix `a9978111da93`). Each implemented
+  GNU target requires complete ABI proof. On the same two GNU triples,
+  the glibc 2.28 jobs add native descriptor-passing tests and partial
+  ABI evidence when their headers omit `SCM_PIDFD`. Each musl lane
+  proves that its headers omit the name before reporting the row
+  withheld. The working amendment retains points 5.5 to 5.7 and the
+  row's target statuses.
+  GLM 5.4 max and Gemini Carbon High passed the final design
+  verification. DeepSeek Flash max resolved the four remaining
+  non-blocking reports. The evidence, supersession sweep, and review
+  rounds are in the [#146 review record](../reviews/2026-11-24-146-os-guards.md).
+- **Amendment, 2026-11-25 (#187): point 2, Linux ABI headers.**
+  The owner accepted the exact amendment before implementation (patch
+  SHA-256 prefix `2dde31ef2d3d` on `cd5aef9`). All 24 rows state their
+  ordered Linux ABI header list, and the inventory checks the mirror
+  before the Linux macro scan, assertions or qualified absence probe.
+  The [#159 review record](../reviews/2026-11-25-159-abi-headers.md)
+  records the design and code findings, native controls, and the
+  supersession sweep from the former rule recorded in the #118 review.
+- **Amendment, 2026-12-05 (#246): point 2, sheets 1, 8, 11 to 15, 21,
+  22 and 24.** The owner accepted it with ADR 0008, at `d0003ff3`.
+  Each implemented site's *Test* paragraph gives its fuzz
+  classification. [ADR 0008](0008-os-validator-fuzz-targets.md) records
+  the pinned source evidence, the supersession sweep, the Class S
+  review and the owner's decision.
+- **Amended 2026-12-05 (#180): point 2, the row clauses, point 6.7's
+  description of the inventory, the Context pipe row, and sheets 19
+  and 20.** The clauses state the requirements checked against the
+  source. The edit to Firm point 6.7 only aligns its description with
+  point 2 and tightens the comparison from a check by review to an
+  exact check. The Context pipe row drops the client pid diagnostic.
+  The two sheets fix the token query and read sites and state the
+  server pid check's source count and runtime order. The design passed
+  review in round 3. The amendment's corrections address four minor
+  findings and include two consequential edits, all verified.
+  The owner accepted this text on 2026-12-05, before any of its code,
+  at file SHA-256 `8e1681cf1a28` (point 7).
