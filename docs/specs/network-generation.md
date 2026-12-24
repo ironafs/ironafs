@@ -1156,8 +1156,8 @@ fills a gap in these points or differs from them.
     overflow test does, so no test writes a file at a path another
     user could predict.
 
-12. **As built** `[OWN]`: what the points above leave open, and the two
-    places where the code differs from them.
+12. **As built** `[OWN]`: what the points above leave open, and where
+    the code or its tests differ from them.
     - **A failed send, or a request socket that cannot be made, waits
       before the next try.** The worker goes on to its wait, for the
       horizon, and any signal ends that wait. Without it, eight failures
