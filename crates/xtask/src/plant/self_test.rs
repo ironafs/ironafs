@@ -16,9 +16,14 @@ use crate::fixture::{Fixture, git};
 
 const CRATE: &str = "guarded";
 const FILE: &str = "crates/guarded/src/lib.rs";
+const UNBUILT: &str = "crates/guarded/src/unbuilt.rs";
 const SOURCE: &str = "\
 pub fn below(n: u32) -> bool {
     n < 8
+}
+
+pub fn same(n: u32) -> Result<u32, u32> {
+    Ok(n)
 }
 
 pub fn count_down(mut n: u32) {
@@ -48,6 +53,11 @@ mod tests {
     fn red_already() {
         assert!(super::below(8));
     }
+
+    #[test]
+    fn seven_is_returned() -> Result<(), u32> {
+        super::same(7).map(drop)
+    }
 }
 ";
 
@@ -58,6 +68,7 @@ const NEXTEST: &str =
 /// One way a plant can end.
 struct Case {
     name: &'static str,
+    file: &'static str,
     anchor: &'static str,
     change: &'static str,
     test: &'static str,
@@ -66,25 +77,37 @@ struct Case {
     end: &'static str,
 }
 
-const CASES: [Case; 7] = [
+const CASES: [Case; 9] = [
     Case {
         name: "its test fails",
+        file: FILE,
         anchor: "n < 8",
         change: "n <= 8",
         test: "tests::eight_is_refused",
         verdict: "caught",
-        end: "panicked at crates/guarded/src/lib.rs:15:9",
+        end: "panicked at crates/guarded/src/lib.rs:19:9",
     },
     Case {
         name: "only another test would fail",
+        file: FILE,
         anchor: "n < 8",
         change: "n <= 8",
         test: "tests::nine_is_refused",
         verdict: "survived",
-        end: "(guarded tests::nine_is_refused)",
+        end: "its test passed, or this build has no crates/guarded/src/lib.rs",
+    },
+    Case {
+        name: "its file is not in the build",
+        file: UNBUILT,
+        anchor: "n < 8",
+        change: "n <= 8",
+        test: "tests::eight_is_refused",
+        verdict: "survived",
+        end: "its test passed, or this build has no crates/guarded/src/unbuilt.rs",
     },
     Case {
         name: "it does not build",
+        file: FILE,
         anchor: "n < 8",
         change: "n < eight",
         test: "tests::eight_is_refused",
@@ -93,6 +116,7 @@ const CASES: [Case; 7] = [
     },
     Case {
         name: "its test never ends",
+        file: FILE,
         anchor: "n -= 1;",
         change: "n -= 0;",
         test: "tests::count_down_ends",
@@ -101,14 +125,25 @@ const CASES: [Case; 7] = [
     },
     Case {
         name: "its test exits without a panic",
+        file: FILE,
         anchor: "n < 8",
-        change: "std::process::exit(7)",
+        change: "{ drop(std::panic::catch_unwind(|| panic!())); std::process::exit(7) }",
         test: "tests::eight_is_refused",
+        verdict: "no result",
+        end: "the test ended its own process",
+    },
+    Case {
+        name: "its test returns an error after a caught panic",
+        file: FILE,
+        anchor: "Ok(n)",
+        change: "{ drop(std::panic::catch_unwind(|| panic!())); Err(n) }",
+        test: "tests::seven_is_returned",
         verdict: "no result",
         end: "the test failed without a panic",
     },
     Case {
         name: "its test does not exist",
+        file: FILE,
         anchor: "n < 8",
         change: "n <= 8",
         test: "tests::missing",
@@ -117,11 +152,12 @@ const CASES: [Case; 7] = [
     },
     Case {
         name: "its test is red already",
+        file: FILE,
         anchor: "n < 8",
         change: "n <= 8",
         test: "tests::red_already",
         verdict: "no result",
-        end: "red before the plant, panicked at crates/guarded/src/lib.rs:30:9",
+        end: "red before the plant, panicked at crates/guarded/src/lib.rs:34:9",
     },
 ];
 
@@ -130,7 +166,7 @@ impl Case {
         Plant {
             line,
             guard: self.name.to_owned(),
-            file: FILE.to_owned(),
+            file: self.file.to_owned(),
             anchor: self.anchor.to_owned(),
             change: self.change.to_owned(),
             package: CRATE.to_owned(),
@@ -149,6 +185,7 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
     let mut fixture = Fixture::default();
     fixture.add_crate(CRATE, &[]);
     fixture.file(CRATE, "src/lib.rs", Some(SOURCE));
+    fixture.file(CRATE, "src/unbuilt.rs", Some(SOURCE));
     fixture.root_file(".config/nextest.toml", NEXTEST);
     let root = fixture
         .load(&scratch.join("fixture"), CHECK, "the guarded crate")?
@@ -157,6 +194,8 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         .canonicalize()
         .map_err(Error::path_io("locate fixture", &root))?;
     git(&root, &["init", "-q"])?;
+    // Tracked, so that no ignore rule of the user's own hides a file.
+    git(&root, &["add", "-f", "--", "."])?;
     let path = root.join(FILE);
     let last_written = || {
         fs::metadata(&path)
@@ -192,9 +231,15 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         let case = "every plant not caught fails the command";
         return Err(Error::self_test(CHECK, case, failures));
     }
+    let more: Vec<_> = verdicts.map(str::to_owned).collect();
+    if !more.is_empty() {
+        let case = "one verdict for each plant and no more";
+        return Err(Error::self_test(CHECK, case, more));
+    }
 
     let stale = Case {
         name: "its anchor is stale",
+        file: FILE,
         anchor: "n < 9",
         change: "n <= 9",
         test: "tests::eight_is_refused",

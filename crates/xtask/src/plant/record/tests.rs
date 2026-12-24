@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use super::super::RECORD;
-use super::{Plant, parse};
+use super::{Plant, guarded_source, parse};
 
 const ENTRY: &str = "\
 guard: add refuses overflow
@@ -73,12 +73,24 @@ fn parse_refuses_what_it_cannot_read_exactly() {
             "line 1: unsupported repository path \"../a/src/lib.rs\"",
         ),
         (
+            ENTRY.replace("crates/a/src/lib.rs", "crates/a/src/x/tests.rs"),
+            "line 1: \"crates/a/src/x/tests.rs\" is no Rust source of a crate, or is test code",
+        ),
+        (
             ENTRY.replace("Some(a.wrapping_add(b))", "a.checked_add(b)"),
             "line 1: the change is the anchor itself",
         ),
         (
             ENTRY.replace("tests::add", "tests::a) + test(add"),
-            "line 1: \"tests::a) + test(add_overflow_is_none\" is no package or test name",
+            "line 1: \"tests::a) + test(add_overflow_is_none\" is no test name",
+        ),
+        (
+            ENTRY.replace("package: a-b", "package: --workspace"),
+            "line 1: \"--workspace\" is no package name",
+        ),
+        (
+            ENTRY.replace("package: a-b", "package: a::b"),
+            "line 1: \"a::b\" is no package name",
         ),
         (
             format!("{ENTRY}\n{ENTRY}"),
@@ -86,6 +98,27 @@ fn parse_refuses_what_it_cannot_read_exactly() {
         ),
     ] {
         assert_eq!(parse(&text), Err(vec![reason.to_owned()]), "{text}");
+    }
+}
+
+#[test]
+fn guarded_source_is_a_crate_s_rust_source_without_its_tests() {
+    for file in ["crates/a/src/lib.rs", "crates/a/src/x/testing.rs"] {
+        assert!(guarded_source(file), "{file}");
+    }
+    for file in [
+        "Cargo.toml",
+        ".cargo/config.toml",
+        "crates/a/Cargo.toml",
+        "crates/a/build.rs",
+        "crates/a/src/table.txt",
+        "crates/a/src/tests.rs",
+        "crates/a/src/x/tests.rs",
+        "crates/a/src/tests/x.rs",
+        "crates/a/tests/it/main.rs",
+        "fuzz/a/src/lib.rs",
+    ] {
+        assert!(!guarded_source(file), "{file}");
     }
 }
 
@@ -108,6 +141,12 @@ fn apply_refuses_an_anchor_that_is_gone_or_repeated() {
             ))
         );
     }
+    let overlapping = Plant {
+        anchor: "aba".to_owned(),
+        ..plant()
+    };
+    let refused = overlapping.apply("ababa").unwrap_err();
+    assert!(refused.contains("occurs 2 times"), "{refused}");
 }
 
 /// Without a build: an edit to a guard that leaves its plant behind turns

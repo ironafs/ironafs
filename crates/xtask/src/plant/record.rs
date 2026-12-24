@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::Path;
 
 use super::CHECK;
 use crate::repository;
@@ -27,7 +28,7 @@ pub(super) struct Plant {
     pub(super) line: usize,
     /// What the guard refuses, in a few words.
     pub(super) guard: String,
-    /// The guarded file, relative to the repository root.
+    /// The guarded source file, relative to the repository root.
     pub(super) file: String,
     /// The text the plant replaces, which occurs once in the file.
     pub(super) anchor: String,
@@ -56,7 +57,12 @@ impl Plant {
     ///
     /// Returns the refusal if the anchor does not occur exactly once.
     pub(super) fn apply(&self, text: &str) -> Result<String, String> {
-        match text.matches(&self.anchor).count() {
+        // `str::matches` would pass over an overlapping occurrence.
+        let found = text
+            .char_indices()
+            .filter_map(|(at, _)| text.get(at..))
+            .filter(|rest| rest.starts_with(&self.anchor));
+        match found.count() {
             1 => Ok(text.replacen(&self.anchor, &self.change, 1)),
             count => Err(format!(
                 "no result: {self}: the anchor occurs {count} times in {}, not once",
@@ -123,18 +129,22 @@ fn entry(block: &[(usize, &str)]) -> Result<Plant, String> {
             "line {start}: unsupported repository path {file:?}"
         ));
     }
+    if !guarded_source(&file) {
+        return Err(format!(
+            "line {start}: {file:?} is no Rust source of a crate, or is test code"
+        ));
+    }
     if anchor == change {
         return Err(format!("line {start}: the change is the anchor itself"));
     }
     // Both names go into a nextest filter, where other characters have a
-    // meaning of their own.
-    for name in [&package, &test] {
-        if !name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':'))
-        {
-            return Err(format!("line {start}: {name:?} is no package or test name"));
-        }
+    // meaning of their own, and the package into an argument.
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    if package.starts_with('-') || !package.bytes().all(|byte| word(byte) || byte == b'-') {
+        return Err(format!("line {start}: {package:?} is no package name"));
+    }
+    if !test.bytes().all(|byte| word(byte) || byte == b':') {
+        return Err(format!("line {start}: {test:?} is no test name"));
     }
     Ok(Plant {
         line: start,
@@ -145,4 +155,14 @@ fn entry(block: &[(usize, &str)]) -> Result<Plant, String> {
         package,
         test,
     })
+}
+
+/// Whether `file` is what a plant may change: Rust source of a crate, but
+/// not its tests, where a change could make the named test fail by itself.
+fn guarded_source(file: &str) -> bool {
+    let mut parts = file.split('/');
+    parts.next() == Some("crates")
+        && parts.nth(1) == Some("src")
+        && Path::new(file).extension() == Some("rs".as_ref())
+        && !parts.any(|part| matches!(part, "tests" | "tests.rs"))
 }

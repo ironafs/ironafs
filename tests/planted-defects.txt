@@ -6,9 +6,10 @@
 # working files: the test must pass without the plant and fail with it.
 #
 # An entry is six lines in this order: guard, file, anchor, change, package,
-# test. The anchor is text that occurs exactly once in the file, and the
-# change replaces it. The test is its full name in its binary. Entries are
-# separated by an empty line or a comment.
+# test. The file is a crate's Rust source and no test code. The anchor is
+# text that occurs exactly once in it, and the change replaces it. The test is
+# its full name in its binary. Entries are separated by an empty line or a
+# comment.
 
 # ironafs-time: checked time arithmetic never wraps (ADR 0004, C38) and a
 # deadline passes at its instant.
@@ -118,7 +119,7 @@ file: crates/ironafs-config/src/schema/reader.rs
 anchor: self.source_failure(SchemaErrorKind::Untrusted, source);
 change: let _ = source;
 package: ironafs-config
-test: schema::local_outcomes_are_bounded_and_atomic
+test: schema::untrusted_main_file_is_refused_beside_a_healthy_directory
 
 guard: a configuration file over its size cap is refused
 file: crates/ironafs-config/src/syntax/parser.rs

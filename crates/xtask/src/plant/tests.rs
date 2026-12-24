@@ -23,6 +23,8 @@ enum Run {
     Green,
     Red,
     Unbuilt,
+    /// The named tests passed, but the run did not succeed.
+    FailedElsewhere,
 }
 
 impl Run {
@@ -31,20 +33,28 @@ impl Run {
             Self::Green => (0, r#""event":"ok""#),
             Self::Red => (
                 100,
-                r#""event":"failed","stdout":"thread 't' (1) panicked at t.rs:1:2:\n""#,
+                r#""event":"failed","stdout":"thread 'TEST' (1) panicked at t.rs:1:2:\n""#,
             ),
             Self::Unbuilt => (101, ""),
+            Self::FailedElsewhere => (100, r#""event":"ok""#),
         };
         let line = |plant: &&Plant| {
             format!(
                 "{{\"type\":\"test\",\"name\":\"a::a${}\",{event}}}\n",
-                plant.test
+                plant.test,
+                event = event.replace("TEST", &plant.test)
             )
         };
         Ended {
             code: Some(code),
+            // The harness's lines stand in every run; only a failed event
+            // reads them.
             stdout: plants.iter().map(line).collect(),
-            stderr: "   Compiling a v0.0.0\n".to_owned(),
+            stderr: plants
+                .iter()
+                .map(|plant| format!("test {} ... FAILED\n", plant.test))
+                .collect::<Vec<_>>()
+                .concat(),
         }
     }
 }
@@ -134,7 +144,10 @@ fn probe_plants_each_defect_alone_between_two_green_runs() {
 #[test]
 fn probe_fails_on_a_plant_that_survives_or_does_not_build() {
     for (planted, verdict) in [
-        (Run::Green, "survived: line 1: guard 1 (a t1)"),
+        (
+            Run::Green,
+            "survived: line 1: guard 1 (a t1): its test passed, or this build has no src/lib.rs",
+        ),
         (
             Run::Unbuilt,
             "no result: line 1: guard 1 (a t1): the build failed: cargo failed with no error line",
@@ -161,16 +174,21 @@ fn probe_plants_nothing_on_a_red_baseline() {
 }
 
 #[test]
-fn probe_fails_when_the_last_unplanted_run_is_not_green() {
-    let (result, _, _) = probed(
-        "plant-after",
-        &[plant(1, "one", "ONE")],
-        &[Run::Green, Run::Red, Run::Red],
-    );
-    assert_refused(
-        result,
-        &["no result: line 1: guard 1 (a t1): not green after the plants were taken out"],
-    );
+fn probe_gives_no_verdict_when_the_last_unplanted_run_is_not_green() {
+    for last in [Run::Red, Run::FailedElsewhere] {
+        for planted in [Run::Red, Run::Green] {
+            let (result, report, _) = probed(
+                "plant-after",
+                &[plant(1, "one", "ONE")],
+                &[Run::Green, planted, last],
+            );
+            assert_refused(
+                result,
+                &["no result: the tests were not green after the plants were taken out"],
+            );
+            assert_eq!(report, "", "{planted:?} {last:?}");
+        }
+    }
 }
 
 #[test]

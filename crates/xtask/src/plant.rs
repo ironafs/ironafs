@@ -11,10 +11,12 @@
 //!
 //! The named tests first run unplanted, together. Then each plant goes in
 //! alone, its one test runs, and the original text goes back. The tests
-//! run unplanted once more at the end. A plant is caught only if its test
-//! was green before, was built with the plant and failed by a panic, as
-//! [`nextest`] judges it. Everything else fails the command: a test that
-//! still passes survived, and an ending that proves neither is no result.
+//! run unplanted once more at the end. Every run builds the same packages
+//! in the same way, so the plant is the only difference between a green
+//! run and a red one. A plant is caught only if its test was green before
+//! and after, and failed by a panic, as [`nextest`] judges it. Everything
+//! else fails the command: a plant whose test still passes survived, and
+//! an ending that proves neither is no result.
 
 mod nextest;
 mod record;
@@ -47,7 +49,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         if self_test {
             return self_test::run(scratch, output);
         }
-        let path = root.join(RECORD);
+        let path = repository::working_file(CHECK, root, RECORD)?;
         let text =
             fs::read_to_string(&path).map_err(Error::path_io("read planted defects", &path))?;
         let plants = record::parse(&text).map_err(|refused| Error::rules(CHECK, &refused))?;
@@ -70,10 +72,11 @@ fn probe_copy(
     let tree = scratch.join("tree");
     let build = scratch.join("build");
     copy_working_files(root, &tree)?;
+    let packages = plants.iter().map(|plant| plant.package.as_str()).collect();
     probe(
         &tree,
         plants,
-        |tests| nextest::run(&tree, &build, tests),
+        |tests| nextest::run(&tree, &build, &packages, tests),
         output,
     )
 }
@@ -123,20 +126,24 @@ fn probe(
 
     let before = run(&plants.iter().collect::<Vec<_>>())?;
     let mut green = Vec::new();
-    let mut failures = Vec::new();
+    let mut verdicts = Vec::new();
     for (plant, path, original, planted) in &edits {
-        let verdict = match before.outcome(plant) {
+        let plant = *plant;
+        verdicts.push(match before.outcome(plant) {
             Outcome::Passed => {
-                green.push(*plant);
+                green.push(plant);
                 let write = |text: &str| {
                     fs::write(path, text).map_err(Error::path_io("write copied file", path))
                 };
                 write(planted)?;
-                let ended = run(&[*plant]);
+                let ended = run(&[plant]);
                 write(original)?;
                 match ended?.outcome(plant) {
                     Outcome::Panicked(at) => format!("caught: {plant}: panicked at {at}"),
-                    Outcome::Passed => format!("survived: {plant}"),
+                    Outcome::Passed => format!(
+                        "survived: {plant}: its test passed, or this build has no {}",
+                        plant.file
+                    ),
                     Outcome::Unproven(reason) => format!("no result: {plant}: {reason}"),
                 }
             }
@@ -146,26 +153,28 @@ fn probe(
             Outcome::Unproven(reason) => {
                 format!("no result: {plant}: before the plant, {reason}")
             }
-        };
-        writeln!(output, "{CHECK}: {verdict}").map_err(Error::io("report plant"))?;
-        if !verdict.starts_with("caught: ") {
-            failures.push(verdict);
-        }
+        });
     }
 
-    // Green again shows that no plant outlived its own run.
+    // Until the tests are green again, a plant may have outlived its own
+    // run, and no verdict stands.
     if !green.is_empty() {
         let after = run(&green)?;
-        for plant in green {
-            if after.outcome(plant) != Outcome::Passed {
-                failures.push(format!(
-                    "no result: {plant}: not green after the plants were taken out"
-                ));
-            }
+        let restored = after.code == Some(0)
+            && green
+                .iter()
+                .all(|plant| after.outcome(plant) == Outcome::Passed);
+        if !restored {
+            let reason = "no result: the tests were not green after the plants were taken out";
+            return Err(Error::rules(CHECK, &[reason]));
         }
     }
-    if !failures.is_empty() {
-        return Err(Error::rules(CHECK, &failures));
+    for verdict in &verdicts {
+        writeln!(output, "{CHECK}: {verdict}").map_err(Error::io("report plant"))?;
+    }
+    verdicts.retain(|verdict| !verdict.starts_with("caught: "));
+    if !verdicts.is_empty() {
+        return Err(Error::rules(CHECK, &verdicts));
     }
     writeln!(output, "{CHECK}: {} plants caught", plants.len()).map_err(Error::io("report plant"))
 }
