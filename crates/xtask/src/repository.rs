@@ -19,18 +19,22 @@ pub(crate) fn git_text(dir: &Path, args: &[&str]) -> Result<String, Error> {
     crate::output_text(git_in(dir).args(args), "git")
 }
 
+/// The canonical root of the repository that holds the current directory.
+pub(crate) fn root() -> Result<PathBuf, Error> {
+    let root = PathBuf::from(
+        git_text(Path::new("."), &["rev-parse", "--show-toplevel"])?.trim_end_matches(['\r', '\n']),
+    );
+    root.canonicalize()
+        .map_err(Error::path_io("locate repository", &root))
+}
+
 /// Run a check at the repository root with private scratch space beside
 /// the executable. Remove it even if the check failed.
 pub(crate) fn with_scratch<T>(
     check: &'static str,
     run: impl FnOnce(&Path, &Path) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let root = PathBuf::from(
-        git_text(Path::new("."), &["rev-parse", "--show-toplevel"])?.trim_end_matches(['\r', '\n']),
-    );
-    let root = root
-        .canonicalize()
-        .map_err(Error::path_io("locate repository", &root))?;
+    let root = root()?;
     let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
     fixture::with_fresh_dir(fixture::build_dir_of(&executable)?, check, |scratch| {
         run(&root, scratch)

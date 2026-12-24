@@ -12,9 +12,8 @@
 //! directory, `xtask-self-test/plant-<process id>` beside the xtask
 //! executable, as a rule in `target/debug`. The command removes it when it
 //! ends, but a run that is killed leaves it behind, `build` with all its
-//! compiled files included, and no later run clears it. Delete the
-//! directory by hand once that process is gone; `cargo clean` removes it
-//! too.
+//! compiled files included. Do not count on a later run to clear it: delete
+//! the directory by hand once that process is gone, or use `cargo clean`.
 //!
 //! The named tests first run unplanted, together. Then each plant goes in
 //! alone, its one test runs, and the original text goes back. The tests
@@ -28,7 +27,10 @@
 //! malformed or no longer fits the files, or if a plant was not caught
 //! although at least one was seen caught or surviving. It is 2 if no plant
 //! got either verdict: the probe could not run, every plant ended with no
-//! result, or the tests were not green again at the end.
+//! result, or the tests were not green again at the end. Failing to write
+//! the report of plants that got a verdict, or to remove the directory
+//! afterwards, gives 1 whatever the verdicts are: the first may be missing
+//! from the output, the second leaves them printed.
 //!
 //! So a caught plant shows that the named test fails with the change and
 //! passes without it. Why it failed is not shown. The record is reviewed
@@ -70,37 +72,55 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 ///
 /// Returns every plant not caught, or why the probe could not run.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    repository::with_scratch(CHECK, |root, scratch| {
-        if self_test {
-            return self_test::run(scratch, output);
-        }
-        probe_copy(root, scratch, &recorded(root)?, TIME_LIMIT, output)
-    })
-    .map_err(|error| match error {
-        Error::Rules { .. } | Error::SelfTest { .. } | Error::Unverified { .. } => error,
-        // A file, git or the runner failed.
+    if self_test {
+        return repository::with_scratch(CHECK, |_, scratch| self_test::run(scratch, output));
+    }
+    let mut started = false;
+    let result = repository::with_scratch(CHECK, |root, scratch| {
+        started = true;
+        let plants = recorded(root).map_err(could_not_run)?;
+        probe_copy(root, scratch, &plants, TIME_LIMIT, output)
+    });
+    // An error of the scratch space from before the start is one of making
+    // it, and any later one is of removing it.
+    if started {
+        result
+    } else {
+        result.map_err(could_not_run)
+    }
+}
+
+/// `error` as the reason the probe verified nothing, unless it says already
+/// what the probe found.
+fn could_not_run(error: Error) -> Error {
+    match error {
+        Error::Rules { .. } | Error::Unverified { .. } => error,
         other => Error::unverified(CHECK, &[other]),
-    })
+    }
 }
 
 /// Reads the plants recorded in the repository at `root`.
 ///
 /// # Errors
 ///
-/// Returns the refused entries, or why the record is not a regular file
-/// that can be read.
+/// Returns the refused entries, that the record is no regular file or not
+/// UTF-8, or why it cannot be read.
 fn recorded(root: &Path) -> Result<Vec<Plant>, Error> {
     let path = repository::working_file(CHECK, root, RECORD)?;
-    let text = fs::read_to_string(&path).map_err(Error::path_io("read planted defects", &path))?;
+    let bytes = fs::read(&path).map_err(Error::path_io("read planted defects", &path))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|error| Error::rule(CHECK, format!("{RECORD}: not UTF-8: {error}")))?;
     record::parse(&text).map_err(|refused| Error::rules(CHECK, &refused))
 }
 
 /// Probes `plants` on a copy of the working files of `root`, made and
-/// built below `scratch`. A test is stopped at `limit`.
+/// built below `scratch`, and reports the verdicts. A test is stopped at
+/// `limit`.
 ///
 /// # Errors
 ///
-/// As [`run`].
+/// As [`probe`], with every failure to run as [`Error::Unverified`], and as
+/// [`report`].
 fn probe_copy(
     root: &Path,
     scratch: &Path,
@@ -110,19 +130,19 @@ fn probe_copy(
 ) -> Result<(), Error> {
     let tree = scratch.join("tree");
     let build = scratch.join("build");
-    copy_working_files(root, &tree).map_err(|error| match error {
-        // A working file that cannot be copied is no fault of the record.
-        Error::Rules { violations, .. } => Error::unverified(CHECK, &violations),
-        other => other,
-    })?;
-    let profile = nextest::write_profile(scratch, limit)?;
-    let packages: BTreeSet<_> = plants.iter().map(|plant| plant.package.as_str()).collect();
-    probe(
-        &tree,
-        plants,
-        |tests| nextest::run(&tree, &build, &profile, &packages, tests),
-        output,
-    )
+    let probed = || {
+        copy_working_files(root, &tree).map_err(|error| match error {
+            // A working file that cannot be copied is no fault of the record.
+            Error::Rules { violations, .. } => Error::unverified(CHECK, &violations),
+            other => other,
+        })?;
+        let profile = nextest::write_profile(scratch, limit)?;
+        let packages: BTreeSet<_> = plants.iter().map(|plant| plant.package.as_str()).collect();
+        probe(&tree, plants, |tests| {
+            nextest::run(&tree, &build, &profile, &packages, tests)
+        })
+    };
+    report(probed().map_err(could_not_run)?, output)
 }
 
 /// Copies the tracked files, and the untracked ones git does not ignore,
@@ -160,19 +180,19 @@ fn write_for_rebuild(path: &Path, text: &str) -> Result<(), Error> {
 }
 
 /// Applies each plant to `tree` in turn, with `run` running the tests of
-/// the plants it is given on the tree as it then stands.
+/// the plants it is given on the tree as it then stands. Returns a line for
+/// each plant that starts with its verdict.
 ///
 /// # Errors
 ///
-/// Returns the plants that do not apply, before anything runs; the plants
-/// not caught, as [`Error::Unverified`] if none was seen caught or
-/// surviving; or why a file or the runner failed, which ends the probe.
+/// Returns the plants that do not apply, before anything runs; that the
+/// tests were not green at the end; or why a file or the runner failed,
+/// which ends the probe.
 fn probe(
     tree: &Path,
     plants: &[Plant],
     mut run: impl FnMut(&[&Plant]) -> Result<Ended, Error>,
-    output: &mut impl Write,
-) -> Result<(), Error> {
+) -> Result<Vec<String>, Error> {
     let mut edits = Vec::new();
     let mut refused = Vec::new();
     for plant in plants {
@@ -234,18 +254,31 @@ fn probe(
             return Err(Error::unverified(CHECK, &[reason]));
         }
     }
-    for verdict in &verdicts {
-        writeln!(output, "{CHECK}: {verdict}").map_err(Error::io("report plant"))?;
-    }
+    Ok(verdicts)
+}
+
+/// Writes the `verdicts` of a probe, then their number if every plant was
+/// caught.
+///
+/// # Errors
+///
+/// Returns the plants not caught, as [`Error::Unverified`] if none was seen
+/// caught or surviving, or why a verdict could not be written.
+fn report(mut verdicts: Vec<String>, output: &mut impl Write) -> Result<(), Error> {
+    let written = verdicts
+        .iter()
+        .try_for_each(|verdict| writeln!(output, "{CHECK}: {verdict}"));
     if verdicts
         .iter()
         .all(|verdict| verdict.starts_with("no result: "))
     {
         return Err(Error::unverified(CHECK, &verdicts));
     }
+    written.map_err(Error::io("report plant"))?;
+    let plants = verdicts.len();
     verdicts.retain(|verdict| !verdict.starts_with("caught: "));
     if !verdicts.is_empty() {
         return Err(Error::rules(CHECK, &verdicts));
     }
-    writeln!(output, "{CHECK}: {} plants caught", plants.len()).map_err(Error::io("report plant"))
+    writeln!(output, "{CHECK}: {plants} plants caught").map_err(Error::io("report plant"))
 }

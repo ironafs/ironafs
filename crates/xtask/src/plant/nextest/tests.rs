@@ -212,7 +212,9 @@ fn command_fixes_everything_but_the_filter() {
             "{pair:?}: {all:?}"
         );
     }
-    assert!(all.iter().any(|text| text == "--ignore-default-filter"));
+    for option in ["--locked", "--no-fail-fast", "--ignore-default-filter"] {
+        assert!(all.iter().any(|text| text == option), "{option}: {all:?}");
+    }
 
     assert_eq!(variables.get("PATH"), None, "left as it is");
     for (name, value) in [

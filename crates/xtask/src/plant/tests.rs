@@ -10,10 +10,10 @@ use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::nextest::Ended;
-use super::record::Plant;
 #[cfg(unix)]
-use super::{RECORD, probe_copy, recorded};
-use super::{YEAR_2100, copy_working_files, probe};
+use super::probe_copy;
+use super::record::Plant;
+use super::{RECORD, YEAR_2100, copy_working_files, could_not_run, probe, recorded, report};
 use crate::files::tests::entries;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
 use crate::{Error, repository};
@@ -96,17 +96,13 @@ fn probed(
     write_file(&file, SOURCE).unwrap();
     let mut runs = Vec::new();
     let mut output = Vec::new();
-    let result = probe(
-        &tree,
-        plants,
-        |tests| {
-            let names: Vec<&str> = tests.iter().map(|plant| plant.test.as_str()).collect();
-            let run = script[runs.len()];
-            runs.push((names.join(" "), fs::read_to_string(&file).unwrap()));
-            Ok(run.ended(tests))
-        },
-        &mut output,
-    );
+    let result = probe(&tree, plants, |tests| {
+        let names: Vec<&str> = tests.iter().map(|plant| plant.test.as_str()).collect();
+        let run = script[runs.len()];
+        runs.push((names.join(" "), fs::read_to_string(&file).unwrap()));
+        Ok(run.ended(tests))
+    })
+    .and_then(|verdicts| report(verdicts, &mut output));
     assert_eq!(fs::read_to_string(&file).unwrap(), SOURCE);
     remove_dir(&tree).unwrap();
     (result, String::from_utf8(output).unwrap(), runs)
@@ -132,6 +128,13 @@ fn assert_unverified(result: Result<(), Error>, expected: &[&str]) {
         }) => assert_eq!(reasons, expected),
         other => panic!("expected a probe without a verdict, got {other:?}"),
     }
+}
+
+/// Makes `root` a repository that ignores only what its own files say,
+/// whatever the user's settings ignore.
+fn init(root: &Path) {
+    git(root, &["init", "-q", "--template="]).unwrap();
+    git(root, &["config", "core.excludesFile", ""]).unwrap();
 }
 
 fn run(tests: &str, text: &str) -> (String, String) {
@@ -199,6 +202,32 @@ fn probe_without_any_verdict_verified_nothing() {
     );
     assert_unverified(result, &[unbuilt]);
     assert_eq!(report, format!("plant: {unbuilt}\n"));
+}
+
+#[test]
+fn report_that_cannot_be_written_hides_only_verdicts() {
+    let caught = "caught: line 1: guard 1 (a t1): its test failed";
+    let unbuilt = "no result: line 2: guard 2 (a t2): the build failed: no";
+    for verdicts in [
+        vec![caught.to_owned()],
+        vec![caught.to_owned(), unbuilt.to_owned()],
+    ] {
+        let mut full: &mut [u8] = &mut [];
+        let error = report(verdicts, &mut full).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                Error::Io {
+                    operation: "report plant",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.exit_code(), 1);
+    }
+    let mut full: &mut [u8] = &mut [];
+    assert_unverified(report(vec![unbuilt.to_owned()], &mut full), &[unbuilt]);
 }
 
 #[test]
@@ -286,7 +315,6 @@ fn probe_dates_each_written_text_past_every_earlier_build() {
                 .unwrap();
             Ok(script.next().unwrap().ended(tests))
         },
-        &mut Vec::new(),
     )
     .unwrap();
     assert_eq!(newer, [true; 3], "two plants and the last original text");
@@ -300,12 +328,31 @@ fn a_working_file_that_cannot_be_copied_is_no_fault_of_the_record() {
     let root = dir.join("root");
     write_file(&root.join("file"), "").unwrap();
     std::os::unix::fs::symlink("file", root.join("link")).unwrap();
-    git(&root, &["init", "-q"]).unwrap();
+    init(&root);
     assert_unverified(
         probe_copy(&root, &dir, &[], Duration::from_secs(1), &mut Vec::new()),
         &["link: expected a regular repository file"],
     );
     remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn recorded_refuses_text_that_is_not_utf_8_but_not_a_missing_record() {
+    let root = test_dir("plant-encoding").unwrap().canonicalize().unwrap();
+    let missing = recorded(&root).unwrap_err();
+    assert!(matches!(missing, Error::PathIo { .. }), "{missing:?}");
+    assert_eq!(could_not_run(missing).exit_code(), 2);
+
+    let record = root.join(RECORD);
+    write_file(&record, "").unwrap();
+    fs::write(&record, b"# don\x92t\n").unwrap();
+    let malformed = could_not_run(recorded(&root).unwrap_err());
+    assert_eq!(malformed.exit_code(), 1);
+    assert_refused(
+        Err(malformed),
+        &["tests/planted-defects.txt: not UTF-8: invalid utf-8 sequence of 1 bytes from index 5"],
+    );
+    remove_dir(&root).unwrap();
 }
 
 #[cfg(unix)]
@@ -338,7 +385,7 @@ fn copy_holds_the_working_text_and_leaves_ignored_and_deleted_files_out() {
     put(".gitignore", "target\n");
     put("tracked.rs", "staged\n");
     put("deleted.rs", "");
-    git(&root, &["init", "-q"]).unwrap();
+    init(&root);
     git(&root, &["add", "--", "."]).unwrap();
     put("tracked.rs", "edited\n");
     put("dir/untracked.rs", "new\n");

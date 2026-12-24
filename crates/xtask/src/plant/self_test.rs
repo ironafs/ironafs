@@ -232,16 +232,19 @@ struct Exit {
     change: Option<&'static str>,
     /// The command cargo runs in place of nextest.
     nextest: Option<&'static str>,
+    /// Whether the report has a reader.
+    read: bool,
     status: i32,
     /// Part of what the command prints.
     says: &'static str,
 }
 
-const EXITS: [Exit; 4] = [
+const EXITS: [Exit; 5] = [
     Exit {
         name: "a record whose plant is caught",
         change: Some("n <= 8"),
         nextest: None,
+        read: true,
         status: 0,
         says: "plant: 1 plants caught",
     },
@@ -249,13 +252,23 @@ const EXITS: [Exit; 4] = [
         name: "a record whose plant survives",
         change: Some("n < 7"),
         nextest: None,
+        read: true,
         status: 1,
         says: "xtask: plant found 1 violations:",
+    },
+    Exit {
+        name: "a caught plant whose report cannot be written",
+        change: Some("n <= 8"),
+        nextest: None,
+        read: false,
+        status: 1,
+        says: "xtask: report plant: ",
     },
     Exit {
         name: "a probe without nextest",
         change: Some("n <= 8"),
         nextest: Some("no-such-command"),
+        read: true,
         status: 2,
         says: "the build failed: error: no such command: `no-such-command`",
     },
@@ -263,13 +276,24 @@ const EXITS: [Exit; 4] = [
         name: "a repository without a record",
         change: None,
         nextest: None,
+        read: true,
         status: 2,
         says: "xtask: plant verified nothing, for 1 reasons:\n  inspect source at ",
     },
 ];
 
-/// Writes the record of `case` in the repository at `root`, or removes it,
-/// and runs this executable's `plant` there, as a user would.
+/// Run where git finds no repository, before any scratch space is made.
+const OUTSIDE: Exit = Exit {
+    name: "a directory outside any repository",
+    change: Some("n <= 8"),
+    nextest: None,
+    read: true,
+    status: 2,
+    says: "xtask: plant verified nothing, for 1 reasons:\n  git failed with ",
+};
+
+/// Writes the record of `case` below `root`, or removes it, and runs this
+/// executable's `plant` there, as a user would.
 ///
 /// # Errors
 ///
@@ -287,12 +311,24 @@ fn exit_status(root: &Path, case: &Exit) -> Result<(), Error> {
     }
     let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
     let mut command = Command::new(executable);
-    command.arg("plant").current_dir(root).stdin(Stdio::null());
+    command
+        .arg("plant")
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(other) = case.nextest {
         // Cargo takes an alias before an installed subcommand.
         command.env("CARGO_ALIAS_NEXTEST", other);
     }
-    let output = command.output().map_err(Error::io("run xtask plant"))?;
+    let mut child = command.spawn().map_err(Error::io("run xtask plant"))?;
+    if !case.read {
+        // With its reader gone, a write to the pipe fails.
+        drop(child.stdout.take());
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(Error::io("run xtask plant"))?;
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
     if output.status.code() != Some(case.status) || !text.contains(case.says) {
@@ -413,8 +449,12 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         _ => return Err(Error::self_test(CHECK, stale.name, found)),
     }
 
-    for case in &EXITS {
-        exit_status(&root, case)?;
+    let outside = scratch.join("outside");
+    // Git stops at a `.git` that leads nowhere, and looks no further up.
+    write_file(&outside.join(".git"), "gitdir: missing\n")?;
+    let exits = EXITS.iter().map(|case| (root.as_path(), case));
+    for (dir, case) in exits.chain([(outside.as_path(), &OUTSIDE)]) {
+        exit_status(dir, case)?;
         pass(format!("{}: exit status {}", case.name, case.status))?;
     }
 
