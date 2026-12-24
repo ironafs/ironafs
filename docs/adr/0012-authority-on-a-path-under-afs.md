@@ -71,17 +71,25 @@ Every decision here is **Firm**: each is a security invariant.
 5. An operation on a handle in a cell uses the context and generation the
    handle recorded. It selects nothing. A change of the caller's selection in
    another cell does not touch it; what a change in its own cell does is C14's.
-6. **When a caller ends.** On SMB, when the session or its logon ends (L18,
-   points 5, 11 and 12). On Linux and macOS every session of one uid is one
-   caller (C41, point 2), who ends on the evidence that ends a context there
-   (C41, point 4): the uid's last session ends, the user's IronAFS agent exits
-   at logout, or a check of the account instance fails. Everywhere, when the
-   binding ends. The caller's record, their capability, their handles on the
-   dynamic root and their caller operations in progress end together, and a
-   later request makes a new caller.
+6. **When a caller ends.** Two endings are told apart. In both, the caller's
+   record, their capability, their handles on the dynamic root and their caller
+   operations in progress end together, and a later request makes a new caller.
+   - **The account or the logon ends.** On Windows: the logon session ends
+     (L18, point 12). On Linux and macOS, where every session of one uid is
+     one caller (C41, point 2): on the evidence of C41, point 4, that is, the
+     uid's last session ends, the user's IronAFS agent exits at logout, or a
+     check of the account instance fails, for whichever cell it was made. Then
+     every caller record of that uid or logon ends, on every binding. Every
+     credential context it has, in every cell, with a credential or without,
+     is retired (C18, point 7), and its handles are revoked.
+   - **Only a session or a binding ends:** an SMB session logs off or is cut
+     (L18, points 5 and 11), or a binding goes. Then only that session's or
+     that binding's caller record ends. What this does to a context is as C41
+     and L18 say.
 7. The residual of a reused uid stays as C41, point 4 states it. Until the
    host gives one of these signals, a successor account with the same uid is
-   the same caller.
+   the same caller. The expiry of a token and `unlog` end that token's use, as
+   C41 says; they do not end the caller.
 
 ### 2. `/afs` itself has a handle of its own
 
@@ -92,15 +100,26 @@ Every decision here is **Firm**: each is a security invariant.
 2. It allows the listing of `/afs`, its own release and `unsubscribe`, which
    succeeds on any handle. It allows nothing in any cell. It needs no login
    and contacts no cell.
-3. A cookie is good only on the handle the core issued it for, and is checked
-   against the list that handle was opened on. A cookie this handle was not
-   given is stale, even if another handle on the same list was given it. No
-   grant and no incarnation is asked for, because no server's data is shown.
-4. A reply made only from the client's own state has no context, generation or
-   grant to check at submission. The check is then of the binding, the live
-   caller or the handle, the node, and the revision of each list and
-   configuration it was made from. For a listing that is the list the handle
-   was opened on. Everything else of C16 applies to it.
+3. The cookie 0 starts the listing, from the list the handle was opened on.
+   Any other cookie is good only on the handle the core issued it for, and is
+   checked against that list. A cookie this handle was not given is stale, even
+   if another handle on the same list was given it. No grant and no incarnation
+   is asked for, because no server's data is shown.
+4. **The check at submission.** For the dynamic root and for a cell's entry in
+   it, some replies use no private entry and nothing a server sent, neither to
+   make them nor to be allowed to: to a lookup of a name in `/afs`, to
+   attributes, `access` and `rights`, and to the open and the listing of the
+   root. Such a reply has no context, generation or grant to check. The check is
+   then of the binding, the live caller or the handle, the node, and the
+   revision of each list, configuration and discovery result it was made from.
+   For a listing that is the list the handle was opened on. If a reply did use
+   anything of a cell, each such thing is checked as always, also where the
+   reply's own bytes are the client's. Everything else of C16 applies to both.
+5. A descriptor for `/afs` passed to another process keeps this handle's
+   authority and nothing more: the listing, until the handle's release or its
+   opener's end. The receiving process is not asked for and gives it nothing. A
+   command that is given such a descriptor is refused as "not in AFS" (L35,
+   point 3).
 
 ### 3. The client answers for its own directories
 
@@ -116,6 +135,12 @@ Every decision here is **Firm**: each is a security invariant.
 
 ### 4. Files and directories can be opened without a login
 
+Such a handle is for reading. It allows `read`, `read_directory`, the reading
+of its object's information, and the local clean-up of point 7. Everything else
+that takes a handle is refused on it: a write or any other change, a lock, and
+a subscription to changes. An open that asks to write is refused in a context
+without a credential. Allowing more is a decision of its own.
+
 1. A handle opened in a context without a credential is bound to all that C13,
    point 1 names, but for the volume's incarnation: its context and
    generation, the node, the open mode, the binding and the rights at open. In
@@ -123,55 +148,71 @@ Every decision here is **Firm**: each is a security invariant.
    - the object's key and kind, and the volume id and version its open chose;
    - the volume's compared values
      ([volume-incarnation.md](../specs/volume-incarnation.md), 5.1.1);
-   - for a directory, the cookies it was given, and the directory's version
-     and a digest of its bytes.
-2. Only operations on this handle use these values: the ids to address their
-   calls, the rest to compare and to check authority. None is served, and none
-   is a cache entry.
+   - for a directory, once its listing has begun, the cookies it was given,
+     and the directory's version and a digest of its bytes.
+2. Only operations on this handle use these values. The object's key, the
+   volume id and the version address its calls; the rest is compared and
+   checks authority. None is served, and none is a cache entry.
 3. Every operation on the handle rests on evidence of its own, but for the
    local clean-up of point 7. Before it, the core asks the location service
    again, in the handle's context, about the volume id the handle recorded,
    and compares the values. A difference, or a value that is missing, fails
    the operation as stale. The mount point is never resolved again. This holds
    also for an operation the client could answer by itself. An operation that
-   cannot have the evidence is refused.
-4. A reply of the file service does not name its object. The call is addressed
-   by the recorded key and the reply is matched to the call. The kind it gives,
-   and any identity it does give, are compared with the handle's. A difference
-   fails the operation as stale.
+   cannot have the evidence is refused. A grant minted for the operation holds
+   these values where C22, point 4 has the incarnation, and ends with the
+   operation.
+4. After that check, a live handle is reason enough to send a status request
+   for its own recorded object, in its own context: no lookup grant and no path
+   is asked for again. The call is addressed by the recorded key and the reply
+   is matched to the call. The kind it gives, and any identity it gives, are
+   compared with the handle's. A difference fails the operation as stale.
 5. The rights are those of the open, intersected with those that a status
    reply obtained for this operation shows (C13, point 2). That reply comes
-   before any data is fetched and before any change is sent; a denied right
-   sends neither. The status that comes with the data is checked in the same
-   way before the data is delivered. A right that is undecided is not shown. A
-   right gained since the open adds nothing. Where opens cannot be told apart,
-   any reduction revokes the handle, as C13, point 3 says.
-6. **A listing goes on** only with a cookie this handle was given, and only if
-   the directory, read again with the right to list it shown by that read, has
-   the recorded version and digest. Otherwise it fails as stale before another
-   entry is returned. Here the fresh read stands for the current grant and the
-   kept snapshot of C22, points 6 and 7.
+   before any data is fetched; a denied right fetches none. The status that
+   comes with the data is checked in the same way before the data is
+   delivered. A right that is undecided is not shown. A right gained since the
+   open adds nothing. Where opens cannot be told apart (C13, point 3), this
+   evidence is a part of finding the handle live, and any reduction revokes the
+   handle.
+6. **A listing.** The cookie 0 starts it, or starts it again: the directory is
+   read, and its version and digest are recorded in place of any older ones,
+   whose cookies are then stale. Any other cookie must be one this handle was
+   given since. The listing goes on only if the directory, read again with the
+   right to list it shown by that read, has the recorded version and digest.
+   Otherwise it fails as stale before another entry is returned. Here the fresh
+   read stands for the current grant and the kept snapshot of C22, points 6
+   and 7.
 7. Local clean-up (`release`, `release_directory`, `unsubscribe`) makes no
    call.
-8. C13, points 2 to 5, C14 and C15 apply to such a handle. So it is revoked
-   when its context installs a token for that cell (C14, point 3).
+8. **At submission** the check is of the binding, the live handle, its context
+   and generation, the node, and the evidence of this operation: the fresh
+   location answer, the status, and the network generation at each call.
+9. C13, points 2 to 4, C14, points 1 to 3 and 5, and C15 apply to such a
+   handle. So it is revoked when its context installs a token for that cell
+   (C14, point 3).
 
 ### 5. No open while the right is not known
 
 1. The reader's own fetch decides an undecided right only for a lookup, for
    the reading of a mount point's or link's target, and for the proof of a
    path, that of a path to an object being opened included. The result serves
-   that one request. No grant exists there, so at submission the server's own
-   answer to this caller stands in its place; the context, the generation and
-   the node are checked as always.
+   that one request. The status that comes with it is evaluated again. If it
+   grants the right, the checks of C16 are the ordinary ones, under that grant.
+   If it denies it, the request is refused. Only if the right is still
+   undecided does the request's own fetch stand in for a grant, and for that one
+   right only. That fetch keeps its own fences, the rights generation and the
+   network generation it was made under, and these are checked at submission
+   with everything else the reply depends on.
 2. An open of a file or directory whose own right stays undecided is refused
    with access denied. This holds with and without a login.
 
 ### 6. Each cell on a path is used under its own protection
 
-1. What was obtained without authentication never chooses, authorises or fills
+1. What the core obtained without authentication never authorises or fills
    anything in a cell where the caller has a credential, and never enters the
-   cache of a context that has one.
+   cache of a context that has one. Within a request it never chooses anything
+   there. Point 7 has the one case that the core cannot see.
 2. So a path may lead from a cell where the caller has a credential into one
    where they have none, and on through others where they have none. The part
    in the first cell is authenticated. The parts in the others are served, and
@@ -181,36 +222,53 @@ Every decision here is **Firm**: each is a security invariant.
    however it would get there: by a mount point, by a link the core resolves,
    by `..`, or through `/afs`. It is refused before any use of that cell. The
    rule is about the whole request, not about two neighbouring cells. Such a
-   cell is entered by its own name under `/afs`.
-4. Every cell's admission rules come first. A refused cell stays refused. Where
+   cell is entered by its own name under `/afs`. Checking again, at submission
+   or in a retry, what the request already used on its way is not going on.
+4. **An object reached earlier is judged by its path now.** An operation that
+   names a node, and not a live handle, proves the node's path from `/afs` down
+   first, under the caller's own authority as it is at that moment, with point
+   3. So a node found through a cell without a credential is not usable in a
+   cell where the caller has since got one. This includes the commands on a
+   metadata-only descriptor (L35, point 6): the path is proven before the
+   command is sent. The right to read or to list the directory itself is still
+   not needed there.
+5. Every cell's admission rules come first. A refused cell stays refused. Where
    the caller's marker says that a login is expected and there is no usable
    token, the answer is the one N4, point 4 gives, never unauthenticated data.
-5. C21, point 3 stands: a chain with one unauthenticated step never fills the
+6. C21, point 3 stands: a chain with one unauthenticated step never fills the
    shared pool.
-6. **Where the operating system follows links** (Linux and macOS, L32, point
+7. **Where the operating system follows links** (Linux and macOS, L32, point
    2), the core does not see that a new request came from a link's text. Point
    3 cannot stop a link in an unauthenticated cell from sending a program to a
    place in a cell where the user has a credential. What happens there is
    authenticated, and is done with that user's own rights and no more; the
    place was chosen by whoever wrote or forged the link. This is a residual,
-   under "Consequences".
+   under "Consequences". The new request has a chain of its own, from a name
+   under `/afs` that any program of that user could have asked for.
 
 ### What it supersedes
 
 In ADR 0004, part 1:
 
 - **C8, point 1**, by decision 1. Points 2 and 3 stand.
-- **C13, points 1 and 2**, for a handle on the dynamic root, by decision 2.
+- **C13, points 1, 2 and 4**, for a handle on the dynamic root, by decision 2.
   **C13, point 1**, for a handle without a credential, by decision 4: only the
-  volume's incarnation is replaced. For every other handle both points stand.
+  volume's incarnation is replaced. **C13, point 3**, for such a handle: its
+  check of liveness includes decision 4's evidence. For every other handle all
+  of C13 stands.
 - **C16, point 3**, only as to what the last check compares: by decision 2,
-  point 4, for a reply made only from the client's own state, and by decision
-  5, point 1, where a fetch decides an undecided right. The check itself, its
-  place and its time stand.
+  point 4, for a reply that uses nothing of a cell; by decision 4, point 8, for
+  a handle without a credential; and by decision 5, point 1, for a right that
+  is still undecided after the fetch. The check itself, its place and its time
+  stand.
+- **C18, point 3**, for a handle on the dynamic root, which has no context: by
+  decision 2, point 5, its opener's authority takes that place.
 - **C19, point 1**, by decision 6. Points 2 and 3 stand.
-- **C22, point 2**, its second sentence only, by decision 5. **C22, points 6
-  and 7**, for the dynamic root by decision 2, and for a listing without a
-  credential by decision 4. For everything else they stand.
+- **C22, point 2**, its second sentence only, by decision 5. **C22, point 4**,
+  for a grant minted for one operation on a handle without a credential, by
+  decision 4, point 3: the compared values stand for the incarnation. **C22,
+  points 6 and 7**, for the dynamic root by decision 2, and for a listing
+  without a credential by decision 4. For everything else they stand.
 - **C40, points 1 and 7**, by decisions 1 and 2, for two things only: a caller
   capability is keyed by its binding and its live attested caller, and a handle
   on the dynamic root by binding, caller and node. Every other key stands, in
@@ -228,15 +286,22 @@ In ADR 0004, part 2:
 - **L18, point 10**, by decision 1: the check at a re-authentication is that it
   is the same account and the same logon, as C41, point 1 counts logons,
   instead of the same credential context.
+- **L35, point 3**, by decision 4: for a descriptor whose handle has no
+  credential, decision 4's evidence stands for the check of the incarnation.
+  By decision 2, a descriptor of the dynamic root is refused. **L35, point 6**,
+  by decision 6, point 4: the node's path is proven first.
 
 In ADR 0004, part 3:
 
-- **O23**, by decision 6, point 6 and decision 4: the residual of a network
-  attacker gains the two that "Consequences" states. Who is defended against
-  does not change.
+- **O23**, by decision 4 and by decision 6, points 2 and 7: the residual of a
+  network attacker gains the three that "Consequences" states. Who is defended
+  against does not change.
 
 In ADR 0004, part 4:
 
+- **N5, point 4**, by decision 6, point 7, for one case only: a link's text that
+  the operating system read in a cell without a credential and followed by
+  itself. For everything the core does, the point stands.
 - **N28, point 4**, by decision 3, for the dynamic root and the entries in it.
 
 **Points that keep their rule and read with these decisions.** Some speak of
@@ -244,11 +309,13 @@ one credential context where a caller can now use several cells:
 
 - L17, point 1: the contexts are those of the session's own logon.
 - L30, point 6 and L31, point 4: an object is shown as the user's own only by
-  the identity verified in that object's own cell.
+  the identity verified in that object's own cell. A view is still bound to one
+  verified context.
 - L35, point 6: the context is the caller's for the cell of the directory.
+- C21, point 3: the inputs it counts are those the core used for the request.
 - O16, points 1 and 3: a user sees the state of their own contexts.
-- N5, point 4 and O22, point 5 state C19's rule in other words, and read as
-  decision 6 does.
+- O22, point 5, and N5, point 4 but for the case above, state C19's rule in
+  other words, and read as decision 6 does.
 
 ## Consequences
 
@@ -257,6 +324,8 @@ one credential context where a caller can now use several cells:
 - Any caller whom a binding serves can list `/afs`, with no network traffic.
 - A program that asks before it enters `/afs` is told yes, and may then be
   refused by the cell. The answer promises nothing about the cell.
+- Without a login a file can be read, and not changed, locked or watched for
+  changes, also where a server would let anyone write.
 - Reading without a login works, and costs more calls: each operation asks
   the location service again, and a listing in several parts reads the
   directory again for each part. Q18 of the namespace specification measures
@@ -272,10 +341,11 @@ one credential context where a caller can now use several cells:
   configuration.
 - **What decision 6 cannot stop.** On Linux and macOS a link read in an
   unauthenticated cell can send a program to a place of its choice in a cell
-  where the user has a credential (point 6). That was so before this ADR: the
+  where the user has a credential (point 7). That was so before this ADR: the
   operating system follows the link either way. A site that does not accept it
   refuses the unauthenticated cell.
-- The administrator's guide states both, as O23, rule 3 asks of each residual.
+- The administrator's guide states all three, as O23, rule 3 asks of each
+  residual.
 - An object whose right the client cannot work out can be found but not
   opened. That is every object until the rights table of
   [vl-fs-read.md](../specs/vl-fs-read.md), Q7, is filled, and few after.
@@ -296,7 +366,7 @@ everything fails it.
 3. `/afs` is opened and listed in several parts with every cell refused: every
    name is shown, and no packet is sent. On a second handle on the same list, a
    cookie given only to the first is stale. When the caller ends, the handle
-   is void.
+   is void. A passed descriptor goes on listing while its opener lives.
 4. `access` for read, for search and for nothing on `/afs` and on an entry
    succeeds; with write in the question it fails; `rights` shows none. For a
    mount point inside a cell it fails without a grant and succeeds with one.
@@ -304,18 +374,35 @@ everything fails it.
    parts: both succeed while nothing changes. The second read is stale if only
    a compared value of the volume changed. The second part is stale, and shows
    no entry, if only the directory's bytes changed and its version did not. A
-   token installed between the two revokes the handle.
+   token installed between the two revokes the handle. On the same handle a
+   write, a lock and a subscription are each refused, and each succeeds on a
+   handle with a credential and the right.
 6. An undecided right on a file and on a directory: a lookup is served, the
    open is refused, and no data of the object itself is fetched for the open.
-   The same open succeeds once the right is shown. An open whose path, and not
-   its object, holds the undecided right succeeds.
+   The same open succeeds once the right is shown. With a test evaluator that
+   gives each object an outcome of its own, an open succeeds whose path, and
+   not its object, holds the undecided right. A fetch whose status then grants
+   the right is checked under that grant, one that denies it is refused, and
+   one that leaves it undecided is stopped by a change of the network
+   generation before submission.
 7. A path from a cell with a credential into one without, and on into a third
    without, is served, and nothing of the last two enters the first context's
    cache. A path that then goes on into any cell with a credential is refused
-   before any call to it and any read of its private state: by a mount point,
-   by a link the core resolves, by `..`, and by a link that names `/afs` first.
-   Each of these cells can be entered by its own name. With the marker set and
-   no usable token, the answer is that a token is required.
+   for that reason and no other, before that step makes a call to the cell or
+   reads its private state: by a mount point, by a link the core resolves, by
+   `..`, and by a link that names `/afs` first. Each of these cells can be
+   entered by its own name. With the marker set and no token, the answer is
+   that a token is required; with a token that expired by trusted local
+   evidence, that it expired; with a token the server refused, that the server
+   refused it.
+8. A node in one cell is found through a mount point in another while the
+   caller has a credential in neither. The caller then gets one in the node's
+   cell. An access command on a metadata-only descriptor of the node is refused, and
+   nothing is sent. With a descriptor opened by the cell's own name it is sent.
+9. A uid has contexts in two cells, and a handle in the second. A token
+   installation for the first shows another account instance: both contexts are
+   retired, the handle is revoked, and the next request in the second cell has
+   no credential.
 
 ## Alternatives considered
 
@@ -348,8 +435,9 @@ codex CLI, read-only: FAIL, 2 blockers, 11 majors, 5 minors.
 `gemini:gemini-4-neon-high`, Antigravity CLI: its run was inconclusive, because
 it did not read its brief back as asked. Its eight findings were checked
 against the text like the others, and count as no verdict. Both seats are
-uncalibrated on IronAFS for an ADR. Every finding was confirmed at its source,
-and all were fixed in one batch:
+uncalibrated on IronAFS for an ADR. Every finding was confirmed at its source.
+One batch, `aa80086e`, answered them; round 2 found some of them answered only
+in part:
 
 - a path is one-way for the whole request, not from one cell to the next, and
   the links an operating system follows are a stated residual (decision 6);
@@ -364,7 +452,29 @@ and all were fixed in one batch:
 - the tests can each fail for the reason they name;
 - C5, point 1 says "three callers" everywhere, and the sweep was made.
 
-**Supersession sweep, 2026-12-24.** Searched in the whole repository: each
+**Round 2, 2026-12-24,** on commit `aa80086e`, the same two seats.
+`codex:gpt-6.3-astra`, xhigh: FAIL, 1 blocker, 7 majors, 5 minors.
+`gemini:gemini-4-neon-high`, with repository access: FAIL, 2 blockers, 3 majors,
+4 minors. Every finding was confirmed at its source. The second batch:
+
+- a failed check of the account instance ends every context of that uid, not
+  only the one that asked (decision 1; C41, points 2 and 4);
+- an operation that names a node proves its path first, an access command on a
+  metadata-only descriptor included (decision 6, point 4; L35, point 6);
+- a handle without a login is for reading only (decision 4), which removes
+  every question about its writes, locks and subscriptions;
+- decision 6, point 1 speaks of what the core does, and the link that an
+  operating system follows is a named exception of N5, point 4;
+- the checks at submission are stated for each case, and a fetch that decides a
+  right is evaluated first (decisions 2, 4 and 5; C16, point 3; C22, point 4);
+- a descriptor for `/afs`, the cookie 0, a listing begun again, and a status
+  request for a live handle have their rules (decisions 2 and 4);
+- C13, points 3 and 4, C18, point 3, L35, points 3 and 6, and N5, point 4 are
+  named as partly superseded, and C7, point 5 and C41 as amended;
+- O23 has three residuals, tests 3 and 5 to 7 are stricter, and 8 and 9 are new;
+- the sweep has the quotations it had missed.
+
+**Supersession sweep, 2026-12-24, made again after round 2.** Searched in the whole repository: each
 changed point by its number, "server, volume, object, chunk", "two callers",
 "no cache entry, no shared fetch", and "answer a request made under a
 credential". The rules bind the client's code, not a contributor, an agent or
@@ -372,16 +482,21 @@ a bot, so no process document changes.
 
 | Hit | What was done |
 |---|---|
-| ADR 0004: C5, C8, C11, C13, C16, C19, C20, C22, C39, C40, C45, L9, L18, L32, O23, N28 | amended or annotated in place |
-| ADR 0004: L17, L30, L31, L35, O16, O22, N5 | keep their words; read as "What it supersedes" says |
+| ADR 0004: C5, C7, C8, C11, C13, C16, C18, C19, C20, C22, C39, C40, C41, C45, L9, L18, L32, L35, O23, N5, N28 | amended or annotated in place |
+| ADR 0004: C21, L17, L30, L31, O16, O22 | keep their words; read as "What it supersedes" says |
 | ADR 0005, on the order of C39, point 4 | stands: the lock it names is outside that order |
 | `docs/coding-standards.md`, lock order | updated |
 | `opaque-reference-hmac.md`, the limit of C5's exception | updated |
 | `callbacks.md`, `seams-and-scheduling.md`, their quotations of C39, point 4 | updated |
+| the same two, their quotations of C16, point 3 | annotated |
+| `seams-and-scheduling.md`, the worked submission in 5.8 | annotated, its change is rows S1 and S2 |
 | `volume-incarnation.md`, its quotation of C20, point 1; 5.4, point 1 | updated; annotated, its change is row I4 |
 | `rx.md`, its quotation of C19, point 1 | annotated |
 | `vl-fs-read.md`, 5.7, point 7 and G6 | annotated, their change is row L2 |
+| `vl-fs-read.md`, its quotations of C22 and N28; 5.1.4, point 4 | annotated; the live handle added |
 | `vfs-contract.md`, 5.3 and 5.5, point 3 | annotated, their changes are rows V1, V8 and V10 |
+| `vfs-contract.md`, its invariants; 5.2, pinned nodes; 5.9, points 1 and 2 | annotated, their changes are rows V3 to V5 and V11 |
+| `namespace.md`, its quotations in section 1 | annotated as a whole |
 | `namespace.md`, 5.6 to 5.8, 7, 8, 10.5 and 13 | not changed here: its gate refuses what this ADR allows, until its own change |
 | `ironafs-crypto`'s own description and the purpose list of `xtask` | true as they stand: neither has the third use yet. They change with the code that adds it |
 | `docs/research/2026-11-30-per-account-identities*.md` | not changed: dated research that quotes ADR 0004 as it was |

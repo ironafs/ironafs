@@ -46,6 +46,12 @@ an ADR decides, and restates no decision as its own.
 | O45 | 3 | Working | 5.8 |
 | ADR 0004 S1 | | (specification item) | 2 |
 
+[ADR 0012](../adr/0012-authority-on-a-path-under-afs.md) partly supersedes
+C13, point 2 and C16, point 3 below, for a handle on the dynamic root, a handle
+without a credential, a reply that uses nothing of a cell and a right that stays
+undecided. For everything else their words stand. This page follows it in a
+change of its own: the V rows of [namespace.md](namespace.md), 5.8.
+
 The invariants this page must keep, word for word:
 
 - **C7, point 4** (Working): "Binding operations carry no caller and change
@@ -270,7 +276,7 @@ named, and nothing else happens.
 | `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
 | Open handles per binding | the context's budget (C27, point 4) | `Busy` | [ADR 0004 C11.10: Working] |
-| Pinned nodes | the pinning context's budget | `Busy` | [ADR 0004 C11.10: Working] |
+| Pinned nodes | the pinning context's budget (to become the account that first made the record: C11, point 10 as amended; row V11 of [namespace.md](namespace.md), 5.8) | `Busy` | [ADR 0004 C11.10: Working] |
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
 1. **Ids from a layer.** A `RequestId` is unique among the binding's open
@@ -772,6 +778,10 @@ This is how a binding in the daemon's process makes C16, point 3's check
 and the write one serialised step without holding a core lock across the
 write [ADR 0004 C16.3: Firm; C39.4: Working]. A binding in its own process
 makes it with the fence epoch of C16, point 6, under S1 (point 7).
+
+Points 1 and 2 are to follow C39, point 4 as amended: after the object locks
+comes the one lock under which a reply is last compared and claimed (rows V3 to
+V5 of [namespace.md](namespace.md), 5.8).
 
 1. **The lock set.** A reply depends on every node whose state it carries
    or whose cache entry it lets the kernel fill. Its **lock set** is the

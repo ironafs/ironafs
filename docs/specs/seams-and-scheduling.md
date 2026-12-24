@@ -83,6 +83,9 @@ ADR 0004, C16 (**Firm**), points 2 and 3, the parts this page carries:
 > context, generation, grant and node state in the same step that writes
 > it to the kernel or to the SMB connection.
 
+(Partly superseded by [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md),
+decisions 2, 4 and 5, as to what that check compares in three cases.)
+
 ADR 0004, C24 (**Firm**), point 1, its first sentence:
 
 > 1. **Authoritative evidence** is an observation protected by a key no
@@ -2267,6 +2270,11 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
 1. **Yields:** `disk.read`, `rpc.call`, each call inside `disk::run`, and
    `binding.submit`. Between them, other tasks and world events run in an
    order drawn from the seed, breaks included.
+
+   (Amended C39, point 4 has one more lock, under which a reply is last
+   compared and claimed, and the compared values stay under it until the claim.
+   Point 2 below, which releases its lock first, is to follow: rows S1 and S2 of
+   [namespace.md](namespace.md), 5.8.)
 
 2. **The fence goes to the binding.** `Fenced<T>` carries the ticket: the
    break counters of object, volume and server, the overload record's

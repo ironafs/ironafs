@@ -837,8 +837,8 @@ scope needs a superseding ADR.
 (Partly superseded by ADR 0006: the residual of a network attacker at
 every security class, from unprotected Rx control packets, is stated
 there. Partly superseded by ADR 0012: the residuals of reading without a
-login, and of a link that leads out of an unauthenticated cell, are stated
-there.)
+login, of a path that leads from a cell with a login into one without, and of a
+link that leads out of an unauthenticated cell, are stated there.)
 
 | Adversary | Defences | What remains |
 |---|---|---|

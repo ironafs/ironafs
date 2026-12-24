@@ -113,8 +113,9 @@ ADR 0004, C20, point 1 (**Working**):
 > 1. Data from an unauthenticated call lives only in that request's buffers:
 >    no cache entry, no shared fetch, no reuse. One thing outlives the
 >    request: the values a handle opened in a context without a credential
->    holds for itself (ADR 0012, decision 4). They are only compared, and
->    are never served.
+>    holds for itself (ADR 0012, decision 4). That handle's operations alone
+>    use them, to address their calls, to compare and to check authority.
+>    They are never served and never cached.
 
 ADR 0004, N38, point 8 (**Firm**), its second part, on the incarnation
 component of the stable object key:

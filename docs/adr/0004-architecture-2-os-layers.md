@@ -3,7 +3,7 @@
 
 # 0004, part 2: OS layers and Windows
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md) (L9, L18), proposed 2026-12-24.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md) (L9, L18, L35), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): L32, point 4.
 
 This part decides how IronAFS appears on each operating system: the Linux,
 macOS and Windows layers, what all of them share when they present names,
@@ -1526,7 +1526,10 @@ its canonical name `[WIN-191]`.
 
 ### L35. `fs` command paths are resolved by the caller, not the daemon
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: under point 3, its decision 4 says
+what is checked in place of the incarnation for a handle without a credential,
+and its decision 2 has a descriptor of the dynamic root refused. Under point 6,
+its decision 6 has the node's path proven before the command is sent.)
 
 1. A command that names a path opens it itself, so the caller's root,
    current directory, mount namespace and permissions apply.

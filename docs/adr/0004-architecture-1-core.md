@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C16, C19, C22, C40, C45), proposed 2026-12-24.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C16, C18, C19, C22, C40, C45), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): C5, C7, C11, C20, C39 and C41.
 
 ## Context
 
@@ -387,7 +387,8 @@ Cargo and rustc `[LAY-045]`.
 mode is scheduled (O31), an operating system ships a safe interface
 that removes a site from the `ironafs-os` list, the `ironafs-os`
 ADR's closed list adds a kind of call this point does not name, or the
-provider adoption ends point 1's exception. Revisit point 5 if a new
+provider adoption ends point 1's exception, or a use of the digest
+beyond its three callers is wanted. Revisit point 5 if a new
 A6 role transition or namespace operation needs a site, or a safe
 interface can replace one.
 
@@ -580,7 +581,9 @@ carry.
    its credential generation (C13, points 2 and 4). Where the operating
    system cannot identify the open behind the descriptor, the command is
    refused, except the ACL commands on a metadata-only descriptor that
-   L35, point 6, allows.
+   L35, point 6, allows. A handle opened without a credential has no
+   incarnation; ADR 0012, decision 4, says what is checked instead. A
+   descriptor of the dynamic root is refused (its decision 2).
 6. Share access and byte-range locks are checked, reserved and enforced
    in the core's lock service. A layer only forwards them. The lock rules
    are in L33.
@@ -789,9 +792,10 @@ on. Point 3 is our own addition.
 ### C13. Handles carry authority
 
 **Firm.** (Partly superseded by ADR 0012: its decision 2 says what a handle
-on the dynamic root is bound to, where points 1 and 2 apply to every handle.
-Its decision 4 says what a handle in a context without a credential holds in
-place of the volume's incarnation of point 1.)
+on the dynamic root is bound to and what a passed descriptor of it keeps, where
+points 1, 2 and 4 apply to every handle. Its decision 4 says what a handle in a
+context without a credential holds in place of the volume's incarnation of
+point 1, and what point 3's check of liveness includes for it.)
 
 1. A handle is bound to its credential context (C40) and that context's
    credential generation, the node, the open mode, the binding, the rights
@@ -946,7 +950,8 @@ and L13.
 
 **Firm.** (Partly superseded by ADR 0012, as to what point 3's last check
 compares: its decision 2, for a reply made only from the client's own state,
-and its decision 5, where a fetch decides an undecided right.)
+its decision 4, for a handle without a credential, and its decision 5, where
+a right stays undecided after the fetch.)
 
 1. **Record first, notify after.** Break counters, staleness and
    credential generations change in the core before any event is queued.
@@ -1107,7 +1112,9 @@ own rule on top.
 
 ### C18. Cache state is private to each credential context
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 2 says whose authority a
+passed descriptor of the dynamic root has, where point 3 names the opener's
+context.)
 
 1. Every private cache entry carries the id and credential generation of
    the credential context (C40) that fetched it, and is read only under
@@ -1192,13 +1199,15 @@ authenticated user sees.
 
 **Working.** Revisit if: measurements of anonymous reads of public cells
 show the refetch cost matters to users, and a design is shown that keeps
-C19.
+C19, or the values that a handle keeps for itself (point 1) are shown to let
+a changed volume or directory pass too often.
 
 1. Data from an unauthenticated call lives only in that request's buffers:
    no cache entry, no shared fetch, no reuse. One thing outlives the
    request: the values a handle opened in a context without a credential
-   holds for itself (ADR 0012, decision 4). They are only compared, and
-   are never served.
+   holds for itself (ADR 0012, decision 4). That handle's operations alone
+   use them, to address their calls, to compare and to check authority.
+   They are never served and never cached.
 2. Anonymous reads therefore fetch every time.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on
@@ -1250,8 +1259,11 @@ active context caches its own copy. That cost is accepted (Consequences).
 ### C22. Grants: per file, from the reader's own status reply
 
 **Firm.** (Partly superseded by ADR 0012: its decision 5 limits the second
-sentence of point 2 to uses that open no handle. Its decisions 2 and 4 replace points 6 and 7 for
-the listing of the dynamic root and for a listing without a credential.)
+sentence of point 2 to uses that open no handle. Its decision 4 has a grant
+minted for one operation on a handle without a credential hold the values it
+compares, where point 4 has the volume's incarnation. Its decisions 2 and 4
+replace points 6 and 7 for the listing of the dynamic root and for a listing
+without a credential.)
 
 1. Cached data is read only with a **grant**. A read grant is minted only
    from a status reply for that file, fetched in the reader's own context
@@ -1944,7 +1956,7 @@ place to review.
 
 **Working.** Revisit if: M2 load tests show the fixed set starves a class
 of work, or lock-order checks find an RPC wait under a lock that cannot be
-restructured.
+restructured, or the one lock of point 4's last check is contended in them.
 
 1. `ironafsd` has a fixed set of threads: one `rx`; one or two for
    callbacks; one for housekeeping (expiry, lock renewal, token expiry,
@@ -2054,7 +2066,9 @@ choose another user's.
 
 **Working.** Revisit if: Linux or macOS reports a per-session marker with
 each filesystem request that a process cannot forge, or the Windows spike
-(L22) shows the logon session cannot be had from the SMB session.
+(L22) shows the logon session cannot be had from the SMB session, or an
+account-instance check is shown to fail for an account that did not change
+(it ends that user's contexts in every cell).
 
 1. **Windows.** We expect the authenticated SMB session to give the
    logon session; the Windows spike (L22) confirms it. The elevated and
@@ -2063,7 +2077,7 @@ each filesystem request that a process cannot forge, or the Windows spike
    tokens.
 2. **Linux and macOS.** The kernel reports the caller's uid and gid with a
    request `[DES-022]` `[DRV-025]`, so every session of one uid is one
-   context.
+   caller, with one context for each cell (C40, point 3).
 3. There are **no process authentication groups (PAGs).** Two logins of
    one account cannot hold different AFS identities for the same cell on
    Linux or macOS: the later token replaces the earlier. This is
@@ -2076,13 +2090,15 @@ each filesystem request that a process cannot forge, or the Windows spike
    install shows a different account instance for the uid. When a token is
    installed the daemon records the uid with its user name, and the
    account's UUID where the operating system has one; a mismatch at the
-   next install retires the old generation (C18, point 7) and treats the
+   next install, for whichever cell, retires the old generation of every
+   context of that uid, in every cell (C18, point 7), and treats the
    records of the old owner as C40, point 8, says. **Records.** The
    account-instance check that runs at token installation also runs before
    any record request is answered, `afs pending list` included even when
    the list would be empty, before any recovery record is shown, exported,
    retried or discarded, and before a context rebinds to one. It checks
-   the requesting context first: a mismatch retires the old generation,
+   the requesting context first: a mismatch retires the old generation of
+   every context of that uid, in every cell,
    refuses that request before any record or metadata is returned, and
    treats the records of the old owner as C40, point 8, says. Records
    whose owner's account instance does not match the requester's are

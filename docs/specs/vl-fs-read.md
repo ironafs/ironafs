@@ -56,6 +56,10 @@ ADR 0004, C22, points 1 to 3 (**Firm**):
 >    data fetch decides.
 > 3. The client never infers a file's rights from its directory.
 
+(Point 2 is partly superseded by
+[ADR 0012](../adr/0012-authority-on-a-path-under-afs.md), decision 5: the fetch
+decides only where no handle is opened. 5.7, point 7 is to follow.)
+
 ADR 0004, C46, points 3 and 4 (**Working**):
 
 > 3. **An AFS abort code is classified by the RPC and the server that
@@ -97,6 +101,9 @@ ADR 0004, N28, points 1 to 4 (**Firm**):
 > 4. Every access answer an OS layer gives (L1) is backed, **per
 >    right**, by a current server-derived grant. Mode bits are metadata
 >    only.
+
+(Point 4 is partly superseded by ADR 0012, decision 3, for the dynamic root and
+the entries in it, which this page does not serve.)
 
 ADR 0004, N31, points 1 to 3 (**Firm**); point 2 partly superseded by
 [ADR 0007](../adr/0007-fuse-sources-not-read.md), decision 3, for the
@@ -494,6 +501,8 @@ order within each message is MISSING (Q1). Caps are in 5.2.
    - Sent for an object the caller holds a lookup grant on, through its
      directory (C22, point 6), or for a root the namespace names (#80).
      The server is the authority: the call is always allowed to be sent.
+     A live handle opened without a credential is a third reason to send it,
+     for the object it recorded (ADR 0012, decision 4, point 4).
    - Mints: the grants of 5.7 for that file, in the caller's context and
      generation.
    - Errors: 5.9, rows FS.

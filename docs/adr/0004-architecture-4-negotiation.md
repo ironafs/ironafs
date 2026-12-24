@@ -3,7 +3,7 @@
 
 # 0004, part 4: Negotiation and formats
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0007 (N31, point 2), 2026-11-30, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (N28), proposed 2026-12-24.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0007 (N31, point 2), 2026-11-30, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (N5, N28), proposed 2026-12-24.
 
 This part decides three things:
 
@@ -307,7 +307,9 @@ the mitigation.
 
 ### N5. Evidence and hints
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 6 names the one case that
+point 4 does not cover, a link from a cell without a credential that the
+operating system follows by itself.)
 
 1. **Evidence** is only a reply the daemon itself verified on an rxgk
    connection at `auth` or `crypt` level.
