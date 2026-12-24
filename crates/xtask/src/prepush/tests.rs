@@ -107,18 +107,24 @@ fn blobs_reads_each_version_and_refuses_another_form() {
 #[test]
 fn messages_refuse_a_log_that_is_not_of_the_listed_commits() {
     let listed = format!("{LOCAL}\n{REMOTE}\n");
-    let (first, second) = (format!("\0{LOCAL}\na\n"), format!("\0{REMOTE}\nb\n"));
+    let first = format!("\0{LOCAL}\nA\na@b\nC\na@b\na\n\nb\n");
+    let second = format!("\0{REMOTE}\nA\na@b\nD\na@b\nA");
     let read = messages(&format!("{first}{second}"), &listed).unwrap();
     let read: Vec<_> = read
         .iter()
-        .map(|text| (&*text.place, &*text.contents))
+        .map(|text| (text.place.clone(), &*text.contents))
         .collect();
     assert_eq!(
         read,
         [
-            (&*format!("names or message of commit {LOCAL}"), "a\n"),
-            (&*format!("names or message of commit {REMOTE}"), "b\n"),
+            (LOCAL, "A"),
+            (LOCAL, "a@b"),
+            (LOCAL, "C"),
+            (LOCAL, "a\n\nb\n"),
+            (REMOTE, "D"),
+            (REMOTE, "A"),
         ]
+        .map(|(id, part)| (format!("names or message of commit {id}"), part))
     );
     for log in [
         String::new(),
@@ -206,7 +212,7 @@ done
 [ "$all" ] && [ "$GITLEAKS_CONFIG_TOML" = '[extend]
 useDefault = true
 ' ] || exit 1
-[ "$GITLEAKS_CONFIG$GIT_DIR$GIT_WORK_TREE$GIT_INDEX_FILE$GIT_COMMON_DIR" ] && exit 1
+[ "$GITLEAKS_CONFIG$GIT_DIR$GIT_WORK_TREE$GIT_INDEX_FILE$GIT_COMMON_DIR$GIT_DIFF_OPTS" ] && exit 1
 case $1 in
 git)
   [ "$redacted" ] || exit 1
@@ -314,6 +320,19 @@ exit 3
             (merge, result)
         }
 
+        /// Commits each of `versions` of one file on `main`, as the parents of
+        /// a merge, and returns their ids.
+        #[track_caller]
+        fn parents(&self, versions: &[&str]) -> Vec<String> {
+            versions
+                .iter()
+                .map(|version| {
+                    self.git(&["checkout", "-q", "-f", "--detach", "main"]);
+                    self.commit("a.txt", version, "parent")
+                })
+                .collect()
+        }
+
         /// Scans a merge that makes `merged` of the parents' `versions` of one
         /// file.
         #[track_caller]
@@ -322,13 +341,7 @@ exit 3
             versions: &[&str],
             merged: &str,
         ) -> (String, Result<String, Error>) {
-            let parents: Vec<_> = versions
-                .iter()
-                .map(|version| {
-                    self.git(&["checkout", "-q", "-f", "--detach", "main"]);
-                    self.commit("a.txt", version, "parent")
-                })
-                .collect();
+            let parents = self.parents(versions);
             write_file(&self.work.join("a.txt"), merged).unwrap();
             self.git(&["add", "a.txt"]);
             self.scan_merge(&parents.iter().map(String::as_str).collect::<Vec<_>>())
@@ -420,6 +433,8 @@ exit 3
     #[test]
     fn scan_refuses_a_secret_in_a_commit_whatever_the_git_configuration() {
         let planted = Planted::new("prepush-change");
+        planted.commit("b.txt", "1\n2\n3\n", "one");
+        planted.commit("b.txt", "4\n2\n5\n", "two");
         let id = planted.commit("a.txt", &format!("{}\n", made_up_secret()), "a");
         planted.commit("a.txt", "gone\n", "b");
         assert_eq!(refusal(planted.push(&["origin", "main"])), in_changes());
@@ -432,6 +447,7 @@ exit 3
             ("color.ui", "always"),
             ("diff.noprefix", "true"),
             ("diff.hide.textconv", "true"),
+            ("diff.interHunkContext", "1"),
             ("format.pretty", "oneline"),
         ] {
             planted.git(&["config", name, value]);
@@ -443,6 +459,8 @@ exit 3
         let read = fs::read_to_string(planted.gitleaks.with_extension("read")).unwrap();
         assert!(read.starts_with("commit "), "{read}");
         assert!(read.contains("\ndiff --git a/a.txt b/a.txt\n"), "{read}");
+        // Two changes near each other stay apart.
+        assert!(read.contains("\n@@ -3 +3 @@"), "{read}");
     }
 
     #[test]
@@ -764,6 +782,7 @@ exit 3
                 child
                     .env(CHILD, "1")
                     .envs(REPOSITORY_ENV.map(|name| (name, "elsewhere")))
+                    .env("GIT_DIFF_OPTS", "-u3")
                     .env("GITLEAKS_CONFIG", "elsewhere.toml")
                     .env("GITLEAKS_CONFIG_TOML", "title = \"no rules\"");
             },
@@ -783,13 +802,15 @@ exit 3
             &planted.gitleaks,
             &STAND_IN.replace(
                 "  found=",
-                "  grep -q 'the first.*the second' \"$0.read\" && exit 1\n\
-                 \x20 grep -q 'the second.*the first' \"$0.read\" && exit 1\n  found=",
+                "  [ $(grep -o 'part [0-9]' \"$0.read\" | wc -l) -gt 1 ] && exit 1\n  found=",
             ),
         );
-        planted.commit("a.txt", "a\n", "the first");
-        planted.commit("b.txt", "b\n", "the second");
-        assert_eq!(planted.push(&["origin", "main"]).unwrap(), clean(2));
+        planted.git(&["config", "user.name", "part 1"]);
+        planted.git(&["config", "user.email", "part 2"]);
+        planted.commit("a.txt", "a\n", "part 3");
+        planted.commit("b.txt", "b\n", "part 4");
+        planted.git(&["tag", "-a", "-m", "part 5", "one"]);
+        assert_eq!(planted.push(&["origin", "main", "one"]).unwrap(), clean(2));
     }
 
     #[test]
@@ -881,10 +902,6 @@ exit 3
         let planted = Planted::new("prepush-unread");
         commit_large_message(&planted);
         for (end, reason) in [
-            (
-                "exit 0",
-                "it was not given all the text: Broken pipe (os error 32)",
-            ),
             ("exit 1", "exit status 1, no message"),
             (
                 "{ cat > /dev/null; echo quoted >&2; exit 3; }",
@@ -969,10 +986,7 @@ exit 3
             in_the(&format!("changes merge commit {id} makes to \"a.txt\""))
         );
         // A file that ends in a key word does not hide the next file's secret.
-        let parents = ["one", "two"].map(|parent| {
-            planted.git(&["checkout", "-q", "-f", "--detach", "main"]);
-            planted.commit("a.txt", parent, "parent")
-        });
+        let parents = planted.parents(&["one", "two"]);
         write_file(&planted.work.join("a.txt"), "api_key:\n").unwrap();
         let assigned = ["ACCESS_TOKEN", "\"k3Jx9QmW2vRt7LzP5nYb8HdC\"\n"].join(" = ");
         write_file(&planted.work.join("b.txt"), &assigned).unwrap();

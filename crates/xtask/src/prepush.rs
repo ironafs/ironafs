@@ -26,7 +26,10 @@
 //! Not scanned: files Git treats as binary, except in a merge, file and
 //! branch names, and other commit headers, such as a signature. gitleaks
 //! reads the lines each ordinary commit adds, so it finds a secret whose
-//! parts come in different commits only where a merge makes it whole.
+//! parts come in different commits only where a merge makes it whole. Its
+//! rules have limits of their own: one match can pass over a secret on the
+//! next lines of the same text, and a rule that needs the very end of a file
+//! does not match in the texts handed over here.
 //!
 //! The rules are gitleaks' defaults, whatever configuration the checkout or
 //! the caller has. `.gitleaksignore` is read as the checkout holds it, so a
@@ -43,6 +46,7 @@
 //! here as in those two, and is not wiped. The scan has no time limit: it
 //! runs in the terminal of the person who pushes, who can interrupt it.
 
+use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -61,10 +65,11 @@ const CHECK: &str = "pre-push";
 const FOUND: i32 = 3;
 
 /// `git log` options that undo the caller's Git settings for the commit
-/// header, the colours, the prefixes and the text conversion, which would
-/// hide changes or give text that gitleaks does not parse. Settings that
+/// header, the colours, the prefixes, the text conversion and the joining of
+/// nearby changes, which would hide changes or give text that gitleaks does
+/// not parse. Settings that
 /// choose between two true patches, such as `diff.renames`, stay in force.
-const LOG: [&str; 14] = [
+const LOG: [&str; 15] = [
     "--root",
     "--pretty=medium",
     "--date=default",
@@ -76,6 +81,7 @@ const LOG: [&str; 14] = [
     "--no-color",
     "--no-textconv",
     "--submodule=short",
+    "--inter-hunk-context=0",
     "--src-prefix=a/",
     "--dst-prefix=b/",
     "--no-diff-merges",
@@ -254,11 +260,14 @@ fn peel(root: &Path, id: &str, texts: &mut Vec<Text>) -> Result<String, Error> {
                     .filter(|target| is_git_id(target))
                     .ok_or(Error::UnexpectedOutput("git cat-file tag"))?
                     .to_owned();
-                texts.push(Text {
+                // Each header line, the tagger's name and address, and the
+                // message are texts of their own.
+                let (header, message) = tag.split_once("\n\n").unwrap_or((&tag, ""));
+                texts.extend(header.split(['\n', '<']).chain([message]).map(|part| Text {
                     place: format!("annotated tag {id}"),
-                    contents: tag,
+                    contents: part.to_owned(),
                     parents: Vec::new(),
-                });
+                }));
                 id = target;
             }
             other => {
@@ -283,8 +292,9 @@ fn has_commit(root: &Path, id: &str) -> Result<bool, Error> {
         .map_err(Error::io("git cat-file -e"))
 }
 
-/// The names and message of each commit, from a `log` in the form of
-/// [`MESSAGES`]. It must hold the commits that `git rev-list` `listed`, in
+/// The message of each commit, and each name and address on its own at the
+/// first commit that has it, from a `log` in the form of [`MESSAGES`]. It
+/// must hold the commits that `git rev-list` `listed`, in
 /// the same order. Git writes nothing past a NUL in a message, so only a NUL
 /// that starts an entry is in the log. Git makes no commit with one, and the
 /// rest of such a message is not read.
@@ -300,14 +310,20 @@ fn messages(log: &str, listed: &str) -> Result<Vec<Text>, Error> {
              push is refused",
         ));
     }
-    Ok(entries
-        .into_iter()
-        .map(|(id, contents)| Text {
-            place: format!("names or message of commit {id}"),
-            contents: contents.to_owned(),
-            parents: Vec::new(),
-        })
-        .collect())
+    let mut identities = BTreeSet::new();
+    let mut texts = Vec::new();
+    for (id, contents) in entries {
+        for (line, part) in contents.splitn(5, '\n').enumerate() {
+            if line == 4 || identities.insert(part) {
+                texts.push(Text {
+                    place: format!("names or message of commit {id}"),
+                    contents: part.to_owned(),
+                    parents: Vec::new(),
+                });
+            }
+        }
+    }
+    Ok(texts)
 }
 
 /// The files in which `merge` differs from every parent. The secrets of
@@ -442,6 +458,8 @@ impl Gitleaks<'_> {
                 places.push(text.place.clone());
             }
         }
+        // One tag or commit can hold secrets in several of its texts.
+        places.dedup();
         if places.is_empty() {
             Ok(())
         } else {
@@ -477,6 +495,8 @@ impl Gitleaks<'_> {
         let mut child = command
             .current_dir(self.root)
             .env("GIT_NO_REPLACE_OBJECTS", "1")
+            // Git prefers this to the `-U0` that gitleaks gives it.
+            .env_remove("GIT_DIFF_OPTS")
             // A configuration the caller uses elsewhere could have no rules.
             // gitleaks prefers the first variable to the second, and the
             // second to a `.gitleaks.toml` in the checkout.
