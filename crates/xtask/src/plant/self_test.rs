@@ -190,7 +190,7 @@ const CASES: [Case; 12] = [
         package: CRATE,
         test: "tests::eight_is_refused",
         verdict: "no result",
-        end: "the test ended its own process",
+        end: "the harness did not report its failure on one line",
     },
     Case {
         name: "its test returns an error",

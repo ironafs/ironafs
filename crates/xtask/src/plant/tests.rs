@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::Duration;
 
 use super::nextest::Ended;
 use super::record::Plant;
@@ -211,17 +211,14 @@ fn mutation_probe_not_applied_reports_no_result() {
 }
 
 /// Cargo builds a source again only if it is newer than the last build,
-/// whose time each scripted run takes from a file it writes. Halving the
-/// seconds compares them as a file system with two-second times would.
+/// whose time each scripted run takes from a file it writes. That file is
+/// dated an hour ahead, as if the clock had been set back since the build.
 #[test]
 fn probe_dates_each_written_text_past_every_earlier_build() {
     let tree = test_dir("plant-dates").unwrap();
     let (source, build) = (tree.join(FILE), tree.join("build"));
     write_file(&source, SOURCE).unwrap();
-    let kept = |path: &Path| {
-        let modified = fs::metadata(path).unwrap().modified().unwrap();
-        modified.duration_since(UNIX_EPOCH).unwrap().as_secs() / 2
-    };
+    let dated = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
     let mut newer = Vec::new();
     let mut script = [Run::Green, Run::Red, Run::Red, Run::Green].into_iter();
     probe(
@@ -229,9 +226,12 @@ fn probe_dates_each_written_text_past_every_earlier_build() {
         &[plant(1, "one", "ONE"), plant(2, "two", "TWO")],
         |tests| {
             if build.exists() {
-                newer.push(kept(&source) > kept(&build));
+                newer.push(dated(&source) > dated(&build));
             }
             write_file(&build, "").unwrap();
+            let file = fs::File::options().write(true).open(&build).unwrap();
+            file.set_modified(dated(&build) + Duration::from_hours(1))
+                .unwrap();
             Ok(script.next().unwrap().ended(tests))
         },
         &mut Vec::new(),

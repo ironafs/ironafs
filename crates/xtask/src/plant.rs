@@ -114,16 +114,16 @@ fn copy_working_files(root: &Path, tree: &Path) -> Result<(), Error> {
 
 /// Writes `text` to the copied file at `path` so that cargo builds it
 /// again. Cargo takes a source for unchanged unless it is newer than the
-/// last build, and a file system can keep times to the second, or to two.
-/// The file is therefore dated two seconds past its writing: later than
-/// every build before it, at that precision too.
+/// last build. The file is therefore dated a day past its writing: later
+/// than every build of the probe, also where a file system keeps times to
+/// two seconds or the clock is set back between two runs.
 fn write_for_rebuild(path: &Path, text: &str) -> Result<(), Error> {
     let dated = || {
         fs::write(path, text)?;
         // A second handle: Windows may set the time of the write only when
         // the first is closed.
         let file = fs::File::options().write(true).open(path)?;
-        file.set_modified(file.metadata()?.modified()? + Duration::from_secs(2))
+        file.set_modified(file.metadata()?.modified()? + Duration::from_hours(24))
     };
     dated().map_err(Error::path_io("write copied file", path))
 }

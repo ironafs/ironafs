@@ -83,8 +83,8 @@ To run the checks individually, use the following commands.
 - `cargo xtask plant`, if you added or changed a guard on class S or R
   code: first add the guard's planted defect to `tests/planted-defects.txt`.
   The command applies every recorded defect to a copy of your files and
-  fails unless each named test turns red. It builds once for each defect, so
-  the local batch runs only its `--self-test`.
+  fails unless each named test turns red. It runs the build and the
+  test again for each defect, so the local batch runs only its `--self-test`.
 
 ## AI-assisted contributions
 

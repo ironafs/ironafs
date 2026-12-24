@@ -11,7 +11,8 @@
 //! A test failed if the report says so, nextest did not stop it, and the
 //! harness's own line for it says `FAILED`. That line, which nextest
 //! prints beside the report, is missing when the test's process exited or
-//! crashed. How the test failed is not judged: a panic, a returned error
+//! crashed. A nextest profile whose `run-extra-args` make the harness split
+//! the line gives no result either. How the test failed is not judged: a panic, a returned error
 //! and an unmet `should_panic` count alike, wherever they arose. A test
 //! that prints the harness's line itself before it exits is taken for a
 //! failed one.
@@ -203,7 +204,7 @@ impl Ended {
         if lines.any(|line| reported.iter().any(|end| line.ends_with(end))) {
             Outcome::Failed
         } else {
-            Outcome::Unproven("the test ended its own process".to_owned())
+            Outcome::Unproven("the harness did not report its failure on one line".to_owned())
         }
     }
 }

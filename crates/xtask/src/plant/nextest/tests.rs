@@ -94,7 +94,7 @@ fn outcome_of_a_failure_the_harness_did_not_report_is_unproven() {
     ] {
         assert_eq!(
             judged(Some(100), RED, stderr),
-            unproven("the test ended its own process"),
+            unproven("the harness did not report its failure on one line"),
             "{stderr}"
         );
     }
