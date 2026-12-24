@@ -590,6 +590,8 @@ claim, its locks and its fence), V5's one lock for whatever records a gate,
 a stale mark, an overflow or an acknowledgement, and V10 (Q11's attributes
 and point 4's answers). `open_directory` on the dynamic root and
 `read_directory` on its handle need A6, V6 and V7 as well (5.6.3, point 6).
+The three operations that enter a cell (5.6.3, point 4, item 3) are behind
+the full gate, not this one.
 
 #### 5.6.1 Crossing, depth and cycles
 
@@ -666,22 +668,23 @@ and point 4's answers). `open_directory` on the dynamic root and
      single mount point repeats; a mount point that leads back into its
      own volume works for one crossing and is refused at the second.
 7. **The visited set** `[ADR 0004 L32.3: Working]`. On a surface where the
-   core resolves links itself (SMB, L32, point 2), each attempt of a request
-   (5.6.2, point 6) keeps one visited set for its whole resolution, every
-   link it expands included: the identity of every mount point the attempt
-   crossed, and the file id of every link the core resolved in it. A new
-   attempt starts with an empty set, since it walks the same path again; the
-   count of discoveries and the deadline stay the request's (5.6.2, point
-   11). The request is refused with the loop error when it would cross a
-   mount point already in the set, resolve a link already in the set, cross
-   more than `ns.mount.depth_max` mount points in all, or take more than
-   `ns.link.hops_max` link hops in all. A link whose text climbs with `..`
-   to a lower root does not empty the set, so links cannot re-cross mount
-   points to multiply work. Point 1's test on the node's own chain applies
-   to each crossing as well, and a link that leads into another cell meets
-   the admission of 5.6.2, point 3 there. On Linux and macOS the kernel
-   follows links, with its own hop limit (L32, point 3), and this point does
-   not apply.
+   core resolves links itself (SMB, L32, point 2), each attempt of a
+   request (5.6.2, point 6) keeps one visited set for its whole resolution,
+   every link it expands included: the identity of every mount point the
+   attempt crossed, and the cell index and file id of every link the core
+   resolved in it, since a file id names no cell and two cells can hold
+   links with equal file ids. A new attempt starts with an empty set, since
+   it walks the same path again; the count of discoveries and the deadline
+   stay the request's (5.6.2, point 11). The request is refused with the
+   loop error when it would cross a mount point already in the set, resolve
+   a link already in the set, cross more than `ns.mount.depth_max` mount
+   points in all, or take more than `ns.link.hops_max` link hops in all. A
+   link whose text climbs with `..` to a lower root does not empty the set,
+   so links cannot re-cross mount points to multiply work. Point 1's test
+   on the node's own chain applies to each crossing as well, and a link
+   that leads into another cell meets the admission of 5.6.2, point 3
+   there. On Linux and macOS the kernel follows links, with its own hop
+   limit (L32, point 3), and this point does not apply.
 8. **Ancestors stay in the node table** `[OWN]`, from C11, points 3 and 4.
    Every record names its parent node and its anchor (5.6.2, point 6). A
    record is not removed from the node table while another record names it
@@ -1293,9 +1296,10 @@ follows is the table, `[OWN]` where a row says so.
       refused by that rule first.
    2. The client answers these by itself, contacting no cell, for a
       refused cell as for any other: on the dynamic root, the lookup of a
-      name (point 3), get attributes, `access`, `rights`,
+      listed name (point 3, step 3), get attributes, `access`, `rights`,
       `open_directory` and the listing through its handle (point 6); on
-      an entry node, get attributes, `access` and `rights`.
+      an entry node, get attributes, `access` and `rights`. The lookup of
+      any other name is point 3's, which may refuse it or discover it.
    3. Three operations enter a cell through its entry node, and only they
       may be the first contact with it (L32, point 4; Q16): the lookup of a
       name in the entry; an `open` of a name in the entry that only opens
@@ -1646,8 +1650,8 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
    | `ProtectionMixed` | 5.6.2, point 3: a crossing, or a link the core resolves, from a cell into another, between a cell where the caller has a credential and one where it has none, in either direction | `SecurityFloor`, with the cause in the side channel |
    | `PathDepthExceeded` | 5.6.1, point 8: a node whose path would have more than `ns.path.depth_max` components | the loop error (Q6) |
    | `LocationUnauthenticated` | 5.6.2, point 10: a request under a credential, and no VL lookup with authentication available | `SecurityFloor` (C46, point 1: a permission error to applications, with the cause in the side channel) |
-   | `SysnameNoMatch` | 5.6.5, point 3, or an empty list | `not found` |
-   | `HomeCellUnset` | 5.6.5, point 7 | `not found` |
+   | `SysnameNoMatch` | 5.6.5, point 3, or an empty list; or step 1 of 5.6.3, point 3 | `not found` |
+   | `HomeCellUnset` | 5.6.5, point 7; or step 1 of 5.6.3, point 3 | `not found` |
 
    **Which error** `[OWN]`. `MountCycle` means that a mount point came
    twice; a link that came twice, or too many link hops, is
@@ -1893,8 +1897,10 @@ to remove what nothing holds (5.6.1, point 8).
 - **V13 discoveries are bounded.** Thirty-two nested mount points, each
   naming another cell that only discovery finds: a request that crosses them
   all starts at most 33 discoveries, the cell root's own included, and a
-  33rd crossing starts none (D2). On SMB, the caller having a credential in
-  none of the cells: 32 mount points and 32 links in turn, the links
+  33rd crossing starts none (D2). On SMB, later and with L1, if its own
+  limits let a request get that far (5.2, `ns.link.hops_max`; 5.6.2, point
+  11), the caller having a credential in none of the cells: 32 mount
+  points and 32 links in turn, the links
   through `/afs`, leading to at least 34 cells that have no configured
   servers and were not seen before, each discovery succeeding: the 34th
   is not started, and the request fails with `CellDiscoveryLimit`.
@@ -2204,7 +2210,8 @@ to remove what nothing holds (5.6.1, point 8).
 **The dynamic root (C12, L32, L34):**
 
 - **R1 no contact.** A listing of `/afs`, and lookup, get attributes and
-  access on `/afs/<cell>` and `/afs/.<cell>`, send no packet.
+  access with an empty mask on `/afs/<cell>` and `/afs/.<cell>`, send no
+  packet.
 - **R2 unresolved mount point.** Get attributes on `m1` before crossing
   returns a directory's synthesised attributes, with no target fetch and
   no VL lookup for `v1`; opening `m1` crosses it. After an authenticated
@@ -2325,6 +2332,8 @@ to remove what nothing holds (5.6.1, point 8).
   with `..` back to the cell root and re-crossing one mount point: the
   second crossing of a mount point already in the attempt's visited set
   is refused, and no attempt crosses more than 32 mount points in all. A
+  link in one cell that leads to a link with the same file id in another
+  cell, and from there to a file: both are resolved, and nothing repeats. A
   link whose text, not read before, leads through `m2` back to `m1`: the
   link is fetched, and the repeat is refused when it is found, before
   `m1`'s target is fetched again. A read that crosses `m` once is fenced
@@ -2347,7 +2356,7 @@ to remove what nothing holds (5.6.1, point 8).
   5.6 is lifted.
 - No crossing case passes against a real cell before Q1 and Q2 here, and
   Q8 of [vl-fs-read.md](vl-fs-read.md), are settled.
-- L1: the SMB specification.
+- L1 and V13's SMB run: the SMB specification.
 
 ## 11. Revisit if
 
