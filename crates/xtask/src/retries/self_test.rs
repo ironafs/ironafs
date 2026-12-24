@@ -3,14 +3,17 @@
 
 //! `check-retries --self-test`: a planted tree without retries passes, and
 //! the same tree fails with one retry planted in each place the check
-//! reads.
+//! reads. The command's exit status tells a pass, a violation and a check
+//! that could not run apart.
 
+use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::process::Stdio;
 
 use super::{CHECK, check};
-use crate::Error;
 use crate::fixture::{git, write_file};
+use crate::{Command, Error};
 
 // The planted spellings are written here again, and not taken from the
 // check, so that a misspelled name there is caught. Each is in two parts
@@ -151,6 +154,87 @@ fn cases() -> [Case; 12] {
     ]
 }
 
+/// One step on a planted repository: its name, a file and the text written
+/// to it (`None` removes it), and then the command's exit status and part
+/// of what it prints.
+type Exit = (
+    &'static str,
+    &'static str,
+    Option<String>,
+    i32,
+    &'static str,
+);
+
+/// The steps build on each other, from the clean tree.
+fn exits() -> [Exit; 5] {
+    let zero = format!("run: cargo nextest run {OPTION} 0\n");
+    [
+        (
+            "no retry",
+            WORKFLOW,
+            Some(zero.clone()),
+            0,
+            "check-retries: 6 files read; no violation",
+        ),
+        (
+            "a retry",
+            WORKFLOW,
+            Some(zero.replace('0', "1")),
+            1,
+            "xtask: check-retries found 1 violations:\n  .github/workflows/ci.yml:1: ",
+        ),
+        (
+            "a retry and a missing file",
+            PROFILES,
+            None,
+            1,
+            "xtask: check-retries found 2 violations:\n  .github/workflows/ci.yml:1: ",
+        ),
+        (
+            "a missing file alone",
+            WORKFLOW,
+            Some(zero),
+            2,
+            "xtask: check-retries verified nothing, for 1 reasons:\n  inspect source at ",
+        ),
+        (
+            "an index git cannot read",
+            ".git/index",
+            Some("no index".to_owned()),
+            2,
+            "xtask: check-retries verified nothing, for 1 reasons:\n  git ls-files failed with ",
+        ),
+    ]
+}
+
+/// Takes one step in the repository at `root`, and runs this executable's
+/// `check-retries` there, as a user would.
+///
+/// # Errors
+///
+/// Returns a self-test failure if the exit status or the text is another.
+fn exit_status(root: &Path, (name, file, text, status, says): &Exit) -> Result<(), Error> {
+    let path = root.join(file);
+    match text {
+        Some(text) => write_file(&path, text)?,
+        None => fs::remove_file(&path).map_err(Error::path_io("remove fixture file", &path))?,
+    }
+    let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
+    let output = Command::new(executable)
+        .arg(CHECK)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(Error::io("run xtask check-retries"))?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    if output.status.code() != Some(*status) || !text.contains(says) {
+        let found = vec![output.status.to_string(), text];
+        return Err(Error::self_test(CHECK, name, found));
+    }
+    Ok(())
+}
+
 /// Runs the self-test in the scratch directory `dir`.
 ///
 /// # Errors
@@ -183,21 +267,42 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         }
         report(format!("caught: {name}: {expected}"))?;
     }
+
+    let root = dir.join("exit");
+    plant(&clean, &root)?;
+    for exit in &exits() {
+        exit_status(&root, exit)?;
+        report(format!("passed: {}: exit status {}", exit.0, exit.3))?;
+    }
     report(format!(
         "{CHECK} --self-test: the clean tree passed and {} planted cases failed as planted",
         cases.len()
     ))
 }
 
-/// Writes one case's files to a new repository at `dir` and checks it.
-fn check_planted(files: &[(&str, String)], dir: &Path) -> Result<Vec<String>, Error> {
+/// Writes one case's files to a new repository at `dir`.
+fn plant(files: &[(&str, String)], dir: &Path) -> Result<(), Error> {
     for (path, text) in files {
         write_file(&dir.join(path), text)?;
     }
     git(dir, &["init", "-q"])?;
-    git(dir, &["add", "-f", "-A"])?;
+    git(dir, &["add", "-f", "-A"])
+}
+
+/// Plants one case at `dir` and returns what the check finds there.
+fn check_planted(files: &[(&str, String)], dir: &Path) -> Result<Vec<String>, Error> {
+    plant(files, dir)?;
     let root = dir
         .canonicalize()
         .map_err(Error::path_io("locate planted repository", dir))?;
-    Ok(check(&root)?.0)
+    match check(&root) {
+        Ok(_) => Ok(Vec::new()),
+        Err(
+            Error::Rules {
+                violations: found, ..
+            }
+            | Error::Unverified { reasons: found, .. },
+        ) => Ok(found),
+        Err(error) => Err(error),
+    }
 }

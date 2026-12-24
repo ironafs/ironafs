@@ -5,11 +5,10 @@
 //! files that are hard to read, and those the check cannot do without.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use super::self_test::{CONFIG_OPTION, OPTION, VARIABLE, refused};
-use super::{check, command_violations, include_violations, profile_violations};
+use super::{check, command_violations, include_violations, profile_violations, run_at};
 use crate::Error;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
 
@@ -193,7 +192,8 @@ fn include_violations_catch_an_include_and_an_unreadable_line() {
 }
 
 /// A new repository for one test, with an empty file in each place the
-/// check cannot do without.
+/// check cannot do without. Git ignores nothing there but what the test
+/// says, whatever the user's own settings ignore.
 fn repository(test: &str) -> PathBuf {
     let root = test_dir(test).unwrap().canonicalize().unwrap();
     for file in [
@@ -203,15 +203,17 @@ fn repository(test: &str) -> PathBuf {
     ] {
         write_file(&root.join(file), "").unwrap();
     }
-    git(&root, &["init", "-q"]).unwrap();
+    git(&root, &["init", "-q", "--template="]).unwrap();
+    git(&root, &["config", "core.excludesFile", ""]).unwrap();
     root
 }
 
-/// What the check refuses in the repository, whether or not it ended there.
+/// What the check refuses in the repository.
 #[track_caller]
 fn found(root: &Path) -> Vec<String> {
     match check(root) {
-        Ok((violations, _)) | Err(Error::Rules { violations, .. }) => violations,
+        Ok(_) => Vec::new(),
+        Err(Error::Rules { violations, .. }) => violations,
         Err(error) => panic!("{error}"),
     }
 }
@@ -329,25 +331,67 @@ fn check_refuses_a_nested_repository_named_cargo() {
     remove_dir(&root).unwrap();
 }
 
+/// Why the check verified nothing in the repository.
+#[track_caller]
+fn unverified(root: &Path) -> Vec<String> {
+    match check(root) {
+        Err(Error::Unverified { reasons, .. }) => reasons,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
-fn check_fails_without_a_place_it_must_read() {
+fn check_verifies_nothing_without_a_place_it_must_read() {
     let root = repository("retries-missing");
-    assert_eq!(check(&root).unwrap(), (Vec::new(), 3));
+    assert_eq!(check(&root).unwrap(), 3);
     for (file, expected) in [
         ("crates/xtask/src/check.rs", "crates/xtask: no file to read"),
         (".github/ci.yml", ".github: no file to read"),
     ] {
         fs::remove_file(root.join(file)).unwrap();
-        assert_eq!(found(&root), [expected]);
+        assert_eq!(unverified(&root), [expected]);
         write_file(&root.join(file), "").unwrap();
     }
+    remove_dir(&root).unwrap();
+}
+
+#[test]
+fn check_lists_an_unread_file_after_the_violations_of_the_others() {
+    let root = repository("retries-unread");
     let profiles = root.join(".config/nextest.toml");
     fs::remove_file(&profiles).unwrap();
-    let missing = check(&root);
+    let unread = format!("inspect source at {}: ", profiles.display());
+    let reasons = unverified(&root);
     assert!(
-        matches!(&missing, Err(Error::PathIo { path, source, .. })
-            if *path == profiles && source.kind() == io::ErrorKind::NotFound),
-        "{missing:?}"
+        matches!(reasons.as_slice(), [only] if only.starts_with(&unread)),
+        "{reasons:?}"
     );
+
+    write_file(&root.join(".github/ci.yml"), &format!("{OPTION} 1\n")).unwrap();
+    let found = found(&root);
+    assert!(
+        matches!(found.as_slice(), [retry, last]
+            if *retry == refused(".github/ci.yml", 1, " 1") && last.starts_with(&unread)),
+        "{found:?}"
+    );
+    remove_dir(&root).unwrap();
+}
+
+#[test]
+fn run_at_fails_with_status_1_if_only_the_report_cannot_be_written() {
+    let root = repository("retries-report");
+    let mut full: &mut [u8] = &mut [];
+    let error = run_at(&root, &mut full).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            Error::Io {
+                operation: "report check-retries",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 1);
     remove_dir(&root).unwrap();
 }

@@ -17,7 +17,8 @@
 //! Git lists these files: the tracked ones, and the untracked ones it does
 //! not ignore. The check reads each as it is in the working tree and
 //! refuses a symbolic link among them. A cargo configuration may not
-//! include another file.
+//! include another file. If a file cannot be read, the check has no result,
+//! unless the others already show a violation.
 //!
 //! The files are matched as text, comments included, so a harmless
 //! spelling can be refused; the message says what to write. The check
@@ -33,6 +34,7 @@ mod self_test;
 
 use std::fs;
 use std::io::Write;
+use std::iter;
 use std::path::Path;
 
 use crate::bans::Violation;
@@ -214,28 +216,52 @@ fn read(root: &Path, path: &str) -> Result<String, Error> {
 }
 
 /// Reads every place in the repository at `root`, a canonical path, that
-/// can set retries. Returns the violations and the number of files read.
+/// can set retries, and returns the number of files read.
 ///
 /// # Errors
 ///
-/// Returns an error if git cannot list the files, if one cannot be read
-/// (`read`), or if there is none under `.github/` or in the xtask package.
-fn check(root: &Path) -> Result<(Vec<String>, usize), Error> {
+/// Returns every violation, followed by the files that could not be read;
+/// [`Error::Unverified`] if there is only the latter, or no file under
+/// `.github/` or in the xtask package; or why git could not list the files.
+fn check(root: &Path) -> Result<usize, Error> {
     let (paths, _) = repository::working_paths(CHECK, root, is_input)?;
     for dir in [GITHUB, XTASK] {
         if !paths.iter().any(|path| within(path, dir)) {
-            return Err(Error::rule(CHECK, format!("{dir}: no file to read")));
+            return Err(Error::unverified(
+                CHECK,
+                &[format!("{dir}: no file to read")],
+            ));
         }
     }
-    let mut violations = profile_violations(&read(root, PROFILES)?);
-    for path in &paths {
-        let text = read(root, path)?;
-        if is_cargo_config(path) {
-            violations.extend(include_violations(path, &text));
+    let mut violations = Vec::new();
+    let mut unread = Vec::new();
+    for path in iter::once(PROFILES).chain(paths.iter().map(String::as_str)) {
+        match read(root, path) {
+            Ok(text) if path == PROFILES => violations.extend(profile_violations(&text)),
+            Ok(text) => {
+                if is_cargo_config(path) {
+                    violations.extend(include_violations(path, &text));
+                }
+                violations.extend(command_violations(path, &text));
+            }
+            Err(Error::Rules {
+                violations: refused,
+                ..
+            }) => violations.extend(refused),
+            Err(error) => unread.push(error.to_string()),
         }
-        violations.extend(command_violations(path, &text));
     }
-    Ok((violations, paths.len() + 1))
+    if !violations.is_empty() {
+        violations.extend(unread);
+        return Err(Error::Rules {
+            check: CHECK,
+            violations,
+        });
+    }
+    if !unread.is_empty() {
+        return Err(Error::unverified(CHECK, &unread));
+    }
+    Ok(paths.len() + 1)
 }
 
 /// Checks this repository, or with `self_test` proves on planted files that
@@ -243,23 +269,34 @@ fn check(root: &Path) -> Result<(Vec<String>, usize), Error> {
 ///
 /// # Errors
 ///
-/// Returns the violations found, or why the check could not run.
+/// As [`run_at`]; from the self-test, the case that failed.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    repository::with_scratch(CHECK, |root, scratch| {
-        if self_test {
-            return self_test::run(scratch, output);
-        }
-        let (violations, files) = check(root)?;
-        if !violations.is_empty() {
-            return Err(Error::Rules {
-                check: CHECK,
-                violations,
-            });
-        }
-        writeln!(
-            output,
-            "{CHECK}: {files} files read; no violation of the retry rule found"
-        )
-        .map_err(Error::io("report check-retries"))
-    })
+    if self_test {
+        return repository::with_scratch(CHECK, |_, scratch| self_test::run(scratch, output));
+    }
+    run_at(&repository::root().map_err(could_not_run)?, output)
+}
+
+/// Checks the repository at `root`, a canonical path, and reports a pass.
+///
+/// # Errors
+///
+/// Returns the violations found, [`Error::Unverified`] if the check could
+/// not run, or why the report of a pass could not be written.
+fn run_at(root: &Path, output: &mut impl Write) -> Result<(), Error> {
+    let files = check(root).map_err(could_not_run)?;
+    writeln!(
+        output,
+        "{CHECK}: {files} files read; no violation of the retry rule found"
+    )
+    .map_err(Error::io("report check-retries"))
+}
+
+/// `error` as the reason the check verified nothing, unless it says already
+/// what the check found.
+fn could_not_run(error: Error) -> Error {
+    match error {
+        Error::Rules { .. } | Error::Unverified { .. } => error,
+        other => Error::unverified(CHECK, &[other]),
+    }
 }
