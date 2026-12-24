@@ -4,26 +4,32 @@
 //! No test is ever retried (coding standards rule 15).
 //!
 //! nextest takes a retry count from a profile, a per-test override, its
-//! command line and an environment variable. The check reads each place in
-//! the repository that holds one:
+//! command line and an environment variable. The check reads:
 //!
-//! - `.config/nextest.toml`, whose `retries` keys may only say `retries = 0`;
-//! - every file under `.github/`, every cargo configuration file, and
-//!   xtask's own source, since `cargo xtask check` runs nextest. There the
-//!   command-line option must be followed by 0, and the environment
-//!   variable may not be named at all.
+//! - `.config/nextest.toml`, whose `retries` keys may only say
+//!   `retries = 0`, each on a line of its own;
+//! - every file under `.github/`, the cargo configuration files in the
+//!   repository, and xtask's own source, since `cargo xtask check` runs
+//!   nextest. There the retry option must have 0 after it in one of a few
+//!   exact forms (`zero_follows`), and the options and variables that name
+//!   another nextest configuration, or set retries, may not appear.
 //!
-//! Commands are matched as text, comments included, so the check does not
-//! depend on how YAML, TOML, a shell or Rust reads them. It cannot see a
-//! name that a command puts together from parts or spells with escapes.
+//! A cargo configuration may not include another file, and nothing under
+//! `.github/` may be a symbolic link, since neither would be read.
+//!
+//! These files are matched as text, comments included, so a harmless
+//! spelling can be refused; the message says what to write. The check
+//! cannot see a name that a command puts together from parts or spells
+//! with escapes, or a file outside those places that a command runs.
 
 mod self_test;
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 
-use crate::bans::cargo_env::{Token, keys, tokens};
+use crate::bans::Violation;
+use crate::bans::cargo_env::{self, Token, keys, tokens};
 use crate::{Error, metadata, pure, rust_source};
 
 #[cfg(test)]
@@ -37,16 +43,24 @@ const PROFILES: &str = ".config/nextest.toml";
 const GITHUB: &str = ".github";
 const XTASK: &str = "crates/xtask/src";
 
-/// nextest's option and variable, each in two parts because the check
-/// reads this file too.
+/// nextest's retry option, and the variables and options that set retries
+/// or name another configuration, each in two parts because the check reads
+/// this file too.
 const OPTION: &str = concat!("--", "retries");
-const VARIABLE: &str = concat!("NEXTEST_", "RETRIES");
+const REFUSED: [&str; 4] = [
+    concat!("NEXTEST_", "RETRIES"),
+    concat!("NEXTEST_", "CONFIG_FILE"),
+    concat!("--", "config-file"),
+    concat!("--", "tool-config-file"),
+];
 
 /// Each line of a nextest configuration that names a `retries` key and is
 /// not `retries = 0`, whichever table holds it: a table header or a dotted
 /// key is a retry policy. A line the reader cannot decode is refused, as it
 /// could hold such a key.
 fn profile_violations(text: &str) -> Vec<String> {
+    // TOML skips a leading byte order mark; so does this.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut found = Vec::new();
     for (line, number) in text.lines().zip(1..) {
         let Some(tokens) = tokens(line) else {
@@ -61,7 +75,7 @@ fn profile_violations(text: &str) -> Vec<String> {
         );
         if keys(&tokens).contains(&"retries") && !plain_zero {
             found.push(format!(
-                "{PROFILES}:{number}: expected `retries = 0`, found `{}`",
+                "{PROFILES}:{number}: expected `retries = 0` on its own line, found `{}`",
                 line.trim()
             ));
         }
@@ -69,35 +83,71 @@ fn profile_violations(text: &str) -> Vec<String> {
     found
 }
 
-/// Each use of nextest's option with anything but 0 after it, and each
-/// mention of its variable, in the text of `file`. White space, `=`, `,`
-/// and quotes may stand between the option and its value, so a shell word,
-/// a TOML array and Rust arguments all read alike.
+/// Whether `rest`, the text after the retry option, gives it 0 in one of
+/// the accepted forms: a space or `=` and the value, the next string of a
+/// list, or the next `.arg`. A quote after the 0 does not end a shell word,
+/// so what follows it must.
+fn zero_follows(rest: &str) -> bool {
+    let next_string = |separator, open| {
+        rest.strip_prefix(separator)
+            .and_then(|next: &str| next.trim_ascii_start().strip_prefix(open))
+    };
+    rest.strip_prefix([' ', '='])
+        .or_else(|| next_string("\",", "\""))
+        .or_else(|| next_string("\")", ".arg(\""))
+        .and_then(|value| value.strip_prefix('0'))
+        .map(|after| after.strip_prefix('"').unwrap_or(after))
+        .is_some_and(|after| {
+            after.is_empty()
+                || after.starts_with(|c: char| c.is_ascii_whitespace() || ",])".contains(c))
+        })
+}
+
+/// Each use of the retry option in the text of `file` that is not one of
+/// the accepted forms of 0, and each mention, in any case, of a name in
+/// `REFUSED`: Windows ignores the case of a variable's name.
 fn command_violations(file: &str, text: &str) -> Vec<String> {
     let line_at = |at: usize| text.bytes().take(at).filter(|&byte| byte == b'\n').count() + 1;
     let mut found = Vec::new();
     for (at, _) in text.match_indices(OPTION) {
-        let value = text
-            .get(at + OPTION.len()..)
-            .unwrap_or_default()
-            .trim_start_matches(|c: char| c.is_whitespace() || "=,\"'".contains(c))
-            .split(|c: char| c.is_whitespace() || "\"'`,;)]".contains(c))
-            .next()
-            .unwrap_or_default();
-        if value != "0" {
+        let rest = text.get(at + OPTION.len()..).unwrap_or_default();
+        if !zero_follows(rest) {
             found.push(format!(
-                "{file}:{}: expected `{OPTION} 0`, found the value `{value}`",
+                "{file}:{}: write `{OPTION} 0` with a space after it, or `\"{OPTION}\", \"0\"` \
+                 in a list; found `{OPTION}{}`",
+                line_at(at),
+                rest.lines().next().unwrap_or_default()
+            ));
+        }
+    }
+    let upper = text.to_ascii_uppercase();
+    for name in REFUSED {
+        for (at, _) in upper.match_indices(&name.to_ascii_uppercase()) {
+            found.push(format!(
+                "{file}:{}: names {name}, which can set retries past this check",
                 line_at(at)
             ));
         }
     }
-    for (at, _) in text.match_indices(VARIABLE) {
-        found.push(format!(
-            "{file}:{}: names {VARIABLE}, which overrides every profile",
-            line_at(at)
-        ));
-    }
     found
+}
+
+/// Each line of a cargo configuration that includes another file, or that
+/// cannot be read and so could.
+fn include_violations(file: &str, text: &str) -> Vec<String> {
+    cargo_env::violations(text)
+        .into_iter()
+        .filter_map(|violation| match violation {
+            Violation::CargoInclude { line } => Some(format!(
+                "{file}:{line}: includes another cargo configuration, which this check does not \
+                 read"
+            )),
+            Violation::Unreadable { line, .. } => Some(format!(
+                "{file}:{line}: cannot read this line, so it could include another configuration"
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Reads every place under `root` that can set retries. Returns the
@@ -107,22 +157,41 @@ fn command_violations(file: &str, text: &str) -> Vec<String> {
 ///
 /// Returns an error if a file or directory is missing or cannot be read.
 fn check(root: &Path, target_dir: &Path) -> Result<(Vec<String>, usize), Error> {
-    let read = |file: &Path| fs::read_to_string(file).map_err(Error::path_io("read file", file));
+    // Every name looked for is ASCII, so a file that is not UTF-8 is still
+    // searched.
+    let read = |file: &Path| {
+        fs::read(file)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .map_err(Error::path_io("read file", file))
+    };
+    let shown = |file: &Path| {
+        file.strip_prefix(root)
+            .unwrap_or(file)
+            .to_string_lossy()
+            .replace(MAIN_SEPARATOR, "/")
+    };
     let mut violations = profile_violations(&read(&root.join(PROFILES))?);
-    // A symbolic link is read as the file it names.
     let (mut files, links) = pure::package_files(&root.join(GITHUB), target_dir)?;
-    files.extend(links);
-    files.extend(pure::config_files(root, target_dir)?);
+    violations.extend(links.iter().map(|link| {
+        format!(
+            "{}: a symbolic link, which this check does not follow",
+            shown(link)
+        )
+    }));
+    let configs = pure::config_files(root, target_dir)?;
+    for file in &configs {
+        violations.extend(include_violations(&shown(file), &read(file)?));
+    }
+    files.extend(configs);
     rust_source::files(&root.join(XTASK), &|_| false, &mut files)?;
     for file in &files {
-        let shown = file.strip_prefix(root).unwrap_or(file).display();
-        violations.extend(command_violations(&shown.to_string(), &read(file)?));
+        violations.extend(command_violations(&shown(file), &read(file)?));
     }
     Ok((violations, files.len() + 1))
 }
 
 /// Checks this repository, or with `self_test` proves on planted files that
-/// each way to set a retry is caught.
+/// a retry in each place read is caught.
 ///
 /// # Errors
 ///
@@ -141,7 +210,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     }
     writeln!(
         output,
-        "{CHECK}: {files} files read; no profile, override, command or environment retries a test"
+        "{CHECK}: {files} files read; every retry setting found in them is 0"
     )
     .map_err(Error::io("report check-retries"))
 }

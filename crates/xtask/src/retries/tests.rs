@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The spellings of a retry in nextest's configuration and in commands, and
-//! the files the check cannot do without.
+//! The spellings of a retry in nextest's configuration and in commands, the
+//! files that are hard to read, and those the check cannot do without.
 
+use std::fs;
 use std::io;
+use std::path::Path;
 
-use super::{OPTION, PROFILES, VARIABLE, XTASK, check, command_violations, profile_violations};
+use super::self_test::{CONFIG_OPTION, OPTION, VARIABLE, refused};
+use super::{check, command_violations, include_violations, profile_violations};
 use crate::Error;
 use crate::fixture::{remove_dir, test_dir, write_file};
 
@@ -21,11 +24,13 @@ fn retries_check_fails_on_nonzero_retries() {
         "retries.count = 1",
         "[profile.ci.retries]",
         "profile.ci = { retries = 1 }",
+        "profile.default.retries = 0",
+        "retries = +0",
     ] {
         assert_eq!(
             profile_violations(&format!("# profiles\n  {line}\n")),
             [format!(
-                "{PROFILES}:2: expected `retries = 0`, found `{line}`"
+                ".config/nextest.toml:2: expected `retries = 0` on its own line, found `{line}`"
             )],
             "{line}"
         );
@@ -39,55 +44,37 @@ fn profile_violations_pass_zero_and_retries_outside_a_key() {
 }
 
 #[test]
+fn profile_violations_skip_a_leading_byte_order_mark() {
+    assert_eq!(
+        profile_violations("\u{feff}[profile.default.retries]\ncount = 1\n"),
+        [
+            ".config/nextest.toml:1: expected `retries = 0` on its own line, \
+          found `[profile.default.retries]`"
+        ]
+    );
+    assert_eq!(profile_violations("\u{feff}retries = 0\n"), [] as [&str; 0]);
+}
+
+#[test]
 fn profile_violations_refuse_a_line_they_cannot_read() {
     assert_eq!(
         profile_violations("filter = '''\n"),
-        [format!(
-            "{PROFILES}:1: cannot read this line, so it could set retries"
-        )]
+        [".config/nextest.toml:1: cannot read this line, so it could set retries"]
     );
 }
 
 #[test]
-fn command_violations_catch_each_nonzero_value_on_its_line() {
-    for (written, value) in [
-        (" 1", "1"),
-        ("=2", "2"),
-        (" \"3\"", "3"),
-        ("\", \"4\"", "4"),
-        (" 01", "01"),
-        (" $COUNT", "$COUNT"),
-        (" \\\n 1", "\\"),
-        ("", ""),
-    ] {
-        assert_eq!(
-            command_violations("f", &format!("a\nb {OPTION}{written}")),
-            [format!(
-                "f:2: expected `{OPTION} 0`, found the value `{value}`"
-            )],
-            "{written:?}"
-        );
-    }
-}
-
-#[test]
-fn command_violations_catch_every_mention_of_the_variable() {
-    let expected = |line| format!("f:{line}: names {VARIABLE}, which overrides every profile");
-    assert_eq!(
-        command_violations("f", &format!("{VARIABLE}=1 x\n  {VARIABLE}: 0\n")),
-        [expected(1), expected(2)]
-    );
-}
-
-#[test]
-fn command_violations_pass_zero_in_each_command_syntax() {
+fn command_violations_pass_only_the_accepted_forms_of_zero() {
     for written in [
         " 0 --locked",
-        "=0",
-        " '0'",
+        " 0\n",
+        " 0",
+        "=0 x",
+        "=0\", \"x\"]",
         "\", \"0\"]",
         "\",\n    \"0\",",
-        " 0`",
+        "\").arg(\"0\")",
+        "\")\n    .arg(\"0\")",
     ] {
         assert_eq!(
             command_violations("f", &format!("{OPTION}{written}")),
@@ -98,12 +85,124 @@ fn command_violations_pass_zero_in_each_command_syntax() {
 }
 
 #[test]
+fn command_violations_refuse_every_other_value() {
+    for written in [
+        "",
+        " 1",
+        "=2",
+        " 01",
+        " 0\"1\"",
+        " 0'1'",
+        " 0\\",
+        " 0$COUNT",
+        " 0`echo 1`",
+        " 0>log 1",
+        " 0\u{a0}1",
+        " \"0\"",
+        " '0'",
+        "  0",
+        " \\",
+        " $COUNT",
+        "\", \"1\"]",
+        "\", \"0\\u{31}\"]",
+        "\", // none",
+        "\").arg(\"1\")",
+        "\").arg(count)",
+    ] {
+        assert_eq!(
+            command_violations("f", &format!("a\nb {OPTION}{written}")),
+            [refused("f", 2, written)],
+            "{written:?}"
+        );
+    }
+}
+
+#[test]
+fn command_violations_catch_every_name_that_can_set_retries() {
+    for name in [
+        VARIABLE,
+        concat!("nextest_", "retries"),
+        concat!("NEXTEST_CONFIG", "_FILE"),
+        concat!("Nextest_Config", "_File"),
+        CONFIG_OPTION,
+        concat!("--tool-config", "-file"),
+    ] {
+        let found = command_violations("f", &format!("a\n  {name}: 0\n"));
+        assert!(
+            matches!(found.as_slice(), [only] if only.starts_with("f:2: names ")),
+            "{name}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn include_violations_catch_an_include_and_an_unreadable_line() {
+    assert_eq!(
+        include_violations(
+            "f",
+            "\u{feff}\"in\\u0063lude\" = [\"a\"]\n[env]\nCLIPPY_CONF_DIR = \"x\"\nt = \"\"\"\n"
+        ),
+        [
+            "f:1: includes another cargo configuration, which this check does not read",
+            "f:4: cannot read this line, so it could include another configuration",
+        ]
+    );
+}
+
+#[test]
+fn check_searches_a_file_that_is_not_utf8() {
+    let root = test_dir("retries-bytes").unwrap();
+    for file in [".config/nextest.toml", "crates/xtask/src/check.rs"] {
+        write_file(&root.join(file), "").unwrap();
+    }
+    let binary = root.join(".github/logo.png");
+    write_file(&binary, "").unwrap();
+    fs::write(&binary, b"\x89PNG\xff\n").unwrap();
+    let found = |root: &Path| check(root, &root.join("target")).unwrap().0;
+    assert_eq!(found(&root), [] as [&str; 0]);
+
+    let mut text = b"\xff\n".to_vec();
+    text.extend(format!("{OPTION} 1").bytes());
+    fs::write(&binary, text).unwrap();
+    assert_eq!(found(&root), [refused(".github/logo.png", 2, " 1")]);
+    remove_dir(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn check_refuses_links_in_github_and_reads_through_a_linked_cargo_directory() {
+    use std::os::unix::fs::symlink;
+
+    let root = test_dir("retries-links").unwrap();
+    for (file, text) in [
+        (".config/nextest.toml", String::new()),
+        ("crates/xtask/src/check.rs", String::new()),
+        (".github/ci.yml", String::new()),
+        ("tools/cargo/config.toml", format!("a = \"{OPTION} 1\"\n")),
+    ] {
+        write_file(&root.join(file), &text).unwrap();
+    }
+    symlink("../tools", root.join(".github/dir")).unwrap();
+    symlink("../tools/cargo/config.toml", root.join(".github/file")).unwrap();
+    symlink("tools/cargo", root.join(".cargo")).unwrap();
+    assert_eq!(
+        check(&root, &root.join("target")).unwrap().0,
+        [
+            ".github/dir: a symbolic link, which this check does not follow".to_owned(),
+            ".github/file: a symbolic link, which this check does not follow".to_owned(),
+            refused(".cargo/config.toml", 1, " 1\""),
+        ]
+    );
+    remove_dir(&root).unwrap();
+}
+
+#[test]
 fn check_fails_without_a_place_it_must_read() {
     let root = test_dir("retries-missing").unwrap();
     for (missing, next) in [
-        (PROFILES, PROFILES),
+        (".config/nextest.toml", ".config/nextest.toml"),
         (".github", ".github/ci.yml"),
-        (XTASK, "crates/xtask/src/check.rs"),
+        ("crates/xtask/src", "crates/xtask/src/check.rs"),
     ] {
         let found = check(&root, &root.join("target"));
         assert!(

@@ -434,7 +434,8 @@ pub(crate) fn toolchain_targets(text: &str) -> Result<Vec<String>, Error> {
 }
 
 /// Every cargo configuration file under `root`: `config` or `config.toml`
-/// in a `.cargo` directory. The target directory, `.git` and nested
+/// in a `.cargo` directory, which may be a symbolic link, since cargo
+/// follows it. No other link to a directory is entered. The target directory, `.git` and nested
 /// checkouts (a directory holding its own `.git`) are not entered; cargo
 /// reads a nested checkout's configuration only when run inside it.
 ///
@@ -462,6 +463,13 @@ pub(crate) fn config_files(root: &Path, target_dir: &Path) -> Result<Vec<PathBuf
                 if name != ".git" && path != target_dir && !nested_checkout {
                     pending.push(path);
                 }
+            } else if name == ".cargo" {
+                found.extend(
+                    ["config", "config.toml"]
+                        .map(|name| path.join(name))
+                        .into_iter()
+                        .filter(|file| file.symlink_metadata().is_ok()),
+                );
             } else if (name == "config" || name == "config.toml")
                 && dir.file_name().is_some_and(|parent| parent == ".cargo")
             {

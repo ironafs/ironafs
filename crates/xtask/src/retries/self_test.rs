@@ -8,83 +8,121 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::{CHECK, GITHUB, OPTION, PROFILES, VARIABLE, XTASK, check};
+use super::{CHECK, check};
 use crate::Error;
 use crate::fixture::{self, write_file};
 
+// The planted spellings are written here again, and not taken from the
+// check, so that a misspelled name there is caught. Each is in two parts
+// because the check reads this file too.
+pub(super) const OPTION: &str = concat!("--ret", "ries");
+pub(super) const VARIABLE: &str = concat!("NEXTEST_RET", "RIES");
+pub(super) const CONFIG_OPTION: &str = concat!("--config", "-file");
+
+const PROFILES: &str = ".config/nextest.toml";
+const WORKFLOW: &str = ".github/workflows/ci.yml";
 const CARGO: &str = ".cargo/config.toml";
+const SOURCE: &str = "crates/xtask/src/check.rs";
+
+/// The violation for the option with `rest` after it on its line.
+pub(super) fn refused(file: &str, line: usize, rest: &str) -> String {
+    format!(
+        "{file}:{line}: write `{OPTION} 0` with a space after it, or `\"{OPTION}\", \"0\"` in a \
+         list; found `{OPTION}{rest}`"
+    )
+}
 
 /// The planted files, each a path and its text, that set no retry.
-fn clean() -> [(String, String); 4] {
+fn clean() -> [(&'static str, String); 4] {
     [
         (
-            PROFILES.to_owned(),
-            "[profile.default]\nretries = 0\n\n[[profile.ci.overrides]]\nretries = 0\n".to_owned(),
+            PROFILES,
+            "[profile.default]\nretries = 0\n\n[[profile.ci.overrides]]\nfilter = \"all()\"\n\
+             retries = 0\n"
+                .to_owned(),
         ),
         (
-            format!("{GITHUB}/workflows/ci.yml"),
+            WORKFLOW,
             format!("run: cargo nextest run {OPTION} 0 --locked\n"),
         ),
         (
-            CARGO.to_owned(),
+            CARGO,
             format!("[alias]\nt = [\"nextest\", \"run\", \"{OPTION}\", \"0\"]\n"),
         ),
-        (
-            format!("{XTASK}/check.rs"),
-            format!("[\n    \"{OPTION}\",\n    \"0\",\n]\n"),
-        ),
+        (SOURCE, format!("[\n    \"{OPTION}\",\n    \"0\",\n]\n")),
     ]
 }
 
 /// A planted case: its name, the file changed, the text replaced there and
 /// its replacement, and the one violation expected.
-type Case = (&'static str, String, &'static str, String, String);
+type Case = (&'static str, &'static str, &'static str, String, String);
 
-fn cases() -> [Case; 6] {
-    let workflow = format!("{GITHUB}/workflows/ci.yml");
-    let source = format!("{XTASK}/check.rs");
+fn cases() -> [Case; 9] {
     [
         (
             "a profile with retries = 1",
-            PROFILES.to_owned(),
+            PROFILES,
             "[profile.default]\nretries = 0",
             "[profile.default]\nretries = 1".to_owned(),
-            format!("{PROFILES}:2: expected `retries = 0`, found `retries = 1`"),
+            format!("{PROFILES}:2: expected `retries = 0` on its own line, found `retries = 1`"),
         ),
         (
             "a per-test override with retries = 2",
-            PROFILES.to_owned(),
-            "overrides]]\nretries = 0",
-            "overrides]]\nretries = 2".to_owned(),
-            format!("{PROFILES}:5: expected `retries = 0`, found `retries = 2`"),
+            PROFILES,
+            "\"all()\"\nretries = 0",
+            "\"all()\"\nretries = 2".to_owned(),
+            format!("{PROFILES}:6: expected `retries = 0` on its own line, found `retries = 2`"),
         ),
         (
             "a workflow command with one retry",
-            workflow.clone(),
+            WORKFLOW,
             " 0 ",
             " 1 ".to_owned(),
-            format!("{workflow}:1: expected `{OPTION} 0`, found the value `1`"),
+            refused(WORKFLOW, 1, " 1 --locked"),
         ),
         (
             "a workflow environment that sets the variable",
-            workflow.clone(),
+            WORKFLOW,
             "run: ",
             format!("env:\n  {VARIABLE}: 1\nrun: "),
-            format!("{workflow}:2: names {VARIABLE}, which overrides every profile"),
+            format!("{WORKFLOW}:2: names {VARIABLE}, which can set retries past this check"),
+        ),
+        (
+            "the variable in lower case",
+            WORKFLOW,
+            "run: ",
+            format!("env:\n  {}: 1\nrun: ", VARIABLE.to_ascii_lowercase()),
+            format!("{WORKFLOW}:2: names {VARIABLE}, which can set retries past this check"),
+        ),
+        (
+            "a workflow command with another nextest configuration",
+            WORKFLOW,
+            " --locked",
+            format!(" {CONFIG_OPTION} x.toml"),
+            format!("{WORKFLOW}:1: names {CONFIG_OPTION}, which can set retries past this check"),
         ),
         (
             "a cargo alias with one retry",
-            CARGO.to_owned(),
+            CARGO,
             "\"0\"",
             "\"1\"".to_owned(),
-            format!("{CARGO}:2: expected `{OPTION} 0`, found the value `1`"),
+            refused(CARGO, 2, "\", \"1\"]"),
+        ),
+        (
+            "a cargo configuration that includes another",
+            CARGO,
+            "[alias]",
+            "include = \"x.toml\"\n[alias]".to_owned(),
+            format!(
+                "{CARGO}:1: includes another cargo configuration, which this check does not read"
+            ),
         ),
         (
             "an xtask command with one retry",
-            source.clone(),
+            SOURCE,
             "\"0\"",
             "\"1\"".to_owned(),
-            format!("{source}:2: expected `{OPTION} 0`, found the value `1`"),
+            refused(SOURCE, 2, "\","),
         ),
     ]
 }
@@ -132,7 +170,7 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
 }
 
 /// Writes one case's files under `dir` and runs the check there.
-fn check_planted(files: &[(String, String)], dir: &Path) -> Result<Vec<String>, Error> {
+fn check_planted(files: &[(&str, String)], dir: &Path) -> Result<Vec<String>, Error> {
     for (path, text) in files {
         write_file(&dir.join(path), text)?;
     }

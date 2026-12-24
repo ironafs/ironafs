@@ -223,12 +223,24 @@ number and is marked retired; new rules are appended.
       - No test is ever retried: a retry that passes hides a determinism
         bug. Acceptance runs pass `--retries 0` explicitly, because a
         command-line option or environment variable overrides the profile.
-      - `cargo xtask check-retries` fails on any profile or per-test
-        override in `.config/nextest.toml` that sets `retries` to anything
-        but 0, and on any command under `.github/`, in a cargo
-        configuration file or in `xtask` that passes `--retries` with
-        anything but 0 or names the environment variable. It reads text,
-        so it does not see a name a command assembles from parts.
+      - `cargo xtask check-retries` checks the places in the repository that
+        CI and `cargo xtask check` take retries from:
+        - In `.config/nextest.toml`, a `retries` key may only say
+          `retries = 0`, on its own line.
+        - Every file under `.github/`, each `.cargo/config` and
+          `.cargo/config.toml` in the repository, and xtask's source are
+          read as text, comments included. `--retries` must have 0 after
+          it, as `--retries 0` or `--retries=0` with the value ending
+          there (write a space or a line end), as `"--retries", "0"` in a
+          list, or as `.arg("--retries").arg("0")`. A quoted or escaped 0
+          in a shell command is refused.
+        - Those files may not name `NEXTEST_RETRIES`, or select another
+          nextest configuration with `--config-file`, `--tool-config-file`
+          or `NEXTEST_CONFIG_FILE`. A cargo configuration may not include
+          another, and nothing under `.github/` may be a symbolic link.
+        - It does not see a name that is assembled from parts or spelled
+          with escapes, a script elsewhere that a command runs, or settings
+          outside the repository.
       - Nextest terminates a test that runs too long, so a deadlock fails
         instead of hanging (`.config/nextest.toml`).
       - A timeout override cites the measured times it rests on. Heavy
