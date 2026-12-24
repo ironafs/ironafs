@@ -15,7 +15,8 @@
 //!   pause generation and the comparison of the six values are one step,
 //!   in that order (callback specification, 5.6, point 2), that no other
 //!   caller can come between. The lock is a leaf in C39, point 4's order:
-//!   taken after any other lock the caller holds, held for one operation,
+//!   taken after any other lock the caller holds, the one lock under which
+//!   a reply is last compared and claimed included, held for one operation,
 //!   and no lock is taken while it is held. A break or an epoch change is
 //!   recorded under it before the caller queues any event (C16, point 1),
 //!   so every later check sees it.
@@ -23,7 +24,11 @@
 //!   which the table itself loads, sequentially consistent, after the clock
 //!   comparison (Rx specification, 5.12, point 5); the caller hands it the
 //!   atomic in [`Server`], never a value sampled earlier. The suspect epoch
-//!   comes from the callback state record, in [`Server`] too.
+//!   is the callback state record's: the caller reads it for each recording
+//!   and each check while it holds this table's lock, the lock an advance
+//!   writes it under (callback specification, 5.6, point 1), and hands it
+//!   over in [`Server`]. The table cannot see when it was read, so nothing
+//!   but the caller enforces that.
 //! - **Records.** A context holds an object's counter from the first fence
 //!   tuple it records for the object, and its volume's likewise. A break
 //!   raises the counter in every context that holds it, and creates
@@ -37,30 +42,38 @@
 //! - **The local volume epoch** is a copy, in the context's volume record,
 //!   of the epoch of the context's evidence record for the volume. The
 //!   incarnation code writes it with [`FenceTable::set_volume_epoch`] in the
-//!   same step, under the volume's lock, in which it sets or changes the
-//!   evidence record's epoch (incarnation specification, 5.6, points 1 and
+//!   same step, under the volume's lock, in which it sets, confirms or
+//!   changes the evidence record's epoch (incarnation specification, 5.6, points 1 and
 //!   3), taking this table's lock inside the volume's. A copy, rather than
 //!   an atomic per volume read outside the lock, keeps the six values one
 //!   locked read, inside the table's fixed memory. A volume record evicted
 //!   loses the copy: tuples recorded under it fail.
 //! - **A tuple recorded with no epoch** fails its check, except at the
-//!   install whose own observation wrote the epoch: there the incarnation
-//!   code calls [`FenceTable::adopt_volume_epoch`], which takes the epoch
-//!   into the tuple only if the table can show that no copy existed for
-//!   that context and volume at any time up to now. A copy is only ever
-//!   lost by eviction, so the table latches when it first evicts a record
-//!   holding one, and from then on refuses every adoption; until then, a
-//!   tuple with no epoch whose volume record is unbroken since it was
-//!   recorded proves that the context had no copy, so no evidence epoch,
-//!   before the fetch was sent, and an epoch written since by anything but
-//!   this reply's own observation would have needed ambiguity, which raises
-//!   the volume's counter (its 5.6, point 3, step 2). A refused adoption
-//!   fails the fence, and the fetch is retried within C16, point 2's bound;
-//!   the retry records the epoch this reply's observation wrote. The cost,
-//!   once the latch is set, is a refetch whenever a fetch is sent while
-//!   its context holds no copy for the volume: on its first fetch of the
-//!   volume, and again each time its copy is evicted, even between an
-//!   attempt and its retry, within C16, point 2's bound on retries.
+//!   install whose own observation wrote or confirmed the epoch: there the
+//!   incarnation code calls [`FenceTable::adopt_volume_epoch`] with that
+//!   epoch, in the step that wrote it. The table takes it into the tuple
+//!   only if it is still the volume record's epoch, and only if the table
+//!   can show that no copy existed for that context and volume when the
+//!   tuple was recorded. A copy is only ever lost by eviction, so the table
+//!   latches when it first evicts a record holding one, and from then on
+//!   refuses every adoption. Until then, a tuple with no epoch whose volume
+//!   record is unbroken since it was recorded proves that the context had
+//!   no copy, so no evidence epoch, before the fetch was sent, and that no
+//!   ambiguity, which raises the volume's counter (its 5.6, point 3, step
+//!   2), came since. An epoch can be written with neither (a new evidence
+//!   record after one was evicted), so only the comparison with the epoch
+//!   this install wrote tells another observation's epoch from its own. A
+//!   refused adoption fails the fence, and the fetch is retried within C16,
+//!   point 2's bound; the retry records the epoch this reply's observation
+//!   wrote. The cost, once the latch is set, is a refetch whenever a fetch
+//!   is sent while its context holds no copy for the volume: on its first
+//!   fetch of the volume, and again each time its copy is evicted, even
+//!   between an attempt and its retry, within C16, point 2's bound on
+//!   retries.
+//! - **A reply that is never cached** adopts nothing. Its check may report
+//!   the local volume epoch as changed and still let it through:
+//!   [`Suspicion::is_clear_uncached`] is the rule, and the caller, who knows
+//!   whether the reply is kept, chooses it.
 //! - **Memory, fixed by construction** (coding standards, rule 3). The
 //!   table reserves, once, in [`FenceTable::new`], one slab of records and
 //!   two sorted indexes, each with room for [`FenceTable::capacity`]
@@ -392,19 +405,22 @@ impl<W: ClockWatch> FenceTable<W> {
         self.make(Slot::Volume(key), Some(epoch)).map(|_| ())
     }
 
-    /// Takes `context`'s current local volume epoch for `file`'s volume into
-    /// `ticket`, a tuple recorded with none, at the install whose own
-    /// observation wrote that epoch (see the module's documentation).
-    /// Returns whether it did: only if no epoch copy has ever been evicted
-    /// from the table, the ticket has no epoch, the volume record has the
-    /// ticket's counter value (it has existed, unbroken, since the ticket
-    /// was recorded), and it has an epoch. Otherwise the ticket is
-    /// unchanged and fails its check.
+    /// Takes `wrote`, the local volume epoch that the installing reply's own
+    /// observation wrote or confirmed for `context` and `file`'s volume,
+    /// into `ticket`, a tuple recorded with none (see the module's
+    /// documentation). Returns whether it did: only if no epoch copy has
+    /// ever been evicted from the table, the table is not exhausted, the
+    /// ticket has no epoch, the volume record has the ticket's counter value
+    /// (it has existed, unbroken, since the ticket was recorded), and the
+    /// record's epoch is `wrote`, so an epoch that another observation wrote
+    /// is never adopted. Otherwise the ticket is unchanged and fails its
+    /// check.
     #[must_use]
     pub fn adopt_volume_epoch(
         &self,
         context: ContextKey,
         file: FileId,
+        wrote: VolumeEpoch,
         ticket: &mut FenceTuple,
     ) -> bool {
         if self.copy_lost || self.exhausted || ticket.volume_epoch.is_some() {
@@ -419,8 +435,11 @@ impl<W: ClockWatch> FenceTable<W> {
         if !Stamp(record.value).matches(ticket.volume) {
             return false;
         }
-        ticket.volume_epoch = record.epoch;
-        record.epoch.is_some()
+        if record.epoch != Some(wrote) {
+            return false;
+        }
+        ticket.volume_epoch = Some(wrote);
+        true
     }
 
     /// The fence check (callback specification, 5.6, point 2), the one

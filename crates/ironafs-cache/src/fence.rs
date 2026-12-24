@@ -144,13 +144,15 @@ pub struct PauseGeneration(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VolumeEpoch(pub u64);
 
-/// What a fence tuple takes from one server key: its suspect epoch, read
-/// from the callback state record, and the driver's pause generation of
-/// the key's family's socket, which the [`FenceTable`] itself loads at the
-/// right point of a recording or a check, never a value sampled earlier.
+/// What a fence tuple takes from one server key: its suspect epoch, and the
+/// driver's pause generation of the key's family's socket, which the
+/// [`FenceTable`] itself loads at the right point of a recording or a
+/// check, never a value sampled earlier.
 #[derive(Clone, Copy, Debug)]
 pub struct Server<'a> {
-    /// The server key's suspect epoch.
+    /// The server key's suspect epoch, which the caller reads from the
+    /// callback state record while it holds the fence table's lock, for this
+    /// one recording or check (callback specification, 5.6, point 1).
     pub suspect_epoch: Stamp,
     /// The driver's pause generation of the key's family's socket.
     pub pause: &'a AtomicU64,
@@ -232,6 +234,21 @@ impl Suspicion {
     #[must_use]
     pub fn is_clear(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether the fence holds for a reply that is never cached: nothing
+    /// changed but, perhaps, the local volume epoch. Such a reply (data from
+    /// an unauthenticated call, or from a volume left unrecorded) is handed
+    /// only to the request that sent it, and its context may hold no epoch
+    /// (callback specification, 5.6, point 3). For a reply that is kept, and
+    /// for every serve of an entry, only [`Suspicion::is_clear`] counts.
+    #[must_use]
+    pub fn is_clear_uncached(&self) -> bool {
+        Self {
+            volume_epoch: false,
+            ..*self
+        }
+        .is_clear()
     }
 
     /// Whether only the object's own break counter changed: a narrow

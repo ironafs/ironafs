@@ -436,9 +436,51 @@ fn a_tuple_recorded_with_no_epoch_fails_until_adopted() {
     table
         .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
         .unwrap();
-    assert!(table.adopt_volume_epoch(context(1), file(V1, 1), &mut ticket));
+    assert!(table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(10), &mut ticket));
     assert_eq!(ticket.volume_epoch, Some(VolumeEpoch(10)));
     assert!(check(&mut table, 1, file(V1, 1), &ticket).is_clear());
+}
+
+#[test]
+fn adoption_takes_only_the_epoch_the_install_wrote() {
+    // Another observation writes an epoch between the fetch's send and its
+    // install, with no break: its evidence record was evicted and made
+    // again, so the volume's counter did not move.
+    let (mut table, _) = table(ROOMY);
+    let mut ticket = record_bare(&mut table, 1, file(V1, 1));
+    table
+        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
+        .unwrap();
+    table
+        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(11))
+        .unwrap();
+    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(10), &mut ticket));
+    assert_eq!(ticket.volume_epoch, None);
+    assert_eq!(
+        check(&mut table, 1, file(V1, 1), &ticket),
+        only(|s| s.volume_epoch = true)
+    );
+    assert!(table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(11), &mut ticket));
+    assert!(check(&mut table, 1, file(V1, 1), &ticket).is_clear());
+}
+
+#[test]
+fn a_never_cached_reply_is_fenced_on_every_value_but_the_volume_epoch() {
+    let (mut table, _) = table(ROOMY);
+    // No copy, as for an anonymous read and an unrecorded volume.
+    let bare = record_bare(&mut table, 1, file(V1, 1));
+    let suspicion = check(&mut table, 1, file(V1, 1), &bare);
+    assert!(!suspicion.is_clear());
+    assert!(suspicion.is_clear_uncached());
+    // An evicted record's last copy may remain, and be replaced.
+    let ticket = record(&mut table, 1, file(V1, 2));
+    table
+        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(77))
+        .unwrap();
+    assert!(check(&mut table, 1, file(V1, 2), &ticket).is_clear_uncached());
+    // A break of the object still fails it.
+    table.break_file(&file(V1, 1));
+    assert!(!check(&mut table, 1, file(V1, 1), &bare).is_clear_uncached());
 }
 
 #[test]
@@ -450,12 +492,12 @@ fn adoption_is_refused_after_the_volume_record_changed() {
     table
         .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
         .unwrap();
-    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), &mut broken));
+    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(10), &mut broken));
     assert_eq!(broken.volume_epoch, None);
     // No epoch written in context 2: nothing to adopt.
     let mut unbroken = record_bare(&mut table, 2, file(V1, 2));
-    assert!(!table.adopt_volume_epoch(context(2), file(V1, 2), &mut unbroken));
-    assert!(!table.adopt_volume_epoch(context(2), file(V1, 1), &mut no_epoch));
+    assert!(!table.adopt_volume_epoch(context(2), file(V1, 2), VolumeEpoch(10), &mut unbroken));
+    assert!(!table.adopt_volume_epoch(context(2), file(V1, 1), VolumeEpoch(10), &mut no_epoch));
     assert!(!check(&mut table, 2, file(V1, 2), &unbroken).is_clear());
 }
 
@@ -469,7 +511,7 @@ fn adoption_is_refused_for_a_tuple_with_an_epoch() {
     table
         .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(11))
         .unwrap();
-    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), &mut ticket));
+    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(11), &mut ticket));
     assert_eq!(ticket.volume_epoch, Some(VolumeEpoch(10)));
 }
 
@@ -523,7 +565,7 @@ fn adoption_is_refused_once_an_epoch_copy_was_evicted() {
     table
         .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(11))
         .unwrap();
-    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), &mut ticket));
+    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(11), &mut ticket));
     assert!(!check(&mut table, 1, file(V1, 1), &ticket).is_clear());
 }
 

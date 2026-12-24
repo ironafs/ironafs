@@ -104,3 +104,23 @@ fn compare_narrow_only_for_object() {
     assert!(!recorded.compare(&tuple([9, 2, 3, 4, 9, 6])).is_narrow());
     assert!(!recorded.compare(&tuple([9, 2, 3, 4, 5, 9])).is_narrow());
 }
+
+#[test]
+fn compare_clear_uncached_ignores_only_the_volume_epoch() {
+    let recorded = tuple([1, 2, 3, 4, 5, 6]);
+    assert!(recorded.compare(&recorded).is_clear_uncached());
+    for index in 0..6 {
+        let mut values = [1, 2, 3, 4, 5, 6];
+        values[index] = 9;
+        assert_eq!(
+            recorded.compare(&tuple(values)).is_clear_uncached(),
+            index == 5,
+            "value {index}"
+        );
+    }
+    assert!(
+        !recorded
+            .compare(&tuple([9, 2, 3, 4, 5, 9]))
+            .is_clear_uncached()
+    );
+}

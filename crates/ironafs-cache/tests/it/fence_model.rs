@@ -23,8 +23,8 @@
 //! clocks or epoch is refused after it (ADR 0004, C16, point 2; C25,
 //! point 3), and nothing else fails a fence. An adoption must succeed
 //! exactly when no epoch copy has ever been evicted, the tuple has no
-//! epoch, its volume record is unchanged since, and an epoch has been
-//! written.
+//! epoch, its volume record is unchanged since, and the epoch the install
+//! wrote is the latest written.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -79,6 +79,9 @@ enum Op {
     },
     Adopt {
         pick: usize,
+        /// Whether the install's own observation wrote the latest epoch, or
+        /// another observation wrote one after it.
+        latest: bool,
     },
     Check {
         pick: usize,
@@ -149,6 +152,7 @@ fn op(source: &mut Source, domain: Domain) -> Op {
         },
         7 => Op::Adopt {
             pick: source.usize_in(0..=domain.picks),
+            latest: source.bool(),
         },
         _ => Op::Check {
             pick: source.usize_in(0..=domain.picks),
@@ -476,7 +480,7 @@ impl World {
                     .map_err(|error| format!("epoch refused: {error}"))?;
                 self.written.insert((ctx, VolumeId(volume)), epoch);
             }
-            Op::Adopt { pick } => {
+            Op::Adopt { pick, latest } => {
                 if self.tickets.is_empty() {
                     return Ok(());
                 }
@@ -486,11 +490,18 @@ impl World {
                 let want = !self.copy_lost
                     && ticket.tuple.volume_epoch.is_none()
                     && !ticket.changed.volume
-                    && written.is_some();
+                    && written.is_some()
+                    && latest;
+                // With no epoch written, or not the latest, the install names
+                // one the table does not hold: the source never gives 0.
+                let wrote = written.filter(|_| latest).unwrap_or(VolumeEpoch(0));
                 let mut tuple = ticket.tuple;
-                let got =
-                    self.table
-                        .adopt_volume_epoch(context(ticket.context), ticket.file, &mut tuple);
+                let got = self.table.adopt_volume_epoch(
+                    context(ticket.context),
+                    ticket.file,
+                    wrote,
+                    &mut tuple,
+                );
                 if got != want {
                     return Err(format!("{ticket:?}: adoption {got}, expected {want}"));
                 }
