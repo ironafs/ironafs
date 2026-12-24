@@ -3,7 +3,7 @@
 
 # 0004, part 3: Operations, security and lifecycle
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O22, O23), 2026-12-24. Amended 2026-12-24 (#80): O45, point 3.
 
 This part decides how IronAFS is observed, managed, secured, upgraded,
 tested and phased. The core is in part 1, the OS layers and the
@@ -99,7 +99,9 @@ named assumptions in the [overview](0004-architecture.md).
 11. **Project rules that bind this part.**
     - [ADR 0001](0001-licence-and-dont-copy.md): the don't-copy rule.
       Tests and fixtures come from published specifications and observed
-      behaviour.
+      behaviour. [ADR 0007](0007-fuse-sources-not-read.md) adds that the
+      Linux kernel's FUSE implementation and libfuse's implementation
+      files are not read.
     - [Coding standards](../coding-standards.md) rule 21: our own code
       first, and a crate only for mainstream cryptography or the operating
       system's own interfaces.
@@ -460,21 +462,29 @@ installed can read it.
 ### O12. `afs status` and `afs diagnose`
 
 **Working.** Revisit if: support cases show a recurring failure neither
-command names.
+command names, or the 60-second skew warning of point 2 proves too
+early or too late in use.
 
 1. `afs status` shows: version, cells, per-server state (up or down, last
    contact, round-trip time, callbacks held, revalidation mode), cache
    occupancy, pending stores and conflicts, the active security protocol,
-   and the caller's own token state. It never shows key material. A user
+   the families the callback service listens on (C34, point 2), and the
+   caller's own token state. It never shows key material. A user
    gets all of this in the user projection (O16): server state only as
    the caller's own credential context observed it, and the caller's own
    cache use and pending stores. Machine-wide per-server state and
    counters are in the administrator's projection.
-2. `afs diagnose` checks: clock skew against servers and the KDC; tokens;
-   DNS and cell discovery; reachability of the volume location and file
-   servers; callback reachability; cache disk health and storage protection
-   (O27); and the OS layer's own state (FUSE mount flags, FSKit extension
-   enablement, the SMB route and its configuration).
+2. `afs diagnose` checks: clock skew; tokens; DNS and cell discovery;
+   reachability of the volume location and file servers; callback
+   reachability; cache disk health and storage protection (O27); and the
+   OS layer's own state (FUSE mount flags, FSKit extension enablement, the
+   SMB route and its configuration). Clock skew:
+   - against a fileserver, an absolute skew above 60 seconds is a
+     warning. A fileserver's time is used only from a call whose reply
+     time field is qualified under N31; without such a call the check
+     says "not measured" and shows no value (O40, point 2);
+   - against the KDC, it is part of the authentication chain of point 3,
+     from the first release that authenticates (M2b in the plan, O50).
 3. `afs diagnose tokens` walks the authentication chain for the caller: the
    credential cache found and its type `[PLT-014]`, ticket lifetimes, the
    KDC reached and how it was found, encryption types offered and accepted,
@@ -751,7 +761,9 @@ what the protocol itself reveals.
 
 ### O22. The security invariants
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 5 reads point 5 for each
+cell of a request, and names a link that the operating system follows by itself
+as its limit.)
 
 These hold in every phase, on every OS and at every setting. No acceptance
 gate waives them (O46).
@@ -809,8 +821,8 @@ gate waives them (O46).
    Rx packets, local IPC, configuration, OS requests and SMB messages
    before authentication are decoded with bounds and without panics
    ([coding standards](../coding-standards.md) rules 1 to 3).
-8. **No copied code.** ADR 0001's rule covers tests, simulators and
-   fixtures as much as the client (O45, O48).
+8. **No copied code.** ADR 0001's rule, with ADR 0007's, covers tests,
+   simulators and fixtures as much as the client (O45, O48).
 
 Why: these are the failures that make a file-system client unsafe to
 deploy even when it otherwise works. Each is stated once here so that every
@@ -823,6 +835,12 @@ other decision can be checked against it.
 The model names who the client defends against, with what, and what
 remains. The defences are decided in the parts cited. Changing who is in
 scope needs a superseding ADR.
+
+(Partly superseded by ADR 0006: the residual of a network attacker at
+every security class, from unprotected Rx control packets, is stated
+there. Partly superseded by ADR 0012: the residuals of a path that leads from
+a cell with a login into one without, and of a link that leads out of a cell
+without a login, are stated there.)
 
 | Adversary | Defences | What remains |
 |---|---|---|
@@ -1202,6 +1220,11 @@ prove unclear to users in testing.
    revalidation (C32, point 2): data is served only if its status was
    validated within the last T seconds, and is otherwise validated before
    delivery. A request that cannot be validated fails at its deadline.
+
+   (Read with ADR 0006, decision 2, point 5: while a connection to the
+   server fails its decision 1, point 9's condition the server is held
+   in bounded revalidation, and after that hold its promises stay
+   suspended until revalidated by a call sent after it.)
 2. **Planned, opt-in read-only stale mode** (O51):
    - entered only by the user's explicit command, for that user's one
      credential context, and only for cells or volumes a machine policy
@@ -1434,15 +1457,20 @@ capability either works or it does not.
 ### O40. Protocol details that users notice
 
 **Working.** Revisit if: the specification work for the file service (C6)
-shows a server behaviour that contradicts a point here.
+shows a server behaviour that contradicts a point here, or evidence
+qualified under N31 establishes, or rules out, a fileserver call whose
+reply carries the server's time.
 
 1. IronAFS assumes the file service offers 64-bit fetch and store calls
    beside 32-bit ones; the specification work (C6) confirms it. The client
    uses the 64-bit calls by default, and the 32-bit calls only when a
    server lacks them. Files
    across the 2 GiB and 4 GiB boundaries are tested.
-2. Server times are converted at receipt. Clock skew is detected and warned
-   about.
+2. Server times are converted at receipt. Skew against a fileserver is
+   measured only from a call whose reply time field is qualified under
+   N31; then an absolute skew above 60 seconds is warned about (O12,
+   point 2). Without such a call the skew is "not measured", and no
+   value is shown.
 3. An over-quota or partition-full failure at store time is kept in the
    journal and reported. The data is never dropped (C28, C29). The commit
    that met the failure returns it (C9, point 1); keeping the record is
@@ -1559,7 +1587,8 @@ client logs.
 
 **Working.** Revisit if: the simulator cannot reproduce a failure seen
 against a real cell, or keeping its server models in step with observed
-behaviour costs more than the tests return.
+behaviour costs more than the tests return, or it cannot tell the end of a
+handle's opener from the end of a context.
 
 1. The simulator runs the real Rx, cache and client code against simulated
    parts, all driven from one printed seed:
@@ -1593,14 +1622,16 @@ behaviour costs more than the tests return.
      specification for the callback service states it, and the case
      "break lost in every retransmission, keepalives succeed" is run;
    - no private cache entry is used outside its credential context and
-     generation (C18); no grant is used outside its credential context
-     and generation, or for a file, incarnation or operation other than
-     its own (C22, point 1); and no delivery starts after the change of
-     its grant's epochs is effective at its binding, as the first
-     invariant defines it (C16, points 3 and 6); a pool entry is read only with the reader's own shared-pool
-     grant from authoritative evidence (C21, point 6; C22, point 1); a
-     handle passed to another process acts in the opener's
-     context (C18, point 3);
+     generation (C18); no grant is used outside its credential context and
+     generation, or for a file, incarnation or operation other than its own
+     (C22, point 1); and no delivery starts after the change of its grant's
+     epochs is effective at its binding, as the first invariant defines it (C16,
+     points 3 and 6); a pool entry is read only with the reader's own
+     shared-pool grant from authoritative evidence (C21, point 6; C22, point 1);
+     a handle passed to another process acts in the opener's context for its
+     open object (C18, point 3; for another node it names, ADR 0012, decision 5,
+     point 4), or, on the dynamic root, only while its opener and binding live
+     (ADR 0012, decision 2);
    - weak evidence never evicts or retires another context's state (C24,
      point 3), save the handle revocation that follows a demonstrated
      purge failure (C15, point 6; C24, point 6);
@@ -1830,7 +1861,9 @@ that executes a pull request's code is untrusted by construction.
 ### O50. The order of work
 
 **Working.** Revisit if: a phase's gate fails, a specification route proves
-unavailable, or an rxgk trigger in point 9 opens a scheduling review. The
+unavailable, an rxgk trigger in point 9 opens a scheduling review, or a
+firm decision is found to need, in an earlier phase, work this order
+schedules later. The
 GitHub milestones are the live record of the phases and their issues
 ([docs/workflow.md](../workflow.md) §6). This decision records the order
 and the reasons. It is a plan, and it promises no dates.
@@ -1841,9 +1874,32 @@ and the reasons. It is a plan, and it promises no dates.
    - The cache (C18 to C27), the layer contract (C7), the FUSE layer and
      its hosting (L2, L7), the dynamic root (C12), the boot clock (C37).
    - The simulator (O45); `ironafs-events` with the journald sink (O1,
-     O8); `afs status` and the core `afs diagnose` checks (O12); the
+     O8); `afs status` and the core `afs diagnose` checks (O12), with the
+     fileserver skew check only on evidence qualified under N31, and
+     otherwise "not measured" (O12, point 2; O40, point 2); the
      configuration parser (O18). The state directory is versioned from this
      phase (N8).
+   - Audit (O9, O10) for the audited operations M2a performs (O9,
+     point 5), among them the state directory's initialisation (N11,
+     point 6) and the loss and reset of a cell's configuration
+     generation record (N27, point 6): the audit checkpoint (O10,
+     point 2), and, for the initialisation and the reset, a durable
+     audit intent before the effect, which is refused if admission
+     fails (O10, points 8 and 10). The initialisation's checkpoint is in
+     the directory it creates, so the order is: create the directory
+     without its format marker (N8, point 3), write the checkpoint with
+     the intent durably, then write the marker, then record the
+     outcome. A directory found at start without its marker is treated
+     as missing (N11, point 6): its intent is reported "outcome
+     uncertain" (O10, point 8), and it is initialised again. A cell
+     whose generation record is lost recovers by the administrator's
+     audited reset (N27, point 6); removing the whole state directory
+     is not the recovery path.
+   - Linux OS policy (O17, point 4; O19): the envelope, whole-policy
+     validation, the four states, reload fencing and the last good
+     policy's store, written with the same atomic-file primitive as the
+     audit checkpoint (O19, point 8). The security floor keys stay in M2b
+     (point 3; N8, point 1).
    - Specification gates come first: the volume-incarnation evidence, the
      directory format and the callback procedures.
    - Unauthenticated data is never cached (C20). So acceptance against a
@@ -1860,17 +1916,18 @@ and the reasons. It is a plan, and it promises no dates.
      rxkad-k5, rxkad-kdf, and the ACL and mode-bit rule. The route also
      confirms or corrects the position of O23.4.
    - `aklog` in the CLI with the platform's Kerberos library; token renewal
-     and reacquisition on restart; `afs diagnose tokens` (O12); audit
-     events (O9); security floor keys (N3, N8); reading the Linux FIPS
-     switch and the `fips` key (O31, point 4).
+     and reacquisition on restart; `afs diagnose tokens` with the KDC
+     skew check (O12, points 2 and 3); the audit events of the operations
+     this phase adds (O9, point 5); security floor keys (N3, N8); reading
+     the Linux FIPS switch and the `fips` key (O31, point 4).
    - The Linux login service as a systemd user unit (O36, O37).
    - The cross-context, cross-user and revocation acceptance cases on
      Linux (O48).
    - The rxgk preparation of point 9.
 4. **Linux writes and locks (M3).** The journal, stores, creates, renames,
    deletes, removing open files, ACL and mount-point commands, the lock
-   service, quotas at store, `afs pending`, and upgrade with pending writes
-   (O32, O33).
+   service, quotas at store, `afs pending`, upgrade with pending writes
+   (O32, O33), and the copy-range fallback check of N46, point 3.
 5. **macOS (M4).** First the macOS gate (L13). Then per-user FSKit mounts
    (read, then write if the durability gate passes), the logging shim
    (O8), managed preferences (O17), the per-user launch agent (L14, O36)

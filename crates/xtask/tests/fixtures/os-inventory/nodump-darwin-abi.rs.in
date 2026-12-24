@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The macOS declarations used by the synthetic row.
+
+use core::ffi::c_int;
+
+pub(super) type rlim_t = u64;
+pub(super) const RLIMIT_CORE: c_int = 4;
+
+#[repr(C)]
+pub(super) struct rlimit {
+    pub(super) rlim_cur: rlim_t,
+    pub(super) rlim_max: rlim_t,
+}
+
+#[expect(unsafe_code, reason = "unix-nodump")]
+unsafe extern "C" {
+    pub(super) fn setrlimit(resource: c_int, rlim: *const rlimit) -> c_int;
+}

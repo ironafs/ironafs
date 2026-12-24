@@ -4,7 +4,8 @@
 # 0001: Licence and the don't-copy rule
 
 Status: accepted (2026-11-18), by the owner, after the review rounds recorded
-below.
+below. Partly superseded by [ADR 0007](0007-fuse-sources-not-read.md)
+(as its "What it supersedes" states), 2026-11-30.
 
 ## Context
 

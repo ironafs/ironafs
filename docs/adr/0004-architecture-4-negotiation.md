@@ -3,7 +3,7 @@
 
 # 0004, part 4: Negotiation and formats
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0007 (N31, point 2), 2026-11-30, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (N5, N28), 2026-12-24.
 
 This part decides three things:
 
@@ -307,7 +307,9 @@ the mitigation.
 
 ### N5. Evidence and hints
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 5 reads point 4 for each
+cell of a request, and names a link that the operating system follows by itself
+as its limit.)
 
 1. **Evidence** is only a reply the daemon itself verified on an rxgk
    connection at `auth` or `crypt` level.
@@ -1037,7 +1039,9 @@ adding it later means migrating every keyed store.
 
 ### N28. Operation grants, not rights letters
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 3 has the client
+itself answer read and search for the dynamic root and the entries in it,
+where point 4 backs every right with a server's grant.)
 
 1. AFS-3's caller access and mode restrictions are normalised at the
    protocol boundary into **operation grants**: one internal type, a set
@@ -1095,6 +1099,13 @@ be reachable only through it.
 ### N31. Evidence for any wire fact
 
 **Firm.**
+
+(Partly superseded by ADR 0007: its decision 3 lets the interface
+headers an operating system publishes to user space, and the manifests
+published with them that say which of them an architecture uses, once
+registered as a source of wire facts with allowlisted passages, be a
+route under point 1, which point 2 would otherwise bar. The rest of N31
+stands.)
 
 1. A wire fact is taken only from an allowlisted specification passage or
    an independently generated black-box fixture, recorded with its
@@ -1546,7 +1557,7 @@ retry path could choose a different profile.
 
 ### N46. Reserved contract operations, and two baselines
 
-**Working.** Revisit if: the M2a check below finds that the kernel or
+**Working.** Revisit if: the M3 check of point 3 finds that the kernel or
 common tools do not fall back when copy-range is unsupported; or a
 supported cell offers one of the reserved operations.
 
@@ -1562,8 +1573,10 @@ supported cell offers one of the reserved operations.
    layer specification.
 3. **Copy-range without a capability** answers "not supported"; callers
    are expected to fall back to reading and writing. Whether the kernel
-   and common tools do so is checked at M2a. If they do not, the core
-   copies by reading and writing under the caller's own grants, as
+   and common tools do so is checked at M3, with the first writable
+   mount (O50, point 4): a copy-range call with both files in `/afs`,
+   which needs a writable mount. M2a's mount is read-only, so M2a makes
+   no part of this check. If they do not, the core copies by reading and writing under the caller's own grants, as
    ordinary writes.
 4. Reads of a hole return zeros. A hole-extent extension in read results
    is reserved in the adapter contract's extension arm (N41, point 10),

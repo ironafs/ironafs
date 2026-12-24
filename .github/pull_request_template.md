@@ -14,7 +14,9 @@
 <!-- Signed-off-by: your own line; the owner adds theirs at merge -->
 <!-- For code changes: say that the code was written from your own -->
 <!-- understanding and the specs, with nothing ported or translated from -->
-<!-- another AFS implementation (ADR 0001). -->
+<!-- another AFS implementation (ADR 0001), and that the Linux kernel's -->
+<!-- FUSE implementation and libfuse's implementation files were not read -->
+<!-- for it (ADR 0007). -->
 <!-- Delete these comments before submitting. -->
 
 Class: 

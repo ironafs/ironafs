@@ -9,27 +9,29 @@
 //!   and plans, and calls no seam and holds no seam value. In each pure
 //!   crate's library source, a seam trait's name (`Clock`, `Rng`, `Rpc`,
 //!   `Disk`) appears only where its home crate defines it (`trait Name`),
-//!   where its home crate's library root re-exports it (`pub use`), and as
-//!   an enum variant the path resolves to: declared in an `enum` body;
-//!   `Owner::Name` where `Owner` is an enum of this crate that declares it
-//!   (alone, or after `crate`, `self`, `super` or a module), or a home
-//!   crate's enum that declares it, reached as `home_crate::Owner` or
-//!   imported by name with `use home_crate::...::Owner`; or `Self::Name` in
-//!   a file that declares it. Anything else, a `::`-rooted path included,
-//!   is refused, not exempt. So that a home crate's name always means the
-//!   crate: a `use` or `extern crate` item naming a home crate with `as` or
-//!   `*` is refused, an item named like a home crate is refused, and a pure
-//!   crate may not name a dependency otherwise than its package (read from
-//!   cargo's resolved graph, so every manifest spelling of a rename is
-//!   seen). The variant rule matches names, not scopes; these refusals are
-//!   what make that enough. A seam trait's body provides no method.
+//!   where its home crate's library root re-exports it (`pub use`, not
+//!   renamed), in the pure crate that implements it in production (5.2,
+//!   point 3; `IMPLEMENTERS`) as its private `use` from the home crate and
+//!   the trait of its `impl Name for Type`, and as an enum variant at its
+//!   declaration in an `enum` body or as `Self::Name` in a file that
+//!   declares it. No path is resolved, so
+//!   every other path to a variant with a seam's name is refused: a token
+//!   rule cannot tell what `Owner` in `Owner::Name` reaches. A `use` or
+//!   `extern crate` item naming a home crate with `as` or `*`, an item
+//!   named like a home crate, and a dependency named otherwise than its
+//!   package (read from cargo's resolved graph, so every manifest spelling
+//!   of a rename is seen) are refused too. A seam trait's body provides no
+//!   method.
 //! - **`deadline_built_from_a_fresh_sample`.** Every source of every crate
+//!   but check-bans' canary (`PLANTED_ONLY`)
 //!   builds a `Deadline` only inside its one named sampling function; in
 //!   `ironafs-time` the constructors' names appear only where they are
-//!   defined. Inside the sampling function: one fresh sample, bound by
-//!   `let now = clock.sample().map_err(DeadlineError::Clock)?;` from a
-//!   parameter whose type names `Clock`; each constructor called
-//!   directly, after that binding, as
+//!   defined. The sampling function is found by its full path, at the top
+//!   level of the module file the path names. Inside it: one fresh sample,
+//!   bound by `let now = clock.sample().map_err(DeadlineError::Clock)?;`
+//!   from a parameter whose type names `Clock`, a name that appears nowhere
+//!   else in the body; each constructor called directly, after that
+//!   binding, as
 //!   `Deadline::boot_after(&now, from, ...)`, with `from` the function's
 //!   own parameter; and the two names appear nowhere else in the body (no
 //!   parameter, pattern, shadowing, use or assignment of either). The
@@ -41,19 +43,26 @@
 //!   other function that does.
 //!
 //! Both checks refuse an attribute holding `path = ...` (directly or in
-//! `cfg_attr`) and an `include!` anywhere,
-//! so every compiled file is where the walk reads it, as what it is, and
-//! none passes as test code under another name. `#[cfg(test)]` items, test modules their parent gates
-//! (coding standards rule 15) and `tests/` directories are left out. Both
+//! `cfg_attr`) and the source-inclusion macro anywhere (a `use` can rename
+//! the macro), so every compiled file is where the walk reads it, as what
+//! it is, and none passes as test code under another name. `#[cfg(test)]`
+//! items, a file-level `#![cfg(test)]`, test modules their parent gates
+//! (coding standards rule 15) and `tests/` directories are left out; a
+//! `#[cfg(test)]` on anything but an item, and a `#![cfg(test)]` inside a
+//! module, leave out nothing, so the check fails closed where the token
+//! reader cannot find what they gate. Both
 //! checks read source as written and expand no macro; the second trusts
 //! that only the ingress writes a request's `arrival` and only the call
 //! owner a reply's `first_sent` (5.3, point 2, "Limits"): review covers
 //! both, and the self-test records them as passes. Clippy's ban on the two
 //! constructors (`check-bans`) is the second net.
 
+mod census;
+mod fixtures;
 mod self_test;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -61,7 +70,9 @@ use std::path::{Path, PathBuf};
 use crate::Error;
 use crate::deps::{self, Kind};
 use crate::metadata::{self, Member, Workspace};
-use crate::rust_source::{self, Token, TokenKind, ident, punct};
+use crate::rust_source::{
+    self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line, punct,
+};
 
 #[cfg(test)]
 mod tests;
@@ -75,6 +86,27 @@ const SEAMS: &[(&str, &str)] = &[
     ("Rpc", "ironafs-rx"),
     ("Disk", "ironafs-cache"),
 ];
+
+/// Each seam's production implementation, by crate, as the seams and
+/// scheduling specification, 5.2, point 3, names it. Only a pure crate
+/// here gains anything: in it, and for its own seam only, the seam's name
+/// may appear in a private `use` of the trait from its home crate, not
+/// renamed, and as the trait of an `impl Seam for Type` item.
+const IMPLEMENTERS: &[(&str, &str)] = &[
+    ("Clock", "ironafs-os"),
+    ("Rng", "ironafs-crypto"),
+    ("Rpc", "ironafs-client"),
+    ("Disk", "ironafs-disk"),
+];
+
+/// The one crate `deadline_built_from_a_fresh_sample` does not read, by
+/// package name: check-bans' canary. Its tracked files are held byte for
+/// byte to what check-bans writes from its ban list (an altered canary is
+/// a check-bans violation), so its content is fixed by that list, and it
+/// exists only to plant the banned calls, the two constructors among
+/// them, so that the workspace's lint is proved to ban them. No other rule
+/// exempts it.
+const PLANTED_ONLY: &[&str] = &["ironafs-bans-canary"];
 
 /// The crate whose deadline constructors are checked, and the constructors.
 const TIME_CRATE: &str = "ironafs-time";
@@ -94,13 +126,62 @@ impl Sampling {
     fn name(&self) -> &'static str {
         self.path.rsplit("::").next().unwrap_or(self.path)
     }
+
+    /// Whether `file` is the module the path names: the library root for
+    /// `krate::name`, else `a/b.rs` or `a/b/mod.rs` under the crate's
+    /// library directory for `krate::a::b::name`. A file elsewhere in the
+    /// package (an example, a binary's own `src`) never is.
+    fn in_module_file(&self, file: &SourceFile) -> bool {
+        let segments: Vec<&str> = self.path.split("::").collect();
+        let Some(modules) = segments.get(1..segments.len().saturating_sub(1)) else {
+            return false;
+        };
+        if modules.is_empty() {
+            return file.lib_root;
+        }
+        let Some(in_lib) = &file.in_lib else {
+            return false;
+        };
+        let mut flat = PathBuf::new();
+        let mut nested = PathBuf::new();
+        for (at, module) in modules.iter().enumerate() {
+            nested.push(module);
+            if at + 1 == modules.len() {
+                flat.push(format!("{module}.rs"));
+            } else {
+                flat.push(module);
+            }
+        }
+        nested.push("mod.rs");
+        *in_lib == flat || *in_lib == nested
+    }
+
+    /// The listed function's definitions in `file`: in the module file its
+    /// path names, at that file's top level (not in a nested module, an
+    /// `impl` or a trait). A function of that name anywhere else is not
+    /// the sampling function.
+    fn definitions(&self, file: &SourceFile) -> Vec<Found> {
+        if file.krate != self.krate || !self.in_module_file(file) {
+            return Vec::new();
+        }
+        definitions(&file.tokens, self.name())
+            .into_iter()
+            .filter(|found| depth(&file.tokens, found.at) == 0)
+            .collect()
+    }
 }
 
 /// The workspace's sampling functions: at most one per crate.
-const SAMPLING: &[Sampling] = &[Sampling {
-    krate: "ironafs-client",
-    path: "ironafs_client::time::deadline_after",
-}];
+const SAMPLING: &[Sampling] = &[
+    Sampling {
+        krate: "ironafs-client",
+        path: "ironafs_client::time::deadline_after",
+    },
+    Sampling {
+        krate: "ironafs-sim",
+        path: "ironafs_sim::scenario::scripted_deadline",
+    },
+];
 
 /// One source file, its test items removed.
 #[derive(Debug)]
@@ -109,6 +190,8 @@ pub(crate) struct SourceFile {
     path: PathBuf,
     pure: bool,
     lib_root: bool,
+    /// The file's path under its crate's library directory, if it is there.
+    in_lib: Option<PathBuf>,
     tokens: Vec<Token>,
 }
 
@@ -130,7 +213,8 @@ pub(crate) enum Violation {
     /// A pure crate names a dependency by a name that is not its
     /// package's, so a crate could be named in source by any name.
     RenamedDependency { krate: String, name: String },
-    /// An `include!` of source from another file.
+    /// The source-inclusion macro, which brings in source from another file,
+    /// named anywhere (a `use` can rename it).
     IncludeMacro { file: PathBuf, line: usize },
     /// A seam trait that provides a method.
     ProvidedMethod {
@@ -160,7 +244,8 @@ pub(crate) enum Violation {
         line: usize,
         what: &'static str,
     },
-    /// No single fresh-sample binding in the sampling function.
+    /// No single fresh-sample binding in the sampling function, or its
+    /// clock parameter named anywhere else in the body.
     NoFreshSample { file: PathBuf, line: usize },
     /// The fresh sample's binding is reassigned or shadowed.
     Reassigned { file: PathBuf, line: usize },
@@ -168,12 +253,20 @@ pub(crate) enum Violation {
     NowNotFresh { file: PathBuf, line: usize },
     /// A sampling function with no parameter named `from`.
     NoFrom { file: PathBuf, line: usize },
+    /// A sampling function's parameters, or a call's arguments, that the
+    /// reader cannot split as the compiler does.
+    UnsplitList {
+        file: PathBuf,
+        line: usize,
+        list: &'static str,
+        reason: &'static str,
+    },
     /// A call whose `from` is not a recorded arrival or `first_sent`.
     BadFrom { file: PathBuf, line: usize },
     /// A constructor whose `from` is not the sampling function's `from`
     /// parameter.
     NotFromParameter { file: PathBuf, line: usize },
-    /// A `#[path]` attribute, which can bring in a file the walk does not
+    /// A module filename attribute, which can bring in a file the walk does not
     /// read as what it is.
     PathAttribute { file: PathBuf, line: usize },
     /// An allowance of the constructors' lint where it may not sit.
@@ -232,8 +325,8 @@ impl fmt::Display for Violation {
             Self::IncludeMacro { file, line } => {
                 at(formatter, file, line)?;
                 formatter.write_str(
-                    "an `include!` brings in source from a file the walk does not read as what \
-                     it is",
+                    "`include` is named: `include!` brings in source from a file the walk does \
+                     not read as what it is, and a `use` can rename it",
                 )
             }
             Self::ProvidedMethod { file, line, name } => {
@@ -288,6 +381,19 @@ impl fmt::Display for Violation {
                 at(formatter, file, line)?;
                 formatter.write_str("a sampling function has no parameter named `from`")
             }
+            Self::UnsplitList {
+                file,
+                line,
+                list,
+                reason,
+            } => {
+                at(formatter, file, line)?;
+                write!(
+                    formatter,
+                    "check-seams cannot read {list} as the compiler splits it: {reason}; write \
+                     it without that form (seams and scheduling, 5.3, point 2)"
+                )
+            }
             Self::BadFrom { file, line } => {
                 at(formatter, file, line)?;
                 formatter.write_str(
@@ -337,25 +443,49 @@ impl fmt::Display for Violation {
 }
 
 /// Reads `source` as one file of `krate`, with its test items removed.
+/// The library directory of a planted `path` is `src`.
 ///
 /// # Errors
 ///
-/// Returns why the source is not readable as Rust tokens.
+/// Returns [`Violation::Unreadable`] if the source is not readable as Rust
+/// tokens.
 pub(crate) fn source_file(
     krate: &str,
     path: &str,
     pure: bool,
     lib_root: bool,
     source: &str,
-) -> Result<SourceFile, String> {
-    let tokens = rust_source::tokens(source).map_err(|error| error.to_string())?;
-    Ok(SourceFile {
-        krate: krate.to_owned(),
-        path: PathBuf::from(path),
-        pure,
-        lib_root,
-        tokens: without_test_items(tokens),
-    })
+) -> Result<SourceFile, Violation> {
+    let read = rust_source::tokens(source).map_err(|error| error.to_string());
+    let in_lib = Path::new(path)
+        .strip_prefix("src")
+        .ok()
+        .map(Path::to_path_buf);
+    file_from(krate, PathBuf::from(path), pure, lib_root, in_lib, read)
+}
+
+/// One file of `krate` from what the token reader gave, with its test
+/// items removed: the workspace walk and the self-test's plants both come
+/// through here.
+fn file_from(
+    krate: &str,
+    path: PathBuf,
+    pure: bool,
+    lib_root: bool,
+    in_lib: Option<PathBuf>,
+    read: Result<Vec<Token>, String>,
+) -> Result<SourceFile, Violation> {
+    match read {
+        Ok(tokens) => Ok(SourceFile {
+            krate: krate.to_owned(),
+            path,
+            pure,
+            lib_root,
+            in_lib,
+            tokens: without_test_items(tokens),
+        }),
+        Err(error) => Err(Violation::Unreadable { file: path, error }),
+    }
 }
 
 /// Each dependency a pure crate names otherwise than its package's name,
@@ -399,7 +529,9 @@ pub(crate) fn check(files: &[SourceFile], sampling: &[Sampling]) -> Vec<Violatio
                     });
                 }
             }
-            if is_ident(&file.tokens, index, "include") && is_punct(&file.tokens, index + 1, '!') {
+            // The name anywhere, not only before `!`, as `check-pure` and
+            // `check-deps` refuse it: a `use` can rename the macro.
+            if is_ident(&file.tokens, index, "include") {
                 violations.push(Violation::IncludeMacro {
                     file: file.path.clone(),
                     line: line(&file.tokens, index),
@@ -407,28 +539,8 @@ pub(crate) fn check(files: &[SourceFile], sampling: &[Sampling]) -> Vec<Violatio
             }
         }
     }
-    // The variants each seam's home crate declares, by the name source
-    // gives that crate.
-    let home_variants: BTreeMap<String, BTreeSet<(String, String)>> = SEAMS
-        .iter()
-        .map(|(_, home)| {
-            let declared = files
-                .iter()
-                .filter(|file| file.krate == *home)
-                .flat_map(|file| declared_variants(&file.tokens))
-                .map(|(enumeration, variant, _)| (enumeration, variant))
-                .collect();
-            (home.replace('-', "_"), declared)
-        })
-        .collect();
     for file in files.iter().filter(|file| file.pure) {
-        let local: BTreeSet<(String, String)> = files
-            .iter()
-            .filter(|other| other.krate == file.krate)
-            .flat_map(|other| declared_variants(&other.tokens))
-            .map(|(enumeration, variant, _)| (enumeration, variant))
-            .collect();
-        pure_crate_calls_no_seam(file, &local, &home_variants, &mut violations);
+        pure_crate_calls_no_seam(file, &mut violations);
     }
     deadline_built_from_a_fresh_sample(files, sampling, &mut violations);
     violations
@@ -438,68 +550,39 @@ fn kind(tokens: &[Token], index: usize) -> Option<&TokenKind> {
     tokens.get(index).map(|token| &token.kind)
 }
 
-fn line(tokens: &[Token], index: usize) -> usize {
-    tokens.get(index).map_or(0, |token| token.line)
-}
-
 fn is_ident(tokens: &[Token], index: usize, word: &str) -> bool {
     ident(tokens.get(index)) == Some(word)
 }
 
-fn is_punct(tokens: &[Token], index: usize, character: char) -> bool {
-    punct(tokens.get(index)) == Some(character)
-}
-
-/// The index of the delimiter that closes the one at `open`.
-fn closing(tokens: &[Token], open: usize) -> Option<usize> {
-    let (opener, closer) = match punct(tokens.get(open))? {
-        '(' => ('(', ')'),
-        '[' => ('[', ']'),
-        '{' => ('{', '}'),
-        _ => return None,
-    };
-    let mut depth = 0_usize;
-    for (index, token) in tokens.iter().enumerate().skip(open) {
-        match &token.kind {
-            TokenKind::Punct(character) if *character == opener => depth += 1,
-            TokenKind::Punct(character) if *character == closer => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 /// The index just past the item that starts at `start`: its `;` at depth
-/// zero, or the block that closes it.
-fn item_end(tokens: &[Token], start: usize) -> usize {
+/// zero, or the block that closes it. It never runs past a closing
+/// delimiter it did not open, so it never takes the enclosing one. `None`
+/// if a delimiter in it does not close (unclosed, or crossed with another
+/// kind) or the file ends first: the item's end cannot be established.
+fn item_end(tokens: &[Token], start: usize) -> Option<usize> {
     let mut index = start;
     while let Some(token) = tokens.get(index) {
         match &token.kind {
-            TokenKind::Punct(';') => return index + 1,
+            TokenKind::Punct(';') => return Some(index + 1),
+            TokenKind::Punct(')' | ']' | '}') => return Some(index),
             TokenKind::Punct('{' | '(' | '[') => {
-                let Some(close) = closing(tokens, index) else {
-                    return tokens.len();
-                };
+                let close = closing(tokens, index)?;
                 if is_punct(tokens, index, '{') {
                     // A block ends the item unless a `;` follows directly,
                     // as after a `static` or `const` initialiser block.
-                    return if is_punct(tokens, close + 1, ';') {
+                    return Some(if is_punct(tokens, close + 1, ';') {
                         close + 2
                     } else {
                         close + 1
-                    };
+                    });
                 }
                 index = close + 1;
             }
             _ => index += 1,
         }
     }
-    tokens.len()
+    // The file ended before the item did.
+    None
 }
 
 /// The index just past an attribute that starts at `start` (`#[...]` or
@@ -519,38 +602,106 @@ fn attribute_end(tokens: &[Token], start: usize) -> Option<usize> {
     closing(tokens, open).map(|close| close + 1)
 }
 
-/// Whether the attribute that starts at `start` is `#[cfg(test)]` or
-/// `#![cfg(test)]`.
-fn is_cfg_test(tokens: &[Token], start: usize) -> bool {
-    let open = if is_punct(tokens, start + 1, '!') {
-        start + 2
-    } else {
-        start + 1
-    };
-    is_punct(tokens, start, '#')
-        && is_punct(tokens, open, '[')
-        && is_ident(tokens, open + 1, "cfg")
-        && is_punct(tokens, open + 2, '(')
-        && is_ident(tokens, open + 3, "test")
-        && is_punct(tokens, open + 4, ')')
-        && is_punct(tokens, open + 5, ']')
+/// A keyword at `index`: an identifier not written raw.
+fn keyword(tokens: &[Token], index: usize) -> Option<&str> {
+    tokens
+        .get(index)
+        .filter(|token| !token.raw)
+        .and_then(|token| ident(Some(token)))
+}
+
+/// Whether the tokens from `start`, after an outer attribute, are an item
+/// (after its other attributes, a visibility and the qualifiers `const`,
+/// `async`, `unsafe`, `extern` and `default`): not a field, a variant, a
+/// match arm, a parameter, an expression or a statement, whose ends the
+/// token reader cannot find for certain.
+fn starts_item(tokens: &[Token], start: usize) -> bool {
+    let mut index = start;
+    while let Some(next) = attribute_end(tokens, index) {
+        index = next;
+    }
+    if keyword(tokens, index) == Some("pub") {
+        index += 1;
+        if is_punct(tokens, index, '(') {
+            index = closing(tokens, index).map_or(index, |close| close + 1);
+        }
+    }
+    let named = |at: usize| ident(tokens.get(at + 1)).is_some();
+    // `const NAME`: an item; `const fn` and the like: a qualifier.
+    if keyword(tokens, index) == Some("const")
+        && !keyword(tokens, index + 1)
+            .is_some_and(|word| ["fn", "async", "unsafe", "extern"].contains(&word))
+    {
+        return named(index);
+    }
+    while keyword(tokens, index)
+        .is_some_and(|word| ["const", "async", "unsafe", "extern", "default"].contains(&word))
+    {
+        index += 1;
+    }
+    // An `extern` block (the ABI string is not a token).
+    if is_punct(tokens, index, '{') {
+        return index > start && keyword(tokens, index - 1) == Some("extern");
+    }
+    match keyword(tokens, index) {
+        // `fn(...)` with no name is a function pointer type.
+        Some("fn" | "mod" | "struct" | "enum" | "union" | "trait" | "type" | "static") => {
+            named(index)
+        }
+        Some("use" | "impl") => true,
+        Some("crate") => index > start && keyword(tokens, index - 1) == Some("extern"),
+        Some("macro_rules") => is_punct(tokens, index + 1, '!'),
+        _ => false,
+    }
+}
+
+/// Whether every token before `index` belongs to an inner attribute, so an
+/// inner attribute at `index` is the file's own.
+fn at_file_level(tokens: &[Token], index: usize) -> bool {
+    let mut at = 0;
+    while at < index {
+        if !is_punct(tokens, at + 1, '!') {
+            return false;
+        }
+        match attribute_end(tokens, at) {
+            Some(end) => at = end,
+            None => return false,
+        }
+    }
+    at == index
 }
 
 /// The tokens with every `#[cfg(test)]` item removed; none at all under a
-/// file-level `#![cfg(test)]`.
+/// file-level `#![cfg(test)]`. It fails closed: a `#![cfg(test)]` inside a
+/// module, and a `#[cfg(test)]` on anything but an item (a field, a
+/// variant, an arm, a parameter, a statement), remove nothing, so the
+/// tokens they gate are read as non-test code.
 fn without_test_items(tokens: Vec<Token>) -> Vec<Token> {
     let mut removed = vec![false; tokens.len()];
     let mut index = 0;
     while index < tokens.len() {
-        if is_cfg_test(&tokens, index) {
-            if is_punct(&tokens, index + 1, '!') {
-                return Vec::new();
+        if let Some(gate) = rust_source::cfg_test_attribute(&tokens, index) {
+            if gate.inner {
+                if at_file_level(&tokens, index) {
+                    return Vec::new();
+                }
+                index += 1;
+                continue;
             }
-            let mut end = attribute_end(&tokens, index).unwrap_or(tokens.len());
+            let mut end = gate.end;
+            if !starts_item(&tokens, end) {
+                index = end;
+                continue;
+            }
             while let Some(next) = attribute_end(&tokens, end) {
                 end = next;
             }
-            let end = item_end(&tokens, end);
+            // An item whose end cannot be established is kept, and so is
+            // everything after it: read as non-test code, never a suffix
+            // dropped, and never scanned again for another test item.
+            let Some(end) = item_end(&tokens, end) else {
+                break;
+            };
             for flag in removed.iter_mut().take(end).skip(index) {
                 *flag = true;
             }
@@ -577,108 +728,22 @@ fn home_crate_idents() -> impl Iterator<Item = String> {
     SEAMS.iter().map(|(_, home)| home.replace('-', "_"))
 }
 
-/// Keywords that can stand before a `::`-rooted path, so are never one of
-/// its segments.
-const KEYWORDS: &[&str] = &[
-    "as", "async", "await", "box", "break", "const", "continue", "dyn", "else", "enum", "extern",
-    "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
-    "return", "static", "struct", "trait", "type", "union", "unsafe", "use", "where", "while",
-];
-
 /// Item keywords whose name a path could take for a crate's.
 const NAMING: &[&str] = &[
     "mod", "enum", "struct", "union", "type", "trait", "fn", "const", "static",
 ];
 
-/// The names a file imports from a seam's home crate by `use` (no `as`,
-/// no glob: those are refused), each with that crate's source name.
-fn home_imports(tokens: &[Token], homes: &[String]) -> BTreeMap<String, String> {
-    let mut imports = BTreeMap::new();
-    for index in 0..tokens.len() {
-        if !is_ident(tokens, index, "use") {
-            continue;
-        }
-        let start = if matches!(kind(tokens, index + 1), Some(TokenKind::PathSep)) {
-            index + 2
-        } else {
-            index + 1
-        };
-        let Some(home) = ident(tokens.get(start)).filter(|word| homes.iter().any(|h| h == word))
-        else {
-            continue;
-        };
-        let end = item_end(tokens, index);
-        for at in start + 1..end {
-            if let Some(name) = ident(tokens.get(at))
-                && matches!(punct(tokens.get(at + 1)), Some(',' | '}' | ';'))
-            {
-                imports.insert(name.to_owned(), home.to_owned());
-            }
-        }
-    }
-    imports
-}
-
-/// Whether the seam name at `index` resolves to an enum variant, not the
-/// seam: `Owner::Name` where `Owner` is an enum that declares `Name` and
-/// the path reaches it, through a seam's home crate by its own name, or
-/// through this crate (a path from `crate`, `self`, `super` or a module,
-/// or `Owner` alone where it is declared in this crate or imported from a
-/// home crate). A `::`-rooted path whose first segment is the owner names a
-/// crate, and anything else unresolvable is refused, not exempt.
-fn resolves_to_variant(
-    tokens: &[Token],
-    index: usize,
-    name: &str,
-    local: &BTreeSet<(String, String)>,
-    home_variants: &BTreeMap<String, BTreeSet<(String, String)>>,
-    imports: &BTreeMap<String, String>,
-    file_declares: &[(String, String, usize)],
-) -> bool {
-    let Some(owner) = variant_path_owner(tokens, index) else {
-        return false;
-    };
-    let pair = (owner.to_owned(), name.to_owned());
-    if owner == "Self" {
-        return file_declares.iter().any(|(_, variant, _)| variant == name);
-    }
-    if index >= 3 && matches!(kind(tokens, index - 3), Some(TokenKind::PathSep)) {
-        let segment = index
-            .checked_sub(4)
-            .and_then(|at| ident(tokens.get(at)))
-            .filter(|word| !KEYWORDS.contains(word));
-        return match segment {
-            Some(segment) if home_variants.contains_key(segment) => home_variants
-                .get(segment)
-                .is_some_and(|declared| declared.contains(&pair)),
-            Some(_) => local.contains(&pair),
-            // `::Owner::Name`: the owner is a crate.
-            None => false,
-        };
-    }
-    local.contains(&pair)
-        || imports.get(owner).is_some_and(|home| {
-            home_variants
-                .get(home)
-                .is_some_and(|declared| declared.contains(&pair))
-        })
-}
-
-fn pure_crate_calls_no_seam(
-    file: &SourceFile,
-    local: &BTreeSet<(String, String)>,
-    home_variants: &BTreeMap<String, BTreeSet<(String, String)>>,
-    violations: &mut Vec<Violation>,
-) {
+fn pure_crate_calls_no_seam(file: &SourceFile, violations: &mut Vec<Violation>) {
     let tokens = &file.tokens;
     // A `use` or `extern crate` item that names a home crate and renames
-    // or globs: the only ways to name a seam without writing its name.
+    // or globs, so the crate's name keeps meaning the crate.
     let homes: Vec<String> = home_crate_idents().collect();
     for index in 0..tokens.len() {
         if !(is_ident(tokens, index, "use") || is_ident(tokens, index, "extern")) {
             continue;
         }
-        let end = item_end(tokens, index);
+        // An item whose end is unknown is read to the end of the file.
+        let end = item_end(tokens, index).unwrap_or(tokens.len());
         let names_home = (index..end).any(|at| {
             ident(tokens.get(at)).is_some_and(|word| homes.iter().any(|home| home == word))
         });
@@ -702,14 +767,17 @@ fn pure_crate_calls_no_seam(
             });
         }
     }
-    let imports = home_imports(tokens, &homes);
     // The token ranges of `pub use ... ;` items of a home crate's root.
     let mut reexport = vec![false; tokens.len()];
     if file.lib_root {
         let mut index = 0;
         while index < tokens.len() {
             if is_ident(tokens, index, "pub") && is_ident(tokens, index + 1, "use") {
-                let end = item_end(tokens, index);
+                // A re-export whose end is unknown exempts nothing.
+                let Some(end) = item_end(tokens, index) else {
+                    index += 1;
+                    continue;
+                };
                 for flag in reexport.iter_mut().take(end).skip(index) {
                     *flag = true;
                 }
@@ -725,20 +793,15 @@ fn pure_crate_calls_no_seam(
             continue;
         };
         // An enum variant with a seam's name, such as
-        // `DeadlineError::Clock`, is not the seam: its declaration, a path
-        // through an enum that declares it (in this crate or a seam's home
-        // crate), or `Self::` in a file that declares it.
+        // `DeadlineError::Clock`, is not the seam in two places only: its
+        // declaration, and `Self::Name` in a file that declares a variant
+        // `Name`. `Self` is a type, so `Self::Name` is never a trait. Any
+        // other path to the variant is refused, so no path is resolved by
+        // name.
         let declaration = declared.iter().any(|(_, _, at)| *at == index);
-        let through_enum = resolves_to_variant(
-            tokens,
-            index,
-            name,
-            local,
-            home_variants,
-            &imports,
-            &declared,
-        );
-        if declaration || through_enum {
+        let through_self = variant_path_owner(tokens, index) == Some("Self")
+            && declared.iter().any(|(_, variant, _)| variant == name);
+        if declaration || through_self {
             continue;
         }
         let at_home = file.krate == home;
@@ -746,9 +809,14 @@ fn pure_crate_calls_no_seam(
         let reexported = at_home
             && reexport.get(index).copied().unwrap_or(false)
             && !is_ident(tokens, index + 1, "as");
+        let production = IMPLEMENTERS
+            .iter()
+            .any(|(seam, krate)| *seam == name && file.krate == *krate);
+        let implemented =
+            production && (imports_from_home(tokens, index, home) || implements(tokens, index));
         if defined {
             check_trait_body(file, index, name, violations);
-        } else if !reexported {
+        } else if !reexported && !implemented {
             violations.push(Violation::SeamInPure {
                 file: file.path.clone(),
                 line: line(tokens, index),
@@ -756,6 +824,44 @@ fn pure_crate_calls_no_seam(
             });
         }
     }
+}
+
+/// Whether the seam's name at `index` is in a private `use` item rooted at
+/// its home crate, not renamed: `use home_crate::Name;` or
+/// `use home_crate::{..., Name, ...};`.
+fn imports_from_home(tokens: &[Token], index: usize, home: &str) -> bool {
+    let mut at = index;
+    let start = loop {
+        let Some(before) = at.checked_sub(1) else {
+            return false;
+        };
+        at = before;
+        match kind(tokens, at) {
+            Some(TokenKind::Ident(word)) if word == "use" => break at,
+            // The name is a rename's target (`x as Name`), not the trait.
+            Some(TokenKind::Ident(word)) if word == "as" => return false,
+            Some(TokenKind::Ident(_) | TokenKind::PathSep | TokenKind::Punct('{' | ',')) => {}
+            _ => return false,
+        }
+    };
+    let private =
+        start == 0 || !(is_ident(tokens, start - 1, "pub") || is_punct(tokens, start - 1, ')'));
+    let root = if is_path_sep(tokens, start + 1) {
+        start + 2
+    } else {
+        start + 1
+    };
+    private
+        && ident(tokens.get(root)) == Some(home.replace('-', "_").as_str())
+        && !is_ident(tokens, index + 1, "as")
+}
+
+/// Whether the seam's name at `index` is the trait of an `impl Name for`
+/// item, written exactly so (no generics, no path).
+fn implements(tokens: &[Token], index: usize) -> bool {
+    index > 0
+        && keyword(tokens, index - 1) == Some("impl")
+        && keyword(tokens, index + 1) == Some("for")
 }
 
 /// The variants declared directly in each `enum` body, as `(enum,
@@ -801,7 +907,7 @@ fn declared_variants(tokens: &[Token]) -> Vec<(String, String, usize)> {
 
 /// The segment before `::` ahead of the identifier at `index`, if any.
 fn variant_path_owner(tokens: &[Token], index: usize) -> Option<&str> {
-    if index < 2 || !matches!(kind(tokens, index - 1), Some(TokenKind::PathSep)) {
+    if index < 2 || !is_path_sep(tokens, index - 1) {
         return None;
     }
     ident(tokens.get(index - 2))
@@ -831,6 +937,8 @@ fn check_trait_body(
 
 /// A sampling function found in a file.
 struct Found {
+    /// Its `fn`.
+    at: usize,
     /// Its parameter list's delimiters.
     params: (usize, usize),
     /// Its body's braces.
@@ -857,6 +965,7 @@ fn definitions(tokens: &[Token], name: &str) -> Vec<Found> {
             continue;
         };
         found.push(Found {
+            at: index,
             params: (open, close),
             body: (body, end),
         });
@@ -864,54 +973,412 @@ fn definitions(tokens: &[Token], name: &str) -> Vec<Found> {
     found
 }
 
-/// The ranges of the arguments or parameters inside the delimiters at
-/// `open` and `close`, split at commas at depth zero.
-fn split_list(tokens: &[Token], open: usize, close: usize) -> Vec<(usize, usize)> {
-    let mut parts = Vec::new();
-    let mut start = open + 1;
-    let mut index = open + 1;
-    while index < close {
-        match kind(tokens, index) {
-            Some(TokenKind::Punct('(' | '[' | '{')) => {
-                index = closing(tokens, index).map_or(close, |end| end + 1);
-            }
-            Some(TokenKind::Punct('<')) => {
-                // Generic arguments in a parameter's type.
-                let mut depth = 0_usize;
-                while index < close {
-                    match kind(tokens, index) {
-                        Some(TokenKind::Punct('<')) => depth += 1,
-                        Some(TokenKind::Punct('>')) => {
-                            depth = depth.saturating_sub(1);
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    index += 1;
-                }
-                index += 1;
-            }
-            Some(TokenKind::Punct(',')) => {
-                parts.push((start, index));
-                start = index + 1;
-                index += 1;
-            }
+/// The depth of braces at `index`: zero at a file's top level.
+fn depth(tokens: &[Token], index: usize) -> usize {
+    tokens
+        .iter()
+        .take(index)
+        .fold(0_usize, |depth, token| match token.kind {
+            TokenKind::Punct('{') => depth + 1,
+            TokenKind::Punct('}') => depth.saturating_sub(1),
+            _ => depth,
+        })
+}
+
+/// Which list `split_list` reads: a sampling function's parameters, or a
+/// call's arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum List {
+    Parameters,
+    Arguments,
+}
+
+/// One item of a list: its token range, and whether an attribute (`#[`)
+/// stands at its own level, outside every bracketed group (so not one in a
+/// macro's tokens).
+#[derive(Debug, PartialEq, Eq)]
+struct Item {
+    range: (usize, usize),
+    attributed: bool,
+}
+
+/// What a position in a list's item holds: a parameter's pattern (before
+/// its first `:`), a type, or an expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Context {
+    Pattern,
+    Type,
+    Expression,
+}
+
+/// Keywords after which an operand starts, so a `<` or `|` after one opens
+/// a qualified path or a closure rather than standing between operands.
+const OPERAND_STARTS: &[&str] = &[
+    "as", "async", "box", "break", "const", "continue", "do", "dyn", "else", "for", "if", "impl",
+    "in", "let", "loop", "match", "move", "mut", "ref", "return", "static", "unsafe", "where",
+    "while", "yield",
+];
+
+const UNCLOSED: &str = "a bracket that is not closed inside the list";
+const ANGLE_UNCLOSED: &str = "an angle bracket that is not closed inside the list";
+const STRAY: &str = "a `>` that closes nothing";
+const PATTERN_ANGLE: &str = "a `<` in a parameter's pattern";
+const CAST: &str = "a cast whose type may hold generic arguments";
+const UNPLACED: &str = "a `<` the reader cannot place";
+const CLOSURE_OPEN: &str = "a closure whose parameters do not close";
+const RETURN_TYPE: &str = "a closure return type without its block";
+const ARROW: &str = "an arrow outside a closure's return type";
+const PATTERN: &str =
+    "a pattern (after `let` or `for`) in an argument, whose `|` the reader cannot place";
+
+/// The tokens before `close`: a matcher reading a list's item never reads
+/// past the list's end, so a list it cannot read costs no more than its
+/// own length.
+fn within(tokens: &[Token], close: usize) -> &[Token] {
+    tokens.get(..close).unwrap_or(tokens)
+}
+
+/// The index just past the bracketed group at `at`, which must close
+/// before `close`.
+fn group_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'static str> {
+    closing(within(tokens, close), at)
+        .filter(|end| *end < close)
+        .map(|end| end + 1)
+        .ok_or(UNCLOSED)
+}
+
+/// The index just past the angle bracket at `at` in a type, which must
+/// close before `close`.
+fn angle_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'static str> {
+    rust_source::angle_closing(within(tokens, close), at)
+        .filter(|end| *end < close)
+        .map(|end| end + 1)
+        .ok_or(ANGLE_UNCLOSED)
+}
+
+/// Whether a `::` stands right before `at`: its `<` starts a turbofish.
+fn after_path_separator(tokens: &[Token], at: usize) -> bool {
+    at.checked_sub(1)
+        .is_some_and(|before| is_path_sep(tokens, before))
+}
+
+/// The index just past a qualified path's `<...>` at `at` and the `::`
+/// after it: its `>` must close inside the list, hold no comma at its own
+/// level (a qualified path's type is one type), and be followed by `::`.
+fn qualified_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'static str> {
+    let end = rust_source::angle_closing(within(tokens, close), at)
+        .filter(|end| *end < close)
+        .ok_or(UNPLACED)?;
+    let mut index = at + 1;
+    while index < end {
+        match punct(tokens.get(index)) {
+            Some('(' | '[' | '{') => index = group_end(tokens, index, close)?,
+            Some('<') => index = angle_end(tokens, index, close)?,
+            Some(',') => return Err(UNPLACED),
             _ => index += 1,
         }
     }
-    if start < close {
-        parts.push((start, close));
+    if is_path_sep(tokens, end + 1) {
+        Ok(end + 1)
+    } else {
+        Err(UNPLACED)
     }
-    parts
 }
 
-/// The name a parameter binds: its first identifier after `&` and `mut`.
-fn parameter_name(tokens: &[Token], (start, end): (usize, usize)) -> Option<&str> {
-    (start..end)
-        .filter_map(|index| ident(tokens.get(index)))
-        .find(|word| *word != "mut")
+/// A closure that starts with the `|` at `at`: the index just past its
+/// parameters (and past its return type and block, if it has one), and
+/// whether a block ended it. Its parameters are patterns, each with a type
+/// after its `:`; they close at the next `|` at their own level.
+fn closure_end(tokens: &[Token], at: usize, close: usize) -> Result<(usize, bool), &'static str> {
+    let mut index = at + 1;
+    let mut context = Context::Pattern;
+    loop {
+        if index >= close {
+            return Err(CLOSURE_OPEN);
+        }
+        match punct(tokens.get(index)) {
+            Some('|') => break,
+            Some('(' | '[' | '{') => {
+                index = group_end(tokens, index, close)?;
+                continue;
+            }
+            Some('#') if is_punct(tokens, index + 1, '[') => {
+                index = attribute_end(within(tokens, close), index)
+                    .filter(|end| *end <= close)
+                    .ok_or(UNCLOSED)?;
+                continue;
+            }
+            Some('<') if context == Context::Type || after_path_separator(tokens, index) => {
+                index = angle_end(tokens, index, close)?;
+                continue;
+            }
+            Some('<') => return Err(PATTERN_ANGLE),
+            Some(':') => context = Context::Type,
+            Some(',') => context = Context::Pattern,
+            Some('>') if context == Context::Type && rust_source::ends_arrow(tokens, index) => {}
+            Some('>') => return Err(STRAY),
+            _ => {}
+        }
+        index += 1;
+    }
+    index += 1;
+    if !(is_punct(tokens, index, '-') && rust_source::ends_arrow(tokens, index + 1)) {
+        return Ok((index, false));
+    }
+    index += 2;
+    loop {
+        if index >= close {
+            return Err(RETURN_TYPE);
+        }
+        match punct(tokens.get(index)) {
+            Some('{') => return Ok((group_end(tokens, index, close)?, true)),
+            Some('(' | '[') => index = group_end(tokens, index, close)?,
+            Some('<') => index = angle_end(tokens, index, close)?,
+            Some(',') => return Err(RETURN_TYPE),
+            _ => index += 1,
+        }
+    }
+}
+
+/// Whether the `<` or `|` at `at` touches the standalone operator of the
+/// same character at `standalone`, so the two are one operator (`<<`,
+/// `||`), as the compiler joins them only when they touch. A joined second
+/// character is never standalone, so a run is read two at a time.
+fn joins(tokens: &[Token], standalone: Option<usize>, at: usize) -> bool {
+    standalone.is_some_and(|first| {
+        punct(tokens.get(first)) == punct(tokens.get(at))
+            && tokens
+                .get(first)
+                .zip(tokens.get(at))
+                .is_some_and(|(first, second)| second.start == first.start + 1)
+    })
+}
+
+/// The items of the list between the delimiters at `open` and `close`,
+/// split at the commas the compiler splits it at, each in its original
+/// position (an empty item keeps its place; a trailing one is no item
+/// unless a literal stands there); or why the reader cannot split it so
+/// (the seams and scheduling specification, 5.3, point 2). Bracketed groups are skipped whole. In a
+/// parameter's type, a turbofish, a qualified path and a closure's
+/// parameter and return types, `<` and `>` are brackets (not an arrow's
+/// `>`); elsewhere in an expression they are operators, and so is a `|`
+/// that does not start a closure.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one walk over the list, each token's rule in one place"
+)]
+fn split_list(
+    tokens: &[Token],
+    open: usize,
+    close: usize,
+    list: List,
+) -> Result<Vec<Item>, &'static str> {
+    let initial = match list {
+        List::Parameters => Context::Pattern,
+        List::Arguments => Context::Expression,
+    };
+    let mut items = Vec::new();
+    let mut start = open + 1;
+    let mut at = open + 1;
+    let mut context = initial;
+    let mut cast = false;
+    let mut attributed = false;
+    // Whether the token before ends an operand.
+    let mut operand_end = false;
+    // The `<` or `|` just read as a standalone operator.
+    let mut standalone = None;
+    while let Some(token) = tokens.get(at).filter(|_| at < close) {
+        let follows_operand = operand_end || token.after_literal;
+        match &token.kind {
+            TokenKind::Punct('(' | '[' | '{') => {
+                at = group_end(tokens, at, close)?;
+                operand_end = true;
+                standalone = None;
+                continue;
+            }
+            TokenKind::Punct('#') if is_punct(tokens, at + 1, '[') => {
+                attributed = true;
+                at = attribute_end(within(tokens, close), at)
+                    .filter(|end| *end <= close)
+                    .ok_or(UNCLOSED)?;
+                standalone = None;
+                continue;
+            }
+            TokenKind::Punct(',') => {
+                items.push(Item {
+                    range: (start, at),
+                    attributed,
+                });
+                start = at + 1;
+                context = initial;
+                cast = false;
+                attributed = false;
+                operand_end = false;
+            }
+            TokenKind::Punct(':') if context == Context::Pattern => {
+                context = Context::Type;
+                operand_end = false;
+            }
+            TokenKind::Punct('<') => {
+                let bracket = match context {
+                    Context::Type => true,
+                    Context::Pattern if after_path_separator(tokens, at) => true,
+                    Context::Pattern => return Err(PATTERN_ANGLE),
+                    Context::Expression => after_path_separator(tokens, at),
+                };
+                if bracket {
+                    at = angle_end(tokens, at, close)?;
+                    operand_end = true;
+                    standalone = None;
+                    continue;
+                }
+                if joins(tokens, standalone, at) {
+                    operand_end = false;
+                    standalone = None;
+                    at += 1;
+                    continue;
+                }
+                if cast {
+                    return Err(CAST);
+                }
+                if follows_operand {
+                    operand_end = false;
+                    standalone = Some(at);
+                    at += 1;
+                    continue;
+                }
+                at = qualified_end(tokens, at, close)?;
+                operand_end = true;
+                standalone = None;
+                continue;
+            }
+            TokenKind::Punct('>') => {
+                let arrow = rust_source::ends_arrow(tokens, at);
+                match context {
+                    Context::Type if arrow => {}
+                    Context::Type | Context::Pattern => return Err(STRAY),
+                    Context::Expression if arrow => return Err(ARROW),
+                    Context::Expression => {}
+                }
+                operand_end = false;
+            }
+            TokenKind::Punct('|') if context == Context::Expression => {
+                if joins(tokens, standalone, at) {
+                    operand_end = false;
+                    standalone = None;
+                    at += 1;
+                    continue;
+                }
+                if follows_operand {
+                    operand_end = false;
+                    standalone = Some(at);
+                    at += 1;
+                    continue;
+                }
+                let (next, block) = closure_end(tokens, at, close)?;
+                at = next;
+                operand_end = block;
+                standalone = None;
+                continue;
+            }
+            TokenKind::Punct('?') | TokenKind::Str(_) | TokenKind::CStr(_) => operand_end = true,
+            // A pattern at the argument's own level (`if let`, `while let`,
+            // a let chain, a `for` loop) can hold a `|` the tokens cannot
+            // tell from a closure's (`2.. | 0`): the argument is refused.
+            // Every `for` is, a closure's `for<...>` binder included, since
+            // a loop's pattern can start with `<` too. A `match`'s patterns
+            // stand inside its braces, skipped whole.
+            TokenKind::Ident(word)
+                if !token.raw
+                    && context == Context::Expression
+                    && matches!(word.as_str(), "let" | "for") =>
+            {
+                return Err(PATTERN);
+            }
+            TokenKind::Ident(word) if !token.raw && word == "as" => {
+                cast = context == Context::Expression;
+                operand_end = false;
+            }
+            TokenKind::Ident(word) => {
+                operand_end = token.raw || !OPERAND_STARTS.contains(&word.as_str());
+            }
+            TokenKind::Punct(_) | TokenKind::PathSep | TokenKind::Lifetime => operand_end = false,
+        }
+        standalone = None;
+        at += 1;
+    }
+    // A last item holding only a literal has no token, but the list's
+    // closer is marked as following it.
+    if start < close || tokens.get(close).is_some_and(|token| token.after_literal) {
+        items.push(Item {
+            range: (start, close),
+            attributed,
+        });
+    }
+    Ok(items)
+}
+
+/// What a parameter binds, read from its pattern (the tokens before its
+/// first top-level `:`, or all of them for a `self` parameter): `Ok(Some)`
+/// for one name (`name`, `mut name`, `ref name`, `ref mut name`, or a
+/// `self` form), `Ok(None)` for none (`_`, `()`), and `Err` for any other
+/// pattern, whose bindings this reader does not establish.
+fn parameter_binding(tokens: &[Token], (start, end): (usize, usize)) -> Result<Option<&str>, ()> {
+    let mut colon = start;
+    while colon < end && !is_punct(tokens, colon, ':') {
+        colon = match punct(tokens.get(colon)) {
+            Some('(' | '[' | '{') => closing(tokens, colon).map_or(end, |close| close + 1),
+            _ => colon + 1,
+        };
+    }
+    let pattern: Vec<&Token> = tokens
+        .get(start..colon.min(end))
+        .unwrap_or_default()
+        .iter()
+        .collect();
+    let word = |at: usize| pattern.get(at).and_then(|token| ident(Some(token)));
+    let keyword = |at: usize, name: &str| {
+        pattern
+            .get(at)
+            .is_some_and(|token| !token.raw && ident(Some(token)) == Some(name))
+    };
+    let mut at = 0;
+    // A `self` parameter: `self`, `mut self`, `&self`, `&'a mut self`.
+    if punct(pattern.first().copied()) == Some('&') {
+        at = 1;
+        if matches!(
+            pattern.get(at).map(|token| &token.kind),
+            Some(TokenKind::Lifetime)
+        ) {
+            at += 1;
+        }
+        if keyword(at, "mut") {
+            at += 1;
+        }
+        return if keyword(at, "self") && at + 1 == pattern.len() {
+            Ok(Some("self"))
+        } else {
+            Err(())
+        };
+    }
+    if keyword(at, "ref") {
+        at += 1;
+    }
+    if keyword(at, "mut") {
+        at += 1;
+    }
+    match (pattern.len() - at, word(at)) {
+        (1, Some("_")) => Ok(None),
+        (1, Some(name)) => Ok(Some(name)),
+        (2, None)
+            if at == 0
+                && punct(pattern.first().copied()) == Some('(')
+                && punct(pattern.get(1).copied()) == Some(')') =>
+        {
+            Ok(None)
+        }
+        _ => Err(()),
+    }
 }
 
 /// The binding of the one fresh sample, as `(name, index of let)`:
@@ -964,14 +1431,19 @@ fn fresh_bindings<'a>(
     found
 }
 
-/// Whether the token at `at` lies inside a macro call's delimiters within
-/// `body`.
-fn inside_macro(tokens: &[Token], body: (usize, usize), at: usize) -> bool {
-    let mut index = body.0 + 1;
+/// Whether a bang at or after `from` follows a name accepted by the
+/// caller and opens a macro invocation enclosing `at`.
+pub(crate) fn inside_macro(
+    tokens: &[Token],
+    from: usize,
+    at: usize,
+    name: fn(Option<&Token>) -> Option<&str>,
+) -> bool {
+    let mut index = from;
     while index < at {
         let opens_macro = is_punct(tokens, index, '!')
             && index > 0
-            && ident(tokens.get(index - 1)).is_some()
+            && name(tokens.get(index - 1)).is_some()
             && matches!(punct(tokens.get(index + 1)), Some('(' | '[' | '{'));
         if opens_macro && let Some(close) = closing(tokens, index + 1) {
             if at < close {
@@ -1074,8 +1546,10 @@ fn deadline_built_from_a_fresh_sample(
     violations: &mut Vec<Violation>,
 ) {
     let files: Vec<&SourceFile> = files.iter().collect();
-    // Every sampling function's definitions, and the index of its `from`.
-    let mut from_index: Vec<(&Sampling, Option<usize>)> = Vec::new();
+    // Every sampling function's definitions, the index of its `from`, and
+    // whether its parameters could not be read (then its calls are not
+    // read either: the check has already failed).
+    let mut from_index: Vec<(&Sampling, Option<usize>, bool)> = Vec::new();
     for listed in sampling {
         let in_crate: Vec<&&SourceFile> = files
             .iter()
@@ -1083,16 +1557,56 @@ fn deadline_built_from_a_fresh_sample(
             .collect();
         let mut count = 0;
         let mut from = None;
+        let mut unreadable = false;
         for file in &in_crate {
-            for found in definitions(&file.tokens, listed.name()) {
+            for found in listed.definitions(file) {
                 count += 1;
-                let params: Vec<(usize, usize)> =
-                    split_list(&file.tokens, found.params.0, found.params.1);
-                let names: Vec<&str> = params
+                let split = split_list(
+                    &file.tokens,
+                    found.params.0,
+                    found.params.1,
+                    List::Parameters,
+                );
+                let reason = match &split {
+                    Ok(items) if items.iter().any(|item| item.attributed) => Some(
+                        "an attribute on a parameter, which could remove it in a configuration \
+                         the check does not read",
+                    ),
+                    Ok(_) => None,
+                    Err(reason) => Some(*reason),
+                };
+                let Some(params) = split.ok().filter(|_| reason.is_none()) else {
+                    violations.push(Violation::UnsplitList {
+                        file: file.path.clone(),
+                        line: line(&file.tokens, found.params.0),
+                        list: "the parameters of the sampling function",
+                        reason: reason.unwrap_or_default(),
+                    });
+                    unreadable = true;
+                    continue;
+                };
+                let params: Vec<(usize, usize)> = params.iter().map(|item| item.range).collect();
+                // Each parameter's binding, read from its pattern.
+                let Ok(bindings) = params
                     .iter()
-                    .filter_map(|range| parameter_name(&file.tokens, *range))
-                    .collect();
-                from = names.iter().position(|name| *name == "from");
+                    .map(|range| parameter_binding(&file.tokens, *range))
+                    .collect::<Result<Vec<Option<&str>>, ()>>()
+                else {
+                    violations.push(Violation::UnsplitList {
+                        file: file.path.clone(),
+                        line: line(&file.tokens, found.params.0),
+                        list: "the parameters of the sampling function",
+                        reason: "a parameter whose pattern is not one of the forms the reader \
+                                 reads as a binding (it assumes an identifier pattern is a \
+                                 binding)",
+                    });
+                    unreadable = true;
+                    continue;
+                };
+                let names: Vec<&str> = bindings.iter().flatten().copied().collect();
+                // By position among all the parameters: one that binds no
+                // name (`(): ()`) still takes a place.
+                from = bindings.iter().position(|binding| *binding == Some("from"));
                 if from.is_none() {
                     violations.push(Violation::NoFrom {
                         file: file.path.clone(),
@@ -1103,13 +1617,14 @@ fn deadline_built_from_a_fresh_sample(
                 // receivers of the fresh sample.
                 let clocks: Vec<&str> = params
                     .iter()
-                    .filter(|(start, end)| {
+                    .zip(&bindings)
+                    .filter(|((start, end), _)| {
                         let colon = (*start..*end).find(|at| is_punct(&file.tokens, *at, ':'));
                         colon.is_some_and(|colon| {
                             (colon..*end).any(|at| is_ident(&file.tokens, at, "Clock"))
                         })
                     })
-                    .filter_map(|range| parameter_name(&file.tokens, *range))
+                    .filter_map(|(_, binding)| *binding)
                     .collect();
                 check_sampling_body(file, &found, &names, &clocks, violations);
             }
@@ -1120,17 +1635,19 @@ fn deadline_built_from_a_fresh_sample(
         if count == 0 && !in_crate.is_empty() {
             violations.push(Violation::Missing { path: listed.path });
         }
-        from_index.push((listed, from));
+        from_index.push((listed, from, unreadable));
     }
 
     for file in &files {
+        if PLANTED_ONLY.iter().any(|name| file.krate == *name) {
+            continue;
+        }
         let tokens = &file.tokens;
-        let bodies: Vec<(usize, usize)> = sampling
+        let found: Vec<Found> = sampling
             .iter()
-            .filter(|listed| listed.krate == file.krate)
-            .flat_map(|listed| definitions(tokens, listed.name()))
-            .map(|found| found.body)
+            .flat_map(|listed| listed.definitions(file))
             .collect();
+        let bodies: Vec<(usize, usize)> = found.iter().map(|found| found.body).collect();
         let builds = tokens
             .iter()
             .any(|token| matches!(&token.kind, TokenKind::Ident(word) if CONSTRUCTORS.contains(&word.as_str())));
@@ -1174,11 +1691,8 @@ fn deadline_built_from_a_fresh_sample(
                         Some("impl") => Some("an impl"),
                         Some("trait") => Some("a trait"),
                         Some("fn") => {
-                            let sampling_here = sampling.iter().any(|listed| {
-                                listed.krate == file.krate
-                                    && is_ident(tokens, at + 1, listed.name())
-                            });
-                            let item = (at, item_end(tokens, at));
+                            let sampling_here = found.iter().any(|found| found.at == at);
+                            let item = (at, item_end(tokens, at).unwrap_or(tokens.len()));
                             let names_constructor = (item.0..item.1).any(|i| {
                                 ident(tokens.get(i)).is_some_and(|w| CONSTRUCTORS.contains(&w))
                             });
@@ -1198,7 +1712,7 @@ fn deadline_built_from_a_fresh_sample(
                 }
             }
             // Calls of a sampling function.
-            for (listed, from) in &from_index {
+            for (listed, from, unreadable) in &from_index {
                 if !is_ident(tokens, index, listed.name())
                     || (index > 0 && is_ident(tokens, index - 1, "fn"))
                 {
@@ -1212,11 +1726,48 @@ fn deadline_built_from_a_fresh_sample(
                         line: at_line,
                     });
                 } else if is_punct(tokens, index + 1, '(') {
-                    let close = closing(tokens, index + 1).unwrap_or(tokens.len());
-                    let arguments = split_list(tokens, index + 1, close);
+                    let Some(close) = closing(tokens, index + 1) else {
+                        violations.push(Violation::UnsplitList {
+                            file: shown,
+                            line: at_line,
+                            list: "the arguments of a call of the sampling function",
+                            reason: "a call whose parentheses do not close",
+                        });
+                        continue;
+                    };
+                    let arguments = match split_list(tokens, index + 1, close, List::Arguments) {
+                        Ok(arguments) => arguments,
+                        Err(reason) => {
+                            violations.push(Violation::UnsplitList {
+                                file: shown,
+                                line: at_line,
+                                list: "the arguments of a call of the sampling function",
+                                reason,
+                            });
+                            continue;
+                        }
+                    };
+                    if *unreadable {
+                        continue;
+                    }
+                    // An attribute up to `from` could move it.
+                    if from.is_some_and(|from| {
+                        arguments
+                            .iter()
+                            .take(from + 1)
+                            .any(|argument| argument.attributed)
+                    }) {
+                        violations.push(Violation::UnsplitList {
+                            file: shown,
+                            line: at_line,
+                            list: "the arguments of a call of the sampling function",
+                            reason: "an attribute on an argument at or before `from`",
+                        });
+                        continue;
+                    }
                     let recorded = from
                         .and_then(|from| arguments.get(from))
-                        .is_some_and(|range| is_recorded_from(tokens, *range));
+                        .is_some_and(|argument| is_recorded_from(tokens, argument.range));
                     if !recorded {
                         violations.push(Violation::BadFrom {
                             file: shown,
@@ -1299,6 +1850,18 @@ fn check_sampling_body(
         });
     }
     names_only_in_constructor_arguments(file, found.body, now, bound_at, violations);
+    // The clock's name appears only as the fresh sample's receiver, so no
+    // binding can stand in for the parameter before the sample.
+    for index in open + 1..close {
+        if ident(tokens.get(index)).is_some_and(|word| clocks.contains(&word))
+            && Some(index) != bound_at.map(|at| at + 3)
+        {
+            violations.push(Violation::NoFreshSample {
+                file: shown(),
+                line: line(tokens, index),
+            });
+        }
+    }
     for index in open + 1..close {
         let Some(name) = ident(tokens.get(index)) else {
             continue;
@@ -1307,16 +1870,15 @@ fn check_sampling_body(
             continue;
         }
         let at_line = line(tokens, index);
-        if inside_macro(tokens, found.body, index) {
+        if inside_macro(tokens, open + 1, index, ident) {
             violations.push(Violation::InMacro {
                 file: shown(),
                 line: at_line,
             });
             continue;
         }
-        let path_call = index > 0
-            && matches!(kind(tokens, index - 1), Some(TokenKind::PathSep))
-            && is_punct(tokens, index + 1, '(');
+        let path_call =
+            index > 0 && is_path_sep(tokens, index - 1) && is_punct(tokens, index + 1, '(');
         if !path_call {
             violations.push(Violation::AsValue {
                 file: shown(),
@@ -1390,53 +1952,161 @@ fn names_only_in_constructor_arguments(
     }
 }
 
-/// Reads every workspace member's non-test source, with a violation for
-/// each file that is not readable as Rust.
-///
-/// # Errors
-///
-/// Returns an error if a directory cannot be listed or a file read.
-fn workspace_files(workspace: &Workspace) -> Result<(Vec<SourceFile>, Vec<Violation>), Error> {
-    let mut sources = Vec::new();
-    let mut unreadable = Vec::new();
+/// Shared source reads before the architecture checker removes test code.
+type WorkspaceSources = BTreeMap<PathBuf, Result<census::Source, String>>;
+
+struct WorkspaceFiles {
+    canonical_root: PathBuf,
+    architecture: Vec<SourceFile>,
+    unreadable: Vec<Violation>,
+    sources: WorkspaceSources,
+}
+
+fn workspace_files(workspace: &Workspace) -> Result<WorkspaceFiles, Error> {
+    let canonical_root = workspace
+        .root
+        .canonicalize()
+        .map_err(Error::path_io("locate workspace root", &workspace.root))?;
+    let mut found = WorkspaceFiles {
+        canonical_root,
+        architecture: Vec::new(),
+        unreadable: Vec::new(),
+        sources: BTreeMap::new(),
+    };
     for member in &workspace.members {
+        let canonical_dir = member
+            .dir
+            .canonicalize()
+            .map_err(Error::path_io("locate member directory", &member.dir))?;
+        if !canonical_dir.starts_with(&found.canonical_root) {
+            return Err(unsupported_source(&workspace.root, &member.dir));
+        }
+        let skipped = Cell::new(None);
+        let mut files = Vec::new();
+        rust_source::files(
+            &member.dir,
+            &|path| {
+                if path == workspace.target_dir {
+                    return true;
+                }
+                if path.is_symlink() {
+                    if path.is_dir() || path.extension().is_some_and(|extension| extension == "rs")
+                    {
+                        skipped.set(Some(path.to_path_buf()));
+                    }
+                    return true;
+                }
+                false
+            },
+            &mut files,
+        )?;
+        if let Some(path) = skipped.into_inner() {
+            return Err(unsupported_source(&workspace.root, &path));
+        }
+        for file in &files {
+            if let std::collections::btree_map::Entry::Vacant(entry) = found
+                .sources
+                .entry(canonical_dir.join(file.strip_prefix(&member.dir).unwrap_or(file)))
+            {
+                let canonical = file
+                    .canonicalize()
+                    .map_err(Error::path_io("locate source", file))?;
+                if !canonical.starts_with(&found.canonical_root) {
+                    return Err(unsupported_source(&workspace.root, file));
+                }
+                entry.insert(census::Source::read(&canonical)?);
+            }
+        }
+        found.project_architecture(member, &canonical_dir, &workspace.root, files);
+    }
+    Ok(found)
+}
+
+/// The tokens the checks read from a source the workspace walk read: the
+/// walk keeps strings for the census, and the checks read none, as
+/// `source_file` reads a fixture. The token after each dropped string still
+/// carries `after_literal`, as it does in a fixture.
+fn workspace_tokens(source: &census::Source) -> Vec<Token> {
+    source
+        .tokens
+        .iter()
+        .filter(|token| !matches!(token.kind, TokenKind::Str(_)))
+        .cloned()
+        .collect()
+}
+
+fn unsupported_source(root: &Path, path: &Path) -> Error {
+    let shown = path.strip_prefix(root).unwrap_or(path);
+    Error::Rules {
+        check: CHECK,
+        violations: vec![format!(
+            "{}: unsupported symbolic link or source outside the workspace",
+            shown.display()
+        )],
+    }
+}
+
+impl WorkspaceFiles {
+    fn project_architecture(
+        &mut self,
+        member: &Member,
+        canonical_dir: &Path,
+        workspace_root: &Path,
+        files: Vec<PathBuf>,
+    ) {
         let pure = deps::kind_of(&member.name) == Some(Kind::Pure);
         let lib_root = member.lib_root.as_deref();
         let lib_dir = member.lib_dir();
         let tests_dir = member.dir.join("tests");
         let benches_dir = member.dir.join("benches");
-        let mut files = Vec::new();
-        rust_source::files(
-            &member.dir,
-            &|path| {
-                path == workspace.target_dir
-                    || path == tests_dir
-                    || path == benches_dir
-                    || matches!((lib_dir, lib_root), (Some(dir), Some(root))
-                        if path != root
-                            && deps::pure_source::is_gated_test_module(path, dir, root))
-            },
-            &mut files,
-        )?;
         for file in files {
+            if file.starts_with(&tests_dir) || file.starts_with(&benches_dir) {
+                continue;
+            }
+            let source = |path: &Path| {
+                let relative = path.strip_prefix(&member.dir).ok()?;
+                self.sources.get(&canonical_dir.join(relative))
+            };
+            if let (Some(dir), Some(root)) = (lib_dir, lib_root)
+                && file != root
+                && file
+                    .ancestors()
+                    .take_while(|ancestor| ancestor.starts_with(&member.dir))
+                    .filter_map(|ancestor| {
+                        deps::pure_source::test_module_parent(ancestor, dir, root)
+                    })
+                    .any(|parent| {
+                        source(&parent).is_some_and(|read| {
+                            read.as_ref().is_ok_and(|source| {
+                                deps::pure_source::gates_every_test_module(&source.tokens)
+                            })
+                        })
+                    })
+            {
+                continue;
+            }
+            let Some(read) = source(&file) else { continue };
+            let tokens = read.as_ref().map(workspace_tokens).map_err(Clone::clone);
             let shown = file
-                .strip_prefix(&workspace.root)
+                .strip_prefix(workspace_root)
                 .unwrap_or(&file)
                 .to_path_buf();
-            match rust_source::read(&file)? {
-                Ok(tokens) => sources.push(SourceFile {
-                    krate: member.name.clone(),
-                    lib_root: lib_root == Some(file.as_path()),
-                    // Only a pure crate's library is pure code.
-                    pure: pure && lib_dir.is_some_and(|dir| file.starts_with(dir)),
-                    path: shown,
-                    tokens: without_test_items(tokens),
-                }),
-                Err(error) => unreadable.push(Violation::Unreadable { file: shown, error }),
+            match file_from(
+                &member.name,
+                shown,
+                // Only a pure crate's library is pure code.
+                pure && lib_dir.is_some_and(|dir| file.starts_with(dir)),
+                lib_root == Some(file.as_path()),
+                lib_dir
+                    .and_then(|dir| file.strip_prefix(dir).ok())
+                    .map(Path::to_path_buf),
+                tokens,
+            ) {
+                Ok(source) => self.architecture.push(source),
+                Err(violation) => self.unreadable.push(violation),
             }
         }
     }
-    Ok((sources, unreadable))
 }
 
 /// Checks this repository's workspace, or with `self_test` proves on
@@ -1447,18 +2117,27 @@ fn workspace_files(workspace: &Workspace) -> Result<(Vec<SourceFile>, Vec<Violat
 /// Returns the violations found, or why the check could not run.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
     if self_test {
-        return self_test::run(output);
+        self_test::run(output)?;
+        let workspace = metadata::load(None, &[])?;
+        return census::self_test::run(&workspace.target_dir, output);
     }
     let workspace = metadata::load(None, &[])?;
-    let (files, mut violations) = workspace_files(&workspace)?;
+    run_workspace(&workspace, output)
+}
+
+fn run_workspace(workspace: &Workspace, output: &mut impl Write) -> Result<(), Error> {
+    let WorkspaceFiles {
+        canonical_root,
+        architecture: files,
+        unreadable: mut violations,
+        sources,
+    } = workspace_files(workspace)?;
     violations.extend(renamed_dependencies(&workspace.members));
     violations.extend(check(&files, SAMPLING));
     if !violations.is_empty() {
-        return Err(Error::Rules {
-            check: CHECK,
-            violations: violations.iter().map(ToString::to_string).collect(),
-        });
+        return Err(Error::rules(CHECK, &violations));
     }
+    census::report(workspace, &canonical_root, &sources, output)?;
     let pure = files.iter().filter(|file| file.pure).count();
     writeln!(
         output,

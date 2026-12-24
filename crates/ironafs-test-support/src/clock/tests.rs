@@ -4,15 +4,16 @@
 //! Tests for the seeded clock: reads take no time, advance and suspend
 //! move the right clocks, overflow moves nothing, and reads fail on demand.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ironafs_time::{
-    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Doubt, Stamp, Waited,
-    WallTime,
+    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Doubt, Registration, Stamp,
+    Waited, Waker, WallTime, Watch, WatchFull,
 };
 
 use super::{SeededClock, TimeOverflow};
-use crate::Flag;
 
 fn at(boot: u64, awake: u64, wall_seconds: i64) -> SeededClock {
     SeededClock::starting_at(
@@ -127,6 +128,48 @@ fn from_seed_leaves_room_to_run() {
     }
 }
 
+/// A flag a test sets by hand. The seeded clock's wait never blocks, so it
+/// registers no waker.
+#[derive(Default)]
+struct Flag(AtomicBool);
+
+impl Flag {
+    fn set() -> Self {
+        Self(AtomicBool::new(true))
+    }
+}
+
+impl Watch for Flag {
+    fn is_set(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+    fn register(&self, _waker: Arc<dyn Waker>) -> Result<Registration, WatchFull> {
+        Ok(Registration::new(0))
+    }
+    fn deregister(&self, _registration: Registration) {}
+}
+
+/// Advances the clock and raises the flag the first time it is observed.
+struct AdvanceOnFirstRead<'a> {
+    clock: &'a SeededClock,
+    observed: AtomicBool,
+}
+
+impl Watch for AdvanceOnFirstRead<'_> {
+    fn is_set(&self) -> bool {
+        if !self.observed.swap(true, Ordering::SeqCst) {
+            self.clock.advance(Duration::from_secs(2)).unwrap();
+        }
+        true
+    }
+
+    fn register(&self, _waker: Arc<dyn Waker>) -> Result<Registration, WatchFull> {
+        Ok(Registration::new(0))
+    }
+
+    fn deregister(&self, _registration: Registration) {}
+}
+
 #[track_caller]
 fn sample(clock: &SeededClock) -> Stamp {
     clock.sample().unwrap()
@@ -193,6 +236,24 @@ fn awake_regression_moves_the_boot_count_only() {
         .regress(ClockKind::Awake, Duration::from_secs(2))
         .unwrap();
     assert_eq!(counts(&clock), (Doubt { boot: 1, awake: 0 }, 1));
+}
+
+#[test]
+fn a_regression_the_clocks_have_passed_again_is_one_episode() {
+    // The awake read counts the regression; by the next sample both clocks
+    // are past the last sample again, with the boot clock ahead by the
+    // regression. That is not a suspend as well.
+    let clock = at(100_000_000_000, 100_000_000_000, 100);
+    let _ = sample(&clock);
+    clock
+        .regress(ClockKind::Awake, Duration::from_secs(50))
+        .unwrap();
+    assert_eq!(clock.awake(), Ok(AwakeInstant::from_nanos(50_000_000_000)));
+    clock.advance(Duration::from_secs(100)).unwrap();
+    assert_eq!(counts(&clock), (Doubt { boot: 1, awake: 0 }, 1));
+    // The sample after it compares again.
+    clock.suspend(Duration::from_secs(2)).unwrap();
+    assert_eq!(counts(&clock), (Doubt { boot: 1, awake: 0 }, 2));
 }
 
 #[test]
@@ -286,6 +347,41 @@ fn wait_on_a_raised_signal_takes_no_time() {
         Waited::Signalled
     );
     assert_reads(&clock, 10, 5, wall(100, 0));
+}
+
+#[test]
+fn wait_checks_the_deadline_after_observing_the_signal() {
+    let clock = at(10, 5, 100);
+    let deadline = boot_deadline(&clock, Duration::from_secs(1));
+    let signal = AdvanceOnFirstRead {
+        clock: &clock,
+        observed: AtomicBool::new(false),
+    };
+
+    assert_eq!(
+        clock.wait(&signal, &deadline, &Flag::default()),
+        Waited::DeadlinePassed
+    );
+    assert!(signal.observed.load(Ordering::SeqCst));
+}
+
+#[test]
+fn cancelled_wait_observes_neither_signal_nor_clock() {
+    let clock = at(10, 5, 100);
+    let deadline = boot_deadline(&clock, Duration::from_secs(1));
+    let signal = AdvanceOnFirstRead {
+        clock: &clock,
+        observed: AtomicBool::new(false),
+    };
+    clock.set_failing(ClockKind::Boot, true);
+
+    assert_eq!(
+        clock.wait(&signal, &deadline, &Flag::set()),
+        Waited::Cancelled
+    );
+    assert!(!signal.observed.load(Ordering::SeqCst));
+    clock.set_failing(ClockKind::Boot, false);
+    assert_eq!(counts(&clock), (NO_DOUBT, 0));
 }
 
 #[test]

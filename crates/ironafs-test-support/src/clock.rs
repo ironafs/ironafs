@@ -6,6 +6,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -80,6 +81,9 @@ struct ClockState {
     awake_reference: Option<AwakeInstant>,
     /// The last valid sample, for suspends and wall jumps.
     last_sample: Option<(BootInstant, AwakeInstant, WallTime)>,
+    /// A regression was counted since the last valid sample, so the next
+    /// one is not compared with it.
+    regressed_since_sample: bool,
 }
 
 /// Which clocks fail their reads.
@@ -122,6 +126,7 @@ impl SeededClock {
                 boot_reference: None,
                 awake_reference: None,
                 last_sample: None,
+                regressed_since_sample: false,
             }),
         }
     }
@@ -262,6 +267,7 @@ impl ClockState {
     fn regressed(&mut self) {
         self.doubt.boot = self.doubt.boot.saturating_add(1);
         self.episodes = self.episodes.saturating_add(1);
+        self.regressed_since_sample = true;
     }
 
     fn read_boot(&mut self) -> Result<BootInstant, ClockError> {
@@ -308,8 +314,9 @@ impl ClockState {
             let awake_grew = i128::from(awake.as_nanos()) - i128::from(last_awake.as_nanos());
             let wall_moved = wall_nanos(wall) - wall_nanos(last_wall);
             // A regression is its own episode, counted by the reads; the
-            // clocks are then not compared across it.
-            if boot_grew >= 0 && awake_grew >= 0 {
+            // clocks are then not compared across it, even if they have
+            // since moved past the last sample again.
+            if !self.regressed_since_sample && boot_grew >= 0 && awake_grew >= 0 {
                 if boot_grew - awake_grew > THRESHOLD_NANOS {
                     self.episodes = self.episodes.saturating_add(1);
                 }
@@ -319,6 +326,7 @@ impl ClockState {
             }
         }
         self.last_sample = Some((boot, awake, wall));
+        self.regressed_since_sample = false;
         self.boot_reference = Some(boot);
         self.awake_reference = Some(awake);
         self.failing_episode = false;
@@ -363,57 +371,52 @@ impl Clock for SeededClock {
     }
 
     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
-        if let Some(outcome) = self.evaluate(signal, deadline, cancel) {
-            return outcome;
-        }
-        let left = {
-            let mut state = self.state();
-            match (deadline.boot_at(), deadline.awake_at()) {
-                (Some(at), _) => state.read_boot().map(|now| at.remaining(now)),
-                (None, Some(at)) => state.read_awake().map(|now| at.remaining(now)),
-                (None, None) => return Waited::ClockFailed,
-            }
-        };
-        let Ok(left) = left else {
-            return Waited::ClockFailed;
+        let evaluate = || self.evaluate_wait(cancel.is_set(), || signal.is_set(), deadline);
+        let left = match evaluate() {
+            Break(outcome) => return outcome,
+            Continue(left) => left,
         };
         if self.advance(left).is_err() {
             return Waited::ClockFailed;
         }
-        self.evaluate(signal, deadline, cancel)
-            .unwrap_or(Waited::DeadlinePassed)
+        evaluate().break_value().unwrap_or(Waited::DeadlinePassed)
     }
 }
 
 impl SeededClock {
-    /// One evaluation of a wait's outcome, in the order of the seams and
-    /// scheduling specification, 5.3, point 4; `None` while undecided.
-    fn evaluate(
+    /// Evaluates a wait without advancing time (5.3, point 4).
+    ///
+    /// A cancelled wait reads neither the signal nor the clock. Otherwise
+    /// the signal is sampled before the deadline's clock and doubt count.
+    /// [`Continue`] gives the time left so the simulator can choose the
+    /// earliest deadline across all parked tasks.
+    pub fn evaluate_wait(
         &self,
-        signal: &dyn Watch,
+        cancelled: bool,
+        signal: impl FnOnce() -> bool,
         deadline: &Deadline,
-        cancel: &dyn Watch,
-    ) -> Option<Waited> {
-        if cancel.is_set() {
-            return Some(Waited::Cancelled);
+    ) -> ControlFlow<Waited, Duration> {
+        if cancelled {
+            return Break(Waited::Cancelled);
         }
+        let raised = signal();
         let mut state = self.state();
-        let passed = match (deadline.boot_at(), deadline.awake_at()) {
+        let remaining = match (deadline.boot_at(), deadline.awake_at()) {
             (Some(at), _) => state
                 .read_boot()
-                .map(|now| (at.has_passed(now), state.doubt.boot)),
+                .map(|now| (at.remaining(now), state.doubt.boot)),
             (None, Some(at)) => state
                 .read_awake()
-                .map(|now| (at.has_passed(now), state.doubt.awake)),
-            (None, None) => return Some(Waited::ClockFailed),
+                .map(|now| (at.remaining(now), state.doubt.awake)),
+            (None, None) => return Break(Waited::ClockFailed),
         };
         drop(state);
-        match passed {
-            Err(_) => Some(Waited::ClockFailed),
-            Ok((_, doubt)) if doubt > deadline.latched_doubt() => Some(Waited::ClockFailed),
-            Ok((true, _)) => Some(Waited::DeadlinePassed),
-            Ok((false, _)) if signal.is_set() => Some(Waited::Signalled),
-            Ok((false, _)) => None,
+        match remaining {
+            Err(_) => Break(Waited::ClockFailed),
+            Ok((_, doubt)) if doubt > deadline.latched_doubt() => Break(Waited::ClockFailed),
+            Ok((left, _)) if left.is_zero() => Break(Waited::DeadlinePassed),
+            Ok(_) if raised => Break(Waited::Signalled),
+            Ok((left, _)) => Continue(left),
         }
     }
 }

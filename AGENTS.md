@@ -20,8 +20,8 @@ extensions or drivers of its own.
 - `docs/coding-standards.md`: the numbered rules for Rust code, including
   the workspace and test layout (rules 15 and 20).
 - `docs/adr/README.md`: the decisions. Read ADR 0001 (licence and "don't
-  copy") before writing any code, and ADR 0002 (AI attribution) before any
-  commit.
+  copy") and ADR 0007 (the kernel's FUSE implementation is not read) before
+  writing any code, and ADR 0002 (AI attribution) before any commit.
 - `AI.md`: how AI is used here, and how commits credit it.
 - `CONTRIBUTING.md`: how a change gets in.
 
@@ -51,12 +51,26 @@ Spec first: a new phase starts with an ADR or spec, not code.
 - **Licence.** IronAFS's own material is `GPL-3.0-or-later`, with an SPDX header
   (or a `REUSE.toml` entry) in every file. Third-party material keeps its own
   licence (ADR 0001).
-- **Don't copy** (ADR 0001).
+- **Don't copy** (ADR 0001, ADR 0007).
   - No code from OpenAFS, AuriStor, or the Linux kernel's AF_RXRPC or kafs:
     nothing copied, ported or translated, and nothing generated from their
     files.
-  - Never put their source, or their file and function names, into a model's
-    prompt.
+  - The Linux kernel's FUSE implementation and libfuse's implementation
+    files (all of libfuse but its public headers and documentation) are
+    not read at all, for any IronAFS work, and nothing is copied, ported,
+    translated or generated from them. FUSE facts come from the kernel's
+    UAPI tree once registered, with allowlisted passages, in
+    `docs/specs/README.md` (its headers, the manifests that say which
+    headers an architecture uses, and, by the owner's ruling of
+    2026-11-30 in ADR 0007, the tree's directory layout), its
+    `Documentation/` tree, the man pages, libfuse's public headers and
+    documentation, and observed behaviour. What these leave open is
+    measured, or recorded as an open question naming the measurement.
+  - Never put any of this source, or its file, function or internal
+    identifier names, into a model's prompt. The files, functions and
+    internal identifiers of the kernel's FUSE implementation and
+    libfuse's implementation files are named in no brief and no other
+    IronAFS text either.
   - Work from published specifications, observed behaviour and `docs/specs/` (planned).
   - Permissive third-party material keeps its notices and gets a
     `docs/provenance.md` row in the same commit.
@@ -67,9 +81,20 @@ Spec first: a new phase starts with an ADR or spec, not code.
   fileservers. Tests may use them (`clippy.toml`).
 - **`unsafe`** is forbidden workspace-wide. A crate that needs it (FSKit, SSPI or
   other OS bindings) gets an ADR first, then named `// SAFETY:` sites.
-- **Reuse and neighbours.** New code reuses what exists and reads like the code
-  around it (`docs/workflow.md` §3a). Name any deliberate departure, with its
-  reason.
+- **Reuse and neighbours.** Reuse what exists and match the code around
+  it. Before each commit, fixes included, every implementer (human or
+  model) isolates the change and runs
+  `cargo xtask reuse-report --worktree HEAD`. Rerun after edits and check
+  the whole change against the merge base too. Inspect matches and
+  neighbours even with low or absent scores. Reuse equivalents or explain
+  departures in the handoff and PR. Report the command, base, comparisons
+  and expected and observed behaviour at every caller, including unchanged
+  callers. The controller checks this against each commit. CI refuses
+  `[new]` at a top score of 100 or more. Before finalising the record, the
+  controller has a second non-author family check every label and reason
+  against the pinned diff, code and full candidate report, including rows
+  without hits. Follow `docs/workflow.md` §2, §3 step 5 and §3a for both
+  seats, manual comparisons and the embargo rule.
 - **Dependencies.** Our own code first (coding standards rule 21). A crate
   only for mainstream cryptography or the operating system's own interfaces,
   plus one planned test-only exception (the fuzzing engine's binding), and

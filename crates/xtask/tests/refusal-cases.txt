@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+cell::tests::dispatch_pin_refuses_a_machine_without_a_mark docs/specs/test-cell.md R1
+cell::tests::dispatch_pin_refuses_a_mark_from_an_earlier_boot docs/specs/test-cell.md R2
+cell::tests::dispatch_pin_refuses_a_mark_or_boot_id_that_is_no_uuid docs/specs/test-cell.md R3
+cell::tests::dispatch_pin_refuses_a_mark_or_boot_id_it_cannot_open docs/specs/test-cell.md R3
+cell::tests::dispatch_pin_refuses_a_mark_or_boot_id_it_cannot_read docs/specs/test-cell.md R3
+cell::tests::dispatch_pin_refuses_a_mark_not_owned_by_root docs/specs/test-cell.md R4
+cell::tests::dispatch_pin_refuses_a_mark_its_group_or_others_may_write docs/specs/test-cell.md R5
+cell::tests::dispatch_pin_refuses_a_mark_that_is_a_link docs/specs/test-cell.md R6
+cell::tests::dispatch_pin_refuses_a_mark_that_is_not_a_regular_file docs/specs/test-cell.md R7
+cell::tests::dispatch_pin_refuses_each_container_file_on_its_own docs/specs/test-cell.md R8
+cell::tests::dispatch_pin_refuses_a_build_for_macos docs/specs/test-cell.md R9
+cell::tests::dispatch_pin_refuses_a_build_for_windows docs/specs/test-cell.md R10
+cell::tests::dispatch_pin_refuses_each_engine_variable_before_it_writes_or_looks_for_an_engine docs/specs/test-cell.md R11
+cell::tests::dispatch_pin_refuses_each_variable_of_its_own_environment_even_set_to_nothing docs/specs/test-cell.md R11
+cell::tests::pin_command_refused_server_keeps_a_failed_removal_beside_it docs/specs/test-cell.md R12
+cell::tests::pin_command_refuses_every_reply_but_the_specified_one_before_any_other_step docs/specs/test-cell.md R12
+cell::tests::pin_command_builder_with_another_boot_id_is_removed_before_any_fetch docs/specs/test-cell.md R13
+cell::tests::pin_command_builder_with_another_boot_id_that_cannot_be_removed_is_kept_on_record docs/specs/test-cell.md R13
+cell::tests::pin_command_second_builder_with_another_boot_id_is_removed_before_any_fetch_in_it docs/specs/test-cell.md R13
+cell::tests::dispatch_pin_second_run_is_refused_at_once_and_the_first_finishes docs/specs/test-cell.md R14

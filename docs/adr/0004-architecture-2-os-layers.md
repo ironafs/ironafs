@@ -3,7 +3,7 @@
 
 # 0004, part 2: OS layers and Windows
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md) (L1, L9, L18, L30, L35), 2026-12-24. Amended 2026-12-24 (#80): L31, point 4 and L32, point 4.
 
 This part decides how IronAFS appears on each operating system: the Linux,
 macOS and Windows layers, what all of them share when they present names,
@@ -70,6 +70,9 @@ another user's AFS rights. A layer is a translator and holds no authority.
    RHEL 7's kernel reports 7.23 yet carries LSEEK from 7.24, so a minor
    number alone does not say which features exist (`[PLT-M10]`, corrected
    form).
+   (Note, 2026-11-30, ADR 0007: the two claims on RHEL 7's kernel,
+   `[PLT-031]` and `[PLT-M10]`, are pending under #287, which blocks the
+   first work that relies on either. This point's text is unchanged.)
 10. libfuse documents a deadlock when an invalidate-entry or delete
     notification is sent from a related operation's own path or under a
     lock that operation needs. Invalidate-inode instead waits for the
@@ -228,7 +231,8 @@ matrix, in its own section below.
 
 ### L1. A layer is a translator and holds no authority
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: a layer calls the core as often as one
+request needs to resolve and to prove what it names, one operation at a time.)
 
 Each OS layer decodes a request, attaches the caller the OS reports (or
 binds the request to an authority the core already checked), translates
@@ -279,6 +283,10 @@ Why: 7.23 is what the oldest candidate kernel ships `[PLT-031]`, and
 invalidation predates it `[PLT-034]`. Point 3: `[PLT-M10]`. Point 4:
 `[DES-024]` `[DES-031]`. Point 6: passthrough takes I/O out of the daemon,
 where authorisation lives `[DRV-008]`.
+
+(Note, 2026-11-30, ADR 0007: `[PLT-031]` and `[PLT-M10]`, cited here
+for the floor and for point 3, are pending under #287. L2's points are
+unchanged.)
 
 ### L3. `/afs` never grants local privilege on a POSIX layer
 
@@ -441,7 +449,9 @@ Apple silicon Macs (`[MAC-018]`, corrected form).
 
 ### L9. A mount whose reads and writes name no caller serves one user
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: in points 1 and 3, the owner's
+contexts are one for each cell, and its decision 1, point 7 says what an item is
+bound to.)
 
 Where an OS interface delivers reads or writes with no caller and no
 per-open handle, a mount through it serves exactly one local user, unless a
@@ -716,7 +726,9 @@ from the authenticated session `[DES-072]`.
 
 ### L18. SMB authentication runs in the daemon; the front end holds transport keys and session capabilities, no AFS tokens and no cache
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: the check of point 10 is that the
+re-authentication is of the same account and logon, where it names one
+credential context.)
 
 1. The SMB front end is its own process, `ironafs-smbd`, under its own
    virtual account. It parses everything that arrives before
@@ -1298,7 +1310,9 @@ one file never deletes or overwrites another.
 
 ### L30. A displayed owner never grants anything
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: the view of point 6 is bound to one
+verified caller, with one credential context for each cell, and point 8 holds
+for each cell's credential.)
 
 1. The owner a layer shows is display only. Tests verify that it never
    grants AFS access, and never grants administrative rights through a
@@ -1329,7 +1343,8 @@ a local privilege.
 ### L31. Owner mapping
 
 **Working.** Revisit if: sites report that the unmapped default breaks a
-common tool that an explicit rule cannot fix.
+common tool that an explicit rule cannot fix, or a view of several cells is seen
+to show an owner under a credential that has changed.
 
 1. IronAFS's own commands show the cell-qualified AFS owner.
 2. A native uid or SID comes only from an explicit per-cell rule
@@ -1338,10 +1353,11 @@ common tool that an explicit rule cannot fix.
    platform is shown, and for groups a reserved unmapped group (L30,
    point 4).
 4. **"Mine as mine"** is an opt-in, offered only on a view bound to one
-   verified credential context: a per-user FSKit mount, or an SMB view once
+   verified caller: a per-user FSKit mount, or an SMB view once
    that surface has qualified. An object is shown as the local user's only
-   under L30's conditions (L30, points 6 and 7). It is tied to the
-   credential binding and dropped when the binding changes (L30, point 8).
+   under L30's conditions (L30, points 6 and 7). It is tied to the caller's
+   credential for the object's cell and dropped when that changes (L30,
+   point 8).
 5. Showing every caller as the owner is not offered (L30, point 5).
 
 Why: Git by default refuses a repository owned by someone other than the
@@ -1354,7 +1370,8 @@ directories. A stable mapping gives the same answer to every tool.
 
 **Working**, except point 7, which is **Firm** (a security invariant).
 Revisit the rest if: an indexer or backup tool on a target OS ignores the
-exclusions, or acceptance tests find a traversal loop the bounds miss.
+exclusions, a common program opens the cells' entries without reading them
+and so contacts every cell (point 4), or acceptance tests find a traversal loop the bounds miss.
 Revisit point 8 if: research into how Windows clients and other SMB
 servers handle deletes through server-resolved directory links shows a
 safe narrower rule.
@@ -1371,10 +1388,11 @@ safe narrower rule.
 3. Mount-point and link depth are bounded everywhere. The visited set
    covers mount points and the links the core resolves itself; links the
    kernel resolves rely on the operating system's own hop limit.
-4. The root lists cells without contacting them. Lookup, get attributes
-   and access on a cell's entry in the root return synthesised attributes
-   without contacting the cell (C12, point 2). Contact starts at a read of
-   the cell's directory or a lookup of a name inside it.
+4. The root lists cells without contacting them. Lookup and get attributes
+   on a cell's entry in the root return synthesised attributes, and access
+   the client's own answer (ADR 0012, decision 3), without contacting the
+   cell (C12, point 2). Contact starts when the
+   cell's directory is opened or a name inside it is looked up.
 5. The filesystem type has a distinct name, and the packages install
    exclusions for the system's indexers.
 6. A read-only volume refuses writes with the OS's read-only error.
@@ -1513,7 +1531,8 @@ its canonical name `[WIN-191]`.
 
 ### L35. `fs` command paths are resolved by the caller, not the daemon
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: under point 6, its decision 5 has the
+path to the node judged before the command is sent.)
 
 1. A command that names a path opens it itself, so the caller's root,
    current directory, mount namespace and permissions apply.

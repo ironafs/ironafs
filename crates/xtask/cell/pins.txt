@@ -1,0 +1,297 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The test cell's pinned inputs, read by `cargo xtask cell`. One entry per
+# line, fields separated by spaces:
+#
+#   image <repository>:<tag>@sha256:<index digest>
+#   image-platform <amd64|arm64> sha256:<platform manifest digest>
+#   snapshot <https base> <YYYYMMDDTHHMMSSZ> <suite> <component>
+#   snapshot-release <sha256>
+#   cell <cell name ending .invalid> <realm ending .INVALID>
+#   package <amd64|arm64|all> <name> <version> <sha256> <pool filename>
+#   ca-package <name> <version> <size> <sha256> <pool filename>
+#   ca-bundle <sha256>
+#   ca-member <path under usr/share/ca-certificates/, as tar escapes it>
+#
+# Every version is exact and every package is pinned by the SHA-256 the
+# snapshot's signed index lists for it. The package lines here are the
+# full closure for each architecture, 49 packages each, two of them shared:
+# everything the install adds to the base image. `cargo xtask cell pin`
+# resolves the closure and rewrites these lines, keeping every other line.
+#
+# snapshot-release is the SHA-256 of the snapshot's release text, as sqv
+# writes it once it has verified the signed InRelease against the image's
+# archive keyring. It ties the snapshot to that one signed release: another
+# release validly signed for the same suite, which would list other
+# indexes and so another closure, is refused. A new snapshot needs a new
+# value; a run against the old one reports the digest it found.
+#
+# The image is pulled by its platform manifest digest; the index digest
+# records which multi-platform image those digests were read from.
+#
+# The ca-* lines pin the CA data APT trusts for the snapshot's host, since
+# the image ships none. The package comes from the same snapshot, and its
+# size and SHA-256 are pinned here, read from the snapshot's signed index
+# when it was reviewed, so a different validly signed snapshot cannot
+# substitute another one. The bundle is the ca-member files, every one the
+# package holds under usr/share/ca-certificates/ and no other, concatenated
+# in the byte order of these names; ca-bundle is its SHA-256. The CA
+# package is not installed and does not join the package closure: no
+# package line may name it.
+
+image docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
+image-platform amd64 sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
+image-platform arm64 sha256:e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0
+snapshot https://snapshot.debian.org/archive/debian 20261120T023438Z trixie main
+snapshot-release 8604eb6fba4e103b48f029f4d945e8c96d07a418b663de8386617d0b78bd3bcf
+cell test.ironafs.invalid TEST.IRONAFS.INVALID
+ca-package ca-certificates 20250419 161704 ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184 pool/main/c/ca-certificates/ca-certificates_20250419_all.deb
+ca-bundle 714d457d580922dbf1d0be8bd35ba236a842b50b0072ae791582a19adef772a5
+ca-member mozilla/ACCVRAIZ1.crt
+ca-member mozilla/AC_RAIZ_FNMT-RCM.crt
+ca-member mozilla/AC_RAIZ_FNMT-RCM_SERVIDORES_SEGUROS.crt
+ca-member mozilla/ANF_Secure_Server_Root_CA.crt
+ca-member mozilla/Actalis_Authentication_Root_CA.crt
+ca-member mozilla/AffirmTrust_Commercial.crt
+ca-member mozilla/AffirmTrust_Networking.crt
+ca-member mozilla/AffirmTrust_Premium.crt
+ca-member mozilla/AffirmTrust_Premium_ECC.crt
+ca-member mozilla/Amazon_Root_CA_1.crt
+ca-member mozilla/Amazon_Root_CA_2.crt
+ca-member mozilla/Amazon_Root_CA_3.crt
+ca-member mozilla/Amazon_Root_CA_4.crt
+ca-member mozilla/Atos_TrustedRoot_2011.crt
+ca-member mozilla/Atos_TrustedRoot_Root_CA_ECC_TLS_2021.crt
+ca-member mozilla/Atos_TrustedRoot_Root_CA_RSA_TLS_2021.crt
+ca-member mozilla/Autoridad_de_Certificacion_Firmaprofesional_CIF_A62634068.crt
+ca-member mozilla/BJCA_Global_Root_CA1.crt
+ca-member mozilla/BJCA_Global_Root_CA2.crt
+ca-member mozilla/Baltimore_CyberTrust_Root.crt
+ca-member mozilla/Buypass_Class_2_Root_CA.crt
+ca-member mozilla/Buypass_Class_3_Root_CA.crt
+ca-member mozilla/CA_Disig_Root_R2.crt
+ca-member mozilla/CFCA_EV_ROOT.crt
+ca-member mozilla/COMODO_Certification_Authority.crt
+ca-member mozilla/COMODO_ECC_Certification_Authority.crt
+ca-member mozilla/COMODO_RSA_Certification_Authority.crt
+ca-member mozilla/Certainly_Root_E1.crt
+ca-member mozilla/Certainly_Root_R1.crt
+ca-member mozilla/Certigna.crt
+ca-member mozilla/Certigna_Root_CA.crt
+ca-member mozilla/Certum_EC-384_CA.crt
+ca-member mozilla/Certum_Trusted_Network_CA.crt
+ca-member mozilla/Certum_Trusted_Network_CA_2.crt
+ca-member mozilla/Certum_Trusted_Root_CA.crt
+ca-member mozilla/CommScope_Public_Trust_ECC_Root-01.crt
+ca-member mozilla/CommScope_Public_Trust_ECC_Root-02.crt
+ca-member mozilla/CommScope_Public_Trust_RSA_Root-01.crt
+ca-member mozilla/CommScope_Public_Trust_RSA_Root-02.crt
+ca-member mozilla/Comodo_AAA_Services_root.crt
+ca-member mozilla/D-TRUST_BR_Root_CA_1_2020.crt
+ca-member mozilla/D-TRUST_BR_Root_CA_2_2023.crt
+ca-member mozilla/D-TRUST_EV_Root_CA_1_2020.crt
+ca-member mozilla/D-TRUST_EV_Root_CA_2_2023.crt
+ca-member mozilla/D-TRUST_Root_Class_3_CA_2_2009.crt
+ca-member mozilla/D-TRUST_Root_Class_3_CA_2_EV_2009.crt
+ca-member mozilla/DigiCert_Assured_ID_Root_CA.crt
+ca-member mozilla/DigiCert_Assured_ID_Root_G2.crt
+ca-member mozilla/DigiCert_Assured_ID_Root_G3.crt
+ca-member mozilla/DigiCert_Global_Root_CA.crt
+ca-member mozilla/DigiCert_Global_Root_G2.crt
+ca-member mozilla/DigiCert_Global_Root_G3.crt
+ca-member mozilla/DigiCert_High_Assurance_EV_Root_CA.crt
+ca-member mozilla/DigiCert_TLS_ECC_P384_Root_G5.crt
+ca-member mozilla/DigiCert_TLS_RSA4096_Root_G5.crt
+ca-member mozilla/DigiCert_Trusted_Root_G4.crt
+ca-member mozilla/Entrust.net_Premium_2048_Secure_Server_CA.crt
+ca-member mozilla/Entrust_Root_Certification_Authority.crt
+ca-member mozilla/Entrust_Root_Certification_Authority_-_EC1.crt
+ca-member mozilla/Entrust_Root_Certification_Authority_-_G2.crt
+ca-member mozilla/FIRMAPROFESIONAL_CA_ROOT-A_WEB.crt
+ca-member mozilla/GDCA_TrustAUTH_R5_ROOT.crt
+ca-member mozilla/GLOBALTRUST_2020.crt
+ca-member mozilla/GTS_Root_R1.crt
+ca-member mozilla/GTS_Root_R2.crt
+ca-member mozilla/GTS_Root_R3.crt
+ca-member mozilla/GTS_Root_R4.crt
+ca-member mozilla/GlobalSign_ECC_Root_CA_-_R4.crt
+ca-member mozilla/GlobalSign_ECC_Root_CA_-_R5.crt
+ca-member mozilla/GlobalSign_Root_CA.crt
+ca-member mozilla/GlobalSign_Root_CA_-_R3.crt
+ca-member mozilla/GlobalSign_Root_CA_-_R6.crt
+ca-member mozilla/GlobalSign_Root_E46.crt
+ca-member mozilla/GlobalSign_Root_R46.crt
+ca-member mozilla/Go_Daddy_Class_2_CA.crt
+ca-member mozilla/Go_Daddy_Root_Certificate_Authority_-_G2.crt
+ca-member mozilla/HARICA_TLS_ECC_Root_CA_2021.crt
+ca-member mozilla/HARICA_TLS_RSA_Root_CA_2021.crt
+ca-member mozilla/Hellenic_Academic_and_Research_Institutions_ECC_RootCA_2015.crt
+ca-member mozilla/Hellenic_Academic_and_Research_Institutions_RootCA_2015.crt
+ca-member mozilla/HiPKI_Root_CA_-_G1.crt
+ca-member mozilla/Hongkong_Post_Root_CA_3.crt
+ca-member mozilla/ISRG_Root_X1.crt
+ca-member mozilla/ISRG_Root_X2.crt
+ca-member mozilla/IdenTrust_Commercial_Root_CA_1.crt
+ca-member mozilla/IdenTrust_Public_Sector_Root_CA_1.crt
+ca-member mozilla/Izenpe.com.crt
+ca-member mozilla/Microsec_e-Szigno_Root_CA_2009.crt
+ca-member mozilla/Microsoft_ECC_Root_Certificate_Authority_2017.crt
+ca-member mozilla/Microsoft_RSA_Root_Certificate_Authority_2017.crt
+ca-member mozilla/NAVER_Global_Root_Certification_Authority.crt
+ca-member mozilla/NetLock_Arany_=Class_Gold=_F\305\221tan\303\272s\303\255tv\303\241ny.crt
+ca-member mozilla/OISTE_WISeKey_Global_Root_GB_CA.crt
+ca-member mozilla/OISTE_WISeKey_Global_Root_GC_CA.crt
+ca-member mozilla/QuoVadis_Root_CA_1_G3.crt
+ca-member mozilla/QuoVadis_Root_CA_2.crt
+ca-member mozilla/QuoVadis_Root_CA_2_G3.crt
+ca-member mozilla/QuoVadis_Root_CA_3.crt
+ca-member mozilla/QuoVadis_Root_CA_3_G3.crt
+ca-member mozilla/SSL.com_EV_Root_Certification_Authority_ECC.crt
+ca-member mozilla/SSL.com_EV_Root_Certification_Authority_RSA_R2.crt
+ca-member mozilla/SSL.com_Root_Certification_Authority_ECC.crt
+ca-member mozilla/SSL.com_Root_Certification_Authority_RSA.crt
+ca-member mozilla/SSL.com_TLS_ECC_Root_CA_2022.crt
+ca-member mozilla/SSL.com_TLS_RSA_Root_CA_2022.crt
+ca-member mozilla/SZAFIR_ROOT_CA2.crt
+ca-member mozilla/Sectigo_Public_Server_Authentication_Root_E46.crt
+ca-member mozilla/Sectigo_Public_Server_Authentication_Root_R46.crt
+ca-member mozilla/SecureSign_Root_CA12.crt
+ca-member mozilla/SecureSign_Root_CA14.crt
+ca-member mozilla/SecureSign_Root_CA15.crt
+ca-member mozilla/SecureTrust_CA.crt
+ca-member mozilla/Secure_Global_CA.crt
+ca-member mozilla/Security_Communication_ECC_RootCA1.crt
+ca-member mozilla/Security_Communication_RootCA2.crt
+ca-member mozilla/Starfield_Class_2_CA.crt
+ca-member mozilla/Starfield_Root_Certificate_Authority_-_G2.crt
+ca-member mozilla/Starfield_Services_Root_Certificate_Authority_-_G2.crt
+ca-member mozilla/SwissSign_Gold_CA_-_G2.crt
+ca-member mozilla/T-TeleSec_GlobalRoot_Class_2.crt
+ca-member mozilla/T-TeleSec_GlobalRoot_Class_3.crt
+ca-member mozilla/TUBITAK_Kamu_SM_SSL_Kok_Sertifikasi_-_Surum_1.crt
+ca-member mozilla/TWCA_CYBER_Root_CA.crt
+ca-member mozilla/TWCA_Global_Root_CA.crt
+ca-member mozilla/TWCA_Root_Certification_Authority.crt
+ca-member mozilla/Telekom_Security_TLS_ECC_Root_2020.crt
+ca-member mozilla/Telekom_Security_TLS_RSA_Root_2023.crt
+ca-member mozilla/TeliaSonera_Root_CA_v1.crt
+ca-member mozilla/Telia_Root_CA_v2.crt
+ca-member mozilla/TrustAsia_Global_Root_CA_G3.crt
+ca-member mozilla/TrustAsia_Global_Root_CA_G4.crt
+ca-member mozilla/Trustwave_Global_Certification_Authority.crt
+ca-member mozilla/Trustwave_Global_ECC_P256_Certification_Authority.crt
+ca-member mozilla/Trustwave_Global_ECC_P384_Certification_Authority.crt
+ca-member mozilla/TunTrust_Root_CA.crt
+ca-member mozilla/UCA_Extended_Validation_Root.crt
+ca-member mozilla/UCA_Global_G2_Root.crt
+ca-member mozilla/USERTrust_ECC_Certification_Authority.crt
+ca-member mozilla/USERTrust_RSA_Certification_Authority.crt
+ca-member mozilla/XRamp_Global_CA_Root.crt
+ca-member mozilla/certSIGN_ROOT_CA.crt
+ca-member mozilla/certSIGN_Root_CA_G2.crt
+ca-member mozilla/e-Szigno_Root_CA_2017.crt
+ca-member mozilla/ePKI_Root_Certification_Authority.crt
+ca-member mozilla/emSign_ECC_Root_CA_-_C3.crt
+ca-member mozilla/emSign_ECC_Root_CA_-_G3.crt
+ca-member mozilla/emSign_Root_CA_-_C1.crt
+ca-member mozilla/emSign_Root_CA_-_G1.crt
+ca-member mozilla/vTrus_ECC_Root_CA.crt
+ca-member mozilla/vTrus_Root_CA.crt
+
+package all krb5-config 2.7 b6470221ab266cd2a30f36b1d542a40847383cc74be35405257bbb714faf5edc pool/main/k/kerberos-configs/krb5-config_2.7_all.deb
+package all perl-modules-5.40 5.40.1-6+deb13u1 4c46cdd8f3135aa1c95f07e817f8e5d9be590687441ac1c27e3a8c49400f35ce pool/main/p/perl/perl-modules-5.40_5.40.1-6+deb13u1_all.deb
+package amd64 bind9-host 1:9.20.26-1~deb13u1 776f45ba445ea865d914ebd7ea8d1d9c43cc57f4471a18a7b1703522dde31f40 pool/main/b/bind9/bind9-host_9.20.26-1~deb13u1_amd64.deb
+package amd64 bind9-libs 1:9.20.26-1~deb13u1 989f407ea08bc6e42fd891c607f2403bc8279c58fbf5b489244328d985ef8190 pool/main/b/bind9/bind9-libs_9.20.26-1~deb13u1_amd64.deb
+package amd64 krb5-admin-server 1.21.3-5+deb13u1 40a6668be1d7de8b45305ac0f3568ae9f1ed9520ce457ff00b0a5fac77ffd1d6 pool/main/k/krb5/krb5-admin-server_1.21.3-5+deb13u1_amd64.deb
+package amd64 krb5-kdc 1.21.3-5+deb13u1 5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1 pool/main/k/krb5/krb5-kdc_1.21.3-5+deb13u1_amd64.deb
+package amd64 krb5-user 1.21.3-5+deb13u1 dedac19418718f9db1a951be2967e77410f17898c0300b5c341bb37b841de72b pool/main/k/krb5/krb5-user_1.21.3-5+deb13u1_amd64.deb
+package amd64 libasn1-8t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 2c6cb78033242172c5bc45527a2e4777544f18c346c1a486c60a17cafaa084f1 pool/main/h/heimdal/libasn1-8t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_amd64.deb
+package amd64 libcom-err2 1.47.2-3+b12 bd43e020b8fed399db3eebf098111f10fba4c436fff99ccad72cc7e27c9764ec pool/main/e/e2fsprogs/libcom-err2_1.47.2-3+b12_amd64.deb
+package amd64 libev4t64 1:4.33-2.1+b1 29cd370774e5fa88b974f6cf165fffa3f742d697159d50cf223606826211d980 pool/main/libe/libev/libev4t64_4.33-2.1+b1_amd64.deb
+package amd64 libfstrm0 0.6.1-1+b3 e3e4ceaaa408ce08214f3f9747a0cf6ede419cb789ca3966d8e7dcc9d1daf98e pool/main/f/fstrm/libfstrm0_0.6.1-1+b3_amd64.deb
+package amd64 libgdbm-compat4t64 1.24-2 2cbd43cf2dfbf57ff48188b5d79d29cf7ea8f0dedaa61ab0bcc02eceff50ea01 pool/main/g/gdbm/libgdbm-compat4t64_1.24-2_amd64.deb
+package amd64 libgdbm6t64 1.24-2 e7b42c68c391e278733adb3c1efdacd24d660862bd7bac0efbc10a91e5696dfc pool/main/g/gdbm/libgdbm6t64_1.24-2_amd64.deb
+package amd64 libgssapi-krb5-2 1.21.3-5+deb13u1 30847c1fde4240567d7ed3aeab4f655dd591203758b857e85e824045aae70299 pool/main/k/krb5/libgssapi-krb5-2_1.21.3-5+deb13u1_amd64.deb
+package amd64 libgssrpc4t64 1.21.3-5+deb13u1 ff88e52a6b6599851f3d44f7223f15123d9e5a0b02ed9a308c05c31fa88f7d73 pool/main/k/krb5/libgssrpc4t64_1.21.3-5+deb13u1_amd64.deb
+package amd64 libhcrypto5t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 99dbaf67ab168a15f2f38ba27f74280ec5f2c3720795195286864d2d1c9931c6 pool/main/h/heimdal/libhcrypto5t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_amd64.deb
+package amd64 libheimbase1t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 80d83da371534752620bc9ba3f585fc540ebeffaea1d4ae6c122a1f23a8f19cc pool/main/h/heimdal/libheimbase1t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_amd64.deb
+package amd64 libhx509-5t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 5bbffbbb519c30bd39b391f4c90cbc8eae529a5575b7519ac52e1cdfa660c50d pool/main/h/heimdal/libhx509-5t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_amd64.deb
+package amd64 libidn2-0 2.3.8-2 90b039bcdc4578f8e1c4935adf8dbb525e36a164deefdbbb8c45bac347d48278 pool/main/libi/libidn2/libidn2-0_2.3.8-2_amd64.deb
+package amd64 libjemalloc2 5.3.0-3 e7d64919e620e8ea46960104efe1e9c977d751e5b610a5d89b0b51aeae9530d7 pool/main/j/jemalloc/libjemalloc2_5.3.0-3_amd64.deb
+package amd64 libjson-c5 0.18+ds-1 4fbd5fb4d54c626f05d68abf38a31533fbf1bf4a87068696abe041ee9c974fe0 pool/main/j/json-c/libjson-c5_0.18+ds-1_amd64.deb
+package amd64 libk5crypto3 1.21.3-5+deb13u1 7da07ee674b47f1f0be7cc89317c25310086a1f1761217d0f72e6ae2c5a69b84 pool/main/k/krb5/libk5crypto3_1.21.3-5+deb13u1_amd64.deb
+package amd64 libkadm5clnt-mit12 1.21.3-5+deb13u1 9d1271f9ef8d3d308e1d9373cccc59de0e2b2b62b0ddd39cffd76cb18af24bb2 pool/main/k/krb5/libkadm5clnt-mit12_1.21.3-5+deb13u1_amd64.deb
+package amd64 libkadm5srv-mit12 1.21.3-5+deb13u1 ab608b7692bcb980957c2dc83da291fa58e065955fdc6c0882c66d26502693ca pool/main/k/krb5/libkadm5srv-mit12_1.21.3-5+deb13u1_amd64.deb
+package amd64 libkdb5-10t64 1.21.3-5+deb13u1 d6d4ec516fe87c545862b117bc5cec294cabf06319c400720ec6c01bc215b79f pool/main/k/krb5/libkdb5-10t64_1.21.3-5+deb13u1_amd64.deb
+package amd64 libkeyutils1 1.6.3-6 0b11ad17be0300b63ad4eeb4c6450fed24d34b7b740f23e5363dcb29ee6d5eba pool/main/k/keyutils/libkeyutils1_1.6.3-6_amd64.deb
+package amd64 libkrb5-26t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 9f8465209098f25bce0373f40e080c1d640726a7969b4661edc84e2045360d84 pool/main/h/heimdal/libkrb5-26t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_amd64.deb
+package amd64 libkrb5-3 1.21.3-5+deb13u1 47d71d6a7f2e59b9bae5f89602397594805113b95889ad18fa703cd53abafc97 pool/main/k/krb5/libkrb5-3_1.21.3-5+deb13u1_amd64.deb
+package amd64 libkrb5support0 1.21.3-5+deb13u1 3a0acd8b37955c0e102c756b52c97df2a31f67b96453c35dab70df218d309117 pool/main/k/krb5/libkrb5support0_1.21.3-5+deb13u1_amd64.deb
+package amd64 liblmdb0 0.9.31-1+b2 97636442b412a6dff51d23ba74f0cdc12ac1edece661a16c43cba294a98cf543 pool/main/l/lmdb/liblmdb0_0.9.31-1+b2_amd64.deb
+package amd64 libmaxminddb0 1.12.2-1 025e1acec95ff56c44c0cb21c4c5fc42eeae323c263900729931ea5a1b95bc21 pool/main/libm/libmaxminddb/libmaxminddb0_1.12.2-1_amd64.deb
+package amd64 libncurses6 6.5+20250216-2 e00cbcc8c0826993f881f492c05f33ba8d79b5375dc5a2ab59c82e0c7b9179a9 pool/main/n/ncurses/libncurses6_6.5+20250216-2_amd64.deb
+package amd64 libnghttp2-14 1.64.0-1.1+deb13u1 896cb217537c09251fb909b8541349010ac279d802d871e98c06a62a2c67ce2c pool/main/n/nghttp2/libnghttp2-14_1.64.0-1.1+deb13u1_amd64.deb
+package amd64 libperl5.40 5.40.1-6+deb13u1 e44777ff47ad248d1debd57e1f96ab5e89061a341008ae39880ba3b5fc15f273 pool/main/p/perl/libperl5.40_5.40.1-6+deb13u1_amd64.deb
+package amd64 libprotobuf-c1 1.5.1-1 9fa7e6932f620c7155aab365ed277f04cae3e04ac80ee048fb09d1e838738d14 pool/main/p/protobuf-c/libprotobuf-c1_1.5.1-1_amd64.deb
+package amd64 libroken19t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 5ca31d17a77a686b89733f35e2cde188e515f061b84578169782ff7c638e296b pool/main/h/heimdal/libroken19t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_amd64.deb
+package amd64 libss2 1.47.2-3+b12 c5d38d71984c1bf774c1254238636e605fc4e0dc24d853f709921eb740327f4a pool/main/e/e2fsprogs/libss2_1.47.2-3+b12_amd64.deb
+package amd64 libunistring5 1.3-2 6dd3490bef06ea1096f32d10766b7e016cf579bfae8451d1b7df15ce05b8aa46 pool/main/libu/libunistring/libunistring5_1.3-2_amd64.deb
+package amd64 liburcu8t64 0.15.2-2 bf6d8fe515004a491947c72af8ce2c015c5f9b4e8d024b81952ee8f372d507e9 pool/main/libu/liburcu/liburcu8t64_0.15.2-2_amd64.deb
+package amd64 libuv1t64 1.50.0-2 5fec8035002e0c745b64d1c5b3e1dc42790d1a77574315b976cf3e4aab9ddc0a pool/main/libu/libuv1/libuv1t64_1.50.0-2_amd64.deb
+package amd64 libverto-libev1t64 0.3.1-1.2+b2 bfd65de33336a6052414c8c2f59003972a1059d381d672a3a1191a1312b6987d pool/main/libv/libverto/libverto-libev1t64_0.3.1-1.2+b2_amd64.deb
+package amd64 libverto1t64 0.3.1-1.2+b2 6844f6b2576f57a9be5c0bba9e12f50f64dd45fa458b55849aed5db10c5a30b3 pool/main/libv/libverto/libverto1t64_0.3.1-1.2+b2_amd64.deb
+package amd64 libwind0t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 f12e10c29d508e2bd85aae319b96bcfbabc1332006c84fd95b3bbfbc4979ea7f pool/main/h/heimdal/libwind0t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_amd64.deb
+package amd64 libxml2 2.12.7+dfsg+really2.9.14-2.1+deb13u3 e0c6b63ce4602a036a526f60fe5e6c1586710688058d98fc1001b9b3147b7efd pool/main/libx/libxml2/libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3_amd64.deb
+package amd64 openafs-client 1.8.13.2-1 214b7849ff7a9b595fb46856dc08070211a43c4845799e42b5b74cd64246e0bc pool/main/o/openafs/openafs-client_1.8.13.2-1_amd64.deb
+package amd64 openafs-dbserver 1.8.13.2-1 71e52905f42c44b6b62ae1f5b1120cfea19280a8369c267fcf9e52d23a061abc pool/main/o/openafs/openafs-dbserver_1.8.13.2-1_amd64.deb
+package amd64 openafs-fileserver 1.8.13.2-1 990c2ac0d1657bfc5e0e8f182bae5b78dae295222d7a20a5b4b12315097cceaa pool/main/o/openafs/openafs-fileserver_1.8.13.2-1_amd64.deb
+package amd64 openafs-krb5 1.8.13.2-1 d50f8305a011b301d5cd2c24ae4823eb2d4747e9f405c748264598f7c478e972 pool/main/o/openafs/openafs-krb5_1.8.13.2-1_amd64.deb
+package amd64 perl 5.40.1-6+deb13u1 ef145c247787d6f40dcdefd5b417502484827cde0d555998c17fd5b27ec1e1dd pool/main/p/perl/perl_5.40.1-6+deb13u1_amd64.deb
+package arm64 bind9-host 1:9.20.26-1~deb13u1 a85759994ba772fa3efb5a34b0644c7f9c7b611ddc6023d20989a81f80e906a8 pool/main/b/bind9/bind9-host_9.20.26-1~deb13u1_arm64.deb
+package arm64 bind9-libs 1:9.20.26-1~deb13u1 551bef8f640fd5357f9b851e90dcef8069814c66274311e2329ae9f65de45c49 pool/main/b/bind9/bind9-libs_9.20.26-1~deb13u1_arm64.deb
+package arm64 krb5-admin-server 1.21.3-5+deb13u1 81e11cd514637bf6e47da8f2e6c03f1844f7a88f5ad7f6460b16948eea8dad39 pool/main/k/krb5/krb5-admin-server_1.21.3-5+deb13u1_arm64.deb
+package arm64 krb5-kdc 1.21.3-5+deb13u1 43329914d5743bb4a9ebb7e427a05e813c4515a59d18feaa7299e14aa10f2b2c pool/main/k/krb5/krb5-kdc_1.21.3-5+deb13u1_arm64.deb
+package arm64 krb5-user 1.21.3-5+deb13u1 7b8eec1e190e16d3e2383369991b282ab926d98cb95792da889435f8f8c66dae pool/main/k/krb5/krb5-user_1.21.3-5+deb13u1_arm64.deb
+package arm64 libasn1-8t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 1e411f1b76e288d7366dc60520daff502a56045cecc24d21804c9ddb3aaa7c31 pool/main/h/heimdal/libasn1-8t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_arm64.deb
+package arm64 libcom-err2 1.47.2-3+b12 1acba7e14a17a3f4b8008454e1a75840a5cdff4259d3c1d369092d82089ea0d8 pool/main/e/e2fsprogs/libcom-err2_1.47.2-3+b12_arm64.deb
+package arm64 libev4t64 1:4.33-2.1+b1 6c631c18cc10ef73fd273099d85a33d69c04567d85457774c46d07edfaa293fe pool/main/libe/libev/libev4t64_4.33-2.1+b1_arm64.deb
+package arm64 libfstrm0 0.6.1-1+b3 34b853746de67b317334006f64d4c1d60a9a27d994d1e9a87bbb44f49be6c950 pool/main/f/fstrm/libfstrm0_0.6.1-1+b3_arm64.deb
+package arm64 libgdbm-compat4t64 1.24-2 266b9a9e8d1ecc4393ebd29bec7e7c0fe1505b1d8755033af9e15df161316627 pool/main/g/gdbm/libgdbm-compat4t64_1.24-2_arm64.deb
+package arm64 libgdbm6t64 1.24-2 329efe726e24a413b9933e298ce24d255973ec111eea0ca721157968fd24156a pool/main/g/gdbm/libgdbm6t64_1.24-2_arm64.deb
+package arm64 libgssapi-krb5-2 1.21.3-5+deb13u1 70803e8f5b9dd0a7167671bdd0b3cd05642384c1fc49e8270d340d85bf6c7d4c pool/main/k/krb5/libgssapi-krb5-2_1.21.3-5+deb13u1_arm64.deb
+package arm64 libgssrpc4t64 1.21.3-5+deb13u1 a25bfe3625a9f238d86945d12eca58c6e5201ff7cde596aac700dd12ac208bec pool/main/k/krb5/libgssrpc4t64_1.21.3-5+deb13u1_arm64.deb
+package arm64 libhcrypto5t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 5937ce9a540234419453c767c1f232d4e92d930a0a964988b5f6320f39d18d7d pool/main/h/heimdal/libhcrypto5t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_arm64.deb
+package arm64 libheimbase1t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 fccdb361c7aeef9a27fdfc706ba86a0756dbc35a35a25c6824ce706a06679244 pool/main/h/heimdal/libheimbase1t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_arm64.deb
+package arm64 libhx509-5t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 3f16c8183742b78eae9e6a29620eb9aa75c5b59d9ac6a6243e0c5a64417bc136 pool/main/h/heimdal/libhx509-5t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_arm64.deb
+package arm64 libidn2-0 2.3.8-2 d2e5cef812f15db1eeb35f0a193158ee102a9e94284036c0e293521f2761d2d7 pool/main/libi/libidn2/libidn2-0_2.3.8-2_arm64.deb
+package arm64 libjemalloc2 5.3.0-3 437c48a6d591579bc812fc583ff0f28ac34a7d5c36b7d4e9f4f8809650430f3e pool/main/j/jemalloc/libjemalloc2_5.3.0-3_arm64.deb
+package arm64 libjson-c5 0.18+ds-1 f631829107005b15c2ca5c48ac74bc2df437c7eb608756eb865b147985f7bb45 pool/main/j/json-c/libjson-c5_0.18+ds-1_arm64.deb
+package arm64 libk5crypto3 1.21.3-5+deb13u1 2453e8d4fa3b91b868d5bc10e84a15ad9c7bc4e4cb49379cb1f560bdce50db4a pool/main/k/krb5/libk5crypto3_1.21.3-5+deb13u1_arm64.deb
+package arm64 libkadm5clnt-mit12 1.21.3-5+deb13u1 96da21fca7d97b42d6be881e22648f842ecbe481ee9051d21279696f02170e31 pool/main/k/krb5/libkadm5clnt-mit12_1.21.3-5+deb13u1_arm64.deb
+package arm64 libkadm5srv-mit12 1.21.3-5+deb13u1 9e25c202e883de84c2c37d8cc10cadc8fd5538cd4227a1b9f4f160ece94756d6 pool/main/k/krb5/libkadm5srv-mit12_1.21.3-5+deb13u1_arm64.deb
+package arm64 libkdb5-10t64 1.21.3-5+deb13u1 169c3d2264a37097003051022e9596a6c2dc906fc8302ac0d95b566fcc00d9c3 pool/main/k/krb5/libkdb5-10t64_1.21.3-5+deb13u1_arm64.deb
+package arm64 libkeyutils1 1.6.3-6 5e680f317a6613161986417fb3ed63007c9228343f5ac2348551b103cc7fd7b4 pool/main/k/keyutils/libkeyutils1_1.6.3-6_arm64.deb
+package arm64 libkrb5-26t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 6f97265afc0edcf40dbc7b01bbe5e0be19717b7934e6e9490123558347feabcb pool/main/h/heimdal/libkrb5-26t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_arm64.deb
+package arm64 libkrb5-3 1.21.3-5+deb13u1 1f5c46480abf894f662d894696c8a6c6510c2b20616cd453e88b27b11d3be25d pool/main/k/krb5/libkrb5-3_1.21.3-5+deb13u1_arm64.deb
+package arm64 libkrb5support0 1.21.3-5+deb13u1 6381bcb54e58854f9ebac2dfa580c3d6112d01b4ca3f725e7263b9374f79608e pool/main/k/krb5/libkrb5support0_1.21.3-5+deb13u1_arm64.deb
+package arm64 liblmdb0 0.9.31-1+b2 aaef40a5569a13235e4b067b07e170130fc50c5ff21d685e8961290323baff1d pool/main/l/lmdb/liblmdb0_0.9.31-1+b2_arm64.deb
+package arm64 libmaxminddb0 1.12.2-1 6b4b476be27770f79964c8e1c236419280e6edce62c4f0d29fd0ce460cfec245 pool/main/libm/libmaxminddb/libmaxminddb0_1.12.2-1_arm64.deb
+package arm64 libncurses6 6.5+20250216-2 259fe5736ebb105df7c6a7b5cc6231a8743666f5f57885f6c7989babe2fc0082 pool/main/n/ncurses/libncurses6_6.5+20250216-2_arm64.deb
+package arm64 libnghttp2-14 1.64.0-1.1+deb13u1 ca222b98d5bef2193c05a1e736d0619798ba7a8f8e92526f3e1d06edcd0bf751 pool/main/n/nghttp2/libnghttp2-14_1.64.0-1.1+deb13u1_arm64.deb
+package arm64 libperl5.40 5.40.1-6+deb13u1 b3cf688efb6096b2f3d95e96ad5b216602146ad11f792c1f3b2f66b5556241d9 pool/main/p/perl/libperl5.40_5.40.1-6+deb13u1_arm64.deb
+package arm64 libprotobuf-c1 1.5.1-1 6c34790825abb19889f351938430a1e3a4f263cc55812e00f1ba01399638b94b pool/main/p/protobuf-c/libprotobuf-c1_1.5.1-1_arm64.deb
+package arm64 libroken19t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 4e5327ac21fa5cc32d0f658e4a22c8faa9db58e42de6fa99cd8ab3e2e2233b83 pool/main/h/heimdal/libroken19t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_arm64.deb
+package arm64 libss2 1.47.2-3+b12 73d1474f43f34e02e7171ac32ca8e84899c1dea61da5b7e42065f8c37376f452 pool/main/e/e2fsprogs/libss2_1.47.2-3+b12_arm64.deb
+package arm64 libunistring5 1.3-2 4847467a0e47039837895e88f5a99a4a86a3d8266be40c3c896fc7c10d552dc7 pool/main/libu/libunistring/libunistring5_1.3-2_arm64.deb
+package arm64 liburcu8t64 0.15.2-2 5901533f412afb4f5b89ce88c9b744062678db3d7436f14ce20a3bf8030c2129 pool/main/libu/liburcu/liburcu8t64_0.15.2-2_arm64.deb
+package arm64 libuv1t64 1.50.0-2 a9be0f24d7686ba94a6ef4f3c638079c6b39c4263306860d51046c4125d065f4 pool/main/libu/libuv1/libuv1t64_1.50.0-2_arm64.deb
+package arm64 libverto-libev1t64 0.3.1-1.2+b2 f3a9a37b7e5f6c11e56a2570d11a053ea643a735c3ebac69924a3c19f88d5397 pool/main/libv/libverto/libverto-libev1t64_0.3.1-1.2+b2_arm64.deb
+package arm64 libverto1t64 0.3.1-1.2+b2 ccfeaa31eb67804451b33a824c3c6d705a0dcda095712c1515f0926ef267f8d1 pool/main/libv/libverto/libverto1t64_0.3.1-1.2+b2_arm64.deb
+package arm64 libwind0t64-heimdal 7.8.git20221117.28daf24+dfsg-9+deb13u1 2f42ccfc918e640189f9bec47bab36a6c80570cf8e93897637451d2c4edc1f1c pool/main/h/heimdal/libwind0t64-heimdal_7.8.git20221117.28daf24+dfsg-9+deb13u1_arm64.deb
+package arm64 libxml2 2.12.7+dfsg+really2.9.14-2.1+deb13u3 a66b9c960acef8ed9653223cbd00b155a92ebb758ea13a788c41609246c23bc7 pool/main/libx/libxml2/libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3_arm64.deb
+package arm64 openafs-client 1.8.13.2-1 a6a0df4020df511d6891ea97b59d842a9ae2048ec1c30718c4ea2de162c2c570 pool/main/o/openafs/openafs-client_1.8.13.2-1_arm64.deb
+package arm64 openafs-dbserver 1.8.13.2-1 181f8241bd566cd53f150cfb4113a093b5f61ef9dc47fbd6f2a080516def8066 pool/main/o/openafs/openafs-dbserver_1.8.13.2-1_arm64.deb
+package arm64 openafs-fileserver 1.8.13.2-1 9f018f74a63bbf27b803e7915d652e7f737c144fe5c2cdc2903a72dfbc4a0799 pool/main/o/openafs/openafs-fileserver_1.8.13.2-1_arm64.deb
+package arm64 openafs-krb5 1.8.13.2-1 33b51575db439d58fdf4f63c3bf7bc79ea4b15b75d85ce7cafa77aa560133211 pool/main/o/openafs/openafs-krb5_1.8.13.2-1_arm64.deb
+package arm64 perl 5.40.1-6+deb13u1 7f15c34267346a0da41b9fe36d509d70dfb8d39561d275c4f4c53d429290f6d2 pool/main/p/perl/perl_5.40.1-6+deb13u1_arm64.deb

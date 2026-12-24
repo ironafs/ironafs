@@ -1,0 +1,229 @@
+SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Second measurement of the platform facts of the test cell specification: Q1,
+Q2, Q3, Q6 and Q7, and one run of `cell pin`. Entries copied by a script from
+the complete record; README.md beside this file says what was left out. Boot
+ids and engine ids were replaced: the same name always stands for the same id
+in this file. So were directories, <DIR>, two account names, <USER-A> and
+<USER-B>, a reference number and the times of day. "^M" stands for a carriage return. Blanks at
+line ends and repeated empty lines are gone, so the README gives the exact
+bytes where they matter.
+
+=== questions 1, 2, 3, 6 and 7
+saved on disk
+<BOOT-ID-1>
+<TIME-1>
+after boot=<BOOT-ID-2>
+after btime=<TIME-2>
+Q1 RESULT yes
+docker-import docker import <DIR>/bb.tar visit-facts:local
+exit 0
+stdout bytes 72
+sha256:<ID-1>
+
+stderr bytes 0
+
+podman-import podman import -q <DIR>/bb.tar localhost/visit-facts:local
+exit 0
+stdout bytes 72
+sha256:<ID-2>
+
+stderr bytes 0
+
+markers in host
+exit 0
+/.dockerenv absent
+/run/.containerenv absent
+stderr
+
+markers in docker
+exit 0
+/.dockerenv present
+/run/.containerenv absent
+stderr
+
+markers in podman
+exit 0
+/.dockerenv absent
+/run/.containerenv present
+stderr
+
+Untagged: localhost/visit-facts:local
+Deleted: <ID-2>
+Q2 RESULT yes
+mark 0 0 444 inode 263211
+holder <USER-A> challenger <USER-B>
+uid=65534 read-only fd=9
+flock=0
+uid=1 read-only fd=9
+flock=73
+holder exited 0
+uid=1 read-only fd=9
+flock=0
+holder <USER-B> challenger <USER-A>
+uid=1 read-only fd=9
+flock=0
+uid=65534 read-only fd=9
+flock=73
+holder exited 0
+uid=65534 read-only fd=9
+flock=0
+Q3 RESULT yes
+native /usr/bin/docker version --format \{\{.Server.Version\}\}\ \{\{json\ \(index\ .Server.Components\ 0\).Name\}\}
+exit 0
+stdout bytes 16
+29.1.3 "Engine"
+
+stderr bytes 0
+
+compat ./shim/docker version --format \{\{.Server.Version\}\}\ \{\{json\ \(index\ .Server.Components\ 0\).Name\}\}
+exit 125
+stdout bytes 6
+4.9.3
+stderr bytes 125
+Error: template: version:1:27: executing "version" at <.Components>: can't evaluate field Components in type *define.Version
+
+compat-components ./shim/docker version --format \{\{range\ .Server.Components\}\}\{\{println\ .Name\}\}\{\{end\}\}
+exit 125
+stdout bytes 0
+
+stderr bytes 124
+Error: template: version:1:8: executing "version" at <.Components>: can't evaluate field Components in type *define.Version
+
+api-ping curl -q --noproxy \* --unix-socket <DIR>/api.sock --max-time 3 --silent --show-error --fail --include http://localhost/v4.0.0/libpod/_ping
+exit 0
+stdout bytes 380
+HTTP/1.1 200 OK^M
+Api-Version: 1.41^M
+Builder-Version: ^M
+Buildkit-Version: ^M
+Cache-Control: no-cache^M
+Docker-Experimental: true^M
+Libpod-Api-Version: 4.9.3^M
+Libpod-Buildah-Version: 1.33.7^M
+Ostype: linux^M
+Pragma: no-cache^M
+Server: Libpod/4.9.3 (linux)^M
+X-Reference-Id: <REFERENCE>^M
+Date: <DATE>^M
+Content-Length: 2^M
+Content-Type: text/plain; charset=utf-8^M
+^M
+OK
+stderr bytes 0
+
+api env DOCKER_HOST=unix://<DIR>/api.sock /usr/bin/docker version --format \{\{.Server.Version\}\}\ \{\{json\ \(index\ .Server.Components\ 0\).Name\}\}
+exit 0
+stdout bytes 22
+4.9.3 "Podman Engine"
+
+stderr bytes 0
+
+api-components /usr/bin/docker --host unix://<DIR>/api.sock version --format \{\{range\ .Server.Components\}\}\{\{println\ .Name\}\}\{\{end\}\}
+exit 0
+stdout bytes 48
+Podman Engine
+Conmon
+OCI Runtime (runc)
+Engine
+
+stderr bytes 0
+
+Podman API service gone
+Q6 RESULT yes
+container-label docker inspect -f \{\{.Id\}\}\ \{\{index\ .Config.Labels\ \"org.ironafs.cell.run\"\}\} visit-box
+exit 0
+stdout bytes 98
+<ID-3> 00000000000000000000000000000001
+
+stderr bytes 0
+
+plain-label docker inspect -f \{\{.Id\}\}\ \{\{index\ .Config.Labels\ \"org.ironafs.cell.run\"\}\} visit-box-plain
+exit 0
+stdout bytes 76
+<ID-4> <no value>
+
+stderr bytes 0
+
+network-label docker inspect -f \{\{.Id\}\}\ \{\{index\ .Labels\ \"org.ironafs.cell.run\"\}\} visit-net
+exit 0
+stdout bytes 98
+<ID-5> 00000000000000000000000000000001
+
+stderr bytes 0
+
+<ID-4>
+container visit-box present as <ID-3>
+container <ID-3> present as <ID-3>
+<ID-3>
+container-by-id docker inspect -f \{\{.Id\}\} <ID-3>
+exit 1
+stdout bytes 1
+
+stderr bytes 88
+error: no such object: <ID-3>
+
+container-by-name docker inspect -f \{\{.Id\}\}\ \{\{index\ .Config.Labels\ \"org.ironafs.cell.run\"\}\} visit-box
+exit 1
+stdout bytes 1
+
+stderr bytes 33
+error: no such object: visit-box
+
+network visit-net present as <ID-5>
+network <ID-5> present as <ID-5>
+<ID-5>
+network-by-id docker inspect -f \{\{.Id\}\} <ID-5>
+exit 1
+stdout bytes 1
+
+stderr bytes 88
+error: no such object: <ID-5>
+
+network-by-name docker inspect -f \{\{.Id\}\}\ \{\{index\ .Labels\ \"org.ironafs.cell.run\"\}\} visit-net
+exit 1
+stdout bytes 1
+
+stderr bytes 33
+error: no such object: visit-net
+
+image visit-facts:local present as sha256:<ID-1>
+image sha256:<ID-1> present as sha256:<ID-1>
+Untagged: visit-facts:local
+Deleted: sha256:<ID-1>
+image-by-id docker inspect -f \{\{.Id\}\} sha256:<ID-1>
+exit 1
+stdout bytes 1
+
+stderr bytes 95
+error: no such object: sha256:<ID-1>
+
+end of lookups
+Q7 RESULT yes
+exit 0
+
+=== `cell pin`
+=== pin-before
+containers
+end containers
+networks
+<ID-6> none null
+<ID-7> host host
+<ID-8> bridge bridge
+end networks
+images
+end images
+pin exit 0
+=== pin-after
+containers
+end containers
+networks
+<ID-6> none null
+<ID-7> host host
+<ID-8> bridge bridge
+end networks
+images
+end images
+67efd2912e70f97aff94cf491e421f96d66e62aa6af549253950f06cda2a392b  <DIR>/committed
+67efd2912e70f97aff94cf491e421f96d66e62aa6af549253950f06cda2a392b  <DIR>/pin.out

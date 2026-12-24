@@ -13,7 +13,7 @@
 //! would hide a path from it: renames and globs of the standard library,
 //! imported or renamed built-in macros, macro path fragments, macros called
 //! and attributes built through a fragment, a `#` that does not open an
-//! attribute, `#[path]`, and the names of the macros that read files,
+//! attribute, the module filename attribute, and the names of the macros that read files,
 //! `global_asm` and the printing macros anywhere. It refuses `unsafe` and
 //! `extern` too, which reach the operating system with no path at all.
 //!
@@ -28,7 +28,7 @@ use super::Kind;
 use super::Violation;
 use crate::Error;
 use crate::metadata::{Member, Workspace};
-use crate::pure::{FILE_MACROS, file_macro_words, package_files};
+use crate::pure::{FILE_MACROS, TARGET_KINDS, file_macro_words, package_files};
 use crate::rust_source::{self, Token, TokenKind, ident, punct};
 
 #[cfg(test)]
@@ -171,10 +171,6 @@ const ASSEMBLY: &[&str] = &["asm", "global_asm", "naked_asm"];
 /// that read files, `FILE_MACROS`, are refused anywhere too.
 const ASSEMBLY_ANYWHERE: &[&str] = &["global_asm"];
 
-/// Target kinds a scanned crate may have: its library and targets that are
-/// never shipped. A build script would run I/O at build time.
-const SCANNED_TARGETS: &[&str] = &["lib", "rlib", "test", "bench", "example"];
-
 /// Why `ironafs-client` may not name the standard-library `path`, if it
 /// may not.
 pub(super) fn forbidden(path: &str) -> Option<&'static str> {
@@ -198,7 +194,7 @@ pub(super) fn is_scanned(kind: Kind) -> bool {
 
 /// Reads the library source of `ironafs-client`, and reports each
 /// forbidden name. A unit-test module is left out only
-/// where its parent declares it as `#[cfg(test)] mod tests;` (coding
+/// where its parent gates the test module with `#[cfg(test)]` (coding
 /// standards rule 15): then it never reaches a shipped build. Returns the
 /// violations and the files read.
 ///
@@ -214,7 +210,7 @@ pub(super) fn scan(workspace: &Workspace) -> Result<(Vec<Violation>, Vec<PathBuf
             continue;
         }
         for target in &member.target_kinds {
-            if !SCANNED_TARGETS.contains(&target.as_str()) {
+            if !TARGET_KINDS.contains(&target.as_str()) {
                 violations.push(Violation::ShippedTarget {
                     name: member.name.clone(),
                     target: target.clone(),
@@ -235,7 +231,7 @@ pub(super) fn scan(workspace: &Workspace) -> Result<(Vec<Violation>, Vec<PathBuf
             violations.push(Violation::NoSource(member.name.clone()));
         }
         for file in files {
-            let shown = shown(workspace, &file);
+            let shown = workspace.shown(&file);
             check_file(&file, &shown, &mut violations)?;
             scanned.push(shown);
         }
@@ -261,7 +257,7 @@ fn text_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Violati
             files.push(link);
         } else {
             violations.push(Violation::Unreadable {
-                file: shown(workspace, &link),
+                file: workspace.shown(&link),
                 error: "a symbolic link to no file, which this check does not follow".into(),
             });
         }
@@ -271,7 +267,7 @@ fn text_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Violati
         let text = fs::read(&file).map_err(Error::path_io("read file", &file))?;
         for (line, word) in file_macro_words(&text) {
             violations.push(Violation::NamedInText {
-                file: shown(workspace, &file),
+                file: workspace.shown(&file),
                 line,
                 word,
             });
@@ -280,59 +276,45 @@ fn text_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Violati
     Ok(violations)
 }
 
-fn shown(workspace: &Workspace, path: &Path) -> PathBuf {
-    path.strip_prefix(&workspace.root)
-        .unwrap_or(path)
-        .to_path_buf()
-}
-
 /// Whether `path` is the file or directory of a module `tests` whose parent
 /// declares every `mod tests` it has under `#[cfg(test)]`.
 pub(crate) fn is_gated_test_module(path: &Path, lib_dir: &Path, lib_root: &Path) -> bool {
+    let Some(parent) = test_module_parent(path, lib_dir, lib_root) else {
+        return false;
+    };
+    matches!(rust_source::read(&parent), Ok(Ok(tokens)) if gates_every_test_module(&tokens))
+}
+
+/// The parent source whose declaration determines whether `path` is
+/// a conventional external `tests` module.
+pub(crate) fn test_module_parent(path: &Path, lib_dir: &Path, lib_root: &Path) -> Option<PathBuf> {
     let named_tests = path
         .file_name()
         .is_some_and(|name| name == "tests" || name == "tests.rs");
-    let Some(dir) = path.parent().filter(|_| named_tests) else {
-        return false;
-    };
-    let parent = if dir == lib_dir {
-        lib_root.to_path_buf()
+    let dir = path.parent().filter(|_| named_tests)?;
+    if dir == lib_dir {
+        Some(lib_root.to_path_buf())
     } else if dir.with_extension("rs").is_file() {
-        dir.with_extension("rs")
+        Some(dir.with_extension("rs"))
     } else {
-        dir.join("mod.rs")
-    };
-    match rust_source::read(&parent) {
-        Ok(Ok(tokens)) => gates_every_test_module(&tokens),
-        _ => false,
+        Some(dir.join("mod.rs"))
     }
 }
 
 /// Whether the tokens declare `mod tests` at least once, and only directly
 /// under `#[cfg(test)]`.
-pub(super) fn gates_every_test_module(tokens: &[Token]) -> bool {
-    let gate = [
-        TokenKind::Punct('#'),
-        TokenKind::Punct('['),
-        TokenKind::Ident("cfg".into()),
-        TokenKind::Punct('('),
-        TokenKind::Ident("test".into()),
-        TokenKind::Punct(')'),
-        TokenKind::Punct(']'),
-    ];
+pub(crate) fn gates_every_test_module(tokens: &[Token]) -> bool {
     let mut declared = false;
     for (index, pair) in tokens.windows(2).enumerate() {
         if ident(pair.first()) == Some("mod") && ident(pair.get(1)) == Some("tests") {
             declared = true;
+            // The outer attribute that ends directly before `mod`.
             let gated = index
-                .checked_sub(gate.len())
-                .and_then(|start| tokens.get(start..index))
-                .is_some_and(|before| {
-                    before
-                        .iter()
-                        .zip(&gate)
-                        .all(|(token, expected)| &token.kind == expected)
-                });
+                .checked_sub(1)
+                .and_then(|close| rust_source::opening(tokens, close))
+                .and_then(|open| open.checked_sub(1))
+                .and_then(|hash| rust_source::cfg_test_attribute(tokens, hash))
+                .is_some_and(|gate| !gate.inner && gate.end == index);
             if !gated {
                 return false;
             }
@@ -380,10 +362,10 @@ fn check_file(file: &Path, shown: &Path, violations: &mut Vec<Violation>) -> Res
 /// the scan could see: `unsafe`, `extern` and assembly, hidden clocks, the
 /// standard hash collections and their random state, printing macros,
 /// macro path fragments, macros called and attributes built through a
-/// fragment, a `#` not directly followed by `[` or `![`, `#[path]`, and the
+/// fragment, a `#` without an attribute delimiter, a module filename attribute, and the
 /// names of the macros that read files, `global_asm` and the printing
 /// macros anywhere. A raw identifier such as `r#unsafe` is a name, not the
-/// keyword, but `r#include` still names the macro.
+/// keyword, but a raw prefix on a file macro still names that macro.
 pub(super) fn hidden_names(tokens: &[Token]) -> Vec<(usize, String, &'static str)> {
     let mut found = Vec::new();
     let mut attribute_depth: Option<usize> = None;

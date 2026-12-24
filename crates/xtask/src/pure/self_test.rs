@@ -3,13 +3,13 @@
 
 //! `check-pure --self-test`: builds a clean fixture whose pure crates pass
 //! and prints its exact matrix, then plants each way a pure crate could
-//! reach the standard library, a foreign function or changed compiler
-//! flags, or break the crate root's form, and proves the check fails on
-//! each with what was planted. Negative controls build the clean fixture
-//! with a crate, a target or a profile skipped, and with an extra crate,
-//! and each must fail the matrix. A fixture that adds `ironafs-rxkad` is
-//! checked with no change to the check, and a workspace with no pure crate
-//! passes.
+//! reach the standard library, another test helper or a foreign function,
+//! change compiler flags, or break the crate root's form, and proves the
+//! check fails on each with what was planted. Negative controls build the
+//! clean fixture with a crate, a target or a profile skipped, with an extra
+//! crate, or with a dependency-info file deleted after the build, and each
+//! must fail the matrix. A fixture that adds `ironafs-rxkad` is checked with
+//! no change to the check, and a workspace with no pure crate passes.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -23,12 +23,16 @@ use crate::Error;
 use crate::fixture::{self, Fixture};
 use crate::metadata::Workspace;
 
+#[cfg(test)]
+mod tests;
+
 const CHECK: &str = "check-pure";
 
 /// The pure crate the cases plant in. No other pure crate depends on it,
 /// so a broken build is reported for it alone.
 const TOP: &str = "ironafs-xdr";
 const TOP_LIB: &str = "crates/ironafs-xdr/src/lib.rs";
+const TOP_TESTS: &str = "crates/ironafs-xdr/src/tests.rs";
 
 /// The rest of the planted crate's library root, after its first lines.
 const TOP_BODY: &str = "extern crate alloc;\n\
@@ -67,8 +71,8 @@ fn plant_unsafe(fixture: &mut Fixture, code: &str) {
 }
 
 /// Two pure crates that use `core` and `alloc` (atomics, `Arc`, ordered
-/// maps, formatting, unit tests with no `std`), a development dependency on
-/// a crate that uses `std`, an integration test that uses `std`, an
+/// maps, formatting, unit tests with `Property` and `Source`), an
+/// integration test that uses `std` and another test helper, an
 /// `ironafs-client` that uses threads, a root cargo configuration with only
 /// an alias, and a nested checkout whose configuration cargo never reads
 /// from the root.
@@ -94,13 +98,25 @@ fn clean() -> Fixture {
         TOP,
         "src/tests.rs",
         Some(
-            "use super::encode;\n\n#[test]\nfn encodes() { assert_eq!(encode(1), alloc::vec![0, 0, 0, 1]); }\n",
+            "use ironafs_test_support::{Property, Source};\n\n\
+             use super::encode;\n\n\
+             #[test]\nfn encodes() {\n\
+                 let _ = Property::new(\"encodes a seeded value\");\n\
+                 let value = Source::from_seed(1).u32();\n\
+                 assert_eq!(encode(value), value.to_be_bytes());\n\
+             }\n",
         ),
     );
     fixture.file(
         TOP,
         "tests/it/main.rs",
-        Some("#[test]\nfn uses_std() { let _ = std::collections::HashMap::<u8, u8>::new(); }\n"),
+        Some(
+            "use ironafs_test_support::SeededClock;\n\n\
+             #[test]\nfn uses_integration_helpers() {\n\
+                 let _ = std::collections::HashMap::<u8, u8>::new();\n\
+                 let _ = SeededClock::from_seed(1);\n\
+             }\n",
+        ),
     );
     fixture.manifest_tail(
         TOP,
@@ -109,7 +125,19 @@ fn clean() -> Fixture {
     fixture.file(
         "ironafs-test-support",
         "src/lib.rs",
-        Some("pub fn say() { std::println!(\"x\"); }\n"),
+        Some(
+            "pub struct Property;\n\
+             impl Property { pub fn new(_: &str) -> Self { Self } }\n\
+             pub struct Source(u64);\n\
+             impl Source {\n\
+                 pub fn from_seed(seed: u64) -> Self { Self(seed) }\n\
+                 pub fn u32(&mut self) -> u32 { self.0 as u32 }\n\
+             }\n\
+             pub struct SeededClock;\n\
+             impl SeededClock {\n\
+                 pub fn from_seed(seed: u64) -> Self { std::println!(\"{seed}\"); Self }\n\
+             }\n",
+        ),
     );
     fixture.file(
         "ironafs-client",
@@ -140,8 +168,12 @@ fn is_extern(violation: &Violation, line: usize) -> bool {
 }
 
 fn is_source(violation: &Violation, line: usize, name: &str) -> bool {
-    matches!(violation, Violation::Source { file, line: found, name: named, .. }
-        if file == Path::new(TOP_LIB) && *found == line && named == name)
+    is_source_in(violation, TOP_LIB, line, name)
+}
+
+fn is_source_in(violation: &Violation, file: &str, line: usize, name: &str) -> bool {
+    matches!(violation, Violation::Source { file: found, line: at, name: named, .. }
+        if found == Path::new(file) && *at == line && named == name)
 }
 
 /// A file of the planted crate outside its library's directory.
@@ -193,9 +225,9 @@ fn is_config(violation: &Violation, file: &str, line: usize, word: &str) -> bool
         if found == Path::new(file) && *at == line && *named == word)
 }
 
-/// A planted case: what it plants, and what it must produce. Each
-/// predicate must match at least one violation, and each violation at
-/// least one predicate.
+/// A planted case: what it plants, and what it must produce. One
+/// predicate expects one violation. Otherwise, each predicate must
+/// match at least one violation, and each violation at least one predicate.
 struct Case {
     name: &'static str,
     plant: fn(&mut Fixture),
@@ -203,6 +235,38 @@ struct Case {
 }
 
 const CASES: &[Case] = &[
+    Case {
+        name: "std in a pure unit-test module",
+        plant: |fixture| {
+            fixture.file(
+                TOP,
+                "src/tests.rs",
+                Some("use std::collections::HashMap;\n"),
+            );
+        },
+        expect: &[|found| is_source_in(found, TOP_TESTS, 1, "std")],
+    },
+    Case {
+        name: "SeededClock in a pure unit-test module",
+        plant: |fixture| {
+            fixture.file(
+                TOP,
+                "src/tests.rs",
+                Some("use ironafs_test_support::SeededClock;\n"),
+            );
+        },
+        expect: &[|found| {
+            is_source_in(found, TOP_TESTS, 1, "ironafs_test_support::SeededClock")
+                && matches!(found, Violation::Source { reason, .. }
+                    if *reason == "a pure crate's library source may use only Property and Source \
+                                   from ironafs-test-support")
+                && found.to_string()
+                    == "crates/ironafs-xdr/src/tests.rs:1: names ironafs_test_support::SeededClock: \
+                        a pure crate's library source may use only Property and Source from \
+                        ironafs-test-support (testing.md §5.1)"
+                        .replace('/', std::path::MAIN_SEPARATOR_STR)
+        }],
+    },
     Case {
         name: "extern crate std in a pure crate",
         plant: |fixture| plant_head(fixture, "#![no_std]\nextern crate std;"),
@@ -693,6 +757,9 @@ const CASES: &[Case] = &[
 
 /// Whether the violations are what the case planted.
 fn as_planted(case: &Case, found: &[Violation]) -> bool {
+    if let [expect] = case.expect {
+        return matches!(found, [violation] if expect(violation));
+    }
     case.expect.iter().all(|expect| found.iter().any(expect))
         && found
             .iter()
@@ -711,14 +778,14 @@ pub(super) fn run(
     targets: &[String],
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    let dir = fixture::fresh_dir(target_dir, CHECK)?;
-    let result = run_in(&dir, toolchain, targets, output);
-    fixture::remove_dir(&dir)?;
-    result
+    fixture::with_fresh_dir(target_dir, CHECK, |dir| {
+        run_in(dir, toolchain, targets, output)
+    })
 }
 
-/// A negative control of the matrix: the clean fixture built with a
-/// changed plan, compared with the full plan's triples.
+/// A negative control of the matrix: the clean fixture with its plan changed
+/// before the build, or its output after it, compared with the full plan's
+/// triples.
 struct Control {
     name: &'static str,
     change: for<'a> fn(&mut Plan<'a>, &'a Workspace),
@@ -773,15 +840,20 @@ const CONTROLS: &[Control] = &[
 /// Changes what cargo left behind before the check reads it.
 type Tamper = fn(&[Built]) -> Result<(), Error>;
 
-/// Removes the dependency-info file of the first library of the planted
-/// crate cargo reported, so that build shows nothing it read.
+/// Removes the dependency-info file of the planted crate's first library in
+/// the order of the triples, so that build shows nothing it read.
+/// Cargo's artifact messages are not sorted by triple.
 fn remove_first_dep_info(reported: &[Built]) -> Result<(), Error> {
-    let Some(found) = reported.iter().find(|found| found.triple.name == TOP) else {
-        return Err(Error::SelfTest {
-            check: CHECK,
-            case: "a run whose dependency-info file is gone",
-            found: vec![format!("cargo reported no library of {TOP}")],
-        });
+    let Some(found) = reported
+        .iter()
+        .filter(|found| found.triple.name == TOP)
+        .min_by_key(|&found| &found.triple)
+    else {
+        return Err(Error::self_test(
+            CHECK,
+            "a run whose dependency-info file is gone",
+            vec![format!("cargo reported no library of {TOP}")],
+        ));
     };
     std::fs::remove_file(&found.dep_info).map_err(Error::path_io(
         "remove dependency-info file",
@@ -793,13 +865,16 @@ fn remove_first_dep_info(reported: &[Built]) -> Result<(), Error> {
 /// extra-crate control builds as if it were pure.
 const EXTRA: &str = "ironafs-net";
 
+/// The sysroot below the self-test's directory.
+const SYSROOT: &str = "sysroot";
+
 fn run_in(
     dir: &Path,
     toolchain: &Path,
     targets: &[String],
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    let sysroot = dir.join("sysroot");
+    let sysroot = dir.join(SYSROOT);
     core_sysroot(toolchain, targets, &sysroot)?;
     let build = Build {
         sysroot: &sysroot,
@@ -814,7 +889,11 @@ fn run_in(
         || clean_run.compiled.len() != 2 * targets.len() * 2
         || !clean_run.names().into_iter().eq(crates())
     {
-        return Err(failure("the clean fixture", &clean_run.found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "the clean fixture",
+            &clean_run.found,
+        ));
     }
     say(output, "passed: the clean fixture")?;
     let mut lines = Vec::new();
@@ -825,7 +904,7 @@ fn run_in(
         &clean_run.compiled,
         &mut lines,
     )
-    .map_err(|_| failure("the clean fixture's report", &[]))?;
+    .map_err(|_| Error::self_test(CHECK, "the clean fixture's report", Vec::new()))?;
     say(output, String::from_utf8_lossy(&lines).trim_end())?;
 
     for (index, case) in CASES.iter().enumerate() {
@@ -841,11 +920,11 @@ fn run_in(
             Some(first) if as_planted(case, &run.found) => {
                 say(output, &format!("caught: {}: {first}", case.name))?;
             }
-            _ => return Err(failure(case.name, &run.found)),
+            _ => return Err(Error::self_test_findings(CHECK, case.name, &run.found)),
         }
     }
 
-    run_controls(&build, dir, output)?;
+    run_controls(CONTROLS, targets, dir, output)?;
     run_later(&build, dir, output)?;
 
     let mut none = Fixture::default();
@@ -853,7 +932,11 @@ fn run_in(
     none.add_crate("ironafs-cli", &["ironafs-client"]);
     let run = build.check(&none, &dir.join("none"), "no pure crates", None)?;
     if !run.found.is_empty() || run.pure != 0 || !run.compiled.is_empty() {
-        return Err(failure("no pure crates", &run.found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "no pure crates",
+            &run.found,
+        ));
     }
     say(output, "passed: no pure crates yet")?;
     say(
@@ -868,10 +951,26 @@ fn run_in(
     )
 }
 
-/// Builds the clean fixture with each control's changed plan, and requires
-/// each to fail the matrix, and only the matrix.
-fn run_controls(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    for (index, control) in CONTROLS.iter().enumerate() {
+/// Builds the clean fixture as each control says, with a changed plan or a
+/// change to what the build left behind, and requires each to fail the
+/// matrix, and only the matrix.
+///
+/// Cargo hashes the compiler flags into the names of the files a finding
+/// shows, and `dir` is named after the process. So the sysroot in `dir` is
+/// given relative to the workspace, two levels below `dir`, where cargo runs
+/// the compiler for workspace crates, the only ones a control builds.
+fn run_controls(
+    controls: &[Control],
+    targets: &[String],
+    dir: &Path,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    let sysroot = Path::new("../..").join(SYSROOT);
+    let build = Build {
+        sysroot: &sysroot,
+        targets,
+    };
+    for (index, control) in controls.iter().enumerate() {
         let mut fixture = clean();
         fixture.add_crate(EXTRA, &[]);
         fixture.file(EXTRA, "src/lib.rs", Some("#![no_std]\npub fn f() {}\n"));
@@ -897,7 +996,7 @@ fn run_controls(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Resul
             {
                 say(output, &format!("caught: {}: {first}", control.name))?;
             }
-            _ => return Err(failure(control.name, &run.found)),
+            _ => return Err(Error::self_test_findings(CHECK, control.name, &run.found)),
         }
     }
     Ok(())
@@ -926,7 +1025,11 @@ fn run_later(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Result<(
         .filter(|triple| triple.name == "ironafs-rxkad")
         .count();
     if !run.found.is_empty() || run.pure != 3 || rxkad != build.targets.len() * 2 {
-        return Err(failure("a fixture that adds ironafs-rxkad", &run.found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "a fixture that adds ironafs-rxkad",
+            &run.found,
+        ));
     }
     say(
         output,
@@ -949,7 +1052,11 @@ fn run_later(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Result<(
         .iter()
         .any(|found| matches!(found, Violation::Build { name, .. } if name == "ironafs-rxkad"));
     if !caught {
-        return Err(failure("ironafs-rxkad with std", &run.found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "ironafs-rxkad with std",
+            &run.found,
+        ));
     }
     say(output, "caught: ironafs-rxkad with extern crate std")?;
     Ok(())
@@ -957,14 +1064,6 @@ fn run_later(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Result<(
 
 fn say(output: &mut impl Write, line: &str) -> Result<(), Error> {
     writeln!(output, "{line}").map_err(Error::io("report check-pure self-test"))
-}
-
-fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: found.iter().map(ToString::to_string).collect(),
-    }
 }
 
 /// The sysroot and targets every fixture is built with.

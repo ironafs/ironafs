@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+{"rows": [
+  {
+    "row": 9002,
+    "id": "fixture-shared",
+    "targets": "`targets(linux, macos)`",
+    "foreign_item": "`decl(fixture_call)`",
+    "linked_from": "`items(c_library)`",
+    "declared": "`items(C, unsafe)`",
+    "blocks": "`call(fixture_call, 1)`",
+    "status": {
+      "aarch64-unknown-linux-gnu": "approved",
+      "aarch64-unknown-linux-musl": "approved",
+      "x86_64-unknown-linux-gnu": "approved",
+      "x86_64-unknown-linux-musl": "approved",
+      "aarch64-apple-darwin": "approved"
+    },
+    "approved_headers": ["a.h", "b.h"]
+  }
+]}

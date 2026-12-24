@@ -307,13 +307,13 @@ fn trailer_email(value: &str) -> Option<&str> {
 }
 
 #[derive(Debug)]
-struct Fence {
+pub(super) struct Fence {
     marker: char,
     width: usize,
 }
 
 /// Updates fence state and reports whether this line is part of fenced code.
-fn in_fenced_code(open: &mut Option<Fence>, line: &str) -> bool {
+pub(super) fn in_fenced_code(open: &mut Option<Fence>, line: &str) -> bool {
     let indented = line.trim_start_matches(' ');
     if line.len() - indented.len() <= 3
         && let Some(marker @ ('`' | '~')) = indented.chars().next()

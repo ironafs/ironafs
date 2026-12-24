@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C16, C18, C19, C22, C40, C45), 2026-12-24. Amended 2026-12-24 (#80): C11, C39 and C41.
 
 ## Context
 
@@ -152,6 +152,13 @@ every filesystem operation into a hand-written continuation.
 forbids, the first implementation of a crate shows it has no content of
 its own, or no log sink outside Linux still needs a site in `ironafs-os`
 (then the safe log transport could live in a crate without `unsafe`).
+For `ironafs-disk` (point 3), also revisit if: a second production
+driver needs fault or crash-point entry points (then a fault-provider
+crate shared by the drivers is reconsidered), the `Disk` driver needs an
+edge point 3 does not list, or #99 closes with the crate still in its
+gate-only phase. The gate-only phase does not fire the "no content of its
+own" trigger: it is the first phase of a crate whose content the seams
+specification fixes (5.2, point 4).
 
 1. **Pure crates** have no I/O and no `unsafe`, and are fuzzed where they
    decode:
@@ -171,6 +178,26 @@ its own, or no log sink outside Linux still needs a site in `ironafs-os`
    | `ironafs-crypto` | the cryptography interface (C5) |
    | `ironafs-time` | the `Clock` and `Rng` interfaces of C3, the boot, monotonic and wall instant and deadline types (C37), and the 64-bit time types (C38); it has no dependencies |
 
+   Every pure crate is `#![no_std]` with `extern crate alloc`,
+   unconditionally: it has no `std` feature, no Cargo features, no build
+   script, and its normal dependencies are pure crates only, or crates
+   an ADR names on the pure allowlist (empty today), each itself
+   unconditionally `no_std` with no build script, procedural macro,
+   `links` key or features. The allowlist is a decision, not yet a
+   mechanism: `cargo xtask check-pure` and `check-deps` accept only
+   pure workspace crates today, and the ADR that names the first
+   allowlisted crate extends both checks to accept it. An
+   implementation behind `ironafs-crypto`
+   that does not meet this is supplied when the client is composed
+   (C5, point 1), outside the pure closure. `cargo xtask check`
+   compiles each pure library for every supported target against a
+   sysroot that holds only `core` and `alloc`, with `unsafe_code`
+   forbidden on the command line, so the compiler, not a source scan,
+   keeps files, sockets, threads, clocks and system randomness out of
+   them. Tests that need the standard library live in `tests/it/`.
+   Revisit if: a pure crate shows a measured need for a
+   standard-library type that the seams cannot supply.
+
 2. **One composition crate,** `ironafs-client`, is the core: operation
    code over the cache types, the RPC clients, the store queue and
    journal, the callback service, location and failover, the lock service
@@ -186,7 +213,126 @@ its own, or no log sink outside Linux still needs a site in `ironafs-os`
    | `ironafs-cloudfiles` | the Windows replica, later and optional (L27) |
    | `ironafs-gss` | Kerberos and GSS through each system's own library |
    | `ironafs-os` | small operating-system bindings (C5), and the safe transport that carries encoded events to the operating system's log sinks (O8) |
+   | `ironafs-disk` | the `Disk` driver over `std::fs` ([seams specification](../specs/seams-and-scheduling.md), 5.2, point 4), built in two phases (below) |
    | `ironafsd`, `ironafs-cli` (the `afs` binary), `xtask` | the binaries and the repository's automation, including the generators for `ironafs-proto`, `ironafs-ipc` and `ironafs-events` |
+
+   The transport that carries encoded events to the operating system's
+   log sinks (O8) is one small safe module in `ironafs-os`, shared by
+   `ironafsd` and `afs` (O4, point 1); neither binary has a second
+   transport. Encoding and redaction stay in `ironafs-events` (O1, O5).
+
+   `ironafs-disk` is the one home of the Cargo feature `fault`. The
+   feature is defined in this package, and every fault and crash-point
+   entry point of the `Disk` driver is written here, behind it. No other
+   package defines a fault feature for the driver or forwards one to it
+   from its own features. Review of each pull request to the package, or
+   to a crate that depends on it, keeps this, and `check-deps` refuses
+   every forwarding and every request this point does not allow
+   (below). What the feature compiles, and its one gate, are the
+   [test strategy](../specs/testing.md)'s (S4, #156). Renaming the
+   feature changes this point.
+   - **The gate-only phase** lasts from the package's creation until the
+     first pull request that adds a driver operation (#99). The package
+     holds the feature `fault` and its one gate, and nothing else:
+     - it declares no dependency of any kind (normal, build, development
+       or target-specific; workspace or third-party). `check-deps`
+       refuses one through the declared-dependency rule it applies to
+       `ironafs-os` (ADR 0005, point 1.4), which then has this point as
+       its second source;
+     - it has no `unsafe`. The workspace lints forbid it in what is
+       compiled, and `check-deps` proves the crate inherits them. The
+       fault-feature pull request, which creates the package (#156),
+       covers in its merge evidence the source its recorded builds do
+       not compile, by review or by an enforcement it names;
+     - it has no build script, which its Cargo targets as
+       `cargo metadata` reports them show in the same merge evidence,
+       and no disk I/O and no driver operation, which that pull
+       request's source review checks. Coding standards rules 20 and 21
+       allow a build script or a dependency with a written reason or an
+       owner decision; this phase allows neither.
+   - **The driver phase** starts with the first pull request that adds
+     a driver operation. The package gains the driver operations, which
+     work with `fault` off, and the crash sites. Only the fault and
+     crash-point entry points need `fault`: they are compiled only with
+     it and reached through the same gate. It may depend on these
+     workspace crates, each with the kind given, and on no other:
+     `ironafs-cache`, normal, for the `Disk` trait (seams specification,
+     5.2, point 1); `ironafs-os`, normal, for its sites (5.2, point 4);
+     and `ironafs-test-support`, development only, so that the `Disk`
+     conformance body runs against this driver (5.9, point 1).
+     `ironafs-disk` depends on `ironafs-test-support`, never the
+     reverse: `check-deps` refuses a dependency of any kind of
+     `ironafs-test-support` on `ironafs-disk`, with or without a feature
+     request. It has no third-party dependency. `check-deps` switches
+     from the gate-only rules to this list in that pull request, which
+     shows the list passing these edges and refusing a crate outside it
+     and an edge of another kind, and shows, in its own fixture, a
+     development dependency of `ironafs-test-support` on `ironafs-disk`
+     that requests no feature refused with the reverse-edge diagnostic.
+     Any other edge needs an amendment of this point. The driver calls
+     a new or changed `ironafs-os` site only once that site's ADR 0005
+     amendment is accepted (ADR 0005, Decision 7).
+   - **Who may turn `fault` on.** Each rule has its owner, its positive
+     control and its negative. Each covers `fault` and any feature of
+     `ironafs-disk` that enables it:
+     - the feature is declared: `check-deps` passes an `ironafs-disk`
+       that declares `fault` and refuses one that does not;
+     - it is off by default: `check-deps` passes `fault` when the
+       default features do not reach it, and refuses it when they do,
+       directly or through another feature;
+     - only `xtask` may request `fault`, and only in the feature list
+       of its dependency on `ironafs-disk`. A crate's own feature that
+       enables `fault` (`ironafs-disk/fault`, or a feature of
+       `ironafs-disk` that enables it), under whatever name the
+       dependency is given, is forwarding, which every crate is refused,
+       `xtask` included. So is an optional dependency that carries
+       `fault` in its feature list and is turned on by one of the
+       crate's own features, since that feature then enables `fault`.
+       No shipped crate may request it, in any
+       dependency table, development included. `check-deps` passes
+       `xtask`'s request in its dependency's feature list and refuses
+       the same request made from `xtask`'s own features, and refuses
+       either route from any other crate, a test-only crate the graph
+       rules allow included. The excluded `fuzz` crate, which
+       `check-deps` does not read, requests or forwards it neither;
+       review of its manifest, which is checked by hand (coding
+       standards rule 20), keeps this.
+       `ironafs-sim` may not depend on the driver (point 4), and
+       `ironafs-test-support` is its development dependency, so neither
+       is listed. The feature being on without a crate's own
+       request, under `check-bans`' all-features lint or by Cargo's
+       feature unification, is not a request by that crate, and that
+       lint stays as it is;
+     - no shipped build compiles `fault`, however it would be selected.
+       The fault-feature pull request's checks (S4) show both an
+       allowed build that reaches an entry point through the gate and
+       the rejection of a shipping candidate that compiles `fault`, even
+       one that no forbidden request selected; how is S4's. The check
+       over the release build of every shipped binary (test strategy,
+       section 8, point 2) stays the independent release evidence; this
+       point neither replaces nor narrows it.
+
+     A route that selects the feature other than by another crate's
+     request is part of the gate's design, which S4 settles.
+
+   `ironafs-disk`, `ironafs-net` and `ironafs-sim` are known by their
+   names, in this point and in point 4 alike. `check-deps` reads
+   `cargo metadata` for the root workspace with every feature on and no
+   platform filter. No package it reports that is not a workspace
+   member may bear one of these names: `check-deps` refuses one,
+   whatever its source. Each declaration of one of these crates, in any
+   package it reports, is read as a declaration of the workspace crate
+   of that name, whether or not Cargo resolved it to an edge, so an
+   optional dependency no feature turned on is still a declaration: its
+   request and its forwarding are checked, and a normal or build one
+   counts in point 4 as an edge of that kind. A declaration of one of
+   these names needs a workspace member of that name, and `check-deps`
+   refuses it otherwise; the name's absence, with no declaration of it,
+   is not refused. A manifest alias changes no package's name. Where
+   another package shares one of these names, the remedy is a rename of
+   that package or an amendment of C4, which renaming one of the three
+   workspace crates also needs. The excluded `fuzz` crate's graph is
+   outside this paragraph, as it is outside `check-deps` (above).
 
 4. **Rules the dependency graph keeps:**
    - no pure crate depends on a driver or on `ironafs-client`;
@@ -194,7 +340,29 @@ its own, or no log sink outside Linux still needs a site in `ironafs-os`
      layer may depend on `ironafs-vfs`, `ironafs-events`, `ironafs-ipc`,
      and its own operating-system bindings under their ADR, and uses
      cryptography only through `ironafs-crypto`;
-   - `ironafs-rx` knows nothing of AFS.
+   - `ironafs-rx` knows nothing of AFS;
+   - no pure crate, no layer crate and not `ironafs-client` reaches
+     `ironafs-disk` through normal or build dependencies;
+   - no shipped crate reaches `ironafs-sim` or `ironafs-test-support`
+     through normal or build dependencies, directly or through other
+     crates. This rule does not follow development-only edges; the
+     rules that forbid a declaration of any kind still apply (the
+     gate-only phase, point 3; the next rule; ADR 0005, point 1.4);
+   - `ironafs-net`, `ironafs-disk` and `ironafs-sim` do not depend on one
+     another, in any of the six directions: none declares a dependency of
+     any kind on another, development included, and none reaches another
+     through normal or build dependencies. They are the two drivers of
+     real I/O and the simulator that replaces both, so a link between two
+     of them would let a simulated run reach real I/O, or a driver's
+     tests reach the simulator other than through a seam. Nothing needs
+     one: the conformance bodies reach both sides through
+     `ironafs-test-support` (seams specification, 5.9, point 1).
+
+   `check-deps` refuses each declaration and graph path these rules
+   forbid; for the rules on `ironafs-disk` and `ironafs-sim`, from the
+   checker change that comes with them (#213). What a crate's own source
+   holds, such as `ironafs-rx` knowing nothing of AFS beyond its
+   dependencies, is kept by review.
 5. The macOS extension is written in Swift, uses codecs generated from the
    IPC definition (C44) and contains no Rust.
 6. Where the first-party DNS client of C33 lives is settled with its
@@ -217,8 +385,11 @@ Cargo and rustc `[LAY-045]`.
 
 **Working.** Revisit if: a mainstream crate offers rxkad's cipher, a FIPS
 mode is scheduled (O31), an operating system ships a safe interface
-that removes a site from the `ironafs-os` list, or the `ironafs-os`
-ADR's closed list adds a kind of call this point does not name.
+that removes a site from the `ironafs-os` list, the `ironafs-os`
+ADR's closed list adds a kind of call this point does not name, or the
+provider adoption ends point 1's exception. Revisit point 5 if a new
+A6 role transition or namespace operation needs a site, or a safe
+interface can replace one.
 
 1. `ironafs-crypto` is an interface in the pure layer. Protocol crates
    call only it. Implementations are supplied when the client is composed:
@@ -227,6 +398,64 @@ ADR's closed list adds a kind of call this point does not name.
    validated module. The cryptographic random source comes through the
    same interface. The production `Rng` (C3, point 3) is this source; the
    simulator seeds its own.
+
+   Exception (owner, 2026-11-20; dated): until a provider is adopted
+   under the dependency rule to back SHA-256 and HMAC-SHA-256, at the
+   provider adoption planned for M5 or M6 (or at M2b's crypto decision,
+   if the provider chosen there backs them), the implementation behind
+   `ironafs-crypto` for SHA-256 and HMAC-SHA-256 is IronAFS's own, in
+   safe Rust, for two callers only:
+   - the control IPC schema digest: SHA-256 over the canonical bytes of
+     the control endpoint's message definitions (C44, point 1),
+     computed by the generator when the codecs are generated and kept
+     as a constant, so that a definition version has one identifier.
+     Its input is public, and it is computed by `xtask`, not on a
+     user's host. Where the digest is shown or compared is the IPC
+     specification's, within C44;
+   - the installation key's opaque references (O6, point 2).
+
+   Before either function ships, it passes its vectors. SHA-256 passes
+   IronAFS's own vectors, with inputs chosen by IronAFS and expected
+   values from two independent implementations outside the cargo graph;
+   no NIST CAVP file is copied into the tree (owner, 2026-11-21, #77).
+   HMAC-SHA-256 passes RFC 4231's test cases, each named in its test, in
+   a conformance layer that enters the tree under the specifications
+   README's rule for published corpora, with its licence entry and
+   provenance row (#64). No vector made by this code or by a
+   crate in the cargo graph is its own oracle (#77). It offers no comparison or verification, and no session, token or
+   packet key passes through it. Its key material is zeroed through the
+   volatile wipe of point 5, which the composition supplies, since a
+   pure crate cannot depend on `ironafs-os` (O28, point 2). It is never
+   treated as approved cryptography: under `fips = "require"` (O31,
+   point 4) the daemon computes no opaque reference with it, and an
+   event that would carry one carries none, with the reason ("FIPS
+   policy: no approved HMAC"), never the raw identifier; that setting
+   refuses every cell anyway. Under `auto` on a host whose FIPS switch
+   is on, it still runs, because O31, point 4, refuses rxkad and NTLM
+   there and these two callers protect no AFS traffic; that residual is
+   the owner's. At the provider's adoption the provider takes its
+   place and it leaves the shipped build; it may stay in the tests as
+   a cross-check. A source adopted earlier for other operations does
+   not end this exception by itself.
+
+   This is the one departure from coding standards rule 21, which says
+   that mainstream cryptography, SHA-2 and HMAC among it, is never
+   hand-rolled. The conflict is settled by the owner's decision of
+   2026-11-20 (#77): for these two functions this point takes precedence
+   over rule 21, for these two callers until the sunset and, after it,
+   only for the test-only cross-check above. Rule
+   21's text does not exempt test code (it lists test helpers among what
+   IronAFS writes, and its test and fuzz manifests follow the same
+   rule), so the cross-check needs this precedence too. Everywhere else
+   rule 21 holds as written. On 2026-11-21 the owner chose to add a
+   dated pointer from rule 21 to this exception, with the wording of
+   rule 21 otherwise unchanged. The exception adds no dependency, so the
+   dependency rule (overview, constraint 3; rule 21's list) is unchanged.
+   Nothing else
+   is written in house under this exception: hashes other than SHA-256,
+   MACs other than HMAC-SHA-256, key-derivation functions, ciphers and
+   AEADs are never hand-rolled. rxkad's cipher remains point 2's own
+   case. A new caller or algorithm needs the owner's decision.
 2. rxkad's cipher (fcrypt) is written by IronAFS from the specification
    that C6 requires. It is never treated as approved cryptography.
 3. The Kerberos encryption-type operations rxgk needs run in the client,
@@ -250,7 +479,12 @@ ADR's closed list adds a kind of call this point does not name.
    C27, point 3, and network-change notification (C23, point 2); the
    service controls; the log calls of O8, with a safe module that
    carries encoded messages to the operating system's log sinks; the
-   dump controls of O25 and O26; the volatile wipe that zeroes key
+   dump controls of O25 and O26; on Linux, the role ID and
+   supplementary-group transition and read-back, the effective,
+   permitted and inheritable capability clearance and read-back,
+   and the restricted user-namespace creation probe of the
+   [bindings ADR](0005-ironafs-os.md#2-the-closed-list), for the
+   private A6 supervisor and launcher; the volatile wipe that zeroes key
    material and token buffers (O28, point 2); and, on Windows,
    the query of the operating system's FIPS algorithm mode (O31,
    point 4). It needs `unsafe`, so it gets its own ADR with a closed
@@ -261,8 +495,13 @@ ADR's closed list adds a kind of call this point does not name.
 
 Why: the constraint on dependencies allows crates for mainstream
 cryptography only, and rxkad's cipher is not mainstream. An interface
-keeps the choice of implementation out of the protocol code. `unsafe` is
-forbidden workspace-wide until an ADR names the sites (`AGENTS.md`).
+keeps the choice of implementation out of the protocol code. Point 1's
+dated exception trades a third-party dependency in a root daemon, before
+its provider is chosen, for two small functions that must pass independent
+vectors before they ship, published ones for HMAC-SHA-256 (#64, #77),
+for two callers that protect no AFS traffic (owner, 2026-11-20, #77).
+`unsafe` is forbidden workspace-wide until an ADR names the sites
+(`AGENTS.md`).
 
 ### C6. The protocol code is written from specifications
 
@@ -347,7 +586,9 @@ release.
 
 ### C8. Caller capabilities come from the core, from what the OS attests
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 1 has a caller
+capability name one binding and one live attested caller, where point 1
+names one credential context. The core selects the context for each cell.)
 
 1. A caller capability is an opaque value the core mints for one binding
    and one credential context (C40), when the layer presents the operating
@@ -461,21 +702,31 @@ rules out.
 ### C11. Node identity
 
 **Working.** Revisit if: the M2a kernel tests show a kernel mishandles two
-node ids for one file under different anchors, or a layer needs node ids
-that outlive the daemon.
+node ids for one file under different anchors or parents, a layer needs
+node ids that outlive the daemon, or the table's records cost more memory
+than its budgets allow in the M2a measurements.
 
-1. A node id is 64 bits. It maps to a key of cell, volume, vnode and
-   uniquifier, plus an **anchor**: how the volume was entered (the dynamic
-   root, a cell root, or a mount point). A mount point anchor is the node
-   id of that mount point, whose own key carries its own anchor, so the
-   anchor names the whole chain of mounts.
+1. A node id is 64 bits. **A node stands for one step of a path.** Its key
+   is the parent node, the name asked for, the object found (cell, volume,
+   vnode and uniquifier), its kind (a mount point is a kind of its own),
+   and whether the parent was used to enter a volume; if it was, also that
+   volume's root. A cell's entry in the dynamic root has the cell and the kind
+   of path the name led to in place of the object, so a name that later leads to
+   another cell gives another node. The node's **anchor**, how its volume was entered,
+   follows from these, and names the whole chain of mounts. Several nodes
+   may name one file. The dynamic root and its entries are the client's
+   own nodes and hold no file object.
 2. A node id is never reused within one daemon instance, and is valid for
    that instance only. A daemon restart ends every layer's binding: the
    FUSE mount (L7), the FSKit items (L14), and the SMB sessions and their
    handles (L19).
-3. The anchor keeps every directory single-parented when one volume is
-   mounted in two places. A reverse index from file id to node ids sends
-   each callback break and each local change to every alias.
+3. A node has one parent, so every directory a layer is shown is
+   single-parented, also when one volume is mounted in two places or a
+   server names one directory twice. A reverse index sends each callback
+   break and each local change to every node of the file. It also leads
+   from a volume's root, and from the volume, to every node that shows that
+   root, until the layer lets go of the node or has been made to forget
+   what it showed.
 4. The node table is bounded. A layer pins the nodes it has handed to its
    operating system and unpins them when the system forgets them. Status
    and data for a pinned node can still be evicted.
@@ -490,13 +741,21 @@ that outlive the daemon.
    point 3, states. A chain that exceeds the bound or repeats a mount
    point is refused, never followed.
 9. A mount point resolves to a volume in the requesting context (C18,
-   point 1). The volume in a node's key is the one the mount point
-   resolved to in that context. Two contexts that resolve one mount point
-   to different volumes get different nodes.
-10. **A full node table.** Each node a layer pins is charged to the
-    pinning context's budget (C27, point 4). A new pin over that budget, or
-    in a table that is full, is refused with a retryable error (busy).
-    Pinned nodes are never evicted to make room.
+   point 1). The mount point's own node names the mount-point object and is
+   shared by all contexts. A node found through it names the root it was
+   found in, so two contexts that resolve one mount point to different
+   volumes get different nodes below it. A shared node decides nothing:
+   a caller's operation that names it, and a handle operation that names it
+   beside its own object, prove the path to it with the caller's own authority.
+   The object of a live handle needs no such proof, for an operation with that
+   handle's authority, and a binding operation (C7, point 4) proves no path
+   (ADR 0012, decision 5, point 4).
+10. **A full node table.** Each node's record is charged once, to the local
+    account whose operation first made it (C27, point 4), until the record
+    is removed. The dynamic root is charged to the pool. A new record over
+    that account's budget, or in a table that is full, is refused with a
+    retryable error (busy). A release never needs room. Pinned nodes are
+    never evicted to make room.
 
 Why: a kernel assumes a directory has one parent, and AFS lets a volume be
 mounted anywhere. The alias handling is reasoned, not tested; the M2a tests
@@ -527,17 +786,17 @@ on. Point 3 is our own addition.
 
 ### C13. Handles carry authority
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012, for a handle on the dynamic root only:
+its decision 2 says what that handle is bound to and what a passed descriptor of
+it keeps, where points 1, 2 and 4 apply to every handle.)
 
 1. A handle is bound to its credential context (C40) and that context's
    credential generation, the node, the open mode, the binding, the rights
    at open, and the volume's incarnation (C25).
-2. Where the front end can identify the open, every handle operation
-   (C7, point 3: read, write, read directory, commit, lock, get and set
-   information, disposition and rename) checks that the handle is live and
-   takes the intersection of the rights at open with the current effective
-   rights. A right that was lost is refused; rights that remain keep
-   working.
+2. Where the front end can identify the open, every handle operation of
+   C7, point 3, checks that the handle is live and takes the intersection
+   of the rights at open with the current effective rights. A right that
+   was lost is refused; rights that remain keep working.
 3. Where the front end cannot tell opens apart (FSKit), each operation
    checks only liveness, and any reduction of rights revokes the handle.
    It must be reopened.
@@ -682,7 +941,9 @@ and L13.
 
 ### C16. Fencing: record first, never serve a fenced reply, check at submission
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012, as to what point 3's last check
+compares: its decision 2, for a reply that used nothing of a cell, and its
+decision 4, where a right stays undecided after the fetch.)
 
 1. **Record first, notify after.** Break counters, staleness and
    credential generations change in the core before any event is queued.
@@ -843,7 +1104,11 @@ own rule on top.
 
 ### C18. Cache state is private to each credential context
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012, as its "What it supersedes" states:
+the list of names a handle on the dynamic root holds is no private entry of
+point 1; under point 3, an operation by path has one context for each cell it
+uses, a passed handle on the dynamic root has none, and another node that a
+handle operation names is proven in the contexts of the caller who asks.)
 
 1. Every private cache entry carries the id and credential generation of
    the credential context (C40) that fetched it, and is read only under
@@ -907,7 +1172,8 @@ between servers and for local keys `[DES-048]` `[DRV-M25]`.
 
 ### C19. Nothing unauthenticated feeds an authenticated path
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 5 reads point 1 for
+each cell of a request, in the one direction it allows.)
 
 1. Bytes, status, lookups, routing and grants obtained without
    authentication (Rx's null class) are never used to answer a request
@@ -980,7 +1246,13 @@ active context caches its own copy. That cost is accepted (Consequences).
 
 ### C22. Grants: per file, from the reader's own status reply
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 4 says that the fetch of
+point 2 never decides the right to the object being opened, and lets the reader's
+own fetch stand in for an undecided grant at point 5's later checks of the same
+request. Its
+decision 2 replaces points 5 to 7 for the dynamic root, but for two
+rules of point 7: a cookie belongs to its handle, and is an index, never the bound
+values.)
 
 1. Cached data is read only with a **grant**. A read grant is minted only
    from a status reply for that file, fetched in the reader's own context
@@ -1327,6 +1599,10 @@ not reach the server.
 callback port differently from the calling port, or one `rx` thread limits
 measured throughput.
 
+(Partly superseded by ADR 0006: its decision 2, points 1 and 2, add how
+each initiated connection's wire identity is drawn and what ICMP and
+socket errors do. Points 1 to 4 below stand.)
+
 1. The client uses one UDP socket per address family, on port 7001 by
    convention `[DES-011]`, for outgoing calls and for the callback service.
 2. One `rx` thread owns the sockets. It never takes a cache lock.
@@ -1351,6 +1627,10 @@ is ever shared across contexts (C18).
 **Working.** Revisit if: a fileserver offers rxgk-protected callbacks to
 clients (then a protected break is authoritative evidence under C24), or
 the test cell shows a callback procedure this table lacks.
+
+(Partly superseded by ADR 0006: its decision 2, point 3, adds what an
+ABORT or BUSY on an incoming call does. The table and points 1 to 4
+below stand.)
 
 Before rxgk, nothing the callback service receives is authenticated. One
 table governs all of it:
@@ -1383,6 +1663,13 @@ data stale is bounded by C32.
 **Working.** Revisit if: M2 measurements against the test cell and through
 NAT show the intervals below serve stale data or cost too many
 revalidations.
+
+(Partly superseded by ADR 0006: its decision 2, point 4, draws the
+keepalive's epoch and connection id as its point 1 says, and point 5
+changes point 3 below: an unprotected ABORT is "an error" only as ADR
+0006, decision 1, point 6, allows; a server is held in bounded
+revalidation while a connection to it fails that decision's point 9; and
+after that hold its promises stay suspended until revalidated.)
 
 1. Callback trust is kept per server, address family and local endpoint
    generation. It is earned only by a reply from that server to the
@@ -1493,13 +1780,20 @@ resolution concepts do not map to it `[DES-002]`.
 
 ### C34. Addresses and IPv6
 
-**Working.** Revisit if: assumption A11 fails, or a negotiated extension
-(N22) supplies fileserver addresses other than IPv4.
+**Working.** Revisit if: assumption A11 fails, a negotiated extension
+(N22) supplies fileserver addresses other than IPv4, or support cases
+show that hosts with one family disabled need a start that point 2
+does not allow.
 
 1. Every address inside the core is an address of either family, never an
    IPv4-only type. That covers configuration, the location cache, server
    identity, callback trust, logs and IPC.
-2. The callback service listens on both families.
+2. The callback service listens on both families. Single-family
+   operation, with one family's socket only, is entered only by the
+   administrator's choice in configuration, never automatically, and
+   startup diagnostics and `afs status` show it. In dual-family mode, a
+   failure to create or bind either family's socket refuses to start,
+   with the reason.
 3. Database servers found through configuration or DNS are tried over
    IPv6 when they answer there, with a clean fallback to IPv4 and a record
    per server of what works.
@@ -1651,7 +1945,7 @@ place to review.
 
 **Working.** Revisit if: M2 load tests show the fixed set starves a class
 of work, or lock-order checks find an RPC wait under a lock that cannot be
-restructured.
+restructured, or the one lock of point 4's last check is contended in them.
 
 1. `ironafsd` has a fixed set of threads: one `rx`; one or two for
    callbacks; one for housekeeping (expiry, lock renewal, token expiry,
@@ -1665,7 +1959,11 @@ restructured.
 3. Workers wait on one-shot reply slots with a deadline counted from
    arrival and a cancel token. Every queue is bounded in bytes.
 4. **No lock is held across an RPC wait, a disk write or a kernel
-   notification.** Lock order is server, volume, object, chunk.
+   notification.** Lock order is server, volume, object, chunk, then the
+   one lock under which a reply is last compared and claimed (the
+   namespace specification, 5.6.2, point 6), then leaf locks, under which
+   no other lock is taken. Locks of one level are taken in ascending key
+   order.
 5. A watchdog restarts a daemon that stops making progress. On Linux it
    is the service manager's `[DES-042]`, and the mount is then aborted and
    replaced as L7 describes.
@@ -1678,7 +1976,10 @@ that needs a reboot is avoided. Byte limits are coding standards rule 3.
 
 ### C40. One credential context, built from what the OS attests
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: its decision 1 keys a caller
+capability by its binding and its live attested caller, and its decision 2
+a handle on the dynamic root by binding, caller and node, where points 1
+and 7 key every capability and handle by context. Every other key stands.)
 
 1. Tokens, Rx connections, caller capabilities, grants and cache
    namespaces are keyed by one daemon-issued **credential context** id.
@@ -1754,21 +2055,25 @@ choose another user's.
 
 **Working.** Revisit if: Linux or macOS reports a per-session marker with
 each filesystem request that a process cannot forge, or the Windows spike
-(L22) shows the logon session cannot be had from the SMB session.
+(L22) shows the logon session cannot be had from the SMB session, or an
+account-instance check is shown to fail for an account that did not change
+(it ends that user's contexts in every cell).
 
-1. **Windows.** We expect the authenticated SMB session to give the
-   logon session; the Windows spike (L22) confirms it. The elevated and
-   the limited token of one interactive logon have separate, linked logon
-   sessions `[WIN-028]`; IronAFS treats them as one context. Two logons of one account are two contexts, each with its own
-   tokens.
+1. **Windows.** We expect the authenticated SMB session to give the logon
+   session; the Windows spike (L22) confirms it. The elevated and the limited
+   token of one interactive logon have separate, linked logon sessions
+   `[WIN-028]`; IronAFS treats them as one logon. A logon has one context for
+   each cell (C40, point 3), which its SMB sessions share; each session is a
+   caller of its own (ADR 0012). Two logons of one account share no context,
+   each with its own tokens.
 2. **Linux and macOS.** The kernel reports the caller's uid and gid with a
    request `[DES-022]` `[DRV-025]`, so every session of one uid is one
-   context.
+   caller, with one context for each cell (C40, point 3).
 3. There are **no process authentication groups (PAGs).** Two logins of
    one account cannot hold different AFS identities for the same cell on
    Linux or macOS: the later token replaces the earlier. This is
    documented.
-4. **When a context ends on Linux and macOS.** A context ends when the
+4. **When a context ends on Linux and macOS.** All contexts of a uid end when the
    operating system reports that the uid's last session has ended
    (systemd-logind's `UserRemoved` signal, where logind runs), or when the
    user's IronAFS agent exits at logout (the systemd user manager on
@@ -1776,13 +2081,15 @@ each filesystem request that a process cannot forge, or the Windows spike
    install shows a different account instance for the uid. When a token is
    installed the daemon records the uid with its user name, and the
    account's UUID where the operating system has one; a mismatch at the
-   next install retires the old generation (C18, point 7) and treats the
+   next install, for whichever cell, retires the old generation of every
+   context of that uid, in every cell (C18, point 7), and treats the
    records of the old owner as C40, point 8, says. **Records.** The
    account-instance check that runs at token installation also runs before
    any record request is answered, `afs pending list` included even when
    the list would be empty, before any recovery record is shown, exported,
    retried or discarded, and before a context rebinds to one. It checks
-   the requesting context first: a mismatch retires the old generation,
+   the requesting context first: a mismatch retires the old generation of
+   every context of that uid, in every cell,
    refuses that request before any record or metadata is returned, and
    treats the records of the old owner as C40, point 8, says. Records
    whose owner's account instance does not match the requester's are
@@ -1790,8 +2097,8 @@ each filesystem request that a process cannot forge, or the Windows spike
    them out and every other request of theirs on them is refused, an
    administrator keeps O16, point 5's actions on them, and a retry their
    owner instructed follows C29, point 4. A user whose
-   services linger keeps the context until the linger ends, and the signal
-   retires it only then. Hosts with neither signal rely on token expiry and
+   services linger keeps the contexts until the linger ends, and the signal
+   retires them only then. Hosts with neither signal rely on token expiry and
    `unlog`; this is documented. **Bound.** An account deleted and recreated
    with the same uid and name, on a system with no account UUID, is
    indistinguishable from the old one. The one residual is uid reuse. On
@@ -1816,7 +2123,7 @@ each filesystem request that a process cannot forge, or the Windows spike
    residual. After a restart, records stay quarantined from any account
    whose instance differs from their owner's (C40, point 8).
 5. **Windows.** The account instance is the account's SID, which is not
-   reissued to another account. A context ends when its logon session
+   reissued to another account. The contexts of a logon end when its session
    ends (L18, point 12). After a restart the SID is C40, point 8's
    positive evidence.
 6. **Gate.** The account-instance evidence of points 4 and 5 is confirmed
@@ -1978,7 +2285,9 @@ drifting.
 
 ### C45. Two endpoints; adapters bind only by the daemon's registration
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: under point 3, a per-user mount's
+binding is registered for its owner's uid, whose contexts are one for each
+cell, and its decision 1, point 7 says what an item is bound to.)
 
 1. **The control endpoint** is open to any local user. The caller is the
    peer the operating system reports. It carries tokens, `fs` operations,

@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+mod abi;
+
+use abi::{TARGET_VALUE, number_t, object};
+use core::ffi::{c_int, c_void};
+use core::sync::atomic::Ordering;
+
+enum Pick {
+    One,
+    Three,
+}
+
+#[expect(unsafe_code, reason = "operand-fixture")]
+unsafe extern "C" {
+    fn atoms(choice: Ordering, integer: u8, unrestricted: i16) -> c_int;
+}
+
+fn integer_and_variant() -> c_int {
+    #[expect(unsafe_code, reason = "operand-fixture")]
+    unsafe { atoms(Ordering::SeqCst, 0b1010u8, 7i16) }
+}
+
+fn target_constant_and_alias() -> c_int {
+    let number: number_t = TARGET_VALUE;
+    #[expect(unsafe_code, reason = "operand-fixture")]
+    unsafe { abi::aliased(number) }
+}
+
+fn local_scalar_and_refusal(input: c_int) -> c_int {
+    let amount: c_int = core::convert::identity(input);
+    if amount <= -1 || amount >= 257 {
+        return 0;
+    }
+    let other: c_int = 0b100 | 2 * 4;
+    #[expect(unsafe_code, reason = "operand-fixture")]
+    let result = unsafe { abi::bounded(amount, other) };
+    result
+}
+
+fn exhaustive_enum_value_set(pick: Pick) -> c_int {
+    let number: c_int = match pick {
+        Pick::One => 1,
+        Pick::Three => 3,
+    };
+    #[expect(unsafe_code, reason = "operand-fixture")]
+    unsafe { abi::choices(number) }
+}
+
+fn local_struct_cast_and_size() -> c_int {
+    let kind: c_int = 0;
+    let mut value = object { first: 0, second: 0 };
+    let mut length: u32 = 8;
+    let pointer: *mut c_void = (&raw mut value).cast();
+    let size: *mut u32 = &raw mut length;
+    #[expect(unsafe_code, reason = "operand-fixture")]
+    unsafe { abi::inspect(kind, pointer, size) }
+}
+
+fn make_object() -> object {
+    object { first: 1, second: 0 }
+}
+
+fn change(value: &mut object) {
+    value.first = 1;
+}
