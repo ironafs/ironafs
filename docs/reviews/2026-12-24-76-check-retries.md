@@ -234,7 +234,7 @@ No finding of a review seat was refuted as false. The controller made two ruling
 - **Fix round 8**, `98244573`: the three points of round 7, and four reuse findings of the consistency pass. EXECUTED: 1368 `xtask` tests; the planted defects for the three points each failed the test named for it. They were planted before a last edit that changed one parameter's name and one comment, both outside this module.
 - **The rewordings**, `b47b6cc9` and `1aaa1e44`: two sentences of the module comment, the line printed on success, and the self-test's expected text for it. EXECUTED: the full check on each.
 
-The owner's permission of 2026-12-24 for rounds past the second is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Rounds 3 to 8 rest on it.
+The owner's permission of 2026-12-24 for rounds past the second is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Rounds 3 to 8 rest on it. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 114 is the pull request of the earlier draft of this change.
 
 **Convergence note, after round 8.** Eight fix rounds are many for this change, and the counts did not fall steadily. Blockers and majors:
 
