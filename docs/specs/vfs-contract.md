@@ -209,12 +209,17 @@ The invariants this page must keep, word for word:
 - **Completion owner:** the loop that completes a request at its deadline
   independently of the worker serving it (5.8, point 6).
 - **Caller:** who the operating system attests for a request: on Linux and
-  macOS a uid, on SMB one authenticated session (ADR 0012, "Two words").
+  macOS a uid, on SMB one authenticated session, and on the Windows control
+  endpoint the peer's logon (C45, point 1; ADR 0012, "Two words"). A
+  command at the control endpoint has no capability of a binding: its
+  caller is the peer the operating system reports (C8, point 1).
   **Caller record:** the core's record of one live caller on one binding
   (5.3, point 2).
-- **Request:** one request of the operating system or of an SMB client, with
-  every contract request a layer makes for it (ADR 0012, "Two words"; 5.3,
-  point 9).
+- **Request:** one request of the operating system or of an SMB client, or
+  one command at the control endpoint, with every contract request a layer
+  makes for it (ADR 0012, "Two words"; 5.3, point 9). A command that
+  manages credentials (a login, a logout, a renewal) uses none of the
+  authority it changes, so its own change does not end it.
 - **Ticket:** what a reply carries to submission
   ([namespace.md](namespace.md), 5.6.2, point 6, "What a reply depends on").
   It lists every private entry the request read to produce the reply or to be
@@ -226,7 +231,8 @@ The invariants this page must keep, word for word:
   generation, the resume generation and the context's local volume
   epoch). The ticket also holds the credential and rights generations, the
   grant or, where a right stayed undecided, the request's own fetch, and the
-  request's selection revision or its handle (C16, point 3; ADR 0012,
+  request's selection revision, its handle, or both where a handle
+  operation carries the caller who asks (C16, point 3; ADR 0012,
   decisions 1, 2 and 4).
 - **The one lock:** the lock under which a reply is last compared and
   claimed, after the object level of C39, point 4's order and before the
@@ -315,7 +321,7 @@ named, and nothing else happens.
 | Open handles per binding | the budget of the local account whose context opened it, one for all its contexts (C27, point 4). A handle on the dynamic root has no context: it and its list count against the local account of the attested caller who opened it, and against the size of the binding's handle table (5.3, point 10) | `Busy` | [ADR 0004 C27.4: Working]; [OWN] for the dynamic root's handle |
 | Pinned nodes | the number of pins, for each account and in all, which the node table sets ([namespace.md](namespace.md), 5.2, point 3). A pin makes no node record and charges none: the record is charged once, to the account that first made it, and that of the dynamic root to the pool (C11, point 10) | `Busy` | [OWN] the limit: #91; the record: [ADR 0004 C11.10: Working] |
 | Caller records | 256 for one local account, over all bindings; 16,384 in all | `Busy` | [OWN] proposal, point 10 |
-| Entries one ticket lists | 1,024 entries, 131,072 bytes | `Busy` | [OWN] proposal, point 11 |
+| Entries one ticket lists | 2,048 entries, 262,144 bytes | `Busy` | [OWN] proposal, point 11 |
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
 1. **Ids from a layer.** A `RequestId` is unique among the binding's open
@@ -390,25 +396,31 @@ named, and nothing else happens.
    otherwise grow without limit; the figures are generous for one desktop
    and are revisited with C27's budgets].
 10. **Caller records: 256 for an account, 16,384 in all** (proposal). A
-    caller record (5.3, point 2) is a small record of fixed size, so the
+    caller record (5.3, point 2) is a small record of fixed size: it
+    holds one selection revision, and nothing for each cell
+    ([namespace.md](namespace.md), 5.6.2, point 3). So the
     counts bound its bytes. On Linux and macOS one account is one caller on
     each binding; on SMB it is one for each authenticated session. A record
     that would pass either count is refused with `Busy`, after the core has
     removed every record that holds nothing (5.3, point 8) [OWN: a caller
     is made by whoever sends a request, so the records are memory that
     local users could otherwise grow without limit; the figures are
-    revisited with C27's budgets]. A selection revision
-    ([namespace.md](namespace.md), 5.6.2, point 3) is a counter and takes
-    no room; its end is that specification's section 6, row A7.
-11. **A ticket: 1,024 entries** (proposal). A ticket lists each private
+    revisited with C27's budgets]. The end of the counter that gives
+    selection revisions is that specification's section 6, row A7.
+11. **A ticket: 2,048 entries** (proposal). A ticket lists each private
     entry its request read, as a record of at most 128 bytes, so one
-    ticket holds at most 131,072 bytes. A walk of the longest path the
+    ticket holds at most 262,144 bytes. A walk of the longest path the
     namespace allows reads at most three entries for each of 255
-    components and three for each of 33 volumes entered
-    ([namespace.md](namespace.md), 5.2 and 5.6.2, point 11), 864 in all. A
-    request that would list more fails with `Busy`, and nothing of it is
-    published [OWN: the list is reserved before the request reads, as C27,
-    point 4 asks of every count].
+    components (the directory, the lookup result, the child's status) and
+    five for each of 33 volumes entered (the target, its grant, the VL
+    entry, the binding, the root's status;
+    [namespace.md](namespace.md), 5.2 and 5.6.2, point 11): 930 in all.
+    An operation that names two nodes, a rename or a link, walks two such
+    paths: 1,860. A request that would list more fails with `Busy`, and
+    nothing of it is published [OWN: the list is reserved before the
+    request reads, as C27, point 4 asks of every count]. Links that the
+    core resolves itself add walks of their own; the SMB front end's
+    specification bounds them, and sizes this cap again if it must.
 
 ### 5.3 Capabilities
 
@@ -425,8 +437,8 @@ named, and nothing else happens.
    with one live capability: while the record lives, another attestation of
    the same caller on that binding is given the same capability [OWN: so
    that the records are bounded by the callers, not by their requests].
-   An SMB session that authenticates again is the one exception: it is
-   given a new capability (point 6).
+   An SMB session that authenticates again is the one exception: its
+   record gets a new capability in place of the old one (point 6).
    A handle capability is minted for one binding and one handle the core
    opened [ADR 0004 C13.1: Firm]. Each carries a fresh nonce. An
    attestation the core does not accept mints nothing, and the request is
@@ -466,7 +478,7 @@ named, and nothing else happens.
    layer fault [ADR 0004 C8.2: Firm; OWN: `Stale` tells the layer to
    attest the caller again, and names no other binding]. A change of the
    caller's context or generation in a cell does not end the capability:
-   it ends, as stale, the requests that began before it and use that cell
+   it ends, as stale, the requests that began before it and use a cell
    ([namespace.md](namespace.md), 5.6.2, point 3) [ADR 0012 D1.3: Firm].
    An out-of-process handle operation also checks the supplied handle
    identifier against that record. A mismatch is counted as a layer fault
@@ -491,7 +503,10 @@ named, and nothing else happens.
    a new capability, and its trees and opens are rebound to it, only if it
    is of the same account and the same logon; otherwise the
    re-authentication is refused (L18, point 10, as ADR 0012 supersedes
-   it). How they are rebound is S2's.
+   it). The new capability replaces the old one on the session's one
+   caller record: no second record is made, and the old capability is
+   refused with `Stale` from that step. How trees and opens are rebound
+   is S2's.
 7. **No default, no literal, no rebinding.** The compile-fail tests of
    10.5, point 1, show that a layer cannot write a capability as a literal,
    change its binding, copy a handle capability, pass a handle where a
@@ -514,8 +529,11 @@ named, and nothing else happens.
    After that, a capability of the record is refused with `Stale` (point
    3). A caller that is attested again gets a new record and a new
    capability. Where the caller is a uid, the core may also remove a
-   record that holds nothing, to make room: one with no open request and
-   no handle opened through it. A host may give no sign that a uid's
+   record that holds nothing, to make room: one with no request in
+   progress and no handle opened through it. A request is in progress
+   from its first call to its answer, between two calls of point 9
+   included, and also where the caller is the one who asks in a
+   `rename_handle`. A host may give no sign that a uid's
    sessions have ended (C41, point 4), and nothing rests on such a
    record, since tokens and contexts are kept by their own keys (C40,
    point 7) [OWN]. Selection
@@ -645,7 +663,7 @@ nothing.
 | `commit` | `CommitReason`, durability (data, or data and attributes), boundary (all dirty data up to now) | nothing |
 | `lock_handle` | `LockRequest` | as `lock` |
 | `subscribe` | a change-notification filter (point 7), and whether the subtree is watched (a directory handle only) | nothing; events then arrive on the stream (5.10) |
-| `unsubscribe` | none | nothing; idempotent when the handle has no subscription |
+| `unsubscribe` | none | nothing; idempotent when the handle has no subscription. On a handle on the dynamic root: `NotSupported` (point 8) |
 | `get_information` | none | `Attributes` |
 | `set_information` | `SetAttributes` | `Attributes` |
 | `set_disposition` | delete on close, or not | nothing |
@@ -1062,7 +1080,11 @@ says how the step is made.
    2. the lock set: the object level;
    3. the one lock, under which the reply is compared and claimed;
    4. leaf locks, each held for one operation and with no lock taken under
-      it. The fence table's lock is one (point 3).
+      it. The fence table's lock is one (point 3). So are the locks of
+      the tables that step 3 reads and step 4 writes: the private stores,
+      the caller records, the handle table, the node table and the
+      binding's slots. A recorder takes the one lock before any of them,
+      never after.
 
 2. **The submission step.** `Binding::submit(request, Fenced<Reply>)`
    does, in order, with no yield from step 1 to step 5:
@@ -1095,10 +1117,12 @@ says how the step is made.
         configuration's revision, the membership revision of the dynamic
         root's list and the DNS client's generation pair, where the
         request used them;
-      - the request's selection for each cell it used
-        ([namespace.md](namespace.md), 5.6.2, point 3; 5.3, point 9), or
-        its handle's state; and that the caller record or the handle is
-        still live;
+      - for a caller operation that used a cell, the request's
+        selection revision ([namespace.md](namespace.md), 5.6.2, point 3;
+        5.3, point 9), and that its caller record is still live; for a
+        handle operation, the handle's state, and that the handle is
+        still live. A handle operation that carries the caller who asks
+        (`rename_handle`, 5.5, point 4) is checked for both;
       - that no node the reply names or returns, no handle's node and no
         node on its path has a gate in this binding for the state the
         reply needs (point 5) or is marked stale, and that the binding has
@@ -1151,6 +1175,9 @@ says how the step is made.
    the callback service's and the keepalive's steps (the callback
    specification, 5.6, point 2), an incarnation change and an epoch write
    (the incarnation specification, 5.6), a change of a caller's selection,
+   the end of a caller record (5.3, point 8), the end, the revocation and
+   the suspension of a handle, one on the dynamic root included, the
+   replacement and the eviction of a private entry, a change
    of a credential or rights generation or of a grant, a change of the
    network generation or of the DNS client's generation pair, a
    configuration reload, a change of the dynamic root's list, and this
@@ -1235,9 +1262,10 @@ says how the step is made.
      repeat"), and a later break finds no record to raise;
    - every change of a credential or rights generation, and every
      revocation, as C16, point 6, already says;
-   - every change of a caller's selection in a cell
-     ([namespace.md](namespace.md), 5.6.2, point 3), for the bindings that
-     caller has a record on; and every change of the configuration's
+   - every change of a caller's selection
+     ([namespace.md](namespace.md), 5.6.2, point 3) and the end of a
+     caller record, for the bindings that caller has a record on; the end
+     of a handle on the dynamic root, for its binding; and every change of the configuration's
      revision, of the membership revision of the dynamic root's list, of
      the network generation and of the DNS client's generation pair, for
      every binding.
@@ -1646,17 +1674,17 @@ act for the users it currently serves on its own bindings (ADR 0004 C8,
 | C8, point 2 | 5.3; 5.11 | `ironafs-vfs`: the compile-fail doctests of `capability.rs`; `ironafs-client`: `capability::other_binding_refused`, `capability::foreign_mint_refused`; `xtask`: `mint_check_fires_on_canary` |
 | ADR 0012, decision 1, point 1 | 5.3, points 1 to 3 | `ironafs-client`: `capability::names_caller_not_cell`, `capability::survives_generation_change` (10.5, point 17) |
 | ADR 0012, decision 1, point 6 | 5.3, point 8 | `ironafs-client`: `caller::account_change_ends_every_cell`, `caller::one_session_ends_alone` (10.5, point 18) |
-| ADR 0012, decision 2, point 3 | 5.9, point 2; 5.3, point 10 | `ironafs-client`: `submit::own_answer_compares_no_context`, `dynroot::handle_lists_and_nothing_else` (10.5, point 20) |
+| ADR 0012, decision 2, point 3 | 5.9, point 2; 5.3, point 10 | `ironafs-client`: `submit::own_answer_compares_no_context` (10.5, point 23), `dynroot::handle_lists_and_nothing_else` (10.5, point 20) |
 | ADR 0012, decision 5, point 4 | 5.5, point 4; 5.4, point 3 | `ironafs-client`: `handle::rename_without_asker_refused` (10.5, point 21; M3 for the rest) |
 | C9, point 4 | 5.6, point 2 | `ironafs-client`: `binding::release_never_fails` (including a stale cap) |
 | C9, point 5 | 5.8, point 4; 5.12, point 6 | `ironafs-client`: `commit::not_yet_stored_at_deadline`, `commit::deadline_claim_by_worker_is_not_yet_stored` (M3) |
 | C13, point 2 | 5.3, point 3; 5.5 | `ironafs-client`: `handle::lost_right_refused_kept_right_works` |
 | C16, point 2 | 5.9, points 2 and 6 | `ironafs-client`: `read::break_before_submission_is_fenced` (the seams specification's) |
-| C16, point 3 | 5.9, points 1 to 3; 5.8, point 4 | `ironafs-client`: `submit::break_after_claim_is_delivered`, `submit::parent_break_fences_lookup`, `submit::generation_change_between_register_and_check`, `submit::expiry_at_claim_sample_is_not_delivered`; the namespace's cases N12 and N27 |
+| C16, point 3 | 5.9, points 1 to 3; 5.8, point 4 | `ironafs-client`: `submit::break_after_claim_is_delivered`, `submit::parent_break_fences_lookup`, `submit::generation_change_between_register_and_check`, `submit::expiry_at_claim_sample_is_not_delivered` (10.5, point 23); the namespace's cases N12 and N27 |
 | C16, point 5 | 5.9, points 3 and 5 | `ironafs-client`: `binding::gate_set_when_recorded` |
 | C17, point 2 | 5.9, point 4; 5.10, points 2 and 4 | `ironafs-client`: `binding::drain_before_purge`, `binding::drain_timeout_is_purge_failure`, `binding::ack_only_after_purge` |
 | C39, point 2 | 5.8, point 8 | `ironafs-client`: `ingress::executor_full_is_busy_and_counted` |
-| C39, point 4 | 5.8, point 6; 5.9, points 1 to 3; 5.10, point 11 | `ironafs-client`: `submit::no_lock_across_kernel_write`, `submit::lock_set_in_key_order`, `submit::server_then_object_then_one_lock` (lock-order check in the simulator) |
+| C39, point 4 | 5.8, point 6; 5.9, points 1 to 3; 5.10, point 11 | `ironafs-client`: `submit::no_lock_across_kernel_write`, `submit::lock_set_in_key_order`, `submit::server_then_object_then_one_lock` (lock-order check in the simulator; 10.5, point 23) |
 | C46, point 4; L1, point 2 | 5.5, points 1 to 3; 5.12, points 1, 3, 5 | `ironafs-vfs`: compile-fail `mapping_without_wildcard`; `ironafs-fuse`: `errno::every_value_maps_to_an_error`; `ironafs-smb`: `ntstatus::all_error_severity`; `ironafs-client`: `readdir::bad_server_name_fails_listing` |
 | L1, point 7; O45, point 3 | 5.8 | the simulator's invariant "every OS request completes within its deadline" (the seams specification, 10.5); `ironafs-client`: `request::deadline_beats_stuck_worker`, `request::late_worker_writes_deadline_error`, `request::one_writer_per_request` |
 | N41, point 4 | 5.6, point 5 | `ironafs-vfs`: `extension::first_unknown_critical`; `ironafs-client`: `request::unknown_critical_refused_whole` |
@@ -1779,10 +1807,9 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     two cells. Events: lookups in both cells under the one capability;
     then the caller's generation in the first cell changes. Result: each
     cell is asked under its own context; a request that began before the
-    change and uses the first cell ends with `Stale`; one that uses only
-    the second is served; the capability is the same before and after,
-    and a request that begins after the change is served under the new
-    generation.
+    change and uses either cell ends with `Stale`; one that uses no cell
+    is served; the capability is the same before and after, and a request
+    that begins after the change is served under the new generation.
 18. **A caller ends** (ADR 0012, test 3). Start: a uid with caller
     records on two bindings, contexts in two cells and handles in both,
     one on a dynamic root. Events: a check for one cell shows another
@@ -1815,6 +1842,33 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     with no caller capability. Result: `Access`, before the target
     directory is used. The cases with a caller are the namespace's N37
     (M3).
+
+22. **Bounds on callers and tickets.** A 257th live caller record of one
+    account, and a 16,385th in all, are refused with `Busy`. With the
+    table full of uid records, one of which has no request in progress
+    and no handle: a new caller is admitted, and that record is the one
+    removed. A uid's record with a handle on a dynamic root, one whose
+    caller is the one who asks in an open `rename_handle`, and an SMB
+    session's record are never removed for room. A removed uid's old
+    capability is refused with `Stale`, and its next attestation gets a
+    new one. An SMB session authenticates again five times: one record,
+    and each old capability is refused with `Stale`. A request whose
+    ticket would list a 2,049th entry fails with `Busy` and publishes
+    nothing; a rename between two paths of 255 components and 32 mount
+    points each fits.
+23. **The last comparison.** A reply is ready and its deadline has not
+    passed. A grant it rests on expires at the claim's clock sample: no
+    claim is made, and the request is tried again. The same when that
+    sample shows a clock episode the ticket did not record. A reply to
+    `get_attributes` on the dynamic root, which used nothing of a cell:
+    it is delivered though the caller has no token anywhere; with a gate
+    set on the dynamic root in this binding, or an overflow pending, it
+    is not. The lock observer sees every submission take the servers'
+    locks, then the object locks, then the one lock, then a leaf, and
+    fails a run in which a recorder takes a table's lock before the one
+    lock. The opener of a handle on a dynamic root ends between a page's
+    comparison and its claim: the end waits for the one lock, and finds
+    the page delivered; when it comes first, the page is not delivered.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`

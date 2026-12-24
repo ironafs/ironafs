@@ -266,8 +266,8 @@ entries in it.)
 
 ADR 0012 uses two words in all its decisions, and this page uses them the same
 way (section 4): a **caller** is who the operating system attests, and a
-**request** is one request of the operating system or of an SMB client, with
-every call the layer makes for it.
+**request** is one request of the operating system or of an SMB client, or
+one command at the control endpoint, with every call the layer makes for it.
 
 ADR 0012, decision 1, points 1 to 5 (**Firm**):
 
@@ -528,15 +528,21 @@ Section 9 shows where each is kept and which test fails if it is broken.
   request's attested caller has for one cell (C18; C40, point 3). It is
   always the context for the cell the data, the binding or the call belongs
   to. One caller can have a different AFS identity in each cell.
-- **Attested caller:** who the operating system says made a request, on
-  one binding: on Linux and macOS a uid, on SMB one authenticated session
-  (ADR 0012, "Two words"). **Step authority:** the caller's context and
+- **Attested caller:** who the operating system says made a request: on
+  Linux and macOS a uid, on SMB one authenticated session, and on the
+  Windows control endpoint the peer's logon (C45, point 1; ADR 0012, "Two
+  words"). A layer's capability names a caller on one binding; a command
+  at the control endpoint takes its caller from the peer the operating
+  system reports. **Step authority:** the caller's context and
   generation for one cell, as the core derives it for one request (5.6.2,
   point 3).
-- **Request:** one request of the operating system or of an SMB client, from
-  its first step to its answer, with every call a layer makes to resolve or
-  to prove what it names (ADR 0012, "Two words"). On the FUSE binding one
-  request is one contract request.
+- **Request:** one request of the operating system or of an SMB client, or
+  one command at the control endpoint, from its first step to its answer,
+  with every call a layer makes to resolve or to prove what it names (ADR
+  0012, "Two words"). On the FUSE binding one request is one contract
+  request. A command that manages credentials (a login, a logout, a
+  renewal) uses none of the authority it changes, so its own change does
+  not end it; the rules of 5.6 hold for it only where it names a path.
 - **Credential:** a caller has a credential in a cell while its context for
   that cell holds a token (N4). ADR 0012 also calls it a login. A request
   **has used** a cell once it has used any state of it (5.6.2, point 3).
@@ -645,9 +651,10 @@ MISSING for the target: no admissible document states one.
      N1);
    - caller records, and the entries a request lists for its reply, per
      account and in all: the contract (5.8, rows V1 and V3);
-   - listed cell names, for the whole machine: the node table, which
-     holds the dynamic root's list (5.8, row N1). A discovered name that
-     cannot be listed fails its lookup with `busy`.
+   - cell names the table holds, listed or not (5.6.3, point 5), for the
+     whole machine: the node table, which holds the dynamic root's list
+     (5.8, row N1). A discovered name that the table has no room for
+     fails its lookup or its crossing with `busy`.
 
    Selection revisions, cell indexes and the membership revision of the
    dynamic root's list are counters, not storage; section 6, row A7 has
@@ -773,7 +780,8 @@ that gate. Three things are still held back:
 
 - **No open without a login.** ADR 0012 did not decide what a handle is bound
   to when its caller has no credential (its "Not decided here"; Q15). Until
-  the ADR on such opens is accepted, an `open` or `open_directory` whose
+  the ADR on such opens is accepted, an `open`, `open_directory` or
+  `create` whose
   object lies in a cell where the caller has no credential is refused, as
   5.6.4, point 3 says, and with it every read and every listing there. A
   lookup, `get_attributes`, `access`, `rights`, `read_link` and every step of
@@ -991,22 +999,31 @@ follows is the table, `[OWN]` where a row says so.
    cell's context: there is no call that names it so.
 
    **A request keeps the selection it began with** `[ADR 0012 D1.3: Firm]`,
-   and `[OWN]` for the form. Each caller has a selection revision, a
-   counter. It rises on every change of which context, which generation or
-   which admission the caller has in a cell: a first token, a removed one,
-   a marker, a new generation, a reload that refuses or admits the cell.
-   The caller's selection for that cell keeps the counter's new value. A
-   caller that ends and comes back does not repeat a value. A request
-   records the counter when it begins, before it is queued. For each cell
-   whose state the request uses, the core compares the two before the first
-   use, before every later use of private state and every call, after every
-   wait, and when the reply is submitted (point 6). If that cell's selection
-   changed after the request began, the request ends with `stale`. No retry
-   and no queued request chooses a context again. A change in a cell that
-   the request does not use does not end it. A retired context's step
-   authority is void at once (C18, point 7). Where a layer makes several
-   calls for one request, the value recorded for the first holds for all of
-   them ([vfs-contract.md](vfs-contract.md), 5.3, point 9).
+   and `[OWN]` for the form. A caller's record holds one selection
+   revision. It takes a new value, from one counter of the core that only
+   rises, on every change of which context, which generation or which
+   admission the caller has in any cell: a first token, a removed one, a
+   marker, a new generation. A reload of the configuration or of the
+   policy that changes what is refused or admitted, for any cell or for
+   the whole machine, gives every caller a new value. So no caller ever
+   has a value twice, also when it ends and comes back. A request records
+   its caller's value when it begins, before it is queued. Once the
+   request uses a cell, the core compares the two before every use of
+   private state and every call, the first included, after every wait,
+   and when the reply is submitted (point 6). A difference ends the
+   request with `stale`. No retry and no queued request chooses a context
+   again. A retired context's step authority is void at once (C18, point
+   7). Where a layer makes several calls for one request, the value
+   recorded for the first holds for all of them
+   ([vfs-contract.md](vfs-contract.md), 5.3, point 9).
+
+   **This ends more than the decision asks** `[OWN]`. ADR 0012 ends a
+   request when the selection changes in a cell the request uses. One
+   value for a caller also ends a request that uses another cell. The
+   narrower rule needs a record for each caller and cell, with a bound
+   and a rule for what a dropped record means, and a login or a reload
+   is rare. A request that uses no cell is never ended this way. Section
+   11 says what reopens the choice.
 
    **Other operations.** A handle operation checks, for the object that is
    open, the handle's state, its recorded context and generation, the cell's
@@ -1014,7 +1031,11 @@ follows is the table, `[OWN]` where a row says so.
    D1.5: Firm]`. A change of the opener's selection in another cell does not
    touch it, and nor does any change of the selection of another caller who
    presents the handle. Another node that it names is proven as point 9
-   says. No path is proven for a binding operation. What the client answers
+   says. A handle operation that carries the caller who asks, a rename
+   through a handle, is also a request of that caller, from the proof of
+   the other node to the submission: that caller's record must be live and
+   its selection revision unchanged, beside the handle's own checks. No
+   path is proven for a binding operation. What the client answers
    by itself (5.6.3, points 3 and 4) needs no cell's authority; an entry
    node's edge is proven all the same (point 9). On a refused cell, local
    clean-up still completes (point 7).
@@ -1201,7 +1222,8 @@ follows is the table, `[OWN]` where a row says so.
      path: none may be gated for the state used or marked stale. Other nodes
      that show the same object are not among them: a failed purge of one
      node fails no other (C15, point 6). And it depends on the request's
-     identity (point 3) or its handle. A page of a listing served from a
+     identity (point 3), on its handle, or on both where a handle
+     operation carries the caller who asks. A page of a listing served from a
      handle's own snapshot is compared as C22, point 7 has it: the
      snapshot the handle holds, its cookie and its incarnation, and the
      grant to list the directory as it is now, held by the context and
@@ -1307,7 +1329,8 @@ follows is the table, `[OWN]` where a row says so.
      look into the store, and joining a fetch, still need a grant (C22,
      point 5).
    - **Never for the object being opened.** The fetch does not decide the
-     right to the object that an `open` or `open_directory` opens. While
+     right to the object that an `open`, an `open_directory` or a `create`
+     opens. While
      that right is undecided the open has no rights to bind (C13, point 1)
      and fails with `access`, and no handle exists. A handle is not an
      entry: an open that succeeds, with its own right granted, keeps the
@@ -1582,6 +1605,12 @@ follows is the table, `[OWN]` where a row says so.
       contact and before any admission, whatever its other operand, and
       whether the cell is refused, entered or neither.
 
+   A handle that `open_directory` gave on an entry node is bound to the
+   cell root, not to the entry (5.6.4, point 3). Its own operations
+   (`read_directory`, `get_information`, `subscribe` and the others) name
+   no node of the client's own: they are ordinary handle operations on
+   that root (5.6.2, points 3 and 7), and this list does not refuse them.
+
    What a writable mount needs directly in a cell's root is M3's to add.
 
    **Opening an entry contacts the cell** `[ADR 0004 L32.4: Working]`. The
@@ -1617,17 +1646,26 @@ follows is the table, `[OWN]` where a row says so.
    **A name that unauthenticated data made known is not listed** `[ADR 0012
    D5.1: Firm]`, and `[OWN]` for the form. A discovery can be started for a
    name that a request took from data obtained without authentication: the
-   cell part of a target, or a link's text the core resolves, read in a
+   cell part of a target read in a
    cell where the caller has no credential. Such a discovery gives the
    cell its index and serves that request. It does not list the name: a
    listing of `/afs` does not show it, and steps 1 and 3 of point 3 do not
    find it. The name becomes listed when a caller operation looks it up on
    the dynamic root and step 5 of point 3 finds it, when the configuration
-   names it, or when a discovery is started for it from data obtained with
-   authentication in its reader's context. A lookup that the core makes
-   for a link's text read without authentication is not such a caller
-   operation. So a cell that became known only through unauthenticated
-   data changes nothing that `@sys` selects, for any caller.
+   names it, or when a request takes the name from data obtained with
+   authentication in its reader's context, whether or not a new discovery
+   is started for it then. So a cell that became known only through
+   unauthenticated data changes nothing that `@sys` selects, for any
+   caller. Such a name is in the table and counts against its bound (5.2,
+   point 3).
+
+   **A link's text cannot bring a new name to `/afs`** `[OWN]`. A lookup
+   on the dynamic root that the core makes for a link's text read without
+   authentication (SMB only, 5.6.1, point 7) runs steps 1 to 4 of point 3
+   and stops there: a name that is not listed is `CellUnknown`, with no
+   query, and no entry node is made for it. So every entry node is the
+   entry of a listed name, and steps 1 to 3 prove its edge. The SMB
+   specification may widen this, with a proof that holds.
 6. **The dynamic root's own handle** `[ADR 0012 D2.1, D2.2: Firm]`, and
    `[OWN]` for the form. A listing needs a handle, and `/afs` has no cell,
    no context and no volume to bind one to. The handle that
@@ -1740,14 +1778,19 @@ follows is the table, `[OWN]` where a row says so.
    **Without a credential, no open** `[OWN]`, as ADR 0012, "Not decided
    here", asks. What the handle of a context without a credential is bound
    to is not settled (Q15). Until the ADR on such opens is accepted, an
-   `open` or `open_directory` whose object lies in a cell where the caller
-   has no credential fails with `OpenWithoutCredential` (`not supported`).
-   It is decided after that cell's refusal and its token rule (5.6.2, point
-   3), and before the cell is used for the open. Where the node records
-   already show the object's cell, that is before the request sends
-   anything; where the request learns the cell on its way (from a mount
-   point's target), it is when the cell is learnt. An `open_directory` on
-   the dynamic root is not such an open (5.6.3, point 6).
+   operation that would give a handle (`open`, `open_directory` or
+   `create`) on an object in a cell where the caller has no credential
+   fails with `OpenWithoutCredential` (`not supported`). The path is
+   proven first, as for every caller operation (5.6.2, point 9): a shared
+   node's record decides nothing, so a caller who may not walk to the
+   object gets the walk's own error, and learns nothing of what lies
+   behind. The refusal is decided when the walk has reached the object's
+   cell and that cell's admission has passed (5.6.2, point 3), and before
+   the cell is used for the open itself: no name is looked up for it, no
+   status is asked for its grant, and nothing is fetched. For a cell's
+   entry the walk needs no contact, so nothing is sent at all. An
+   `open_directory` on the dynamic root is not such an open (5.6.3, point
+   6).
 4. **A mount point that fails to resolve** fails each operation that
    needs its root, with the error of section 7. It is never presented as
    an empty directory, a symbolic link or a file (C46, point 4).
@@ -1931,7 +1974,7 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
 | A4 | the split at `:` (5.4, point 6) | indexes within the target | slicing by checked indexes from a search, never by arithmetic on input values |
 | A5 | the list's total size, count × name length (5.2) | ≤ 16 × 64 | a constant; no arithmetic on input |
 | A6 | a reference, pin or holder count; a reservation | counts of the node table and of [volume-incarnation.md](volume-incarnation.md), 5.2, point 6 | checked addition and subtraction; an addition that would overflow is refused with `busy`; a `forget` larger than the count saturates ([vfs-contract.md](vfs-contract.md), 5.6, point 4) |
-| A7 | a selection revision; a cell index; a stamp of an entry; the membership revision of the dynamic root's list | counters that only rise | never wrapped and never used twice; at its end the owner of the counter gives out no further value: the caller's record takes no new request, the node table lists no new cell and drops no listed name, the store makes no new entry, each answering `busy` where a request needs it, until the daemon restarts |
+| A7 | the core's counter of selection revisions; a cell index; a stamp of an entry; the membership revision of the dynamic root's list | counters that only rise | never wrapped and never used twice; at its end the owner of the counter gives out no further value: the node table lists no new cell and drops no listed name, and the store makes no new entry, each answering `busy` where a request needs it, until the daemon restarts. When the counter of selection revisions has no value left for a change, the core fails closed: it ends every caller record, so every open request that uses a cell ends as stale, and it makes no new record (`busy`) |
 
 `[OWN]` for every row; each follows from the section it names.
 
@@ -1959,7 +2002,7 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
    | `DirectoryCycle` | 5.6.4, point 2: an entry whose object is the root of its volume, its own directory, or a directory above it in that volume | `Protocol` |
    | `AnchorMismatch` | 5.6.2, point 9: a crossing, resolved for this caller, gives another root than the one in the node's record | `stale` |
    | `ProtectionMixed` | 5.6.2, point 3: a step that the client itself resolves into a cell where the caller has a credential, in a request that has already used a cell where the caller has none | `SecurityFloor`, with the cause in the side channel |
-   | `OpenWithoutCredential` | 5.6.4, point 3: an `open` or `open_directory` whose object lies in a cell where the caller has no credential (Q15) | `not supported` |
+   | `OpenWithoutCredential` | 5.6.4, point 3: an `open`, `open_directory` or `create` whose object lies in a cell where the caller has no credential (Q15) | `not supported` |
    | `PathDepthExceeded` | 5.6.1, point 8: a node whose path would have more than `ns.path.depth_max` components | the loop error (Q6) |
    | `LocationUnauthenticated` | 5.6.2, point 10: a request under a credential, and no VL lookup with authentication available | `SecurityFloor` (C46, point 1: a permission error to applications, with the cause in the side channel) |
    | `SysnameNoMatch` | 5.6.5, point 3, or an empty list; or step 1 of 5.6.3, point 3 | `not found` |
@@ -2232,7 +2275,8 @@ to remove what nothing holds (5.6.1, point 8).
   all starts at most 33 discoveries, the cell root's own included, and a
   33rd crossing starts none (D2). On SMB, later and with L1, if its own
   limits let a request get that far (5.2, `ns.link.hops_max`; 5.6.2, point
-  11), the caller having a credential in none of the cells: 32 mount
+  11), the caller having a credential in each of the cells, so that every
+  link's text is read with authentication (5.6.3, point 5): 32 mount
   points and 32 links in turn, the links
   through `/afs`, leading to at least 34 cells that have no configured
   servers and were not seen before, each discovery succeeding: the 34th
@@ -2450,9 +2494,14 @@ to remove what nothing holds (5.6.1, point 8).
   installed for U in that cell: the request ends with `stale`, and U's next
   request runs under the new identity. The same when the token is the
   first U ever had for the cell and arrives while the request is queued.
-  A read on a handle U opened in another cell is not affected, and nor is
-  a request of U that uses only another cell. A request of U that begins
-  after the change uses the new selection.
+  A read on a handle U opened in another cell is not affected. A request
+  of U that begins after the change uses the new selection. Further runs,
+  each ending the request with `stale`: the change comes after the
+  request's last read of the cell and before its submission; the change
+  is a marker set for the cell; the change is a reload that refuses a
+  cell, also one the request does not use. A lookup on `/afs` that uses
+  no cell is not ended by any of them. With S2, the change falls between
+  two calls of a layer for one request: the second call ends as stale.
 - **N22 one node for one resolution.** Two first lookups of one name run
   at once: both replies carry the same node id, and one record exists. A
   lookup whose reply loses its claim to the deadline leaves no record, no
@@ -2549,15 +2598,19 @@ to remove what nothing holds (5.6.1, point 8).
 - **N33 no open without a credential.** A cell allows unauthenticated
   access, its marker is not set, and the caller has no credential in it.
   Lookup, get attributes, `access`, `rights` and `read_link` along
-  `/afs/<cell>/d/f` are served. `open_directory` on the entry and on `d`,
-  and an `open` of `f` by name and by node, each fail with
-  `OpenWithoutCredential`, and no call is sent for any of them. An
+  `/afs/<cell>/d/f` are served. `open_directory` on the entry fails with
+  `OpenWithoutCredential`, and no packet is sent. `open_directory` on
+  `d`, and an `open` of `f` by name and by node, fail the same way after
+  the caller's own walk to them, with no call sent for the open itself:
+  no lookup of `f` for the open by name, no status and no fetch. An
   `open_directory` on a mount point in a cell where the caller has a
   credential, whose target names this cell, reads the target and then
   fails the same way, with nothing sent to this cell. With the cell
   refused the answer is the refusal's reason, and with its marker set
-  `TokenRequired`. `open_directory` on `/afs` succeeds for the same caller
-  (R7).
+  `TokenRequired`. With a directory above `d` that denies the caller the
+  lookup right, each of these opens below it fails with `access` at that
+  directory, as N19 has it, whatever the kept nodes record.
+  `open_directory` on `/afs` succeeds for the same caller (R7).
 - **N34 a passed handle rests on its opener.** Caller U opens a file in
   `a.example` and passes the handle to a process of caller W, on a binding
   where a handle can be passed on. W's generation in `a.example` changes: a
@@ -2847,6 +2900,9 @@ This specification's own choices are reopened if:
   without a credential, costs more than its users can bear (Q18);
 - the one lock of 5.6.2, point 6 delays replies or breaks under load, in
   M2a's load tests; the remedy is a lock per cell, with the same order;
+- users report requests in one cell that end as stale when they log in to
+  another, or after a reload: the remedy is a selection revision for each
+  caller and cell, with a bounded table (5.6.2, point 3);
 - the captures show that a volume's root has no fixed vnode and
   uniquifier, so that only a server's reply could name it (Q2).
 
