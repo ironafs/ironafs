@@ -1937,7 +1937,9 @@ before it in that request.
   and before the open is submitted: the open is not delivered with that
   observation, and no handle exists without a holder on the record its
   reply observed. Both first runs again for an open of
-  `/afs/<cell>`, if Q16 allows it.
+  `/afs/<cell>`, if Q16 allows it; there no target is read, so the VL
+  service's answer for `root.cell` is what changes, and the kept VL entry
+  what must no longer be usable.
 - **N16 undecided rights.** The evaluator cannot decide the target read, and
   the server returns the target: the crossing succeeds for that request, and
   the next one fetches again; no target, binding or lookup result computed
@@ -2026,16 +2028,16 @@ before it in that request.
   nothing is published.
 - **N27 the last comparison.** A reply is ready. After its last read and
   before its claim, in separate runs: the server's trust is lowered, the
-  reply resting on a cached entry older than T that was servable only
-  under trust; a grant it used expires; the DNS client's view generation
-  moves, the reply having used a discovery or a route from one; a
-  generation it used is retired; an entry it read is replaced; an entry
-  it read is evicted. The reply is not delivered in any of them. With the
-  trust lowered and the entry validated within T, every other value
-  unchanged, it is delivered. With three attempts all fenced, the request
-  ends with `stale`. At the dynamic root, with the list `[a, b]` and only
-  `b` a listed cell: a reply for the kept `/afs/@sys` node is ready when
-  another request adds the discovered cell `a`, and neither the
+  reply resting on a cached entry older than T that was servable only under
+  trust; a grant it used expires; the DNS client's view generation moves,
+  the reply having used a discovery or a route from one; a generation it
+  used is retired; an entry it read is replaced; an entry it read is
+  evicted. The reply is not delivered in any of them. With the trust lowered
+  and the entry validated within T, every other value unchanged, it is
+  delivered. With three attempts all fenced, the request ends with `stale`.
+  At the dynamic root, with the list `[a.example, b.example]` and only
+  `b.example` a listed cell: a reply for the kept `/afs/@sys` node is ready
+  when another request adds the discovered cell `a.example`, and neither the
   configuration nor the DNS client's view changes. The reply is not
   delivered, and the next attempt fails with `NodeUnproven`. A listing
   through a handle opened before goes on with its own list.
