@@ -28,7 +28,7 @@ pub(crate) enum Object {
     Container(String),
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "TODO(#47): bring-up makes the cell's network")
+        expect(dead_code, reason = "TODO(#47): `cell down` reads a recorded network")
     )]
     Network(String),
     /// An image the run makes under its own run-specific name.
