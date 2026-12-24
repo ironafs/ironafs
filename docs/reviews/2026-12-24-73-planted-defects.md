@@ -213,7 +213,7 @@ While fixing point 12 the author found two more errors that hid another one, and
 
 In fix rounds 6 to 11 the new tests were run on code with their guard broken. Each of these rounds also ran `clippy` on three systems, the self-test and all 19 plants; 19 were caught each time.
 
-The owner allowed fix rounds past the second on 2026-12-24: "you can run fixes more then twice, you can do it as many times as you think it's needed, or if you think there is a better way, you can also do that". The maintainer's session read these words as covering this change. Fix rounds 3 to 11, and the last commit, rest on them.
+The owner allowed fix rounds past the second on 2026-12-24: "you can run fixes more then twice, you can do it as many times as you think it's needed, or if you think there is a better way, you can also do that". The maintainer's session read these words as covering this change. Fix rounds 3 to 11, and the last commit, rest on them. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 124 is the pull request of the earlier draft of this change.
 
 **Convergence note.** There were thirteen review rounds and eleven fix rounds, and one commit from the consistency pass. The workflow expects two fix rounds. Four things made them so many:
 
