@@ -27,6 +27,13 @@ fn refusal<T: std::fmt::Debug>(result: Result<T, Error>) -> Vec<String> {
     }
 }
 
+/// The refusal when gitleaks did not read everything, for `reason`.
+fn incomplete(reason: &str) -> [String; 1] {
+    [format!(
+        "gitleaks did not complete the scan, so the push is refused: {reason}"
+    )]
+}
+
 #[test]
 fn parse_reads_each_update_and_a_local_ref_with_spaces() {
     let sha256 = "a".repeat(64);
@@ -185,9 +192,7 @@ fn judge_is_clean_only_on_a_silent_zero_status() {
     ] {
         assert_eq!(
             refusal(judge(code, "[]", silent, "Secret")),
-            [format!(
-                "gitleaks did not complete the scan, so the push is refused: {reason}"
-            )]
+            incomplete(&reason)
         );
     }
 }
@@ -214,7 +219,7 @@ mod planted {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::refusal;
+    use super::{incomplete, refusal};
     use crate::Error;
     use crate::fixture::{self, git, write_file};
     use crate::fuzz::{REPOSITORY_ENV, git_in};
@@ -409,13 +414,6 @@ exit 3
     }
 
     const NOTHING: &str = "pre-push: nothing to scan, the push sends no new commit or tag\n";
-
-    /// The refusal when gitleaks did not read everything, for `reason`.
-    fn incomplete(reason: &str) -> Vec<String> {
-        vec![format!(
-            "gitleaks did not complete the scan, so the push is refused: {reason}"
-        )]
-    }
 
     /// The refusal for one finding in the text scan.
     fn in_the(place: &str) -> Vec<String> {
@@ -815,10 +813,9 @@ exit 3
 
             assert_eq!(
                 refusal(planted.scan(new_ref(&planted.id("HEAD")).as_bytes())),
-                [
-                    "gitleaks did not complete the scan, so the push is refused: exit status 0, \
-                     its message is not shown, since it could quote a secret"
-                ]
+                incomplete(
+                    "exit status 0, its message is not shown, since it could quote a secret"
+                )
             );
             assert_eq!(
                 refusal(planted.scan(new_ref(&absent).as_bytes())),
@@ -979,10 +976,7 @@ exit 3
         );
         assert_eq!(
             refusal(planted.push(&["origin", "main"])),
-            [
-                "gitleaks did not complete the scan, so the push is refused: \
-                 it was not given all the text: Broken pipe (os error 32)"
-            ]
+            incomplete("it was not given all the text: Broken pipe (os error 32)")
         );
     }
 
