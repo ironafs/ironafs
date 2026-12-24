@@ -348,8 +348,9 @@ impl ScriptedCore {
     /// rule of [`ScriptedCore::ack`]. An `OverflowNode` report is valid
     /// for the open overflow, a node `binding` held at its delivery, once;
     /// naming a node not held at the delivery of an overflow still open is
-    /// a fault, and any report on an overflow already acknowledged is a
-    /// repeat. An invalid report revokes nothing.
+    /// a fault. On an overflow already acknowledged, a report is a repeat
+    /// if `binding` holds the node now, and a fault if it does not. An
+    /// invalid report revokes nothing.
     pub fn purge_failed(&mut self, binding: BindingId, report: PurgeFailed) {
         let Some(stream) = self.streams.get_mut(&binding) else {
             return;

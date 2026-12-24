@@ -229,15 +229,20 @@ fn release_ends_the_handle() {
 fn release_on_another_binding_leaves_the_handle_live() {
     let (mut core, first, second) = core();
     let cap = handle(&mut core, first);
-    // The layer of the second binding hands back a capability with the
-    // same handle id and nonce but not its own: nothing is released.
-    let copy = Mint::new().handle(first, cap.handle(), cap.nonce());
-    core.release(second, copy);
-    assert_eq!(core.check_handle(first, &cap), Ok(FILE));
-    // Release still answers success; a capability with no record for the
-    // presenting binding is that binding's fault (5.6, point 2).
-    assert_eq!(core.layer_faults(second), 1);
-    assert_eq!(core.layer_faults(first), 0);
+    // Each copy has the live handle's id and nonce. The presenting binding,
+    // the one the copy names and the recorded one must all agree, or
+    // nothing is released. Each case breaks the agreement differently.
+    for (presenting, named) in [(second, first), (second, second), (first, second)] {
+        let faults = core.layer_faults(presenting);
+        let copy = Mint::new().handle(named, cap.handle(), cap.nonce());
+        core.release(presenting, copy);
+        assert_eq!(core.check_handle(first, &cap), Ok(FILE));
+        // Release still answers success; a capability with no record for
+        // the presenting binding is that binding's fault (5.6, point 2).
+        assert_eq!(core.layer_faults(presenting), faults + 1);
+    }
+    assert_eq!(core.layer_faults(second), 2);
+    assert_eq!(core.layer_faults(first), 1);
 }
 
 #[test]
