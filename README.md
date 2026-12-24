@@ -194,8 +194,8 @@ The client crates, under `crates/`, and what each holds now:
   operations are not there yet.
 - `ironafs-rx`: the `Rpc` interface only, so far; Rx itself comes with its
   specification.
-- `ironafs-cache`: the cache's `Disk` interface and its types. Interface only,
-  so far.
+- `ironafs-cache`: the cache's node table, the fence that decides whether a
+  reply may still be used, and the `Disk` interface. Nothing uses them yet.
 - `ironafs-cli`: the `afs` command line, a placeholder that prints its
   version.
 
