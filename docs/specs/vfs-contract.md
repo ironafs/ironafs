@@ -425,6 +425,8 @@ named, and nothing else happens.
    with one live capability: while the record lives, another attestation of
    the same caller on that binding is given the same capability [OWN: so
    that the records are bounded by the callers, not by their requests].
+   An SMB session that authenticates again is the one exception: it is
+   given a new capability (point 6).
    A handle capability is minted for one binding and one handle the core
    opened [ADR 0004 C13.1: Firm]. Each carries a fresh nonce. An
    attestation the core does not accept mints nothing, and the request is
@@ -485,9 +487,11 @@ named, and nothing else happens.
    macOS layer's specification carries it. A caller capability for an SMB
    session names that one session. The contexts the core selects for it
    are its logon's, one for each cell, which the logon's other sessions
-   share (C41, point 1; L17). A session that authenticates again keeps its
-   trees and opens only if it is of the same account and the same logon
-   (L18, point 10, as ADR 0012 supersedes it); how they are rebound is S2's.
+   share (C41, point 1; L17). A session that authenticates again is given
+   a new capability, and its trees and opens are rebound to it, only if it
+   is of the same account and the same logon; otherwise the
+   re-authentication is refused (L18, point 10, as ADR 0012 supersedes
+   it). How they are rebound is S2's.
 7. **No default, no literal, no rebinding.** The compile-fail tests of
    10.5, point 1, show that a layer cannot write a capability as a literal,
    change its binding, copy a handle capability, pass a handle where a
@@ -509,10 +513,12 @@ named, and nothing else happens.
 
    After that, a capability of the record is refused with `Stale` (point
    3). A caller that is attested again gets a new record and a new
-   capability. The core may also remove a record that holds nothing, to
-   make room: one with no open request and no handle opened through it.
-   Nothing rests on such a record, since tokens and contexts are kept by
-   their own keys (C40, point 7) [OWN]. Selection
+   capability. Where the caller is a uid, the core may also remove a
+   record that holds nothing, to make room: one with no open request and
+   no handle opened through it. A host may give no sign that a uid's
+   sessions have ended (C41, point 4), and nothing rests on such a
+   record, since tokens and contexts are kept by their own keys (C40,
+   point 7) [OWN]. Selection
    revisions are taken from one counter of the core, so a caller that ends
    and comes back never repeats a value.
 9. **One request, several calls** [ADR 0012 D1.3, D5.3: Firm]. A layer
@@ -1145,9 +1151,11 @@ says how the step is made.
    the callback service's and the keepalive's steps (the callback
    specification, 5.6, point 2), an incarnation change and an epoch write
    (the incarnation specification, 5.6), a change of a caller's selection,
-   of a generation or of a grant, a configuration reload, a change of the
-   dynamic root's list, and this page's own gates, stale marks, overflows
-   and acknowledgements (5.10, point 11). Two things that step 3 compares
+   of a credential or rights generation or of a grant, a change of the
+   network generation or of the DNS client's generation pair, a
+   configuration reload, a change of the dynamic root's list, and this
+   page's own gates, stale marks, overflows and acknowledgements (5.10,
+   point 11). Two things that step 3 compares
    are ordered by no lock: the pause generation, which the comparison
    loads once, and the passing of time after the claim's clock sample
    ([namespace.md](namespace.md), 5.8, "What no lock orders").

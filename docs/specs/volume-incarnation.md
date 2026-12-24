@@ -509,13 +509,14 @@ Eviction and the full table `[OWN]`:
    its `epoch` has changed since, and then the request's attempt ends and
    is tried again. From that step the reservation counts as a holder, so
    the record stays pinned (point 1). The winning claim of the request
-   moves the holder to the handle or the snapshot, and every other end of
-   the request gives it back; each is one such step, and neither needs
-   room. A reservation that would overflow `holders`, or that meets an
-   unrecorded volume, is refused with the retryable busy error (points 5
-   and 6). So no handle exists without a holder on the record its open
-   observed, and the step that claims a reply takes no lock of the
-   volume.
+   moves the holder to the handle or the snapshot. The move changes no
+   count, because the reserved holder becomes the handle's own, so the
+   step that claims a reply takes no lock of the volume for it. Every
+   other end of the request gives the reservation back, in a step of its
+   own on the table, outside any claim. Neither needs room. A reservation
+   that would overflow `holders`, or that meets an unrecorded volume, is
+   refused with the retryable busy error (points 5 and 6). So no handle
+   exists without a holder on the record its open observed.
 
 ### 5.3 Versions
 
