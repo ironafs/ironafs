@@ -57,13 +57,24 @@ for the two seats and the embargo rule.
 `rustup` installs the pinned toolchain and targets from
 `rust-toolchain.toml` on first use. Install [cargo-nextest](https://nexte.st/)
 separately, then run `cargo xtask check`. Run `cargo xtask hooks install` to
-opt in to the `pre-push` hook for local checks and the `commit-msg` hook for
-branch commit trailers. Use
+opt in to the `pre-push` hook for a secret scan and the local checks, and the
+`commit-msg` hook for branch commit trailers. Run it again to bring hooks it
+installed earlier up to date. Use
 `cargo xtask hooks install --force` to replace a hook that xtask did not
 install. This moves the existing hook to `pre-push.xtask-backup` or
 `commit-msg.xtask-backup` in the hooks directory and prints the backup path.
 The command refuses if that path is already in use. Use
 `cargo xtask hooks uninstall` to remove the managed hooks.
+
+The `pre-push` hook needs [gitleaks](https://github.com/gitleaks/gitleaks) on
+`PATH` and refuses the push without it. It scans the commits the remote does
+not have yet, with their messages, annotated tags and changes made only in a
+merge, and refuses the push if it finds a secret or cannot finish. Take the
+secret out of the commits, and first revoke one that was already pushed. If
+a finding in a file is not a secret, add the fingerprint the hook prints to
+`.gitleaksignore`, with the reason. The scan does not read files that Git
+treats as binary, or file and branch names. If a push to a remote you have
+not fetched from scans the whole history, run `git fetch <remote>` first.
 
 To run the checks individually, use the following commands.
 

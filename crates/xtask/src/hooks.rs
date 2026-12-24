@@ -29,7 +29,7 @@ struct Hook {
 const HOOKS: [Hook; 2] = [
     Hook {
         name: "pre-push",
-        command: "exec cargo xtask check\n",
+        command: "exec cargo xtask pre-push \"$1\"\n",
     },
     Hook {
         name: "commit-msg",
@@ -40,7 +40,8 @@ const HOOKS: [Hook; 2] = [
 const RESERVE_BACKUP: &str =
     "reserve hook backup (inspect the backup and remove it if no longer needed)";
 
-/// Installs the pre-push and commit-msg hooks in the directory Git reports.
+/// Installs the pre-push and commit-msg hooks in the directory Git reports,
+/// and brings managed hooks with old contents up to date.
 ///
 /// # Errors
 ///
@@ -55,7 +56,7 @@ fn install_in(directory: &Path, force: bool, output: &mut impl Write) -> Result<
     // Check both destinations before changing either hook.
     for hook in HOOKS {
         let path = directory.join(hook.name);
-        if needs_install(&path, force)? {
+        if needs_install(&hook, &path, force)? {
             pending.push((hook, path));
         }
     }
@@ -68,9 +69,9 @@ fn install_in(directory: &Path, force: bool, output: &mut impl Write) -> Result<
     Ok(())
 }
 
-fn needs_install(path: &Path, force: bool) -> Result<bool, Error> {
+fn needs_install(hook: &Hook, path: &Path, force: bool) -> Result<bool, Error> {
     match managed_hook_exists(path) {
-        Ok(managed) => Ok(force || !managed),
+        Ok(managed) => Ok(force || !managed || !is_current(hook, path)?),
         Err(Error::ForeignHook(_)) if force => {
             let backup = path.with_extension("xtask-backup");
             let error = match fs::symlink_metadata(&backup) {
@@ -132,12 +133,15 @@ fn publish_hook(
         return replaced;
     }
 
-    // A hard link publishes the complete hook and fails if another hook took the path.
+    // A hard link publishes the complete hook and fails if a hook is at the
+    // path. A managed one there is replaced, which brings old contents up to date.
     match fs::hard_link(staged.path(), path) {
         Err(error)
             if error.kind() == io::ErrorKind::AlreadyExists && managed_hook_exists(path)? =>
         {
-            Ok(())
+            staged
+                .rename(path)
+                .map_err(Error::path_io("replace hook", path))
         }
         result => result.map_err(Error::path_io("install hook", path)),
     }
@@ -205,6 +209,12 @@ fn managed_hook_exists(path: &Path) -> Result<bool, Error> {
         Err(error) => return Err(Error::path_io("inspect hook", path)(error)),
     }
     Err(Error::ForeignHook(path.to_path_buf()))
+}
+
+/// Whether the managed hook at `path` holds what an install writes now.
+fn is_current(hook: &Hook, path: &Path) -> Result<bool, Error> {
+    let contents = fs::read(path).map_err(Error::path_io("read hook", path))?;
+    Ok(contents == format!("{HOOK_HEADER}{}", hook.command).as_bytes())
 }
 
 fn is_managed_hook(contents: &[u8]) -> bool {

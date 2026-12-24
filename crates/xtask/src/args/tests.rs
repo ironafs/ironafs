@@ -24,6 +24,22 @@ fn parse_requires_hooks_subcommand() {
 }
 
 #[test]
+fn parse_pre_push_takes_one_remote() {
+    let parsed = |args: &[&str]| parse(args.iter().map(OsString::from));
+    assert_eq!(
+        parsed(&["pre-push", "origin"]),
+        Ok(Task::PrePush {
+            remote: "origin".into()
+        })
+    );
+    assert_eq!(parsed(&["pre-push"]), Err(UsageError::MissingRemote));
+    assert_eq!(
+        parsed(&["pre-push", "origin", "url"]),
+        Err(UsageError::UnexpectedArgument("url".into()))
+    );
+}
+
+#[test]
 fn parse_accepts_force_only_for_install() {
     assert_eq!(
         parse(

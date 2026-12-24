@@ -135,7 +135,7 @@ fn install_adds_commit_msg_alongside_an_existing_managed_pre_push() {
     let directory = crate::fixture::test_dir("hook-install").unwrap();
     let pre_push = directory.join("pre-push");
     let commit_msg = directory.join("commit-msg");
-    let existing = format!("{HOOK_HEADER}exec cargo xtask check\n");
+    let existing = format!("{HOOK_HEADER}exec cargo xtask pre-push \"$1\"\n");
     fs::write(&pre_push, &existing).unwrap();
 
     let mut output = Vec::new();
@@ -156,6 +156,33 @@ fn install_adds_commit_msg_alongside_an_existing_managed_pre_push() {
             io::ErrorKind::NotFound
         );
     }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn install_brings_a_managed_hook_with_old_contents_up_to_date() {
+    let directory = crate::fixture::test_dir("hook-old").unwrap();
+    let pre_push = directory.join("pre-push");
+    fs::write(&pre_push, format!("{HOOK_HEADER}exec cargo xtask check\n")).unwrap();
+
+    let mut output = Vec::new();
+    install_in(&directory, false, &mut output).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&pre_push).unwrap(),
+        format!("{HOOK_HEADER}exec cargo xtask pre-push \"$1\"\n")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert_eq!(
+            pre_push.metadata().unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    assert_eq!(entries(&directory), ["commit-msg", "pre-push"]);
+    assert_eq!(output, [] as [u8; 0]);
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -215,7 +242,7 @@ fn forced_install_moves_both_foreign_hooks_and_refuses_an_existing_backup() {
             pre_push,
             pre_push_backup,
             "original pre-push",
-            "exec cargo xtask check\n",
+            "exec cargo xtask pre-push \"$1\"\n",
         ),
         (
             commit_msg,
@@ -277,7 +304,7 @@ fn forced_install_succeeds_when_a_directory_then_holds_its_staged_name() {
     assert_eq!(fs::read(&backup).unwrap(), b"original pre-push");
     assert_eq!(
         fs::read_to_string(&pre_push).unwrap(),
-        format!("{HOOK_HEADER}exec cargo xtask check\n")
+        format!("{HOOK_HEADER}exec cargo xtask pre-push \"$1\"\n")
     );
     assert_eq!(
         fs::read_to_string(directory.join("commit-msg")).unwrap(),
@@ -322,7 +349,7 @@ fn forced_install_reports_a_failed_backup_report_and_leaves_nothing_staged() {
     ));
     assert_eq!(
         fs::read_to_string(&pre_push).unwrap(),
-        format!("{HOOK_HEADER}exec cargo xtask check\n")
+        format!("{HOOK_HEADER}exec cargo xtask pre-push \"$1\"\n")
     );
     assert_eq!(
         fs::read(directory.join("pre-push.xtask-backup")).unwrap(),

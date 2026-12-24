@@ -396,18 +396,22 @@ fn seeds(fuzz_dir: &Path, target: &str) -> Result<Result<Vec<PathBuf>, Violation
     Ok(seed_list(target, &tracked, &stray))
 }
 
-/// Git, run in `dir` on the repository that holds it: a hook's exported
-/// `GIT_DIR` and its kin would otherwise name another one, or the same one
-/// relative to another directory.
+/// What a hook exports to name its repository. A command run elsewhere
+/// would read another one there, or the same one relative to another
+/// directory.
+pub(crate) const REPOSITORY_ENV: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// Git, run in `dir` on the repository that holds it, without
+/// [`REPOSITORY_ENV`].
 pub(crate) fn git_in(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command.current_dir(dir);
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-    ] {
+    for name in REPOSITORY_ENV {
         command.env_remove(name);
     }
     command
