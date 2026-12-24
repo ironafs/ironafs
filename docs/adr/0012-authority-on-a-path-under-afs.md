@@ -55,20 +55,30 @@ order of the checks) is for the
    session.
 2. By itself it reaches no cell. For each cell whose state a request uses, the
    core selects that caller's credential context and its current generation.
-3. A request keeps the selection it began with. If what decides it changes, in
-   any cell the request uses, the request ends as stale.
+3. A request keeps the selection it began with. If what decides it changes in a
+   cell the request uses, the request ends as stale. C16, points 3 and 6 say up
+   to when a change still stops a reply.
 4. Private state is opened only with the authority for the cell, context and
    generation it is stored under. The authority for one cell reads nothing of
    another.
-5. An operation on a handle in a cell uses the context and generation the
-   handle recorded, and selects nothing.
-6. When the operating system shows that an account's logon has ended, or that
-   a uid now belongs to another account (C41, points 4 and 5; L18, point 12),
-   everything of the old caller ends: their capabilities on every binding, and
-   their contexts and handles in every cell. When only one SMB session or one
-   binding ends, that session's or that binding's capability ends, with the
-   handles C41 and L18 end with it. The residual of a reused uid stays as C41,
-   point 4 states it.
+5. An operation on a handle in a cell uses, for the object that is open, the
+   context and generation the handle recorded, and selects nothing for it. If it
+   names another node too (the target directory of a rename), that node is
+   judged as decision 5, point 4 says.
+6. When C41, point 4 or 5, or L18, point 12 ends an account's logon, or shows
+   that a uid now belongs to another account, everything of the old caller ends:
+   their capabilities on every binding, and their contexts and handles in every
+   cell. On Linux and macOS that is after the last session and any linger, not
+   after the first of several logins. When only one SMB session or one binding
+   ends, its capability ends, with the handles that C14, point 3 and L18 end with
+   it and the handles on the dynamic root opened through it. The residual of a
+   reused uid stays as C41, point 4 states it.
+7. Where reads name no caller (L9), an item handed to the operating system stays
+   bound to the generation of the context of every cell whose state it has
+   served, until every reference to it is released. A cell's entry and a mount
+   point are such items once they have served what lies behind them. Only the
+   dynamic root itself has no generation: it is bound to the binding and its
+   owner.
 
 ### 2. `/afs` itself has a handle of its own
 
@@ -105,26 +115,43 @@ order of the checks) is for the
 
 ### 5. Each cell on a path is used under its own protection
 
+In this decision a **request** is one request of the operating system or of an
+SMB client, from its first step to its answer. It stays one request over every
+call the layer makes for it, also where the client itself follows a link and goes
+on through a name under `/afs`.
+
 1. Within a request, what was obtained without authentication never chooses,
    authorises or fills anything in a cell where the caller has a credential.
-   It never enters the cache of a context that has one.
+   It never enters the cache of a context that has one. Nor does it outlive the
+   request as a choice: a cell that became known only through it does not change
+   what a name such as `@sys` selects for an authenticated path later.
 2. A path may lead from a cell where the caller has a credential into one where
    they have none, and on through others where they have none.
 3. It never leads back. Once a request has used a cell where the caller has no
    credential, it enters no cell where they have one, by whatever step. Such a
    cell is entered by its own name under `/afs`.
-4. A caller operation that names a node, and not a live handle, is judged by
-   the path to that node as it is now, under the credentials the caller has now.
-   This includes the commands on a metadata-only descriptor (L35, point 6). The
-   right to read or list the directory itself is still not needed there.
+4. A node that an operation names is judged by the path to it as it is now, under
+   the credentials the caller has now. There is one exception: the object of a
+   live handle, for an operation that acts with that handle's authority. So:
+   - a command on an ordinary descriptor keeps the authority of the handle
+     behind it (L35, point 3), and proves no path;
+   - the ACL commands on a metadata-only descriptor (L35, point 6) prove the
+     path under the authority of the caller who sends them, also where the
+     operating system shows the descriptor as a live handle opened for
+     attributes. The right to read or list the directory itself is still not
+     needed;
+   - the target directory of a rename through a handle is proven, under the
+     caller's capability.
 5. A cell's own admission rules come first. A login that is expected and
    missing is answered as N4, point 4 says, never with unauthenticated data.
 6. **The limit of these rules is the request.** On Linux and macOS the operating
    system follows a link by itself (L32, point 2) and sends a new request. The
    core cannot see that a link's text chose it. So a link in a cell without a
-   login can send a program to a place in a cell where the user has one. What
-   happens there is authenticated and is done with that user's own rights. This
-   is a residual, under "Consequences".
+   login, absolute or relative, can send a program to a place in a cell where the
+   user has one, also when a mount point under point 2 led the program out of
+   that very cell. Point 3 does not stop it. What happens there is authenticated
+   and is done with that user's own rights. This is a residual, under
+   "Consequences".
 7. This ADR does not open the shared pool to such a request. C21, point 3
    stands as written. Until the pool's own design shows how a request that the
    core cannot trace meets it, data fetched for one stays private.
@@ -142,36 +169,49 @@ reading attributes and following a path do not need it.
 In ADR 0004, part 1:
 
 - **C8, point 1**, by decision 1.
-- **C13, points 1, 2 and 4**, and **C18, point 3**, for a handle on the dynamic
-  root only, by decision 2: it has no context, generation, grant or
-  incarnation, and its opener takes their place.
+- **C13, points 1, 2 and 4**, for a handle on the dynamic root only, by
+  decision 2: it has no context, generation, grant or incarnation, and its
+  opener takes their place.
+- **C18, points 1 and 3**, by decisions 1 to 3. The list of names that a handle
+  on the dynamic root holds is the client's own, not a directory snapshot of
+  point 1. An operation by path runs in one context for each cell it uses, and in
+  none where it uses no cell. An enumeration through a passed handle on the
+  dynamic root is the opener's, without a context.
 - **C16, point 3**, only as to what the last check compares, by decision 2,
   point 3 and decision 4, point 3.
 - **C19, point 1**, by decision 5: it is read for each cell of a request, in the
   one direction that decision 5 allows.
-- **C22, point 2**, its second sentence only, by decision 4. **C22, points 6 and
-  7**, for the listing of the dynamic root only, by decision 2.
+- **C22, point 2**, its second sentence only, by decision 4. **C22, point 5**, as
+  to the check before delivery only, by decision 4, point 3: the reader's own
+  fetch stands in for a grant that is undecided. A look into the store, and
+  joining a fetch, still need the grant. **C22, points 6 and 7**, for the listing
+  of the dynamic root only, by decision 2.
 - **C40, points 1 and 7**, by decisions 1 and 2: a caller capability is keyed by
   its binding and caller, and a handle on the dynamic root by binding, caller
   and node. Every other key stands.
-- **C45, point 3**, by decision 1: a per-user mount's binding is registered for
-  one owner uid, whose contexts are one for each cell. An item in a cell stays
-  bound to the generation of the context for that cell; an item that is the
-  client's own is bound to the binding and its owner. The refusal of every
-  other uid stands.
+- **C45, point 3**, by decision 1, point 7: a per-user mount's binding is
+  registered for one owner uid, whose contexts are one for each cell, and an item
+  is bound as that point says. The refusal of every other uid stands.
 
 In ADR 0004, part 2:
 
 - **L9, points 1 and 3**, in the same words as C45, point 3.
 - **L18, point 10**, by decision 1: a re-authentication must be of the same
   account and the same logon, as C41, point 1 counts logons.
+- **L30, point 6**, by decision 1: "a view bound to one verified credential
+  context" becomes a view bound to one verified caller, the owner of a per-user
+  mount or one SMB session. An object is shown as the user's own only when its
+  owner is that caller's verified identity in the object's own cell. Point 8
+  then holds for the credential of each cell.
 - **L35, point 6**, by decision 5, point 4: the path to the node is judged
   before the command is sent. The rest of the point stands.
 
 In ADR 0004, part 3:
 
-- **O22, point 5** and **O23**, by decision 5, points 2 and 6: O23's residual of
-  a network attacker gains the two that "Consequences" states. Who is defended
+- **O22, point 5** and **O23**, by decision 5, points 2 and 6. The two residuals
+  that "Consequences" states are open to a hostile or compromised fileserver of a
+  cell without a login, to whoever can write there, to a network attacker on its
+  unauthenticated traffic, and to a false DNS answer for it. Who is defended
   against does not change.
 
 In ADR 0004, part 4:
@@ -180,11 +220,12 @@ In ADR 0004, part 4:
 - **N28, point 4**, by decision 3, for the dynamic root and the entries in it.
 
 **Points that keep their rule.** Some speak of one credential context where a
-caller can now use several cells: in L17, point 1 the contexts are those of the
-session's own logon; in L30, point 6 and L31, point 4 the identity is the one
-verified in the object's own cell, on a view of one context as before; in L35,
-point 6 the context is the caller's for the cell of the directory; in O16,
-points 1 and 3 a user sees the state of their own contexts.
+caller can now use several cells. Each is read for each cell, as C40, point 3
+already has it: in L17, points 1 and 2 a logon has one context for each cell, and
+two logons share none; in L35, point 6 the context is the caller's for the cell
+of the directory; in O16, points 1 and 3 a request sees the contexts of its own
+logon, not those of another logon of the account. The capture of O7, point 5
+stays limited to one context.
 
 ## Consequences
 
@@ -201,41 +242,66 @@ points 1 and 3 a user sees the state of their own contexts.
   by a mount point into a cell where what they read is not authenticated, and
   an ordinary program is not told.
 - **Residual: a link out of a cell without a login.** On Linux and macOS a link
-  there can send a program to a place of its choice in a cell where the user
-  has a credential. That was so before this ADR.
+  there can send a program, without its knowing, to a place of the link's choice
+  in a cell where the user has a credential. The program then reads, runs or, on
+  a writable mount, changes what lies there, with the user's own rights. A user
+  who enters the cell without a login by its own name had this risk before this
+  ADR. New is that a mount point in a cell with a login can lead them there.
 - A site that does not accept either refuses the unauthenticated cell in its
   configuration. The administrator's guide states both, as O23, rule 3 asks.
 - The namespace specification, the layer contract and the specifications in
   the namespace specification's 5.8 follow this ADR in changes of their own.
   Until each has done so, the refusals of its gate stay in force.
 
-**Tests.** The namespace specification names them. Each has a positive
-control, so that a client that refuses everything fails it.
+**Tests.** These are what the namespace specification's cases must show once it
+follows this ADR. Its cases N11, R5 and R7 expect the older rules and change
+then. Each test has a positive control, so that a client that refuses everything
+fails it.
 
 1. One request over two cells: the authority for the first cell opens nothing
-   stored under the second, and the authority for the second does.
-2. The caller's generation changes in a cell the request uses: the request ends
-   as stale. The same request without a change succeeds, and a change in a cell
-   it does not use does not touch it.
-3. A uid has contexts and handles in two cells. A check for one cell shows
-   another account: the contexts and handles of both end.
+   stored under the second, and the authority for the second does. In one cell,
+   the authority of another user, or of an older generation, opens nothing.
+2. The caller's generation changes in a cell the request uses, before the change
+   can no longer stop the reply (C16, points 3 and 6): the request ends as stale.
+   The same request without a change succeeds. So does a reply that a binding in
+   its own process began to write before it applied the change. An operation on a
+   handle in another cell is not touched.
+3. A uid has capabilities, contexts and handles in two cells. A check for one
+   cell shows another account: all of them end. The same check with the same
+   account ends none, and nor does the end of the first of two logins.
 4. `/afs` is opened and listed with every cell refused: every name is shown and
-   no packet is sent. When the opener ends, the handle ends, also where it was
-   passed on.
-5. `access` for read and search on `/afs` and on an entry succeeds, and with
-   write it fails. For a mount point inside a cell it follows the grant.
-6. While the right to an object is undecided, a lookup of it succeeds and its
-   open is refused. The same open succeeds once the right is granted, also if a
-   step of its path is still undecided.
-7. A path from a cell with a credential into one without, and on into a third
-   without, is served, and nothing of the last two enters the first context's
-   cache. A step from there into any cell with a credential is refused for that
-   reason, before that step uses the cell. Each kind of step is tried: a mount
-   point, a link the core resolves, `..`, and a name from `/afs`.
-8. A node is found through a cell without a login. The caller then has a
-   credential only in the node's own cell: an access-control command on a
-   metadata-only descriptor of it is refused, and the node's cell is not asked.
-   With credentials in both cells it is sent.
+   no packet is sent. The handle, passed to another process, lists there too, and
+   allows no other operation. When the opener ends, it ends for both.
+5. `access` for read and search on `/afs` and on an entry succeeds, also for a
+   refused cell and with no packet sent. With write in the mask, alone or with
+   read, it fails. For a mount point inside a cell it follows the grant.
+6. The right to look up in a directory is undecided: a lookup there makes its own
+   fetch each time, is answered if the server allows it and refused if it does
+   not. The right to an object is undecided: its open is refused. Once that right
+   is granted the open succeeds, also while a step of its path is undecided. A
+   right withdrawn between the fetch and the reply stops the reply.
+7. Cells without a login are allowed by configuration, and no login is expected
+   there. A lookup along a path from a cell with a credential into one without,
+   and on into a third without, is served, and nothing of the last two enters the
+   first context's cache. A step from there into any cell with a credential is
+   refused for that reason, before that step uses the cell. Each kind of step that
+   the client itself resolves is tried: a mount point, a link, a link that names a
+   cell's entry and goes on below it in a later call, `..`, and a name from
+   `/afs`. Where a login is expected and missing, the answer is that one.
+8. A caller may administer a directory but not read or look up in it. They hold a
+   metadata-only descriptor of it, found by a lookup through a cell without a
+   login, and then get a credential only in the directory's own cell: an
+   access-control command is refused, and that cell is not asked. With
+   credentials in both cells it is sent. A command on an ordinary descriptor that
+   was passed on still runs with its opener's authority.
+9. A rename through a handle, whose target directory was found through a cell
+   without a login while the caller has a credential in the target's cell, is
+   refused. The same target found by its own cell's name is accepted.
+10. On a per-user mount, a cell's entry is opened under one generation and that
+    generation ends. A read by the old open is refused, also while a new open of
+    the same entry works.
+11. A cell without a login makes another cell known. What `@sys` selects for a
+    later path is the same as before.
 
 ## Alternatives considered
 
@@ -281,29 +347,46 @@ So the design was changed instead of fixed again (`docs/workflow.md`, section
 specification stand. The mechanism is that specification's to state, and the
 opens without a login are not decided here.
 
-**The second design** has no review yet.
+**The second design,** a new count. The same two seats.
+
+| Round | Commit | GPT | Gemini |
+|---|---|---|---|
+| 1 | `66f435d2` | FAIL 1/8/7 | FAIL 0/5/3 |
+
+GPT's first run of that round ended without a verdict: its provider's filter
+stopped it. The brief was put in plainer words and run again. All findings were
+confirmed. The answers are in the text: what a request is (decision 5), which
+nodes are judged by their path (decision 5, point 4), what an item on a per-user
+mount is bound to (decision 1, point 7), what discovery may not change (decision
+5, point 1), four more points named as superseded (C18, point 1, C22, point 5,
+L30, point 6, and the rows of O23), O45 and L31 amended, the second residual
+stated in full, and the tests.
 
 **Supersession sweep, 2026-12-24.** Searched in the whole repository: each
 changed point by its number, "server, volume, object, chunk", "no cache entry,
-no shared fetch", and "answer a request made under a credential". The rules
+no shared fetch", "answer a request made under a credential", "opener's
+context", and the "Revisit if" lines of C11, C39, C41 and L32. The rules
 bind the client's code, not a contributor, an agent or a bot, so no process
 document changes.
 
 | Hit | What was done |
 |---|---|
-| ADR 0004: C8, C11, C13, C16, C18, C19, C22, C39, C40, C41, C45, L9, L18, L32, L35, O22, O23, N5, N28 | amended or annotated in place |
-| ADR 0004: C21, L17, L30, L31, O16 | keep their words |
+| ADR 0004: C8, C11, C13, C16, C18, C19, C22, C39, C40, C41, C45, L9, L18, L30, L31, L32, L35, O22, O23, O45, N5, N28 | amended or annotated in place |
+| ADR 0004: C7, C21, L17, O7, O16 | keep their words |
 | ADR 0005, on the order of C39, point 4 | stands: the lock it names is outside that order |
 | `docs/coding-standards.md`, lock order | updated |
 | `callbacks.md`, `seams-and-scheduling.md`, their quotations of C39, point 4 | updated |
 | the same two, their quotations of C16, point 3 | annotated |
 | `seams-and-scheduling.md`, the worked submission in 5.8 | annotated, its change is rows S1 and S2 |
+| the "Revisit if" lines of C39 in `callbacks.md`, `dns-client.md`, `local-ipc-resources.md`, `rx.md`, `seams-and-scheduling.md` and `vfs-contract.md`, and of C11 and L32 in `namespace.md` | updated |
+| `callbacks.md`, 5.6; `keepalive-and-server-time.md`, 5.6, point 10; `volume-incarnation.md`, 5.6, on the lock order | not changed here: right for the locks they name, their change is rows K1, K2 and I2 |
 | `rx.md`, its quotation of C19, point 1 | annotated |
 | `vl-fs-read.md`, its quotations of C22 and N28; 5.7, point 7 and G6 | annotated, their change is row L2 |
-| `vfs-contract.md`, its invariants; 5.2, pinned nodes; 5.3; 5.9, points 1 and 2 | annotated, their changes are rows V1, V3 to V5, V8, V10 and V11 |
+| `vfs-contract.md`, its table and invariants; 5.2, handles and pinned nodes; 5.3; 5.9, points 1 and 2 | annotated, their changes are rows V1, V3 to V5, V8, V10 and V11 |
+| `docs/specs/README.md`, the points each page implements; the root `README.md`, on one identity for an account and cell | stand |
 | `namespace.md`, its quotations in section 1 | annotated as a whole |
 | `namespace.md`, 5.6 to 5.8, 7, 8, 10.5 and 13 | not changed here: its gate refuses what this ADR allows, until its own change |
-| `docs/research/2026-11-30-per-account-identities*.md` | not changed: dated research that quotes ADR 0004 as it was |
+| `docs/research/`, the pages on per-account identities (2026-11-30 and 2026-12-03) | not changed: dated research that quotes ADR 0004 as it was |
 
 Rows are those of the namespace specification's 5.8. Row A8 and rows I4 and V8,
 as far as they rest on Q15, wait for the ADR on opens without a login.

@@ -1258,7 +1258,8 @@ gate](local-ipc-windows.md#105-acceptance-cases).
 
 - ADR 0004, C39 (Working): "M2 load tests show the fixed set starves a
   class of work, or lock-order checks find an RPC wait under a lock that
-  cannot be restructured."
+  cannot be restructured, or the one lock of point 4's last check is
+  contended in them."
 - This specification's own:
   - load tests show round-robin turns or the per-caller quarter of the
     executor's queue starving a legitimate caller (5.6.4);

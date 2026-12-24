@@ -47,9 +47,12 @@ an ADR decides, and restates no decision as its own.
 | ADR 0004 S1 | | (specification item) | 2 |
 
 [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md) partly supersedes
-C13, point 2 and C16, point 3 below, for a handle on the dynamic root, a reply
-that used nothing of a cell and a right that stays undecided. For everything else their words stand. This page follows it in a
-change of its own: the V rows of [namespace.md](namespace.md), 5.8.
+decisions this page implements, C8, C13, C16, C18, C22, C40 and C45 among them,
+and comes with amendments of C11, C39 and C41. Below, that touches C13, point 2
+and C16, point 3, for a handle on the dynamic root, a reply that used nothing of a
+cell and a right that stays undecided; for everything else their words stand.
+This page follows it in a change of its own: the V rows of
+[namespace.md](namespace.md), 5.8.
 
 The invariants this page must keep, word for word:
 
@@ -274,7 +277,7 @@ named, and nothing else happens.
 | Byte-range locks held | 4,096 per credential context | `Busy` | [OWN] point 9 |
 | `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
-| Open handles per binding | the context's budget (C27, point 4) | `Busy` | [ADR 0004 C11.10: Working] |
+| Open handles per binding | the context's budget (C27, point 4); for a handle on the dynamic root, which has no context, the opener's account | `Busy` | [ADR 0004 C11.10: Working] |
 | Pinned nodes | the pinning context's budget (to become the account that first made the record: C11, point 10 as amended; row V11 of [namespace.md](namespace.md), 5.8) | `Busy` | [ADR 0004 C11.10: Working] |
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
@@ -787,7 +790,7 @@ V5 of [namespace.md](namespace.md), 5.8).
    object locks of those nodes, one lock per file object (aliases of one
    file share it), taken in ascending order of the object's key (cell,
    volume, vnode, uniquifier) and released together. This order sits at
-   the object level of C39, point 4's order (server, volume, object, chunk)
+   the object level of C39, point 4's order
    and is the only order in which two object locks are ever held together
    [ADR 0004 C39.4: Working; OWN: the order within the level].
 
@@ -1454,7 +1457,8 @@ Copied from the working decisions this page rests on:
   supported target lacks a valid pair."
 - **C39:** "M2 load tests show the fixed set starves a class of work, or
   lock-order checks find an RPC wait under a lock that cannot be
-  restructured."
+  restructured, or the one lock of point 4's last check is contended in
+  them."
 - **C46:** "a layer's error mapping cannot express a contract error without
   losing what the user needs to act on it."
 - **N43:** "the kernel's handling of `ENOSYS` for these requests changes so

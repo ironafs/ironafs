@@ -12,9 +12,9 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
 Proposed 2026-12-24 (#80): partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md)
-(C8, C13, C16, C18, C19, C22, C40, C45, L9, L18, L35, O22, O23, N5 and N28, as
-its "What it supersedes" states), and amended: C11, points 1, 3, 9 and 10; C39,
-point 4; C41, points 2 and 4; L32, point 4.
+(C8, C13, C16, C18, C19, C22, C40, C45, L9, L18, L30, L35, O22, O23, N5 and N28,
+as its "What it supersedes" states), and amended: C11, points 1, 3, 9 and 10;
+C39, point 4; C41, points 1, 2, 4 and 5; L31, point 4; L32, point 4; O45, point 3.
 
 ## Context
 
@@ -616,7 +616,8 @@ invariant.
 ## Review
 
 - **Proposed amendment, 2026-12-24 (#80), with ADR 0012: C11, points 1, 3, 9
-  and 10; C39, point 4; C41, points 2 and 4; L32, point 4.** The namespace
+  and 10; C39, point 4; C41, points 1, 2, 4 and 5; L31, point 4; L32, point 4;
+  O45, point 3.** The namespace
   specification found that these points exclude each other or leave a case open
   (its 5.8, rows A1 to A4, A7 and A9). That contradiction in the accepted text
   is the evidence.
@@ -625,13 +626,16 @@ invariant.
     parents and the memory cost.
   - **C39, point 4:** one more level, for the last check of a reply. Its
     "Revisit if" gains contention on that lock.
-  - **C41, points 2 and 4:** one uid is one caller with a context for each
+  - **C41, points 1, 2, 4 and 5:** one uid, or one Windows logon, is one caller
+    with a context for each
     cell, and a check that shows another account retires them all. Before, the
     words retired only the context that made the request, and a new holder of
     the uid could have used the old one's context in another cell.
   - **L32, point 4:** opening a cell's entry may contact the cell, and access
     on it is the client's own answer (ADR 0012, decision 3). Its
     "Revisit if" gains programs that open entries and read nothing.
+  - **L31, point 4 and O45, point 3:** the words follow L30, point 6 and the
+    handle on the dynamic root, as ADR 0012 has them.
   - All stay Working. None weakens a Firm decision: where one is touched,
     ADR 0012 supersedes it.
   - The review rounds and the sweep are recorded in ADR 0012's Review.

@@ -710,7 +710,9 @@ than its budgets allow in the M2a measurements.
    is the parent node, the name asked for, the object found (cell, volume,
    vnode and uniquifier), its kind (a mount point is a kind of its own),
    and whether the parent was used to enter a volume; if it was, also that
-   volume's root. The node's **anchor**, how its volume was entered,
+   volume's root. A cell's entry in the dynamic root has the cell and the kind
+   of path the name led to in place of the object, so a name that later leads to
+   another cell gives another node. The node's **anchor**, how its volume was entered,
    follows from these, and names the whole chain of mounts. Several nodes
    may name one file. The dynamic root and its entries are the client's
    own nodes and hold no file object.
@@ -743,8 +745,9 @@ than its budgets allow in the M2a measurements.
    shared by all contexts. A node found through it names the root it was
    found in, so two contexts that resolve one mount point to different
    volumes get different nodes below it. A shared node decides nothing:
-   each caller operation proves the path to it with the caller's own
-   authority.
+   an operation that names it proves the path to it with the caller's own
+   authority. Only the object of a live handle needs no such proof, for an
+   operation with that handle's authority (ADR 0012, decision 5, point 4).
 10. **A full node table.** Each node's record is charged once, to the local
     account whose operation first made it (C27, point 4), until the record
     is removed. The dynamic root is charged to the pool. A new record over
@@ -1099,9 +1102,10 @@ own rule on top.
 
 ### C18. Cache state is private to each credential context
 
-**Firm.** (Partly superseded by ADR 0012: its decision 2 says whose authority a
-passed descriptor of the dynamic root has, where point 3 names the opener's
-context.)
+**Firm.** (Partly superseded by ADR 0012, as its "What it supersedes" states:
+the list of names a handle on the dynamic root holds is no private entry of
+point 1; under point 3, an operation by path has one context for each cell it
+uses, and a passed handle on the dynamic root has none.)
 
 1. Every private cache entry carries the id and credential generation of
    the credential context (C40) that fetched it, and is read only under
@@ -1240,8 +1244,9 @@ active context caches its own copy. That cost is accepted (Consequences).
 ### C22. Grants: per file, from the reader's own status reply
 
 **Firm.** (Partly superseded by ADR 0012: its decision 4 says that the fetch of
-point 2 never decides the right to the object being opened. Its decision 2
-replaces points 6 and 7 for the listing of the dynamic root.)
+point 2 never decides the right to the object being opened, and lets the reader's
+own fetch stand in for an undecided grant in point 5's check before delivery. Its
+decision 2 replaces points 6 and 7 for the listing of the dynamic root.)
 
 1. Cached data is read only with a **grant**. A read grant is minted only
    from a status reply for that file, fetched in the reader's own context
@@ -2051,8 +2056,9 @@ account-instance check is shown to fail for an account that did not change
 1. **Windows.** We expect the authenticated SMB session to give the
    logon session; the Windows spike (L22) confirms it. The elevated and
    the limited token of one interactive logon have separate, linked logon
-   sessions `[WIN-028]`; IronAFS treats them as one context. Two logons of one account are two contexts, each with its own
-   tokens.
+   sessions `[WIN-028]`; IronAFS treats them as one caller, with one context for
+   each cell (C40, point 3). Two logons of one account are two callers and share
+   no context, each with its own tokens.
 2. **Linux and macOS.** The kernel reports the caller's uid and gid with a
    request `[DES-022]` `[DRV-025]`, so every session of one uid is one
    caller, with one context for each cell (C40, point 3).
@@ -2060,7 +2066,7 @@ account-instance check is shown to fail for an account that did not change
    one account cannot hold different AFS identities for the same cell on
    Linux or macOS: the later token replaces the earlier. This is
    documented.
-4. **When a context ends on Linux and macOS.** A context ends when the
+4. **When a context ends on Linux and macOS.** All contexts of a uid end when the
    operating system reports that the uid's last session has ended
    (systemd-logind's `UserRemoved` signal, where logind runs), or when the
    user's IronAFS agent exits at logout (the systemd user manager on
@@ -2084,8 +2090,8 @@ account-instance check is shown to fail for an account that did not change
    them out and every other request of theirs on them is refused, an
    administrator keeps O16, point 5's actions on them, and a retry their
    owner instructed follows C29, point 4. A user whose
-   services linger keeps the context until the linger ends, and the signal
-   retires it only then. Hosts with neither signal rely on token expiry and
+   services linger keeps the contexts until the linger ends, and the signal
+   retires them only then. Hosts with neither signal rely on token expiry and
    `unlog`; this is documented. **Bound.** An account deleted and recreated
    with the same uid and name, on a system with no account UUID, is
    indistinguishable from the old one. The one residual is uid reuse. On
@@ -2110,7 +2116,7 @@ account-instance check is shown to fail for an account that did not change
    residual. After a restart, records stay quarantined from any account
    whose instance differs from their owner's (C40, point 8).
 5. **Windows.** The account instance is the account's SID, which is not
-   reissued to another account. A context ends when its logon session
+   reissued to another account. The contexts of a logon end when its session
    ends (L18, point 12). After a restart the SID is C40, point 8's
    positive evidence.
 6. **Gate.** The account-instance evidence of points 4 and 5 is confirmed
@@ -2274,7 +2280,7 @@ drifting.
 
 **Firm.** (Partly superseded by ADR 0012: under point 3, a per-user mount's
 binding is registered for its owner's uid, whose contexts are one for each
-cell, and an item that is the client's own has no generation.)
+cell, and its decision 1, point 7 says what an item is bound to.)
 
 1. **The control endpoint** is open to any local user. The caller is the
    peer the operating system reports. It carries tokens, `fs` operations,

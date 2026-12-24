@@ -34,8 +34,8 @@ a cell stay behind the gate of 5.6.
 ## 1. What this implements
 
 [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md) partly supersedes C8,
-point 1, C13, point 1, C16, point 3, C19, point 1 and C22, points 2 and 6 below,
-and comes with amendments of C11, C39, C41 and L32, point 4. The
+point 1, C13, point 1, C16, point 3, C18, C19, point 1 and C22, points 2, 5 and 6
+below, and comes with amendments of C11, C39, C41 and L32, point 4. The
 quotations are ADR 0004 as it stood before. This page follows in a change of its
 own, and until then its gate (5.6) refuses what they changed.
 
@@ -2372,8 +2372,9 @@ to remove what nothing holds (5.6.1, point 8).
 From the working decisions this rests on:
 
 - **C11:** the M2a kernel tests show a kernel mishandles two node ids for
-  one file under different anchors, or a layer needs node ids that
-  outlive the daemon. Here that test also covers two node ids for one
+  one file under different anchors or parents, a layer needs node ids that
+  outlive the daemon, or the table's records cost more memory than its
+  budgets allow in the M2a measurements. Here that test also covers two node ids for one
   object under one anchor (Q19).
 - **C12:** a supported desktop's indexer or file manager still contacts
   cells from a listing of `/afs`, measured in M2a.
@@ -2382,7 +2383,8 @@ From the working decisions this rests on:
 - **C46:** a layer's error mapping cannot express a contract error
   without losing what the user needs to act on it (Q6).
 - **L32:** an indexer or backup tool on a target OS ignores the
-  exclusions, or acceptance tests find a traversal loop the bounds miss.
+  exclusions, a common program opens the cells' entries without reading them
+  and so contacts every cell, or acceptance tests find a traversal loop the bounds miss.
 - **L34:** the macOS gate changes L10, or route qualification fails for
   the name `afs` (L41).
 

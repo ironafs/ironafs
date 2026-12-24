@@ -2632,7 +2632,8 @@ From the working decisions this rests on:
   revalidations."
 - ADR 0004, C39: "M2 load tests show the fixed set starves a class of
   work, or lock-order checks find an RPC wait under a lock that cannot be
-  restructured."
+  restructured, or the one lock of point 4's last check is contended in
+  them."
 - ADR 0004, N45: "the M2b rxgk profile record (N25) shows that rekeying
   must be visible above the security-class interface."
 - ADR 0006, decision 2, point 1: "a supported server mishandles a random

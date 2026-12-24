@@ -1641,7 +1641,8 @@ From the working decisions this rests on:
   a supported target lacks a valid pair."
 - ADR 0004, C39: "M2 load tests show the fixed set starves a class of
   work, or lock-order checks find an RPC wait under a lock that cannot be
-  restructured."
+  restructured, or the one lock of point 4's last check is contended in
+  them."
 - ADR 0004, O17: "a supported management system cannot deliver policy
   through the mechanism named here."
 - ADR 0004, O47: "the fuzzing engine's platform limits change, or A12 is

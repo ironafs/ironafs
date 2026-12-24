@@ -78,7 +78,8 @@ ADR 0004, C16, points 1 to 3 (**Firm**):
 
 (Partly superseded by [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md),
 decisions 2 and 4: what the last check compares for a reply that used nothing
-of a cell, and for a right that is still undecided. The rest of this page is not changed by it.)
+of a cell, and for a right that is still undecided. 5.6, point 2, which has every
+ticket add the grant, is to follow it.)
 
 ADR 0004, C25, point 3 (**Working**):
 
@@ -1794,7 +1795,8 @@ From the working decisions this rests on:
   supplies fileserver addresses other than IPv4."
 - ADR 0004, C39: "M2 load tests show the fixed set starves a class of
   work, or lock-order checks find an RPC wait under a lock that cannot be
-  restructured."
+  restructured, or the one lock of point 4's last check is contended in
+  them."
 - ADR 0004, C46: "a layer's error mapping cannot express a contract
   error without losing what the user needs to act on it."
 - ADR 0004, O15: "a supported fileserver is shown to need an answer to a

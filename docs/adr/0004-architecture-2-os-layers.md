@@ -3,7 +3,7 @@
 
 # 0004, part 2: OS layers and Windows
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md) (L9, L18, L35), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): L32, point 4.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md) (L9, L18, L30, L35), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): L31, point 4 and L32, point 4.
 
 This part decides how IronAFS appears on each operating system: the Linux,
 macOS and Windows layers, what all of them share when they present names,
@@ -449,8 +449,8 @@ Apple silicon Macs (`[MAC-018]`, corrected form).
 ### L9. A mount whose reads and writes name no caller serves one user
 
 **Firm.** (Partly superseded by ADR 0012: in points 1 and 3, the owner's
-contexts are one for each cell, and an item that is the client's own has no
-generation.)
+contexts are one for each cell, and its decision 1, point 7 says what an item is
+bound to.)
 
 Where an OS interface delivers reads or writes with no caller and no
 per-open handle, a mount through it serves exactly one local user, unless a
@@ -1309,7 +1309,8 @@ one file never deletes or overwrites another.
 
 ### L30. A displayed owner never grants anything
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: the view of point 6 is bound to one
+verified caller, with one credential context for each cell.)
 
 1. The owner a layer shows is display only. Tests verify that it never
    grants AFS access, and never grants administrative rights through a
@@ -1349,10 +1350,11 @@ common tool that an explicit rule cannot fix.
    platform is shown, and for groups a reserved unmapped group (L30,
    point 4).
 4. **"Mine as mine"** is an opt-in, offered only on a view bound to one
-   verified credential context: a per-user FSKit mount, or an SMB view once
+   verified caller: a per-user FSKit mount, or an SMB view once
    that surface has qualified. An object is shown as the local user's only
-   under L30's conditions (L30, points 6 and 7). It is tied to the
-   credential binding and dropped when the binding changes (L30, point 8).
+   under L30's conditions (L30, points 6 and 7). It is tied to the caller's
+   credential for the object's cell and dropped when that changes (L30,
+   point 8).
 5. Showing every caller as the owner is not offered (L30, point 5).
 
 Why: Git by default refuses a repository owned by someone other than the

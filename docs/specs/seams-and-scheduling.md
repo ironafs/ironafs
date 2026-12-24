@@ -2272,7 +2272,9 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    order drawn from the seed, breaks included.
 
    (Amended C39, point 4 has one more lock, under which a reply is last
-   compared and claimed, and the compared values stay under it until the claim.
+   compared and claimed. The compared values stay under it until the claim, but
+   for the two that no lock orders (namespace.md, 5.8: the pause generation and
+   the passing of time).
    Point 2 below, which releases its lock first, is to follow: rows S1 and S2 of
    [namespace.md](namespace.md), 5.8.)
 
@@ -2820,7 +2822,8 @@ From the working decisions this page rests on:
   gate-only phase."
 - **C39:** "M2 load tests show the fixed set starves a class of work, or
   lock-order checks find an RPC wait under a lock that cannot be
-  restructured."
+  restructured, or the one lock of point 4's last check is contended in
+  them."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour
   costs more than the tests return."

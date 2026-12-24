@@ -3,7 +3,7 @@
 
 # 0004, part 3: Operations, security and lifecycle
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O22, O23), proposed 2026-12-24.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O22, O23), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): O45, point 3.
 
 This part decides how IronAFS is observed, managed, secured, upgraded,
 tested and phased. The core is in part 1, the OS layers and the
@@ -1628,7 +1628,8 @@ behaviour costs more than the tests return.
      invariant defines it (C16, points 3 and 6); a pool entry is read only with the reader's own shared-pool
      grant from authoritative evidence (C21, point 6; C22, point 1); a
      handle passed to another process acts in the opener's
-     context (C18, point 3);
+     context (C18, point 3), or, on the dynamic root, only while its opener
+     and binding live (ADR 0012, decision 2);
    - weak evidence never evicts or retires another context's state (C24,
      point 3), save the handle revocation that follows a demonstrated
      purge failure (C15, point 6; C24, point 6);
