@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C19, C22, C40), proposed 2026-12-24.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C16, C19, C22, C40, C45), proposed 2026-12-24.
 
 ## Context
 
@@ -448,7 +448,7 @@ interface can replace one.
    that mainstream cryptography, SHA-2 and HMAC among it, is never
    hand-rolled. The conflict is settled by the owner's decision of
    2026-11-20 (#77): for these two functions this point takes precedence
-   over rule 21, for these two callers until the sunset and, after it,
+   over rule 21, for these three callers until the sunset and, after it,
    only for the test-only cross-check above. Rule
    21's text does not exempt test code (it lists test helpers among what
    IronAFS writes, and its test and fuzz manifests follow the same
@@ -505,7 +505,8 @@ keeps the choice of implementation out of the protocol code. Point 1's
 dated exception trades a third-party dependency in a root daemon, before
 its provider is chosen, for two small functions that must pass independent
 vectors before they ship, published ones for HMAC-SHA-256 (#64, #77),
-for two callers that protect no AFS traffic (owner, 2026-11-20, #77).
+for three callers that protect no AFS traffic (owner, 2026-11-20, #77;
+2026-12-24, #80).
 `unsafe` is forbidden workspace-wide until an ADR names the sites
 (`AGENTS.md`).
 
@@ -788,9 +789,9 @@ on. Point 3 is our own addition.
 ### C13. Handles carry authority
 
 **Firm.** (Partly superseded by ADR 0012: its decision 2 says what a handle
-on the dynamic root is bound to, and its decision 4 what a handle in a
-context without a credential is bound to, where point 1 applies to every
-handle.)
+on the dynamic root is bound to, where points 1 and 2 apply to every handle.
+Its decision 4 says what a handle in a context without a credential holds in
+place of the volume's incarnation of point 1.)
 
 1. A handle is bound to its credential context (C40) and that context's
    credential generation, the node, the open mode, the binding, the rights
@@ -943,7 +944,9 @@ and L13.
 
 ### C16. Fencing: record first, never serve a fenced reply, check at submission
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012, as to what point 3's last check
+compares: its decision 2, for a reply made only from the client's own state,
+and its decision 5, where a fetch decides an undecided right.)
 
 1. **Record first, notify after.** Break counters, staleness and
    credential generations change in the core before any event is queued.
@@ -1170,7 +1173,7 @@ between servers and for local keys `[DES-048]` `[DRV-M25]`.
 
 **Firm.** (Partly superseded by ADR 0012: its decision 6 reads point 1 for
 each cell a path uses. A path may lead from a cell with a credential into
-one without, and never the other way.)
+one without, and from then on into none with one.)
 
 1. Bytes, status, lookups, routing and grants obtained without
    authentication (Rx's null class) are never used to answer a request
@@ -1246,8 +1249,8 @@ active context caches its own copy. That cost is accepted (Consequences).
 
 ### C22. Grants: per file, from the reader's own status reply
 
-**Firm.** (Partly superseded by ADR 0012: its decision 5 limits point 2 to
-uses that open no handle. Its decisions 2 and 4 replace points 6 and 7 for
+**Firm.** (Partly superseded by ADR 0012: its decision 5 limits the second
+sentence of point 2 to uses that open no handle. Its decisions 2 and 4 replace points 6 and 7 for
 the listing of the dynamic root and for a listing without a credential.)
 
 1. Cached data is read only with a **grant**. A read grant is minted only
@@ -1975,7 +1978,7 @@ that needs a reboot is avoided. Byte limits are coding standards rule 3.
 **Firm.** (Partly superseded by ADR 0012: its decision 1 keys a caller
 capability by its binding and its live attested caller, and its decision 2
 a handle on the dynamic root by binding, caller and node, where points 1
-and 7 key every capability and handle by context.)
+and 7 key every capability and handle by context. Every other key stands.)
 
 1. Tokens, Rx connections, caller capabilities, grants and cache
    namespaces are keyed by one daemon-issued **credential context** id.
@@ -2275,7 +2278,9 @@ drifting.
 
 ### C45. Two endpoints; adapters bind only by the daemon's registration
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: under point 3, a per-user mount's
+binding is registered for its owner's uid, whose contexts are one for each
+cell, and an item that is the client's own has no generation.)
 
 1. **The control endpoint** is open to any local user. The caller is the
    peer the operating system reports. It carries tokens, `fs` operations,

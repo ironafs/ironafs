@@ -925,7 +925,10 @@ function, the rights report (point 4), which reads only `caller_access`.
    a file's grants come from the file's own status record, even where
    that record's mask was computed by the server from the directory's
    ACL (Q7).
-7. **Undecided operations** `[ADR 0004 C22.2: Firm]`. No grant is
+7. **Undecided operations** `[ADR 0004 C22.2: Firm]`. (ADR 0012, decision
+   5 leaves this for a lookup, a target read and the proof of a path only;
+   `read` and `read_directory` below are to follow: row L2 of
+   [namespace.md](namespace.md), 5.8.) No grant is
    minted for an undecided operation, and the reader's own fresh call
    decides `[OWN]`:
    - `read` and `read_link`: the reader's own data fetch (5.1.4,
@@ -1273,7 +1276,8 @@ decoder and site selection, and the others in the simulator (#96).
 - **G6 the fetch decides.** With the known-bit table empty, a read, a
   link read and a listing each send a fresh fetch every time, deliver
   what the server returned to that caller once, and cache nothing; an
-  `X_OK` answer is "not permitted". (C22, point 2.)
+  `X_OK` answer is "not permitted". (C22, point 2; for the read and the
+  listing, see the note in 5.7, point 7.)
 - **C1 64-bit default.** A server that answers `fs.fetch_data64` is
   never sent `fs.fetch_data`. (O40, point 1.)
 - **C2 32-bit fallback.** A server that answers `fs.fetch_data64` with

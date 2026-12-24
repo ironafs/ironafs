@@ -3,7 +3,7 @@
 
 # 0004, part 2: OS layers and Windows
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md) (L9, L18), proposed 2026-12-24.
 
 This part decides how IronAFS appears on each operating system: the Linux,
 macOS and Windows layers, what all of them share when they present names,
@@ -448,7 +448,9 @@ Apple silicon Macs (`[MAC-018]`, corrected form).
 
 ### L9. A mount whose reads and writes name no caller serves one user
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: in points 1 and 3, the owner's
+contexts are one for each cell, and an item that is the client's own has no
+generation.)
 
 Where an OS interface delivers reads or writes with no caller and no
 per-open handle, a mount through it serves exactly one local user, unless a
@@ -723,7 +725,9 @@ from the authenticated session `[DES-072]`.
 
 ### L18. SMB authentication runs in the daemon; the front end holds transport keys and session capabilities, no AFS tokens and no cache
 
-**Firm.**
+**Firm.** (Partly superseded by ADR 0012: the check of point 10 is that the
+re-authentication is of the same account and logon, where it names one
+credential context.)
 
 1. The SMB front end is its own process, `ironafs-smbd`, under its own
    virtual account. It parses everything that arrives before
@@ -1379,9 +1383,10 @@ safe narrower rule.
 3. Mount-point and link depth are bounded everywhere. The visited set
    covers mount points and the links the core resolves itself; links the
    kernel resolves rely on the operating system's own hop limit.
-4. The root lists cells without contacting them. Lookup, get attributes
-   and access on a cell's entry in the root return synthesised attributes
-   without contacting the cell (C12, point 2). Contact starts when the
+4. The root lists cells without contacting them. Lookup and get attributes
+   on a cell's entry in the root return synthesised attributes, and access
+   the client's own answer (ADR 0012, decision 3), without contacting the
+   cell (C12, point 2). Contact starts when the
    cell's directory is opened or a name inside it is looked up.
 5. The filesystem type has a distinct name, and the packages install
    exclusions for the system's indexers.

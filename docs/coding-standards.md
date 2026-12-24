@@ -278,8 +278,8 @@ number and is marked retired; new rules are appended.
     point 4).
 
     No lock is held across an RPC wait, a disk write or a kernel
-    notification. Lock order is server, volume, object, chunk (C39,
-    point 4). No core lock is held at any yield point of the seams and
+    notification. Lock order is server, volume, object, chunk, then the
+    levels that C39, point 4 names after them. No core lock is held at any yield point of the seams and
     scheduling specification (sections 5.3 and 5.6).
 
     Network and IPC I/O has a timeout. For explicit shutdown, give a

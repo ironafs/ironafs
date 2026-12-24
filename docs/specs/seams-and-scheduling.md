@@ -149,7 +149,11 @@ ADR 0004, C39 (**Working**), points 3 and 4:
 > 3. Workers wait on one-shot reply slots with a deadline counted from
 >    arrival and a cancel token. Every queue is bounded in bytes.
 > 4. **No lock is held across an RPC wait, a disk write or a kernel
->    notification.** Lock order is server, volume, object, chunk.
+>    notification.** Lock order is server, volume, object, chunk, then the
+>    one lock under which a reply is last compared and claimed (the
+>    namespace specification, 5.6.2, point 6), then leaf locks, under which
+>    no other lock is taken. Locks of one level are taken in ascending key
+>    order.
 
 ADR 0004, C46 (**Working**), points 3 and 4:
 

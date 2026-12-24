@@ -3,7 +3,7 @@
 
 # 0004, part 4: Negotiation and formats
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0007 (N31, point 2), 2026-11-30.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0007 (N31, point 2), 2026-11-30, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (N28), proposed 2026-12-24.
 
 This part decides three things:
 

@@ -12,7 +12,7 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
 Proposed 2026-12-24 (#80): partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md)
-(C8, C13, C19, C22, C40 and N28, as its "What it supersedes" states), and
+(C8, C13, C16, C19, C22, C40, C45, L9, L18, O23 and N28, as its "What it supersedes" states), and
 amended: C5, point 1; C11, points 1, 3, 9 and 10; C20, point 1; C39,
 point 4; L32, point 4.
 
@@ -627,7 +627,8 @@ invariant.
   - **C20, point 1, and C5, point 1:** what a handle opened without a login
     holds, and its digest. The digest uses SHA-256 as the interface already
     offers it, so the dated exception gains a third caller.
-  - **L32, point 4:** opening a cell's entry may contact the cell. Its
+  - **L32, point 4:** opening a cell's entry may contact the cell, and access
+    on it is the client's own answer (ADR 0012, decision 3). Its
     "Revisit if" gains programs that open entries and read nothing.
   - All stay Working. None weakens a Firm decision: where one is touched,
     ADR 0012 supersedes it.

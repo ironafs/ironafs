@@ -344,6 +344,12 @@ named, and nothing else happens.
 
 ### 5.3 Capabilities
 
+[ADR 0012](../adr/0012-authority-on-a-path-under-afs.md) changes what a caller
+capability names and what two kinds of handle are bound to. Points 1 to 3 and
+6 here, and 5.5, point 3, are to follow it: rows V1, V8 and V10 of
+[namespace.md](namespace.md), 5.8. Until then the refusals of that
+specification's gate stand.
+
 1. **Minting.** A caller capability is minted for one binding, one
    credential context and one credential generation, from the operating
    system's statement of the caller (`Attestation`): the uid in a FUSE

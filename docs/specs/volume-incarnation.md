@@ -111,7 +111,10 @@ ADR 0004, C16, point 1 (**Firm**):
 ADR 0004, C20, point 1 (**Working**):
 
 > 1. Data from an unauthenticated call lives only in that request's buffers:
->    no cache entry, no shared fetch, no reuse.
+>    no cache entry, no shared fetch, no reuse. One thing outlives the
+>    request: the values a handle opened in a context without a credential
+>    holds for itself (ADR 0012, decision 4). They are only compared, and
+>    are never served.
 
 ADR 0004, N38, point 8 (**Firm**), its second part, on the incarnation
 component of the stable object key:
@@ -518,7 +521,9 @@ in this order `[OWN]`:
    the observing context's own connection that passed every check of
    vl-fs-read.md, 5.4. An unauthenticated call is not an observation for
    cached data, because its data is never cached (C20, point 1); its
-   values are compared with nothing and kept nowhere, and its replies are
+   values are compared with nothing and kept nowhere (a handle's own private
+   comparison, ADR 0012, decision 4, is to be added here: row I4 of
+   [namespace.md](namespace.md), 5.8), and its replies are
    fenced on the fence tuple's other five values (5.6, point 1, "A reply
    that is never cached").
 2. **Lookup.** The record of (context and generation, cell, volume id).

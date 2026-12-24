@@ -185,7 +185,11 @@ ADR 0004, C39, points 3 and 4 (**Working**), the sentences that apply:
 
 > 3. […] Every queue is bounded in bytes.
 > 4. **No lock is held across an RPC wait, a disk write or a kernel
->    notification.** Lock order is server, volume, object, chunk.
+>    notification.** Lock order is server, volume, object, chunk, then the
+>    one lock under which a reply is last compared and claimed (the
+>    namespace specification, 5.6.2, point 6), then leaf locks, under which
+>    no other lock is taken. Locks of one level are taken in ascending key
+>    order.
 
 ADR 0004, C46, point 3 (**Working**):
 
