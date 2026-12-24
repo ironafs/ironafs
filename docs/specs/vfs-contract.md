@@ -47,9 +47,8 @@ an ADR decides, and restates no decision as its own.
 | ADR 0004 S1 | | (specification item) | 2 |
 
 [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md) partly supersedes
-C13, point 2 and C16, point 3 below, for a handle on the dynamic root, a handle
-without a credential, a reply that uses nothing of a cell and a right that stays
-undecided. For everything else their words stand. This page follows it in a
+C13, point 2 and C16, point 3 below, for a handle on the dynamic root, a reply
+that used nothing of a cell and a right that stays undecided. For everything else their words stand. This page follows it in a
 change of its own: the V rows of [namespace.md](namespace.md), 5.8.
 
 The invariants this page must keep, word for word:
@@ -351,7 +350,7 @@ named, and nothing else happens.
 ### 5.3 Capabilities
 
 [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md) changes what a caller
-capability names and what two kinds of handle are bound to. Points 1 to 3 and
+capability names and what a handle on the dynamic root is bound to. Points 1 to 3 and
 6 here, and 5.5, point 3, are to follow it: rows V1, V8 and V10 of
 [namespace.md](namespace.md), 5.8. Until then the refusals of that
 specification's gate stand.

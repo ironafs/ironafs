@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C16, C18, C19, C22, C40, C45), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): C5, C7, C11, C20, C39 and C41.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C16, C18, C19, C22, C40, C45), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): C11, C39 and C41.
 
 ## Context
 
@@ -387,8 +387,7 @@ Cargo and rustc `[LAY-045]`.
 mode is scheduled (O31), an operating system ships a safe interface
 that removes a site from the `ironafs-os` list, the `ironafs-os`
 ADR's closed list adds a kind of call this point does not name, or the
-provider adoption ends point 1's exception, or a use of the digest
-beyond its three callers is wanted. Revisit point 5 if a new
+provider adoption ends point 1's exception. Revisit point 5 if a new
 A6 role transition or namespace operation needs a site, or a safe
 interface can replace one.
 
@@ -400,12 +399,12 @@ interface can replace one.
    same interface. The production `Rng` (C3, point 3) is this source; the
    simulator seeds its own.
 
-   Exception (owner, 2026-11-20, extended 2026-12-24 (#80); dated): until a provider is adopted
+   Exception (owner, 2026-11-20; dated): until a provider is adopted
    under the dependency rule to back SHA-256 and HMAC-SHA-256, at the
    provider adoption planned for M5 or M6 (or at M2b's crypto decision,
    if the provider chosen there backs them), the implementation behind
    `ironafs-crypto` for SHA-256 and HMAC-SHA-256 is IronAFS's own, in
-   safe Rust, for three callers only:
+   safe Rust, for two callers only:
    - the control IPC schema digest: SHA-256 over the canonical bytes of
      the control endpoint's message definitions (C44, point 1),
      computed by the generator when the codecs are generated and kept
@@ -413,13 +412,7 @@ interface can replace one.
      Its input is public, and it is computed by `xtask`, not on a
      user's host. Where the digest is shown or compared is the IPC
      specification's, within C44;
-   - the installation key's opaque references (O6, point 2);
-   - the digest of a directory's bytes that a listing handle holds in a
-     context without a credential (ADR 0012, decision 4): SHA-256,
-     computed on the user's host over bytes that came without
-     authentication, kept only in that handle, and compared only for
-     equality with the digest of a later read. It detects a change. It
-     is no proof of who sent the bytes.
+   - the installation key's opaque references (O6, point 2).
 
    Before either function ships, it passes its vectors. SHA-256 passes
    IronAFS's own vectors, with inputs chosen by IronAFS and expected
@@ -439,7 +432,7 @@ interface can replace one.
    policy: no approved HMAC"), never the raw identifier; that setting
    refuses every cell anyway. Under `auto` on a host whose FIPS switch
    is on, it still runs, because O31, point 4, refuses rxkad and NTLM
-   there and these three callers protect no AFS traffic; that residual is
+   there and these two callers protect no AFS traffic; that residual is
    the owner's. At the provider's adoption the provider takes its
    place and it leaves the shipped build; it may stay in the tests as
    a cross-check. A source adopted earlier for other operations does
@@ -449,7 +442,7 @@ interface can replace one.
    that mainstream cryptography, SHA-2 and HMAC among it, is never
    hand-rolled. The conflict is settled by the owner's decision of
    2026-11-20 (#77): for these two functions this point takes precedence
-   over rule 21, for these three callers until the sunset and, after it,
+   over rule 21, for these two callers until the sunset and, after it,
    only for the test-only cross-check above. Rule
    21's text does not exempt test code (it lists test helpers among what
    IronAFS writes, and its test and fuzz manifests follow the same
@@ -506,8 +499,7 @@ keeps the choice of implementation out of the protocol code. Point 1's
 dated exception trades a third-party dependency in a root daemon, before
 its provider is chosen, for two small functions that must pass independent
 vectors before they ship, published ones for HMAC-SHA-256 (#64, #77),
-for three callers that protect no AFS traffic (owner, 2026-11-20, #77;
-2026-12-24, #80).
+for two callers that protect no AFS traffic (owner, 2026-11-20, #77).
 `unsafe` is forbidden workspace-wide until an ADR names the sites
 (`AGENTS.md`).
 
@@ -581,9 +573,7 @@ carry.
    its credential generation (C13, points 2 and 4). Where the operating
    system cannot identify the open behind the descriptor, the command is
    refused, except the ACL commands on a metadata-only descriptor that
-   L35, point 6, allows. A handle opened without a credential has no
-   incarnation; ADR 0012, decision 4, says what is checked instead. A
-   descriptor of the dynamic root is refused (its decision 2).
+   L35, point 6, allows.
 6. Share access and byte-range locks are checked, reserved and enforced
    in the core's lock service. A layer only forwards them. The lock rules
    are in L33.
@@ -791,11 +781,9 @@ on. Point 3 is our own addition.
 
 ### C13. Handles carry authority
 
-**Firm.** (Partly superseded by ADR 0012: its decision 2 says what a handle
-on the dynamic root is bound to and what a passed descriptor of it keeps, where
-points 1, 2 and 4 apply to every handle. Its decision 4 says what a handle in a
-context without a credential holds in place of the volume's incarnation of
-point 1, and what point 3's check of liveness includes for it.)
+**Firm.** (Partly superseded by ADR 0012, for a handle on the dynamic root only:
+its decision 2 says what that handle is bound to and what a passed descriptor of
+it keeps, where points 1, 2 and 4 apply to every handle.)
 
 1. A handle is bound to its credential context (C40) and that context's
    credential generation, the node, the open mode, the binding, the rights
@@ -949,9 +937,8 @@ and L13.
 ### C16. Fencing: record first, never serve a fenced reply, check at submission
 
 **Firm.** (Partly superseded by ADR 0012, as to what point 3's last check
-compares: its decision 2, for a reply made only from the client's own state,
-its decision 4, for a handle without a credential, and its decision 5, where
-a right stays undecided after the fetch.)
+compares: its decision 2, for a reply that used nothing of a cell, and its
+decision 4, where a right stays undecided after the fetch.)
 
 1. **Record first, notify after.** Break counters, staleness and
    credential generations change in the core before any event is queued.
@@ -1178,9 +1165,8 @@ between servers and for local keys `[DES-048]` `[DRV-M25]`.
 
 ### C19. Nothing unauthenticated feeds an authenticated path
 
-**Firm.** (Partly superseded by ADR 0012: its decision 6 reads point 1 for
-each cell a path uses. A path may lead from a cell with a credential into
-one without, and from then on into none with one.)
+**Firm.** (Partly superseded by ADR 0012: its decision 5 reads point 1 for
+each cell of a request, in the one direction it allows.)
 
 1. Bytes, status, lookups, routing and grants obtained without
    authentication (Rx's null class) are never used to answer a request
@@ -1199,15 +1185,10 @@ authenticated user sees.
 
 **Working.** Revisit if: measurements of anonymous reads of public cells
 show the refetch cost matters to users, and a design is shown that keeps
-C19, or the values that a handle keeps for itself (point 1) are shown to let
-a changed volume or directory pass too often.
+C19.
 
 1. Data from an unauthenticated call lives only in that request's buffers:
-   no cache entry, no shared fetch, no reuse. One thing outlives the
-   request: the values a handle opened in a context without a credential
-   holds for itself (ADR 0012, decision 4). That handle's operations alone
-   use them, to address their calls, to compare and to check authority.
-   They are never served and never cached.
+   no cache entry, no shared fetch, no reuse.
 2. Anonymous reads therefore fetch every time.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on
@@ -1258,12 +1239,9 @@ active context caches its own copy. That cost is accepted (Consequences).
 
 ### C22. Grants: per file, from the reader's own status reply
 
-**Firm.** (Partly superseded by ADR 0012: its decision 5 limits the second
-sentence of point 2 to uses that open no handle. Its decision 4 has a grant
-minted for one operation on a handle without a credential hold the values it
-compares, where point 4 has the volume's incarnation. Its decisions 2 and 4
-replace points 6 and 7 for the listing of the dynamic root and for a listing
-without a credential.)
+**Firm.** (Partly superseded by ADR 0012: its decision 4 says that the fetch of
+point 2 never decides the right to the object being opened. Its decision 2
+replaces points 6 and 7 for the listing of the dynamic root.)
 
 1. Cached data is read only with a **grant**. A read grant is minted only
    from a status reply for that file, fetched in the reader's own context

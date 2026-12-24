@@ -1526,10 +1526,8 @@ its canonical name `[WIN-191]`.
 
 ### L35. `fs` command paths are resolved by the caller, not the daemon
 
-**Firm.** (Partly superseded by ADR 0012: under point 3, its decision 4 says
-what is checked in place of the incarnation for a handle without a credential,
-and its decision 2 has a descriptor of the dynamic root refused. Under point 6,
-its decision 6 has the node's path proven before the command is sent.)
+**Firm.** (Partly superseded by ADR 0012: under point 6, its decision 5 has the
+path to the node judged before the command is sent.)
 
 1. A command that names a path opens it itself, so the caller's root,
    current directory, mount namespace and permissions apply.

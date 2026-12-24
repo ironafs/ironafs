@@ -48,9 +48,7 @@ points 1 and 5 (**Working**), the parts that apply:
 > material and token buffers (O28, point 2)
 
 C5.1's dated exception limits the in-house implementation to the
-control IPC schema digest, the installation key's opaque references, and
-the directory digest of a listing handle without a credential, which uses
-SHA-256 only (2026-12-24, #80).
+control IPC schema digest and the installation key's opaque references.
 It ends at adoption of a provider for both functions. A provider adopted
 for other operations alone does not end it. C5.1 also requires
 independent SHA vectors and individually named RFC 4231 cases before

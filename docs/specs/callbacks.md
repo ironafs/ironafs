@@ -77,9 +77,8 @@ ADR 0004, C16, points 1 to 3 (**Firm**):
 >    writes it to the kernel or to the SMB connection. […]
 
 (Partly superseded by [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md),
-decisions 2, 4 and 5: what the last check compares for a reply that uses
-nothing of a cell, for a handle without a credential, and for a right that is
-still undecided. The rest of this page is not changed by it.)
+decisions 2 and 4: what the last check compares for a reply that used nothing
+of a cell, and for a right that is still undecided. The rest of this page is not changed by it.)
 
 ADR 0004, C25, point 3 (**Working**):
 

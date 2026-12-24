@@ -35,7 +35,7 @@ a cell stay behind the gate of 5.6.
 
 [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md) partly supersedes C8,
 point 1, C13, point 1, C16, point 3, C19, point 1 and C22, points 2 and 6 below,
-and comes with amendments of C11, C20, point 1, C39, C41 and L32, point 4. The
+and comes with amendments of C11, C39, C41 and L32, point 4. The
 quotations are ADR 0004 as it stood before. This page follows in a change of its
 own, and until then its gate (5.6) refuses what they changed.
 

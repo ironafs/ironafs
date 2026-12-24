@@ -84,7 +84,7 @@ ADR 0004, C16 (**Firm**), points 2 and 3, the parts this page carries:
 > it to the kernel or to the SMB connection.
 
 (Partly superseded by [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md),
-decisions 2, 4 and 5, as to what that check compares in three cases.)
+decisions 2 and 4, as to what that check compares in two cases.)
 
 ADR 0004, C24 (**Firm**), point 1, its first sentence:
 

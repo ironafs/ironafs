@@ -307,9 +307,9 @@ the mitigation.
 
 ### N5. Evidence and hints
 
-**Firm.** (Partly superseded by ADR 0012: its decision 6 names the one case that
-point 4 does not cover, a link from a cell without a credential that the
-operating system follows by itself.)
+**Firm.** (Partly superseded by ADR 0012: its decision 5 reads point 4 for each
+cell of a request, and names a link that the operating system follows by itself
+as its limit.)
 
 1. **Evidence** is only a reply the daemon itself verified on an rxgk
    connection at `auth` or `crypt` level.

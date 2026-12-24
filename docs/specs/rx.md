@@ -77,7 +77,7 @@ ADR 0004, C19, point 1 (**Firm**):
 > has one.
 
 (Partly superseded by [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md),
-decision 6: the point is read for each cell a path uses. What binds Rx does
+decision 5: the point is read for each cell a path uses. What binds Rx does
 not change: an outcome reports the class and level it ran at.)
 
 ADR 0004, C24, point 7 (**Firm**), the sentence that binds Rx:

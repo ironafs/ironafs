@@ -57,8 +57,8 @@ ADR 0004, C22, points 1 to 3 (**Firm**):
 > 3. The client never infers a file's rights from its directory.
 
 (Point 2 is partly superseded by
-[ADR 0012](../adr/0012-authority-on-a-path-under-afs.md), decision 5: the fetch
-decides only where no handle is opened. 5.7, point 7 is to follow.)
+[ADR 0012](../adr/0012-authority-on-a-path-under-afs.md), decision 4: the fetch
+never decides the right to the object being opened. 5.7, point 7 is to follow.)
 
 ADR 0004, C46, points 3 and 4 (**Working**):
 
@@ -501,8 +501,6 @@ order within each message is MISSING (Q1). Caps are in 5.2.
    - Sent for an object the caller holds a lookup grant on, through its
      directory (C22, point 6), or for a root the namespace names (#80).
      The server is the authority: the call is always allowed to be sent.
-     A live handle opened without a credential is a third reason to send it,
-     for the object it recorded (ADR 0012, decision 4, point 4).
    - Mints: the grants of 5.7 for that file, in the caller's context and
      generation.
    - Errors: 5.9, rows FS.
@@ -935,7 +933,7 @@ function, the rights report (point 4), which reads only `caller_access`.
    that record's mask was computed by the server from the directory's
    ACL (Q7).
 7. **Undecided operations** `[ADR 0004 C22.2: Firm]`. (ADR 0012, decision
-   5 leaves this for a lookup, a target read and the proof of a path only;
+   4 leaves this for a lookup, a target read and a step of a path only;
    `read` and `read_directory` below are to follow: row L2 of
    [namespace.md](namespace.md), 5.8.) No grant is
    minted for an undecided operation, and the reader's own fresh call
