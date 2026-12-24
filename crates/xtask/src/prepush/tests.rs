@@ -914,11 +914,13 @@ exit 3
         );
     }
 
+    const LARGE_LINE: &str = "a line of the message";
+
     /// Commits a message that no pipe holds, with a made-up secret at its
     /// end, and returns the commit's id.
     fn commit_large_message(planted: &Planted) -> String {
         let message = planted.dir.join("message");
-        let text = "a line of the message\n".repeat(20_000) + &made_up_secret();
+        let text = format!("{LARGE_LINE}\n").repeat(20_000) + &made_up_secret();
         write_file(&message, &text).unwrap();
         planted.git(&[
             "commit",
@@ -966,10 +968,12 @@ exit 3
     fn scan_refuses_a_found_made_up_secret_when_the_text_was_not_all_read() {
         let planted = Planted::new("prepush-unread-found");
         commit_large_message(&planted);
+        // Every other text is read to its end, so only the message is cut.
         script(
             &planted.gitleaks,
             &format!(
-                "#!/bin/sh\n[ \"$1\" = git ] && exit 0\n\
+                "#!/bin/sh\n[ \"$1\" = git ] && exit 0\nread -r _; read -r line\n\
+                 [ \"$line\" = '{LARGE_LINE}' ] || cat > /dev/null\n\
                  echo '[{{\"Secret\":\"{}\"}}]'\nexit 3\n",
                 made_up_secret()
             ),
