@@ -6,7 +6,7 @@
 //! end in different ways.
 
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -492,10 +492,25 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
 
     // The text alone would not show a plant put in and taken out again.
     let case = "the guarded file itself is not written";
-    // Only the probe could have removed it or made it unreadable since.
-    let after = fs::read_to_string(&path).unwrap_or_else(|error| error.to_string());
-    if after != SOURCE || last_written()? != written {
-        return Err(Error::self_test(CHECK, case, vec![after]));
+    if !holds(&path, SOURCE)? || last_written()? != written {
+        let found = "it is gone, or its text or its date is another";
+        return Err(Error::self_test(CHECK, case, vec![found.to_owned()]));
     }
     pass(case.to_owned())
+}
+
+/// Whether the file at `path` holds `text` and nothing else. A file that is
+/// gone does not.
+///
+/// # Errors
+///
+/// Returns [`Error::Unverified`] if the file is there but cannot be read.
+pub(super) fn holds(path: &Path, text: &str) -> Result<bool, Error> {
+    match fs::read(path) {
+        Ok(found) => Ok(found == text.as_bytes()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(could_not_run(Error::path_io("read fixture file", path)(
+            error,
+        ))),
+    }
 }

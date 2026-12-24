@@ -203,8 +203,8 @@ fn write_for_rebuild(path: &Path, text: &str) -> Result<(), Error> {
 ///
 /// Returns the plants that do not apply, before anything runs; that the
 /// tests were not green at the end; or why a file or the runner failed,
-/// which ends the probe. If a file cannot be restored after a plant, that is
-/// all it says, even if the plant's own run had failed to build.
+/// which ends the probe. If a file cannot be restored after a run that gave
+/// a report, that is all it says, even if the report was of a failed build.
 fn probe(
     tree: &Path,
     plants: &[Plant],

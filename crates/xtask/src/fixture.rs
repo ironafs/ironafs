@@ -384,7 +384,7 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     fs::write(path, contents).map_err(Error::path_io("write fixture file", path))
 }
 
-/// `text` with its one `from` replaced by `to`.
+/// `text` with its one `from`, which is not empty, replaced by `to`.
 ///
 /// # Errors
 ///

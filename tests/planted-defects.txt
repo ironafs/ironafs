@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Planted defects for the guards of class S and R code (docs/specs/testing.md,
-# 5.2.8, N2). `cargo xtask plant` applies each one alone to a copy of the
-# working files: the test must pass without the plant and fail with it.
+# 5.2.8, N2). `cargo xtask plant` works on a copy of the working files and
+# applies, alone, each one whose test is green there. The test must pass
+# without the plant and fail with it.
 #
 # An entry is six lines in this order: guard, file, anchor, change, package,
 # test. The file is a `.rs` file under a crate's `src`, but no `tests.rs` and

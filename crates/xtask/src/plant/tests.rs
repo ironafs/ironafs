@@ -324,6 +324,25 @@ fn self_test_verifies_nothing_if_it_cannot_write_its_fixture() {
 }
 
 #[test]
+fn self_test_tells_a_file_that_is_gone_from_one_it_cannot_read() {
+    let dir = test_dir("plant-holds").unwrap();
+    let file = dir.join("file");
+    assert!(!self_test::holds(&file, SOURCE).unwrap(), "gone");
+    write_file(&file, SOURCE).unwrap();
+    assert!(self_test::holds(&file, SOURCE).unwrap(), "equal");
+    write_file(&file, "one TWO\n").unwrap();
+    assert!(!self_test::holds(&file, SOURCE).unwrap(), "changed");
+    let error = self_test::holds(&dir, SOURCE).unwrap_err();
+    assert!(
+        matches!(&error, Error::Unverified { reasons, .. }
+            if matches!(reasons.as_slice(), [only] if only.starts_with("read fixture file at "))),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 2);
+    remove_dir(&dir).unwrap();
+}
+
+#[test]
 fn probe_plants_nothing_on_a_red_baseline() {
     let (result, _, runs) = probed("plant-red", &[plant(1, "one", "ONE")], &[Run::Red]);
     assert_unverified(

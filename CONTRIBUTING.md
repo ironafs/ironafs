@@ -86,7 +86,8 @@ To run the checks individually, use the following commands.
   then applies each defect whose test was green, alone, and at the end runs
   those green tests again without a defect. It fails unless every named test
   is green without its defect and turns red with it. It runs the build and the
-  test again for each defect, so the local batch runs only its `--self-test`.
+  test again for each defect it applies, so the local batch runs only its
+  `--self-test`.
 
 ## AI-assisted contributions
 
