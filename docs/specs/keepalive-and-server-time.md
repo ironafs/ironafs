@@ -129,6 +129,15 @@ ADR 0004, C37, points 1, 4, 5 and 6 (**Working**):
 >    returns.
 > 6. The client never sets the system clock.
 
+ADR 0004, C39, point 4 (**Working**, as amended on 2026-12-24):
+
+> 4. **No lock is held across an RPC wait, a disk write or a kernel
+>    notification.** Lock order is server, volume, object, chunk, then the
+>    one lock under which a reply is last compared and claimed (the
+>    namespace specification, 5.6.2, point 6), then leaf locks, under which
+>    no other lock is taken. Locks of one level are taken in ascending key
+>    order.
+
 ADR 0004, C38, points 1 to 4 (**Working**):
 
 > 1. Inside IronAFS, wall time is one signed 64-bit type (seconds and
@@ -1247,6 +1256,7 @@ cannot see it (ADR 0004, O23; ADR 0006, "Context").
 | C32, point 5: resume checked when data is served | 5.6, point 6, conditions 4 and 7 (the fence check compares the clocks first) | KA5 |
 | C32, point 6: shown in `afs status` and the logs | 5.9 | KA15 |
 | C37, points 1, 4, 5 and 6 | 5.6, point 5 (boot-clock due times); 5.6, point 6, condition 7; 5.7, point 5 | KA5, KA17 |
+| C39, point 4 | 5.6, point 10 (K's lock, then the one lock, then the fence table's) | none of this page's own: the simulator's lock observer (10.6) |
 | C38, points 1 to 4 | 5.8; 5.4, point 3; section 6, point 7 | the converter's tests (#82); KA19 |
 | N5, points 2 and 3: an rxnull reply is a hint, which raises no floor or pin | 5.6, point 6 (trust only, under C24, point 7); 5.7, point 5 | KA16 |
 | O12, point 2, O40, point 2, and O50, point 1, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field; a warning above `ka.skew.warn` of measured absolute skew; otherwise "not measured" with no value | 5.7, points 1, 3 and 4; 5.9 | KA16, KA19 |
@@ -1505,6 +1515,10 @@ provenance", rule 4:
 - KA18 and KA19: the capture-backed version, and only if the gate
   passes (Q7).
 - TK1 to TK4: the lab and the test cell (#51, #47).
+- The lock order of a K step (5.6, point 10; C39, point 4) has no case
+  here: the simulator's lock observer checks it once the cache's code
+  exists ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point
+  5).
 
 ## 11. Revisit if
 

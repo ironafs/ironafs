@@ -917,9 +917,13 @@ point 7). The service never sends a datagram itself.
    install (point 3), a serve's decision (points 4 and 5), an advance
    (point 6) and the tick's advances (point 7), every row of point 9 that
    raises a counter or moves an epoch, a retirement (point 10), every
-   lowering, end and raise of trust (point 11), and the exit of a hold
-   (point 12). So each of them is wholly before a submission's comparison
-   or wholly after its claim. The driver's raise of the pause generation
+   lowering, end and raise of trust (point 11), and the start and the
+   exit of a hold (point 12). So each of them is wholly before a
+   submission's comparison or wholly after its claim. A step that
+   changes more than one key of a server (a reset shown by a reply,
+   point 11; a hold's start and exit, point 12) takes the record lock of
+   every key of that server, in ascending key order, before the one
+   lock. The driver's raise of the pause generation
    takes no lock and is not ordered by this one; a comparison loads it
    once (point 11; namespace.md, 5.8, "What no lock orders").
    **The fence table's lock** `[OWN, within ADR 0004 C39.4: Working]`.
@@ -968,8 +972,8 @@ point 7). The service never sends a datagram itself.
      context's copy into the fence table in the same step, under the
      volume's lock, in which it sets, confirms or changes that context's
      epoch for the volume (its outcomes "new", "confirmed" and
-     "ambiguous"), taking the table's lock inside the volume's (point
-     2). A write on "confirmed" puts back a copy the table evicted while
+     "ambiguous"). Inside the volume's lock that step takes the one lock,
+     and inside that the table's lock (point 2). A write on "confirmed" puts back a copy the table evicted while
      the evidence record lived. A changed epoch fails every tuple
      recorded under the old one, and a copy lost when the table evicts
      its volume record fails every tuple recorded under it. An evidence
@@ -979,27 +983,46 @@ point 7). The service never sends a datagram itself.
      is refused only when the table is exhausted, and then every check
      already fails and no call is sent under a new tuple (point 2;
      section 6, point 3).
-   - **A call sent with no copy** records no epoch, and its tuple fails
-     its check, with one exception: the install whose own observation
-     wrote or confirmed the epoch may adopt it into the recorded tuple.
-     The table adopts the volume record's current epoch only if no
-     record holding a copy has ever been evicted (the first such
-     eviction sets a latch that refuses every later adoption), the table
-     is not exhausted, and the context's volume record has the recorded
-     tuple's counter value. Together these show that the context had no
-     epoch for the volume when the call was sent, since every epoch it
-     had was written to the table and none was lost, and that no
-     ambiguity or volume break came since. They do not show which
-     observation wrote the epoch adopted: an epoch can be written with
-     no ambiguity and no break (an outcome "new" after the evidence
-     record was evicted). So the install makes its own observation's
-     write and the adoption one step under the volume's lock, with no
-     other write between; the table does not check that the epoch it
-     adopts is the one this install wrote (section 13, Q11). A refused
-     adoption fails the fence, and C16, point 2, applies: the retry
-     records the epoch the observation wrote. Once the latch is set,
-     the cost is a refetch whenever a call is sent while its context
-     holds no copy for the volume.
+   - **A call sent with no copy** records no epoch. In its place it
+     records the table's **count of lost copies**: a counter of the
+     table that rises by one, checked, each time the table evicts a
+     record that holds a copy, and never falls. Its tuple fails its
+     check, with one exception, the **first-copy adoption**. An install
+     adopts an epoch into its recorded tuple only if all of this holds,
+     in the one step under the volume's lock in which its own
+     observation is compared and written (the Write path above):
+     1. the observation's outcome is "new", and its write is the first
+        copy: the table held no copy for this context and volume
+        immediately before that write;
+     2. the table's count of lost copies is still the one the call
+        recorded, and has not reached its end;
+     3. the table is not exhausted, and every other value of the
+        recorded tuple is unchanged, the volume's counter among them.
+
+     The epoch adopted is the one that write stored. An outcome
+     "confirmed" never adopts. Neither does a write that replaces a
+     copy, whichever observation wrote the earlier one: an outcome
+     "ambiguous", or an outcome "new" that finds the copy an evicted
+     evidence record left. The table checks all three conditions
+     itself, in that step, and does not rely on its caller.
+
+     Why this is enough: every epoch a context has is written to the
+     table, a copy leaves the table only by an eviction, which the
+     count shows, and a copy that was there before the write is what
+     condition 1 refuses. So the context held no copy at any moment
+     from the send to the install, and no other observation set or
+     changed its epoch while the call was in flight (C16, point 2; C25,
+     point 3).
+
+     A reply that may not adopt fails its fence, and C16, point 2
+     applies: it is discarded, it is never handed to the request that
+     started it, and the fetch is sent again. Its observation's own
+     write stands, so the table holds a copy when the retry is sent, and
+     the retry records that epoch and needs no adoption. If that copy is
+     lost again before the retry is sent, the retry is one more of the
+     same bounded attempts (the contract specification, 5.9, point 6),
+     after which the read fails with `Stale`. So nothing loops: the cost
+     is at most that many fetches.
    - **A reply that is never cached** `[ADR 0004 C16.2: Firm; C20.1:
      Working]`: data from an unauthenticated call, or from a volume the
      incarnation specification leaves unrecorded, is handed only to the
@@ -1151,7 +1174,8 @@ point 7). The service never sends a datagram itself.
     `trust` was before), and nothing else does:
     - a reply to the client's own call that shows the server reset the
       client's callback state (C32, point 3): trust becomes none and every
-      key of the server advances, at once. Which reply shows it is MISSING
+      key of the server advances, at once, in one step that holds the
+      record lock of every key of the server (point 2). Which reply shows it is MISSING
       (Q1, TC2); until then no reply is read as one, which is safe only
       because no reply grants a promise yet (5.1.3, point 2);
     - a break (rows B1 and B3) ends trust for no key: it suspends the
@@ -1225,7 +1249,11 @@ point 7). The service never sends a datagram itself.
 12. **The hold and its exit** `[ADR 0006 D2.5: Working]`.
     - While `hold` > 0 on any key of the server, every key of the server
       is served as bounded revalidation (point 5), whatever `trust`
-      says, with or without packets on the ineligible connection.
+      says, with or without packets on the ineligible connection. A
+      serve reads `hold` of every key of the server, so the step in
+      which `hold` rises from 0 holds the record lock of every key of
+      the server, taken in ascending key order, and then the one lock
+      (point 2), as the exit does.
     - When `hold` falls to 0, every key of the server is advanced at once
       (point 6; not at the tick), before the event that ended the hold
       is reported. The exit is one step that holds the record lock of
@@ -1412,6 +1440,10 @@ Every value read from a request is untrusted (coding standards rule 2).
    represented grants no promise (5.1.4).
 6. **Tick timing** uses the monotonic clock's checked instant arithmetic
    (C37); a tick whose next time cannot be represented runs at once.
+7. **The count of lost copies** (5.6, point 3) rises by one with checked
+   arithmetic in `u64`. At `u64::MAX` it stays there, and no adoption is
+   made from then on: each call sent with no copy costs one refetch
+   `[OWN]`. It is a guard, not a case.
 
 ## 7. Errors and failure
 
@@ -1482,7 +1514,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | C16, point 1: record first | 5.6, points 9 and 13 | C2 |
 | C16, point 2: fence on the object's, volume's and server's break counters | 5.6, points 2 and 3 | C2, C7, C13, C23 |
 | C16, point 3: the credential and rights generations are the ticket's, checked at submission | 5.6, point 2 ("What is not in the tuple") | the contract specification's (#67) |
-| C25, point 3: fetches in flight fenced by a new local epoch | 5.6, points 2 and 3 (the local volume epoch) | C25 |
+| C25, point 3: fetches in flight fenced by a new local epoch | 5.6, points 2 and 3 (the local volume epoch; the first-copy adoption) | C25 |
 | C39, point 4: lock order; no lock across a wait | 5.6, point 2 (the one lock, taken by every step that may record; the fence table's lock, a leaf; the check needs the table held exclusively, which the compiler enforces); points 11 and 12 | the simulator's lock-order check ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 5); the namespace's cases N12 and N27. No test of this page's own exercises the order (10.6) |
 | C24, points 2, 3 and 6: weak evidence only suspends | 5.6, point 9 | C2, C3, C4 |
 | C24, point 7, and C31, row 5: nothing received raises trust; a probe is never authority over any data | 5.6, point 8 and point 9 (rows I1, I2, I4) and point 11 | C11 |
@@ -1778,14 +1810,31 @@ with a callback state record on the family named.
   without a break (its evidence record made again after eviction): the
   reply fails its fence on the local volume epoch, is not handed to its
   request, and a retry is installed. A fetch sent while the context held
-  no copy: its install adopts the epoch its own observation wrote; the
-  same after the table has evicted a record holding a copy, or after the
-  volume's counter rose meanwhile, refuses the adoption and the fetch is
-  retried. A copy evicted while its evidence record lives is written
+  no copy, whose own observation has the outcome "new" and writes the
+  first copy: its install adopts that epoch. The same after the table
+  has evicted a record holding a copy since the send, or after the
+  volume's counter rose meanwhile: the adoption is refused and the fetch
+  is retried. A copy evicted while its evidence record lives is written
   again by the next "confirmed" outcome. An anonymous read, and a read
   of an unrecorded volume, succeed with no copy, and fail on a break of
-  the object. Another observation writing an epoch with no break between
-  a fetch's send and its install is open (section 13, Q11).
+  the object.
+  **Another observation's epoch is never adopted,** in two orders. In
+  both, fetch F is sent to the volume's old site while the context has
+  no record and no copy for the volume, and before its reply a second
+  request of the context gets a VL entry that names a new site: outcome
+  "new", epoch E1, the first copy, with no break. First order: F's reply
+  then arrives, and its observation finds that record: outcome
+  "confirmed". No adoption: the reply is discarded, nothing of it is
+  cached under E1, and the retry records E1. Second order: before F's
+  reply the evidence record is evicted, leaving the copy E1 in the
+  table; F's reply has the outcome "new", writes E2 over E1, and does
+  not adopt, because the table held a copy before its write. In a third
+  run the table also evicts the record holding E1 before F's reply, so
+  that the table holds no copy: the count of lost copies has moved since
+  F was sent, and the adoption is refused. In each run the read is
+  served from a retry, within the contract's bounded attempts. With the
+  copy evicted again before every retry, the read ends with `Stale`
+  after the last attempt.
 - **C20 Rx's own drops.** Rx debug and version packets, and a call for an
   unregistered service id, from a known server's address: no packet in
   reply, no row reached (rx.md's tests carry the counters).
@@ -2003,17 +2052,14 @@ evidence label EXECUTED.
   its fence on the object's counter alone may be answered from a fetch
   sent after the read began, which would need C16, point 2 (Firm) to
   allow it; until then the residual stands as stated.
-- **Q11. Which epoch an install adopts** (5.6, point 3). The fence
-  table adopts the volume record's current epoch without checking that
-  it is the one the installing reply's own observation wrote. Another
-  observation can write an epoch with no ambiguity and no volume break
-  (an outcome "new" after the evidence record was evicted), so adoption
-  is safe only while the install makes its own write and the adoption
-  one step under the volume's lock, a duty on the caller that the table
-  does not enforce. Recommendation: the cache (#91) takes the epoch the
-  install wrote and adopts only if the record's epoch equals it, with a
-  test in which another observation writes an epoch with no break
-  between a fetch's send and its install.
+- **Q11. Which epoch an install adopts** (5.6, point 3). Answered. The
+  fence table once adopted the volume record's current epoch without
+  checking which observation wrote it, and so could cache a reply under
+  an epoch that another observation set while the call was in flight.
+  5.6, point 3 now lets an install adopt only the first copy, written by
+  its own "new" outcome in the same step, with no copy lost since the
+  call was sent, and the table checks that itself. Case C25 (10.5) runs
+  both orders in which another observation's epoch could be adopted.
 
 ## 14. Review
 

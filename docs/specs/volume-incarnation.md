@@ -68,6 +68,15 @@ ADR 0004, C26, points 3 and 4 (**Working**):
 >    all still match, and every object starts as "known version,
 >    unverified" and is revalidated on first use.
 
+ADR 0004, C39, point 4 (**Working**, as amended on 2026-12-24):
+
+> 4. **No lock is held across an RPC wait, a disk write or a kernel
+>    notification.** Lock order is server, volume, object, chunk, then the
+>    one lock under which a reply is last compared and claimed (the
+>    namespace specification, 5.6.2, point 6), then leaf locks, under which
+>    no other lock is taken. Locks of one level are taken in ascending key
+>    order.
+
 ADR 0004, C28, point 3 (**Firm**):
 
 > 3. A **deferred store** (a record left by a stalled or failed commit, a
@@ -512,8 +521,12 @@ Eviction and the full table `[OWN]`:
    moves the holder to the handle or the snapshot. The move changes no
    count, because the reserved holder becomes the handle's own, so the
    step that claims a reply takes no lock of the volume for it. Every
-   other end of the request gives the reservation back, in a step of its
-   own on the table, outside any claim. Neither needs room. A reservation
+   attempt that does not win (a failed comparison, a lost claim, the
+   deadline, a cancel, an error before submission) gives its own
+   reservation back before any retry starts, in a step of its own on the
+   table, outside any claim. Giving back a reservation whose record is
+   gone, because its context's generation was retired meanwhile, changes
+   nothing and is no fault. Neither step needs room. A reservation
    that would overflow `holders`, or that meets an unrecorded volume, is
    refused with the retryable busy error (points 5 and 6). So no handle
    exists without a holder on the record its open observed.
@@ -648,6 +661,12 @@ Not applicable: nothing is encoded or sent.
      lock (C39, point 4's order: volume, then the one lock, then a leaf;
      the callback specification, 5.6, point 2). So an epoch change is
      wholly before a reply's last comparison or wholly after its claim.
+     A step that also reads or changes cached state of a file (points 3,
+     6 and 8) takes the object and chunk locks it needs after the
+     volume's lock and before the one lock, never under it: volume,
+     object, chunk, the one lock, the fence table's. It reads a chunk's
+     bytes from disk before it takes any of them (C39, point 4), and
+     checks under the locks that the chunk is still the one it read.
      The outcomes write: "new" its first epoch; "confirmed"
      the same epoch, which puts back a copy the table evicted while the
      record lived; "ambiguous" the new one (point 3, step 3). A write is
@@ -657,15 +676,13 @@ Not applicable: nothing is encoded or sent.
      copy in the table; the next "new" outcome replaces it, at the cost
      of one failed install of a fetch recorded under the old copy.
    - **Adoption.** A call sent while its context holds no copy for the
-     volume records no epoch, and its tuple fails its check, save at the
-     install whose own observation wrote or confirmed the epoch, which
-     may adopt it as the callback specification, 5.6, point 3, says.
-     That install makes its observation's write and the adoption one
-     step under the volume's lock, with no other write between: the
-     table does not check that the epoch it adopts is the one this
-     install wrote (the callback specification, section 13, Q11). A
-     refused adoption fails the fence, C16, point 2, applies, and the
-     retry records the epoch the observation wrote.
+     volume records no epoch, and its tuple fails its check. The one
+     exception, and its conditions, are the callback specification's
+     (its 5.6, point 3, "A call sent with no copy"): only an outcome
+     "new" whose write is the first copy can adopt, and "confirmed" and
+     a write that replaces a copy never do. This page adds one duty: the
+     install makes its observation's comparison, its write and the
+     adoption one step under the volume's lock.
    - **A reply that is never cached.** A reply on a volume left
      unrecorded (5.2, point 5), or to an unauthenticated call (5.4,
      point 1), is never cached and is handed only to the request that
@@ -697,8 +714,9 @@ Not applicable: nothing is encoded or sent.
    section 13, Q3, Q4 and Q10, what settles them.
 3. **An incarnation change,** in this order `[ADR 0004 C16.1: Firm]`.
    Steps 1 to 3 change state in the core, in one step under the core's
-   lock for the volume, with the one lock taken inside it for all three
-   (point 1, "Write"); only when all three are done does step 4 queue
+   lock for the volume, with the one lock taken inside it for all three,
+   and steps 2 and 3 under one hold of the fence table's lock inside
+   that (point 1, "Write"); only when all three are done does step 4 queue
    anything, so every later operation, in any context, sees all three:
    1. the record's `epoch` takes the counter's next value, so every later
       operation of the context sees it; a chunk key under the old epoch
@@ -768,10 +786,12 @@ Not applicable: nothing is encoded or sent.
      points 2 and 3). If any value changed while it was in flight, it
      fails its fence (C16, point 2): no branch below applies, it triggers
      nothing, and the refetch is retried. The check and the branch it
-     leads to are one step under the core's lock for the volume. Inside
-     it the step takes the one lock, and inside that the fence table's
-     lock for the check (point 1, "Write"), so nothing changes between
-     them;
+     leads to are one step under the core's lock for the volume, with
+     the locks of point 1, "Write", in its order: the file's object and
+     chunk locks, then the one lock, then the fence table's lock for the
+     check. So nothing changes between them. The cached chunk's bytes
+     are read before the step, and the step checks that the chunk is
+     still that one; if it is not, the refetch is tried again;
    - if the reply's data version is higher than the chunk's, the chunk is
      stale: the new bytes are installed under the new version, as for any
      changed file;
@@ -852,7 +872,9 @@ Not applicable: nothing is encoded or sent.
     suspicion a serve found, and when" (point 5). Whether each of the
     path's chunks is suspect now is computed when the command runs, by
     comparing the chunk's recorded fence tuple with the current one, as
-    a serve would, without serving it. Server text never reaches it: no
+    a serve would, without serving it. That comparison is a fence check,
+    which may raise the resume generation, so it takes the same locks as
+    a serve's: the server's, then the one lock, then the fence table's. Server text never reaches it: no
     value of the record is a string.
 12. **A server reset** `[OWN]`, within C24 (Firm). C25, point 3, names a
     server reset among the cases that need a fresh local epoch in "the
@@ -1034,6 +1056,7 @@ the user's own key (N5, point 2).
 | C26, point 3 | 5.8, point 6 (the callback specification) | the callback specification's restart case |
 | C26, point 4 | 5.7; 5.8 | AC1 |
 | C28, point 3 | 5.8, point 3 | AC17 |
+| C39, point 4 | 5.6, points 1, 3, 6, 8 and 11 (volume, object, chunk, the one lock, the fence table's) | none of this page's own: the simulator's lock observer (10.6) |
 | C24, points 2 to 6 | 5.6, points 4 to 6 and 12 | AC7, AC8, AC10 |
 | C16, point 1 | 5.6, point 3, steps 1 to 3, before step 4 | AC9 |
 | C20, point 1 | 5.4, point 1 | AC13 |
@@ -1078,6 +1101,13 @@ None: nothing is encoded or decoded here.
   interleavings of several contexts' observations, reclaims and holder
   changes, and checks that no interleaving passes a cap or reclaims a
   record in use (5.2, point 7).
+- **Reserved holders (model test):** over random sequences of
+  observations, evictions, reservations, claims and ends of attempts: a
+  reservation succeeds only on the record and `epoch` named; a record
+  with a reservation is never evicted or reclaimed; every reservation
+  ends exactly once, moved by a winning claim or given back; and
+  `holders` never underflows, also when a generation is retired between
+  a reservation and its return (5.2, point 7).
 
 ### 10.3 Reject corpus
 
@@ -1207,6 +1237,19 @@ able to restore a volume from a dump it holds:
   "new". Result: the record stays quarantined (5.8, point 3); nothing
   stores it automatically.
 
+- **AC18. A reserved holder.** A opens a directory of V and observes
+  V's record at `epoch` e. In separate runs, before the open's reply is
+  submitted: nothing changes, and the open succeeds with the handle
+  holding the record; V's `epoch` changes, and the reservation is
+  refused, the attempt ends, and the open is tried again on the new
+  `epoch`; the table is full and makes room, and V's record is not
+  evicted while the reservation stands; the attempt fails its fence, and
+  its reservation is given back before the next attempt reserves, so
+  after the open succeeds `holders` is one; the request is cancelled,
+  and `holders` is zero; A's generation is retired before the
+  reservation is given back, and nothing faults. With `holders` at its
+  most the reservation is refused with the busy error.
+
 ### 10.6 Gaps
 
 - AC8's "server sends a reset on a restore" is the simulator's
@@ -1217,6 +1260,11 @@ able to restore a volume from a dump it holds:
   it is a visible test change.
 - A failover to another site of a VL entry already held, with no new
   VL reply, has no case: it is not T2 in this version (Q11).
+- The lock order of 5.6 (C39, point 4) has no case of this page's own:
+  the simulator's lock observer checks it once the cache's code exists
+  ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 5).
+- The first-copy adoption is tested in the callback specification (its
+  case C25), where the rule is stated.
 
 ## 11. Revisit if
 
@@ -1227,7 +1275,7 @@ From the working decisions this rests on:
   unnecessarily broad. **This version shows the first:** no field is
   known to tell (5.7). The trigger is raised as section 13, Q5, for the
   owner's design review of C25.
-- **C39** (the lock order of 5.6, points 1, 3, 6 and 8): M2 load tests
+- **C39** (the lock order of 5.6, points 1, 3, 6, 8 and 11): M2 load tests
   show the fixed set starves a class of work, or lock-order checks find an
   RPC wait under a lock that cannot be restructured, or the one lock of
   point 4's last check is contended in them.
