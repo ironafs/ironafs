@@ -92,7 +92,7 @@ impl Extensions {
             .checked_add(bytes.len())
             .filter(|total| *total <= MAX_EXTENSION_BYTES)
             .ok_or(ExtensionError::TooLarge)?;
-        if self.items.iter().any(|held| held.tag == tag) {
+        if self.iter().any(|held| held.tag == tag) {
             return Err(ExtensionError::Duplicate);
         }
         self.items.push(Extension {
@@ -114,8 +114,7 @@ impl Extensions {
     /// applied in part (N41, point 4).
     #[must_use]
     pub fn first_unknown_critical(&self, known: &[u32]) -> Option<u32> {
-        self.items
-            .iter()
+        self.iter()
             .find(|extension| extension.critical && !known.contains(&extension.tag))
             .map(Extension::tag)
     }
@@ -125,8 +124,7 @@ impl Extensions {
     /// point 9). An unknown critical extension is never among them, since it
     /// refuses the request instead.
     pub fn ignored_tags<'a>(&'a self, known: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
-        self.items
-            .iter()
+        self.iter()
             .filter(move |extension| !extension.critical && !known.contains(&extension.tag))
             .map(Extension::tag)
     }

@@ -5,20 +5,19 @@
 
 use std::sync::Arc;
 
-use ironafs_test_support::Flag;
-use ironafs_time::{AwakeInstant, BootInstant, Doubt, Stamp, WallTime};
+use ironafs_test_support::{Flag, SeededClock};
+use ironafs_time::{AwakeInstant, BootInstant, Clock, WallTime};
 use ironafs_vfs::{Ingress, RequestId};
 
 fn ingress(cancel: Flag) -> Ingress {
+    let clock = SeededClock::starting_at(
+        BootInstant::from_nanos(5),
+        AwakeInstant::from_nanos(4),
+        WallTime::from_unix(1, 0).unwrap(),
+    );
     Ingress {
         request: RequestId(42),
-        arrival: Stamp {
-            boot: BootInstant::from_nanos(5),
-            awake: AwakeInstant::from_nanos(4),
-            wall: WallTime::from_unix(1, 0).unwrap(),
-            doubt: Doubt { boot: 0, awake: 0 },
-            episodes: 0,
-        },
+        arrival: clock.sample().unwrap(),
         cancel: Arc::new(cancel),
     }
 }

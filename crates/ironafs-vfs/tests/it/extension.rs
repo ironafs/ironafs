@@ -22,12 +22,10 @@ fn is_within_bounds(held: &[(u32, usize)]) -> bool {
 /// ones the byte cap.
 fn pushes(source: &mut Source) -> Vec<(u32, usize)> {
     let longest = *source.pick(&[8, 600, 4_097]);
-    (0..source.usize_in(0..=24))
-        .map(|_| {
-            let tag = u32::try_from(source.u64_in(0..=63)).unwrap();
-            (tag, source.usize_in(0..=longest))
-        })
-        .collect()
+    source.vec_of(0..=24, |source| {
+        let tag = u32::try_from(source.u64_in(0..=63)).unwrap();
+        (tag, source.usize_in(0..=longest))
+    })
 }
 
 #[test]
