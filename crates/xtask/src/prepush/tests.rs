@@ -106,16 +106,17 @@ fn blobs_reads_each_version_and_refuses_another_form() {
 
 #[test]
 fn judge_is_clean_only_on_a_silent_zero_status() {
-    assert_eq!(judge(Some(0), "[]", "", "Secret").unwrap(), None);
-    for (code, errors, reason) in [
-        (Some(0), "git failed\n", "exit status 0, git failed"),
-        (Some(3), "git failed\n", "exit status 3, git failed"),
-        (Some(1), "", "exit status 1, no message"),
-        (Some(126), "unknown flag", "exit status 126, unknown flag"),
-        (None, "", "a signal ended it"),
+    assert_eq!(judge(Some(0), "[]", true, "Secret").unwrap(), None);
+    let not_shown = "its message is not shown, since it could quote a secret";
+    for (code, silent, reason) in [
+        (Some(0), false, format!("exit status 0, {not_shown}")),
+        (Some(3), false, format!("exit status 3, {not_shown}")),
+        (Some(1), true, "exit status 1, no message".to_owned()),
+        (Some(126), false, format!("exit status 126, {not_shown}")),
+        (None, true, "a signal ended it".to_owned()),
     ] {
         assert_eq!(
-            refusal(judge(code, "[]", errors, "Secret")),
+            refusal(judge(code, "[]", silent, "Secret")),
             [format!(
                 "gitleaks did not complete the scan, so the push is refused: {reason}"
             )]
@@ -126,7 +127,7 @@ fn judge_is_clean_only_on_a_silent_zero_status() {
 #[test]
 fn judge_takes_a_finding_even_without_a_readable_report() {
     assert_eq!(
-        judge(Some(3), "not JSON", "", "Fingerprint").unwrap(),
+        judge(Some(3), "not JSON", true, "Fingerprint").unwrap(),
         Some(Vec::new())
     );
 }
@@ -159,10 +160,10 @@ mod planted {
     const STAND_IN: &str = r#"#!/bin/sh
 export LC_ALL=C
 for arg; do case $arg in --log-opts=*) options=${arg#--log-opts=} ;; esac; done
-case "$*" in *--ignore-gitleaks-allow*) ;; *) exit 1 ;; esac
+case " $* " in *" --ignore-gitleaks-allow "*) ;; *) exit 1 ;; esac
 case $1 in
 git)
-  case "$*" in *--redact=100*) ;; *) exit 1 ;; esac
+  case " $* " in *" --redact=100 "*) ;; *) exit 1 ;; esac
   git log -p -U0 $options > "$0.read" || exit 1
   grep -Eq '^[+].*ghp_[0-9a-z]{36}' "$0.read" || exit 0
   echo '[{"Secret":"REDACTED","Fingerprint":"commit:file:rule:1"}]'
@@ -669,7 +670,10 @@ exit 3
         };
         for (text, reason) in [
             ("exit 1", "exit status 1, no message"),
-            ("echo broken >&2", "exit status 0, broken"),
+            (
+                "echo broken >&2",
+                "exit status 0, its message is not shown, since it could quote a secret",
+            ),
             ("kill -9 $$", "a signal ended it"),
             (
                 "cat > /dev/null",
@@ -728,7 +732,7 @@ exit 3
             ("exit 1", "exit status 1, no message"),
             (
                 "{ cat > /dev/null; echo quoted >&2; exit 3; }",
-                "exit status 3, its message is not shown, since it could quote the text",
+                "exit status 3, its message is not shown, since it could quote a secret",
             ),
         ] {
             script(
@@ -774,13 +778,15 @@ exit 3
         planted.commit("a.txt", "a\n", "a\n\napi_key:");
         assert_eq!(planted.push(&["origin", "main"]).unwrap(), clean(1));
         planted.git(&["checkout", "-q", "-b", "message"]);
-        let id = planted.commit("b.txt", "b\n", &made_up_secret());
+        // A comment that asks gitleaks to allow the line changes nothing.
+        let secret = format!("{} # gitleaks:allow", made_up_secret());
+        let id = planted.commit("b.txt", "b\n", &secret);
         assert_eq!(
             refusal(planted.push(&["origin", "message"])),
             in_the(&format!("names or message of commit {id}"))
         );
         planted.git(&["checkout", "-q", "-b", "change", "main"]);
-        let id = planted.commit("c.txt", &format!("{}\n", made_up_secret()), "c");
+        let id = planted.commit("c.txt", &format!("{secret}\n"), "c");
         assert_eq!(
             refusal(planted.push(&["origin", "change"])),
             [

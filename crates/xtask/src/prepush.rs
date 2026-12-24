@@ -14,7 +14,7 @@
 //! A merge is scanned as the whole files in which it differs from every
 //! parent. A secret there counts only if no parent's version of the file
 //! holds it: one that a parent holds is in that parent's history, which is
-//! scanned, except for its binary files, or already sent. Git's rename
+//! scanned within the limits below, or already sent. Git's rename
 //! detection finds the parent's version of a renamed file; a file changed
 //! too much for it counts as new.
 //!
@@ -24,7 +24,9 @@
 //! commit, except for what the push's other updates say the remote has.
 //!
 //! Not scanned: files Git treats as binary, except in a merge, file and
-//! branch names, and other commit headers, such as a signature.
+//! branch names, and other commit headers, such as a signature. gitleaks
+//! reads the lines each ordinary commit adds, so it does not find a secret
+//! whose parts come in different commits.
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -387,10 +389,10 @@ impl Gitleaks<'_> {
     /// The secrets in `text`, which are never to be shown. gitleaks must
     /// also find a made-up one after the text: it shows that the rules are
     /// on and, unless the text itself holds the same made-up secret, that it
-    /// is read to its end. The line between them keeps
-    /// a rule from reading the made-up secret as the value of a last word,
-    /// and the first line keeps gitleaks from passing over a text that
-    /// starts as a binary file does.
+    /// is read to its end. The line between them keeps a rule from reading
+    /// the made-up secret as the value of a last word, and the first line
+    /// keeps gitleaks from passing over a text that starts as a binary file
+    /// does.
     fn secrets(&self, text: &str) -> Result<Vec<String>, Error> {
         let made_up = made_up_secret();
         let input = format!("#\n{text}\n#\n{made_up}\n");
@@ -451,17 +453,10 @@ impl Gitleaks<'_> {
             (written, output)
         });
         let output = output.map_err(Error::io("read gitleaks' output"))?;
-        let errors = String::from_utf8_lossy(&output.stderr);
-        // A scan of the input is not redacted, so its message could quote it.
-        let errors = if input.is_empty() || errors.trim().is_empty() {
-            &*errors
-        } else {
-            "its message is not shown, since it could quote the text"
-        };
         let found = judge(
             output.status.code(),
             &String::from_utf8_lossy(&output.stdout),
-            errors,
+            output.stderr.trim_ascii().is_empty(),
             field,
         )?;
         written.map_err(|error| incomplete(&format!("it was not given all the text: {error}")))?;
@@ -469,22 +464,24 @@ impl Gitleaks<'_> {
     }
 }
 
-/// Reads one run's end. gitleaks is told to log only errors, so a message
-/// is refused as a scan that may be incomplete, whatever the status.
+/// Reads one run's end. gitleaks is told to log only errors, so unless it
+/// was `silent` the scan may be incomplete and is refused, whatever the
+/// status. Its message is never shown, since it could quote a secret.
 fn judge(
     code: Option<i32>,
     report: &str,
-    errors: &str,
+    silent: bool,
     field: &str,
 ) -> Result<Option<Vec<String>>, Error> {
     match code {
-        Some(0) if errors.trim().is_empty() => Ok(None),
-        Some(FOUND) if errors.trim().is_empty() => Ok(Some(fields(report, field))),
+        Some(0) if silent => Ok(None),
+        Some(FOUND) if silent => Ok(Some(fields(report, field))),
         Some(code) => Err(incomplete(&format!(
             "exit status {code}, {}",
-            match errors.trim() {
-                "" => "no message",
-                message => message,
+            if silent {
+                "no message"
+            } else {
+                "its message is not shown, since it could quote a secret"
             }
         ))),
         None => Err(incomplete("a signal ended it")),
