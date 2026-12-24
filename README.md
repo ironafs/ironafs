@@ -189,8 +189,9 @@ The client crates, under `crates/`, and what each holds now:
   only from the entropy source it is given.
 - `ironafs-time`: the clock and randomness interfaces and the 64-bit time
   types. Interfaces and types only.
-- `ironafs-vfs`: the names and errors of the contract between the core and the
-  platform layers.
+- `ironafs-vfs`: the values of the contract between the core and the platform
+  layers: capabilities, names, errors, extensions and invalidations. The
+  operations are not there yet.
 - `ironafs-rx`: the `Rpc` interface only, so far; Rx itself comes with its
   specification.
 - `ironafs-cache`: the cache's `Disk` interface and its types. Interface only,
