@@ -3,7 +3,7 @@
 
 # Volume location and file-service reads, and operation grants
 
-Status: draft (2026-12-22). Raised in issue #65.
+Status: draft (2026-12-24). Raised in issue #65.
 
 Kind: protocol, with one behaviour part (5.7, the operation grants).
 Class: S. A hostile or broken volume location server or fileserver
@@ -44,6 +44,15 @@ ADR 0004, C6, points 1 and 4 (**Firm**):
 >    source is an input to a specification, never something to code from.
 >    Each decision below says where it leans on one.
 
+ADR 0004, C18, point 1 (**Firm**), the sentences that bind the location
+cache:
+
+> 1. Every private cache entry carries the id and credential generation of
+>    the credential context (C40) that fetched it, and is read only under
+>    them. Private entries are: data chunks, status, rights, directory
+>    snapshots, lookups and negative lookups, the volume and location data
+>    used to reach a file, fetches in flight, and dirty data. […]
+
 ADR 0004, C22, points 1 to 3 (**Firm**):
 
 > 1. Cached data is read only with a **grant**. A read grant is minted only
@@ -56,9 +65,20 @@ ADR 0004, C22, points 1 to 3 (**Firm**):
 >    data fetch decides.
 > 3. The client never infers a file's rights from its directory.
 
-(Point 2 is partly superseded by
-[ADR 0012](../adr/0012-authority-on-a-path-under-afs.md), decision 4: the fetch
-never decides the right to the object being opened. 5.7, point 7 is to follow.)
+(The second sentence of point 2 is superseded by
+[ADR 0012](../adr/0012-authority-on-a-path-under-afs.md), decision 4, which
+5.7, point 7 follows.)
+
+ADR 0012, decision 4 (**Firm**):
+
+> 1. The reader's own fetch may decide an undecided right for a lookup, for the
+>    reading of a mount point's or a link's target, and for a step of a path, also
+>    of the path to an object being opened. It decides for that one request.
+> 2. It never decides the right to the object being opened. While that right is
+>    undecided, the open is refused.
+> 3. A reply that rests on such a fetch is checked after any wait, and at
+>    submission (C16), for everything it used, with the fetch in place of the
+>    grant that could not be given.
 
 ADR 0004, C46, points 3 and 4 (**Working**):
 
@@ -247,7 +267,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
    known bit grants the operations its letter allows; an unknown bit
    grants nothing. Mode bits only narrow a file's read and execute
    grants. Where the mask and the mode bits cannot settle it, no grant is
-   minted and the server decides on a fresh fetch (C22, point 2).
+   minted. The server then decides on a fresh fetch for a lookup, a link
+   read and a step of a path, and nothing is opened (C22, point 2; ADR
+   0012, decision 4).
 7. Three optional procedures have catalogue fallbacks: the 64-bit fetch
    falls back to the 32-bit fetch inside its range, the inline bulk
    status to the bulk status, and either bulk status to one status call
@@ -479,7 +501,8 @@ order within each message is MISSING (Q1). Caps are in 5.2.
    - Needs no grant: the location of a volume is not data (C22 binds
      reads of cached data). The answer is a hint over the null class
      (N5, point 2).
-   - Mints nothing. The entry feeds the location cache (C33, point 7).
+   - Mints nothing. The entry feeds the location cache (C33, point 7) of
+     the context that asked (5.6, point 3).
    - Errors: 5.9, rows VL.
 2. **`vl.get_entry_by_id`.**
    - Arguments: a volume id, and which version it names (read/write,
@@ -638,6 +661,18 @@ The first failure ends the decode and nothing from the reply is used
    reply it fails the whole reply (point 10). `[OWN]`: an object
    IronAFS cannot classify cannot be served as any kind without making
    up an attribute (C46, point 4).
+
+   **A mount point.** How a status record marks a mount point is MISSING
+   ([namespace.md](namespace.md), 5.1, point 1 and its Q1). If the capture
+   shows a file type of its own for it, that kind joins this enumeration
+   in a class S change made together with that point, before any code.
+   Then a mount point's status record is decoded and not refused; its
+   target is read whole by a data fetch, under point 9's rules for a
+   link; and the evaluator can grant that fetch, as it grants `read_link`
+   today (5.7, point 4). If the capture shows the link type with a mode
+   that tells a mount point apart, point 9's comparison, which reads the
+   file type alone, is amended in that same change. Until then a mount
+   point's record is refused here or read as one of the three kinds.
 4. **Identifiers.** A file id, volume id or vnode is decoded into its own
    type, never a bare integer `[ADR 0004 N38.2: Firm]`. A protection id
    is decoded as a signed 32-bit value `[ADR 0004 N38.3: Firm]`; its
@@ -684,8 +719,8 @@ The first failure ends the decode and nothing from the reply is used
      cannot be served, and no 0-byte fetch is ever asked for;
    - a file or directory whose planning `length` is 0 needs no data
      fetch: it is empty under that record's data version. An undecided
-     read of it (5.7, point 7) asks for status again in the reader's own
-     context instead, which decides it;
+     lookup in such a directory (5.7, point 7) asks for status again in
+     the reader's own context instead, which decides it;
    - a symbolic link is read whole: one fetch at offset 0 for its whole
      `length`. If the reply's `length` differs from the planned one and
      is still within `fs.symlink.target_max`, the link is fetched once
@@ -718,6 +753,16 @@ The first failure ends the decode and nothing from the reply is used
 11. **VL entries, field rules.** `[OWN]`:
     - `name` is at most its cap and holds no NUL; otherwise
       `ReplyInvalid`;
+    - the entry is consistent: its version ids that are not 0 all differ,
+      otherwise `VlEntryInconsistent`
+      ([namespace.md](namespace.md), 5.6.2, point 4, from C11, point 5:
+      the versions of a volume have different ids). Once Q8 names the
+      version flags of a site, a site recorded as serving a version whose
+      id is 0 fails the same way. This rule comes before every rule below
+      and before point 12: an inconsistent entry never enters the location
+      cache, is compared with no incarnation record
+      ([volume-incarnation.md](volume-incarnation.md), 5.4), and has no
+      version or site chosen from it;
     - a volume id of 0 means the version is absent
       `[V7 vos_examine(1), "OUTPUT": UNVERIFIED]`; such a version is never
       called;
@@ -843,11 +888,16 @@ The first failure ends the decode and nothing from the reply is used
      another context (ADR 0006, decision 1, point 5), and it never
      changes a profile, a floor or a pin (N6, point 1);
    - when it expires, the next call tries the preferred variant again.
-3. **Location cache.** A VL entry replaces the cached entry for that
-   volume only when it passes 5.4, points 11 and 12. An abort code that
-   asks for a fresh location (5.9) makes the client ask the VL service
-   again; it never removes the cached entry by itself `[OWN]`, from ADR
-   0006, decision 1, point 5: an unprotected abort evicts nothing.
+3. **Location cache.** A kept VL entry is a private entry `[ADR 0004
+   C18.1: Firm]`: it belongs to the context and generation that fetched
+   it, and is read only under them. A context without a credential keeps
+   none between requests (C20, point 1). A VL entry replaces the cached
+   entry for that volume, in that context, only when it passes 5.4,
+   points 11 and 12, the consistency rule of point 11 first. An abort
+   code that asks for a fresh location (5.9) makes the client ask the VL
+   service again; it never removes the cached entry by itself `[OWN]`,
+   from ADR 0006, decision 1, point 5: an unprotected abort evicts
+   nothing.
 
 ### 5.7 Operation grants
 
@@ -932,29 +982,36 @@ function, the rights report (point 4), which reads only `caller_access`.
    a file's grants come from the file's own status record, even where
    that record's mask was computed by the server from the directory's
    ACL (Q7).
-7. **Undecided operations** `[ADR 0004 C22.2: Firm]`. (ADR 0012, decision
-   4 leaves this for a lookup, a target read and a step of a path only;
-   `read` and `read_directory` below are to follow: row L2 of
-   [namespace.md](namespace.md), 5.8.) No grant is
-   minted for an undecided operation, and the reader's own fresh call
-   decides `[OWN]`:
-   - `read` and `read_link`: the reader's own data fetch (5.1.4,
-     point 6);
-   - `read_directory` and `lookup`: the reader's own fetch of the
-     directory object; a name is resolved from that fetch alone;
+7. **Undecided operations** `[ADR 0004 C22.2: Firm]` `[ADR 0012 D4.1,
+   D4.2: Firm]`. No grant is minted for an undecided operation. What
+   happens then depends on whether the operation opens the object:
+   - `lookup`, also as a step of a path, and so also on the path to an
+     object being opened: the reader's own fresh fetch of the directory
+     object decides, and a name is resolved from that fetch alone;
+   - `read_link`, and the read of a mount point's target
+     ([namespace.md](namespace.md), 5.6.2, point 8): the reader's own
+     fresh data fetch decides (5.1.4, point 6);
+   - `read` and `read_directory` are the rights to an object being
+     opened, since a file is read and a directory listed only through a
+     handle. No fetch decides them: the open is refused with `access`,
+     no call is sent for it, and no handle exists
+     ([namespace.md](namespace.md), 5.6.2, point 8);
    - `search` and `execute`: these are access answers, and no call can
      decide them, so they are not granted (the closing paragraph of this
      point).
 
-   The reply's status record is evaluated again. Data is delivered under
-   a grant if that evaluation grants the operation; if it is still
-   undecided, the data the server returned to this caller is delivered
-   to that caller once, for that one request, and nothing from it is
-   cached. A denied operation sends no call. A server refusal of the
-   call is the answer (5.9).
+   Where a fetch decides, the reply's status record is evaluated again.
+   Data is delivered under a grant if that evaluation grants the
+   operation; if it is still undecided, the data the server returned to
+   this caller is delivered to that caller once, for that one request,
+   and nothing from it is cached. The fetch then stands in for the grant
+   at each later check of that request, after any wait and at submission
+   `[ADR 0012 D4.3: Firm]`. A denied operation sends no call. A server
+   refusal of the call is the answer (5.9).
 
    An undecided case exists today only while the known-bit table is
-   unfilled (point 2). The case where a server lets a file's owner read
+   unfilled (point 2). While it is, no file is read and no directory
+   listed. The case where a server lets a file's owner read
    it without `r` in a directory where the owner has `l` and `i`
    `[V6 fs_setacl(1), "DROPBOXES": UNVERIFIED]` needs the owner and the
    caller's id, which the evaluator does not take; in M2a such a read is
@@ -962,8 +1019,9 @@ function, the rights report (point 4), which reads only `caller_access`.
    decides whether it becomes undecided. An access answer
    (`R_OK`, `X_OK`) is given only from a grant `[ADR 0004 N28.4: Firm]`,
    so where this point applies the access answer is "not permitted",
-   even though a read may then succeed. Q7 must be settled before M2a's
-   acceptance, or every access answer on a real cell is "not permitted".
+   even though a lookup may then succeed. Q7 must be settled before M2a's
+   acceptance, or every access answer on a real cell is "not permitted"
+   and every open is refused.
 8. **What a grant binds.** The grant minted here carries, besides its
    operations, what C22, point 4, lists: the context and generation, the
    file id, the volume's incarnation (#78), the record's data version,
@@ -1107,6 +1165,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
    | `NameInvalid` | 5.5, point 2: a volume name that cannot be sent | `not found` |
    | `BulkCountMismatch` | 5.4, point 10 | none: the files are asked again one by one (5.8, F3) |
    | `VlEntryMismatch` | 5.4, point 12 | the generic failure (Q11) |
+   | `VlEntryInconsistent` | 5.4, point 11: two versions with one id, or a site for a version whose id is 0 | `Protocol`, as [namespace.md](namespace.md), section 7 maps it |
    | `RequestInvalid` | 5.5, point 2 | the generic failure (Q11); a fault in IronAFS, counted and logged |
    | `Aborted` with a code | the Rx outcome; 5.9 classifies it | per 5.9 |
    | the other Rx outcomes | [rx.md](rx.md), section 7 | `timed out` for `Timeout` and `DeadlineExceeded`; `interrupted` for `Cancelled`; for `Fenced`, the result C16 gives a fenced request; the generic failure for the rest |
@@ -1154,7 +1213,8 @@ ADR 0006). They can try:
 | Constraint 4 | 5.2; 5.4; 5.6, point 2; section 6; section 7, point 4 | fuzz targets (10.4); reject corpus (10.3); C5 (10.5) |
 | C6, points 1 and 4 | every point labelled. The observations in 12.1 leave the procedure layouts open (section 13, Q1) | review of this specification (section 14); no codec for a MISSING layout merges (README, "Labelling claims", point 4) |
 | C22, point 1 | 5.4, point 10; 5.7, points 4 and 6 | G3, G4 (10.5) |
-| C22, point 2 | 5.7, point 7 | G6 (10.5) |
+| C18, point 1 | 5.6, point 3 | the namespace's cases N1, N2 and V14 ([namespace.md](namespace.md), 10.5) |
+| C22, point 2, with ADR 0012, decision 4 | 5.7, point 7 | G6 (10.5) |
 | C22, point 3 | 5.4, point 7; 5.7, point 6 | G5 (10.5) |
 | C46, point 3 | 5.9 | E1, E2 (10.5) |
 | C46, point 4 | 5.4, points 9 and 10; 5.9; section 7, point 3 | R8, R9, R10 (10.3); E3 (10.5) |
@@ -1280,11 +1340,13 @@ decoder and site selection, and the others in the simulator (#96).
 - **G5 no inference from the directory.** A directory whose record
   grants `l` and `r`, and a file in it whose own record lacks `r`: the
   file gets no `read`. (C22, point 3.)
-- **G6 the fetch decides.** With the known-bit table empty, a read, a
-  link read and a listing each send a fresh fetch every time, deliver
-  what the server returned to that caller once, and cache nothing; an
-  `X_OK` answer is "not permitted". (C22, point 2; for the read and the
-  listing, see the note in 5.7, point 7.)
+- **G6 the fetch decides, but never an open.** With the known-bit table
+  empty, a lookup and a link read each send a fresh fetch every time,
+  deliver what the server returned to that caller once, and cache
+  nothing; an `X_OK` answer is "not permitted". An open of a file for
+  reading and an `open_directory` each fail with `access`, with no fetch
+  sent for them and no handle made. (C22, point 2; ADR 0012, decision
+  4.)
 - **C1 64-bit default.** A server that answers `fs.fetch_data64` is
   never sent `fs.fetch_data`. (O40, point 1.)
 - **C2 32-bit fallback.** A server that answers `fs.fetch_data64` with
@@ -1345,6 +1407,11 @@ From the working decisions this rests on:
   unnecessarily broad.
 - **C33:** (point 7, the location cache) the M2 tests show an
   out-of-scope query on any supported configuration.
+- **C11:** (point 5, the versions' ids, in 5.4, point 11) the M2a kernel
+  tests show a kernel mishandles two node ids for one file under
+  different anchors or parents, a layer needs node ids that outlive the
+  daemon, or the table's records cost more memory than its budgets allow
+  in the M2a measurements.
 - **A8:** the capture of a listing shows a different order of use.
 
 This specification's own choices are reopened if:
@@ -1375,8 +1442,9 @@ This specification's own choices are reopened if:
 | V8 | DOCUMENTATION | OpenAFS Administration Guide, "How AFS Interprets the UNIX Mode Bits" (HDRWQ580) and "About Volumes" (HDRWQ177), register of editions row E11. A lead only | 5.7 |
 | B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, VL rows and “Limits” | 5.1.3, 5.4, 12.1, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C18, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
+| D5 | DECISION | [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md), accepted 2026-12-24: decision 4; and [namespace.md](namespace.md), 5.1, point 1, 5.6.2, points 4 and 8, and 5.8, rows L1, L2 and I3 | 1, 3, 5.4, 5.6, 5.7, 9, 10.5 |
 | D3 | DECISION | [rx.md](rx.md) and [xdr.md](xdr.md) | 4, 5, 7 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 8, 15 and 20 | 5.4, 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
