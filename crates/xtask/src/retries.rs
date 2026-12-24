@@ -26,9 +26,9 @@
 //! lists are matched as text, comments included, so a harmless spelling
 //! there can be refused; the message says what to write. The check
 //! cannot see a name that a command puts together from parts or spells with
-//! escapes, or that a UTF-16 file without a byte order mark holds. It does
-//! not execute the commands it reads, so it cannot see code that changes or
-//! drops an accepted 0 before nextest gets it. Nor does it read a file that
+//! escapes, or that a UTF-16 file without a byte order mark holds. None of
+//! those commands is run, so code that changes or drops an accepted 0
+//! before nextest gets it goes unnoticed. Nor does it read a file that
 //! git ignores, a repository nested in this one, a script elsewhere that a
 //! command runs, a file that cargo's `--config <file>` names, or settings
 //! outside the repository.
@@ -350,11 +350,7 @@ fn settle(ended: Option<Result<(), Error>>, scratch: Result<(), Error>) -> Resul
 /// not run, or why the report of a pass could not be written.
 fn run_at(root: &Path, output: &mut impl Write) -> Result<(), Error> {
     let files = check(root).map_err(could_not_run)?;
-    writeln!(
-        output,
-        "{CHECK}: {files} files read; no violation of the retry rule found"
-    )
-    .map_err(Error::io("report check-retries"))
+    writeln!(output, "{CHECK}: {files} files passed").map_err(Error::io("report check-retries"))
 }
 
 /// `error` as the reason the check verified nothing, unless it says already

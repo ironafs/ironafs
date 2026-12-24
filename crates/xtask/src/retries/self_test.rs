@@ -174,7 +174,7 @@ fn exits() -> [Exit; 5] {
             WORKFLOW,
             Some(zero.clone()),
             0,
-            "check-retries: 6 files read; no violation",
+            "check-retries: 6 files passed",
         ),
         (
             "a retry",
