@@ -949,7 +949,9 @@ follows is the table, `[OWN]` where a row says so.
      reaches: the fence records of that file id, also when no node holds
      it; every node whose key holds it as its object; and every node with
      a presentation of it. A break of a whole volume reaches, in the same
-     way, every node with a presentation of a root in that volume.
+     way, every node with a presentation of a root in that volume. Each is
+     looked up in its own cell: a local change in the object's, a break in
+     the cells that [callbacks.md](callbacks.md), 5.4, point 6 names.
    - **What a reply depends on** `[ADR 0004 C16.3: Firm]`. A reply depends
      at submission on every private entry the request read to produce it or
      to be allowed to: each with the context and generation it was read
@@ -1295,11 +1297,11 @@ follows is the table, `[OWN]` where a row says so.
       or capability ([vfs-contract.md](vfs-contract.md), 5.6, point 8), is
       refused by that rule first.
    2. The client answers these by itself, contacting no cell, for a
-      refused cell as for any other: on the dynamic root, the lookup of a
-      listed name (point 3, step 3), get attributes, `access`, `rights`,
+      refused cell as for any other: on the dynamic root, a lookup that
+      steps 1 to 3 of point 3 answer, get attributes, `access`, `rights`,
       `open_directory` and the listing through its handle (point 6); on
-      an entry node, get attributes, `access` and `rights`. The lookup of
-      any other name is point 3's, which may refuse it or discover it.
+      an entry node, get attributes, `access` and `rights`. A lookup that
+      goes on to step 4 is refused there, or discovered in step 5.
    3. Three operations enter a cell through its entry node, and only they
       may be the first contact with it (L32, point 4; Q16): the lookup of a
       name in the entry; an `open` of a name in the entry that only opens
@@ -2333,7 +2335,8 @@ to remove what nothing holds (5.6.1, point 8).
   second crossing of a mount point already in the attempt's visited set
   is refused, and no attempt crosses more than 32 mount points in all. A
   link in one cell that leads to a link with the same file id in another
-  cell, and from there to a file: both are resolved, and nothing repeats. A
+  cell, and from there to a file, where SMB's own limits allow both hops and
+  the cell roots on the way: both are resolved, and nothing repeats. A
   link whose text, not read before, leads through `m2` back to `m1`: the
   link is fetched, and the repeat is refused when it is found, before
   `m1`'s target is fetched again. A read that crosses `m` once is fenced
