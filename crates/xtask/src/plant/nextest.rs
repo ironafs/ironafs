@@ -12,11 +12,10 @@
 //! A test failed if the report says so, nextest did not stop it, and the
 //! harness's own line for it says `FAILED`. That line, which nextest
 //! prints beside the report, is missing when the test's process exited or
-//! crashed. A nextest profile whose `run-extra-args` make the harness split
-//! the line gives no result either. How the test failed is not judged: a
-//! panic, a returned error and an unmet `should_panic` count alike, wherever
-//! they arose. A test that prints the harness's line itself before it exits
-//! is taken for a failed one.
+//! crashed. How the test failed is not judged: a panic, a returned error and
+//! an unmet `should_panic` count alike, wherever they arose. A test that
+//! prints the harness's line itself before it exits is taken for a failed
+//! one.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -59,25 +58,19 @@ pub(super) struct Ended {
     pub(super) stderr: String,
 }
 
-/// The nextest profile every run uses. It is named for this tool, since a
-/// profile of the same name in the workspace's own file would override it.
-const PROFILE: &str = "@tool:xtask:plant";
-
-/// Writes the nextest file that defines [`PROFILE`] into `dir` and returns
-/// its path. The profile stops a test at `limit`, whatever the default
-/// profile of the probed workspace says and even if the workspace has no
-/// nextest file: a plant can make a test endless, and nextest by itself
-/// only warns about one. Everything else comes from that default profile,
-/// its overrides included. An override that gives a test its own time limit
-/// therefore still holds, and must stop the test itself.
+/// Writes the nextest settings of every run into `dir` and returns the
+/// file's path. They stop a test at `limit`: a plant can make a test endless,
+/// and nextest by itself only warns about one. The file takes the place of
+/// the probed workspace's own, which could lift that limit or have the
+/// harness leave a test out.
 ///
 /// # Errors
 ///
 /// Returns an error if the file cannot be written.
-pub(super) fn write_profile(dir: &Path, limit: Duration) -> Result<PathBuf, Error> {
+pub(super) fn write_config(dir: &Path, limit: Duration) -> Result<PathBuf, Error> {
     let path = dir.join("nextest.toml");
     let text = format!(
-        "[profile.\"{PROFILE}\"]\n\
+        "[profile.default]\n\
          slow-timeout = {{ period = \"{}s\", terminate-after = 1 }}\n",
         limit.as_secs()
     );
@@ -86,8 +79,8 @@ pub(super) fn write_profile(dir: &Path, limit: Duration) -> Result<PathBuf, Erro
 }
 
 /// Runs the tests of `plants` in the workspace at `tree`, building the tests
-/// of all of `packages` into `build`, with the `profile` file that
-/// [`write_profile`] wrote. A probe gives every run the same
+/// of all of `packages` into `build`, with the `config` file that
+/// [`write_config`] wrote. A probe gives every run the same
 /// `packages`: cargo unifies features over them, so a run that built fewer
 /// could differ from another by more than a plant.
 ///
@@ -97,12 +90,12 @@ pub(super) fn write_profile(dir: &Path, limit: Duration) -> Result<PathBuf, Erro
 pub(super) fn run(
     tree: &Path,
     build: &Path,
-    profile: &Path,
+    config: &Path,
     packages: &BTreeSet<&str>,
     plants: &[&Plant],
 ) -> Result<Ended, Error> {
     let inherited = std::env::vars_os().map(|(name, _)| name);
-    let output = command(tree, build, profile, packages, plants, inherited)?
+    let output = command(tree, build, config, packages, plants, inherited)?
         .output()
         .map_err(Error::io("cargo nextest run"))?;
     Ok(Ended {
@@ -118,7 +111,7 @@ pub(super) fn run(
 fn command(
     tree: &Path,
     build: &Path,
-    profile: &Path,
+    config: &Path,
     packages: &BTreeSet<&str>,
     plants: &[&Plant],
     inherited: impl Iterator<Item = OsString>,
@@ -127,20 +120,18 @@ fn command(
         .iter()
         .map(|plant| format!("(package(={}) & test(={}))", plant.package, plant.test))
         .collect();
-    let mut tool = OsString::from("xtask:");
-    tool.push(profile);
     let mut command = Command::new("cargo");
     command
         .current_dir(tree)
         .args(["nextest", "run", "--locked"])
-        .arg("--tool-config-file")
-        .arg(tool)
-        .args(["--profile", PROFILE, "--no-fail-fast"])
-        .args(["--retries", "0", "--no-tests", "fail"])
+        .arg("--config-file")
+        .arg(config)
+        .args(["--no-fail-fast", "--retries", "0", "--no-tests", "fail"])
+        // No test group of the workspace keeps two tests apart here.
+        .args(["--test-threads", "1"])
         .args(["--failure-output", "immediate"])
         .args(["--message-format", "libtest-json"])
         .args(["--message-format-version", "0.1"])
-        .arg("--ignore-default-filter")
         .arg("-E")
         .arg(filter.join(" + "));
     for package in packages {

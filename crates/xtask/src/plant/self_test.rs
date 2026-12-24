@@ -86,8 +86,21 @@ mod tests {
 
 /// A short time limit, for the plant whose test waits far longer. That wait
 /// ends by itself, so a probe that sets no limit fails the case and does not
-/// hang. The fixture has no nextest file that could set one instead.
+/// hang.
 const LIMIT: Duration = Duration::from_secs(1);
+
+/// The workspace's own nextest file. If a run read it, a plant that is caught
+/// would survive, since the harness leaves its test out, and the plant that
+/// waits would only bring a warning.
+const NEXTEST: &str = "\
+[[profile.default.overrides]]
+filter = 'test(=tests::eight_is_refused)'
+run-extra-args = ['--skip', 'tests::eight_is_refused']
+
+[[profile.default.overrides]]
+filter = 'test(=tests::pause_ends)'
+slow-timeout = '1s'
+";
 
 /// One way a plant can end.
 struct Case {
@@ -398,6 +411,7 @@ fn planted_repository(scratch: &Path) -> Result<PathBuf, Error> {
     let root = root
         .canonicalize()
         .map_err(Error::path_io("locate fixture", &root))?;
+    write_file(&root.join(".config/nextest.toml"), NEXTEST)?;
     git(&root, &["init", "-q"])?;
     // Tracked, so that no ignore rule of the user's own hides a file.
     git(&root, &["add", "-f", "--", "."])?;

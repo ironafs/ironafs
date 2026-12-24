@@ -251,23 +251,32 @@ fn settle_puts_the_error_of_the_run_before_that_of_the_scratch_directory() {
 }
 
 #[test]
-fn probe_names_the_failed_runner_before_a_file_it_cannot_restore() {
-    let tree = test_dir("plant-runner").unwrap();
-    write_file(&tree.join(FILE), SOURCE).unwrap();
-    let mut runs = 0;
-    let result = probe(&tree, &[plant(1, "one", "ONE")], |tests| {
-        runs += 1;
-        if runs == 1 {
-            return Ok(Run::Green.ended(tests));
+fn probe_names_the_failed_runner_and_restores_the_file_if_it_can() {
+    for writable in [true, false] {
+        let tree = test_dir("plant-runner").unwrap();
+        let file = tree.join(FILE);
+        write_file(&file, SOURCE).unwrap();
+        let mut runs = 0;
+        let result = probe(&tree, &[plant(1, "one", "ONE")], |tests| {
+            runs += 1;
+            if runs == 1 {
+                return Ok(Run::Green.ended(tests));
+            }
+            if !writable {
+                remove_dir(&tree)?;
+            }
+            Err(Error::UnexpectedOutput("the runner"))
+        });
+        assert!(
+            matches!(result, Err(Error::UnexpectedOutput("the runner"))),
+            "{result:?}"
+        );
+        assert_eq!(runs, 2);
+        if writable {
+            assert_eq!(fs::read_to_string(&file).unwrap(), SOURCE);
+            remove_dir(&tree).unwrap();
         }
-        remove_dir(&tree)?;
-        Err(Error::UnexpectedOutput("the runner"))
-    });
-    assert!(
-        matches!(result, Err(Error::UnexpectedOutput("the runner"))),
-        "{result:?}"
-    );
-    assert_eq!(runs, 2);
+    }
 }
 
 #[test]

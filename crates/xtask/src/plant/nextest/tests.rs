@@ -199,8 +199,8 @@ fn command_fixes_everything_but_the_filter() {
         ["--package", "a"],
         ["--package", "b"],
         ["--target-dir", "/build"],
-        ["--tool-config-file", "xtask:/nextest.toml"],
-        ["--profile", "@tool:xtask:plant"],
+        ["--config-file", "/nextest.toml"],
+        ["--test-threads", "1"],
         ["--retries", "0"],
         ["--no-tests", "fail"],
         ["--failure-output", "immediate"],
@@ -212,7 +212,7 @@ fn command_fixes_everything_but_the_filter() {
             "{pair:?}: {all:?}"
         );
     }
-    for option in ["--locked", "--no-fail-fast", "--ignore-default-filter"] {
+    for option in ["--locked", "--no-fail-fast"] {
         assert!(all.iter().any(|text| text == option), "{option}: {all:?}");
     }
 
