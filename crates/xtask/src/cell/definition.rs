@@ -81,6 +81,13 @@ pub(crate) enum Arch {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Digest(pub(crate) [u8; 32]);
 
+impl Definition {
+    /// The packages pinned for `arch`, in the pin file's order.
+    pub(crate) fn packages_for(&self, arch: Arch) -> impl Iterator<Item = &PackagePin> {
+        self.packages.iter().filter(move |pin| pin.arch == arch)
+    }
+}
+
 /// The dated snapshot archive the packages come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Snapshot {

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A cell run's private directory, the record of every engine object the
-//! run creates, and teardown from that record alone.
+//! A cell run's private directory and, for `cell pin`, the record of every
+//! engine object the run creates, and teardown from that record alone.
 
 use std::fs;
 use std::io;
@@ -166,10 +166,12 @@ const STATE_FILE: &str = "state.txt";
 pub(crate) const KEYS: &str = "keys";
 
 /// Markers in a failed image step's error output that say the engine has
-/// no such image. Docker and Podman word it differently. These words are
-/// assumed from the engines' usual messages, not yet observed on a venue
-/// for both `image inspect` and `rmi`; a failure without them is never
-/// read as absent.
+/// no such image. Docker and Podman word it differently. Ubuntu's Docker
+/// 29.1.3 answered with one of them: `image inspect` (test cell
+/// specification, section 13, T8) and `rmi` of a name (step 263). For any
+/// other version or package of Docker, and for Podman, they are assumed
+/// from the engines' usual messages. A failure without them is never read
+/// as absent.
 const NO_SUCH_IMAGE: &[&str] = &["no such image", "image not known"];
 
 /// Whether `stderr` from a failed image step says the engine has no such
@@ -214,11 +216,10 @@ impl RunDir {
     /// Returns [`Failure::Io`] if the marker cannot be written; the run
     /// directory is then removed again.
     pub(crate) fn mark_latest(&self) -> Result<(), Failure> {
-        let (root, latest) = (&self.root, self.root.with_file_name(LATEST));
+        let latest = self.root.with_file_name(LATEST);
         if let Err(failure) = write_replacing(&Disk, &latest, &self.id, "mark the latest cell run")
         {
-            let removed = files::remove_dir(root, Failure::io("remove the run directory", root));
-            return finish(Err(failure), removed);
+            return finish(Err(failure), remove_dir(&self.root));
         }
         Ok(())
     }
@@ -226,8 +227,11 @@ impl RunDir {
     /// Creates a run directory with a new id, `<pid>-<n>` (the pid in
     /// hexadecimal), taking the first `n` whose directory does not exist.
     /// An id is not secret, and it is unique on this target directory only
-    /// while earlier runs' directories remain: a run's objects outlive its
-    /// directory only if teardown failed, and then the directory stays.
+    /// while earlier runs' directories remain. That is enough for
+    /// `cell pin`, which names its objects by it: they outlive its directory
+    /// only if teardown failed, and then the directory stays. `cell smoke`
+    /// names its objects by a random id of its own, and tries to remove its
+    /// directory in every case.
     ///
     /// # Errors
     ///
@@ -259,9 +263,9 @@ impl RunDir {
     pub(crate) fn latest(target_dir: &Path) -> Result<Option<Self>, Failure> {
         let runs = target_dir.join(RUNS);
         let marker = runs.join(LATEST);
-        let id = match fs::read_to_string(&marker) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            result => result.map_err(Failure::io("read the latest cell run", &marker))?,
+        let unread = Failure::io("read the latest cell run", &marker);
+        let Some(id) = files::read_if_exists(&marker, unread)? else {
+            return Ok(None);
         };
         let valid = !id.is_empty()
             && id
@@ -421,11 +425,9 @@ impl<S: Staging> State<S> {
     )]
     pub(crate) fn load_with(dir: &RunDir, staging: S) -> Result<Self, Failure> {
         let path = dir.state_file();
-        let text = match fs::read_to_string(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self::with_staging(staging));
-            }
-            result => result.map_err(Failure::io("read the cell state file", &path))?,
+        let unread = Failure::io("read the cell state file", &path);
+        let Some(text) = files::read_if_exists(&path, unread)? else {
+            return Ok(Self::with_staging(staging));
         };
         let objects = text
             .lines()
@@ -483,7 +485,7 @@ pub(crate) fn teardown<S: Staging + Clone>(
         .map(|(object, failure)| (object.clone(), failure))
         .unzip();
     if failures.is_empty() {
-        remove_dir(&dir.root, &mut failures);
+        failures.extend(remove_dir(&dir.root).err());
     } else {
         remaining.reverse();
         let remaining = State {
@@ -493,7 +495,7 @@ pub(crate) fn teardown<S: Staging + Clone>(
         if let Err(failure) = remaining.save(dir) {
             failures.push(failure);
         }
-        remove_dir(&dir.root.join(KEYS), &mut failures);
+        failures.extend(remove_dir(&dir.root.join(KEYS)).err());
     }
     if failures.is_empty() {
         Ok(())
@@ -564,11 +566,14 @@ fn private_dir_builder() -> fs::DirBuilder {
     }
 }
 
-/// Removes a run directory or its keys, adding any failure to `failures`.
-fn remove_dir(dir: &Path, failures: &mut Vec<Failure>) {
-    if let Err(failure) = files::remove_dir(dir, Failure::io("remove the run directory", dir)) {
-        failures.push(failure);
-    }
+/// Removes `dir`, a run directory or its keys; one that is missing counts
+/// as removed.
+///
+/// # Errors
+///
+/// Returns [`Failure::Io`] if it exists and cannot be removed.
+pub(super) fn remove_dir(dir: &Path) -> Result<(), Failure> {
+    files::remove_dir(dir, Failure::io("remove the run directory", dir))
 }
 
 /// Writes `contents` to `path` through `staging`, a staged file and a

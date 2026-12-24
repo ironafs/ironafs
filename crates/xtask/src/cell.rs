@@ -4,11 +4,12 @@
 //! `cargo xtask cell`: the disposable AFS test cell, built from one pinned
 //! definition in which every input is verified (ADR 0004 L40).
 //!
-//! The cell runs Debian's OpenAFS and MIT Kerberos packages as peers in
-//! containers, installed from packages and never linked, shipped or
-//! vendored (ADR 0001, "Test tools and test data"). Its names are
-//! synthetic, under the reserved `.invalid` top-level domain. Every cell
-//! command runs only on a marked single-use Linux machine ([`machine`]).
+//! The cell runs Debian's OpenAFS packages in containers; its MIT Kerberos
+//! packages are installed, but no Kerberos server is started. None is
+//! linked, shipped or vendored (ADR 0001, "Test tools and test data"). The
+//! cell's names are synthetic, under the reserved `.invalid` top-level
+//! domain. Every cell command runs only on a marked single-use Linux
+//! machine ([`machine`]).
 
 mod archive;
 mod ca;
@@ -43,7 +44,7 @@ use ca::CaError;
 use definition::{Arch, Definition, DefinitionError};
 use index::IndexError;
 use install::InstallViolation;
-use machine::{BootId, Entering, Machine, MachineError, ThisMachine};
+use machine::{BootId, Entering, Host, Machine, MachineError, ThisMachine};
 use pin::BindError;
 
 #[cfg(test)]
@@ -63,15 +64,28 @@ fn is_plain(ch: char) -> bool {
 }
 
 /// Text the engine or a container printed, as every [`Failure`] shows it:
-/// each character that is not plain ([`is_plain`]) escaped, and past
-/// [`TEXT_LIMIT`] bytes cut, which the text then says.
+/// each character that is not plain ([`is_plain`]) escaped, and at most its
+/// first [`TEXT_LIMIT`] bytes, cut between characters, which the text then
+/// says.
+///
+/// A hosted runner takes a printed line for a command to itself if the line
+/// starts with `::`, after any white space, or holds `##[` anywhere. So the
+/// first colon of a `::` that starts the text, after any white space, and
+/// the bracket of every `##[` are escaped too.
 struct EngineText<'a>(&'a str);
 
 impl fmt::Display for EngineText<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (shown, cut) = self.0.split_at(self.0.floor_char_boundary(TEXT_LIMIT));
-        for ch in shown.chars() {
-            if is_plain(ch) {
+        let start = shown.trim_start();
+        let command = start
+            .starts_with("::")
+            .then(|| shown.len().saturating_sub(start.len()));
+        for (at, ch) in shown.char_indices() {
+            let hashes = || shown.get(..at).is_some_and(|text| text.ends_with("##"));
+            if command == Some(at) || (ch == '[' && hashes()) {
+                write!(formatter, "{}", ch.escape_unicode())?;
+            } else if is_plain(ch) {
                 write!(formatter, "{ch}")?;
             } else {
                 write!(formatter, "{}", ch.escape_debug())?;
@@ -89,7 +103,7 @@ impl fmt::Display for EngineText<'_> {
 /// was; only [`fmt::Display`] makes it safe to show ([`EngineText`]).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
-    /// The pin file has errors, each listed.
+    /// The cell pins cannot be used; each error is listed.
     Definition(Vec<DefinitionError>),
     /// No container engine to run the cell on; names what was looked for.
     EngineNotFound(&'static str),
@@ -100,7 +114,7 @@ pub(crate) enum Failure {
     Machine(MachineError),
     /// The time limit ended while a step ran, or before it could start.
     Deadline(&'static str),
-    /// An engine step ran and failed.
+    /// A step ran and failed.
     Step {
         name: &'static str,
         code: Option<i32>,
@@ -169,13 +183,14 @@ pub(crate) enum Failure {
     /// The builder was asked to stop, but the engine shows it in this
     /// state; nothing is committed from it.
     NotStopped(String),
-    /// Committing the image was cut short, or the engine did not show the
-    /// committed image to be the run's; an image has no name to find it by.
+    /// Committing the image was cut short or returned no id, or the engine
+    /// showed the committed image under another id or label; an image has no
+    /// name to find it by.
     ImageLost,
     /// Removing what the run created failed; each failure is listed.
     CleanUp(Vec<Failure>),
-    /// A command failed, and so did the teardown after it; or a step did,
-    /// and so did ending its engine client.
+    /// A command failed, and so did its clean-up or its record; or a step
+    /// did, and so did ending its program.
     AndTeardown {
         failure: Box<Failure>,
         teardown: Box<Failure>,
@@ -216,7 +231,11 @@ impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Definition(errors) => {
-                write!(formatter, "the cell pin file has {} errors:", errors.len())?;
+                write!(
+                    formatter,
+                    "the cell pins cannot be used, {} errors:",
+                    errors.len()
+                )?;
                 errors
                     .iter()
                     .try_for_each(|error| write!(formatter, "\n  {error}"))
@@ -241,7 +260,7 @@ impl fmt::Display for Failure {
                 write!(formatter, ":")?;
                 detail
                     .split('\n')
-                    .try_for_each(|line| write!(formatter, "\n{}", EngineText(line)))
+                    .try_for_each(|line| write!(formatter, "\n  | {}", EngineText(line)))
             }
             Self::AptReported { step, line } => write!(
                 formatter,
@@ -292,9 +311,10 @@ impl fmt::Display for Failure {
             ),
             Self::OwnerUnknown(image) => write!(
                 formatter,
-                "image {image} was recorded without whether the run pulled it, so it was not \
+                "image {} was recorded without whether the run pulled it, so it was not \
                  removed; remove it by hand if no one else uses it, then tear the run down \
-                 again forgetting images whose owner is unknown"
+                 again forgetting images whose owner is unknown",
+                EngineText(image)
             ),
             Self::Install(violations) => {
                 write!(
@@ -320,9 +340,11 @@ impl fmt::Display for Failure {
                 formatter,
                 "step {step} did not print the answer this run must get"
             ),
-            Self::RunDirInUse(path) => {
-                write!(formatter, "the run directory {} is in use", path.display())
-            }
+            Self::RunDirInUse(path) => write!(
+                formatter,
+                "the run directory {} is in use",
+                EngineText(&path.display().to_string())
+            ),
             Self::Teardown(failures) => {
                 write!(
                     formatter,
@@ -352,7 +374,7 @@ impl fmt::Display for Failure {
                 write_each(formatter, failures)
             }
             Self::AndTeardown { failure, teardown } => {
-                write!(formatter, "{failure}\nthen cleaning up failed: {teardown}")
+                write!(formatter, "{failure}\nthis also failed: {teardown}")
             }
             Self::Io {
                 operation,
@@ -378,8 +400,8 @@ fn write_each(formatter: &mut fmt::Formatter<'_>, failures: &[Failure]) -> fmt::
         .try_for_each(|failure| write!(formatter, "\n  {failure}"))
 }
 
-/// Combines a command's result with its teardown's: both failures are kept
-/// when both fail.
+/// Combines a command's result with a second one beside it, such as its
+/// teardown's or its record's: both failures are kept when both fail.
 fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Result<T, Failure> {
     match (result, teardown) {
         (Ok(value), Ok(())) => Ok(value),
@@ -393,6 +415,15 @@ fn is_set(name: &str) -> bool {
     std::env::var_os(name).is_some()
 }
 
+/// Checks `host` ([`machine::check`]) with this process's own environment.
+///
+/// # Errors
+///
+/// As [`machine::check`].
+fn check_with_environment(host: &impl Host) -> Result<Machine, Failure> {
+    machine::check(host, is_set, check::in_path)
+}
+
 /// Runs a cell command on this machine, which is checked before anything
 /// else ([`machine::check`]).
 ///
@@ -403,7 +434,7 @@ fn is_set(name: &str) -> bool {
 pub(super) fn run(command: CellCommand, output: &mut impl Write) -> Result<(), Error> {
     dispatch(
         command,
-        || machine::check(&ThisMachine, is_set, check::in_path),
+        || check_with_environment(&ThisMachine),
         || metadata::load(None, &[]),
         |entering: &Entering, dir: &Path| EngineRun::new(entering, dir, time_limit(command)),
         output,
@@ -449,7 +480,8 @@ fn dispatch<R: Run>(
     }
 }
 
-/// The time `command` may take before its clean-up.
+/// The time `command` may take before its clean-up, or before its
+/// diagnostics if it has any.
 const fn time_limit(command: CellCommand) -> Duration {
     match command {
         CellCommand::Pin => PIN_LIMIT,
@@ -458,8 +490,9 @@ const fn time_limit(command: CellCommand) -> Duration {
 }
 
 /// The time `cell pin` may take before its teardown. Its containers for
-/// the other architecture run under emulation, so it is generous; how long
-/// a run takes there is not measured.
+/// the other architecture run under emulation, so it is generous. The one
+/// run measured took less than two minutes (test cell specification,
+/// section 13, T7).
 const PIN_LIMIT: Duration = Duration::from_hours(1);
 
 /// The time `cell smoke` may take before its diagnostics and clean-up. With
@@ -550,8 +583,7 @@ fn end_smoke<R: Run, H: Run, W: Write>(
 ) -> Result<(), Failure> {
     run.diagnose(&result, owned);
     let result = finish(result, owned.remove(&mut run));
-    let failed = Failure::io("remove the run directory", &dir.root);
-    let result = finish(result, files::remove_dir(&dir.root, failed));
+    let result = finish(result, state::remove_dir(&dir.root));
     run.close(result)
 }
 

@@ -3,9 +3,9 @@
 
 //! What the cell's servers are asked, and the answers they must give (test
 //! cell specification, section 5, from "Databases ready" to "Right
-//! answers"). Every question is asked from the client container. An exit
-//! status alone passes nothing: an answer must hold values only this run
-//! can give.
+//! answers"). Every question is asked from the client container. A server
+//! that answers with exit status 0 has not passed yet: what it said is
+//! read too, and a volume listing has to name the volume drawn for this run.
 //!
 //! The steps cited are those of
 //! `docs/reviews/evidence/269/cell-bring-up.txt`, recorded with Docker
@@ -92,8 +92,8 @@ fn is_created(text: &str, address: Ipv4Addr) -> bool {
 
 /// Whether `text` is the database's answer for `volume` (step 91): it
 /// starts with the volume's line, the only one, and has one site line,
-/// which names the cell's fileserver, by its address or its container's
-/// name. The other lines are not compared.
+/// under that volume's, which names the cell's fileserver, by its address
+/// or its container's name. The other lines are not compared.
 fn is_in_database(text: &str, volume: &str, cell: &Cell) -> bool {
     let Some(lines) = lines(text) else {
         return false;
@@ -103,9 +103,16 @@ fn is_in_database(text: &str, volume: &str, cell: &Cell) -> bool {
         lines.iter().copied().filter(starts).collect()
     };
     let named = lines.first().and_then(|line| line.split(' ').next()) == Some(volume);
+    // The lines under the volume's own, blank ones among them: the next
+    // that is not indented starts something else, such as another volume.
+    let mut own = lines
+        .iter()
+        .skip(1)
+        .take_while(|line| line.is_empty() || line.starts_with(' '));
     let [site] = starting("server")[..] else {
         return false;
     };
+    let under = own.any(|line| *line == site);
     let site: Vec<&str> = site.split_whitespace().collect();
     let ours = match site.as_slice() {
         ["server", server, "partition", "/vicepa", "RW", "Site"] => {
@@ -114,7 +121,7 @@ fn is_in_database(text: &str, volume: &str, cell: &Cell) -> bool {
         }
         _ => false,
     };
-    named && ours && starting(volume).len() == 1
+    named && under && ours && starting(volume).len() == 1
 }
 
 /// Whether `text` is the answer of the fileserver at `address` that holds
@@ -160,27 +167,30 @@ fn wait(
     }
 }
 
-/// Waits until the server at `address` and `port` answers with its version
-/// (step 74).
+/// Waits until each of the `servers` at `address` answers with its version
+/// (step 74), one after another: the step that asks it, the step that
+/// pauses, and its port.
 ///
 /// # Errors
 ///
 /// As [`wait`], and [`Failure::WrongAnswer`] for an answer without one.
-fn wait_for_version(
+fn wait_for_versions(
     run: &mut impl Run,
     cell: &Cell,
-    (step, pause): (&'static str, &'static str),
     address: Ipv4Addr,
-    port: &str,
+    servers: [(&'static str, &'static str, &str); 2],
 ) -> Result<(), Failure> {
-    let ask = ["/usr/bin/rxdebug", &address.to_string(), port, "-version"];
-    wait(run, cell, &within(step, &cell.client, ask), pause, |text| {
-        if is_version(text, address, port) {
-            Ok(true)
-        } else {
-            Err(Failure::WrongAnswer(step))
-        }
-    })
+    for (step, pause, port) in servers {
+        let ask = ["/usr/bin/rxdebug", &address.to_string(), port, "-version"];
+        wait(run, cell, &within(step, &cell.client, ask), pause, |text| {
+            if is_version(text, address, port) {
+                Ok(true)
+            } else {
+                Err(Failure::WrongAnswer(step))
+            }
+        })?;
+    }
+    Ok(())
 }
 
 /// Waits until both database servers answer with a version and both their
@@ -188,15 +198,14 @@ fn wait_for_version(
 ///
 /// # Errors
 ///
-/// As [`wait_for_version`].
+/// As [`wait_for_versions`].
 pub(crate) fn databases_ready(run: &mut impl Run, cell: &Cell) -> Result<(), Failure> {
     let address = cell.database_address;
-    for (steps, port) in [
-        (("version of ptserver", "wait for ptserver"), "7002"),
-        (("version of vlserver", "wait for vlserver"), "7003"),
-    ] {
-        wait_for_version(run, cell, steps, address, port)?;
-    }
+    let servers = [
+        ("version of ptserver", "wait for ptserver", "7002"),
+        ("version of vlserver", "wait for vlserver", "7003"),
+    ];
+    wait_for_versions(run, cell, address, servers)?;
     for (step, pause, port) in [
         (
             "ptserver's coordinator",
@@ -238,16 +247,15 @@ fn vos<const N: usize>(name: &'static str, cell: &Cell, command: [&str; N]) -> S
 ///
 /// # Errors
 ///
-/// As [`wait_for_version`], and [`Failure::WrongAnswer`] for any other
+/// As [`wait_for_versions`], and [`Failure::WrongAnswer`] for any other
 /// list.
 pub(crate) fn file_servers_ready(run: &mut impl Run, cell: &Cell) -> Result<(), Failure> {
     let address = cell.file_address;
-    for (steps, port) in [
-        (("version of fileserver", "wait for fileserver"), "7000"),
-        (("version of volserver", "wait for volserver"), "7005"),
-    ] {
-        wait_for_version(run, cell, steps, address, port)?;
-    }
+    let servers = [
+        ("version of fileserver", "wait for fileserver", "7000"),
+        ("version of volserver", "wait for volserver", "7005"),
+    ];
+    wait_for_versions(run, cell, address, servers)?;
     let step = "fileserver's registration";
     let ask = vos(step, cell, ["listaddrs"]);
     wait(

@@ -11,6 +11,8 @@ use super::{
     right_answers, volume_name,
 };
 use crate::cell::Failure;
+use crate::cell::archive::tests::dump_text;
+use crate::cell::definition::tests::planted;
 use crate::cell::owned::tests::{name, run_id};
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
@@ -38,11 +40,8 @@ fn stream(entry: &str, name: &str) -> String {
     if lines.next() == Some(" empty") {
         return String::new();
     }
-    lines
-        .map_while(|line| line.strip_prefix("  |"))
-        .fold(String::new(), |text, line| {
-            text + line.strip_prefix(' ').unwrap_or(line) + "\n"
-        })
+    let lines = lines.map_while(|line| line.strip_prefix("  |"));
+    dump_text(lines.map(|line| line.strip_prefix(' ').unwrap_or(line)))
 }
 
 /// What the step `number` of the record returned, with the addresses of
@@ -86,11 +85,31 @@ pub(in crate::cell) fn text(number: u32) -> String {
     String::from_utf8(measured(number).stdout).unwrap()
 }
 
+/// The measured answer `number` with `was`, which it holds once, replaced by
+/// `is`.
+#[track_caller]
+pub(in crate::cell) fn changed(number: u32, was: &str, is: &str) -> Ran {
+    ok(planted(&text(number), was, is).as_bytes())
+}
+
+/// Has both file servers answer on `run` with the measured versions.
+pub(in crate::cell) fn script_file_server_versions(run: &mut FakeRun) {
+    run.script("version of fileserver", measured(86));
+    run.script("version of volserver", measured(87));
+}
+
+/// Has `run` give the measured answers about the volume [`MADE`].
+pub(in crate::cell) fn script_made_volume(run: &mut FakeRun) {
+    run.script("create volume", measured(90));
+    run.script("database's answer for the volume", measured(91));
+    run.script("fileserver's answer for the volume", measured(92));
+}
+
 /// `text` with its lines `first` and `second` in each other's place.
 fn swapped(text: &str, first: usize, second: usize) -> String {
     let mut lines: Vec<&str> = text.split_terminator('\n').collect();
     lines.swap(first, second);
-    lines.join("\n") + "\n"
+    dump_text(lines)
 }
 
 /// The cell the measured answers are about.
@@ -132,12 +151,12 @@ fn takes_only(
 #[test]
 fn is_version_takes_only_the_asked_servers_own_version() {
     let right = text(74);
-    let foreign = right.replace("172.18.0.3", "172.18.0.30");
+    let foreign = planted(&right, "172.18.0.3", "172.18.0.30");
     let wrong = [
         swapped(&right, 0, 1),
         foreign,
-        right.replace("7002", "7003"),
-        right.replace("172.18.0.3", "db"),
+        planted(&right, "7002", "7003"),
+        planted(&right, "172.18.0.3", "db"),
         "Trying 172.18.0.3 (port 7002):\nAFS version:\n".to_owned(),
         "Trying 172.18.0.3 (port 7002):\nAFS version:  \n".to_owned(),
         "Trying 172.18.0.3 (port 7002):\n\n".to_owned(),
@@ -161,10 +180,10 @@ fn is_sync_site_takes_only_the_asked_coordinator_once_it_can_write() {
             swapped(&right, 6, 7),
             swapped(&right, 0, 1),
             right.replace("172.18.0.3", "172.18.0.30"),
-            right.replace("state 1f", "state 1"),
-            right.replace("state 1f", "state 1f0"),
-            right.replace("I am sync site forever", "I am not sync site"),
-            right.replace("I am sync site forever", "I am sync sites"),
+            planted(&right, "state 1f", "state 1"),
+            planted(&right, "state 1f", "state 1f0"),
+            planted(&right, "I am sync site forever", "I am not sync site"),
+            planted(&right, "I am sync site forever", "I am sync sites"),
             format!("{right}Recovery state 0\n"),
         ];
         // What follows the state is not part of what is required.
@@ -179,11 +198,11 @@ fn is_sync_site_takes_only_the_asked_coordinator_once_it_can_write() {
 fn is_created_takes_only_a_volume_made_on_the_cells_fileserver() {
     let right = text(90);
     let wrong = [
-        right.replace("172.18.0.2", "172.18.0.20"),
-        right.replace("172.18.0.2", "fs"),
-        right.replace("536870912", "none"),
-        right.replace("Volume 536870912", "536870912 Volume"),
-        right.replace("vicepa", "vicepb"),
+        planted(&right, "172.18.0.2", "172.18.0.20"),
+        planted(&right, "172.18.0.2", "fs"),
+        planted(&right, "536870912", "none"),
+        planted(&right, "Volume 536870912", "536870912 Volume"),
+        planted(&right, "vicepa", "vicepb"),
     ];
     takes_only(
         &right,
@@ -204,11 +223,17 @@ fn is_in_database_takes_only_the_volume_at_its_one_site_here() {
         swapped(&right, 0, last),
         // The volume's line twice, with one site.
         format!("{}\n{right}", right.lines().next().unwrap()),
-        right.replace(MADE, ABSENT),
-        right.replace(MADE, &format!("{MADE}0")),
-        right.replace(site, "server 172.18.0.20 partition"),
-        right.replace(site, "server fs partition"),
-        right.replace(site, "server other-fs.other-net partition"),
+        // The volume without a site, then another volume with one.
+        format!(
+            "{}\n{}",
+            right.lines().next().unwrap(),
+            planted(&right, MADE, ABSENT)
+        ),
+        planted(&right, MADE, ABSENT),
+        planted(&right, MADE, &format!("{MADE}0")),
+        planted(&right, site, "server 172.18.0.20 partition"),
+        planted(&right, site, "server fs partition"),
+        planted(&right, site, "server other-fs.other-net partition"),
         format!("{right}       server 172.18.0.2 partition /vicepa RO Site\n"),
         format!("{right}{}\n", right.lines().last().unwrap()),
     ];
@@ -220,7 +245,7 @@ fn is_in_database_takes_only_the_volume_at_its_one_site_here() {
     );
     // Nothing but the volume's name and its site is compared.
     for other in [
-        right.replace("sites -> 1", "sites -> 2"),
+        planted(&right, "sites -> 1", "sites -> 2"),
         swapped(&right, last - 1, last),
         format!("{right}Volume is locked\n"),
     ] {
@@ -228,7 +253,7 @@ fn is_in_database_takes_only_the_volume_at_its_one_site_here() {
         assert!(is_in_database(&other, MADE, &cell), "{other}");
     }
     for own in &cell.file_names {
-        let named = right.replace(site, &format!("server {own} partition"));
+        let named = planted(&right, site, &format!("server {own} partition"));
         assert!(is_in_database(&named, MADE, &cell), "{named}");
     }
 }
@@ -239,12 +264,16 @@ fn is_on_fileserver_takes_only_the_one_volume_on_line_here() {
     let wrong = [
         swapped(&right, 0, 1),
         swapped(&right, 1, 3),
-        right.replace(MADE, ABSENT),
-        right.replace("172.18.0.2", "172.18.0.20"),
-        right.replace("On-line", "Off-line"),
-        right.replace("/vicepa: 1", "/vicepa: 2"),
-        right.replace("onLine 1", "onLine 0"),
-        right.replace("\n\nTotal", "\nt.other 536870915 RW 2 K On-line\n\nTotal"),
+        planted(&right, MADE, ABSENT),
+        planted(&right, "172.18.0.2", "172.18.0.20"),
+        planted(&right, "On-line", "Off-line"),
+        planted(&right, "/vicepa: 1", "/vicepa: 2"),
+        planted(&right, "onLine 1", "onLine 0"),
+        planted(
+            &right,
+            "\n\nTotal",
+            "\nt.other 536870915 RW 2 K On-line\n\nTotal",
+        ),
     ];
     takes_only(
         &right,
@@ -260,8 +289,7 @@ fn is_on_fileserver_takes_only_the_one_volume_on_line_here() {
 #[track_caller]
 fn registration(answers: &[Ran]) -> (Result<(), Failure>, usize) {
     let mut run = FakeRun::strict();
-    run.script("version of fileserver", measured(86));
-    run.script("version of volserver", measured(87));
+    script_file_server_versions(&mut run);
     for answer in answers {
         run.script("fileserver's registration", answer.clone());
     }
@@ -270,8 +298,7 @@ fn registration(answers: &[Ran]) -> (Result<(), Failure>, usize) {
 
     let result = file_servers_ready(&mut run, &cell());
 
-    let asked = |name: &&&str| **name == "fileserver's registration";
-    (result, run.names().iter().filter(asked).count())
+    (result, run.asked("fileserver's registration"))
 }
 
 #[test]
@@ -304,9 +331,7 @@ fn r28_r29_registration_asks_again_only_while_the_list_is_empty_or_the_question_
 fn r32_never_made_volume_must_be_refused_in_the_measured_words_and_status() {
     let answered = |absent: Ran| {
         let mut run = FakeRun::strict();
-        run.script("create volume", measured(90));
-        run.script("database's answer for the volume", measured(91));
-        run.script("fileserver's answer for the volume", measured(92));
+        script_made_volume(&mut run);
         run.script("a volume never made", absent);
         right_answers(&mut run, &cell(), MADE, ABSENT)
     };
@@ -330,7 +355,7 @@ fn r32_never_made_volume_must_be_refused_in_the_measured_words_and_status() {
             ..ok(b"")
         },
         ok(b""),
-        ok(text(91).replace(MADE, ABSENT).as_bytes()),
+        changed(91, MADE, ABSENT),
     ];
     for wrong in wrong {
         let shown = format!("{wrong:?}");

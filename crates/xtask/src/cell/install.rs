@@ -635,7 +635,7 @@ pub(crate) fn install(
     host: BootId,
     owned: &mut Owned,
 ) -> Result<String, Failure> {
-    let pins: Vec<&PackagePin> = def.packages.iter().filter(|pin| pin.arch == arch).collect();
+    let pins: Vec<&PackagePin> = def.packages_for(arch).collect();
     let (container, index) = prepare_owned(run, def, arch, host, owned)?;
     let expected = sizes(&pins, &index).map_err(Failure::Install)?;
     let base = list_packages(run, "list base packages", &container)?;

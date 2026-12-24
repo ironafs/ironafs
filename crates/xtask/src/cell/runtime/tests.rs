@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -18,13 +18,16 @@ use std::time::Duration;
 use super::collect;
 use super::{
     Countdown, EngineRun, OUTPUT_LIMIT, Ran, Run, Step, TICK, after_kill, check_engine,
-    checked_output, next_wait, read_capped, require_success, run_bytes, run_step, with_input,
-    within_limit,
+    checked_output, engine_client, next_wait, read_capped, require_success, run_bytes, run_step,
+    with_input, within_limit,
 };
 use crate::cell::Failure;
 use crate::cell::definition::{Definition, parse};
 use crate::cell::machine::tests::ENTERING;
-use crate::cell::state::RunDir;
+#[cfg(all(unix, target_pointer_width = "64"))]
+use crate::cell::record::HostRun;
+use crate::cell::state::{Object, RunDir, State};
+use crate::files::tests::Faults;
 
 /// A [`Run`] that records every step and replays scripted results by step
 /// name, in order. A step with no scripted result left is answered by its
@@ -77,6 +80,17 @@ impl FakeRun {
         }
     }
 
+    /// Queues, for the next step called `name`, exit code 1 with `detail` as
+    /// its error output, and returns the failure that makes.
+    pub(in crate::cell) fn script_failure(&mut self, name: &'static str, detail: &str) -> Failure {
+        self.script(name, failed(1, format!("{detail}\n").as_bytes()));
+        Failure::Step {
+            name,
+            code: Some(1),
+            detail: detail.to_owned(),
+        }
+    }
+
     /// Has the time limit end at the next step called `name`, as a hanging
     /// engine makes it.
     pub(in crate::cell) fn stall(&mut self, name: &'static str) {
@@ -103,7 +117,12 @@ impl FakeRun {
 
     /// The names of the steps run, in order.
     pub(in crate::cell) fn names(&self) -> Vec<&'static str> {
-        self.steps.iter().map(|step| step.name).collect()
+        names(&self.steps)
+    }
+
+    /// How many steps called `name` ran.
+    pub(in crate::cell) fn asked(&self, name: &str) -> usize {
+        self.steps.iter().filter(|step| step.name == name).count()
     }
 
     /// The first step called `name` that ran.
@@ -135,11 +154,11 @@ impl FakeRun {
     /// The arguments of each teardown step that ran, in order: the steps
     /// [`TEARDOWN_STEPS`] names.
     pub(in crate::cell) fn removals(&self) -> Vec<Vec<OsString>> {
-        self.steps
-            .iter()
-            .filter(|step| TEARDOWN_STEPS.contains(&step.name))
-            .map(|step| step.args.clone())
-            .collect()
+        args(
+            self.steps
+                .iter()
+                .filter(|step| TEARDOWN_STEPS.contains(&step.name)),
+        )
     }
 
     /// The names of scripted results no step has taken yet.
@@ -189,14 +208,38 @@ impl Run for FakeRun {
 /// removes.
 const TEARDOWN_STEPS: [&str; 3] = ["remove container", "remove network", "remove image"];
 
+/// The names of `steps`, in order.
+pub(in crate::cell) fn names(steps: &[Step]) -> Vec<&'static str> {
+    steps.iter().map(|step| step.name).collect()
+}
+
 /// The arguments of each of `steps`, in order.
-pub(in crate::cell) fn args(steps: &[Step]) -> Vec<Vec<OsString>> {
-    steps.iter().map(|step| step.args.clone()).collect()
+pub(in crate::cell) fn args<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Vec<Vec<OsString>> {
+    steps.into_iter().map(|step| step.args.clone()).collect()
+}
+
+/// Scripts the teardown of two builders and the two base images pulled for
+/// them.
+pub(in crate::cell) fn script_full_teardown(run: &mut FakeRun) {
+    run.script_ok(&[
+        "remove container",
+        "remove container",
+        "remove image",
+        "remove image",
+    ]);
 }
 
 /// `args` as a step's arguments.
 pub(in crate::cell) fn os(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
+}
+
+/// The arguments with which `command` runs in `container`, where `timeout`
+/// signals it to end after 20 seconds and kills it if it still runs 5
+/// seconds later.
+pub(in crate::cell) fn within(container: &str, command: &[&str]) -> Vec<OsString> {
+    let limited = ["exec", container, "timeout", "-k", "5", "20"];
+    os(&[&limited, command].concat())
 }
 
 /// A [`FakeRun`] a test can still read after handing it to code that
@@ -252,6 +295,16 @@ pub(in crate::cell) fn failed(code: i32, stderr: &[u8]) -> Ran {
     }
 }
 
+/// What a run returns that ended with `failure` and whose clean-up then
+/// failed with `teardown`, written out here rather than made with the
+/// function under test.
+pub(in crate::cell) fn both(failure: Failure, teardown: Failure) -> Failure {
+    Failure::AndTeardown {
+        failure: Box::new(failure),
+        teardown: Box::new(teardown),
+    }
+}
+
 /// The committed pin file's text, the one compile-time read of it the
 /// cell's tests share.
 pub(in crate::cell) fn committed() -> String {
@@ -277,14 +330,46 @@ pub(in crate::cell) fn without_lines(text: &str, prefix: &str) -> String {
         .fold(String::new(), |kept, line| kept + line + "\n")
 }
 
-/// A run directory `r1`, marked the latest run as `cell pin` marks its own,
-/// under a fresh target directory for one test: the
-/// scratch directory is `cell-<subject>-<name>`, so each test module's runs
-/// keep their own. The target directory is returned first.
+/// A run directory `r1` under `target`, marked the latest run as `cell pin`
+/// marks its own.
+pub(in crate::cell) fn marked_dir(target: &Path) -> RunDir {
+    let dir = RunDir::create(target, "r1".to_owned()).unwrap();
+    dir.mark_latest().unwrap();
+    dir
+}
+
+/// Makes the directory for keys in the run directory `dir`.
+pub(in crate::cell) fn add_keys(dir: &RunDir) {
+    fs::create_dir(dir.root.join("keys")).unwrap();
+}
+
+/// Writes a key file into the directory for keys in the run directory `dir`.
+pub(in crate::cell) fn add_key_file(dir: &RunDir) {
+    fs::write(dir.root.join("keys").join("rxkad.keytab"), b"key").unwrap();
+}
+
+/// The record in `dir` of the container `container` and the pulled image
+/// `image`, made through `faults` as its first two writes.
+pub(in crate::cell) fn prior_state(
+    dir: &RunDir,
+    faults: &Faults,
+    container: &str,
+    image: &str,
+) -> State<Faults> {
+    let mut state = State::with_staging(faults.clone());
+    state
+        .record(dir, Object::Container(container.to_owned()))
+        .unwrap();
+    state.record(dir, Object::Pulled(image.to_owned())).unwrap();
+    state
+}
+
+/// [`marked_dir`] under a fresh target directory for one test: the scratch
+/// directory is `cell-<subject>-<name>`, so each test module's runs keep
+/// their own. The target directory is returned first.
 pub(in crate::cell) fn run_dir(subject: &str, name: &str) -> (PathBuf, RunDir) {
     let target = crate::fixture::test_dir(&format!("cell-{subject}-{name}")).unwrap();
-    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
-    dir.mark_latest().unwrap();
+    let dir = marked_dir(&target);
     (target, dir)
 }
 
@@ -344,19 +429,26 @@ fn check_engine_docker_absent_reports_not_found() {
     assert_eq!(check_engine(|_| false, |name| name == "docker"), Ok(()));
 }
 
+/// The variables that check 4 of the test cell specification lists.
+pub(in crate::cell) const SPECIFIED_VARIABLES: [&str; 6] = [
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+    "IRONAFS_CELL_ENGINE",
+];
+
+/// For the refusals that come before the engine is looked for.
+pub(in crate::cell) fn never_looked_for(_: &str) -> bool {
+    panic!("looked for an engine")
+}
+
 #[test]
 fn check_engine_names_every_variable_set() {
-    // The names as the test cell specification's check 4 lists them.
     assert_eq!(
-        check_engine(|_| true, |_| panic!("looked for an engine")),
-        Err(Failure::EngineVariables(vec![
-            "DOCKER_HOST",
-            "DOCKER_CONTEXT",
-            "DOCKER_CONFIG",
-            "DOCKER_TLS_VERIFY",
-            "DOCKER_CERT_PATH",
-            "IRONAFS_CELL_ENGINE",
-        ]))
+        check_engine(|_| true, never_looked_for),
+        Err(Failure::EngineVariables(SPECIFIED_VARIABLES.to_vec()))
     );
 }
 
@@ -596,13 +688,15 @@ const LONG: Duration = Duration::from_secs(600);
 /// collects it for a step whose output limit is 16 bytes.
 #[cfg(unix)]
 fn collect_sh(script: &str) -> Result<Ran, Failure> {
-    collect_sh_within(LONG, script, std::process::Stdio::null())
+    let stdin = std::process::Stdio::null();
+    collect_sh_within(|| Countdown::new(LONG).unwrap(), script, stdin)
 }
 
-/// [`collect_sh`] within `limit`, with `stdin` as the script's input.
+/// [`collect_sh`] until the countdown is over that `start` returns once the
+/// script's process runs, with `stdin` as the script's input.
 #[cfg(unix)]
 fn collect_sh_within(
-    limit: Duration,
+    start: impl FnOnce() -> Countdown,
     script: &str,
     stdin: std::process::Stdio,
 ) -> Result<Ran, Failure> {
@@ -617,7 +711,7 @@ fn collect_sh_within(
         limit: 16,
         ..Step::new("print", ["exec"])
     };
-    collect(child, &step, &Countdown::new(limit))
+    collect(child, &engine_client(), &step, &start())
 }
 
 #[cfg(unix)]
@@ -654,19 +748,46 @@ fn collect_output_up_to_the_limit_on_both_streams_is_kept() {
 #[cfg(unix)]
 const SHORT: Duration = Duration::from_millis(100);
 
+/// Requires the process that runs `script`, which writes an empty line to
+/// its input, a socket, and then reads it to the end, to be ended at a
+/// deadline that starts to run only once that line is there.
 #[cfg(unix)]
-#[test]
-fn collect_hanging_engine_is_ended_at_the_deadline() {
-    // The process reads until the test closes `held`, which it never does.
+#[track_caller]
+fn ended_at_the_deadline(script: &str) {
+    let start = |held: &mut std::os::unix::net::UnixStream| {
+        std::io::Read::read_exact(held, &mut [0]).unwrap();
+        Countdown::new(SHORT).unwrap()
+    };
+    ended_with(&Failure::Deadline("print"), start, script);
+}
+
+/// Requires the step that runs `script`, which reads its input to the end,
+/// to fail with `expected` under the countdown that `start` returns, given
+/// the other end of that input, and its process to be ended.
+#[cfg(unix)]
+#[track_caller]
+fn ended_with(
+    expected: &Failure,
+    start: impl FnOnce(&mut std::os::unix::net::UnixStream) -> Countdown,
+    script: &str,
+) {
+    // The process reads until `held` is closed, which it is not while the
+    // process is waited for.
     let (mut held, input) = std::os::unix::net::UnixStream::pair().unwrap();
     let input = std::os::fd::OwnedFd::from(input);
 
-    let result = collect_sh_within(SHORT, "exec cat", input.into());
+    let result = collect_sh_within(|| start(&mut held), script, input.into());
 
-    assert_eq!(result, Err(Failure::Deadline("print")));
+    assert_eq!(result.as_ref(), Err(expected));
     // Only the process holds the other end: this read ends once the
     // process is gone, and never if it was left running.
     assert_eq!(std::io::Read::read(&mut held, &mut [0]).unwrap(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_hanging_engine_is_ended_at_the_deadline() {
+    ended_at_the_deadline("echo >&0; exec cat");
 }
 
 #[cfg(unix)]
@@ -675,7 +796,8 @@ fn collect_stops_waiting_for_a_process_that_keeps_the_output_open() {
     // The shell ends at once. What it leaves holds both streams until the
     // test ends its input.
     let (input, hold) = std::io::pipe().unwrap();
-    let result = collect_sh_within(SHORT, "exec 3<&0; read line <&3 & exit 0", input.into());
+    let script = "exec 3<&0; read line <&3 & exit 0";
+    let result = collect_sh_within(|| Countdown::new(SHORT).unwrap(), script, input.into());
 
     assert_eq!(result, Err(Failure::Deadline("print")));
     drop(hold);
@@ -683,10 +805,18 @@ fn collect_stops_waiting_for_a_process_that_keeps_the_output_open() {
 
 #[cfg(unix)]
 #[test]
+fn collect_process_that_closed_its_output_and_stays_is_ended_at_the_deadline() {
+    // Both streams are closed before the time starts to run, so it is spent
+    // in the wait for the process, unless this test itself stalls before that.
+    ended_at_the_deadline("exec >&- 2>&-; echo >&0; read line");
+}
+
+#[cfg(unix)]
+#[test]
 fn collect_waits_no_further_for_an_open_pipe_once_its_time_is_over() {
     // Only the error stream stays open, and it would end by itself.
     let result = collect_sh_within(
-        Duration::ZERO,
+        || Countdown::new(Duration::ZERO).unwrap(),
         "exec sleep 5 >&-",
         std::process::Stdio::null(),
     );
@@ -696,8 +826,70 @@ fn collect_waits_no_further_for_an_open_pipe_once_its_time_is_over() {
 
 #[test]
 fn next_wait_is_nothing_once_the_time_is_over() {
-    assert_eq!(next_wait(&Countdown::new(LONG)), TICK);
-    assert_eq!(next_wait(&Countdown::new(Duration::ZERO)), Duration::ZERO);
+    let wait = |limit| next_wait(&Countdown::new(limit).unwrap());
+    assert_eq!(wait(LONG), TICK);
+    assert_eq!(wait(Duration::ZERO), Duration::ZERO);
+}
+
+/// Runs the test `name` alone, in a process of its own that `configure`
+/// sets up, and requires it to have run and passed.
+#[track_caller]
+pub(in crate::cell) fn passes_alone(name: &str, configure: impl FnOnce(&mut crate::Command)) {
+    let mut child = crate::Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", name]);
+    configure(&mut child);
+    let ran = child.output().unwrap();
+
+    let shown = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{shown}");
+    assert!(shown.contains("1 passed"), "{shown}");
+}
+
+/// The test runs itself again as a process of its own, in which no thread
+/// can start: each would need a stack larger than the address space of a
+/// process.
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[test]
+fn refused_thread_fails_the_step_and_ends_its_process() {
+    const CHILD: &str = "IRONAFS_CELL_TEST_NO_THREADS";
+    if std::env::var_os(CHILD).is_none() {
+        let name = "cell::runtime::tests::refused_thread_fails_the_step_and_ends_its_process";
+        passes_alone(name, |child| {
+            child
+                .arg("--test-threads=1")
+                .env(CHILD, "1")
+                .env("RUST_MIN_STACK", (1_u64 << 60).to_string());
+        });
+        return;
+    }
+
+    let refused = std::thread::Builder::new().spawn(|| ()).unwrap_err();
+    // No step runs without its limit: the engine is not looked for.
+    let dir = crate::fixture::test_dir("cell-no-threads").unwrap();
+    let mut engine = EngineRun::new(&ENTERING, &dir, LONG).unwrap();
+    for _ in 0..2 {
+        let no_limit = Failure::Io {
+            operation: "start the steps' time limit",
+            path: "docker".into(),
+            error: refused.to_string(),
+        };
+        let step = Step::new("start builder", ["--version"]);
+        assert_eq!(engine.run(&step), Err(no_limit));
+        engine.allow(LONG);
+    }
+    fs::remove_dir_all(&dir).unwrap();
+
+    let unread = |operation, path: &str| Failure::Io {
+        operation,
+        path: path.into(),
+        error: format!("a thread for one of its pipes did not start: {refused}"),
+    };
+    let engine = unread("read the container engine's output", "docker");
+    ended_with(&engine, |_| Countdown::never(), "exec cat");
+    // A tool of the host's gets as far: it needs no thread for a limit.
+    let host = unread("read the host tool's output", "printf");
+    let step = Step::new("tool", ["printf", "1"]);
+    assert_eq!(HostRun.run(&step), Err(host));
 }
 
 #[test]
@@ -705,18 +897,24 @@ fn after_kill_reports_a_client_that_is_not_shown_to_have_ended() {
     let error = || std::io::Error::other("denied");
     let ended = || Ok(Some(std::process::ExitStatus::default()));
     let original = || Failure::Deadline("start builder");
-    let both = "the time limit expired at step start builder\nthen cleaning up failed: end the \
+    let both = "the time limit expired at step start builder\nthis also failed: end the \
                 engine client, which may still run, at docker: denied";
     for seen in [Ok(None), Err(std::io::Error::other("unknown"))] {
-        let failure = after_kill(original(), Err(error()), &seen);
+        let failure = after_kill(original(), &engine_client(), Err(error()), &seen);
         assert!(
             matches!(&failure, Failure::AndTeardown { failure, .. } if **failure == original())
         );
         assert_eq!(failure.to_string(), both);
     }
-    assert_eq!(after_kill(original(), Err(error()), &ended()), original());
+    assert_eq!(
+        after_kill(original(), &engine_client(), Err(error()), &ended()),
+        original()
+    );
     for seen in [Ok(None), ended()] {
-        assert_eq!(after_kill(original(), Ok(()), &seen), original());
+        assert_eq!(
+            after_kill(original(), &engine_client(), Ok(()), &seen),
+            original()
+        );
     }
 }
 
@@ -727,12 +925,13 @@ fn engine_run_starts_no_step_once_its_time_is_over() {
     let step = Step::new("start builder", ["--version"]);
 
     // No engine is looked for: a missing one would be reported.
-    assert!(engine.countdown.over());
+    let over = |engine: &EngineRun| engine.countdown.as_ref().unwrap().over();
+    assert!(over(&engine));
     assert_eq!(engine.run(&step), Err(Failure::Deadline("start builder")));
     engine.allow(LONG);
-    assert!(!engine.countdown.over());
+    assert!(!over(&engine));
     engine.allow(Duration::ZERO);
-    assert!(engine.countdown.over());
+    assert!(over(&engine));
     assert_eq!(engine.run(&step), Err(Failure::Deadline("start builder")));
     fs::remove_dir_all(&dir).unwrap();
 }

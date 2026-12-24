@@ -16,7 +16,7 @@ use std::net::Ipv4Addr;
 
 use super::Failure;
 use super::owned::Owned;
-use super::runtime::{Run, Step, checked_output};
+use super::runtime::{Run, Step, checked_output, one_line};
 
 #[cfg(test)]
 mod tests;
@@ -69,9 +69,9 @@ pub(crate) struct Cell {
     pub(crate) client: String,
 }
 
-/// The step `name`: `command` in `container`, where it is ended after 20
-/// seconds. That limit is beside the run's own, which ends only the engine
-/// client.
+/// The step `name`: `command` in `container`, where `timeout` signals it to
+/// end after 20 seconds and kills it if it still runs 5 seconds later. That
+/// limit is beside the run's own, which ends only the engine client.
 pub(crate) fn within<const N: usize>(
     name: &'static str,
     container: &str,
@@ -105,18 +105,16 @@ pub(crate) fn silent(run: &mut impl Run, step: &Step) -> Result<(), Failure> {
 ///
 /// # Errors
 ///
-/// As [`checked_output`], and [`Failure::UnexpectedOutput`] for anything
+/// As [`one_line`], and [`Failure::UnexpectedOutput`] for anything
 /// but one IPv4 address: an empty one never becomes an expected value.
 fn address(run: &mut impl Run, step: &'static str, container: &str) -> Result<Ipv4Addr, Failure> {
     let inspect = Step {
         limit: ANSWER_LIMIT,
         ..Step::new(step, ["inspect", "-f", ADDRESS_FORMAT, container])
     };
-    let shown = checked_output(run, &inspect)?;
-    shown
-        .strip_suffix('\n')
-        .and_then(|address| address.parse().ok())
-        .ok_or(Failure::UnexpectedOutput { step, line: 1 })
+    one_line(run, &inspect)?
+        .parse()
+        .map_err(|_| Failure::UnexpectedOutput { step, line: 1 })
 }
 
 /// Creates the private network and the three containers on it, all from
@@ -188,6 +186,27 @@ fn start_bosserver(run: &mut impl Run, step: &'static str, container: &str) -> R
     silent(run, &Step::new(step, start))
 }
 
+/// Has the `bosserver` in `container`, at `address`, create and start the
+/// instance `instance` of the type `kind`, which runs `programs`, with the
+/// step `step` (steps 72, 73 and 81).
+fn create_instance(
+    run: &mut impl Run,
+    step: &'static str,
+    cell: &Cell,
+    (container, address): (&str, Ipv4Addr),
+    [instance, kind]: [&str; 2],
+    programs: &[&str],
+) -> Result<(), Failure> {
+    let address = address.to_string();
+    let create = ["/usr/bin/bos", "create", "-server", &address];
+    let mut create = within(step, container, create);
+    let instance = ["-instance", instance, "-type", kind, "-cmd"];
+    let options = ["-cell", &cell.name, "-noauth"];
+    let rest = [&instance[..], programs, &options].concat();
+    create.args.extend(rest.into_iter().map(Into::into));
+    silent(run, &create)
+}
+
 /// Starts the database servers (steps 71 to 73). They are not ready when
 /// this returns ([`databases_ready`](super::probe::databases_ready)).
 ///
@@ -200,22 +219,14 @@ pub(crate) fn start_databases(run: &mut impl Run, cell: &Cell) -> Result<(), Fai
         ("create ptserver", "ptserver", "/usr/lib/openafs/ptserver"),
         ("create vlserver", "vlserver", "/usr/lib/openafs/vlserver"),
     ] {
-        let create = [
-            "/usr/bin/bos",
-            "create",
-            "-server",
-            &cell.database_address.to_string(),
-            "-instance",
-            instance,
-            "-type",
-            "simple",
-            "-cmd",
-            program,
-            "-cell",
-            &cell.name,
-            "-noauth",
-        ];
-        silent(run, &within(step, &cell.database, create))?;
+        create_instance(
+            run,
+            step,
+            cell,
+            (&cell.database, cell.database_address),
+            [instance, "simple"],
+            &[program],
+        )?;
     }
     Ok(())
 }
@@ -230,22 +241,16 @@ pub(crate) fn start_file_servers(run: &mut impl Run, cell: &Cell) -> Result<(), 
     let partition = ["sh", "-c", PARTITION];
     silent(run, &within("prepare partition", &cell.file, partition))?;
     start_bosserver(run, "start the file servers' bosserver", &cell.file)?;
-    let create = [
-        "/usr/bin/bos",
-        "create",
-        "-server",
-        &cell.file_address.to_string(),
-        "-instance",
-        "fs",
-        "-type",
-        "fs",
-        "-cmd",
-        "/usr/lib/openafs/fileserver",
-        "/usr/lib/openafs/volserver",
-        "/usr/lib/openafs/salvager",
-        "-cell",
-        &cell.name,
-        "-noauth",
-    ];
-    silent(run, &within("create fileserver", &cell.file, create))
+    create_instance(
+        run,
+        "create fileserver",
+        cell,
+        (&cell.file, cell.file_address),
+        ["fs", "fs"],
+        &[
+            "/usr/lib/openafs/fileserver",
+            "/usr/lib/openafs/volserver",
+            "/usr/lib/openafs/salvager",
+        ],
+    )
 }

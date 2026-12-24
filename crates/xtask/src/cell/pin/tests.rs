@@ -14,13 +14,13 @@ use super::{
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
     AMD64_PACKAGES, amd64_index, base_image, fixture_definition, md5_of, packages,
-    script_cold_start, script_synthetic_trust, script_trust, trust_results,
+    script_cold_start, script_synthetic_trust, script_trust, script_trust_on, trust_results,
 };
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin, hex_bytes, parse};
 use crate::cell::index::parse_packages;
 use crate::cell::index::tests::any_digest;
 use crate::cell::install::PACKAGE_LIMIT;
-use crate::cell::machine::tests::boot;
+use crate::cell::machine::tests::{BOOT, boot};
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{
     FakeRun, failed, no_such_image, ok, os, run_dir, short_pins, without_lines,
@@ -67,9 +67,20 @@ pub(in crate::cell) fn script_pin(
     amd64: Ran,
     arm64: Ran,
 ) {
+    script_pin_on(run, definition, BOOT, amd64, arm64);
+}
+
+/// [`script_pin`] for builders that report the boot id `boot`.
+pub(in crate::cell) fn script_pin_on(
+    run: &mut FakeRun,
+    definition: &Definition,
+    boot: &str,
+    amd64: Ran,
+    arm64: Ran,
+) {
     for (arch, printed) in [(Arch::Amd64, amd64), (Arch::Arm64, arm64)] {
         script_cold_start(run);
-        script_trust(run, definition, arch);
+        script_trust_on(run, definition, arch, boot);
         run.script("apt-get print uris", printed);
     }
 }

@@ -19,17 +19,18 @@ use super::{
     parse_measured, prepare, sources,
 };
 use crate::cell::Failure;
-use crate::cell::ca::CaError;
+use crate::cell::ca::{self, CaError};
 use crate::cell::definition::{Arch, Definition, Digest, parse};
 use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
 use crate::cell::machine::tests::{BOOT, boot};
 use crate::cell::owned::{self, tests::created};
 use crate::cell::runtime::tests::{
-    FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir, short_pins,
+    FakeRun, add_key_file, add_keys, committed_definition, failed, names, no_such_image, ok, os,
+    prior_state, run_dir, script_full_teardown, short_pins,
 };
 use crate::cell::runtime::{Ran, Step};
-use crate::cell::state::{Object, RunDir, State, Unknown, down, teardown};
+use crate::cell::state::{RunDir, State, Unknown, down, teardown};
 use crate::files::tests::{Call, Fault, Faults};
 
 /// The steps [`prepare`] runs once the builder has started, in order.
@@ -49,6 +50,17 @@ pub(in crate::cell) const TRUST_STEPS: [&str; 15] = [
     "measure release",
     "read index",
     "measure index",
+];
+
+/// The options that give apt the run-local bundle, for the snapshot's host
+/// only, with peer and host verification on.
+pub(in crate::cell) const APT_OPTIONS: [&str; 6] = [
+    "-o",
+    "Acquire::https::snapshot.debian.org::CaInfo=/run/ironafs-cell-trust/ca.pem",
+    "-o",
+    "Acquire::https::snapshot.debian.org::Verify-Peer=true",
+    "-o",
+    "Acquire::https::snapshot.debian.org::Verify-Host=true",
 ];
 
 /// Part of the pinned image's `apt-config dump`, as it prints it.
@@ -223,9 +235,14 @@ fn member_lines(members: &[String]) -> String {
 /// measurements are not scripted: [`script_trust`] measures what the
 /// steps are given.
 pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'static str, Ran)> {
+    trust_results_on(def, arch, BOOT)
+}
+
+/// [`trust_results`] for a builder that reports the boot id `boot`.
+fn trust_results_on(def: &Definition, arch: Arch, boot: &str) -> Vec<(&'static str, Ran)> {
     let members = member_lines(&def.ca.members);
     vec![
-        ("builder's boot id", ok(BOOT.as_bytes())),
+        ("builder's boot id", ok(boot.as_bytes())),
         ("write sources", ok(b"")),
         ("list sources", ok(b"cell.sources\n")),
         ("apt-config dump", ok(DUMP.as_bytes())),
@@ -288,7 +305,17 @@ fn script_results(run: &mut FakeRun, results: Vec<(&'static str, Ran)>) {
 /// Scripts a clean run of [`prepare`]'s steps once the builder has
 /// started, against the fixture snapshot for `arch`.
 pub(in crate::cell) fn script_trust(run: &mut FakeRun, def: &Definition, arch: Arch) {
-    script_results(run, trust_results(def, arch));
+    script_trust_on(run, def, arch, BOOT);
+}
+
+/// [`script_trust`] for a builder that reports the boot id `boot`.
+pub(in crate::cell) fn script_trust_on(
+    run: &mut FakeRun,
+    def: &Definition,
+    arch: Arch,
+    boot: &str,
+) {
+    script_results(run, trust_results_on(def, arch, boot));
 }
 
 /// A digest the synthetic release lists for a synthetic index.
@@ -416,8 +443,8 @@ fn present() -> Ran {
 /// A run directory under a fresh target, holding a key file.
 fn keyed_run_dir(name: &str) -> (PathBuf, RunDir) {
     let (target, dir) = run_dir("archive", name);
-    fs::create_dir(dir.root.join("keys")).unwrap();
-    fs::write(dir.root.join("keys").join("rxkad.keytab"), b"key").unwrap();
+    add_keys(&dir);
+    add_key_file(&dir);
     (target, dir)
 }
 
@@ -710,22 +737,12 @@ fn failed_base_removal_is_reported_after_the_rest_and_retried() {
     script_cold_start(&mut run);
     script_committed_trust(&mut run);
     run.script("remove container", ok(b""));
-    run.script(
-        "remove image",
-        failed(1, b"Error: image is in use by a container\n"),
-    );
+    let kept = run.script_failure("remove image", "Error: image is in use by a container");
 
     let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
 
     assert_eq!(prepared, Ok(()));
-    assert_eq!(
-        torn_down,
-        Err(Failure::Teardown(vec![Failure::Step {
-            name: "remove image",
-            code: Some(1),
-            detail: "Error: image is in use by a container".to_owned(),
-        }]))
-    );
+    assert_eq!(torn_down, Err(Failure::Teardown(vec![kept])));
     assert_eq!(
         run.removals(),
         [os(&["rm", "-f", BUILDER]), os(&["rmi", BASE])]
@@ -830,10 +847,11 @@ fn prepare_with(name: &str, results: Vec<(&'static str, Ran)>) -> (FakeRun, Resu
     (run, prepared)
 }
 
-/// The steps run after `last`, which must have run.
+/// Requires the last of `steps` to be the one called `last`.
 #[track_caller]
-pub(in crate::cell) fn stopped_after(run: &FakeRun, last: &str) {
-    assert_eq!(run.names().last(), Some(&last), "{:?}", run.names());
+pub(in crate::cell) fn stopped_after(steps: &[Step], last: &str) {
+    let names = names(steps);
+    assert_eq!(names.last(), Some(&last), "{names:?}");
 }
 
 #[test]
@@ -989,7 +1007,7 @@ fn prepare_with_another_source_stops_before_any_fetch() {
             "extra.sources".to_owned()
         ]))
     );
-    stopped_after(&run, "list sources");
+    stopped_after(&run.steps, "list sources");
 }
 
 #[test]
@@ -1148,7 +1166,7 @@ fn prepare_config_probe_printing_on_stderr_stops_before_any_fetch() {
                 .to_owned()
         })
     );
-    stopped_after(&run, "apt-config dump");
+    stopped_after(&run.steps, "apt-config dump");
 }
 
 #[test]
@@ -1183,7 +1201,7 @@ fn prepare_with_weakened_apt_config_stops_before_any_fetch() {
         prepared,
         Err(Failure::AptConfig("Acquire::https::Verify-Peer".to_owned()))
     );
-    stopped_after(&run, "apt-config dump");
+    stopped_after(&run.steps, "apt-config dump");
 }
 
 #[test]
@@ -1201,7 +1219,7 @@ fn prepare_unreadable_apt_config_names_the_dump_step() {
             line: DUMP.lines().count() + 1,
         })
     );
-    stopped_after(&run, "apt-config dump");
+    stopped_after(&run.steps, "apt-config dump");
 }
 
 #[test]
@@ -1212,10 +1230,15 @@ fn prepare_fetches_the_pinned_ca_package_without_trusting_the_transport() {
     );
 
     assert_eq!(prepared, Ok(()));
-    let fetch = run.step("fetch ca package");
     assert_eq!(
-        fetch.args[fetch.args.len() - 4..],
+        run.step("fetch ca package").args,
         os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            ca::FETCH,
+            "sh",
             "snapshot.debian.org",
             "https://snapshot.debian.org/archive/debian/20261120T023438Z/pool/main/c/\
              ca-certificates/ca-certificates_20250419_all.deb",
@@ -1268,7 +1291,7 @@ fn prepare_staged_ca_download_holding_another_file_is_refused() {
             files: vec!["ca.deb".to_owned(), ".planted".to_owned()]
         }))
     );
-    stopped_after(&run, "measure ca package");
+    stopped_after(&run.steps, "measure ca package");
 }
 
 #[test]
@@ -1322,7 +1345,7 @@ fn prepare_ca_download_holding_a_link_or_special_file_is_refused_before_measurin
             "/var/cache/ironafs-cell-ca/ca.deb".to_owned()
         ]))
     );
-    stopped_after(&run, "stage ca package");
+    stopped_after(&run.steps, "stage ca package");
 }
 
 #[test]
@@ -1356,7 +1379,7 @@ fn prepare_ca_fetch_warning_is_refused() {
             line: "W: Download is performed unsandboxed as root".to_owned()
         })
     );
-    stopped_after(&run, "fetch ca package");
+    stopped_after(&run.steps, "fetch ca package");
 }
 
 #[test]
@@ -1380,7 +1403,7 @@ fn prepare_ca_package_other_than_pinned_is_refused_before_extraction() {
                 found: (size, sha256),
             }))
         );
-        stopped_after(&run, "measure ca package");
+        stopped_after(&run.steps, "measure ca package");
     }
 }
 
@@ -1401,7 +1424,7 @@ fn prepare_ca_members_other_than_pinned_are_refused_before_the_bundle() {
             extra: vec!["mozilla/Planted_Root.crt".to_owned()],
         }))
     );
-    stopped_after(&run, "list ca members");
+    stopped_after(&run.steps, "list ca members");
 }
 
 #[test]
@@ -1412,9 +1435,25 @@ fn prepare_builds_the_bundle_from_the_pinned_members_in_order() {
         trust_results(&fixture_definition(), Arch::Amd64),
     );
 
-    let build = run.step("build ca bundle");
-    let members: Vec<OsString> = definition.ca.members.iter().map(OsString::from).collect();
-    assert_eq!(build.args[build.args.len() - members.len()..], members);
+    assert_eq!(
+        run.step("list ca members").args,
+        os(&["exec", BUILDER, "sh", "-c", ca::LIST])
+    );
+    let mut build = os(&["exec", BUILDER, "sh", "-c", ca::BUILD, "sh"]);
+    build.extend(definition.ca.members.iter().map(OsString::from));
+    assert_eq!(run.step("build ca bundle").args, build);
+    assert_eq!(
+        run.step("measure ca bundle").args,
+        os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            super::MEASURE,
+            "sh",
+            "/run/ironafs-cell-trust/ca.pem",
+        ])
+    );
 }
 
 #[test]
@@ -1436,7 +1475,7 @@ fn prepare_bundle_with_other_digest_is_refused_before_the_update() {
             found: Digest([7; 32]),
         }))
     );
-    stopped_after(&run, "measure ca bundle");
+    stopped_after(&run.steps, "measure ca bundle");
 }
 
 #[test]
@@ -1447,22 +1486,10 @@ fn prepare_gives_the_bundle_to_apt_for_the_snapshot_host_only() {
     );
 
     let update = run.step("apt-get update");
+    let limited = ["exec", BUILDER, "prlimit", "--fsize=268435456", "apt-get"];
     assert_eq!(
         update.args,
-        os(&[
-            "exec",
-            BUILDER,
-            "prlimit",
-            "--fsize=268435456",
-            "apt-get",
-            "-o",
-            "Acquire::https::snapshot.debian.org::CaInfo=/run/ironafs-cell-trust/ca.pem",
-            "-o",
-            "Acquire::https::snapshot.debian.org::Verify-Peer=true",
-            "-o",
-            "Acquire::https::snapshot.debian.org::Verify-Host=true",
-            "update",
-        ])
+        os(&[&limited[..], &APT_OPTIONS, &["update"]].concat())
     );
 }
 
@@ -1523,19 +1550,17 @@ fn prepare_release_without_a_signer_is_refused_before_reading_it() {
     let (run, prepared) = prepare_with("no-signer", trust_with("verify release", ok(RELEASE_TEXT)));
 
     assert_eq!(prepared, Err(Failure::Index(IndexError::NoSigner)));
-    stopped_after(&run, "verify release");
+    stopped_after(&run.steps, "verify release");
 }
 
 #[test]
 fn prepare_release_with_a_diagnostic_beside_its_signers_is_refused() {
-    let ran = Ran {
-        stderr: [SIGNERS, b"warning: weak hash\n"].concat(),
-        ..ok(RELEASE_TEXT)
-    };
+    let mut ran = verified(RELEASE_TEXT);
+    ran.stderr.extend(b"warning: weak hash\n");
     let (run, prepared) = prepare_with("signer-noise", trust_with("verify release", ran));
 
     assert_eq!(prepared, Err(Failure::Index(IndexError::NoSigner)));
-    stopped_after(&run, "verify release");
+    stopped_after(&run.steps, "verify release");
 }
 
 #[test]
@@ -1556,7 +1581,7 @@ fn prepare_release_sqv_refuses_is_a_failed_step() {
             detail: "Error: No acceptable signatures found".to_owned(),
         })
     );
-    stopped_after(&run, "verify release");
+    stopped_after(&run.steps, "verify release");
 }
 
 #[test]
@@ -1585,20 +1610,28 @@ fn prepare_reads_the_release_sqv_verified_and_the_index_once() {
     assert_eq!(verify.limit, super::RELEASE_LIMIT);
     // What is measured is the output of the verifying step and of the one
     // read of the index, byte for byte.
-    assert_eq!(
-        run.step("measure release").stdin.as_deref(),
-        Some(RELEASE_TEXT)
-    );
+    for (step, bytes) in [
+        ("measure release", RELEASE_TEXT),
+        ("measure index", AMD64_PACKAGES.as_bytes()),
+    ] {
+        let measure = run.step(step);
+        assert_eq!(measure.args, ["exec", "-i", BUILDER, "sha256sum"], "{step}");
+        assert_eq!(measure.stdin.as_deref(), Some(bytes), "{step}");
+    }
     let read = run.step("read index");
     assert_eq!(
-        read.args.last().unwrap(),
-        "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_main_binary-amd64_Packages"
+        read.args,
+        os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            super::READ_INDEX,
+            "sh",
+            "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_main_binary-amd64_Packages",
+        ])
     );
     assert_eq!(read.limit, AMD64_PACKAGES.len());
-    assert_eq!(
-        run.step("measure index").stdin.as_deref(),
-        Some(AMD64_PACKAGES.as_bytes())
-    );
 }
 
 #[test]
@@ -1634,7 +1667,7 @@ fn prepare_release_other_than_pinned_is_refused_before_it_is_read() {
             .unwrap(),
         }))
     );
-    stopped_after(&run, "measure release");
+    stopped_after(&run.steps, "measure release");
 }
 
 #[test]
@@ -1653,7 +1686,7 @@ fn prepare_release_changed_by_a_byte_is_refused() {
             found: Digest::parse_hex(UNKNOWN).unwrap(),
         }))
     );
-    stopped_after(&run, "measure release");
+    stopped_after(&run.steps, "measure release");
 }
 
 /// [`trust_with`] `release` verified and measured as the pinned release,
@@ -1681,7 +1714,7 @@ fn prepare_release_without_an_index_entry_is_refused() {
             count: 0
         }))
     );
-    stopped_after(&run, "measure release");
+    stopped_after(&run.steps, "measure release");
 }
 
 #[test]
@@ -1700,7 +1733,7 @@ fn prepare_signed_index_size_over_the_hard_limit_is_refused_before_reading() {
             limit: super::INDEX_LIMIT as u64,
         }))
     );
-    stopped_after(&run, "measure release");
+    stopped_after(&run.steps, "measure release");
 }
 
 #[test]
@@ -1743,7 +1776,7 @@ fn prepare_index_other_than_signed_is_refused_before_it_is_parsed() {
                 found,
             }))
         );
-        stopped_after(&run, "measure index");
+        stopped_after(&run.steps, "measure index");
     }
 }
 
@@ -1762,7 +1795,7 @@ fn prepare_index_longer_than_signed_is_stopped_at_its_size() {
             limit: AMD64_PACKAGES.len(),
         })
     );
-    stopped_after(&run, "read index");
+    stopped_after(&run.steps, "read index");
 }
 
 #[test]
@@ -2003,10 +2036,11 @@ fn accepted_dump(source: &mut Source) -> Vec<String> {
     shuffled(source, lines)
 }
 
-pub(in crate::cell) fn dump_text(lines: &[String]) -> String {
+/// The text of `lines`, each ended by a line end.
+pub(in crate::cell) fn dump_text(lines: impl IntoIterator<Item: AsRef<str>>) -> String {
     lines
-        .iter()
-        .fold(String::new(), |text, line| text + line + "\n")
+        .into_iter()
+        .fold(String::new(), |text, line| text + line.as_ref() + "\n")
 }
 
 /// Checks the property `name`: `parse` refuses a text of `good` lines, and
@@ -2194,7 +2228,7 @@ fn check_apt_config_any_text_gives_an_answer_not_a_panic() {
         .require_label("bytes added", 64)
         .check(
             |source| {
-                let mut text = dump_text(&accepted_dump(source)).into_bytes();
+                let mut text = dump_text(accepted_dump(source)).into_bytes();
                 let changes = source.usize_in(0..=4);
                 if changes > 0 {
                     source.mark_label("bytes changed");
@@ -2501,13 +2535,7 @@ fn prior_text() -> String {
 /// recorded through `faults` as its first two writes.
 fn prior_through(name: &str, faults: &Faults) -> (PathBuf, RunDir, State<Faults>) {
     let (target, dir) = keyed_run_dir(name);
-    let mut state = State::with_staging(faults.clone());
-    state
-        .record(&dir, Object::Container("earlier".to_owned()))
-        .unwrap();
-    state
-        .record(&dir, Object::Pulled(OTHER.to_owned()))
-        .unwrap();
+    let state = prior_state(&dir, faults, "earlier", OTHER);
     (target, dir, state)
 }
 
@@ -2630,73 +2658,35 @@ fn prepare_unpublished_container_record_starts_nothing_and_teardown_removes_the_
 }
 
 #[test]
-fn prepare_pull_record_makes_no_cleanup_call_after_publication_and_pulls() {
-    let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
-    let (target, dir, mut state) = prior_through("published-pull-cleanup", &faults);
-    let prior = prior_text();
-    let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
-    script_committed_trust(&mut run);
-    run.script_ok(&[
-        "remove container",
-        "remove container",
-        "remove image",
-        "remove image",
-    ]);
+fn prepare_records_make_no_cleanup_call_after_publication_and_go_on() {
+    // The third write records the pull, and the fourth the container.
+    for (nth, next) in [(3, "pull image"), (4, "start builder")] {
+        let faults = Faults::new().fail(nth, Fault::RemoveAfterRename);
+        let (target, dir, mut state) = prior_through("published-cleanup", &faults);
+        let prior = prior_text();
+        let mut run = FakeRun::strict();
+        script_cold_start(&mut run);
+        script_committed_trust(&mut run);
+        script_full_teardown(&mut run);
 
-    let prepared = prepare_after_prior(&mut run, &dir, &mut state);
-    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
+        let prepared = prepare_after_prior(&mut run, &dir, &mut state);
+        let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
 
-    // The pull's record was published after the prior records.
-    assert!(
-        saved.starts_with(&format!("{prior}pulled {BASE}\n")),
-        "{saved}"
-    );
-    assert_eq!(prepared, Ok(()));
-    assert!(run.names().contains(&"pull image"), "{:?}", run.names());
-    assert_eq!(
-        saved,
-        format!("{prior}pulled {BASE}\ncontainer {BUILDER}\n")
-    );
-    assert_eq!(faults.unused(), [(3, Fault::RemoveAfterRename)]);
-    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
-    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
-    assert_eq!(run.removals(), prior_and_builder_removals());
-    assert!(!dir.root.exists());
-    fs::remove_dir_all(&target).unwrap();
-}
-
-#[test]
-fn prepare_container_record_makes_no_cleanup_call_after_publication_and_starts() {
-    let faults = Faults::new().fail(4, Fault::RemoveAfterRename);
-    let (target, dir, mut state) = prior_through("published-container-cleanup", &faults);
-    let prior = prior_text();
-    let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
-    script_committed_trust(&mut run);
-    run.script_ok(&[
-        "remove container",
-        "remove container",
-        "remove image",
-        "remove image",
-    ]);
-
-    let prepared = prepare_after_prior(&mut run, &dir, &mut state);
-    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
-
-    // The container's record was published after the pull's.
-    assert_eq!(
-        saved,
-        format!("{prior}pulled {BASE}\ncontainer {BUILDER}\n")
-    );
-    assert_eq!(prepared, Ok(()));
-    assert!(run.names().contains(&"start builder"), "{:?}", run.names());
-    assert_eq!(faults.unused(), [(4, Fault::RemoveAfterRename)]);
-    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
-    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
-    assert_eq!(run.removals(), prior_and_builder_removals());
-    assert!(!dir.root.exists());
-    fs::remove_dir_all(&target).unwrap();
+        assert_eq!(prepared, Ok(()), "{next}");
+        assert!(run.names().contains(&next), "{:?}", run.names());
+        // The records were published after the prior ones, in order.
+        assert_eq!(
+            saved,
+            format!("{prior}pulled {BASE}\ncontainer {BUILDER}\n"),
+            "{next}"
+        );
+        assert_eq!(faults.unused(), [(nth, Fault::RemoveAfterRename)]);
+        assert!(faults.log().iter().all(|op| op.call != Call::Remove));
+        assert_eq!(teardown(&mut run, &dir, &state), Ok(()), "{next}");
+        assert_eq!(run.removals(), prior_and_builder_removals(), "{next}");
+        assert!(!dir.root.exists());
+        fs::remove_dir_all(&target).unwrap();
+    }
 }
 
 #[test]

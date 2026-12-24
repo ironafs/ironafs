@@ -118,12 +118,12 @@ Public SHA-256 digests:
 ## Machine facts of the test cell
 
 The [test cell specification](../../../specs/test-cell.md) rests its machine
-check on platform facts. Q1 to Q5 were measured once, on 2026-12-23
+check on platform facts. Q1 to Q5 were first measured on 2026-12-23
 (UTC), on two new virtual machines with no other use that were deleted
 afterwards: Ubuntu 24.04.5 x86_64, 2 CPUs, 4 GB of memory, Docker 29.1.3 and
 Podman 4.9.3 from Ubuntu's own packages. The second machine served only Q5.
 A script made the readings and wrote each result. It is not the program's own
-check, which has not run.
+check, which did not run then.
 
 [Entries](cell-machine-facts.txt). The complete record is kept privately; its
 SHA-256 is `95efa7782822f7d45fa60e7db7a0b5c615bca1976cffd1ce79665a46b7332bfb`.
@@ -152,11 +152,13 @@ values are the boot id and time that the script saved before the restart.
 Also seen: for a container without our label, the engine prints `<no value>`
 where the label's value would stand, not an empty text.
 
-**Not measured:** the one call that check 6 now makes (Q6), on any engine;
-what the engine answers about the id of an object that was removed (Q7); the
-program's own checks; `cell pin` and `cell smoke`; Docker's own packages; a
-Docker client on Podman's socket; a connection to a remote engine; arm64,
-Ubuntu 26.04 and hosted runners. The script expected an empty text for the
+**Not measured in this run:** the one call that check 6 now makes (Q6), on
+any engine; what the engine answers about the id of an object that was
+removed (Q7); the program's own checks; `cell pin` and `cell smoke`; a Docker
+client on Podman's socket; Docker's own packages; a connection to a remote
+engine; arm64, Ubuntu 26.04 and hosted runners. The second measurement, below,
+adds Q6, Q7, the Docker client on Podman's socket, and one run of `cell pin`
+with the program's own checks. The script expected an empty text for the
 unlabelled container, so it stopped after the three label readings, before
 the part that asks about removed objects. The later runs were not started,
 because the name that the code expected in Q4 was not there.
@@ -164,6 +166,98 @@ because the name that the code expected in Q4 was not there.
 Public SHA-256 digest:
 
     28e5a727dfb04371697afea13f5711e1a40d821d7b3f7aa90ed5e9d6e2e67b13  cell-machine-facts.txt
+
+### Second measurement
+
+Made later on the same day, after check 6 had changed, on two more new
+machines of the same kind with the same packages, deleted afterwards. The
+program was built at commit `c56ab950`, a branch that also holds `cell
+smoke`. `cell pin` and `cell smoke` share one machine check.
+[Entries](cell-machine-facts-2.txt). The complete record is kept privately;
+its SHA-256 is
+`77ccdd1c21dc3bd5ee4fe11ee2af4e1b3124eb82ea6a35d6a7d5c05b37827ff5`. Left out
+are the set-up and the checks of the two machines. The runs of `cell smoke`
+are in [their own section](#runs-of-cell-smoke).
+
+- **Q1:** the boot id changed over one restart, and the boot time was 153
+  seconds later. The script stops this answer if a file it had put under
+  `/run` is still there; the entries do not show that check.
+- **Q2, Q3:** the same results as before.
+- **Q6:** the exact call of check 6, on three paths.
+  - Ubuntu's Docker: exit 0, no error output, and `29.1.3 "Engine"`
+    and a newline, 16 bytes in all. Accepted.
+  - Podman's own client behind a command named `docker`: exit 125, after it
+    had printed the version and a blank. Refused.
+  - A Docker client on the socket of Podman's service: exit 0, no error
+    output, and `4.9.3 "Podman Engine"` and a newline. Refused, by the name
+    alone. This service also lists a component named exactly `Engine`, as its
+    fourth. So a check that looked for the name anywhere in the list would
+    have accepted it.
+- **Q7:** a container, a network and an image were each removed by id, then
+  asked for by id. The entries show what each removal printed, not its
+  command. Each lookup by id ended with exit 1, printed one newline, and wrote
+  `error: no such object: ` and the id to its error output. The names of the
+  removed container and network gave the same answer.
+- **`cell pin`** ran once, on the marked machine: exit 0. Its output has the
+  same SHA-256 as the committed pin file. The lists of containers, networks
+  and images were the same before and after. It took less than two minutes.
+
+The script judged the two Podman paths. The `exit 0` after Q7 is its own
+exit status, as the login that ran it reported. In these entries the program
+itself has met only Ubuntu's Docker. Of Q4, only the list of components from
+Podman behind a `docker` command was asked for again; Q5 was not asked again.
+The times of day were taken out before publication.
+
+**Not measured in either run:** a refusal by `cell pin` on a real machine;
+Docker's own packages; a connection to a remote engine; arm64, Ubuntu 26.04
+and hosted runners.
+
+Public SHA-256 digest:
+
+    d2de746ae6342656cc75780bff396cee104528118cb86ce3e1f6b04f0c7d4bf4  cell-machine-facts-2.txt
+
+## Runs of `cell smoke`
+
+Made right after the [second measurement](#second-measurement), on its first
+machine and with the same program, commit `c56ab950`. The complete record is
+the same one. [Entries](cell-smoke.txt): the clean run's own record is there
+whole; of the other runs, what they add. The machine was restarted, and marked
+again, before the run of two at once and before the killed run. Only the clean
+run was started through Cargo; the others started the built program itself.
+
+| Run | Result |
+|---|---|
+| On the machine without a mark | Refused, exit 1. No call to the engine. The lists of containers, networks and images did not change |
+| Clean run | Exit 0: `passed: every answer was right and everything made is gone`. The last lookup of a removed object ended 54.3 seconds after the record's first line, which follows the machine check. Only the pinned base image was left |
+| Two at once | While the first run was held at its first `exec` after it had made its network, the second was refused, exit 1, with no call to the engine. The first then passed, and left the same lists as before |
+| Killed (SIGKILL) while it was held after the fileserver's registration | Exit 137. Five containers, one network and one image that it had made were left: four containers running, the builder stopped. The names of the containers and the network all held the same run id; the image had no name. The first try of the lock, made after these lists, found it free. After a further pause of three seconds the lists were the same |
+
+In the clean run both databases were ready 4.6 seconds after their first
+server was started, and `vos listaddrs` showed the fileserver at the first
+try.
+
+**What was not as in ordinary use.** A wrapper stood in for the `docker`
+command, for the `cell pin` run above too. For each call it wrote down the
+calling process's id and the `docker` subcommand, and it passed calls on with
+their arguments unchanged. In these runs it also stepped in:
+
+- during the two refused runs it would have refused, and written down, any
+  call; there was none;
+- just before it passed on the commit, it took the machine's default route
+  away and checked that none was left, so the servers ran on a machine with
+  no default route;
+- it would have refused to make a network before that check had passed, or
+  one without `--internal`;
+- it held the first of the two runs at the point above, and the killed run at
+  the call that makes the volume. That call was never passed on.
+
+**Not measured:** the other refusals and failures of the specification's §10
+on a real machine; a run on a machine that keeps its default route; Docker's
+own packages; arm64, Ubuntu 26.04 and hosted runners.
+
+Public SHA-256 digest:
+
+    0e7c4a00271d718f41168995f53eb7c5442f214f1bd1a48f5ecb22441272c031  cell-smoke.txt
 
 ## Install isolation, measured earlier for #269
 
