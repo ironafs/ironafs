@@ -187,11 +187,13 @@ specification) gets an ADR of its own. Until that is accepted, such an open is
 refused, as the namespace specification's gate has it. Looking up a name,
 reading attributes and following a path do not need it.
 
-**Who is told why a request without a cell failed.** O16, points 1 and 3 tie
+**Who is told why a request on `/afs` itself failed.** O16, points 1 and 3 tie
 what a user is shown to a credential context, and O35, point 1 records the cause
-for one. A request that used no cell has none. O16 and O35 stand as they are, so
-only the administrator's projection shows such a record, until Q22 of the
-namespace specification is settled.
+for one. A request that concerns no cell, such as the opening of `/afs`, has
+none. O16 and O35 stand as they are, so only the administrator's projection shows
+such a record, until Q22 of the namespace specification is settled. A request
+that a cell's admission refuses concerns that cell, also when it used nothing of
+it: N6, point 4 stands, and its user is shown the cause.
 
 ### What it supersedes
 
@@ -218,8 +220,8 @@ In ADR 0004, part 1:
   this request stands in for the grant at each later check of the request, after
   a wait and before delivery, and the reader learns what the server answered to
   them. A look into the store, and joining a fetch, still need the grant. **C22,
-  points 5 to 7**, for the listing of the dynamic root only, by decision 2: what
-  it shows is the client's own, and no grant for it exists.
+  points 5 to 7**, for the dynamic root only, by decision 2: a listing of it and
+  a lookup in it show the client's own names, and no grant for them exists.
 - **C40, points 1 and 7**, by decisions 1 and 2: a caller capability is keyed by
   its binding and caller, and a handle on the dynamic root by binding, caller
   and node. Every other key stands.
@@ -269,10 +271,10 @@ cell of the directory; in L22, point 1, L28 and O48, point 4 two Windows logons
 have two contexts in each cell; in O12, points 1 and 5 and O16, points 1 and 3 a
 request sees the contexts of its own caller: on Linux and macOS the uid's, on
 Windows those of its own logon and not of another logon of the account. That is
-the user's projection. A request that used no cell concerns no context, so no
-user's projection shows its record (see "Not decided here").
-The administrator's projection of O12, point 5 and O16, point 1 still shows all.
-The capture of O7, point 5 stays limited to one context.
+the user's projection. No user's projection shows the record of a request that
+concerns no cell (see "Not decided here"). The administrator's projection of
+O12, point 5 and O16, point 1 still shows all. The capture of O7, point 5 stays
+limited to one context.
 
 ## Consequences
 
@@ -449,6 +451,7 @@ opens without a login are not decided here.
 | 3, fix round 2 | tree `4d7c6db2` | FAIL 0/4/5 | FAIL 0/1/3 |
 | 4, fix round 3 | tree `570f8b94` | FAIL 0/2/6 | FAIL 0/1/2 |
 | 5, fix round 4 | tree `e6bffbe9` | FAIL 0/3/5 | FAIL 0/1/3 |
+| 6, fix round 5 | tree `cb5b660f` | FAIL 0/1/3 | PASS 0/0/1 |
 
 GPT's first run of that round ended without a verdict: its provider's filter
 stopped it. The brief was put in plainer words and run again. All findings were
@@ -504,6 +507,13 @@ such a failure is shown to administrators only. The minor points: the pinned
 nodes' row of the contract, the tests 2 and 9, KA15, C22, point 5 for the listing
 of `/afs`, and O45's line in the Review of ADR 0004.
 
+**Fix round 6** was the one more. The major of round 6 was in Q22, which fix round
+5 had written: it spoke of every request refused before it used a cell, and so
+also of a missing login, whose cause N6, point 4 has shown to the user. Q22 is
+now of requests that concern no cell. The minor points: what Q22 needs for its
+answer, the dynamic root's charge in the contract's row on pinned nodes, a lookup
+in `/afs` beside the listing (C22), and the sweep's rows on `namespace.md` and N6.
+
 **Supersession sweep, 2026-12-24.** Searched in the whole repository: each
 changed point by its number, "server, volume, object, chunk", "no cache entry,
 no shared fetch", "answer a request made under a credential", "opener's
@@ -534,7 +544,9 @@ or a bot, so no process document changes.
 | `docs/specs/README.md`, the points each page implements | not changed here: it follows each page's own table, in that page's change |
 | the root `README.md`, on Windows logons | updated: a logon has contexts of its own, one for each cell |
 | `namespace.md`, its quotations in section 1 | annotated as a whole |
-| `namespace.md`, 5.6 to 5.8, 7, 8, 10.5 and 13 | not changed here: its gate refuses what this ADR allows, until its own change |
+| `namespace.md`, 5.6 to 5.8, 7, 8, 10.5 and the older questions of 13 | not changed here: its gate refuses what this ADR allows, until its own change |
+| the same, 13 | Q22 added |
+| ADR 0004: N6, point 4 | keeps its words: a refusal at a cell's admission concerns that cell |
 | `docs/research/`, the pages on per-account identities (2026-11-30 and 2026-12-03) | not changed: dated research that quotes ADR 0004 as it was |
 
 Rows are those of the namespace specification's 5.8. Row A8 and rows I4 and V8,
