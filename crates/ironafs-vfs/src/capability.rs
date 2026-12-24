@@ -49,6 +49,20 @@
 //! }
 //! ```
 //!
+//! ```compile_fail,E0616
+//! // Nor can it move a handle capability to another binding.
+//! fn rebind(cap: &mut ironafs_vfs::HandleCap) {
+//!     cap.binding = ironafs_vfs::BindingId(2);
+//! }
+//! ```
+//!
+//! ```
+//! // Reading a handle capability's binding compiles too.
+//! fn binding(cap: &ironafs_vfs::HandleCap) -> ironafs_vfs::BindingId {
+//!     cap.binding()
+//! }
+//! ```
+//!
 //! ```compile_fail,E0277
 //! // A handle capability does not implement `Clone`.
 //! fn keep(cap: &ironafs_vfs::HandleCap) -> ironafs_vfs::HandleCap {

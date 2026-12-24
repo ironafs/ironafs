@@ -5,7 +5,7 @@
 //! them, over random lists around both caps.
 
 use ironafs_test_support::{Property, Source};
-use ironafs_vfs::{Extension, Extensions};
+use ironafs_vfs::Extensions;
 
 /// What a list may hold, stated without the crate's code or its constants:
 /// 16 extensions, 4,096 payload bytes in all, each tag once.
@@ -38,9 +38,7 @@ fn list_holds_exactly_the_extensions_within_its_bounds() {
         for &(tag, length) in pushes {
             let mut wanted = held.clone();
             wanted.push((tag, length));
-            let accepted = Extension::new(tag, false, &vec![0; length])
-                .and_then(|extension| list.push(extension))
-                .is_ok();
+            let accepted = list.push(tag, false, &vec![0; length]).is_ok();
             assert_eq!(accepted, is_within_bounds(&wanted), "{wanted:?}");
             if accepted {
                 held = wanted;

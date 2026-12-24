@@ -7,6 +7,16 @@
 use super::{Effects, Entries, NodeId, PurgeFailed, Revision, Rights, Scope};
 use crate::{ContextId, Name};
 
+const DATA: Effects = Effects {
+    data: true,
+    ..Effects::NONE
+};
+
+const ATTRIBUTES: Effects = Effects {
+    attributes: true,
+    ..Effects::NONE
+};
+
 fn name(bytes: &[u8]) -> Name {
     Name::new(bytes).unwrap()
 }
@@ -27,16 +37,12 @@ fn rights(rights: Rights) -> Effects {
 
 #[test]
 fn merge_keeps_data_and_attributes_from_either_side() {
-    let mut slot = Effects {
-        data: true,
-        ..Effects::NONE
-    };
-    slot.merge(Effects {
-        attributes: true,
-        ..Effects::NONE
-    });
-    assert!(slot.data);
-    assert!(slot.attributes);
+    for (ours, theirs) in [(DATA, ATTRIBUTES), (ATTRIBUTES, DATA)] {
+        let mut slot = ours;
+        slot.merge(theirs);
+        assert!(slot.data);
+        assert!(slot.attributes);
+    }
 }
 
 #[test]
@@ -122,6 +128,51 @@ fn covers_is_true_for_a_wider_slot_and_false_for_a_narrower_one() {
     assert!(!narrow.covers(&wide));
     assert!(narrow.covers(&Effects::NONE));
     assert!(!Effects::NONE.covers(&narrow));
+}
+
+#[test]
+fn covers_needs_each_effect_asked_for() {
+    for asked in [
+        DATA,
+        ATTRIBUTES,
+        entries(Entries::Name(name(b"a"))),
+        entries(Entries::Rename {
+            from: name(b"a"),
+            to: name(b"b"),
+        }),
+        entries(Entries::All),
+        rights(Rights::Context(ContextId(1))),
+        rights(Rights::All),
+    ] {
+        assert!(!Effects::NONE.covers(&asked), "{asked:?}");
+        assert!(asked.covers(&Effects::NONE), "{asked:?}");
+        assert!(asked.covers(&asked), "{asked:?}");
+    }
+}
+
+#[test]
+fn covers_takes_all_contexts_as_wider_than_one_and_no_other_context() {
+    let one = rights(Rights::Context(ContextId(1)));
+    let other = rights(Rights::Context(ContextId(2)));
+    let all = rights(Rights::All);
+    assert!(!one.covers(&other));
+    assert!(!one.covers(&all));
+    assert!(all.covers(&one));
+}
+
+#[test]
+fn covers_takes_all_entries_as_wider_than_any_names() {
+    let all = entries(Entries::All);
+    for named in [
+        entries(Entries::Name(name(b"a"))),
+        entries(Entries::Rename {
+            from: name(b"a"),
+            to: name(b"b"),
+        }),
+    ] {
+        assert!(all.covers(&named), "{named:?}");
+        assert!(!named.covers(&all), "{named:?}");
+    }
 }
 
 #[test]

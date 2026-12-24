@@ -6,9 +6,10 @@
 //!
 //! The adapter contract uses the same shapes as control IPC, under its
 //! exact-version rule: it needs room to grow, not compatibility (N41,
-//! point 7). The list is bounded in count and in bytes, and each bound is
-//! checked before the bytes are copied, so a list received from a layer
-//! cannot be a memory attack (N41, "Why"; the contract specification, 5.2,
+//! point 7). The list is bounded in count and in bytes, and
+//! [`Extensions::push`], the only way to make an extension, checks every
+//! bound before it copies the bytes, so a list received from a layer cannot
+//! be a memory attack (N41, "Why"; the contract specification, 5.2,
 //! point 5). A receiver refuses a request whole if it holds an unknown
 //! critical extension ([`Extensions::first_unknown_critical`], N41, point 4),
 //! and names the unknown non-critical ones it ignored
@@ -35,24 +36,6 @@ pub struct Extension {
 }
 
 impl Extension {
-    /// An extension with `tag`, critical or not, holding a copy of `bytes`,
-    /// made only once their length is within the cap.
-    ///
-    /// # Errors
-    ///
-    /// [`ExtensionError::TooLarge`] if `bytes` is longer than
-    /// [`MAX_EXTENSION_BYTES`].
-    pub fn new(tag: u32, critical: bool, bytes: &[u8]) -> Result<Self, ExtensionError> {
-        if bytes.len() > MAX_EXTENSION_BYTES {
-            return Err(ExtensionError::TooLarge);
-        }
-        Ok(Self {
-            tag,
-            critical,
-            bytes: bytes.to_vec(),
-        })
-    }
-
     /// The extension's tag.
     #[must_use]
     pub const fn tag(&self) -> u32 {
@@ -90,29 +73,34 @@ impl Extensions {
         }
     }
 
-    /// Adds `extension` to the list.
+    /// Adds an extension with `tag`, critical or not, holding a copy of
+    /// `bytes`, made only once every check has passed.
     ///
     /// # Errors
     ///
-    /// [`ExtensionError::TooMany`] if the list already holds
+    /// The first of these that applies: [`ExtensionError::TooMany`] if the list already holds
     /// [`MAX_EXTENSIONS`]; [`ExtensionError::TooLarge`] if the payloads
     /// would pass [`MAX_EXTENSION_BYTES`] together;
     /// [`ExtensionError::Duplicate`] if the tag is already in the list.
     /// The list is unchanged on an error.
-    pub fn push(&mut self, extension: Extension) -> Result<(), ExtensionError> {
+    pub fn push(&mut self, tag: u32, critical: bool, bytes: &[u8]) -> Result<(), ExtensionError> {
         if self.items.len() >= MAX_EXTENSIONS {
             return Err(ExtensionError::TooMany);
         }
-        let bytes = self
+        let total = self
             .bytes
-            .checked_add(extension.bytes.len())
+            .checked_add(bytes.len())
             .filter(|total| *total <= MAX_EXTENSION_BYTES)
             .ok_or(ExtensionError::TooLarge)?;
-        if self.items.iter().any(|held| held.tag == extension.tag) {
+        if self.items.iter().any(|held| held.tag == tag) {
             return Err(ExtensionError::Duplicate);
         }
-        self.items.push(extension);
-        self.bytes = bytes;
+        self.items.push(Extension {
+            tag,
+            critical,
+            bytes: bytes.to_vec(),
+        });
+        self.bytes = total;
         Ok(())
     }
 
