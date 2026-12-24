@@ -914,8 +914,9 @@ follows is the table, `[OWN]` where a row says so.
      (point 9) or in the request alone. Every operation a layer addresses to
      a mount-point or entry node that needs the volume (open or list the
      directory, look up a name in it) is served from the root this context
-     resolved; a mount-point node's attributes follow 5.6.4, point 3, an
-     entry node's 5.6.3, point 4. A name found in that
+     resolved. What get attributes answers is in 5.6.4, point 3 for a
+     mount-point node and in 5.6.3, point 4 for an entry node. A name
+     found in that
      root directory has the mount-point or entry node as its parent, is
      crossed, and holds that root's key. So a path's node id never changes
      when it is crossed, the same node id leads each context to its own
