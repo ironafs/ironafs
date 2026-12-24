@@ -2757,15 +2757,15 @@ block every crossing and every entry into a cell.
   context, and O35, point 1 records a failure's cause for one. A request that
   concerns no cell, such as the opening of `/afs`, has no context. One that a
   cell's admission refuses (5.6.2, point 3) concerns that cell, and its cause is
-  shown (N6, point 4) where the caller has a context for it. For some refused
-  cells none can exist, such as a new one with no configuration generation (C40,
-  point 3): there N6, point 4 asks for the cause and O16, point 3 does not allow
+  shown (N6, point 4) where the caller has a context for it. For some such
+  refusals, whatever their reason, none can exist, as for a new cell with no
+  configuration generation (C40, point 3): there N6, point 4 asks for the cause and O16, point 3 does not allow
   the record. Until this is settled only the administrator's projection
   shows such a record. To decide: whether a user is shown it at all, and if so,
   whose it is (on Windows an SMB session's request and the user's `afs status`
   come from two callers of one logon) and when it ends. To show it to a user
-  needs an ADR for O16 and an amendment of O35; not to show it, for a refused cell,
-  needs an ADR for N6, point 4. No measurement is needed.
+  needs an ADR for O16 and an amendment of O35; not to show it, where a cell
+  refuses, needs an ADR for N6, point 4. No measurement is needed.
 
 ## 14. Review
 

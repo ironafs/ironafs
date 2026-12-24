@@ -1250,8 +1250,9 @@ active context caches its own copy. That cost is accepted (Consequences).
 point 2 never decides the right to the object being opened, and lets the reader's
 own fetch stand in for an undecided grant at point 5's later checks of the same
 request. Its
-decision 2 replaces points 5 to 7 for the dynamic root, but for the last sentence
-of point 7.)
+decision 2 replaces points 5 to 7 for the dynamic root, but for two
+rules of point 7: a cookie belongs to its handle, and is an index, never the bound
+values.)
 
 1. Cached data is read only with a **grant**. A read grant is minted only
    from a status reply for that file, fetched in the reader's own context

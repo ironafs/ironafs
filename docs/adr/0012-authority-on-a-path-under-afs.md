@@ -192,9 +192,9 @@ what a user is shown to a credential context, and O35, point 1 records the cause
 for one. A request that concerns no cell, such as the opening of `/afs`, has
 none. A request that a cell's admission refuses concerns that cell, also when it
 used nothing of it, and its user is shown the cause, as N6, point 4 has it, where
-the caller has a credential context for the cell. For some refused cells none can
-exist, such as a new one with no configuration generation (C40, point 3): there
-N6, point 4 asks for the cause, and O16, point 3 does not allow a record of it.
+the caller has a credential context for the cell. For some such refusals, whatever
+their reason, none can exist, as for a new cell with no configuration generation
+(C40, point 3): there N6, point 4 asks for the cause, and O16, point 3 does not allow a record of it.
 This ADR does not settle that. O16 and O35 stand as they are, so a record without
 a context is in the administrator's projection only, until Q22 of the namespace
 specification is settled.
@@ -228,7 +228,8 @@ In ADR 0004, part 1:
   a lookup in it show the client's own names, and no grant for them exists. The
   last sentence of point 7 stays: a cookie handed to the operating system is an
   index into the list that the daemon holds for the opened handle, never the
-  bound values.
+  bound values. So does the rule that a cookie belongs to the handle it was
+  issued for: another handle does not take it.
 - **C40, points 1 and 7**, by decisions 1 and 2: a caller capability is keyed by
   its binding and caller, and a handle on the dynamic root by binding, caller
   and node. Every other key stands.
@@ -297,7 +298,7 @@ limited to one context.
 - A user whose request has no credential context and fails gets the error code,
   and `afs status` does not tell them the cause, until Q22 of the namespace
   specification is settled. Such are the opening of `/afs` and a request to a
-  refused cell for which no context can exist.
+  cell that refuses it where no context can exist.
 - **Residual: a path into a cell without a login.** A logged-in user can be led
   by a mount point into a cell where what they read is not authenticated, and
   an ordinary program is not told.
@@ -315,7 +316,7 @@ limited to one context.
 
 **Tests.** These are what the namespace specification's cases must show once it
 follows this ADR. Its cases N11, R5 and R7 expect the older rules and change
-then. Each test has a positive control, so that a client that refuses everything
+then, and so does R6, whose second caller must be one with another context. Each test has a positive control, so that a client that refuses everything
 fails it.
 
 1. One request over two cells: the authority for the first cell opens nothing
@@ -461,6 +462,7 @@ opens without a login are not decided here.
 | 5, fix round 4 | tree `e6bffbe9` | FAIL 0/3/5 | FAIL 0/1/3 |
 | 6, fix round 5 | tree `cb5b660f` | FAIL 0/1/3 | PASS 0/0/1 |
 | 7, fix round 6 | tree `00bc1e55` | FAIL 0/1/3 | PASS 0/0/1 |
+| 8, fix round 7 | tree `a999b30c` | PASS 0/0/2 | PASS 0/0/1 |
 
 GPT's first run of that round ended without a verdict: its provider's filter
 stopped it. The brief was put in plainer words and run again. All findings were
@@ -535,6 +537,11 @@ C22, point 7, which stays; the dynamic root's charge in the Review of ADR 0004;
 the sweep's row on KA15 and KA23; and the consequence for the user, which now
 names every request without a context.
 
+**Fix round 8** was the one more, for the three minor points of round 8: a cookie
+stays bound to the handle it was issued for (C22, point 7); R6 is among the cases
+that change; and the open conflict covers every refusal of a cell, not only a
+cell refused by its configuration.
+
 **Supersession sweep, 2026-12-24.** Searched in the whole repository: each
 changed point by its number, "server, volume, object, chunk", "no cache entry,
 no shared fetch", "answer a request made under a credential", "opener's
@@ -567,7 +574,7 @@ or a bot, so no process document changes.
 | `namespace.md`, its quotations in section 1 | annotated as a whole |
 | `namespace.md`, 5.6 to 5.8, 7, 8, 10.5 and the older questions of 13 | not changed here: its gate refuses what this ADR allows, until its own change |
 | the same, 13 | Q22 added |
-| ADR 0004: N6, point 4 | keeps its words, and holds where the caller has a context for the refused cell; where none can exist it conflicts with O16, point 3, which is Q22 |
+| ADR 0004: N6, point 4 | keeps its words, and holds where the caller has a context for the cell that refuses; where none can exist it conflicts with O16, point 3, which is Q22 |
 | `docs/research/`, the pages on per-account identities (2026-11-30 and 2026-12-03) | not changed: dated research that quotes ADR 0004 as it was |
 
 Rows are those of the namespace specification's 5.8. Row A8 and rows I4 and V8,
