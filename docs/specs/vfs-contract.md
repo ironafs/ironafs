@@ -277,8 +277,8 @@ named, and nothing else happens.
 | Byte-range locks held | 4,096 per credential context | `Busy` | [OWN] point 9 |
 | `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
-| Open handles per binding | the context's budget (C27, point 4). A handle on the dynamic root has no context: its limits are row V10 of [namespace.md](namespace.md), 5.8 | `Busy` | [ADR 0004 C11.10: Working] |
-| Pinned nodes | the pinning context's budget (to become the account that first made the record: C11, point 10 as amended; row V11 of [namespace.md](namespace.md), 5.8) | `Busy` | [ADR 0004 C11.10: Working] |
+| Open handles per binding | the context's budget (C27, point 4). A handle on the dynamic root has no context: its limits are row V10 of [namespace.md](namespace.md), 5.8 | `Busy` | [ADR 0004 C27.4: Working]; row V10 |
+| Pinned nodes | the pinning context's budget (to become the account that first made the record: C11, point 10 as amended; row V11 of [namespace.md](namespace.md), 5.8). A pin adds no node record, so C11, point 10 does not refuse it: `Busy` is for the limit on pins themselves | `Busy` | [ADR 0004 C27.4: Working]; the pin limit: #91 |
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
 1. **Ids from a layer.** A `RequestId` is unique among the binding's open

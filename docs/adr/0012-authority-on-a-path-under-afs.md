@@ -51,15 +51,19 @@ order of the checks) is for the
 **Two words, in all five decisions.**
 
 - A **caller** is who the operating system attests: on Linux and macOS a uid, on
-  SMB one authenticated session. A Windows logon is not itself a caller. It owns
-  the credential contexts, one for each cell, that its sessions share (C41,
-  point 1).
+  SMB one authenticated session, and on the Windows control endpoint the peer's
+  logon (C45, point 1). On SMB a Windows logon is not itself a caller. It owns
+  the credential contexts, one for each cell, that its sessions and its control
+  commands share (C41, point 1).
 - A **request** is one request of the operating system or of an SMB client, or
   one command at the control endpoint, from its first step to its answer. Every
   call the layer makes to resolve or to prove what the request names is a part
   of it, also where the client itself follows a link and goes on through a name
   under `/afs` in a later call. Where the operating system follows a link by
-  itself, what it sends next is another request (decision 5, point 6).
+  itself, what it sends next is another request (decision 5, point 6). A command
+  that manages credentials (a login, a logout, a renewal) uses none of the
+  authority it changes, so the change it makes does not end it. These decisions
+  hold for it only where it names a path.
 
 ### 1. A caller capability names the caller; the core picks the context
 
@@ -79,14 +83,16 @@ order of the checks) is for the
    names another node too (the target directory of a rename), that node is
    judged as decision 5, point 4 says.
 6. When C41, point 4 or 5, or L18, point 12 ends an account's logon, or shows
-   that a uid now belongs to another account, everything of the old owner ends:
-   the capabilities of all their callers on every binding, and their contexts
-   and handles in every cell. On Linux and macOS that is after the last session
-   and any linger, not after the first of several logins. When only one SMB
-   session or one binding ends, its capability ends, with the handles that C14,
-   point 3 and L18 end with it and the handles on the dynamic root opened
-   through it. The contexts stay for the owner's other sessions. The residual of
-   a reused uid stays as C41, point 4 states it.
+   that a uid now belongs to another account, everything of that logon, or of
+   the uid's old account, ends: the capabilities of all its callers on every
+   binding, and its contexts and handles in every cell. An account's other logon
+   keeps its own. On Linux and macOS that is after the last session and any
+   linger, not after the first of several logins. When only one SMB session
+   ends, its capability ends, and when only one binding ends, every capability
+   on it, with the handles that C14, point 3 and L18 end with it and the handles
+   on the dynamic root opened through it. The contexts stay for the other
+   sessions of that logon or uid. The residual of a reused uid stays as C41,
+   point 4 states it.
 7. Where reads name no caller (L9), an item handed to the operating system is
    bound, for each cell whose state it has served, to the generation of that
    cell's context, until every reference to the item is released. A mount point
@@ -153,10 +159,12 @@ order of the checks) is for the
      operating system shows the descriptor as a live handle opened for
      attributes. The right to read or list the directory itself is still not
      needed;
-   - the target directory of a rename through a handle is proven, under the
-     current credentials of the caller whose handle it is. C7, point 3 already
-     asks for fresh authority there. How the core is told which caller that is,
-     is for the layer contract.
+   - the target directory of a rename through a handle is proven under the
+     current credentials of the caller who asks for the rename, also where
+     another caller opened the handle. A passed handle lends its own authority,
+     not its opener's credentials (C13, point 4). C7, point 3 already asks for
+     fresh authority there. Where the core is not told who asks, the rename is
+     refused. How it is told is for the layer contract.
 5. A cell's own admission rules come first. A login that is expected and
    missing is answered as N4, point 4 says, never with unauthenticated data.
 6. **The limit of these rules is the request.** On Linux and macOS the operating
@@ -211,6 +219,10 @@ In ADR 0004, part 1:
 
 In ADR 0004, part 2:
 
+- **L1**, only the words "calls one core operation" of its first sentence, by
+  what a request is here: a layer calls the core as often as one request needs
+  to resolve and to prove what it names, one operation at a time, and sends one
+  reply. Its numbered points stand, and an open stays one atomic call.
 - **L9, points 1 and 3**, in the same words as C45, point 3.
 - **L18, point 10**, by decision 1: a re-authentication must be of the same
   account and the same logon, as C41, point 1 counts logons.
@@ -220,8 +232,9 @@ In ADR 0004, part 2:
   session, and no other. Such a view now shows several cells, so an object is
   shown as the user's own only when its owner is that caller's verified identity
   in the object's own cell. When the credential of one cell changes, what the
-  view showed of that cell's owners and groups is invalidated; the other cells'
-  stays.
+  view showed of that cell's owners and groups is invalidated before it shows
+  another owner. In the other cells what may be shown as the user's own does not
+  change. A wider purge, as C17 asks for after an overflow, is still allowed.
 - **L35, point 6**, by decision 5, point 4: the path to the node is judged
   before the command is sent. The rest of the point stands.
 
@@ -245,8 +258,10 @@ and two logons share none; in L35, point 6 the context is the caller's for the
 cell of the directory; in L22, point 1, L28 and O48, point 4 two Windows logons
 have two contexts in each cell; in O12, points 1 and 5 and O16, points 1 and 3 a
 request sees the contexts of its own caller: on Linux and macOS the uid's, on
-Windows those of its own logon and not of another logon of the account. The
-capture of O7, point 5 stays limited to one context.
+Windows those of its own logon and not of another logon of the account. That is
+the user's projection. The administrator's projection of O12, point 5 and O16,
+point 1 still shows all. The capture of O7, point 5 stays limited to one
+context.
 
 ## Consequences
 
@@ -287,14 +302,18 @@ fails it.
    stale. So does one whose change falls between two calls of the layer for it.
    The same request without a change succeeds. So does a reply that a binding in
    its own process began to write before it applied the change. A read through a
-   handle in another cell keeps its authority; its reply may be asked for again,
-   since C16, point 6 discards replies by the binding's epoch.
+   handle in another cell, on an item that has served nothing of the changed
+   one, keeps its authority; its reply may be asked for again, since C16, point
+   6 discards replies by the binding's epoch.
 3. A uid has capabilities, contexts and handles in two cells. A check for one
    cell shows another account: all of them end. A check at a record operation
    that shows the same account, with no credential changed, ends none, and nor
    does the end of the first of two logins. On Windows, one of two SMB sessions
-   of a logon logs off: the other goes on, with its handles and the logon's
-   contexts.
+   of a logon logs off: its capability and its handles end, one on the dynamic
+   root included, and the other goes on, with its handles and the logon's
+   contexts. Then the logon ends: the other session's capability and handles
+   end, and the logon's contexts in every cell. Another logon of the same
+   account goes on.
 4. `/afs` is opened and listed with every cell refused: every name is shown and
    no packet is sent. The handle, passed to another process, lists there too, and
    allows no other operation. When the opener ends, it ends for both.
@@ -319,27 +338,34 @@ fails it.
    cell's entry and goes on below it in a later call, `..`, and a name from
    `/afs`. Where a login is expected and missing, the answer is that one.
 8. A caller may administer a directory but not read or look up in it. Its
-   volume's incarnation is known and does not change. They hold a metadata-only
-   descriptor of it that needed no open by the client, found by a lookup through
-   a cell without a login, and then get a credential only in the directory's own
-   cell: an access-control command is refused, and that cell is not asked. With
-   credentials in both cells it is sent. The same with a live handle opened for
-   attributes under both credentials: it is refused once the first cell's
-   credential is gone. A command on an ordinary descriptor that was passed on
-   still runs with its opener's authority.
+   volume's incarnation is known and does not change. In this test and the next,
+   unauthenticated access is allowed by configuration, and no login is expected
+   in a cell whose credential is gone. They hold a metadata-only descriptor of
+   it that needed no open by the client, found by a lookup through a cell
+   without a login, and then get a credential only in the directory's own cell:
+   an access-control command is refused for the mixed protection of its path,
+   and that cell is not asked. With credentials in both cells it is sent. The
+   same with a live handle opened for attributes under both credentials: it is
+   refused once the first cell's credential is gone. A command on an ordinary
+   descriptor that was passed on still runs with its opener's authority.
 9. A caller has credentials in two cells, a handle in the second, and the node
-   of a directory of the second that a path through the first led to. The first
-   cell's credential goes, and no login is expected there any more. A rename
-   through the handle into that directory is refused before the directory is
-   used. The same rename succeeds when the directory is found by its own cell's
-   name.
+   of a directory of the second, in the same writable volume, that a path
+   through a mount point in the first led to, and no link. The rights in both
+   directories suffice. The first cell's credential goes. A rename through the
+   handle into that directory is refused for the mixed protection of its path,
+   before the directory is used. The same rename succeeds when the directory is
+   found by its own cell's name, and by the first path once both credentials are
+   there again. In a second case the handle is passed to another caller, who may
+   not search the first cell's part of the path to a directory that the opener
+   may reach: that caller's rename into it is refused, and the opener's
+   succeeds.
 10. On a per-user mount, a cell's entry is opened under one generation and that
     generation ends: a read by the old open is refused. The same for a mount
     point in one cell that has served another, when either cell's generation
     ends and the other's does not. A new open works where the operating system
     gives it an item of its own; an item it still holds from before is not bound
-    again. An entry that has served nothing yet can still be looked up after a
-    change.
+    again. An entry's item that was held from before a change, and has served
+    nothing yet, can still be opened and entered after it.
 11. The system-name list is `b`, then `c`, and both are names of cells. Only `c`
     is known: `@sys` under `/afs` leads a caller with a login there to `c`. A
     cell without a login makes `b` known: `@sys` leads that caller to `c` as
@@ -396,6 +422,7 @@ opens without a login are not decided here.
 |---|---|---|---|
 | 1 | `66f435d2` | FAIL 1/8/7 | FAIL 0/5/3 |
 | 2, fix round 1 | tree `3b5ec9ed` | FAIL 0/6/12 | FAIL 0/2/3 |
+| 3, fix round 2 | tree `4d7c6db2` | FAIL 0/4/5 | FAIL 0/1/3 |
 
 GPT's first run of that round ended without a verdict: its provider's filter
 stopped it. The brief was put in plainer words and run again. All findings were
@@ -415,17 +442,31 @@ request (C22, point 5); an item has a generation for each cell it served
 they were; the tests 2, 3, 6 and 8 to 11; new "Revisit if" lines for L31 and
 O45; and the sweep.
 
+**Fix round 3.** Blockers and majors fell with each round, 9, 6 and 4 for GPT
+and 5, 2 and 1 for Gemini, and no blocker is left. Of round 3's five majors,
+at least three came from fix round 2, whose words "caller" and "request" reached
+further than meant. The kind narrowed to whom a word names. The controller
+asked for one more round and recommended it. The owner allowed it on 2026-12-24:
+"ADR 0012: one more fix round approved for the points of the third check, plus
+one more if needed, wording only". All findings were confirmed. The answers: the
+peer's logon is the caller at the Windows control endpoint; credential commands
+are not ended by their own change; L1 named as superseded in four words; the
+caller who asks for a rename proves its target; the administrator's projection
+stands; L30, point 8 promises no display; the tests 2, 3 and 8 to 10; and two
+rows of the contract's limits.
+
 **Supersession sweep, 2026-12-24.** Searched in the whole repository: each
 changed point by its number, "server, volume, object, chunk", "no cache entry,
 no shared fetch", "answer a request made under a credential", "opener's
-context", and the "Revisit if" lines of C11, C39, C41 and L32. The rules
-bind the client's code, not a contributor, an agent or a bot, so no process
-document changes.
+context", "one core operation", and the "Revisit if" lines of C11, C39, C41,
+L31, L32 and O45. The rules bind the client's code, not a contributor, an agent
+or a bot, so no process document changes.
 
 | Hit | What was done |
 |---|---|
-| ADR 0004: C8, C11, C13, C16, C18, C19, C22, C39, C40, C41, C45, L9, L18, L30, L31, L32, L35, O22, O23, O45, N5, N28 | amended or annotated in place |
-| ADR 0004: C7, C21, L17, L22, L28, O7, O12, O16, O48 | keep their words, read as "Points that keep their rule" says |
+| ADR 0004: C8, C11, C13, C16, C18, C19, C22, C39, C40, C41, C45, L1, L9, L18, L30, L31, L32, L35, O22, O23, O45, N5, N28 | amended or annotated in place |
+| ADR 0004: C7, C21 | keep their words |
+| ADR 0004: L17, L22, L28, O7, O12, O16, O48 | keep their words, read as "Points that keep their rule" says |
 | `keepalive-and-server-time.md`, its quotations of O12, points 1 and 5 | stand, read the same way |
 | the "Revisit if" line of O45 in `testing.md`, `seams-and-scheduling.md` and `vfs-contract.md` | updated |
 | ADR 0005, on the order of C39, point 4 | stands: the lock it names is outside that order |
