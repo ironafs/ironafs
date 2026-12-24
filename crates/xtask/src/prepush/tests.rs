@@ -773,7 +773,12 @@ exit 3
         let shown = String::from_utf8_lossy(&ran.stdout);
         assert!(ran.status.success(), "{shown}");
         assert!(shown.contains("1 passed"), "{shown}");
-        assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
+        // The marker, and the two ids Git is asked for and does not have. The
+        // fixture's own Git calls may warn.
+        let message = String::from_utf8_lossy(&ran.stderr);
+        for hidden in [MARKER, &absent, &"0".repeat(40)] {
+            assert!(!message.contains(hidden), "{message}");
+        }
     }
 
     #[test]
