@@ -454,8 +454,9 @@ MISSING for the target: no admissible document states one.
      holds the dynamic root's list (5.8, row N1). A discovered name that
      cannot be listed fails its lookup with `busy`.
 
-   Selection revisions and cell indexes are counters, not storage;
-   section 6, row A7 has their end.
+   Selection revisions, cell indexes and the membership revision of the
+   dynamic root's list are counters, not storage; section 6, row A7 has
+   their end.
 
    The numbers are those specifications'. Section 6 says what each does
    at its end.
@@ -582,9 +583,9 @@ nothing is sent. The client's own answers at the dynamic root (5.6.3, point
 4) are behind a smaller gate of their own. Lookup, get attributes and access
 on an entry wait for these rows of 5.8 and no others: A1 and N1 (the entry
 node and its record), A4 and V11 (its charge), A5 and V1 (a capability that
-names the caller), A7, V3 and V4 (the reply's check and claim), and V10 (the
-synthesised attributes). The listing of `/afs` waits for those, and for A6
-and V6 (5.6.3, point 6).
+names the caller), A7, V3, V4, V9, S1 and S2 (the reply's check and claim,
+its locks and its fence), and V10 (the synthesised attributes). The listing
+of `/afs` waits for those, and for A6, V6 and V7 (5.6.3, point 6).
 
 #### 5.6.1 Crossing, depth and cycles
 
@@ -1512,7 +1513,7 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
 | A4 | the split at `:` (5.4, point 6) | indexes within the target | slicing by checked indexes from a search, never by arithmetic on input values |
 | A5 | the list's total size, count × name length (5.2) | ≤ 16 × 64 | a constant; no arithmetic on input |
 | A6 | a reference, pin or holder count; a reservation | counts of the node table and of [volume-incarnation.md](volume-incarnation.md), 5.2, point 6 | checked addition and subtraction; an addition that would overflow is refused with `busy`; a `forget` larger than the count saturates ([vfs-contract.md](vfs-contract.md), 5.6, point 4) |
-| A7 | a selection revision; a cell index; a stamp of an entry; the membership revision of the dynamic root's list | counters that only rise | never wrapped and never used twice; at its end the owner of the counter gives out no further value: the caller's record takes no new request, the node table admits no new cell, the store makes no new entry, each answering `busy`, until the daemon restarts |
+| A7 | a selection revision; a cell index; a stamp of an entry; the membership revision of the dynamic root's list | counters that only rise | never wrapped and never used twice; at its end the owner of the counter gives out no further value: the caller's record takes no new request, the node table lists no new cell and drops no listed name, the store makes no new entry, each answering `busy` where a request needs it, until the daemon restarts |
 
 `[OWN]` for every row; each follows from the section it names.
 
@@ -1928,7 +1929,8 @@ before it in that request.
   the first context is anonymous or authenticated.
 - **N15 open binds.** An authenticated context opens `m` while it names
   `v1`; then `m` is changed to `v2`. While `v1`'s root, the rights and the
-  incarnation stay valid, a read on the handle lists `v1`; a new open lists
+  incarnation stay valid, a read on the handle lists `v1`; once the
+  context's entry for the target is no longer usable, a new open lists
   `v2`. In a second run, `v1` is restored and the context has recorded the
   incarnation change: a read on the old handle fails with `stale`. In a
   third, the evidence record of `v1` is evicted after the open observed it
@@ -2031,7 +2033,12 @@ before it in that request.
   it read is evicted. The reply is not delivered in any of them. With the
   trust lowered and the entry validated within T, every other value
   unchanged, it is delivered. With three attempts all fenced, the request
-  ends with `stale`.
+  ends with `stale`. At the dynamic root, with the list `[a, b]` and only
+  `b` a listed cell: a reply for the kept `/afs/@sys` node is ready when
+  another request adds the discovered cell `a`, and neither the
+  configuration nor the DNS client's view changes. The reply is not
+  delivered, and the next attempt fails with `NodeUnproven`. A listing
+  through a handle opened before goes on with its own list.
 - **N28 a binding between two cells.** A caller with credentials in
   `a.example` and `b.example` holds a binding across `#b.example:v`. The
   binding of the volume that holds the mount point is replaced, the target
@@ -2052,9 +2059,10 @@ before it in that request.
   `/afs` is walked and used. An account at its budget, and in a second run
   a full table, refuse the next new record with `busy` and change
   nothing. A `forget` then ends the last hold on a leaf charged to that
-  account: it succeeds with no room at all, the leaf is removed, and the
-  lookup succeeds after it. A `forget` of a node that still has a held
-  node below it frees nothing, and the lookup fails again.
+  account and at least as large as the new record: it succeeds with no
+  room at all, the leaf is removed, and the lookup succeeds after it. In a
+  fresh run at the same bound, a `forget` of a node that still has a held
+  node below it frees no record, and the lookup fails again.
 - **N31 a listing makes no node.** A listing of a directory of 1,000
   entries adds no record to the node table and no reference.
 - **N32 attributes of a mount point into another cell.** `m` names
@@ -2173,11 +2181,13 @@ before it in that request.
 ### 10.6 Gaps
 
 - Every golden target, and the terminator cases T4: section 13, Q1.
-- D1 to D6, V1 to V15, N1 to N32 and R2 to R9 need the simulator's VL and
+- D1 to D6, V1 to V15, N1 to N32 and R2 to R6 need the simulator's VL and
   fileserver models (#96), the node table (#91) and the contract of 5.8,
   rows V1 to V11.
-- R1, R7, R8 and R9 run once the rows named by the gate of 5.6 for the
-  client's own answers, and for R7 the listing's, have landed.
+- R1, R7, R8 and R9 need the smaller gate of 5.6 for the client's own
+  answers, and no more, with two exceptions: every listing of `/afs` in
+  them needs the listing's rows too, and R8's node below an entry needs the
+  full gate and the models above.
 - N15's third run waits for 5.8, row I1. Every open inside a cell by a
   context without a credential waits for Q15.
 - No case that crosses a mount point or enters a cell runs before the gate of
