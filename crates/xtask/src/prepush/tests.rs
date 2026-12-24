@@ -917,10 +917,11 @@ exit 3
     const LARGE_LINE: &str = "a line of the message";
 
     /// Commits a message that no pipe holds, with a made-up secret at its
-    /// end, and returns the commit's id.
+    /// end, and returns the commit's id. A Linux pipe holds 16 pages, which
+    /// is 1 MiB where a page has 64 KiB.
     fn commit_large_message(planted: &Planted) -> String {
         let message = planted.dir.join("message");
-        let text = format!("{LARGE_LINE}\n").repeat(20_000) + &made_up_secret();
+        let text = format!("{LARGE_LINE}\n").repeat(65_536) + &made_up_secret();
         write_file(&message, &text).unwrap();
         planted.git(&[
             "commit",
