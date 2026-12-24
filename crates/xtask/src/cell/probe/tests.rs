@@ -310,6 +310,7 @@ fn r28_r29_registration_asks_again_only_while_the_list_is_empty_or_the_question_
         registration(&[ok(b""), ok(b"")]),
         (Err(Failure::Deadline("wait for the registration")), 2)
     );
+    assert_eq!(registration(&[ok(b"172.18.0.2 \t\n")]), (Ok(()), 1));
     for wrong in [
         "\n",
         "fs\n",

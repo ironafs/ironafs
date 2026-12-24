@@ -49,6 +49,18 @@ const DATABASE: &str = "11111111111111111111111111111111111111111111111111111111
 const FILE: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const CLIENT: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 
+/// The clean-up of a clean run in order: each removal's step, and the id of
+/// what it removes.
+const REMOVALS: [(&str, &str); 7] = [
+    ("remove container", CLIENT),
+    ("remove container", FILE),
+    ("remove container", DATABASE),
+    ("remove container", CHECK),
+    ("remove container", BUILDER),
+    ("remove network", NETWORK),
+    ("remove image", IMAGE),
+];
+
 /// The steps of a clean run that create an object, with the removal each
 /// object then needs.
 fn creations() -> [(&'static str, Vec<OsString>); 7] {
@@ -178,7 +190,7 @@ fn right_engine() -> FakeRun {
     engine.respond("look for name", absent);
     engine.respond("container's state", |_| ok(b"running 0\n"));
     engine.respond("servers' logs", |_| {
-        ok(b"/var/log/openafs/BosLog:\nstarted\n")
+        ok(b"at most the last 16 KiB of /var/log/openafs/BosLog:\nstarted\n\n")
     });
     engine
 }
@@ -503,20 +515,15 @@ fn records_every_answer(log: &str) {
 /// its time, its exit status and all it printed.
 #[track_caller]
 fn records_every_removal(log: &str) {
-    let removals = [
-        ("container", r#""rm" "-f" "-v""#, CLIENT),
-        ("container", r#""rm" "-f" "-v""#, FILE),
-        ("container", r#""rm" "-f" "-v""#, DATABASE),
-        ("container", r#""rm" "-f" "-v""#, CHECK),
-        ("container", r#""rm" "-f" "-v""#, BUILDER),
-        ("network", r#""network" "rm""#, NETWORK),
-        ("image", r#""rmi""#, IMAGE),
-    ];
     let look = r#""inspect" "-f" "{{.Id}}""#;
-    let expected = removals.map(|(kind, removal, id)| {
-        let deleted = if kind == "image" { "Deleted: " } else { "" };
+    let expected = REMOVALS.map(|(step, id)| {
+        let (removal, deleted) = match step {
+            "remove network" => (r#""network" "rm""#, ""),
+            "remove image" => (r#""rmi""#, "Deleted: "),
+            _ => (r#""rm" "-f" "-v""#, ""),
+        };
         format!(
-            "step remove {kind}\n  docker {removal} \"{id}\"\n  {NOW} to {NOW}: exit 0\n  \
+            "step {step}\n  docker {removal} \"{id}\"\n  {NOW} to {NOW}: exit 0\n  \
              output:\n  | {deleted}{id}\n  error output: empty\n\
              step look for removed id\n  docker {look} \"{id}\"\n  {NOW} to {NOW}: exit 1\n  \
              output:\n  | \n  error output:\n  | error: no such object: {id}\n"
@@ -677,14 +684,12 @@ fn takes_each_step_in_order(engine: &FakeRun) {
         "fileserver's answer for the volume",
         "a volume never made",
     ];
-    let removal = |name| [name, "look for removed id"];
-    let mut clean_up = ["remove container"; 5].map(removal).concat();
-    clean_up.extend(["remove network", "remove image"].map(removal).concat());
+    let clean_up = REMOVALS.map(|(step, _)| [step, "look for removed id"]);
     let steps = [
         vec!["engine version", "machine"],
         install_steps(),
         services.to_vec(),
-        clean_up,
+        clean_up.concat(),
     ];
     assert_eq!(engine.names(), steps.concat());
     let looks = engine
@@ -692,10 +697,7 @@ fn takes_each_step_in_order(engine: &FakeRun) {
         .iter()
         .filter(|step| step.name == "look for removed id");
     let asked: Vec<&OsString> = looks.map(|step| step.args.last().unwrap()).collect();
-    assert_eq!(
-        asked,
-        [CLIENT, FILE, DATABASE, CHECK, BUILDER, NETWORK, IMAGE]
-    );
+    assert_eq!(asked, REMOVALS.map(|(_, id)| id));
 }
 
 /// Only on Linux, whose tools give the time and the digest, and where the
@@ -1048,7 +1050,29 @@ fn r25_failed_removal_is_reported_beside_the_first_failure() {
 
     let deadline = Failure::Deadline("create volume");
     assert_eq!(smoke.result, Err(both(deadline, Failure::CleanUp(busy))));
-    assert!(smoke.log.contains("  | started\n"), "{}", smoke.log);
+    let state = r#"container's state
+  docker "inspect" "-f" "{{.State.Status}} {{.State.ExitCode}}" ""#;
+    let logs = "servers' logs\n  docker \"exec\" \"";
+    let script = format!(r#"" "timeout" "-k" "5" "20" "sh" "-c" {LOGS:?}"#);
+    let running = "exit 0\n  output:\n  | running 0\n  error output: empty";
+    let refused = "exit 1\n  output: empty\n  error output:\n  | no state";
+    let late = "the time limit expired at step servers' logs";
+    let started = "exit 0\n  output:\n  | at most the last 16 KiB of \
+        /var/log/openafs/BosLog:\n  | started\n  | \n  error output: empty";
+    let expected = [
+        (state, BUILDER, "\"", refused),
+        (state, CHECK, "\"", running),
+        (state, DATABASE, "\"", running),
+        (logs, DATABASE, &script, late),
+        (state, FILE, "\"", running),
+        (logs, FILE, &script, started),
+        (state, CLIENT, "\"", running),
+    ]
+    .map(|(step, id, rest, result)| format!("step {step}{id}{rest}\n  {NOW} to {NOW}: {result}\n"));
+    let before = "\nstopped, before the clean-up: the time limit expired at step create volume\n";
+    let (_, shown) = smoke.log.split_once(before).unwrap();
+    let (shown, _) = shown.split_once("step remove container\n").unwrap();
+    assert_eq!(shown, expected.concat());
     smoke.cleaned_up("create volume");
 }
 

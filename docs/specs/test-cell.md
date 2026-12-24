@@ -275,23 +275,24 @@ answer, proves the version.
 
 ## 7. What each run records
 
-Each entry is printed to the job log **as it completes**, so a run that is
-cut short still shows how far it came. First come the date, source revision,
+Each entry is printed to the job log **as it completes**, so a run that is cut
+short still shows how far it came. First come the date, source revision,
 SHA-256 of the pin file, base image digest, snapshot date, operating system,
-kernel, architecture and engine version. Then come every package added to the
-base image, with version, architecture and SHA-256, and the image id. Then
-comes each question, its captured output, exit status and time, and the result
-of each removal. In text from the engine or a container, control characters
-and what a hosted runner would take for a command to itself are printed
-escaped, and at most the first 4096 bytes of a line are printed, cut between
-characters, which the line then says.
+kernel, architecture and engine version. Then comes each pinned package,
+checked in the committed image, with version, architecture and SHA-256, and the
+image id. Then comes each question, its captured output, exit status and time,
+and the result of each removal. In text from the engine or a container, control
+characters and what a hosted runner would take for a command to itself are
+printed escaped, and at most the first 4096 bytes of a line are printed, cut
+between characters, which the line then says.
 
 **On a failure found before the clean-up starts**, and before anything is
-removed: each container's state and exit code, and the servers' logs. A
-removal that fails is only reported (§4, step 9): other containers may be
-gone by then. The first run's cause was visible only in
-such a log (first run, step 102). The logs of a container that has already
-stopped may be out of reach; its state and exit code then remain. The
+removed: each container's state and exit code, and at most the last 16 KiB
+of each of the servers' logs, under a line that says so. A removal that fails
+is only reported (§4, step 9): other containers may be gone by then. The
+first run's cause was visible only in such a log (first run, step 102). The
+logs of a container that has already stopped may be out of reach; its state
+and exit code then remain. The
 addresses shown belong to the run's own containers, but the printed answers
 and logs may hold others (R29). The cell has no key, so none can be printed;
 servers with keys (#353) need their own rule first. A run used as evidence for

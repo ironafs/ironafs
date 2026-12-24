@@ -479,11 +479,14 @@ done
         (
             "record::LOGS",
             record::LOGS,
-            r#"for log in /tmp/bosserver.console /var/log/openafs/*; do
+            r#"status=0
+for log in /tmp/bosserver.console /var/log/openafs/*; do
     [ -f "$log" ] || continue
-    printf '%s:\n' "$log"
-    tail -c 16384 -- "$log"
+    printf 'at most the last 16 KiB of %s:\n' "$log"
+    tail -c 16384 -- "$log" || status=1
+    printf '\n'
 done
+exit "$status"
 "#,
         ),
     ] {

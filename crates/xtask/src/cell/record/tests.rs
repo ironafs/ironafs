@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 #[cfg(unix)]
-use super::HostRun;
+use super::{HostRun, LOGS, LOGS_LIMIT, add_stream};
 use super::{Recorder, source_revision};
 use crate::cell::Failure;
 use crate::cell::archive::tests::{fixture_definition, sha256sum};
@@ -17,6 +17,7 @@ use crate::cell::definition::{Arch, DefinitionError};
 use crate::cell::owned::tests::owned;
 use crate::cell::runtime::tests::{FakeRun, both, failed, ok};
 use crate::cell::runtime::{Ran, Run, Step};
+use crate::files::tests::make_unreadable;
 use crate::fixture::write_file;
 
 /// The commit a test's tree has checked out.
@@ -56,8 +57,7 @@ pub(in crate::cell) fn no_revision(path: &Path, error: String) -> Failure {
 /// and requires the source revision of `tree` to be refused for it.
 #[track_caller]
 fn refuses_unread(tree: &Path, path: &Path) {
-    fs::write(path, [0xff]).unwrap();
-    let unread = fs::read_to_string(path).unwrap_err().to_string();
+    let unread = make_unreadable(path);
     assert_eq!(source_revision(tree), Err(no_revision(path, unread)));
 }
 
@@ -102,6 +102,30 @@ fn source_revision_reads_a_checkout_a_branch_and_a_linked_worktree() {
     write_file(&linked.join("commondir"), "../..\n").unwrap();
     write_file(&linked.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
     assert_eq!(source_revision(&tree), Ok(COMMIT.replace('4', "5")));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Beside each name that ends in a space is the name without it, which
+/// gives another commit. The space is a no-break one: Windows drops an
+/// ordinary one there.
+#[test]
+fn source_revision_keeps_a_space_at_the_end_of_a_name() {
+    let root = crate::fixture::test_dir("cell-revision-space").unwrap();
+    let other = COMMIT.replace('4', "5");
+    let tree = root.join("tree");
+    let write = |path: &str, text: &str| write_file(&root.join(path), text).unwrap();
+    write("tree/.git", "gitdir: ../linked\u{a0}\n");
+    write("linked/HEAD", &other);
+    write("linked\u{a0}/HEAD", COMMIT);
+    assert_eq!(source_revision(&tree).as_deref(), Ok(COMMIT));
+
+    write("linked\u{a0}/HEAD", "ref: refs/heads/topic\u{a0}\n");
+    write("linked\u{a0}/commondir", "../common\u{a0}\n");
+    write("common/refs/heads/topic", &other);
+    write("common/refs/heads/topic\u{a0}", &other);
+    write("common\u{a0}/refs/heads/topic", &other);
+    write("common\u{a0}/refs/heads/topic\u{a0}", COMMIT);
+    assert_eq!(source_revision(&tree).as_deref(), Ok(COMMIT));
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -152,6 +176,62 @@ fn host_run_refuses_output_over_the_step_limit() {
         limit: 4,
     };
     assert_eq!(HostRun.run(&step), Err(over));
+}
+
+/// The script runs on a directory of the test's, with a `tail` that cannot
+/// read the first log.
+#[cfg(unix)]
+#[test]
+fn logs_script_reads_every_log_and_fails_if_one_cannot_be_read() {
+    let dir = crate::fixture::test_dir("cell-logs").unwrap();
+    for log in ["a", "b"] {
+        fs::write(dir.join(log), format!("text of {log}\n")).unwrap();
+    }
+    let logs = LOGS.replace("/tmp/bosserver.console /var/log/openafs/*", "*");
+    assert_ne!(logs, LOGS);
+    let run = |tail: &str| {
+        let script = format!("cd \"$1\" || exit 9\n{tail}\n{logs}");
+        let mut step = Step::new("logs", ["sh", "-c", &script, "sh"]);
+        step.args.push(dir.clone().into_os_string());
+        step.limit = LOGS_LIMIT;
+        HostRun.run(&step).unwrap()
+    };
+
+    let all = run("");
+    let both = b"at most the last 16 KiB of a:\ntext of a\n\n\
+        at most the last 16 KiB of b:\ntext of b\n\n";
+    assert_eq!(all, ok(both));
+    let one = run(r#"tail() { [ "$4" != a ] && command tail "$@"; }"#);
+    assert_eq!(
+        one.stdout,
+        b"at most the last 16 KiB of a:\n\nat most the last 16 KiB of b:\ntext of b\n\n"
+    );
+    assert_eq!((one.success, one.code), (false, Some(1)));
+
+    // A last line without its end, short or cut in the record, takes nothing
+    // from the next log's path.
+    for length in [1, 5000] {
+        fs::write(dir.join("a"), "x".repeat(length)).unwrap();
+        let mut entry = String::new();
+        add_stream(&mut entry, "output", &run("").stdout);
+        let next = entry
+            .lines()
+            .skip_while(|line| *line != "  | at most the last 16 KiB of b:");
+        assert_eq!(
+            next.collect::<Vec<_>>(),
+            ["  | at most the last 16 KiB of b:", "  | text of b", "  | "]
+        );
+    }
+
+    // The limit has room for 32 full logs with the longest names.
+    for log in ["a", "b"] {
+        fs::remove_file(dir.join(log)).unwrap();
+    }
+    for log in 0..32 {
+        fs::write(dir.join(format!("{log:0255}")), "x".repeat(20_000)).unwrap();
+    }
+    assert_eq!(run("").stdout.len(), 32 * (27 + 255 + 2 + 16_384 + 1));
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// More than a pipe holds, so the tool waits for its output to be read

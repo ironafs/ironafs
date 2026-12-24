@@ -3,9 +3,10 @@
 
 //! What a cell run prints to the job log (test cell specification, section
 //! 7): what it was made from, every step as it ends, and, after a failure
-//! and before anything is removed, the containers' states and the servers'
-//! logs. Text from the engine or a container is shown only through
-//! [`EngineText`]. No environment is printed, and the cell has no key.
+//! and before anything is removed, the containers' states and the ends of
+//! the servers' logs. Text from the engine or a container is shown only
+//! through [`EngineText`]. No environment is printed, and the cell has no
+//! key.
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -31,17 +32,24 @@ pub(super) mod tests;
 /// neither the run's, which may be used up, nor the removal's.
 pub(crate) const DIAGNOSTICS_LIMIT: Duration = Duration::from_mins(1);
 
-/// The most bytes read of one container's logs: [`LOGS`] prints at most 16
-/// KiB of each.
-const LOGS_LIMIT: usize = 512 << 10;
+/// The most bytes that [`LOGS`] may print to one stream, with room for the
+/// ends of 32 logs: at most 16 KiB of each, and 1 KiB for the line with its
+/// path and the line end after its text.
+const LOGS_LIMIT: usize = 32 * ((16 + 1) << 10);
 
 /// Prints the end of each log the servers and their `bosserver` wrote,
-/// after its path.
-pub(super) const LOGS: &str = r#"for log in /tmp/bosserver.console /var/log/openafs/*; do
+/// after a line that says so and gives its path, and a line end after each,
+/// so that the next such line stands by itself. What is no regular file, or
+/// is gone by then, is skipped. If a `tail` fails it goes on with the others
+/// and ends with status 1.
+pub(super) const LOGS: &str = r#"status=0
+for log in /tmp/bosserver.console /var/log/openafs/*; do
     [ -f "$log" ] || continue
-    printf '%s:\n' "$log"
-    tail -c 16384 -- "$log"
+    printf 'at most the last 16 KiB of %s:\n' "$log"
+    tail -c 16384 -- "$log" || status=1
+    printf '\n'
 done
+exit "$status"
 "#;
 
 /// Runs a tool of the host's: a step's first argument is the program. The
@@ -81,23 +89,27 @@ fn source_revision(root: &Path) -> Result<String, Failure> {
     let operation = "read the source revision";
     let link = root.join(".git");
     let none = || Failure::io(operation, &link)(io::Error::other("it gives no commit"));
-    let read = |path: &Path| read_if_exists(path, Failure::io(operation, path));
+    let read = |path: &Path| {
+        let text = read_if_exists(path, Failure::io(operation, path))?;
+        // Only the line end goes: a name can end in a space.
+        Ok(text.map(|text| text.trim_end_matches(['\r', '\n']).to_owned()))
+    };
     // In a linked worktree `.git` is a file that names the directory, whose
     // branches are in the repository `commondir` names.
     let file = if link.is_dir() { None } else { read(&link)? };
     let dir = match file {
         Some(text) => {
             let dir = text.strip_prefix("gitdir: ").ok_or_else(none)?;
-            root.join(dir.trim_end())
+            root.join(dir)
         }
         None => link.clone(),
     };
     let common = match read(&dir.join("commondir"))? {
-        Some(text) => dir.join(text.trim_end()),
+        Some(text) => dir.join(text),
         None => dir.clone(),
     };
     let head = read(&dir.join("HEAD"))?.ok_or_else(none)?;
-    let revision = match head.trim_end().strip_prefix("ref: ") {
+    let revision = match head.strip_prefix("ref: ") {
         None => head,
         Some(branch) => {
             if let Some(commit) = read(&common.join(branch))? {
@@ -112,9 +124,7 @@ fn source_revision(root: &Path) -> Result<String, Failure> {
             }
         }
     };
-    Some(revision.trim_end().to_owned())
-        .filter(|id| is_oid(id))
-        .ok_or_else(none)
+    Some(revision).filter(|id| is_oid(id)).ok_or_else(none)
 }
 
 /// An engine that prints each step to `output` as it ends. It reads the
@@ -208,8 +218,8 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
         Ok(())
     }
 
-    /// Prints the packages the install added to the base image, which it
-    /// has compared with `arch`'s pins, and the id of the image it made.
+    /// Prints each pinned package for `arch`, which the install has checked
+    /// in the committed image, and the id of that image.
     /// From here on every step is printed with its answer.
     pub(crate) fn installed(&mut self, definition: &Definition, arch: Arch, image: &str) {
         for pin in definition.packages_for(arch) {
@@ -225,7 +235,7 @@ impl<'a, R: Run, H: Run, W: Write> Recorder<'a, R, H, W> {
 
     /// If `result` is a failure, or a part of the record is already lost,
     /// prints that failure, then the state and exit code of each container
-    /// the run made and the logs of its servers, within
+    /// the run made and the ends of its servers' logs, within
     /// [`DIAGNOSTICS_LIMIT`]. A container whose creation returned no id is
     /// looked for by its name and must carry the run's label. What cannot be
     /// read is printed as such and hides nothing else. Call it before

@@ -213,6 +213,13 @@ pub(crate) fn entries(dir: &Path) -> Vec<String> {
     names
 }
 
+/// Makes the file at `path` one that is there but cannot be read as text,
+/// and returns the system's words for that.
+pub(crate) fn make_unreadable(path: &Path) -> String {
+    fs::write(path, [0xff]).unwrap();
+    fs::read_to_string(path).unwrap_err().to_string()
+}
+
 /// Describes a staging failure by its operation and kind.
 fn describe() -> impl Fn(&'static str, &Path, io::Error) -> String {
     |operation, _, error| format!("{operation}: {}", error.kind())
@@ -245,7 +252,7 @@ fn read_if_exists_missing_is_none_and_any_other_failure_an_error() {
     assert_eq!(read(), Ok(None));
     fs::write(&path, "text\n").unwrap();
     assert_eq!(read(), Ok(Some("text\n".to_owned())));
-    fs::write(&path, [0xff]).unwrap();
+    make_unreadable(&path);
     assert_eq!(read(), Err(io::ErrorKind::InvalidData));
     fs::remove_dir_all(&dir).unwrap();
 }

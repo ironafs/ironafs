@@ -175,8 +175,9 @@ pub(crate) enum Failure {
     /// Teardown could not remove everything; each failure is listed, and
     /// what was not removed stays recorded.
     Teardown(Vec<Failure>),
-    /// The engine shows this name or id without the run's own label, so it
-    /// is not the run's: it is neither used nor removed.
+    /// The engine shows this name or id without the run's own label, or an
+    /// image under another id than its commit returned, so it is not taken
+    /// as the run's: it is neither used nor removed.
     NotOwned(String),
     /// The engine still knows this id after the object was removed.
     NotRemoved(String),
@@ -355,7 +356,7 @@ impl fmt::Display for Failure {
             }
             Self::NotOwned(object) => write!(
                 formatter,
-                "{object} does not carry this run's label, so it was not used or removed"
+                "{object} is not shown to be this run's by its id and label, so it was not used or removed"
             ),
             Self::NotRemoved(id) => {
                 write!(formatter, "the engine still knows {id} after its removal")

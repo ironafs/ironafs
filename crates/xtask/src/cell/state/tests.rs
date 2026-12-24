@@ -14,7 +14,7 @@ use crate::cell::runtime::tests::{
     FakeRun, add_key_file, add_keys, args, failed, marked_dir, ok, os, prior_state,
 };
 use crate::files::Disk;
-use crate::files::tests::{Call, Fault, Faults, entries};
+use crate::files::tests::{Call, Fault, Faults, entries, make_unreadable};
 
 /// A fresh target directory for one test, private to its process.
 fn target(name: &str) -> PathBuf {
@@ -223,8 +223,7 @@ fn state_load_reads_a_missing_file_as_empty_and_refuses_an_unreadable_one() {
         })
     );
 
-    fs::write(&path, [0xff]).unwrap();
-    let error = fs::read_to_string(&path).unwrap_err().to_string();
+    let error = make_unreadable(&path);
     assert_eq!(
         State::load(&dir),
         Err(Failure::Io {
@@ -280,8 +279,7 @@ fn run_dir_latest_refuses_a_marker_it_cannot_read() {
     let target = target("latest-unread");
     marked_dir(&target);
     let path = target.join("xtask-cell").join("latest");
-    fs::write(&path, [0xff]).unwrap();
-    let error = fs::read_to_string(&path).unwrap_err().to_string();
+    let error = make_unreadable(&path);
 
     assert_eq!(
         RunDir::latest(&target),
