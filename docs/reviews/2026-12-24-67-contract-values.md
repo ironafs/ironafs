@@ -7,6 +7,7 @@ Class S. Part of [#67](https://github.com/ironafs/ironafs/issues/67): the values
 
 - Base of every round: `074a98cde0cb05fc3428bb50e87c9ffc82712a11`.
 - Reviewed head: `ed02bf992c7e323519151a0e64b986647b347179`, tree `ab1f1c6127040f5fecddf8f32f713959239b31bd`. It holds `main` at `93150b39e2ae51599949e40b2acb39ce291c0f87`.
+- Candidate: that head and its record, joined with `main` at `0920759ef014aae0c208599002b7bcdeaa8617e5`, as `6ab0ffd3c6b1bad6cea3cc28287810aea87e4008`, tree `986f9a81434ffc4559537eeaf465ec2f48ea12ef`; see "Joined again with `main`".
 - Pins of the candidate: see "Whole-change read".
 
 `claude-code:claude-opus-5-6` wrote the code, the tests, the change to the specification and this record. Text by `claude-code:claude-opus-5-5` from the earlier draft remains. The verdict lines of the consistency pass are `glm:glm-5.3`'s, 21 of them in `gemini:gemini-4-neon-high`'s wording. Claude and GPT wrote the contract that the change implements; its reviews are in [its own record](2026-11-21-m2a-67-contract.md).
@@ -50,7 +51,9 @@ The other cases of 10.5 need the core.
 
 ## Evidence
 
-EXECUTED on the candidate, joined with `main`, on 2026-12-24, on macOS, at `ed02bf99`:
+EXECUTED on the joined candidate, `6ab0ffd3`, on 2026-12-24, on macOS: `cargo xtask check` passed; 2599 tests passed and 1 was skipped. nextest marked two of the passed tests as leaky, both unit tests of `ironafs-events`, which this change does not touch: their output was still open 0.2 seconds after they ended, on a busy machine.
+
+EXECUTED on the reviewed head, joined with `main` as it was then, on 2026-12-24, on macOS, at `ed02bf99`:
 
 - `cargo xtask check` passed; 2543 tests passed and 1 was skipped.
 - 64 tests of `ironafs-vfs` passed, and its doc-tests: 4 that compile and 19 that must not.
@@ -168,19 +171,22 @@ The reuse findings came from GPT's first consistency pass on `dfdcb564`; kind: c
   3. no test showed that one name does not cover another name, nor one rename another that shares one name with it.
 - Read in full: the crate `ironafs-vfs` with its tests, the changed files of `ironafs-test-support`, `docs/specs/vfs-contract.md`, `docs/coding-standards.md`, `README.md`, and two files of `ironafs-time`. Read in part: ADR 0004, two files of `xtask`, and the two lock files (their changes only). It ran no code.
 
-**Carried forward.** The candidate is one commit after that head, `ed02bf992c7e323519151a0e64b986647b347179`, tree `ab1f1c6127040f5fecddf8f32f713959239b31bd`. That commit adds 55 lines: six examples in a module comment and an item's comment, and one unit test. No line of the program changes, so the read stands; the same reviewer and GLM read the commit, and the checks ran again on it.
+**Carried forward.** The reviewed head is one commit after that one, `ed02bf992c7e323519151a0e64b986647b347179`, tree `ab1f1c6127040f5fecddf8f32f713959239b31bd`. That commit adds 55 lines: six examples in a module comment and an item's comment, and one unit test. No line of the program changes, so the read stands; the same reviewer and GLM read the commit, and the checks ran again on it.
 
-The commit after the candidate adds this record only.
+**Joined again with `main`.** `main` then gained one change, #474, the test cell's smoke command. The join is `6ab0ffd3`. The two sides have no file in common, and the difference between `main` and the join is the same patch as the difference between the earlier `main` and `7648f6d7`, the head before the join. #474 changes files of `xtask`, its specification and its records; this change uses nothing of them. So the reviews and the whole-change read are carried forward, and the full check and the reuse report ran again on the join.
+
+The two commits between the reviewed head and the join, and the one after the join, change this record only.
 
 ## Consistency pass
 
-Commit: ed02bf992c7e323519151a0e64b986647b347179
+Commit: 6ab0ffd3c6b1bad6cea3cc28287810aea87e4008
 
 - **A first list was discarded.** GPT had written it. GPT also wrote part of the contract that this change implements, so the workflow (§2, and §3, step 5) keeps it out of both seats of this pass.
 - **Writer:** `glm:glm-5.3`, high effort, headless Claude Code, read-only. It wrote a fresh list without sight of the first one.
 - **Verifier:** `gemini:gemini-4-neon-high`, Antigravity CLI. It judged every verdict on the reviewed head, in three parts, with the report's candidates and a clone of the code. It named eight false reasons, one verdict that was still to be written after the rename, and eleven imprecise reasons, and gave the corrected line for each; 20 lines are in its words. It found no copy that the list does not name. Fix round 4 added two definitions; GLM wrote their lines, Neon checked them and corrected one reason, and the other 115 lines were carried over by file, name and kind.
+- **Pinned to the join.** Both seats judged the list at `ed02bf99`. The report was made again at the join, from `0920759e`: the same definitions, the same candidates and the same scores. Three candidates in `crates/xtask/src/cell/tests.rs` stand on other lines, and four numbers of candidates below the cap changed; the counts below are the new ones.
 - **Report:** `cargo xtask reuse-report` from the base, floor 40, cap 5: 117 added definitions and none changed. 36 have no candidate. The highest score is 140. Eight definitions score 100 or more.
-- **Cut by the cap:** 127 for `fmt` of `CallerCap`, `HandleCap`, `ExtensionError` and `Ingress`; 90 for `Mint::new` and `Extensions::new`; 27 for `name` in `src/invalidation/tests.rs`; 26 for `Mint::handle`; 25 for `Mint::caller`; 23 for `Flag::set`; 22 for `name` in `tests/it/invalidation.rs`; 18 for `Extension::critical`; 9 for `MAX_EXTENSIONS`; 7 for `kind`; 6 for `entries`; 5 for `Extensions::iter`; 4 for `ContextId` and `merge_of_a_rename_with_another_name_widens_to_all_entries`; 3 for `BindingId`, `CredentialGeneration`, `HandleId`, `RequestId`, `NodeId`, `Revision` and `Extension::tag`; 2 for `Extension::as_bytes`, `list_keeps_each_extensions_tag_flag_and_bytes`, `rights_and_entry_events_on_one_node_both_stay_pending` and `Reserved::refusal`; 1 for `MAX_EXTENSION_BYTES`, `binding` of both capabilities, `covers_counts_both_names_of_a_rename` and `covers_takes_a_rename_in_either_direction_as_the_same_names`.
+- **Cut by the cap:** 127 for `fmt` of `CallerCap`, `HandleCap`, `ExtensionError` and `Ingress`; 93 for `Mint::new` and `Extensions::new`; 27 for `name` in `src/invalidation/tests.rs`; 26 for `Mint::handle`; 25 for `Mint::caller`; 24 for `Flag::set`; 22 for `name` in `tests/it/invalidation.rs`; 18 for `Extension::critical`; 9 for `MAX_EXTENSIONS`; 7 for `kind`; 5 for `entries` and `Extensions::iter`; 4 for `ContextId` and `merge_of_a_rename_with_another_name_widens_to_all_entries`; 3 for `BindingId`, `CredentialGeneration`, `HandleId`, `RequestId`, `NodeId`, `Revision` and `Extension::tag`; 2 for `Extension::as_bytes`, `list_keeps_each_extensions_tag_flag_and_bytes`, `rights_and_entry_events_on_one_node_both_stay_pending` and `Reserved::refusal`; 1 for `MAX_EXTENSION_BYTES`, `binding` of both capabilities, `covers_counts_both_names_of_a_rename` and `covers_takes_a_rename_in_either_direction_as_the_same_names`.
 - **Manual comparisons by the writer:** getters, constructors and `Debug` forms that hide a value, newtype ids, the trait doubles of the clock and seam tests, bounded lists, `merge` and `covers`, enums of reasons and their tests, `name` helpers, and the callers of the moved test flag, in all crates and `fuzz`.
 - **Findings:** one, the accessor's name; fixed in round 3. None is open.
 - **Rows without a verdict:** `Flag` and its `set` are gone from the clock's tests, and its three `Watch` methods moved unchanged. Two crate roots, one manifest and the list of integration tests are the report's manual rows.
