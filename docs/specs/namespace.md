@@ -582,12 +582,16 @@ node inside a cell exists, until:
 
 Until then an operation that needs one fails with `not supported`, and
 nothing is sent. The client's own answers at the dynamic root (5.6.3, point
-4) are behind a smaller gate of their own. Lookup, get attributes and access
-on an entry wait for these rows of 5.8 and no others: A1 and N1 (the entry
-node and its record), A4 and V11 (its charge), A5 and V1 (a capability that
-names the caller), A7, V3, V4, V9, S1 and S2 (the reply's check and claim,
-its locks and its fence), and V10 (the synthesised attributes). The listing
-of `/afs` waits for those, and for A6, V6 and V7 (5.6.3, point 6).
+4) are behind a smaller gate of their own. The answers that 5.6.3, point 4's
+table gives without entering a cell (every answer on the dynamic root but
+`open_directory` and the listing; get attributes, `access`, `rights` and the
+`not supported` answers on an entry) need these rows of 5.8, and only
+these: A1 and N1 (the entry node and its record), A4 and V11 (its charge),
+A5 and V1 (a capability that names the caller), A7, V3, V4, V9, S1 and S2
+(the reply's check and claim, its locks and its fence), and V10 (the
+synthesised attributes of Q11 and the table's answers). The listing of
+`/afs`, with its handle's operations, waits for those, and for A6, V6 and V7
+(5.6.3, point 6).
 
 #### 5.6.1 Crossing, depth and cycles
 
@@ -810,14 +814,23 @@ follows is the table, `[OWN]` where a row says so.
    dynamic root there is no edge to prove. On a refused cell, local
    clean-up still completes (point 7).
 
-   **One protection per request** `[ADR 0004 C19.1: Firm]`, and `[OWN]`
-   for the reading (Q17). At a crossing, and at the entry into a cell, the
-   entered cell's own rule is applied first: with its marker set and no
-   token, `TokenRequired`. Then, if the caller has a credential in one of
-   the two cells and none in the other, in either direction, the crossing
-   fails with `ProtectionMixed`. Both are decided before any use of the
-   entered cell: no VL lookup, no entry of its cache, no open. A cell
-   entered by its own name under `/afs` is not a crossing.
+   **Admission, in one order** `[OWN]`. Wherever a request would use a
+   cell's state, at an entry by its name and at a crossing alike, three
+   things are decided in this order, and the first that applies is the
+   answer:
+   1. the cell is refused: `CellRefused`, with the refusal's own reason
+      ([config-schema.md](config-schema.md), section 7, has every request
+      to a refused cell fail with that reason);
+   2. the cell's marker is set and the caller holds no token for it:
+      `TokenRequired`;
+   3. at a crossing only, the caller has a credential in one of the two
+      cells and none in the other, in either direction: `ProtectionMixed`
+      `[ADR 0004 C19.1: Firm]`, and `[OWN]` for the reading (Q17). A cell
+      entered by its own name under `/afs` is not a crossing.
+
+   All three are decided before any use of the cell: no VL lookup, no
+   entry of its cache, no open. Other points name these errors and take
+   their order from here.
 4. **The lookup.** One `vl.get_entry_by_name` for the base name, in that
    cell, in the requesting context for it ([vl-fs-read.md](vl-fs-read.md),
    5.1.4, point 1), with that specification's checks: the entry names the
@@ -952,7 +965,8 @@ follows is the table, `[OWN]` where a row says so.
      identity (point 3) or its handle. A page of a listing served from a
      handle's own snapshot is compared as C22, point 7 has it: the
      snapshot the handle holds, its cookie and its incarnation, and the
-     caller's grant to list the directory as it is now. A newer version
+     grant to list the directory as it is now, held by the context and
+     generation the handle recorded, whoever presents it. A newer version
      of that directory, or a break of it, does not by itself stop the
      page.
    - **One step compares and claims** `[OWN; gated: C39.4]`. The step that
@@ -996,8 +1010,10 @@ follows is the table, `[OWN]` where a row says so.
    point 8). The outcomes are those of [dns-client.md](dns-client.md),
    5.6.6, point 7 `[OWN]` for the errors:
    - "Not a cell", from a query or from the negative cache, fails the
-     crossing with `CellUnknown` (`not found`). So do `DiscoveryOff` and
-     `NotLookedUp` for a name that is not listed;
+     crossing with `CellUnknown` (`not found`), for any name: also for one
+     that is still listed because an entry node holds it (5.6.3, point 5);
+   - `DiscoveryOff` and `NotLookedUp` fail it with `CellUnknown` too, but
+     only for a name that is not listed;
    - a listed cell for which no servers can be had (none configured, and
      discovery off or not applicable to its name:
      [config-schema.md](config-schema.md), 5.2.2, lets a cell be
@@ -1013,7 +1029,8 @@ follows is the table, `[OWN]` where a row says so.
    **A refused cell gets no call.** Opening or reading its directory, a
    lookup inside it, a crossing into it, and every operation on a node or
    handle retained inside it that uses the cell's state fail with
-   `CellRefused` ([config-schema.md](config-schema.md), section 7). Two
+   `CellRefused` ([config-schema.md](config-schema.md), section 7), before
+   any other admission rule (point 3). Two
    kinds of operation do not:
    - what the client answers itself is answered as for any cell (5.6.3,
      point 4);
@@ -1039,9 +1056,27 @@ follows is the table, `[OWN]` where a row says so.
      it included (point 9), and neither it nor anything computed from it is
      kept as an entry. A handle is not an entry: an open that succeeds
      keeps the root it resolved, with the rights and the incarnation it
-     established for itself (5.6.4, point 3). An open whose own right on
-     the object it opens stays undecided has no rights to bind (C13, point
-     1) and fails with `access`.
+     established for itself (5.6.4, point 3).
+   - **A handle opened under an undecided right** `[ADR 0004 C13.1: Firm]`
+     `[ADR 0004 C22.2: Firm]`, and `[OWN]` for the reading that keeps
+     both. C13, point 1 binds a handle to the rights at open; C22, point 2
+     lets the reader's own fetch decide where the right cannot be decided.
+     So the handle records, for the right it was opened for, exactly what
+     its open found: granted, or undecided. Undecided is no grant: it
+     serves nothing from any cache and mints nothing. Each operation on
+     such a handle evaluates the right again; if it is denied the
+     operation fails with `access` and sends nothing; otherwise it sends
+     its own fetch, whose reply decides, is delivered to that caller once
+     and is kept nowhere (vl-fs-read.md, 5.7, point 7), and a later grant
+     adds nothing to what the handle was opened with (C13, point 2). The
+     fetch is a use like any other: its fence values and the network
+     generation at its sending are compared at the claim (point 6). This
+     holds only for the operations a fetch can decide: read, link read,
+     listing and lookup. An open for anything else under an undecided
+     right, a write among them, fails with `access`. A listing under an
+     undecided right returns what one request can hold; going on with it
+     needs the grant C22, point 7 asks for, which it has not, so a
+     request that would continue it fails with `stale`.
    - **Denied:** no call is sent, and the step fails with `access`.
 
    The root entered is then read under its own status reply, as any
@@ -1246,9 +1281,32 @@ follows is the table, `[OWN]` where a row says so.
    the search right on `/afs` and on a cell's entry, which programs ask
    for before they enter a directory; whether the client may answer read
    and search for its own directories is the owner's (5.8, row A11), and
-   write is refused under either answer. Every other caller operation on
-   the dynamic root that this section does not name fails with
-   `not supported`; on an entry node it enters the cell (5.6.2, point 6).
+   write is refused under either answer.
+
+   **Every operation on the client's own nodes has one answer** `[OWN]`,
+   from L32, point 4 and Q16 for which of them may contact a cell. A
+   caller "has entered" a cell while it holds a binding for that entry
+   node that is usable now (5.6.2, point 9). A context without a
+   credential keeps none, so for it the sixth row's operations always
+   answer `not supported` on an entry node. The operations are those of
+   [vfs-contract.md](vfs-contract.md), 5.4 and 5.5.
+
+   | Operation | On the dynamic root | On an entry node, cell not entered | On an entry node, cell refused |
+   |---|---|---|---|
+   | `lookup` of a name in the node | the entry node of a listed name, else the failure of 5.6.2, point 7; no cell is contacted | enters the cell | `CellRefused` |
+   | `open_directory` | the dynamic root's own handle (point 6) | enters the cell, once Q16 allows it; until then `not supported` | `CellRefused` |
+   | `open`, `create`, `make_directory`, `unlink`, `remove_directory`, `rename`, `link`, `symlink`, with the node as a parent and a name in it | `not supported` | enters the cell, as the lookup of that name does | `CellRefused` |
+   | `get_attributes` | synthesised directory attributes (Q11) | the same | the same |
+   | `access`, `rights` | as the paragraph above | the same | the same |
+   | `statistics`, `read_link`, `set_attributes`, `lock`, `get_acl`, `set_acl`, the four extended-attribute operations, and `control` naming the node | `not supported` | `not supported`: none of them makes the first contact | `CellRefused` |
+   | on the dynamic root's own handle: `read_directory`, `get_information`, `unsubscribe` | the listing (point 6); synthesised attributes; success | — | — |
+   | every other handle operation on that handle | `not supported` | — | — |
+
+   Once the caller has entered the cell, the sixth row's operations on
+   its entry node are served from the cell's root as for any directory
+   (5.6.2, point 6); get attributes, `access` and `rights` on the entry
+   node stay the client's own. A handle opened on an entry node is a
+   handle on the cell's root and follows 5.6.4, point 3.
 
    **An amendment this draft proposes** `[OWN; gated: L32.4]` (Q16). Here
    the first VL lookup is made when a name is looked up inside
@@ -1525,7 +1583,7 @@ specification says, and is a change of its own.
 | V7 | vfs-contract.md, 5.5; 5.2, point 2; 5.6, point 7; 5.12, point 5. Apart: [directory-format.md](directory-format.md), 5.4, point 13 keeps `.` and `..`, and the contract's `Name` refuses both | a listing entry's name is `Dot`, `DotDot` or a `Name`; the first two are returned where the directory holds them, with the display numbers of the presented directory and of its node's parent (5.6.4, point 2), never of the stored identifiers |
 | V8 | vfs-contract.md, 5.5, point 3. Apart: it fails a cookie "from before the directory changed", and C22, point 7 checks a cookie "against the handle's own snapshot, not against the directory's live version" | a listing continues from the handle's own snapshot under the handle's cookie bindings, its current authority and a valid incarnation, whatever the directory's live version; a cookie the core did not issue for the handle fails with `stale`. A handle that can keep no snapshot follows Q15 |
 | V9 | vfs-contract.md, 5.9, point 7 and its open question Q9; the loop value of Q6 here | for a binding in its own process, every change row V3's lock orders, and those that no lock orders, move the fence epoch forward. `ProtectionMixed` is reported as `SecurityFloor`, which the contract has; `PathDepthExceeded` uses the loop value Q6 asks the contract for |
-| V10 | vfs-contract.md, 5.3, points 2 and 3; 5.5; 5.9; 5.7, point 1 and 5.6, point 7 | the handle that 5.6.3, point 6 gives the dynamic root: it is checked by binding, live caller, handle and list; a node that is the client's own adds no object lock. Its 5.5, point 3 for this handle: a cookie is judged by the list the handle was opened on, and later changes of the dynamic root's list do not fail it. `access` and `rights` on the client's own nodes, as 5.6.3, point 4 has them. The synthesised attributes Q11 settles, marked as such. Its 5.2 open-handle limit: a dynamic-root handle and its list count against the local account of the attested caller and against the binding's total, and are refused with `busy` past either |
+| V10 | vfs-contract.md, 5.3, points 2 and 3; 5.4; 5.5; 5.9; 5.7, point 1 and 5.6, point 7 | the handle that 5.6.3, point 6 gives the dynamic root: it is checked by binding, live caller, handle and list; a node that is the client's own adds no object lock. Its 5.5, point 3 for this handle: a cookie is judged by the list the handle was opened on, and later changes of the dynamic root's list do not fail it. Every caller and handle operation on the client's own nodes answers as the table of 5.6.3, point 4 has it. The synthesised attributes Q11 settles, marked as such. Its 5.2 open-handle limit: a dynamic-root handle and its list count against the local account of the attested caller and against the binding's total, and are refused with `busy` past either |
 | V11 | vfs-contract.md, 5.2 (pinned nodes) and 5.6 (`pin`) | the charge of row A4; the dynamic root's record is charged to the pool |
 | L1 | [vl-fs-read.md](vl-fs-read.md), 5.1.3; 5.1.4, point 6; 5.4, points 3, 9 and 11; 5.6, point 3; 5.7, points 4 to 7 | the amendments 5.1, point 1 and 5.6.2, point 4 here ask for. If Q1 finds a file type of its own for a mount point: its status record is decoded and not refused, its target has a data fetch, and the evaluator can grant that fetch, as it does for a link today; a kept location entry is private to its context and generation (row I3) |
 | K1 | [callbacks.md](callbacks.md), 5.4, point 6 and 5.6, point 9, rows B1 and B2 | 5.6.2, point 6, "Where a change is sent"; the other volume cases unchanged |
@@ -1578,7 +1636,7 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
    | `VlEntryInconsistent` | 5.6.2, point 4: two versions with one id, or a site for a version whose id is 0 | `Protocol` |
    | `CellRefused` | 5.6.2, point 7: an operation that uses the state of a refused cell; never local clean-up | `SecurityFloor`, with the refusal's reason in the side channel |
    | `CellDiscoveryLimit` | 5.6.2, point 11: one discovery too many in one request | `not supported`, until the contract has a value for an exhausted bound |
-   | `CellUnknown` | 5.6.2, point 7: a name that is not a cell and is not listed | `not found` |
+   | `CellUnknown` | 5.6.2, point 7: a conclusive "not a cell" answer for the name, listed or not; or `DiscoveryOff` or `NotLookedUp` where the name is not a listed one | `not found` |
    | `CellDiscoveryFailed` | 5.6.2, point 7: discovery ended without an answer, or a listed cell has no source of servers | `busy` for the DNS client's `Busy`, `timed out` for its `Timeout`, else `unreachable` |
    | `NodeUnproven` | 5.6.2, point 9: the caller's own results, kept or obtained again in this request, do not give the node's record for some edge of its path | `stale` |
    | `DirectoryCycle` | 5.6.4, point 2: an entry whose object is the root of its volume, its own directory, or a directory above it in that volume | `Protocol` |
@@ -1595,8 +1653,9 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
    node is proven, a crossing that gives another root is `AnchorMismatch`,
    and an edge that is gone or changed, a substitution that no longer
    matches included, is `NodeUnproven`; a lookup of a name keeps its own
-   not-found errors. Admission and rights keep theirs (`TokenRequired`,
-   `CellRefused`, `access`), and `ProtectionMixed` comes after them.
+   not-found errors. Admission errors come in the order of 5.6.2, point 3
+   (`CellRefused`, then `TokenRequired`, then `ProtectionMixed`), and a
+   right that is denied keeps `access`.
    Errors of the calls made and of the contract pass through unless this
    table names another.
 
@@ -1853,8 +1912,11 @@ to remove what nothing holds (5.6.1, point 8).
 
 **Nodes and contexts (C11, C18, C20):**
 
-- **N1 per context.** Two contexts whose VL answers for `v1` differ (one
-  sees a replicated `v1`, the other not): one mount point gives one
+- **N1 per context.** A mount point with the target `#v1`, regular and
+  with no version suffix. Two authenticated contexts get VL entries for
+  `v1` that differ: one names a read-only id x beside the read/write id
+  y, x and y distinct, the other only y. So one reaches volume x and the
+  other volume y: one mount point gives one
   mount-point node, each context's own binding holds its own root and
   version, and a file `f` found inside gives two nodes, whose keys hold
   different objects and different roots.
@@ -2002,7 +2064,11 @@ to remove what nothing holds (5.6.1, point 8).
   context whose lookup right on a directory stays undecided looks up `d`
   there, and in a second request gets its attributes by node: both succeed,
   each with its own fresh fetch of the directory, and no evidence for `d`
-  is kept.
+  is kept. With the read right on a file undecided, an open for reading
+  gives a handle; each read on it sends a fetch, delivers what the server
+  returned and keeps nothing; after the right is withdrawn the next read
+  fails with `access`; an open for writing under an undecided right fails
+  with `access`.
 - **N17 a rename on the server under an open handle.** An authenticated
   context opens directory D as `P1/d`. The server renames D to `P2/d`. The
   same context's lookup of `P2/d` succeeds and gives a new node, whose `..`
@@ -2157,12 +2223,18 @@ to remove what nothing holds (5.6.1, point 8).
   inside it; a reload then refuses the cell. Lookup, get attributes and
   access with an empty mask on the entry still answer, `access` asking for
   read, for write or for search fails with `access` as it does for any
-  entry (5.6.3, point 4), and `@cell` still reaches the entry when it is the
-  home cell. Opening it, a lookup inside it, and a get-attributes or a
-  read on the kept directory fail with the refusal's reason. `forget`,
-  `reclaim` and `unpin` of the kept directory, and `release_directory` and
-  `unsubscribe` of a handle opened on it before the reload, complete as
-  they always do, and the references are gone. No packet is sent.
+  entry (5.6.3, point 4), and `@cell` still reaches the entry when it is
+  the home cell. With the cell's marker also set and no token, and from a
+  mount point in another cell where the caller has a credential: the
+  answer is still the refusal's reason, not `TokenRequired` and not
+  `ProtectionMixed`. `statistics` on the entry fails with the refusal's
+  reason; on the entry of a cell that is not refused and that the caller
+  has not entered it fails with `not supported`, with nothing sent.
+  Opening it, a lookup inside it, and a get-attributes or a read on the
+  kept directory fail with the refusal's reason. `forget`, `reclaim` and
+  `unpin` of the kept directory, and `release_directory` and `unsubscribe`
+  of a handle opened on it before the reload, complete as they always do,
+  and the references are gone. No packet is sent.
 - **R6 no state of a cell without its authority.** Caller U's entries for
   `b.example` are warm. A second caller's lookup inside `/afs/b.example`
   reads none of them: every answer it gets comes from its own calls. A
@@ -2513,8 +2585,9 @@ block every crossing and every entry into a cell.
   authenticated lookups. (c) is the interim state, not a choice, since
   it blocks M2b's purpose.
 - **Q11. The synthesised attributes.** C12, point 2, and L32, point 4,
-  have the core answer for a mount point not yet crossed, and for a
-  dynamic-root entry, with synthesised attributes. The contract has a
+  have the core answer for a mount point not yet crossed, for the
+  dynamic root and for a dynamic-root entry, with synthesised
+  attributes. The contract has a
   kind for the first, but gives no value for the size, mode, owner, times
   or data version of either, and its 5.6, point 7, lets no field be filled
   with a default. Recommendation: the contract (#67) lists the synthesised
