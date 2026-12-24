@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 
 use super::{
     Built, CHECK, CONTROLS, SYSROOT, TOP, core_sysroot, remove_first_dep_info, run_controls,
@@ -123,8 +123,12 @@ fn missing_dep_info_control_prints_one_line_whatever_its_directory() {
         .iter()
         .position(|control| control.name == NAME)
         .unwrap();
-    let shown = scratch.join("check-pure-PID");
-    let shown = shown.to_str().unwrap();
+    // With the separator after it, so that only the whole name matches.
+    let named = |id: &str| {
+        let dir = scratch.join(format!("check-pure-{id}"));
+        format!("{}{MAIN_SEPARATOR}", dir.display())
+    };
+    let shown = named("PID");
     let printed = |process: u32| {
         let dir = scratch.join(format!("check-pure-{process}"));
         core_sysroot(&toolchain, &targets, &dir.join(SYSROOT)).unwrap();
@@ -132,7 +136,7 @@ fn missing_dep_info_control_prints_one_line_whatever_its_directory() {
         run_controls(&CONTROLS[control..=control], &targets, &dir, &mut output).unwrap();
         String::from_utf8(output)
             .unwrap()
-            .replace(dir.to_str().unwrap(), shown)
+            .replace(&named(&process.to_string()), &shown)
     };
     let [one, other] = [printed(1), printed(23456)];
     remove_dir(&scratch).unwrap();
@@ -145,5 +149,5 @@ fn missing_dep_info_control_prints_one_line_whatever_its_directory() {
         )),
         "{line}"
     );
-    assert!(line.contains(shown), "{line}");
+    assert!(line.contains(&shown), "{line}");
 }

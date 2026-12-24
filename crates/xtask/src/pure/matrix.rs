@@ -21,7 +21,7 @@ use crate::json::Value;
 use crate::metadata::Workspace;
 
 #[cfg(test)]
-pub(crate) mod tests;
+pub(super) mod tests;
 
 /// One library build: the crate, the target triple and the profile.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
