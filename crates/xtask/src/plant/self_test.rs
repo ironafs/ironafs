@@ -7,12 +7,12 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use super::record::Plant;
-use super::{CHECK, RECORD, probe_copy};
+use super::{CHECK, RECORD, could_not_run, probe_copy};
 use crate::fixture::{Fixture, git, write_file};
 use crate::{Command, Error};
 
@@ -234,6 +234,8 @@ struct Exit {
     nextest: Option<&'static str>,
     /// Whether the report has a reader.
     read: bool,
+    /// Whether the command is asked for its self-test.
+    self_test: bool,
     status: i32,
     /// Part of what the command prints.
     says: &'static str,
@@ -245,6 +247,7 @@ const EXITS: [Exit; 5] = [
         change: Some("n <= 8"),
         nextest: None,
         read: true,
+        self_test: false,
         status: 0,
         says: "plant: 1 plants caught",
     },
@@ -253,6 +256,7 @@ const EXITS: [Exit; 5] = [
         change: Some("n < 7"),
         nextest: None,
         read: true,
+        self_test: false,
         status: 1,
         says: "xtask: plant found 1 violations:",
     },
@@ -261,6 +265,7 @@ const EXITS: [Exit; 5] = [
         change: Some("n <= 8"),
         nextest: None,
         read: false,
+        self_test: false,
         status: 1,
         says: "xtask: report plant: ",
     },
@@ -269,6 +274,7 @@ const EXITS: [Exit; 5] = [
         change: Some("n <= 8"),
         nextest: Some("no-such-command"),
         read: true,
+        self_test: false,
         status: 2,
         says: "the build failed: error: no such command: `no-such-command`",
     },
@@ -277,27 +283,41 @@ const EXITS: [Exit; 5] = [
         change: None,
         nextest: None,
         read: true,
+        self_test: false,
         status: 2,
         says: "xtask: plant verified nothing, for 1 reasons:\n  inspect source at ",
     },
 ];
 
-/// Run where git finds no repository, before any scratch space is made.
-const OUTSIDE: Exit = Exit {
-    name: "a directory outside any repository",
-    change: Some("n <= 8"),
-    nextest: None,
-    read: true,
-    status: 2,
-    says: "xtask: plant verified nothing, for 1 reasons:\n  git failed with ",
-};
+/// Run where git finds no repository, so before any scratch space is made.
+const OUTSIDE: [Exit; 2] = [
+    Exit {
+        name: "a directory outside any repository",
+        change: Some("n <= 8"),
+        nextest: None,
+        read: true,
+        self_test: false,
+        status: 2,
+        says: "xtask: plant verified nothing, for 1 reasons:\n  git failed with ",
+    },
+    Exit {
+        name: "the self-test outside any repository",
+        change: Some("n <= 8"),
+        nextest: None,
+        read: true,
+        self_test: true,
+        status: 2,
+        says: "xtask: plant verified nothing, for 1 reasons:\n  git failed with ",
+    },
+];
 
 /// Writes the record of `case` below `root`, or removes it, and runs this
 /// executable's `plant` there, as a user would.
 ///
 /// # Errors
 ///
-/// Returns a self-test failure if the exit status or the text is another.
+/// Returns a self-test failure if the exit status or the text is another, or
+/// why the command could not be run.
 fn exit_status(root: &Path, case: &Exit) -> Result<(), Error> {
     let record = root.join(RECORD);
     if let Some(change) = case.change {
@@ -317,6 +337,9 @@ fn exit_status(root: &Path, case: &Exit) -> Result<(), Error> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if case.self_test {
+        command.arg("--self-test");
+    }
     if let Some(other) = case.nextest {
         // Cargo takes an alias before an installed subcommand.
         command.env("CARGO_ALIAS_NEXTEST", other);
@@ -352,14 +375,8 @@ impl Case {
     }
 }
 
-/// Probes the crates and compares every verdict, then checks that a stale
-/// anchor is refused, that the command's exit status tells the endings
-/// apart, and that the guarded file itself was not written.
-///
-/// # Errors
-///
-/// Returns a fixture error or the first case that did not end as planted.
-pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> {
+/// Writes the crates below `scratch` as a repository and returns its root.
+fn planted_repository(scratch: &Path) -> Result<PathBuf, Error> {
     let mut fixture = Fixture::default();
     fixture.add_crate(CRATE, &[]);
     fixture.file(CRATE, "src/lib.rs", Some(SOURCE));
@@ -384,11 +401,26 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
     git(&root, &["init", "-q"])?;
     // Tracked, so that no ignore rule of the user's own hides a file.
     git(&root, &["add", "-f", "--", "."])?;
+    Ok(root)
+}
+
+/// Probes the crates and compares every verdict, then checks that a stale
+/// anchor is refused, that the command's exit status tells the endings
+/// apart, and that the guarded file itself was not written.
+///
+/// # Errors
+///
+/// Returns the first case that did not end as planted,
+/// [`Error::Unverified`] if a case could not be set up or run, or why the
+/// report could not be written.
+pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> {
+    let root = planted_repository(scratch).map_err(could_not_run)?;
     let path = root.join(FILE);
     let last_written = || {
         fs::metadata(&path)
             .and_then(|data| data.modified())
             .map_err(Error::path_io("inspect fixture file", &path))
+            .map_err(could_not_run)
     };
     let written = last_written()?;
     let mut pass = |line: String| {
@@ -451,16 +483,18 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
 
     let outside = scratch.join("outside");
     // Git stops at a `.git` that leads nowhere, and looks no further up.
-    write_file(&outside.join(".git"), "gitdir: missing\n")?;
+    write_file(&outside.join(".git"), "gitdir: missing\n").map_err(could_not_run)?;
     let exits = EXITS.iter().map(|case| (root.as_path(), case));
-    for (dir, case) in exits.chain([(outside.as_path(), &OUTSIDE)]) {
-        exit_status(dir, case)?;
+    for (dir, case) in exits.chain(OUTSIDE.iter().map(|case| (outside.as_path(), case))) {
+        exit_status(dir, case).map_err(could_not_run)?;
         pass(format!("{}: exit status {}", case.name, case.status))?;
     }
 
     // The text alone would not show a plant put in and taken out again.
     let case = "the guarded file itself is not written";
-    let after = fs::read_to_string(&path).map_err(Error::path_io("read fixture file", &path))?;
+    let after = fs::read_to_string(&path)
+        .map_err(Error::path_io("read fixture file", &path))
+        .map_err(could_not_run)?;
     if after != SOURCE || last_written()? != written {
         return Err(Error::self_test(CHECK, case, vec![after]));
     }

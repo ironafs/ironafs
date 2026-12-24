@@ -6,6 +6,7 @@
 //! scripted; `plant --self-test` covers the real one.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -13,10 +14,13 @@ use super::nextest::Ended;
 #[cfg(unix)]
 use super::probe_copy;
 use super::record::Plant;
-use super::{RECORD, YEAR_2100, copy_working_files, could_not_run, probe, recorded, report};
+use super::{
+    CHECK, RECORD, YEAR_2100, copy_working_files, could_not_run, probe, recorded, report,
+    self_test, settle,
+};
 use crate::files::tests::entries;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
-use crate::{Error, repository};
+use crate::{Error, finding_lines, repository};
 
 const FILE: &str = "src/lib.rs";
 const SOURCE: &str = "one two\n";
@@ -130,13 +134,6 @@ fn assert_unverified(result: Result<(), Error>, expected: &[&str]) {
     }
 }
 
-/// Makes `root` a repository that ignores only what its own files say,
-/// whatever the user's settings ignore.
-fn init(root: &Path) {
-    git(root, &["init", "-q", "--template="]).unwrap();
-    git(root, &["config", "core.excludesFile", ""]).unwrap();
-}
-
 fn run(tests: &str, text: &str) -> (String, String) {
     (tests.to_owned(), text.to_owned())
 }
@@ -205,29 +202,96 @@ fn probe_without_any_verdict_verified_nothing() {
 }
 
 #[test]
-fn report_that_cannot_be_written_hides_only_verdicts() {
+fn report_that_cannot_be_written_hides_no_plant_that_was_not_caught() {
     let caught = "caught: line 1: guard 1 (a t1): its test failed";
     let unbuilt = "no result: line 2: guard 2 (a t2): the build failed: no";
-    for verdicts in [
-        vec![caught.to_owned()],
-        vec![caught.to_owned(), unbuilt.to_owned()],
-    ] {
+    let reported = |verdicts: &[&str]| {
         let mut full: &mut [u8] = &mut [];
-        let error = report(verdicts, &mut full).unwrap_err();
-        assert!(
-            matches!(
-                &error,
-                Error::Io {
-                    operation: "report plant",
-                    ..
-                }
-            ),
-            "{error:?}"
-        );
-        assert_eq!(error.exit_code(), 1);
+        report(finding_lines(verdicts), &mut full)
+    };
+    let error = reported(&[caught]).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            Error::Io {
+                operation: "report plant",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 1);
+    assert_refused(reported(&[caught, unbuilt]), &[unbuilt]);
+    assert_unverified(reported(&[unbuilt]), &[unbuilt]);
+}
+
+#[test]
+fn settle_puts_the_error_of_the_run_before_that_of_the_scratch_directory() {
+    let scratch = || Err(Error::rule("scratch", "not removed"));
+    let nothing = || Error::unverified(CHECK, &["no result"]);
+    let survived = || Error::rule(CHECK, "survived");
+
+    settle(Some(Ok(())), Ok(())).unwrap();
+    for removed in [Ok(()), scratch()] {
+        assert_unverified(settle(Some(Err(nothing())), removed), &["no result"]);
     }
-    let mut full: &mut [u8] = &mut [];
-    assert_unverified(report(vec![unbuilt.to_owned()], &mut full), &[unbuilt]);
+    assert_refused(settle(Some(Err(survived())), scratch()), &["survived"]);
+    let kept = settle(Some(Ok(())), scratch()).unwrap_err();
+    assert!(
+        matches!(
+            kept,
+            Error::Rules {
+                check: "scratch",
+                ..
+            }
+        ),
+        "{kept:?}"
+    );
+
+    let unmade = Error::io("make scratch")(ErrorKind::PermissionDenied.into());
+    assert_unverified(
+        settle(None, Err(unmade)),
+        &["make scratch: permission denied"],
+    );
+    assert_unverified(settle(None, Ok(())), &["the run did not start"]);
+}
+
+#[test]
+fn probe_names_the_failed_runner_before_a_file_it_cannot_restore() {
+    let tree = test_dir("plant-runner").unwrap();
+    write_file(&tree.join(FILE), SOURCE).unwrap();
+    let mut runs = 0;
+    let result = probe(&tree, &[plant(1, "one", "ONE")], |tests| {
+        runs += 1;
+        if runs == 1 {
+            return Ok(Run::Green.ended(tests));
+        }
+        remove_dir(&tree)?;
+        Err(Error::UnexpectedOutput("the runner"))
+    });
+    assert!(
+        matches!(result, Err(Error::UnexpectedOutput("the runner"))),
+        "{result:?}"
+    );
+    assert_eq!(runs, 2);
+}
+
+#[test]
+fn self_test_verifies_nothing_if_it_cannot_write_its_fixture() {
+    let dir = test_dir("plant-no-fixture").unwrap();
+    let file = dir.join("file");
+    write_file(&file, "").unwrap();
+    let error = self_test::run(&file, &mut Vec::new()).unwrap_err();
+    assert!(
+        matches!(&error, Error::Unverified { reasons, .. }
+            if matches!(reasons.as_slice(), [only] if only.starts_with("create fixture directory at "))),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 2);
+    remove_dir(&dir).unwrap();
+
+    let failed = could_not_run(Error::self_test(CHECK, "a case", Vec::new()));
+    assert_eq!(failed.exit_code(), 1, "a case that failed is a result");
 }
 
 #[test]
@@ -328,7 +392,9 @@ fn a_working_file_that_cannot_be_copied_is_no_fault_of_the_record() {
     let root = dir.join("root");
     write_file(&root.join("file"), "").unwrap();
     std::os::unix::fs::symlink("file", root.join("link")).unwrap();
-    init(&root);
+    git(&root, &["init", "-q"]).unwrap();
+    // Tracked, so that no ignore rule of the user's own hides the link.
+    git(&root, &["add", "-f", "--", "."]).unwrap();
     assert_unverified(
         probe_copy(&root, &dir, &[], Duration::from_secs(1), &mut Vec::new()),
         &["link: expected a regular repository file"],
@@ -379,13 +445,15 @@ fn recorded_refuses_a_record_behind_a_link() {
 
 #[test]
 fn copy_holds_the_working_text_and_leaves_ignored_and_deleted_files_out() {
+    const IGNORED: &str = "!*\ntarget\n";
     let dir = test_dir("plant-copy").unwrap().canonicalize().unwrap();
     let (root, tree) = (dir.join("root"), dir.join("tree"));
     let put = |path: &str, text: &str| write_file(&root.join(path), text).unwrap();
-    put(".gitignore", "target\n");
+    // The first line stands over every ignore rule of the user's own.
+    put(".gitignore", IGNORED);
     put("tracked.rs", "staged\n");
     put("deleted.rs", "");
-    init(&root);
+    git(&root, &["init", "-q"]).unwrap();
     git(&root, &["add", "--", "."]).unwrap();
     put("tracked.rs", "edited\n");
     put("dir/untracked.rs", "new\n");
@@ -395,7 +463,7 @@ fn copy_holds_the_working_text_and_leaves_ignored_and_deleted_files_out() {
     copy_working_files(&root, &tree).unwrap();
 
     let read = |path: &str| fs::read_to_string(tree.join(path)).unwrap();
-    assert_eq!(read(".gitignore"), "target\n");
+    assert_eq!(read(".gitignore"), IGNORED);
     assert_eq!(read("tracked.rs"), "edited\n");
     assert_eq!(read("dir/untracked.rs"), "new\n");
     assert_eq!(entries(&tree), [".gitignore", "dir", "tracked.rs"]);

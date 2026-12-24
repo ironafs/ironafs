@@ -27,10 +27,10 @@
 //! malformed or no longer fits the files, or if a plant was not caught
 //! although at least one was seen caught or surviving. It is 2 if no plant
 //! got either verdict: the probe could not run, every plant ended with no
-//! result, or the tests were not green again at the end. Failing to write
-//! the report of plants that got a verdict, or to remove the directory
-//! afterwards, gives 1 whatever the verdicts are: the first may be missing
-//! from the output, the second leaves them printed.
+//! result, or the tests were not green again at the end. If every plant was
+//! caught, but the report could not be written or the directory not removed,
+//! it is 1. Where the probe itself failed, neither changes the status or the
+//! error shown, and a directory that stays is not mentioned.
 //!
 //! So a caught plant shows that the named test fails with the change and
 //! passes without it. Why it failed is not shown. The record is reviewed
@@ -70,31 +70,46 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 ///
 /// # Errors
 ///
-/// Returns every plant not caught, or why the probe could not run.
+/// Returns every plant not caught or the self-test case that failed; as
+/// [`Error::Unverified`], why nothing could be verified; or, after a probe
+/// or self-test without an error of its own, why its scratch directory could
+/// not be removed. A report that cannot be written is an error too.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    if self_test {
-        return repository::with_scratch(CHECK, |_, scratch| self_test::run(scratch, output));
-    }
-    let mut started = false;
-    let result = repository::with_scratch(CHECK, |root, scratch| {
-        started = true;
-        let plants = recorded(root).map_err(could_not_run)?;
-        probe_copy(root, scratch, &plants, TIME_LIMIT, output)
+    let mut ended = None;
+    let scratch = repository::with_scratch(CHECK, |root, scratch| {
+        ended = Some(if self_test {
+            self_test::run(scratch, output)
+        } else {
+            recorded(root)
+                .map_err(could_not_run)
+                .and_then(|plants| probe_copy(root, scratch, &plants, TIME_LIMIT, output))
+        });
+        Ok(())
     });
-    // An error of the scratch space from before the start is one of making
-    // it, and any later one is of removing it.
-    if started {
-        result
-    } else {
-        result.map_err(could_not_run)
+    settle(ended, scratch)
+}
+
+/// The result of a run that `ended` so, or never started, in a scratch
+/// directory whose making and removal gave `scratch`. An error of the run
+/// itself comes first.
+///
+/// # Errors
+///
+/// Returns the error of the run; if it had none, that of the removal; and if
+/// it never started, [`Error::Unverified`].
+fn settle(ended: Option<Result<(), Error>>, scratch: Result<(), Error>) -> Result<(), Error> {
+    match (ended, scratch) {
+        (Some(result), scratch) => result.and(scratch),
+        (None, Err(error)) => Err(could_not_run(error)),
+        (None, Ok(())) => Err(Error::unverified(CHECK, &["the run did not start"])),
     }
 }
 
-/// `error` as the reason the probe verified nothing, unless it says already
-/// what the probe found.
+/// `error` as the reason nothing was verified, unless it says already what
+/// the probe or its self-test found.
 fn could_not_run(error: Error) -> Error {
     match error {
-        Error::Rules { .. } | Error::Unverified { .. } => error,
+        Error::Rules { .. } | Error::SelfTest { .. } | Error::Unverified { .. } => error,
         other => Error::unverified(CHECK, &[other]),
     }
 }
@@ -224,8 +239,10 @@ fn probe(
                 green.push(plant);
                 write_for_rebuild(path, planted)?;
                 let ended = run(&[plant]);
-                write_for_rebuild(path, original)?;
-                match ended?.outcome(plant) {
+                let restored = write_for_rebuild(path, original);
+                let ended = ended?;
+                restored?;
+                match ended.outcome(plant) {
                     Outcome::Failed => format!("caught: {plant}: its test failed"),
                     Outcome::Passed => format!(
                         "survived: {plant}: its test passed, or this build has no {}",
@@ -263,7 +280,8 @@ fn probe(
 /// # Errors
 ///
 /// Returns the plants not caught, as [`Error::Unverified`] if none was seen
-/// caught or surviving, or why a verdict could not be written.
+/// caught or surviving; or, if all were caught, why the report could not be
+/// written.
 fn report(mut verdicts: Vec<String>, output: &mut impl Write) -> Result<(), Error> {
     let written = verdicts
         .iter()
@@ -274,11 +292,12 @@ fn report(mut verdicts: Vec<String>, output: &mut impl Write) -> Result<(), Erro
     {
         return Err(Error::unverified(CHECK, &verdicts));
     }
-    written.map_err(Error::io("report plant"))?;
     let plants = verdicts.len();
     verdicts.retain(|verdict| !verdict.starts_with("caught: "));
     if !verdicts.is_empty() {
         return Err(Error::rules(CHECK, &verdicts));
     }
-    writeln!(output, "{CHECK}: {plants} plants caught").map_err(Error::io("report plant"))
+    written
+        .and_then(|()| writeln!(output, "{CHECK}: {plants} plants caught"))
+        .map_err(Error::io("report plant"))
 }
