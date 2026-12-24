@@ -144,22 +144,18 @@ fn purge_failure_not_matching_a_delivery_changes_nothing() {
     let handle = open(&mut core, second, ALICE, FILE).unwrap();
     core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
     let event = node_event(&mut core, second);
-    let node = |revision| PurgeFailed::Node {
-        node: FILE,
-        revision,
-    };
     // A binding that does not hold the node, a revision above the latest
     // delivered and an overflow never delivered are faults of the binding
     // that sent them; an unknown binding has no count; revision zero for a
     // node that had a delivery is a repeat. None changes anything
     // (contract specification, 5.10, point 6).
-    core.purge_failed(first, node(event.revision));
+    purge_failed(&mut core, first, FILE, event.revision);
     assert_eq!(core.layer_faults(first), 1);
-    core.purge_failed(BindingId(99), node(event.revision));
+    purge_failed(&mut core, BindingId(99), FILE, event.revision);
     assert_eq!(core.layer_faults(BindingId(99)), 0);
-    core.purge_failed(second, node(Revision(event.revision.0 + 1)));
+    purge_failed(&mut core, second, FILE, Revision(event.revision.0 + 1));
     assert_eq!(core.layer_faults(second), 1);
-    core.purge_failed(second, node(Revision(0)));
+    purge_failed(&mut core, second, FILE, Revision(0));
     assert_eq!(core.layer_faults(second), 1);
     overflow_node_failed(&mut core, second, FILE, event.revision);
     assert_eq!(core.layer_faults(second), 2);

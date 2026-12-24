@@ -300,12 +300,7 @@ fn ack_for_a_node_not_held_is_a_fault() {
 fn hold_on_an_unknown_binding_is_stale() {
     let mut core = ScriptedCore::new(1);
     assert_eq!(core.hold(BindingId(99), FILE), Err(VfsError::Stale));
-    core.ack(
-        BindingId(99),
-        Ack::Overflow {
-            revision: Revision(1),
-        },
-    );
+    ack_overflow(&mut core, BindingId(99), Revision(1));
     // No binding to count it against.
     assert_eq!(core.layer_faults(BindingId(99)), 0);
 }
