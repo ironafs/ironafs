@@ -23,7 +23,7 @@ Six modules are new in `crates/ironafs-vfs/src`. They hold values only.
 - **`invalidation`:** the events, `Ack`, `PurgeFailed`, and `Effects` with its rules to merge and to cover.
 - **`reserved`:** the reserved operations, each refused with `NotSupported`.
 
-The crate now depends on `ironafs-time`. The test flag `Flag` moved from the clock's tests to `ironafs-test-support`, because the ingress test needs it too. The README, the crate's description and the contract's open question Q3 no longer say that these values are missing.
+The crate now depends on `ironafs-time`. The test flag `Flag` moved from the clock's tests to `ironafs-test-support`, because the ingress test needs it too. The README and the crate's description now name the added values, and the contract's open question Q3 drops its points on this crate that are now settled.
 
 ## What is left out
 
@@ -175,7 +175,7 @@ The reuse findings came from GPT's first consistency pass on `dfdcb564`; kind: c
 
 **Joined again with `main`.** `main` then gained one change, #474, the test cell's smoke command. The join is `6ab0ffd3`. The two sides have no file in common, and the difference between `main` and the join is the same patch as the difference between the earlier `main` and `7648f6d7`, the head before the join. #474 changes files of `xtask`, its specification and its records; this change uses nothing of them. So the reviews and the whole-change read are carried forward, and the full check and the reuse report ran again on the join.
 
-The two commits between the reviewed head and the join, and the one after the join, change this record only.
+The two commits between the reviewed head and the join, and every commit after the join, change this record only.
 
 ## Consistency pass
 
