@@ -769,7 +769,7 @@ this section departed from ADR 0004 as it then stood, and kept every crossing
 and every entry into a cell behind a gate until the owner had decided.
 [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md) and the amendments of
 ADR 0004 made with it are those decisions (5.8). The rules below hold without
-that gate. Three things stay as they were:
+that gate. Three things are still held back:
 
 - **No open without a login.** ADR 0012 did not decide what a handle is bound
   to when its caller has no credential (its "Not decided here"; Q15). Until
@@ -1022,11 +1022,12 @@ follows is the table, `[OWN]` where a row says so.
    **A binding whose reads name no caller** (L9; the macOS layer, outside
    M2a) binds each item it hands to the operating system as ADR 0012,
    decision 1, point 7 says: for each cell whose state the item has served,
-   to the generation of the owner's context for that cell. For the nodes of
-   this page that is: none for the dynamic root, none for an entry node
-   until it has served the cell root, the node's own cell for a node inside
-   a cell, and two cells for a mount-point node that was entered and leads
-   into another cell. The macOS layer's specification carries the rule.
+   to the generation of the owner's context for that cell. That decision
+   names this page's nodes: a mount point that was entered and leads into
+   another cell has two such cells, a cell's entry has none until it has
+   served what lies behind it, and the dynamic root never has one. This
+   page adds nothing to it; the macOS layer's specification carries the
+   rule.
 
    **Admission, in one order** `[OWN]`. Wherever a request would use a
    cell's state, at an entry by its name and at a crossing alike, three
