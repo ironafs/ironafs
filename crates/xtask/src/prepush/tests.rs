@@ -519,6 +519,19 @@ exit 3
             refusal(planted.push(&["origin", "one", "two"])),
             in_the(&format!("annotated tag {id}"))
         );
+        let secret = made_up_secret();
+        for (tag, name, address) in [
+            ("three", secret.as_str(), "fixture@example.invalid"),
+            ("four", "Fixture", secret.as_str()),
+            (secret.as_str(), "Fixture", "fixture@example.invalid"),
+        ] {
+            let (name, address) = (format!("user.name={name}"), format!("user.email={address}"));
+            planted.git(&["-c", &name, "-c", &address, "tag", "-a", "-m", "fine", tag]);
+            assert_eq!(
+                refusal(planted.push(&["origin", tag])),
+                in_the(&format!("annotated tag {}", planted.id(tag)))
+            );
+        }
         // Moving a tag the remote holds sends the new tag and no commit.
         planted.git(&["push", "-q", "--no-verify", "origin", "one"]);
         planted.git(&["tag", "-f", "-a", "-m", "still fine", "one"]);
@@ -691,6 +704,15 @@ exit 3
         updates.extend_from_slice(b"refs/heads/\xff ");
         updates.extend_from_slice(format!("{id} refs/heads/main {base}\n").as_bytes());
         assert_eq!(refusal(planted.scan(&updates)), in_changes());
+        // A renamed branch sends nothing: the remote holds what it deletes.
+        let updates = format!(
+            "(delete) {zero} refs/heads/old {base}\n\
+             refs/heads/new {base} refs/heads/new {zero}\n"
+        );
+        assert_eq!(
+            planted.scan(updates.as_bytes()).unwrap(),
+            "pre-push: nothing to scan, the push sends no new commit or tag\n"
+        );
     }
 
     #[test]
@@ -898,9 +920,9 @@ exit 3
     }
 
     #[test]
-    fn scan_refuses_when_gitleaks_ends_before_it_read_the_text() {
-        let planted = Planted::new("prepush-unread");
-        commit_large_message(&planted);
+    fn scan_refuses_when_gitleaks_fails_on_a_text() {
+        let planted = Planted::new("prepush-text");
+        planted.commit("a.txt", "a\n", "a");
         for (end, reason) in [
             ("exit 1", "exit status 1, no message"),
             (

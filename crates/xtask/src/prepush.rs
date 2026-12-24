@@ -157,11 +157,10 @@ fn scan(
     let mut texts = Vec::new();
     let mut known = Vec::new();
     for update in parse(&updates)? {
-        if is_zero(update.local) {
-            // A deletion sends nothing.
-            continue;
+        // A deletion sends nothing, but tells what the remote holds.
+        if !is_zero(update.local) {
+            commits.push(peel(root, update.local, &mut texts)?);
         }
-        commits.push(peel(root, update.local, &mut texts)?);
         // Git refuses a range from a commit this repository lacks, as after
         // someone else's push. Without it the scan only covers more.
         if has_commit(root, update.remote)? {
@@ -263,11 +262,16 @@ fn peel(root: &Path, id: &str, texts: &mut Vec<Text>) -> Result<String, Error> {
                 // Each header line, the tagger's name and address, and the
                 // message are texts of their own.
                 let (header, message) = tag.split_once("\n\n").unwrap_or((&tag, ""));
-                texts.extend(header.split(['\n', '<']).chain([message]).map(|part| Text {
-                    place: format!("annotated tag {id}"),
-                    contents: part.to_owned(),
-                    parents: Vec::new(),
-                }));
+                texts.extend(
+                    header
+                        .split(['\n', '<', '>'])
+                        .chain([message])
+                        .map(|part| Text {
+                            place: format!("annotated tag {id}"),
+                            contents: part.to_owned(),
+                            parents: Vec::new(),
+                        }),
+                );
                 id = target;
             }
             other => {
@@ -373,7 +377,9 @@ fn blob(root: &Path, id: &str) -> Result<String, Error> {
 /// replacements.
 fn git_command(root: &Path) -> Command {
     let mut command = git_in(root);
-    command.env("GIT_NO_REPLACE_OBJECTS", "1");
+    command
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env_remove("GIT_DIFF_OPTS");
     command
 }
 
