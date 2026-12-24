@@ -463,6 +463,7 @@ opens without a login are not decided here.
 | 6, fix round 5 | tree `cb5b660f` | FAIL 0/1/3 | PASS 0/0/1 |
 | 7, fix round 6 | tree `00bc1e55` | FAIL 0/1/3 | PASS 0/0/1 |
 | 8, fix round 7 | tree `a999b30c` | PASS 0/0/2 | PASS 0/0/1 |
+| 9, fix round 8 | tree `163cdb7f` | PASS 0/0/1 | PASS 0/0/0 |
 
 GPT's first run of that round ended without a verdict: its provider's filter
 stopped it. The brief was put in plainer words and run again. All findings were
@@ -542,6 +543,11 @@ stays bound to the handle it was issued for (C22, point 7); R6 is among the case
 that change; and the open conflict covers every refusal of a cell, not only a
 cell refused by its configuration.
 
+**Fix round 9,** for GPT's one minor point of round 9: the linked-token test of ADR
+0005 still said "one context". The controller did not ask for it by itself. The
+owner had said on the same day: "if it's wording and other stuff like that, you
+have my permission to do it".
+
 **Supersession sweep, 2026-12-24.** Searched in the whole repository: each
 changed point by its number, "server, volume, object, chunk", "no cache entry,
 no shared fetch", "answer a request made under a credential", "opener's
@@ -560,6 +566,7 @@ or a bot, so no process document changes.
 | `volume-incarnation.md`, 5.2, point 5, its comparison with a pin | updated: a new node record is what C11, point 10 refuses |
 | the "Revisit if" line of O45 in `testing.md`, `seams-and-scheduling.md` and `vfs-contract.md` | updated |
 | ADR 0005, on the order of C39, point 4 | stands: the lock it names is outside that order |
+| ADR 0005, its linked-token test | updated: one logon has one context in each cell (C41, point 1) |
 | `docs/coding-standards.md`, lock order | updated |
 | `callbacks.md`, `seams-and-scheduling.md`, their quotations of C39, point 4 | updated |
 | the same two, their quotations of C16, point 3 | annotated |

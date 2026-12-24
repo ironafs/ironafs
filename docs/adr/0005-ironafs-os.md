@@ -27,6 +27,7 @@ Partly superseded by
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
 Amended 2026-12-15 (#343): point 2, sheets 1 and 24.
+Amended 2026-12-24 (#80): the words of the linked-token test, after ADR 0004, C41.
 
 ## Context
 
@@ -1290,7 +1291,8 @@ header here. The cell does not replace any platform proof.
       fails closed. There is no separate grant for LocalSystem.
     *Test:* callers at each impersonation level, anonymous refused; a
     standard user, an elevated and a limited administrator token of one
-    logon (the linked-token case, one context, different membership); a
+    logon (the linked-token case, one context in each cell, different
+    membership); a
     forced failure of each step in the stand-in, each showing the thread
     reverted; impersonation attempted before the prefix read, recording
     whether each supported release answers 1368 (UNVERIFIED until run).
