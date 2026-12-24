@@ -598,19 +598,15 @@ fn dispatch_pin_refuses_each_variable_of_its_own_environment_even_set_to_nothing
     }
 
     for name in SPECIFIED_VARIABLES {
-        let mut child = crate::Command::new(std::env::current_exe().unwrap());
-        child.args([
-            "--exact",
+        crate::fixture::rerun_test(
             "cell::tests::dispatch_pin_refuses_each_variable_of_its_own_environment_even_set_to_nothing",
-        ]);
-        for other in SPECIFIED_VARIABLES {
-            child.env_remove(other);
-        }
-        let ran = child.env(CHILD, name).env(name, "").output().unwrap();
-
-        let shown = String::from_utf8_lossy(&ran.stdout);
-        assert!(ran.status.success(), "{shown}");
-        assert!(shown.contains("1 passed"), "{shown}");
+            |child| {
+                for other in SPECIFIED_VARIABLES {
+                    child.env_remove(other);
+                }
+                child.env(CHILD, name).env(name, "");
+            },
+        );
     }
 }
 

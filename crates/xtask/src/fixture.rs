@@ -432,6 +432,25 @@ pub(crate) fn test_dir(test: &str) -> Result<PathBuf, Error> {
     Ok(dir)
 }
 
+/// Runs the unit test at the path `test` again, alone, in a process of its
+/// own that `prepare` sets up, requires that one test to pass there, and
+/// returns the process's output.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn rerun_test(
+    test: &str,
+    prepare: impl FnOnce(&mut crate::Command),
+) -> std::process::Output {
+    let mut child = crate::Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", test]);
+    prepare(&mut child);
+    let ran = child.output().unwrap();
+    let shown = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{shown}");
+    assert!(shown.contains("1 passed"), "{shown}");
+    ran
+}
+
 /// The directory holding `executable`. Cargo writes a test executable
 /// inside the build directory it used, wherever `CARGO_TARGET_DIR`,
 /// `build.target-dir`, `--target-dir` or `--target` put that, so no layout

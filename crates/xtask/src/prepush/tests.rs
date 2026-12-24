@@ -759,20 +759,16 @@ exit 3
             return;
         }
 
-        let ran = crate::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "prepush::tests::planted::scan_shows_nothing_of_git_and_takes_no_caller_settings",
-            ])
-            .env(CHILD, "1")
-            .envs(REPOSITORY_ENV.map(|name| (name, "elsewhere")))
-            .env("GITLEAKS_CONFIG", "elsewhere.toml")
-            .env("GITLEAKS_CONFIG_TOML", "title = \"no rules\"")
-            .output()
-            .unwrap();
-        let shown = String::from_utf8_lossy(&ran.stdout);
-        assert!(ran.status.success(), "{shown}");
-        assert!(shown.contains("1 passed"), "{shown}");
+        let ran = crate::fixture::rerun_test(
+            "prepush::tests::planted::scan_shows_nothing_of_git_and_takes_no_caller_settings",
+            |child| {
+                child
+                    .env(CHILD, "1")
+                    .envs(REPOSITORY_ENV.map(|name| (name, "elsewhere")))
+                    .env("GITLEAKS_CONFIG", "elsewhere.toml")
+                    .env("GITLEAKS_CONFIG_TOML", "title = \"no rules\"");
+            },
+        );
         // The marker, and the two ids Git is asked for and does not have. The
         // fixture's own Git calls may warn.
         let message = String::from_utf8_lossy(&ran.stderr);
