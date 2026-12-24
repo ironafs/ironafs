@@ -3,7 +3,7 @@
 
 # 0004, part 3: Operations, security and lifecycle
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O16, O22, O23), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): O35, point 1 and O45, point 3.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O22, O23), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): O45, point 3.
 
 This part decides how IronAFS is observed, managed, secured, upgraded,
 tested and phased. The core is in part 1, the OS layers and the
@@ -570,8 +570,7 @@ locally under O12 to O14.
 
 ### O16. A user sees only their own state
 
-**Firm.** (Partly superseded by ADR 0012: under points 1 and 3, the record of a
-request that used no cell is tied to the attested caller instead.)
+**Firm.**
 
 1. Every diagnostic surface has two projections. A user sees only the
    state and events of the credential context (C40) the request comes
@@ -1265,13 +1264,11 @@ data has been told what they are reading.
 ### O35. Errors a user can act on
 
 **Working.** Revisit if: a platform offers a richer per-request error
-channel, or desktop notifications prove to be noise in user testing, or a cause
-recorded for a caller without a context is shown to tell something of a cell.
+channel, or desktop notifications prove to be noise in user testing.
 
 1. IronAFS assumes a failed OS request reports only the platform's error
    code to the application, so each mapped error also has a side channel.
-   The daemon records the cause for that credential context, or, for a request
-   that used no cell, for the attested caller (ADR 0012). `afs status`
+   The daemon records the cause for that credential context. `afs status`
    prints it, and a rate-limited desktop notification
    states it, with the cell, the time and the remedy.
 2. An expired token is a permission error (`EACCES` on Unix), never an I/O

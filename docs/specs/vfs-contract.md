@@ -278,7 +278,7 @@ named, and nothing else happens.
 | `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
 | Open handles per binding | the budget of the local account whose context opened it, one for all its contexts (C27, point 4). A handle on the dynamic root has no context: its limits are row V10 of [namespace.md](namespace.md), 5.8 | `Busy` | [ADR 0004 C27.4: Working]; row V10 |
-| Pinned nodes | the pinning context's budget (to become the account that first made the record: C11, point 10 as amended; row V11 of [namespace.md](namespace.md), 5.8). A pin adds no node record, so C11, point 10 does not refuse it: `Busy` is for the limit on pins themselves | `Busy` | [ADR 0004 C27.4: Working]; the pin limit: #91 |
+| Pinned nodes | the number of pins, for each account and in all, which the node table sets ([namespace.md](namespace.md), 5.2, point 3 and 5.8, row N1). A pin makes no node record and charges none: the record is charged once, to the account that first made it (C11, point 10 as amended; row V11 of [namespace.md](namespace.md), 5.8) | `Busy` | [OWN] the limit: #91; the record: [ADR 0004 C27.4: Working] |
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
 1. **Ids from a layer.** A `RequestId` is unique among the binding's open

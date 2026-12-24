@@ -187,6 +187,12 @@ specification) gets an ADR of its own. Until that is accepted, such an open is
 refused, as the namespace specification's gate has it. Looking up a name,
 reading attributes and following a path do not need it.
 
+**Who is told why a request without a cell failed.** O16, points 1 and 3 tie
+what a user is shown to a credential context, and O35, point 1 records the cause
+for one. A request that used no cell has none. O16 and O35 stand as they are, so
+only the administrator's projection shows such a record, until Q22 of the
+namespace specification is settled.
+
 ### What it supersedes
 
 In ADR 0004, part 1:
@@ -212,7 +218,8 @@ In ADR 0004, part 1:
   this request stands in for the grant at each later check of the request, after
   a wait and before delivery, and the reader learns what the server answered to
   them. A look into the store, and joining a fetch, still need the grant. **C22,
-  points 6 and 7**, for the listing of the dynamic root only, by decision 2.
+  points 5 to 7**, for the listing of the dynamic root only, by decision 2: what
+  it shows is the client's own, and no grant for it exists.
 - **C40, points 1 and 7**, by decisions 1 and 2: a caller capability is keyed by
   its binding and caller, and a handle on the dynamic root by binding, caller
   and node. Every other key stands.
@@ -224,10 +231,8 @@ In ADR 0004, part 2:
 
 - **L1**, only the words "calls one core operation" of its first sentence, by
   what a request is here: a layer calls the core as often as one request needs
-  to resolve and to prove what it names, one operation at a time. A request that
-  takes an answer gets one final answer; one that takes none gets none, and an
-  interim answer of SMB (L19, point 3) stays allowed. L1's numbered points
-  stand, and an open stays one atomic call.
+  to resolve and to prove what it names, one operation at a time. Nothing else in
+  L1 changes, and an open stays one atomic call.
 - **L9, points 1 and 3**, in the same words as C45, point 3.
 - **L18, point 10**, by decision 1: a re-authentication must be of the same
   account and the same logon, as C41, point 1 counts logons.
@@ -245,10 +250,6 @@ In ADR 0004, part 2:
 
 In ADR 0004, part 3:
 
-- **O16, points 1 and 3**, for a request that used no cell only, by decision 2:
-  its diagnostic record is tied to the attested caller in place of a credential
-  context, and that caller's user projection shows it. O35, point 1 is amended
-  to match. Nothing of a cell is shown by it.
 - **O22, point 5** and **O23**, by decision 5, points 2 and 6. The two residuals
   that "Consequences" states are open to a hostile or compromised fileserver of a
   cell without a login, to whoever can write there, to a network attacker on its
@@ -268,7 +269,8 @@ cell of the directory; in L22, point 1, L28 and O48, point 4 two Windows logons
 have two contexts in each cell; in O12, points 1 and 5 and O16, points 1 and 3 a
 request sees the contexts of its own caller: on Linux and macOS the uid's, on
 Windows those of its own logon and not of another logon of the account. That is
-the user's projection. A request that used no cell is the exception named above.
+the user's projection. A request that used no cell concerns no context, so no
+user's projection shows its record (see "Not decided here").
 The administrator's projection of O12, point 5 and O16, point 1 still shows all.
 The capture of O7, point 5 stays limited to one context.
 
@@ -283,6 +285,9 @@ The capture of O7, point 5 stays limited to one context.
   opened. That is every object until the rights table of
   [vl-fs-read.md](../specs/vl-fs-read.md), Q7, is filled, and few after.
 - Public cells cannot be read without a login until the ADR on such opens.
+- A user whose request on `/afs` itself fails gets the error code, and
+  `afs status` does not tell them the cause, until Q22 of the namespace
+  specification is settled.
 - **Residual: a path into a cell without a login.** A logged-in user can be led
   by a mount point into a cell where what they read is not authenticated, and
   an ordinary program is not told.
@@ -306,15 +311,19 @@ fails it.
 1. One request over two cells: the authority for the first cell opens nothing
    stored under the second, and the authority for the second does. In one cell,
    the authority of another user, or of an older generation, opens nothing.
-2. The caller's generation changes in a cell the request uses, before the change
-   can no longer stop the reply (C16, points 3 and 6): the request ends as
-   stale. So does one whose change falls between two calls of the layer for it.
-   The same request without a change succeeds. So does a reply, of one transport
-   unit, that a binding in its own process began to write before it applied the
-   change; what C16, point 6 says of a longer one stands. A read through a
+2. A generation that the request's authority rests on changes in a cell the
+   request uses, before the change can no longer stop the reply (C16, points 3
+   and 6): the request ends as stale. So does one whose change falls between two
+   calls of the layer for it. The same request without a change succeeds. So does
+   a reply, of one transport unit, that a binding in its own process began to
+   write before it applied the change; what C16, point 6 says of a longer one
+   stands. A read through a
    handle in another cell, on an item that has served nothing of the changed
    one, keeps its authority; its reply may be asked for again, since C16, point
-   6 discards replies by the binding's epoch.
+   6 discards replies by the binding's epoch. A read through a passed handle
+   rests on the opener's generation: it keeps its authority when only the
+   recipient's own generation in that cell changes, and ends when the opener's
+   does.
 3. A uid has capabilities, contexts and handles in two cells. A check for one
    cell shows another account: all of them end. A check at a record operation
    that shows the same account, with no credential changed, ends none, and nor
@@ -367,10 +376,12 @@ fails it.
    found by its own cell's name, and by the first path once both credentials are
    there again. In a second case, on a binding where a handle can be passed on
    (not between two SMB sessions, which L18 refuses already), another caller,
-   attested on its own, gets the handle. It may not search the first cell's part
-   of the path to a directory that the opener may reach. Its rename into that
-   directory is refused, and the opener's succeeds. Once it may search there,
-   its own succeeds too.
+   attested on its own, gets the handle. It has credentials in both cells
+   throughout, and every right that the rename needs but one: it may not search
+   the first cell's part of the path to a directory that the opener may reach.
+   Its rename into that directory is refused. The opener's succeeds, and is
+   undone. Then only that search right is given, and its own rename succeeds
+   too.
 10. On a per-user mount, a cell's entry is opened under one generation and that
     generation ends: a read by the old open is refused. The same for a mount
     point in one cell that has served another, when either cell's generation
@@ -437,6 +448,7 @@ opens without a login are not decided here.
 | 2, fix round 1 | tree `3b5ec9ed` | FAIL 0/6/12 | FAIL 0/2/3 |
 | 3, fix round 2 | tree `4d7c6db2` | FAIL 0/4/5 | FAIL 0/1/3 |
 | 4, fix round 3 | tree `570f8b94` | FAIL 0/2/6 | FAIL 0/1/2 |
+| 5, fix round 4 | tree `e6bffbe9` | FAIL 0/3/5 | FAIL 0/1/3 |
 
 GPT's first run of that round ended without a verdict: its provider's filter
 stopped it. The brief was put in plainer words and run again. All findings were
@@ -478,6 +490,20 @@ with the rename's target; O16 named, for requests that used no cell, and O35,
 point 1 amended; the tests 2, 9 and 10; KA23; the budgets of handles and pins;
 and two sweep rows.
 
+**Fix round 5.** Blockers and majors were now 9, 6, 4, 2 and 3 for GPT and 5, 2,
+1, 1 and 1 for Gemini: the count no longer fell. All four majors of round 5 were
+in two passages: the sentence on answers under L1, and the exception from O16
+and O35 for requests that used no cell, which round 4's fix had added. The
+controller recommended to take both out and not to mend them again. The owner
+allowed it on 2026-12-24: "ADR 0012: one more fix round approved, to take out the
+two passages and fix the minor points, plus one more if needed, wording only."
+L1 is now superseded in its first sentence alone. O16 and O35 stand unchanged,
+and what a user is told about a request without a cell is an open question of
+the namespace specification, Q22. That reopens a finding of round 4, on purpose:
+such a failure is shown to administrators only. The minor points: the pinned
+nodes' row of the contract, the tests 2 and 9, KA15, C22, point 5 for the listing
+of `/afs`, and O45's line in the Review of ADR 0004.
+
 **Supersession sweep, 2026-12-24.** Searched in the whole repository: each
 changed point by its number, "server, volume, object, chunk", "no cache entry,
 no shared fetch", "answer a request made under a credential", "opener's
@@ -487,11 +513,12 @@ or a bot, so no process document changes.
 
 | Hit | What was done |
 |---|---|
-| ADR 0004: C8, C11, C13, C16, C18, C19, C22, C39, C40, C41, C45, L1, L9, L18, L30, L31, L32, L35, O16, O22, O23, O35, O45, N5, N28 | amended or annotated in place |
+| ADR 0004: C8, C11, C13, C16, C18, C19, C22, C39, C40, C41, C45, L1, L9, L18, L30, L31, L32, L35, O22, O23, O45, N5, N28 | amended or annotated in place |
 | ADR 0004: C7, C21 | keep their words |
-| ADR 0004: L17, L22, L28, O7, O12, O16 in the rest, O48 | keep their words, read as "Points that keep their rule" says |
+| ADR 0004: L17, L22, L28, O7, O12, O16, O48 | keep their words, read as "Points that keep their rule" says |
 | `keepalive-and-server-time.md`, its quotations of O12, points 1 and 5 | stand, read the same way |
-| the same, KA23 | updated: its two contexts are of two callers |
+| ADR 0004: O35, point 1 | keeps its words; a request without a context is Q22 of `namespace.md` |
+| `keepalive-and-server-time.md`, KA15 and KA23 | updated: what a user does not see is that of a second caller, not of a second context |
 | `volume-incarnation.md`, 5.2, point 5, its comparison with a pin | updated: a new node record is what C11, point 10 refuses |
 | the "Revisit if" line of O45 in `testing.md`, `seams-and-scheduling.md` and `vfs-contract.md` | updated |
 | ADR 0005, on the order of C39, point 4 | stands: the lock it names is outside that order |

@@ -232,8 +232,7 @@ matrix, in its own section below.
 ### L1. A layer is a translator and holds no authority
 
 **Firm.** (Partly superseded by ADR 0012: a layer calls the core as often as one
-request needs to resolve and to prove what it names, one operation at a time. A
-request that takes an answer gets one final answer.)
+request needs to resolve and to prove what it names, one operation at a time.)
 
 Each OS layer decodes a request, attaches the caller the OS reports (or
 binds the request to an authority the core already checked), translates

@@ -12,9 +12,9 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
 Proposed 2026-12-24 (#80): partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md)
-(C8, C13, C16, C18, C19, C22, C40, C45, L1, L9, L18, L30, L35, O16, O22, O23, N5
+(C8, C13, C16, C18, C19, C22, C40, C45, L1, L9, L18, L30, L35, O22, O23, N5
 and N28, as its "What it supersedes" states), and amended: C11, points 1, 3, 9 and 10;
-C39, point 4; C41, points 1, 2, 4 and 5; L31, point 4; L32, point 4; O35, point 1;
+C39, point 4; C41, points 1, 2, 4 and 5; L31, point 4; L32, point 4;
 O45, point 3.
 
 ## Context
@@ -617,8 +617,8 @@ invariant.
 ## Review
 
 - **Proposed amendment, 2026-12-24 (#80), with ADR 0012: C11, points 1, 3, 9 and
-  10; C39, point 4; C41, points 1, 2, 4 and 5; L31, point 4; L32, point 4; O35,
-  point 1; O45, point 3.** The namespace specification found that these points
+  10; C39, point 4; C41, points 1, 2, 4 and 5; L31, point 4; L32, point 4; O45,
+  point 3.** The namespace specification found that these points
   exclude each other or leave a case open. That contradiction in the accepted
   text is the evidence: its 5.8, rows A1 to A4, A7 and A9 for C11, C39 and L32,
   and rows A5 and A6 for L31 and O45. For C41 it is the words themselves: they
@@ -635,13 +635,11 @@ invariant.
   - **L32, point 4:** opening a cell's entry may contact the cell, and access
     on it is the client's own answer (ADR 0012, decision 3). Its
     "Revisit if" gains programs that open entries and read nothing.
-  - **L31, point 4 and O45, point 3:** the words follow L30, point 6 and the
-    handle on the dynamic root, as ADR 0012 has them. The "Revisit if" of L31
+  - **L31, point 4 and O45, point 3:** the words follow L30, point 6, the handle
+    on the dynamic root, and the other node that a passed handle's operation
+    names (its decision 5, point 4), as ADR 0012 has them. The "Revisit if" of L31
     gains an owner shown under a changed credential, that of O45 the two ends it
     must tell apart.
-  - **O35, point 1:** the cause of a failure that used no cell is recorded for
-    the attested caller, since no context exists for it (ADR 0012, O16). Its
-    "Revisit if" gains a cause that tells something of a cell.
   - All stay Working. None weakens a Firm decision: where one is touched,
     ADR 0012 supersedes it.
   - The review rounds and the sweep are recorded in ADR 0012's Review.

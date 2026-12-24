@@ -2752,6 +2752,16 @@ block every crossing and every entry into a cell.
   meets Q15's question. Recommendation: (a), decided with Q15, which asks
   the same for a handle without a credential. The owner decides. No
   measurement is needed.
+- **Q22. Who is told why a request without a cell failed.** ADR 0004, O16,
+  points 1 and 3 (Firm) tie every record a user is shown to a credential
+  context, and O35, point 1 records a failure's cause for one. A request on
+  `/afs` itself, or one refused before it used a cell, has no context. Until
+  this is settled only the administrator's projection shows such a record. To
+  decide: whose it is (on Windows an SMB session's request and the user's
+  `afs status` come from two callers of one logon); when it ends; and what holds
+  for a binding operation, which has no caller. It needs an ADR for O16 and an
+  amendment of O35, before a layer that serves `/afs` is released. No
+  measurement is needed.
 
 ## 14. Review
 

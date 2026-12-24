@@ -1376,7 +1376,7 @@ bounded revalidation.
   user sees X with the callbacks A holds, the same counts over A's
   entries, and the last contact and round-trip time of A's own calls,
   and nothing of K's trust, its remaining time or the last keepalive
-  reply; the user of a context that has not called X sees nothing of
+  reply; a second caller, none of whose contexts has called X, sees nothing of
   it. Neither projection shows a skew field or "not measured" text, in
   the human or the `--json` form; in the capture-backed version, once
   the gate passes, the same holds after a skew sample exists.
