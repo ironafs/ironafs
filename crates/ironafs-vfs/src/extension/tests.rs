@@ -25,7 +25,7 @@ fn list_keeps_each_extensions_tag_flag_and_bytes() {
     list.push(9, true, &[4, 5]).unwrap();
     let held: Vec<_> = list
         .iter()
-        .map(|extension| (extension.tag(), extension.critical(), extension.bytes()))
+        .map(|extension| (extension.tag(), extension.critical(), extension.as_bytes()))
         .collect();
     assert_eq!(held, vec![(3, false, &[1, 2, 3][..]), (9, true, &[4, 5])]);
 }
