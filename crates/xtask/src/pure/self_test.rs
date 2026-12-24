@@ -6,10 +6,10 @@
 //! reach the standard library, another test helper or a foreign function,
 //! change compiler flags, or break the crate root's form, and proves the
 //! check fails on each with what was planted. Negative controls build the
-//! clean fixture with a crate, a target or a profile skipped, and with an
-//! extra crate, and each must fail the matrix. A fixture that adds
-//! `ironafs-rxkad` is checked with no change to the check, and a workspace
-//! with no pure crate passes.
+//! clean fixture with a crate, a target or a profile skipped, with an extra
+//! crate, or with a dependency-info file deleted after the build, and each
+//! must fail the matrix. A fixture that adds `ironafs-rxkad` is checked with
+//! no change to the check, and a workspace with no pure crate passes.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -22,6 +22,9 @@ use super::{
 use crate::Error;
 use crate::fixture::{self, Fixture};
 use crate::metadata::Workspace;
+
+#[cfg(test)]
+mod tests;
 
 const CHECK: &str = "check-pure";
 
@@ -780,8 +783,9 @@ pub(super) fn run(
     })
 }
 
-/// A negative control of the matrix: the clean fixture built with a
-/// changed plan, compared with the full plan's triples.
+/// A negative control of the matrix: the clean fixture with its plan changed
+/// before the build, or its output after it, compared with the full plan's
+/// triples.
 struct Control {
     name: &'static str,
     change: for<'a> fn(&mut Plan<'a>, &'a Workspace),
@@ -836,10 +840,15 @@ const CONTROLS: &[Control] = &[
 /// Changes what cargo left behind before the check reads it.
 type Tamper = fn(&[Built]) -> Result<(), Error>;
 
-/// Removes the dependency-info file of the first library of the planted
-/// crate cargo reported, so that build shows nothing it read.
+/// Removes the dependency-info file of the planted crate's first library in
+/// the order of the triples, so that build shows nothing it read.
+/// Cargo's artifact messages are not sorted by triple.
 fn remove_first_dep_info(reported: &[Built]) -> Result<(), Error> {
-    let Some(found) = reported.iter().find(|found| found.triple.name == TOP) else {
+    let Some(found) = reported
+        .iter()
+        .filter(|found| found.triple.name == TOP)
+        .min_by_key(|&found| &found.triple)
+    else {
         return Err(Error::self_test(
             CHECK,
             "a run whose dependency-info file is gone",
@@ -856,13 +865,16 @@ fn remove_first_dep_info(reported: &[Built]) -> Result<(), Error> {
 /// extra-crate control builds as if it were pure.
 const EXTRA: &str = "ironafs-net";
 
+/// The sysroot below the self-test's directory.
+const SYSROOT: &str = "sysroot";
+
 fn run_in(
     dir: &Path,
     toolchain: &Path,
     targets: &[String],
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    let sysroot = dir.join("sysroot");
+    let sysroot = dir.join(SYSROOT);
     core_sysroot(toolchain, targets, &sysroot)?;
     let build = Build {
         sysroot: &sysroot,
@@ -912,7 +924,7 @@ fn run_in(
         }
     }
 
-    run_controls(&build, dir, output)?;
+    run_controls(CONTROLS, targets, dir, output)?;
     run_later(&build, dir, output)?;
 
     let mut none = Fixture::default();
@@ -939,10 +951,26 @@ fn run_in(
     )
 }
 
-/// Builds the clean fixture with each control's changed plan, and requires
-/// each to fail the matrix, and only the matrix.
-fn run_controls(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    for (index, control) in CONTROLS.iter().enumerate() {
+/// Builds the clean fixture as each control says, with a changed plan or a
+/// change to what the build left behind, and requires each to fail the
+/// matrix, and only the matrix.
+///
+/// Cargo hashes the compiler flags into the names of the files a finding
+/// shows, and `dir` is named after the process. So the sysroot in `dir` is
+/// given relative to the workspace, two levels below `dir`, where cargo runs
+/// the compiler for workspace crates, the only ones a control builds.
+fn run_controls(
+    controls: &[Control],
+    targets: &[String],
+    dir: &Path,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    let sysroot = Path::new("../..").join(SYSROOT);
+    let build = Build {
+        sysroot: &sysroot,
+        targets,
+    };
+    for (index, control) in controls.iter().enumerate() {
         let mut fixture = clean();
         fixture.add_crate(EXTRA, &[]);
         fixture.file(EXTRA, "src/lib.rs", Some("#![no_std]\npub fn f() {}\n"));

@@ -44,7 +44,7 @@ fn list_holds_exactly_the_extensions_within_its_bounds() {
             // A refused extension leaves the list as it was.
             let kept: Vec<_> = list
                 .iter()
-                .map(|extension| (extension.tag(), extension.bytes().len()))
+                .map(|extension| (extension.tag(), extension.as_bytes().len()))
                 .collect();
             assert_eq!(kept, held);
         }

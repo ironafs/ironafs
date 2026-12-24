@@ -63,6 +63,43 @@
 //! }
 //! ```
 //!
+//! Nor can a layer change any other field of a capability it holds.
+//!
+//! ```compile_fail,E0616
+//! // A caller capability's context.
+//! fn change(cap: &mut ironafs_vfs::CallerCap) {
+//!     cap.context = ironafs_vfs::ContextId(2);
+//! }
+//! ```
+//!
+//! ```compile_fail,E0616
+//! // Its credential generation.
+//! fn change(cap: &mut ironafs_vfs::CallerCap) {
+//!     cap.generation = ironafs_vfs::CredentialGeneration(2);
+//! }
+//! ```
+//!
+//! ```compile_fail,E0616
+//! // Its nonce.
+//! fn change(cap: &mut ironafs_vfs::CallerCap) {
+//!     cap.nonce = 0;
+//! }
+//! ```
+//!
+//! ```compile_fail,E0616
+//! // A handle capability's handle.
+//! fn change(cap: &mut ironafs_vfs::HandleCap) {
+//!     cap.handle = ironafs_vfs::HandleId(2);
+//! }
+//! ```
+//!
+//! ```compile_fail,E0616
+//! // Its nonce.
+//! fn change(cap: &mut ironafs_vfs::HandleCap) {
+//!     cap.nonce = 0;
+//! }
+//! ```
+//!
 //! ```compile_fail,E0277
 //! // A handle capability does not implement `Clone`.
 //! fn keep(cap: &ironafs_vfs::HandleCap) -> ironafs_vfs::HandleCap {
@@ -177,6 +214,11 @@ pub enum Attestation {
 /// ```
 /// // The one way to get a mint, as the composition does.
 /// let _mint = ironafs_vfs::Mint::new();
+/// ```
+///
+/// ```compile_fail,E0423
+/// // A mint cannot be written as a literal: its field is private.
+/// let _ = ironafs_vfs::Mint(());
 /// ```
 ///
 /// ```compile_fail,E0277

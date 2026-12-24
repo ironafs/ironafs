@@ -51,7 +51,7 @@ impl Extension {
 
     /// The extension's payload.
     #[must_use]
-    pub fn bytes(&self) -> &[u8] {
+    pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 }
