@@ -3,7 +3,7 @@
 
 # 0012: Whose authority a path under `/afs` uses
 
-Status: proposed (2026-12-24). Raised in issue #80. Class S. Partly
+Status: accepted 2026-12-24 by the owner (#80). Class S. Partly
 supersedes the firm points of ADR 0004 named under "What it supersedes".
 The working points that change with them are amended in place in the same
 change (ADR 0004, Review).
@@ -549,6 +549,13 @@ rests on the message of 2026-12-24 with which the owner allowed fix round 7 of
 this ADR, and which goes on: "if it's wording and other stuff like that, you have
 my permission to do it? and smaller ones". GPT passed the fix, with two minor
 points on where ADR 0005 notes it and on this paragraph; both are corrected.
+
+**Accepted.** The owner on 2026-12-24, on the text with fix round 9: "ADR 0012:
+approved as written, with the extra Firm points, the link risk, and Q22 left
+open." The extra points are those under "What it supersedes" that the owner's
+answers to the namespace specification had not named. The link risk is the second
+residual under "Consequences". Only the status lines, the index and this paragraph
+changed after that.
 
 **Supersession sweep, 2026-12-24.** Searched in the whole repository: each
 changed point by its number, "server, volume, object, chunk", "no cache entry,

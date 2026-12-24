@@ -3,7 +3,7 @@
 
 # 0004, part 2: OS layers and Windows
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md) (L1, L9, L18, L30, L35), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): L31, point 4 and L32, point 4.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by [ADR 0012](0012-authority-on-a-path-under-afs.md) (L1, L9, L18, L30, L35), 2026-12-24. Amended 2026-12-24 (#80): L31, point 4 and L32, point 4.
 
 This part decides how IronAFS appears on each operating system: the Linux,
 macOS and Windows layers, what all of them share when they present names,

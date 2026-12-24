@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C16, C18, C19, C22, C40, C45), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): C11, C39 and C41.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C16, C18, C19, C22, C40, C45), 2026-12-24. Amended 2026-12-24 (#80): C11, C39 and C41.
 
 ## Context
 

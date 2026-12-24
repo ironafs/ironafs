@@ -3,7 +3,7 @@
 
 # 0004, part 3: Operations, security and lifecycle
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O22, O23), proposed 2026-12-24. Amendment proposed 2026-12-24 (#80): O45, point 3.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O22, O23), 2026-12-24. Amended 2026-12-24 (#80): O45, point 3.
 
 This part decides how IronAFS is observed, managed, secured, upgraded,
 tested and phased. The core is in part 1, the OS layers and the
