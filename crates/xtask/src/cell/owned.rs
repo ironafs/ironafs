@@ -298,10 +298,11 @@ fn engine_id(kind: Kind, text: &str) -> Option<&str> {
 
 /// Runs `step`, an `inspect` of `asked`, an object of `kind`, and returns
 /// what it printed, or `None` if it failed and its error output ends by
-/// saying that the engine has no such object as `asked` (step 258, a name)
-/// or, of an image, no such image, in Docker's words or in Podman's. The
-/// words for an id, and all those for an image, are not measured; any
-/// others, or the same about another object, are a failure.
+/// saying that the engine has no such object as `asked` (step 258 for a
+/// name; test cell specification, section 13, Q7, for an id) or, of an
+/// image, no such image, in Docker's words or in Podman's. Neither wording
+/// for "no such image" is measured. Any others, or the same about another
+/// object, are a failure.
 ///
 /// # Errors
 ///

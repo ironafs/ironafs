@@ -115,6 +115,106 @@ Public SHA-256 digests:
     2485272d51b2e158449b211125b6f99fc7a0811a46eb43ab8797b87a0d71fad2  cell-bring-up.txt
     264978bdcb3ac6794e9e211398348a0186071a8642fa7c6d371803ad2b5e849e  cell-bring-up-first-run.txt
 
+## Machine facts of the test cell
+
+The [test cell specification](../../../specs/test-cell.md) rests its machine
+check on platform facts. Q1 to Q5 were first measured on 2026-12-23
+(UTC), on two new virtual machines with no other use that were deleted
+afterwards: Ubuntu 24.04.5 x86_64, 2 CPUs, 4 GB of memory, Docker 29.1.3 and
+Podman 4.9.3 from Ubuntu's own packages. The second machine served only Q5.
+A script made the readings and wrote each result. It is not the program's own
+check, which did not run then.
+
+[Entries](cell-machine-facts.txt). The complete record is kept privately; its
+SHA-256 is `95efa7782822f7d45fa60e7db7a0b5c615bca1976cffd1ce79665a46b7332bfb`.
+Left out are the set-up and the checks of the two machines. The first two
+values are the boot id and time that the script saved before the restart.
+
+- **Q1:** the boot id and the boot time both changed over one restart, and a
+  file under `/run` was gone. The script checked that file and stopped the
+  answer if it was still there; the entries show the ids and times.
+- **Q2:** a Docker container had `/.dockerenv` and no `/run/.containerenv`,
+  a Podman container the reverse, and the host neither.
+- **Q3:** the file belonged to root with mode 444. Two other users opened it
+  for reading. While one held the lock, the other was refused (73); after it
+  ended, the other took it (0). Both orders gave the same.
+- **Q4:** Docker printed the version, a blank and an empty platform name. Its
+  components were `Engine`, `containerd`, `runc` and `docker-init`, in that
+  order. For Podman, a command named `docker` that runs Podman's own client
+  was used: each call that asked for the platform or the components ended
+  with exit 125, the first of them after it had printed the version. Check
+  6's code expected the platform name `Docker Engine - Community` at the
+  time and would have refused this Docker.
+- **Q5:** a container on the second machine showed that machine's boot id,
+  which was not the first machine's. The question and the answer were carried
+  by hand between two logins. No remote engine connection was used.
+
+Also seen: for a container without our label, the engine prints `<no value>`
+where the label's value would stand, not an empty text.
+
+**Not measured in this run:** the one call that check 6 now makes (Q6), on
+any engine; what the engine answers about the id of an object that was
+removed (Q7); the program's own checks; `cell pin` and `cell smoke`; a Docker
+client on Podman's socket; Docker's own packages; a connection to a remote
+engine; arm64, Ubuntu 26.04 and hosted runners. The second measurement, below,
+adds Q6, Q7, the Docker client on Podman's socket, and one run of `cell pin`
+with the program's own checks. The script expected an empty text for the
+unlabelled container, so it stopped after the three label readings, before
+the part that asks about removed objects. The later runs were not started,
+because the name that the code expected in Q4 was not there.
+
+Public SHA-256 digest:
+
+    28e5a727dfb04371697afea13f5711e1a40d821d7b3f7aa90ed5e9d6e2e67b13  cell-machine-facts.txt
+
+### Second measurement
+
+Made later on the same day, after check 6 had changed, on two more new
+machines of the same kind with the same packages, deleted afterwards. The
+program was built at commit `c56ab950`, a branch that also holds `cell
+smoke`. `cell pin` and `cell smoke` share one machine check.
+[Entries](cell-machine-facts-2.txt). The complete record is kept privately;
+its SHA-256 is
+`77ccdd1c21dc3bd5ee4fe11ee2af4e1b3124eb82ea6a35d6a7d5c05b37827ff5`. Left out
+are the set-up, the checks of the two machines and the runs of `cell smoke`.
+
+- **Q1:** the boot id changed over one restart, and the boot time was 153
+  seconds later. The script stops this answer if a file it had put under
+  `/run` is still there; the entries do not show that check.
+- **Q2, Q3:** the same results as before.
+- **Q6:** the exact call of check 6, on three paths.
+  - Ubuntu's Docker: exit 0, no error output, and `29.1.3 "Engine"`
+    and a newline, 16 bytes in all. Accepted.
+  - Podman's own client behind a command named `docker`: exit 125, after it
+    had printed the version and a blank. Refused.
+  - A Docker client on the socket of Podman's service: exit 0, no error
+    output, and `4.9.3 "Podman Engine"` and a newline. Refused, by the name
+    alone. This service also lists a component named exactly `Engine`, as its
+    fourth. So a check that looked for the name anywhere in the list would
+    have accepted it.
+- **Q7:** a container, a network and an image were each removed by id, then
+  asked for by id. The entries show what each removal printed, not its
+  command. Each lookup by id ended with exit 1, printed one newline, and wrote
+  `error: no such object: ` and the id to its error output. The names of the
+  removed container and network gave the same answer.
+- **`cell pin`** ran once, on the marked machine: exit 0. Its output has the
+  same SHA-256 as the committed pin file. The lists of containers, networks
+  and images were the same before and after.
+
+The script judged the two Podman paths. The `exit 0` after Q7 is its own
+exit status, as the login that ran it reported. In these entries the program
+itself has met only Ubuntu's Docker. Of Q4, only the list of components from
+Podman behind a `docker` command was asked for again; Q5 was not asked again.
+The times of day were taken out before publication.
+
+**Not measured in either run:** a refusal by `cell pin` on a real machine;
+Docker's own packages; a connection to a remote engine; arm64, Ubuntu 26.04
+and hosted runners.
+
+Public SHA-256 digest:
+
+    d2de746ae6342656cc75780bff396cee104528118cb86ce3e1f6b04f0c7d4bf4  cell-machine-facts-2.txt
+
 ## Install isolation, measured earlier for #269
 
 The test cell does not isolate the install from the network and does not

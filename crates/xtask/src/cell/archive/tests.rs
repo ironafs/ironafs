@@ -23,16 +23,19 @@ use crate::cell::ca::CaError;
 use crate::cell::definition::{Arch, Definition, Digest, parse};
 use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
+use crate::cell::machine::tests::{BOOT, boot};
 use crate::cell::owned::{self, tests::created};
 use crate::cell::runtime::tests::{
-    FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir, short_pins,
+    FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir, script_full_teardown,
+    short_pins,
 };
 use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{Object, RunDir, State, Unknown, down, teardown};
 use crate::files::tests::{Call, Fault, Faults};
 
 /// The steps [`prepare`] runs once the builder has started, in order.
-pub(in crate::cell) const TRUST_STEPS: [&str; 14] = [
+pub(in crate::cell) const TRUST_STEPS: [&str; 15] = [
+    "builder's boot id",
     "write sources",
     "list sources",
     "apt-config dump",
@@ -221,8 +224,14 @@ fn member_lines(members: &[String]) -> String {
 /// measurements are not scripted: [`script_trust`] measures what the
 /// steps are given.
 pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'static str, Ran)> {
+    trust_results_on(def, arch, BOOT)
+}
+
+/// [`trust_results`] for a builder that reports the boot id `boot`.
+fn trust_results_on(def: &Definition, arch: Arch, boot: &str) -> Vec<(&'static str, Ran)> {
     let members = member_lines(&def.ca.members);
     vec![
+        ("builder's boot id", ok(boot.as_bytes())),
         ("write sources", ok(b"")),
         ("list sources", ok(b"cell.sources\n")),
         ("apt-config dump", ok(DUMP.as_bytes())),
@@ -285,7 +294,17 @@ fn script_results(run: &mut FakeRun, results: Vec<(&'static str, Ran)>) {
 /// Scripts a clean run of [`prepare`]'s steps once the builder has
 /// started, against the fixture snapshot for `arch`.
 pub(in crate::cell) fn script_trust(run: &mut FakeRun, def: &Definition, arch: Arch) {
-    script_results(run, trust_results(def, arch));
+    script_trust_on(run, def, arch, BOOT);
+}
+
+/// [`script_trust`] for a builder that reports the boot id `boot`.
+pub(in crate::cell) fn script_trust_on(
+    run: &mut FakeRun,
+    def: &Definition,
+    arch: Arch,
+    boot: &str,
+) {
+    script_results(run, trust_results_on(def, arch, boot));
 }
 
 /// A digest the synthetic release lists for a synthetic index.
@@ -429,6 +448,7 @@ fn prepare_then_teardown_from_disk(
         run,
         &definition,
         Arch::Amd64,
+        boot(),
         dir,
         &mut State::default(),
         BUILDER,
@@ -572,6 +592,7 @@ fn cold_pull_failing_before_the_reference_appears_is_torn_down() {
         &mut run,
         &definition,
         Arch::Amd64,
+        boot(),
         &dir,
         &mut State::default(),
         BUILDER,
@@ -685,6 +706,7 @@ fn ownership_not_written_means_nothing_is_pulled() {
         &mut run,
         &definition,
         Arch::Amd64,
+        boot(),
         &dir,
         &mut state,
         BUILDER,
@@ -704,22 +726,12 @@ fn failed_base_removal_is_reported_after_the_rest_and_retried() {
     script_cold_start(&mut run);
     script_committed_trust(&mut run);
     run.script("remove container", ok(b""));
-    run.script(
-        "remove image",
-        failed(1, b"Error: image is in use by a container\n"),
-    );
+    let kept = run.script_failure("remove image", "Error: image is in use by a container");
 
     let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
 
     assert_eq!(prepared, Ok(()));
-    assert_eq!(
-        torn_down,
-        Err(Failure::Teardown(vec![Failure::Step {
-            name: "remove image",
-            code: Some(1),
-            detail: "Error: image is in use by a container".to_owned(),
-        }]))
-    );
+    assert_eq!(torn_down, Err(Failure::Teardown(vec![kept])));
     assert_eq!(
         run.removals(),
         [os(&["rm", "-f", BUILDER]), os(&["rmi", BASE])]
@@ -814,6 +826,7 @@ fn prepare_with(name: &str, results: Vec<(&'static str, Ran)>) -> (FakeRun, Resu
         &mut run,
         &fixture_definition(),
         Arch::Amd64,
+        boot(),
         &dir,
         &mut State::default(),
         BUILDER,
@@ -842,6 +855,7 @@ fn prepare_returns_the_verified_index() {
         &mut run,
         &definition,
         Arch::Amd64,
+        boot(),
         &dir,
         &mut State::default(),
         BUILDER,
@@ -1771,6 +1785,7 @@ fn prepare_index_without_the_pinned_ca_package_is_refused() {
         &mut run,
         &definition,
         Arch::Amd64,
+        boot(),
         &dir,
         &mut State::default(),
         BUILDER,
@@ -2508,7 +2523,16 @@ fn prepare_after_prior(
     dir: &RunDir,
     state: &mut State<Faults>,
 ) -> Result<(), Failure> {
-    prepare(run, &fixture_definition(), Arch::Amd64, dir, state, BUILDER).map(|_| ())
+    prepare(
+        run,
+        &fixture_definition(),
+        Arch::Amd64,
+        boot(),
+        dir,
+        state,
+        BUILDER,
+    )
+    .map(|_| ())
 }
 
 /// The planted failure of the state write to `dir`'s state file.
@@ -2612,73 +2636,35 @@ fn prepare_unpublished_container_record_starts_nothing_and_teardown_removes_the_
 }
 
 #[test]
-fn prepare_pull_record_makes_no_cleanup_call_after_publication_and_pulls() {
-    let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
-    let (target, dir, mut state) = prior_through("published-pull-cleanup", &faults);
-    let prior = prior_text();
-    let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
-    script_committed_trust(&mut run);
-    run.script_ok(&[
-        "remove container",
-        "remove container",
-        "remove image",
-        "remove image",
-    ]);
+fn prepare_records_make_no_cleanup_call_after_publication_and_go_on() {
+    // The third write records the pull, and the fourth the container.
+    for (nth, next) in [(3, "pull image"), (4, "start builder")] {
+        let faults = Faults::new().fail(nth, Fault::RemoveAfterRename);
+        let (target, dir, mut state) = prior_through("published-cleanup", &faults);
+        let prior = prior_text();
+        let mut run = FakeRun::strict();
+        script_cold_start(&mut run);
+        script_committed_trust(&mut run);
+        script_full_teardown(&mut run);
 
-    let prepared = prepare_after_prior(&mut run, &dir, &mut state);
-    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
+        let prepared = prepare_after_prior(&mut run, &dir, &mut state);
+        let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
 
-    // The pull's record was published after the prior records.
-    assert!(
-        saved.starts_with(&format!("{prior}pulled {BASE}\n")),
-        "{saved}"
-    );
-    assert_eq!(prepared, Ok(()));
-    assert!(run.names().contains(&"pull image"), "{:?}", run.names());
-    assert_eq!(
-        saved,
-        format!("{prior}pulled {BASE}\ncontainer {BUILDER}\n")
-    );
-    assert_eq!(faults.unused(), [(3, Fault::RemoveAfterRename)]);
-    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
-    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
-    assert_eq!(run.removals(), prior_and_builder_removals());
-    assert!(!dir.root.exists());
-    fs::remove_dir_all(&target).unwrap();
-}
-
-#[test]
-fn prepare_container_record_makes_no_cleanup_call_after_publication_and_starts() {
-    let faults = Faults::new().fail(4, Fault::RemoveAfterRename);
-    let (target, dir, mut state) = prior_through("published-container-cleanup", &faults);
-    let prior = prior_text();
-    let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
-    script_committed_trust(&mut run);
-    run.script_ok(&[
-        "remove container",
-        "remove container",
-        "remove image",
-        "remove image",
-    ]);
-
-    let prepared = prepare_after_prior(&mut run, &dir, &mut state);
-    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
-
-    // The container's record was published after the pull's.
-    assert_eq!(
-        saved,
-        format!("{prior}pulled {BASE}\ncontainer {BUILDER}\n")
-    );
-    assert_eq!(prepared, Ok(()));
-    assert!(run.names().contains(&"start builder"), "{:?}", run.names());
-    assert_eq!(faults.unused(), [(4, Fault::RemoveAfterRename)]);
-    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
-    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
-    assert_eq!(run.removals(), prior_and_builder_removals());
-    assert!(!dir.root.exists());
-    fs::remove_dir_all(&target).unwrap();
+        assert_eq!(prepared, Ok(()), "{next}");
+        assert!(run.names().contains(&next), "{:?}", run.names());
+        // The records were published after the prior ones, in order.
+        assert_eq!(
+            saved,
+            format!("{prior}pulled {BASE}\ncontainer {BUILDER}\n"),
+            "{next}"
+        );
+        assert_eq!(faults.unused(), [(nth, Fault::RemoveAfterRename)]);
+        assert!(faults.log().iter().all(|op| op.call != Call::Remove));
+        assert_eq!(teardown(&mut run, &dir, &state), Ok(()), "{next}");
+        assert_eq!(run.removals(), prior_and_builder_removals(), "{next}");
+        assert!(!dir.root.exists());
+        fs::remove_dir_all(&target).unwrap();
+    }
 }
 
 #[test]

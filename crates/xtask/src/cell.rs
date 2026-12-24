@@ -7,7 +7,8 @@
 //! The cell runs Debian's OpenAFS and MIT Kerberos packages as peers in
 //! containers, installed from packages and never linked, shipped or
 //! vendored (ADR 0001, "Test tools and test data"). Its names are
-//! synthetic, under the reserved `.invalid` top-level domain.
+//! synthetic, under the reserved `.invalid` top-level domain. Every cell
+//! command runs only on a marked single-use Linux machine ([`machine`]).
 
 mod archive;
 mod ca;
@@ -21,6 +22,7 @@ mod index;
     )
 )]
 mod install;
+mod machine;
 #[cfg_attr(
     not(test),
     expect(
@@ -44,12 +46,13 @@ use crate::files::Staging;
 use crate::metadata::{self, Workspace};
 use crate::{Error, check, files};
 use runtime::{EngineRun, Run};
-use state::{RunDir, State};
+use state::State;
 
 use ca::CaError;
 use definition::DefinitionError;
 use index::IndexError;
 use install::InstallViolation;
+use machine::{Entering, Host, Machine, MachineError, ThisMachine};
 use pin::BindError;
 
 #[cfg(test)]
@@ -102,6 +105,8 @@ pub(crate) enum Failure {
     /// Environment variables that would choose another engine are set;
     /// their names, never their values.
     EngineVariables(Vec<&'static str>),
+    /// This machine, or the engine on it, is not one the cell may run on.
+    Machine(MachineError),
     /// The time limit ended while a step ran, or before it could start.
     Deadline(&'static str),
     /// An engine step ran and failed.
@@ -231,6 +236,7 @@ impl fmt::Display for Failure {
                 "the cell uses docker on the local socket and refuses to run with these set: {}",
                 names.join(", ")
             ),
+            Self::Machine(error) => write!(formatter, "{}", EngineText(&error.to_string())),
             Self::Deadline(step) => {
                 write!(formatter, "the time limit expired at step {step}")
             }
@@ -377,34 +383,58 @@ fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Resul
     }
 }
 
-/// Runs a cell command.
+/// Whether the environment variable `name` is set, even to nothing.
+fn is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}
+
+/// Checks `host` ([`machine::check`]) with this process's own environment.
+///
+/// # Errors
+///
+/// As [`machine::check`].
+fn check_with_environment(host: &impl Host) -> Result<Machine, Failure> {
+    machine::check(host, is_set, check::in_path)
+}
+
+/// Runs a cell command on this machine, which is checked before anything
+/// else ([`machine::check`]).
 ///
 /// # Errors
 ///
 /// Returns [`Error::Cell`] if the command fails, and an error if the
 /// workspace cannot be read or the output cannot be written.
 pub(super) fn run(command: CellCommand, output: &mut impl Write) -> Result<(), Error> {
-    let workspace = metadata::load(None, &[])?;
-    let engine = || host_engine(|name| std::env::var_os(name).is_some(), check::in_path);
-    dispatch(command, &workspace, engine, output)
+    dispatch(
+        command,
+        || check_with_environment(&ThisMachine),
+        || metadata::load(None, &[]),
+        |entering: &Entering, dir: &Path| EngineRun::new(entering, dir, PIN_LIMIT),
+        output,
+    )
 }
 
-/// Runs `command` in `workspace` on the engine `engine` chooses, writing
-/// its result to `output`.
+/// Runs `command` on the machine `machine` has checked, in the workspace
+/// `workspace` then reads, on the engine `start` starts in the run
+/// directory, writing its result to `output`. A machine that is refused
+/// stops every command before anything else is done.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Cell`] if the command fails, and an error if the
-/// output cannot be written.
-fn dispatch<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
+/// workspace cannot be read or the output cannot be written.
+fn dispatch<R: Run>(
     command: CellCommand,
-    workspace: &Workspace,
-    engine: impl FnOnce() -> Result<S, Failure>,
+    machine: impl FnOnce() -> Result<Machine, Failure>,
+    workspace: impl FnOnce() -> Result<Workspace, Error>,
+    start: impl FnOnce(&Entering, &Path) -> Result<R, Failure>,
     output: &mut impl Write,
 ) -> Result<(), Error> {
+    let machine = machine().map_err(Error::Cell)?;
+    let workspace = workspace()?;
     match command {
         CellCommand::Pin => {
-            let pins = pin_command(workspace, engine, files::Disk).map_err(Error::Cell)?;
+            let pins = pin_command(&workspace, machine, start, files::Disk).map_err(Error::Cell)?;
             output
                 .write_all(pins.as_bytes())
                 .map_err(Error::io("write the pin file"))
@@ -417,48 +447,23 @@ fn dispatch<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
 /// a run takes there is not measured.
 const PIN_LIMIT: Duration = Duration::from_hours(1);
 
-/// Checks that the host may run a cell command on its container engine
-/// ([`runtime::check_engine`]), and returns how to start the engine in a
-/// run directory. It writes nothing and starts nothing itself.
-///
-/// # Errors
-///
-/// As [`runtime::check_engine`].
-fn host_engine(
-    is_set: impl Fn(&str) -> bool,
-    on_path: impl Fn(&str) -> bool,
-) -> Result<impl FnOnce(&Path) -> Result<EngineRun, Failure>, Failure> {
-    runtime::check_engine(is_set, on_path)?;
-    Ok(|dir: &Path| EngineRun::new(dir, PIN_LIMIT))
-}
-
 /// `cell pin`: resolves the closure and returns the new pin file, which
 /// must still parse with every required pin. The pin file is the
-/// workspace's ([`definition::load`]). `engine` is chosen before the run
-/// directory is created, and started in it; a run directory whose engine
-/// does not start is removed again. The run's state file is written
+/// workspace's ([`definition::load`]). `start` starts the engine on the
+/// checked `machine` ([`machine::enter`]). The run's state file is written
 /// through `staging`.
-fn pin_command<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
+fn pin_command<R: Run>(
     workspace: &Workspace,
-    engine: impl FnOnce() -> Result<S, Failure>,
+    machine: Machine,
+    start: impl FnOnce(&Entering, &Path) -> Result<R, Failure>,
     staging: impl Staging + Clone,
 ) -> Result<String, Failure> {
     let (text, definition) = definition::load(&workspace.root)?;
-    let start = engine()?;
-    let dir = RunDir::create_new(&workspace.target_dir, std::process::id())?;
-    let mut engine = match start(&dir.root) {
-        Ok(engine) => engine,
-        Err(failure) => {
-            let removed = files::remove_dir(
-                &dir.root,
-                Failure::io("remove the run directory", &dir.root),
-            );
-            return finish(Err(failure), removed);
-        }
-    };
+    let (guard, mut engine) = machine::enter(machine, &workspace.target_dir, start)?;
+    let dir = &guard.dir;
     let mut state = State::with_staging(staging);
-    let result = pin::pin(&mut engine, &definition, &dir, &mut state);
-    let torn_down = state::teardown(&mut engine, &dir, &state);
+    let result = pin::pin(&mut engine, &definition, guard.boot, dir, &mut state);
+    let torn_down = state::teardown(&mut engine, dir, &state);
     let packages = finish(result, torn_down)?;
     let rendered = pin::render(&text, &packages);
     definition::parse(&rendered).map_err(Failure::Definition)?;

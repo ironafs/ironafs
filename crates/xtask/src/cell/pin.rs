@@ -5,7 +5,8 @@
 //! pinned image against the pinned snapshot, binds every package apt would
 //! fetch to the snapshot's signed index, and writes the pin file with the
 //! closure as exact versions and the index's SHA-256 digests to its output
-//! stream; the committed pin file is not changed.
+//! stream; the committed pin file is not changed. It runs only on a marked
+//! single-use Linux machine ([`machine`](super::machine)).
 
 use std::ffi::OsString;
 use std::fmt;
@@ -18,6 +19,7 @@ use super::definition::{
 };
 use super::index::{Index, Unbound};
 use super::install::{over_package_limit, write_too_large};
+use super::machine::BootId;
 use super::runtime::{Run, Step, checked_output};
 use super::state::{RunDir, State};
 use crate::files::Staging;
@@ -353,7 +355,8 @@ fn percent_decode(text: &str) -> Option<String> {
 
 /// Resolves, for each architecture, the closure apt would install for the
 /// [`REQUIRED`] packages at their pinned versions, in a builder container
-/// started from that platform's pinned image with the snapshot as its only,
+/// started from that platform's pinned image, on the host whose boot id is
+/// `host`, with the snapshot as its only,
 /// signature-checked source, and binds each package to the snapshot's
 /// signed index ([`resolve`]). An architecture-independent package must be
 /// in both closures as the same build. Returns the pins sorted by
@@ -373,6 +376,7 @@ fn percent_decode(text: &str) -> Option<String> {
 pub(crate) fn pin(
     run: &mut impl Run,
     def: &Definition,
+    host: BootId,
     dir: &RunDir,
     state: &mut State<impl Staging>,
 ) -> Result<Vec<PackagePin>, Failure> {
@@ -380,7 +384,7 @@ pub(crate) fn pin(
     let mut closures = Vec::new();
     for arch in Arch::ALL {
         let container = format!("ironafs-cell-{}-pin-{}", dir.id, arch.debian());
-        let index = prepare(run, def, arch, dir, state, &container)?;
+        let index = prepare(run, def, arch, host, dir, state, &container)?;
         let mut step = Step::new(
             PRINT_URIS,
             [

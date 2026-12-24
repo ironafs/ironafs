@@ -20,7 +20,7 @@ crate	ironafs-test-support	tooling	Test generators and helpers; never built into
 crate	ironafs-time	none	Clock and randomness interfaces and time types; no decoder.
 crate	ironafs-vfs	decoders
 crate	ironafs-xdr	decoders
-crate	xtask	tooling	Repository automation; reads only the repository and tool output.
+crate	xtask	tooling	Repository automation; reads only the repository, tool output and the files by which it checks its own machine.
 decoder	ironafs-config	crates/ironafs-config/src/syntax.rs	parse	ironafs-config_syntax
 decoder	ironafs-config	crates/ironafs-config/src/cell_name.rs	new	ironafs-config_cell_name
 decoder	ironafs-config	crates/ironafs-config/src/schema/reader.rs	validate_local	ironafs-config_local
