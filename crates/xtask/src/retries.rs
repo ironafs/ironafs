@@ -16,13 +16,15 @@
 //!
 //! The check opens the first by its name. Git lists the others: the tracked
 //! ones, and the untracked ones it does not ignore. Each is read as it is
-//! in the working tree, and a symbolic link among them is refused. A cargo
+//! in the working tree. A symbolic link is refused, both as one of these
+//! files and in place of `.github`, `crates/xtask` or a `.cargo`. A cargo
 //! configuration may not include another file. If a file cannot be read, or
 //! there is none below `.github` or the xtask package, the check has no
 //! result, unless another file shows a violation.
 //!
-//! The files are matched as text, comments included, so a harmless
-//! spelling can be refused; the message says what to write. The check
+//! In `.config/nextest.toml` only keys count, not comments. The files git
+//! lists are matched as text, comments included, so a harmless spelling
+//! there can be refused; the message says what to write. The check
 //! cannot see a name that a command puts together from parts or spells with
 //! escapes, or that a UTF-16 file without a byte order mark holds. It does
 //! not execute the commands it reads, so it cannot see code that changes or
@@ -33,14 +35,13 @@
 
 mod self_test;
 
-use std::fs;
 use std::io::Write;
 use std::iter;
 use std::path::Path;
 
 use crate::bans::Violation;
 use crate::bans::cargo_env::{self, keys, numbered};
-use crate::{Error, repository};
+use crate::{Error, pure, repository};
 
 #[cfg(test)]
 mod tests;
@@ -185,35 +186,42 @@ fn is_cargo_dir(path: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case(".cargo"))
 }
 
-/// Whether the check reads the listed `path`. Git lists one of the
-/// directories itself when it is a file, a link or a nested repository, the
-/// last with a `/` at the end if untracked; `repository` refuses the link
-/// and the nested repository.
-fn is_input(path: &str) -> bool {
+/// Whether the check searches the listed `path`.
+fn is_searched(path: &str) -> bool {
+    below(path, GITHUB) || below(path, XTASK) || is_cargo_config(path)
+}
+
+/// Whether the listed `path` is one of the directories itself. Git lists it
+/// so when it is a link, a plain file or a nested repository, the last with
+/// a `/` at the end if untracked.
+fn is_directory_name(path: &str) -> bool {
     [GITHUB, XTASK]
         .iter()
-        .any(|dir| path.eq_ignore_ascii_case(dir) || below(path, dir))
-        || is_cargo_config(path)
+        .any(|dir| path.eq_ignore_ascii_case(dir))
         || is_cargo_dir(path.trim_end_matches('/'))
 }
 
-/// The text of the file at `path`. Every name looked for is ASCII, so a
-/// file that is not UTF-8 is still searched, but UTF-16 would hide them.
+/// The text of the file at `path`, or `None` for a plain file in place of a
+/// directory, which is no input. Every name looked for is ASCII, so a file
+/// that is not UTF-8 is still searched, but UTF-16 would hide them.
 ///
 /// # Errors
 ///
 /// Returns an error if `path` is missing, is no regular file, cannot be
 /// read or starts with a UTF-16 byte order mark.
-fn read(root: &Path, path: &str) -> Result<String, Error> {
+fn read(root: &Path, path: &str) -> Result<Option<String>, Error> {
     let file = repository::working_file(CHECK, root, path)?;
-    let bytes = fs::read(&file).map_err(Error::path_io("read file", &file))?;
+    if path != PROFILES && !is_searched(path) {
+        return Ok(None);
+    }
+    let bytes = pure::read(&file)?;
     if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
         return Err(Error::rule(
             CHECK,
             format!("{path}: UTF-16, which this check does not read; save it as UTF-8"),
         ));
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// Reads every place in the repository at `root`, a canonical path, that
@@ -226,7 +234,10 @@ fn read(root: &Path, path: &str) -> Result<String, Error> {
 /// [`Error::Unverified`] if there is only the latter, or why git could not
 /// list the files.
 fn check(root: &Path) -> Result<usize, Error> {
-    let (paths, _) = repository::working_paths(CHECK, root, is_input)?;
+    let (paths, _) = repository::working_paths(CHECK, root, |path| {
+        is_searched(path) || is_directory_name(path)
+    })?;
+    let mut files = 0;
     let mut violations = Vec::new();
     let mut unread: Vec<_> = [GITHUB, XTASK]
         .iter()
@@ -235,8 +246,13 @@ fn check(root: &Path) -> Result<usize, Error> {
         .collect();
     for path in iter::once(PROFILES).chain(paths.iter().map(String::as_str)) {
         match read(root, path) {
-            Ok(text) if path == PROFILES => violations.extend(profile_violations(&text)),
-            Ok(text) => {
+            Ok(None) => {}
+            Ok(Some(text)) => {
+                files += 1;
+                if path == PROFILES {
+                    violations.extend(profile_violations(&text));
+                    continue;
+                }
                 if is_cargo_config(path) {
                     violations.extend(include_violations(path, &text));
                 }
@@ -259,7 +275,7 @@ fn check(root: &Path) -> Result<usize, Error> {
     if !unread.is_empty() {
         return Err(Error::unverified(CHECK, &unread));
     }
-    Ok(paths.len() + 1)
+    Ok(files)
 }
 
 /// Checks this repository, or with `self_test` proves on planted files that
@@ -267,22 +283,33 @@ fn check(root: &Path) -> Result<usize, Error> {
 ///
 /// # Errors
 ///
-/// As [`run_at`], or as [`self_test::run`]. Either gives
-/// [`Error::Unverified`] if it could not start; failing to remove the
-/// self-test's directory afterwards is an error of its own.
+/// As [`run_at`], or as [`self_test::run`] and [`settle`]. Either gives
+/// [`Error::Unverified`] if it could not start.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
     if !self_test {
         return run_at(&repository::root().map_err(could_not_run)?, output);
     }
-    let mut started = false;
-    let result = repository::with_scratch(CHECK, |_, scratch| {
-        started = true;
-        self_test::run(scratch, output)
+    let mut ended = None;
+    let scratch = repository::with_scratch(CHECK, |_, scratch| {
+        ended = Some(self_test::run(scratch, output));
+        Ok(())
     });
-    if started {
-        result
-    } else {
-        result.map_err(could_not_run)
+    settle(ended, scratch)
+}
+
+/// The result of a run that `ended` so, or never started, in a scratch
+/// directory whose making and removal gave `scratch`. What the run itself
+/// says comes first.
+///
+/// # Errors
+///
+/// Returns the error of the run; that of the removal if the run had none;
+/// or [`Error::Unverified`] if there was no run.
+fn settle(ended: Option<Result<(), Error>>, scratch: Result<(), Error>) -> Result<(), Error> {
+    match (ended, scratch) {
+        (Some(result), scratch) => result.and(scratch),
+        (None, Err(error)) => Err(could_not_run(error)),
+        (None, Ok(())) => Err(Error::unverified(CHECK, &["the run did not start"])),
     }
 }
 

@@ -729,7 +729,7 @@ pub(crate) fn library_names(
     found
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, Error> {
+pub(crate) fn read(path: &Path) -> Result<Vec<u8>, Error> {
     fs::read(path).map_err(Error::path_io("read file", path))
 }
 

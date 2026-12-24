@@ -317,19 +317,19 @@ fn plant(files: &[(&str, String)], dir: &Path) -> Result<(), Error> {
 }
 
 /// Plants one case at `dir` and returns what the check finds there.
-fn check_planted(files: &[(&str, String)], dir: &Path) -> Result<Vec<String>, Error> {
+///
+/// # Errors
+///
+/// Returns why the case could not be planted, or why the check could not
+/// read it.
+pub(super) fn check_planted(files: &[(&str, String)], dir: &Path) -> Result<Vec<String>, Error> {
     plant(files, dir)?;
     let root = dir
         .canonicalize()
         .map_err(Error::path_io("locate planted repository", dir))?;
     match check(&root) {
         Ok(_) => Ok(Vec::new()),
-        Err(
-            Error::Rules {
-                violations: found, ..
-            }
-            | Error::Unverified { reasons: found, .. },
-        ) => Ok(found),
+        Err(Error::Rules { violations, .. }) => Ok(violations),
         Err(error) => Err(error),
     }
 }

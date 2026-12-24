@@ -241,8 +241,8 @@ number and is marked retired; new rules are appended.
         - Those files may not name `NEXTEST_RETRIES`, or select another
           nextest configuration with `--config-file`, `--tool-config-file`
           or `NEXTEST_CONFIG_FILE`. A cargo configuration may not include
-          another. None of the files, nor `.github` or a `.cargo`, may be a
-          symbolic link.
+          another. None of the files, nor `.github`, `crates/xtask` or a
+          `.cargo`, may be a symbolic link.
         - It does not see a name that is assembled from parts, spelled
           with escapes or held in a UTF-16 file without a byte order mark,
           or code that changes or drops an accepted 0 before nextest gets

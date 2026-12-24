@@ -5,11 +5,13 @@
 //! files that are hard to read, and those the check cannot do without.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::self_test::{self, CONFIG_OPTION, OPTION, VARIABLE, refused};
 use super::{
-    below, check, command_violations, include_violations, profile_violations, run, run_at,
+    CHECK, below, check, command_violations, could_not_run, include_violations, profile_violations,
+    run, run_at, settle,
 };
 use crate::Error;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
@@ -325,7 +327,11 @@ fn check_reads_an_ignored_file_only_if_it_is_tracked() {
 #[test]
 fn check_passes_over_a_plain_file_named_cargo() {
     let root = repository("retries-cargo-file");
-    write_file(&root.join(".cargo"), "it's no configuration\n").unwrap();
+    write_file(
+        &root.join(".cargo"),
+        &format!("it's no configuration {OPTION} 1\n"),
+    )
+    .unwrap();
     assert_eq!(found(&root), [] as [&str; 0]);
     remove_dir(&root).unwrap();
 }
@@ -351,15 +357,23 @@ fn check_refuses_a_link_in_each_place_it_reads() {
         );
         fs::remove_file(&path).unwrap();
     }
-    fs::rename(root.join(".github"), root.join("tools/github")).unwrap();
-    std::os::unix::fs::symlink("tools/github", root.join(".github")).unwrap();
-    assert_eq!(
-        found(&root),
-        [
-            ".github: expected a regular repository file",
-            ".github/: no file to read"
-        ]
-    );
+    for (dir, moved, target) in [
+        (".github", "tools/github", "tools/github"),
+        ("crates/xtask", "tools/xtask", "../tools/xtask"),
+    ] {
+        let path = root.join(dir);
+        fs::rename(&path, root.join(moved)).unwrap();
+        std::os::unix::fs::symlink(target, &path).unwrap();
+        assert_eq!(
+            found(&root),
+            [
+                format!("{dir}: expected a regular repository file"),
+                format!("{dir}/: no file to read")
+            ]
+        );
+        fs::remove_file(&path).unwrap();
+        fs::rename(root.join(moved), &path).unwrap();
+    }
     remove_dir(&root).unwrap();
 }
 
@@ -405,8 +419,14 @@ fn check_verifies_nothing_if_a_file_stands_for_a_directory_it_must_read() {
     for (dir, inside) in [(".github", "ci.yml"), ("crates/xtask", "src/check.rs")] {
         let path = root.join(dir);
         fs::remove_dir_all(&path).unwrap();
-        fs::write(&path, "").unwrap();
-        assert_eq!(unverified(&root), [format!("{dir}/: no file to read")]);
+        for text in ["", &format!("{OPTION} 1\n")] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(
+                unverified(&root),
+                [format!("{dir}/: no file to read")],
+                "{text:?}"
+            );
+        }
         fs::remove_file(&path).unwrap();
         write_file(&path.join(inside), "").unwrap();
     }
@@ -484,4 +504,69 @@ fn self_test_fails_with_status_1_if_only_its_report_cannot_be_written() {
         "{error:?}"
     );
     assert_eq!(error.exit_code(), 1);
+}
+
+#[test]
+fn check_planted_tells_a_file_it_cannot_read_from_a_finding() {
+    let dir = test_dir("retries-planted").unwrap();
+    let mut files = vec![
+        (".github/ci.yml", format!("{OPTION} 1\n")),
+        ("crates/xtask/src/check.rs", String::new()),
+        (".config/nextest.toml", String::new()),
+    ];
+    let found = self_test::check_planted(&files, &dir.join("finding")).unwrap();
+    assert_eq!(found, [refused(".github/ci.yml", 1, " 1")]);
+
+    files[0].1.clear();
+    files.pop();
+    let error = self_test::check_planted(&files, &dir.join("unread")).unwrap_err();
+    assert!(
+        matches!(&error, Error::Unverified { reasons, .. }
+            if matches!(reasons.as_slice(), [only] if only.starts_with("inspect source at "))),
+        "{error:?}"
+    );
+    assert_eq!(could_not_run(error).exit_code(), 2);
+    let mismatch = Error::self_test(CHECK, "a case", Vec::new());
+    assert_eq!(could_not_run(mismatch).exit_code(), 1);
+    remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn settle_keeps_what_the_self_test_says_if_its_directory_stays() {
+    let stays = || {
+        Err(Error::io("remove scratch")(
+            ErrorKind::PermissionDenied.into(),
+        ))
+    };
+    let shown = |ended, scratch| {
+        let error = settle(ended, scratch).unwrap_err();
+        (error.exit_code(), error.to_string())
+    };
+    settle(Some(Ok(())), Ok(())).unwrap();
+    for scratch in [Ok(()), stays()] {
+        let unread = Error::unverified(CHECK, &["no fixture"]);
+        assert_eq!(
+            shown(Some(Err(unread)), scratch),
+            (
+                2,
+                "check-retries verified nothing, for 1 reasons:\n  no fixture".to_owned()
+            )
+        );
+    }
+    let mismatch = Error::self_test(CHECK, "a case", Vec::new());
+    let text = mismatch.to_string();
+    assert_eq!(shown(Some(Err(mismatch)), stays()), (1, text));
+    assert_eq!(
+        shown(Some(Ok(())), stays()),
+        (1, "remove scratch: permission denied".to_owned())
+    );
+    assert_eq!(
+        shown(None, stays()),
+        (
+            2,
+            "check-retries verified nothing, for 1 reasons:\n  remove scratch: permission denied"
+                .to_owned()
+        )
+    );
+    assert_eq!(shown(None, Ok(())).0, 2);
 }
