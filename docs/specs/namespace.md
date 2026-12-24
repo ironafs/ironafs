@@ -1076,7 +1076,8 @@ follows is the table, `[OWN]` where a row says so.
    site qualifies, so a crossing on a real cell would fail with `offline`:
    the safe state.
 
-   **The entry must be consistent** `[OWN]`, from C11, point 5: its ids that
+   **The entry must be consistent** `[OWN]`, from C11, point 5: its
+   read/write, read-only and backup ids that
    are not 0 all differ, and no site is recorded as serving a version whose
    id is 0. Otherwise the crossing fails with `VlEntryInconsistent`. This is
    checked before the entry enters the location cache, before its values are

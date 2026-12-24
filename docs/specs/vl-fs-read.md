@@ -44,6 +44,18 @@ ADR 0004, C6, points 1 and 4 (**Firm**):
 >    source is an input to a specification, never something to code from.
 >    Each decision below says where it leans on one.
 
+ADR 0004, C11, point 5 (**Working**):
+
+> 5. A file's read-write, read-only and backup volumes have different ids
+>    ([OpenAFS administration guide, "About Volumes"](https://docs.openafs.org/AdminGuide/HDRWQ177.html)),
+>    so their paths are different nodes.
+
+ADR 0004, C19, point 1 (**Firm**), and C20, point 1 (**Working**), as
+[namespace.md](namespace.md), section 1 quotes them: nothing obtained
+without authentication answers a request made under a credential or
+enters the cache of a context that has one, and data from an
+unauthenticated call lives only in its request.
+
 ADR 0004, C18, point 1 (**Firm**), the sentences that bind the location
 cache:
 
@@ -502,7 +514,7 @@ order within each message is MISSING (Q1). Caps are in 5.2.
      reads of cached data). The answer is a hint over the null class
      (N5, point 2).
    - Mints nothing. The entry feeds the location cache (C33, point 7) of
-     the context that asked (5.6, point 3).
+     the context that asked, where 5.6, point 3 lets it be kept.
    - Errors: 5.9, rows VL.
 2. **`vl.get_entry_by_id`.**
    - Arguments: a volume id, and which version it names (read/write,
@@ -555,11 +567,14 @@ order within each message is MISSING (Q1). Caps are in 5.2.
    - Results: the data length, the data, then the file's status record,
      a callback promise and a volume sync record (5.1.1, point 4); the
      composition is UNVERIFIED and the order MISSING (Q1, Q3).
-   - Sent only with a read grant from a status reply in the caller's own
-     context (5.7), except under C22, point 2's fallback, where no grant
-     can be minted and the fetch itself decides (5.7, point 7). Directories
-     and symbolic links are fetched the same way: a read-directory grant
-     for a directory, a read-link grant for a link.
+   - Sent only with the grant for its use, from a status reply in the
+     caller's own context (5.7): `read` for a file's data;
+     `read_directory` for a directory object that is listed, or `lookup`
+     for one in which a name is resolved; `read_link` for a link's
+     target. Where the right is undecided, the fetch itself decides only
+     for a lookup, a link read and a mount point's target read (5.7,
+     point 7; ADR 0012, decision 4). No fetch is sent to decide `read` or
+     `read_directory`: the open is refused first.
    - Mints: the grants of 5.7 from the status record in the reply, and
      the data, bound to that record's data version (5.4, point 9).
    - Its Rx reply limit is set per call to the bytes asked plus 2 048,
@@ -667,9 +682,12 @@ The first failure ends the decode and nothing from the reply is used
    shows a file type of its own for it, that kind joins this enumeration
    in a class S change made together with that point, before any code.
    Then a mount point's status record is decoded and not refused; its
-   target is read whole by a data fetch, under point 9's rules for a
-   link; and the evaluator can grant that fetch, as it grants `read_link`
-   today (5.7, point 4). If the capture shows the link type with a mode
+   target is read whole by a data fetch, as point 9 has a link read
+   whole, with the namespace's own cap and errors in place of the
+   link's: `ns.mount.target_max`, and `MountTargetInvalid` for a length
+   of 0 or over the cap ([namespace.md](namespace.md), 5.2 and 5.4, point
+   2); and the evaluator can grant that fetch. Which rights it needs is
+   open ([namespace.md](namespace.md), Q1; Q7 here). If the capture shows the link type with a mode
    that tells a mount point apart, point 9's comparison, which reads the
    file type alone, is amended in that same change. Until then a mount
    point's record is refused here or read as one of the three kinds.
@@ -717,10 +735,12 @@ The first failure ends the decode and nothing from the reply is used
    - a symbolic link whose `length` is 0, on the planning record or on a
      fetch reply's record, is `ReplyInvalid`: a link with no target
      cannot be served, and no 0-byte fetch is ever asked for;
-   - a file or directory whose planning `length` is 0 needs no data
-     fetch: it is empty under that record's data version. An undecided
-     lookup in such a directory (5.7, point 7) asks for status again in
-     the reader's own context instead, which decides it;
+   - a file whose planning `length` is 0 needs no data fetch: it is
+     empty under that record's data version. A directory whose `length`
+     is 0 is not an empty directory: it fails the directory format's
+     length rule (`BadLength`, [directory-format.md](directory-format.md),
+     5.4, point 2) like any other length that rule refuses, before any
+     fetch or lookup;
    - a symbolic link is read whole: one fetch at offset 0 for its whole
      `length`. If the reply's `length` differs from the planned one and
      is still within `fs.symlink.target_max`, the link is fetched once
@@ -753,8 +773,11 @@ The first failure ends the decode and nothing from the reply is used
 11. **VL entries, field rules.** `[OWN]`:
     - `name` is at most its cap and holds no NUL; otherwise
       `ReplyInvalid`;
-    - the entry is consistent: its version ids that are not 0 all differ,
-      otherwise `VlEntryInconsistent`
+    - the entry is consistent: its read/write, read-only and backup ids
+      that are not 0 all differ, otherwise `VlEntryInconsistent`. The
+      release clone id is not part of this rule: whether the wire entry
+      carries it, and what it may equal during a release, are UNVERIFIED
+      (Q8)
       ([namespace.md](namespace.md), 5.6.2, point 4, from C11, point 5:
       the versions of a volume have different ids). Once Q8 names the
       version flags of a site, a site recorded as serving a version whose
@@ -891,7 +914,11 @@ The first failure ends the decode and nothing from the reply is used
 3. **Location cache.** A kept VL entry is a private entry `[ADR 0004
    C18.1: Firm]`: it belongs to the context and generation that fetched
    it, and is read only under them. A context without a credential keeps
-   none between requests (C20, point 1). A VL entry replaces the cached
+   none between requests (C20, point 1). A VL entry obtained without
+   authentication never enters the location cache of a context that has
+   a credential, and is not used for its requests (C19, point 1; ADR
+   0012, decision 5, point 1; [namespace.md](namespace.md), 5.6.2, point
+   10). A VL entry replaces the cached
    entry for that volume, in that context, only when it passes 5.4,
    points 11 and 12, the consistency rule of point 11 first. An abort
    code that asks for a fresh location (5.9) makes the client ask the VL
@@ -1212,9 +1239,11 @@ ADR 0006). They can try:
 |---|---|---|
 | Constraint 4 | 5.2; 5.4; 5.6, point 2; section 6; section 7, point 4 | fuzz targets (10.4); reject corpus (10.3); C5 (10.5) |
 | C6, points 1 and 4 | every point labelled. The observations in 12.1 leave the procedure layouts open (section 13, Q1) | review of this specification (section 14); no codec for a MISSING layout merges (README, "Labelling claims", point 4) |
+| C11, point 5 | 5.4, point 11 (a consistent entry) | R21 (10.3); the namespace's case V14 |
+| C19, point 1; C20, point 1 | 5.6, point 3 | the namespace's cases N2 and N8 ([namespace.md](namespace.md), 10.5) |
 | C22, point 1 | 5.4, point 10; 5.7, points 4 and 6 | G3, G4 (10.5) |
 | C18, point 1 | 5.6, point 3 | the namespace's cases N1, N2 and V14 ([namespace.md](namespace.md), 10.5) |
-| C22, point 2, with ADR 0012, decision 4 | 5.7, point 7 | G6 (10.5) |
+| C22, point 2, with ADR 0012, decision 4 | 5.7, point 7 | G6 (10.5); the namespace's cases N16 and N27 for the checks after a wait and at submission |
 | C22, point 3 | 5.4, point 7; 5.7, point 6 | G5 (10.5) |
 | C46, point 3 | 5.9 | E1, E2 (10.5) |
 | C46, point 4 | 5.4, points 9 and 10; 5.9; section 7, point 3 | R8, R9, R10 (10.3); E3 (10.5) |
@@ -1288,6 +1317,7 @@ they exist; the rules are fixed now.
 | R18 | a bulk reply with the right counts and one item of unknown file type | the whole reply discarded; per-file calls | 5.4, point 10 |
 | R19 | a volume status reply with a negative count, a count whose bytes overflow, a string holding NUL, or another volume's id | the count unusable and the answer failed, or `ReplyInvalid` | 5.4, point 14 |
 | R20 | once Q8 names the bits, a VL entry with 9 candidate sites of the version asked, each naming a different server identity | 8 `vl.get_addrs` calls; the ninth site unusable. Two candidate sites naming one identity: one call | 5.4, point 11 |
+| R21 | a VL entry whose read/write and read-only ids are both 41; once Q8 names the flags, one with a read-only id of 0 and a site recorded as serving the read-only version | `VlEntryInconsistent`; the entry is not cached, no incarnation record is compared, and a good entry already cached stays | 5.4, point 11 |
 
 ### 10.4 Fuzz targets
 
@@ -1343,10 +1373,12 @@ decoder and site selection, and the others in the simulator (#96).
 - **G6 the fetch decides, but never an open.** With the known-bit table
   empty, a lookup and a link read each send a fresh fetch every time,
   deliver what the server returned to that caller once, and cache
-  nothing; an `X_OK` answer is "not permitted". An open of a file for
-  reading and an `open_directory` each fail with `access`, with no fetch
-  sent for them and no handle made. (C22, point 2; ADR 0012, decision
-  4.)
+  nothing; where the server refuses the fetch, that refusal is the
+  answer. An `R_OK` and an `X_OK` answer are each "not permitted". An
+  open of a file for reading and an `open_directory` each fail with
+  `access`, with no fetch sent for them and no handle made. The same for
+  a mount point's target read, once Q1 lets one be recognised. (C22,
+  point 2; ADR 0012, decision 4.)
 - **C1 64-bit default.** A server that answers `fs.fetch_data64` is
   never sent `fs.fetch_data`. (O40, point 1.)
 - **C2 32-bit fallback.** A server that answers `fs.fetch_data64` with
@@ -1405,6 +1437,9 @@ From the working decisions this rests on:
 - **C25:** the specification gate (C6) shows no reply field tells a
   restored volume from the original, or shows one that makes point 3
   unnecessarily broad.
+- **C20:** (point 1, in 5.6, point 3) measurements of anonymous reads of
+  public cells show the refetch cost matters to users, and a design is
+  shown that keeps C19.
 - **C33:** (point 7, the location cache) the M2 tests show an
   out-of-scope query on any supported configuration.
 - **C11:** (point 5, the versions' ids, in 5.4, point 11) the M2a kernel

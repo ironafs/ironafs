@@ -1374,9 +1374,17 @@ encoding is the simulator's specification's.
      which no entry of that server has been validated yet (callbacks.md,
      5.6, points 4 and 6) [ADR 0004 C16.1: Firm].
    - **Out of process** (C16, point 6). The advance of a suspect epoch
-     and the raise of a pause generation each move the fence epoch of
-     the bindings concerned (the contract specification, 5.9, point 7);
-     the stream keeps space for an advance, so it is never dropped.
+     and the raise of a pause generation must each move the fence epoch
+     of the bindings concerned (the contract specification, 5.9, point
+     7); the stream keeps space for an advance, so it is never dropped.
+     This is a duty with no mechanism yet: which task sees each change
+     and pushes the advance is open (the contract specification, section
+     13, Q9).
+
+   This point is a summary. An overload from an unmatched or an unknown
+   source, and the second raise of the pause generation at a resume, are
+   in rx.md, 5.10, points 4 to 6 and callbacks.md, 5.6, point 7 and
+   point 9, rows O1 to O3 and P1, which decide.
 
    The production loop is tested on loopback and in the
    interoperability cell (O48, point 1).
@@ -2227,8 +2235,10 @@ illustrative; the shape is the requirement.
 pub fn read_chunk<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadRequest)
     -> Result<Option<Fenced<Bytes>>, VfsError>
 {
-    // A pure decision under a lock, released before any yield (5.3, point 6).
-    let (plan, ticket) = cx.objects.lock().plan_read(req.fid, req.range, req.context)?;
+    // A pure decision under locks, released before any yield (5.3, point 6).
+    // It records the fence tuple, so it takes the server's lock, the object
+    // lock, the one lock and the fence table's, in C39, point 4's order.
+    let (plan, ticket) = cx.cache.plan_read(req.fid, req.range, req.context)?;
     if let ReadPlan::TryChunk(path) = &plan {
         if let Ok(bytes) = cx.disk.read(path, ReadRange::Whole { max: CHUNK_CAP }) { // yield
             if let Ok(chunk) = cache::chunk::decode(&bytes, &ticket) {               // pure
@@ -2244,7 +2254,9 @@ pub fn read_chunk<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
     // Installed only if no value of the fence tuple moved since the
     // ticket (C16, point 2; C26, point 1). The callback lifetime counts from
     // `reply.first_sent`'s boot time (C26, point 2); none if `None`.
-    let Some(install) = cx.objects.lock().finish_fetch(ticket, &data, reply.first_sent) else {
+    // The install observes the volume, so its locks are the server's, the
+    // volume's, the object's and the chunk's, the one lock, the fence table's.
+    let Some(install) = cx.cache.finish_fetch(ticket, &data, reply.first_sent) else {
         return Ok(None);                                                // discarded, never served
     };
     if let Some(p) = install.cache_plan() {                             // the clean chunk plan
@@ -2269,7 +2281,12 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
 
 1. **Yields:** `disk.read`, `rpc.call`, each call inside `disk::run`, and
    `binding.submit`. Between them, other tasks and world events run in an
-   order drawn from the seed, breaks included.
+   order drawn from the seed, breaks included. `plan_read` and
+   `finish_fetch` each take the locks their step needs, in C39, point 4's
+   order (server, volume, object, chunk, the one lock, a leaf), and
+   release them all before they return. Which locks a recording and an
+   install need is the callback specification's (5.6, points 2, 3 and
+   11) and the incarnation specification's (5.6, point 1).
 
 2. **The fence goes to the binding.** `Fenced<T>` carries the ticket:
    every entry the request read, with the fence tuple of each object (the
@@ -2282,8 +2299,9 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    baton, in that one step and with no further yield:
    - for a binding in the daemon's process: the core takes the locks of
      the contract specification's 5.9, point 1, in their order (the
-     servers', then the object locks, then the one lock), compares the
-     clocks (C32, point 5) and then the ticket under them, and, if they
+     servers', then the object locks, then the one lock), and inside
+     them the fence table's lock, a leaf, for the fence check. It
+     compares the clocks (C32, point 5) and then the ticket, and, if they
      match, records the submission start, claiming the request's entry
      (5.7, point 4). It keeps the locks until it has claimed. So the
      compared values stay as compared until the claim, but for the two
@@ -2426,7 +2444,7 @@ listed with its crate.
 | C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
 | C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
 | C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-os`: `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
-| C39, point 4 | 5.3, points 5 and 6; 5.6, point 9; 5.8, point 2 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails`, `lock_out_of_level_order_fails`, `leaf_lock_with_a_lock_under_it_fails`; `ironafs-client`: `submit::locks_kept_until_claim` |
+| C39, point 4 | 5.3, points 5 and 6; 5.6, point 9; 5.8, point 2 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails`, `lock_out_of_level_order_fails`, `lock_out_of_key_order_fails`, `leaf_lock_with_a_lock_under_it_fails`; `ironafs-client`: `submit::locks_kept_until_claim` (the observer's assertion, and its run on real threads; 10.5, point 9) |
 | C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |
 | C46, point 4 | 5.4, point 4; 5.5, point 1; 7, point 3 | `ironafs-client`: `rpc::verdict_wait_failure_is_no_reply`; the `Disk` conformance body's `part_inside_is_exact`, `part_past_end` and `whole_over_max` |
 | N7, point 2; point 5 read as the transport's acceptance (5.4, point 4, the close fence) | 5.4, points 4 and 5 | `ironafs-client`: `rpc::close_fences_queued_sends` (both orders of `close` and the owner's arbitration; `close` against a hold of the send lock; no datagram of the connection accepted by the transport after `close` returns) |
@@ -2796,17 +2814,28 @@ Mutations listed with a case are each run and must be caught.
    whose ticket predates the advance fails at its install. For a binding
    in its own process, a fence-epoch advance is pushed on its stream, and
    a reply sent before the advance and not yet started is discarded. A
-   read admitted, and its ticket taken, after the advance revalidates. A
-   submission that has compared and not yet claimed keeps its locks: a
-   break recorded then waits for the claim, and finds the reply
-   delivered. Mutations: drop a held datagram before the epoch moves;
-   compare tickets at submission only; push no advance to a binding in
-   its own process; release the one lock between the comparison and the
-   claim.
+   read admitted, and its ticket taken, after the advance revalidates.
+   Mutations: drop a held datagram before the epoch moves; compare
+   tickets at submission only; push no advance to a binding in its own
+   process.
+
+   **The locks of a submission** (5.8, point 2). Under the simulator
+   only one task runs between two yields, so no break can come between a
+   comparison and its claim there, and a lock released too early would
+   go unseen by any interleaving. So `submit::locks_kept_until_claim`
+   uses the lock observer: at the claim it asserts that the servers'
+   locks, the lock set and the one lock have been held without a break
+   since before the comparison. The contention itself, a recorder that
+   waits for the one lock until the claim is made and then finds the
+   reply delivered, is tested on real threads against the production
+   locks, as point 2 does for `close` against the send lock. Mutation:
+   release the one lock between the comparison and the claim.
 
 ### 10.6 Gaps
 
-None in this page's requirements. The tests above are written by the
+One: `binding::overload_pushes_epoch_advance` cannot be written for a
+binding in its own process until the contract specification's Q9 says
+who pushes the advance (5.4, point 7). The other tests above are written by the
 issues that implement each crate: the simulator (issue #79), the
 production `Disk` driver (issue #99), `ironafs-rx` (issue #90), and the
 conformance bodies after both the simulator and the production drivers
