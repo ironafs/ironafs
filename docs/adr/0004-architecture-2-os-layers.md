@@ -1310,7 +1310,8 @@ one file never deletes or overwrites another.
 ### L30. A displayed owner never grants anything
 
 **Firm.** (Partly superseded by ADR 0012: the view of point 6 is bound to one
-verified caller, with one credential context for each cell.)
+verified caller, with one credential context for each cell, and point 8 holds
+for each cell's credential.)
 
 1. The owner a layer shows is display only. Tests verify that it never
    grants AFS access, and never grants administrative rights through a
@@ -1341,7 +1342,8 @@ a local privilege.
 ### L31. Owner mapping
 
 **Working.** Revisit if: sites report that the unmapped default breaks a
-common tool that an explicit rule cannot fix.
+common tool that an explicit rule cannot fix, or a view of several cells is seen
+to show an owner under a credential that has changed.
 
 1. IronAFS's own commands show the cell-qualified AFS owner.
 2. A native uid or SID comes only from an explicit per-cell rule

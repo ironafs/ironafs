@@ -1346,7 +1346,8 @@ From the working decisions this page rests on:
   gate-only phase."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour
-  costs more than the tests return."
+  costs more than the tests return, or it cannot tell the end of a handle's
+  opener from the end of a context."
 - **O47:** "the fuzzing engine's platform limits change, or A12 is
   settled differently when the first fuzz target lands."
 - **O48:** "the test cell cannot be run in containers on hosted runners,

@@ -47,12 +47,12 @@ an ADR decides, and restates no decision as its own.
 | ADR 0004 S1 | | (specification item) | 2 |
 
 [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md) partly supersedes
-decisions this page implements, C8, C13, C16, C18, C22, C40 and C45 among them,
-and comes with amendments of C11, C39 and C41. Below, that touches C13, point 2
-and C16, point 3, for a handle on the dynamic root, a reply that used nothing of a
-cell and a right that stays undecided; for everything else their words stand.
-This page follows it in a change of its own: the V rows of
-[namespace.md](namespace.md), 5.8.
+decisions this page implements, C8, C13, C16 and C45, and comes with amendments
+of C11, C39 and O45, point 3. Below, that touches C13, point 2 and C16, point 3,
+for a handle on the dynamic root, a reply that used nothing of a cell and a
+right that stays undecided; for everything else their words stand. This page
+follows it in a change of its own: the V rows of [namespace.md](namespace.md),
+5.8.
 
 The invariants this page must keep, word for word:
 
@@ -277,7 +277,7 @@ named, and nothing else happens.
 | Byte-range locks held | 4,096 per credential context | `Busy` | [OWN] point 9 |
 | `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
-| Open handles per binding | the context's budget (C27, point 4); for a handle on the dynamic root, which has no context, the opener's account | `Busy` | [ADR 0004 C11.10: Working] |
+| Open handles per binding | the context's budget (C27, point 4). A handle on the dynamic root has no context: its limits are row V10 of [namespace.md](namespace.md), 5.8 | `Busy` | [ADR 0004 C11.10: Working] |
 | Pinned nodes | the pinning context's budget (to become the account that first made the record: C11, point 10 as amended; row V11 of [namespace.md](namespace.md), 5.8) | `Busy` | [ADR 0004 C11.10: Working] |
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
@@ -547,7 +547,7 @@ C13.2, C13.3: Firm].
    | `reclaim` | node | nothing |
    | `cancel` | `RequestId` | none: it has no reply |
    | `volume_sync` | node (any node of the volume), or the whole binding | nothing, or the commit errors of 5.12, point 6 |
-   | `pin`, `unpin` | node | nothing; `pin` may fail with `Busy` (C11, point 10) |
+   | `pin`, `unpin` | node | nothing; `pin` may fail with `Busy` (C11, point 10 as amended; row V11 of [namespace.md](namespace.md), 5.8) |
    | `acknowledge` | `Ack` (5.10) | none |
    | `purge_failed` | `PurgeFailed` (5.10, point 5): a node and the revision delivered, or a node the binding holds and the overflow's revision | none |
 
@@ -1468,7 +1468,8 @@ Copied from the working decisions this page rests on:
   of the reserved operations."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour costs
-  more than the tests return."
+  more than the tests return, or it cannot tell the end of a handle's
+  opener from the end of a context."
 - **L2, L6, L29 (point 3):** as their own triggers state.
 
 This page's own choices reopen if: the M2a load tests show the request

@@ -2826,7 +2826,8 @@ From the working decisions this page rests on:
   them."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour
-  costs more than the tests return."
+  costs more than the tests return, or it cannot tell the end of a handle's
+  opener from the end of a context."
 - **C9:** "a layer's gate shows a commit point that the reasons below
   cannot express, or that the deadline rule makes an application lose
   data it was told was saved."

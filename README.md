@@ -67,17 +67,16 @@ and [AFS clients without kernel code](docs/research/2026-11-18-driverless-afs-cl
   cells; then add what a client written today can. Where IronAFS will
   differ, [ADR 0004](docs/adr/0004-architecture.md) says so. Two
   differences matter most:
-  - **One AFS identity per account, for now.** As designed (ADR 0004,
-    C41), a local account on Linux and macOS holds one AFS identity per
-    cell: installing a token for another identity in the same cell, from a
-    second login, a batch job or an administrator's second identity,
-    replaces it for every process of that account. On Windows each logon
-    is planned to be its own context; the elevated and limited processes
-    of one sign-in share it. Separate identities within one account on
-    Linux, close to AFS process authentication groups (PAGs) or better,
-    without kernel code and as an optional feature that is off by default,
-    are planned work for M2b: research, then experiments that try it on
-    Linux, then a design decision
+  - **One AFS identity per account, for now.** As designed (ADR 0004, C41), a
+    local account on Linux and macOS holds one AFS identity per cell: installing
+    a token for another identity in the same cell, from a second login, a batch
+    job or an administrator's second identity, replaces it for every process of
+    that account. On Windows each logon is planned to have its own contexts, one
+    for each cell; the elevated and limited processes of one sign-in share it.
+    Separate identities within one account on Linux, close to AFS process
+    authentication groups (PAGs) or better, without kernel code and as an
+    optional feature that is off by default, are planned work for M2b: research,
+    then experiments that try it on Linux, then a design decision
     ([#275](https://github.com/ironafs/ironafs/issues/275)).
   - **Nothing in AFS gains local privileges.** Set-uid and set-gid bits
     and device files in a cell grant nothing on the local machine.

@@ -745,9 +745,11 @@ than its budgets allow in the M2a measurements.
    shared by all contexts. A node found through it names the root it was
    found in, so two contexts that resolve one mount point to different
    volumes get different nodes below it. A shared node decides nothing:
-   an operation that names it proves the path to it with the caller's own
-   authority. Only the object of a live handle needs no such proof, for an
-   operation with that handle's authority (ADR 0012, decision 5, point 4).
+   a caller's operation that names it, and a handle operation that names it
+   beside its own object, prove the path to it with the caller's own authority.
+   The object of a live handle needs no such proof, for an operation with that
+   handle's authority, and a binding operation (C7, point 4) proves no path
+   (ADR 0012, decision 5, point 4).
 10. **A full node table.** Each node's record is charged once, to the local
     account whose operation first made it (C27, point 4), until the record
     is removed. The dynamic root is charged to the pool. A new record over
@@ -1245,7 +1247,8 @@ active context caches its own copy. That cost is accepted (Consequences).
 
 **Firm.** (Partly superseded by ADR 0012: its decision 4 says that the fetch of
 point 2 never decides the right to the object being opened, and lets the reader's
-own fetch stand in for an undecided grant in point 5's check before delivery. Its
+own fetch stand in for an undecided grant at point 5's later checks of the same
+request. Its
 decision 2 replaces points 6 and 7 for the listing of the dynamic root.)
 
 1. Cached data is read only with a **grant**. A read grant is minted only
@@ -2053,12 +2056,13 @@ each filesystem request that a process cannot forge, or the Windows spike
 account-instance check is shown to fail for an account that did not change
 (it ends that user's contexts in every cell).
 
-1. **Windows.** We expect the authenticated SMB session to give the
-   logon session; the Windows spike (L22) confirms it. The elevated and
-   the limited token of one interactive logon have separate, linked logon
-   sessions `[WIN-028]`; IronAFS treats them as one caller, with one context for
-   each cell (C40, point 3). Two logons of one account are two callers and share
-   no context, each with its own tokens.
+1. **Windows.** We expect the authenticated SMB session to give the logon
+   session; the Windows spike (L22) confirms it. The elevated and the limited
+   token of one interactive logon have separate, linked logon sessions
+   `[WIN-028]`; IronAFS treats them as one logon. A logon has one context for
+   each cell (C40, point 3), which its SMB sessions share; each session is a
+   caller of its own (ADR 0012). Two logons of one account share no context,
+   each with its own tokens.
 2. **Linux and macOS.** The kernel reports the caller's uid and gid with a
    request `[DES-022]` `[DRV-025]`, so every session of one uid is one
    caller, with one context for each cell (C40, point 3).

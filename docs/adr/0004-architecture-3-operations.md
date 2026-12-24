@@ -1587,7 +1587,8 @@ client logs.
 
 **Working.** Revisit if: the simulator cannot reproduce a failure seen
 against a real cell, or keeping its server models in step with observed
-behaviour costs more than the tests return.
+behaviour costs more than the tests return, or it cannot tell the end of a
+handle's opener from the end of a context.
 
 1. The simulator runs the real Rx, cache and client code against simulated
    parts, all driven from one printed seed:
