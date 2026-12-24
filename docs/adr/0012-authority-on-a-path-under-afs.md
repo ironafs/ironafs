@@ -187,13 +187,17 @@ specification) gets an ADR of its own. Until that is accepted, such an open is
 refused, as the namespace specification's gate has it. Looking up a name,
 reading attributes and following a path do not need it.
 
-**Who is told why a request on `/afs` itself failed.** O16, points 1 and 3 tie
+**Who is told why a request without a credential context failed.** O16, points 1 and 3 tie
 what a user is shown to a credential context, and O35, point 1 records the cause
 for one. A request that concerns no cell, such as the opening of `/afs`, has
-none. O16 and O35 stand as they are, so only the administrator's projection shows
-such a record, until Q22 of the namespace specification is settled. A request
-that a cell's admission refuses concerns that cell, also when it used nothing of
-it: N6, point 4 stands, and its user is shown the cause.
+none. A request that a cell's admission refuses concerns that cell, also when it
+used nothing of it, and its user is shown the cause, as N6, point 4 has it, where
+the caller has a credential context for the cell. For some refused cells none can
+exist, such as a new one with no configuration generation (C40, point 3): there
+N6, point 4 asks for the cause, and O16, point 3 does not allow a record of it.
+This ADR does not settle that. O16 and O35 stand as they are, so a record without
+a context is in the administrator's projection only, until Q22 of the namespace
+specification is settled.
 
 ### What it supersedes
 
@@ -221,7 +225,10 @@ In ADR 0004, part 1:
   a wait and before delivery, and the reader learns what the server answered to
   them. A look into the store, and joining a fetch, still need the grant. **C22,
   points 5 to 7**, for the dynamic root only, by decision 2: a listing of it and
-  a lookup in it show the client's own names, and no grant for them exists.
+  a lookup in it show the client's own names, and no grant for them exists. The
+  last sentence of point 7 stays: a cookie handed to the operating system is an
+  index into the list that the daemon holds for the opened handle, never the
+  bound values.
 - **C40, points 1 and 7**, by decisions 1 and 2: a caller capability is keyed by
   its binding and caller, and a handle on the dynamic root by binding, caller
   and node. Every other key stands.
@@ -272,7 +279,7 @@ have two contexts in each cell; in O12, points 1 and 5 and O16, points 1 and 3 a
 request sees the contexts of its own caller: on Linux and macOS the uid's, on
 Windows those of its own logon and not of another logon of the account. That is
 the user's projection. No user's projection shows the record of a request that
-concerns no cell (see "Not decided here"). The administrator's projection of
+has no credential context (see "Not decided here"). The administrator's projection of
 O12, point 5 and O16, point 1 still shows all. The capture of O7, point 5 stays
 limited to one context.
 
@@ -287,9 +294,10 @@ limited to one context.
   opened. That is every object until the rights table of
   [vl-fs-read.md](../specs/vl-fs-read.md), Q7, is filled, and few after.
 - Public cells cannot be read without a login until the ADR on such opens.
-- A user whose request on `/afs` itself fails gets the error code, and
-  `afs status` does not tell them the cause, until Q22 of the namespace
-  specification is settled.
+- A user whose request has no credential context and fails gets the error code,
+  and `afs status` does not tell them the cause, until Q22 of the namespace
+  specification is settled. Such are the opening of `/afs` and a request to a
+  refused cell for which no context can exist.
 - **Residual: a path into a cell without a login.** A logged-in user can be led
   by a mount point into a cell where what they read is not authenticated, and
   an ordinary program is not told.
@@ -452,6 +460,7 @@ opens without a login are not decided here.
 | 4, fix round 3 | tree `570f8b94` | FAIL 0/2/6 | FAIL 0/1/2 |
 | 5, fix round 4 | tree `e6bffbe9` | FAIL 0/3/5 | FAIL 0/1/3 |
 | 6, fix round 5 | tree `cb5b660f` | FAIL 0/1/3 | PASS 0/0/1 |
+| 7, fix round 6 | tree `00bc1e55` | FAIL 0/1/3 | PASS 0/0/1 |
 
 GPT's first run of that round ended without a verdict: its provider's filter
 stopped it. The brief was put in plainer words and run again. All findings were
@@ -514,6 +523,18 @@ now of requests that concern no cell. The minor points: what Q22 needs for its
 answer, the dynamic root's charge in the contract's row on pinned nodes, a lookup
 in `/afs` beside the listing (C22), and the sweep's rows on `namespace.md` and N6.
 
+**Fix round 7.** Blockers and majors were now 9, 6, 4, 2, 3, 1 and 1 for GPT and
+5, 2, 1, 1, 1, 0 and 0 for Gemini. The major of round 7 was in the words of fix
+round 6: a refused cell without a configuration generation has no credential
+context, so its user cannot be shown the cause under O16, point 3. The controller
+recommended one more round for five named points. The owner allowed it on
+2026-12-24: "ADR 0012: one more fix round approved for the five points, plus one
+more if needed, wording only." The conflict of N6, point 4 with O16, point 3 for
+such a cell is now stated and left to Q22. The minor points: the cookie rule of
+C22, point 7, which stays; the dynamic root's charge in the Review of ADR 0004;
+the sweep's row on KA15 and KA23; and the consequence for the user, which now
+names every request without a context.
+
 **Supersession sweep, 2026-12-24.** Searched in the whole repository: each
 changed point by its number, "server, volume, object, chunk", "no cache entry,
 no shared fetch", "answer a request made under a credential", "opener's
@@ -528,7 +549,7 @@ or a bot, so no process document changes.
 | ADR 0004: L17, L22, L28, O7, O12, O16, O48 | keep their words, read as "Points that keep their rule" says |
 | `keepalive-and-server-time.md`, its quotations of O12, points 1 and 5 | stand, read the same way |
 | ADR 0004: O35, point 1 | keeps its words; a request without a context is Q22 of `namespace.md` |
-| `keepalive-and-server-time.md`, KA15 and KA23 | updated: what a user does not see is that of a second caller, not of a second context |
+| `keepalive-and-server-time.md`, KA15 and KA23 | updated: what a user does not see is what belongs to contexts that the two callers do not share |
 | `volume-incarnation.md`, 5.2, point 5, its comparison with a pin | updated: a new node record is what C11, point 10 refuses |
 | the "Revisit if" line of O45 in `testing.md`, `seams-and-scheduling.md` and `vfs-contract.md` | updated |
 | ADR 0005, on the order of C39, point 4 | stands: the lock it names is outside that order |
@@ -546,7 +567,7 @@ or a bot, so no process document changes.
 | `namespace.md`, its quotations in section 1 | annotated as a whole |
 | `namespace.md`, 5.6 to 5.8, 7, 8, 10.5 and the older questions of 13 | not changed here: its gate refuses what this ADR allows, until its own change |
 | the same, 13 | Q22 added |
-| ADR 0004: N6, point 4 | keeps its words: a refusal at a cell's admission concerns that cell |
+| ADR 0004: N6, point 4 | keeps its words, and holds where the caller has a context for the refused cell; where none can exist it conflicts with O16, point 3, which is Q22 |
 | `docs/research/`, the pages on per-account identities (2026-11-30 and 2026-12-03) | not changed: dated research that quotes ADR 0004 as it was |
 
 Rows are those of the namespace specification's 5.8. Row A8 and rows I4 and V8,

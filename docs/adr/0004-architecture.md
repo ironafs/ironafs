@@ -624,7 +624,8 @@ invariant.
   and rows A5 and A6 for L31 and O45. For C41 it is the words themselves: they
   ended one context of a uid whose other contexts stayed.
   - **C11:** a node stands for one step of a path; each record is charged
-    once, to the account that first made it. Its "Revisit if" gains the
+    once, to the account that first made it, and the dynamic root's to the
+    pool. Its "Revisit if" gains the
     parents and the memory cost.
   - **C39, point 4:** one more level, for the last check of a reply. Its
     "Revisit if" gains contention on that lock.
