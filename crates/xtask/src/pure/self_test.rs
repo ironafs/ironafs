@@ -840,8 +840,8 @@ const CONTROLS: &[Control] = &[
 type Tamper = fn(&[Built]) -> Result<(), Error>;
 
 /// Removes the dependency-info file of the planted crate's first library in
-/// the order of the triples, so that build shows nothing it read. Cargo
-/// reports the libraries in the order their builds finish, which varies.
+/// the order of the triples, so that build shows nothing it read.
+/// Cargo's artifact messages are not sorted by triple.
 fn remove_first_dep_info(reported: &[Built]) -> Result<(), Error> {
     let Some(found) = reported
         .iter()

@@ -13,7 +13,7 @@ use super::{
 use crate::json;
 use crate::metadata::{Member, Workspace};
 
-fn triple(name: &str, target: &str, profile: &str) -> Triple {
+pub(crate) fn triple(name: &str, target: &str, profile: &str) -> Triple {
     Triple {
         name: name.into(),
         target: target.into(),
