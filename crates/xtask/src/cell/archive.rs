@@ -1001,8 +1001,9 @@ pub(crate) fn prepare(
 /// `container`, and returns its signed `Packages` index for `arch`.
 ///
 /// First the builder must report `host`, the host's boot id
-/// ([`machine::check_builder`]), so nothing is fetched on another
-/// machine.
+/// ([`machine::check_builder`]), before any package is fetched in it. By
+/// then the builder runs from the pinned base image, which was pulled only
+/// if the engine did not hold it.
 /// Then every apt source but the cell's is removed and the image's apt
 /// configuration is checked; the run-local CA bundle is built
 /// ([`ca::build`]); apt updates through it, for the snapshot's host only;

@@ -12,7 +12,7 @@ use std::io;
 use std::mem::ManuallyDrop;
 use std::path::Path;
 
-use super::definition::is_word;
+use super::definition::{hex_bytes, is_word};
 use super::runtime::{Run, Step, check_engine, checked_output, read_capped};
 use super::state::RunDir;
 use super::{Failure, finish};
@@ -25,15 +25,16 @@ pub(super) mod tests;
 /// written in.
 const MARK: &str = "/run/ironafs-cell-machine";
 
-/// Where the kernel shows the id it drew at this boot, on the host and in
-/// every container on it.
+/// Where the kernel shows the id it drew at this boot. The containers
+/// measured on the host's own engine showed the host's (test cell
+/// specification, section 3, check 7).
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 /// The files that show a container: Docker's and Podman's.
 const CONTAINER_FILES: [&str; 2] = ["/.dockerenv", "/run/.containerenv"];
 
-/// The most bytes read of a file that holds a boot id, which has 36 and a
-/// newline.
+/// The size in bytes above which a file cannot hold a boot id and is refused
+/// unparsed. The id itself has 36, and one newline may follow it.
 const ID_LIMIT: usize = 64;
 
 /// The one name accepted for the first component of the engine's server, as
@@ -120,8 +121,8 @@ impl fmt::Display for MachineError {
             ),
             Self::OtherKernel => write!(
                 formatter,
-                "the builder reports another boot id than this machine, so the engine runs its \
-                 containers elsewhere"
+                "the builder reports another boot id than this machine, so it cannot be shown to \
+                 run on this machine"
             ),
         }
     }
@@ -136,17 +137,10 @@ impl BootId {
     fn parse(text: &[u8]) -> Option<Self> {
         let text = std::str::from_utf8(text).ok()?;
         let id = text.strip_suffix('\n').unwrap_or(text);
-        let digits = |group: &str| {
-            group
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        };
-        if !id.split('-').map(str::len).eq([8, 4, 4, 4, 12]) || !id.split('-').all(digits) {
+        if !id.split('-').map(str::len).eq([8, 4, 4, 4, 12]) {
             return None;
         }
-        u128::from_str_radix(&id.replace('-', ""), 16)
-            .ok()
-            .map(Self)
+        hex_bytes(&id.replace('-', "")).map(|bytes| Self(u128::from_be_bytes(bytes)))
     }
 }
 
@@ -436,8 +430,8 @@ fn docker_version(run: &mut impl Run) -> Result<String, Failure> {
 ///
 /// # Errors
 ///
-/// Returns [`Failure::Machine`] for another or no well-formed id, and the
-/// failed step.
+/// Returns [`Failure::Machine`] for another or no well-formed id, and as
+/// [`checked_output`].
 pub(crate) fn check_builder(
     run: &mut impl Run,
     host: BootId,

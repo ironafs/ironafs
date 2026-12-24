@@ -12,10 +12,16 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use ironafs_test_support::{Property, Source};
+
 use super::{
-    BOOT_ID, BootId, Entering, Facts, Host, MARK, Machine, MachineError, ThisMachine, check,
+    BOOT_ID, BootId, CONTAINER_FILES, Entering, Facts, Host, MARK, Machine, MachineError,
+    ThisMachine, check, docker_version,
 };
 use crate::cell::Failure;
+#[cfg(not(target_os = "linux"))]
+use crate::cell::runtime::tests::never_looked_for;
+use crate::cell::runtime::tests::{FakeRun, ok};
 
 /// The fake machine's boot id, as the kernel shows it.
 pub(in crate::cell) const BOOT: &str = "3f0c5a52-7b1e-4c7d-9a64-2d1f8e0b7c96\n";
@@ -30,7 +36,7 @@ pub(in crate::cell) fn boot() -> BootId {
 
 /// A machine that passed every check, with its files in `dir`.
 pub(in crate::cell) fn machine(dir: &Path) -> Machine {
-    check(&FakeHost::marked(dir), |_| false, |_| true).unwrap()
+    checked(&FakeHost::marked(dir)).unwrap()
 }
 
 /// For the tests that start the real engine's runner by themselves.
@@ -53,8 +59,12 @@ pub(in crate::cell) struct FakeHost {
     pub(in crate::cell) system: &'static str,
     dir: PathBuf,
     files: BTreeMap<&'static str, Facts>,
+    /// How many files were written so far: each write makes a new file.
+    written: u64,
     /// The facts of the mark once opened, if they are not its path's.
     opened: Option<Facts>,
+    /// The file that is there and may not be opened.
+    denied: Option<&'static str>,
 }
 
 impl FakeHost {
@@ -64,10 +74,11 @@ impl FakeHost {
             system: "linux",
             dir: dir.to_path_buf(),
             files: BTreeMap::new(),
+            written: 0,
             opened: None,
+            denied: None,
         };
-        host.write(BOOT_ID, BOOT);
-        host.write(MARK, BOOT);
+        host.ids(BOOT, BOOT);
         host
     }
 
@@ -86,8 +97,8 @@ impl FakeHost {
 
             fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
         }
-        let inode = u64::try_from(self.files.len()).unwrap();
-        self.files.insert(path, roots(inode));
+        self.files.insert(path, roots(self.written));
+        self.written += 1;
     }
 
     /// Has the mark hold `mark`, and the kernel show `boot`.
@@ -112,6 +123,22 @@ impl FakeHost {
         mark.other = Some(other);
     }
 
+    /// Has the file at `path` stay as it is and refuse to be opened, and
+    /// returns the error of opening it.
+    pub(in crate::cell) fn deny(&mut self, path: &'static str) -> io::Error {
+        self.denied = Some(path);
+        self.open(path).unwrap_err()
+    }
+
+    /// Puts a directory where the file at `path` was, and returns the error
+    /// of reading it once it is open.
+    #[cfg(unix)]
+    pub(in crate::cell) fn garble(&self, path: &str) -> io::Error {
+        fs::remove_file(self.file(path)).unwrap();
+        fs::create_dir(self.file(path)).unwrap();
+        fs::read(self.file(path)).unwrap_err()
+    }
+
     pub(in crate::cell) fn mark_owner(&mut self, owner: u32) {
         self.files.get_mut(MARK).unwrap().owner = owner;
     }
@@ -125,8 +152,11 @@ impl FakeHost {
 #[cfg(unix)]
 impl FakeHost {
     pub(in crate::cell) fn is_locked(&self, path: &str) -> bool {
-        let tried = File::open(self.file(path)).unwrap().try_lock();
-        matches!(tried, Err(TryLockError::WouldBlock))
+        match File::open(self.file(path)).unwrap().try_lock() {
+            Ok(()) => false,
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Error(error)) => panic!("{error}"),
+        }
     }
 }
 
@@ -142,6 +172,9 @@ impl Host for FakeHost {
 
     fn open(&self, path: &str) -> io::Result<(File, Facts)> {
         let facts = self.look(path)?;
+        if self.denied == Some(path) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let opened = self.opened.filter(|_| path == MARK).unwrap_or(facts);
         let (file, _) = ThisMachine.open(self.file(path).to_str().unwrap())?;
         Ok((file, opened))
@@ -149,8 +182,8 @@ impl Host for FakeHost {
 }
 
 /// What [`check`] says of `host`, with no variable set and an engine there.
-fn checked(host: &impl Host) -> Result<BootId, Failure> {
-    check(host, |_| false, |_| true).map(|machine| machine.boot)
+pub(in crate::cell) fn checked(host: &impl Host) -> Result<Machine, Failure> {
+    check(host, |_| false, |_| true)
 }
 
 #[test]
@@ -179,6 +212,160 @@ fn boot_id_is_read_only_as_the_kernel_writes_it() {
     assert_eq!(BootId::parse(&[0xff; 36]), None);
 }
 
+/// The digits of an id, as the kernel writes them.
+const DIGITS: &[u8] = b"0123456789abcdef";
+
+/// An id's number, and the id as the kernel writes it, without a newline.
+fn any_id(source: &mut Source) -> (u128, String) {
+    let id = u128::from(source.u64()) << 64 | u128::from(source.u64());
+    let digits = format!("{id:032x}");
+    let mut text = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if [8, 12, 16, 20].contains(&at) {
+            text.push('-');
+        }
+        text.push(digit);
+    }
+    (id, text)
+}
+
+#[test]
+fn boot_id_of_any_number_is_read_with_or_without_a_newline() {
+    Property::new("BootId::parse: every id the kernel can write is read").check(
+        any_id,
+        |(id, text)| {
+            assert_eq!(BootId::parse(text.as_bytes()), Some(BootId(*id)));
+            assert_eq!(
+                BootId::parse(format!("{text}\n").as_bytes()),
+                Some(BootId(*id))
+            );
+        },
+    );
+}
+
+#[test]
+fn boot_id_with_a_byte_lost_a_digit_added_or_a_wrong_byte_is_refused() {
+    const SPOILT: [&str; 4] = [
+        "a byte lost",
+        "a digit added",
+        "a byte that is no digit",
+        "an uppercase digit",
+    ];
+    let mut property = Property::new("BootId::parse: an id made invalid by one edit is refused");
+    for label in SPOILT {
+        property = property.require_label(label, 10);
+    }
+    property.check(
+        |source| {
+            let mut text = any_id(source).1.into_bytes();
+            let at = source.usize_in(0..=text.len() - 1);
+            let kind = source.usize_in(0..=SPOILT.len() - 1);
+            source.mark_label(SPOILT[kind]);
+            match kind {
+                0 => {
+                    text.remove(at);
+                }
+                1 => text.insert(at, *source.pick(DIGITS)),
+                2 => {
+                    let wrong = |byte: &u8| {
+                        if text[at] == b'-' {
+                            *byte != b'-'
+                        } else {
+                            !DIGITS.contains(byte)
+                        }
+                    };
+                    let bytes: Vec<u8> = (0..=u8::MAX).filter(wrong).collect();
+                    text[at] = *source.pick(&bytes);
+                }
+                _ => {
+                    // Not a hyphen's place.
+                    let at = if text[at] == b'-' { at + 1 } else { at };
+                    text[at] = *source.pick(b"ABCDEF");
+                }
+            }
+            text
+        },
+        |text| assert_eq!(BootId::parse(text), None),
+    );
+}
+
+/// The accepted name, written out here so that a change of the program's
+/// own constant fails these tests.
+const NAME: &str = "\"Engine\"";
+
+/// What [`docker_version`] makes of the engine's answer `shown`.
+fn version(shown: &str) -> Result<String, Failure> {
+    let mut run = FakeRun::strict();
+    run.script("engine version", ok(shown.as_bytes()));
+    docker_version(&mut run)
+}
+
+/// One to nine bytes from 0x21 to 0x7e.
+fn any_version(source: &mut Source) -> String {
+    let bytes = source.vec_of(1..=9, |source| source.u64_in(0x21..=0x7e));
+    bytes
+        .into_iter()
+        .map(|byte| char::from(u8::try_from(byte).unwrap()))
+        .collect()
+}
+
+#[test]
+fn version_of_any_visible_ascii_is_read_with_or_without_a_newline() {
+    Property::new("docker_version: every version before the specified name is read").check(
+        any_version,
+        |text| {
+            for end in ["", "\n"] {
+                assert_eq!(version(&format!("{text} {NAME}{end}")), Ok(text.clone()));
+            }
+        },
+    );
+}
+
+#[test]
+fn version_with_a_byte_outside_visible_ascii_is_refused() {
+    let step = "engine version";
+    Property::new("docker_version: a version with one other character is refused").check(
+        |source| {
+            let mut text = any_version(source);
+            let at = source.usize_in(0..=text.len());
+            // Every control character, and one beyond ASCII. A space ends
+            // the version.
+            let other = match source.u64_in(0..=0x21) {
+                0x20 => '\u{7f}',
+                0x21 => '\u{e9}',
+                control => char::from(u8::try_from(control).unwrap()),
+            };
+            text.insert(at, other);
+            text
+        },
+        |text| {
+            let unread = Failure::UnexpectedOutput { step, line: 1 };
+            assert_eq!(version(&format!("{text} {NAME}\n")), Err(unread));
+        },
+    );
+}
+
+#[test]
+fn version_before_any_other_name_is_refused_with_that_name() {
+    Property::new("docker_version: every other name is refused and shown").check(
+        |source| {
+            let name = source.ascii_string(12).replace('\n', "");
+            // Also the specified name with something before or after it.
+            let name = match source.usize_in(0..=2) {
+                0 => format!("{NAME}x{name}"),
+                1 => format!("{name}x{NAME}"),
+                _ if name == NAME => String::new(),
+                _ => name,
+            };
+            (any_version(source), name)
+        },
+        |(text, name)| {
+            let refused = Failure::Machine(MachineError::NotDocker(name.clone()));
+            assert_eq!(version(&format!("{text} {name}\n")), Err(refused));
+        },
+    );
+}
+
 #[test]
 fn check_judges_the_opened_mark_not_only_its_path() {
     let scratch = crate::fixture::test_dir("cell-machine-opened").unwrap();
@@ -203,7 +390,7 @@ fn check_judges_the_opened_mark_not_only_its_path() {
         ),
     ] {
         host.opened = Some(opened);
-        assert_eq!(checked(&host), Err(Failure::Machine(expected)));
+        assert_eq!(checked(&host).unwrap_err(), Failure::Machine(expected));
     }
     fs::remove_dir_all(&scratch).unwrap();
 }
@@ -217,10 +404,10 @@ fn check_file_that_cannot_be_examined_is_a_failure_not_an_absence() {
             self.0.system()
         }
         fn look(&self, path: &str) -> io::Result<Facts> {
-            if path == MARK {
-                return self.0.look(path);
+            if CONTAINER_FILES.contains(&path) {
+                return Err(io::ErrorKind::PermissionDenied.into());
             }
-            Err(io::ErrorKind::PermissionDenied.into())
+            self.0.look(path)
         }
         fn open(&self, path: &str) -> io::Result<(File, Facts)> {
             self.0.open(path)
@@ -279,9 +466,8 @@ fn check_refuses_by_the_specification_s_order_when_every_check_would_fail() {
 #[test]
 fn this_build_is_refused_before_it_looks_at_the_machine() {
     let is_set = |_: &str| panic!("read a variable");
-    let on_path = |_: &str| panic!("looked for an engine");
 
-    let result = check(&ThisMachine, is_set, on_path).map(|machine| machine.boot);
+    let result = check(&ThisMachine, is_set, never_looked_for).map(|machine| machine.boot);
 
     let system = if cfg!(windows) { "windows" } else { "macos" };
     assert_eq!(

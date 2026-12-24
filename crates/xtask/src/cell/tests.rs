@@ -10,11 +10,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::machine::{Entering, check, enter};
-use super::runtime::Ran;
 use super::runtime::tests::{
-    FakeRun, SharedRun, committed, committed_definition, failed, no_such_image, ok, os, short_pins,
+    FakeRun, SPECIFIED_VARIABLES, SharedRun, args, committed, committed_definition, failed,
+    never_looked_for, no_such_image, ok, os, script_full_teardown, short_pins,
 };
-use super::{Failure, archive, ca, dispatch, finish, install, is_set, pin_command};
+use super::runtime::{Ran, Run};
+use super::{Failure, archive, ca, check_with_environment, dispatch, finish, install, pin_command};
 use crate::Error;
 use crate::args::CellCommand;
 use crate::cell::archive::tests::{
@@ -26,12 +27,12 @@ use crate::cell::definition::{Definition, parse};
 use crate::cell::index::IndexError;
 use crate::cell::install::InstallViolation;
 use crate::cell::machine::MachineError;
-use crate::cell::machine::tests::{BOOT, FakeHost, OTHER_BOOT, boot, machine};
+use crate::cell::machine::tests::{BOOT, FakeHost, OTHER_BOOT, boot, checked, machine};
 use crate::cell::pin::BindError;
-use crate::cell::pin::tests::{AMD64, ARM64, script_pin};
+use crate::cell::pin::tests::{AMD64, ARM64, script_pin_on};
 use crate::cell::state::{Unknown, down};
 use crate::files::Disk;
-use crate::files::tests::{Call, Fault, Faults};
+use crate::files::tests::{Call, Fault, Faults, entries};
 use crate::metadata::Workspace;
 
 fn step_failure(name: &'static str) -> Failure {
@@ -463,26 +464,18 @@ fn never_read() -> Result<Workspace, Error> {
 const DOCKER: &[u8] = b"29.1.3 \"Engine\"\n";
 
 /// An engine on which `cell pin` succeeds for `definition`, and removes
-/// everything it made. Its two builders report the boot id `boot`: these
-/// answers are taken before the ones the shared script adds.
+/// everything it made. Its two builders report the boot id `boot`.
 fn clean_pin(definition: &Definition, boot: &str) -> FakeRun {
     let mut run = FakeRun::strict();
-    for _ in Arch::ALL {
-        run.script("builder's boot id", ok(boot.as_bytes()));
-    }
     run.script("engine version", ok(DOCKER));
-    script_pin(
+    script_pin_on(
         &mut run,
         definition,
+        boot,
         ok(AMD64.as_bytes()),
         ok(ARM64.as_bytes()),
     );
-    run.script_ok(&[
-        "remove container",
-        "remove container",
-        "remove image",
-        "remove image",
-    ]);
+    script_full_teardown(&mut run);
     run
 }
 
@@ -514,11 +507,7 @@ fn dispatch_pin_reads_the_pin_file_under_the_workspace_root() {
 
     assert_eq!(String::from_utf8(output).unwrap(), pins);
     // Teardown removed everything, so the run directory went too.
-    let runs: Vec<_> = fs::read_dir(target_dir.join("xtask-cell"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(runs, ["latest"]);
+    assert_eq!(entries(&target_dir.join("xtask-cell")), ["latest"]);
     fs::remove_dir_all(&scratch).unwrap();
 }
 
@@ -555,23 +544,14 @@ fn dispatch_pin_reports_a_missing_pin_file_at_the_workspace_root() {
 
 #[test]
 fn dispatch_pin_refuses_each_engine_variable_before_it_writes_or_looks_for_an_engine() {
-    // The names as the test cell specification's check 4 lists them.
-    for name in [
-        "DOCKER_HOST",
-        "DOCKER_CONTEXT",
-        "DOCKER_CONFIG",
-        "DOCKER_TLS_VERIFY",
-        "DOCKER_CERT_PATH",
-        "IRONAFS_CELL_ENGINE",
-    ] {
+    for name in SPECIFIED_VARIABLES {
         let scratch = crate::fixture::test_dir(&format!("cell-dispatch-{name}")).unwrap();
         let host = FakeHost::marked(&scratch);
-        let before = listing(&scratch);
-        let on_path = |_: &str| panic!("looked for an engine");
+        let before = entries(&scratch);
 
         let result = dispatch(
             CellCommand::Pin,
-            || check(&host, |other| other == name, on_path),
+            || check(&host, |other| other == name, never_looked_for),
             never_read,
             never_started,
             &mut Vec::new(),
@@ -587,7 +567,7 @@ fn dispatch_pin_refuses_each_engine_variable_before_it_writes_or_looks_for_an_en
                 "the cell uses docker on the local socket and refuses to run with these set: {name}"
             )
         );
-        assert_eq!(listing(&scratch), before);
+        assert_eq!(entries(&scratch), before);
         fs::remove_dir_all(&scratch).unwrap();
     }
 }
@@ -595,38 +575,43 @@ fn dispatch_pin_refuses_each_engine_variable_before_it_writes_or_looks_for_an_en
 /// The test runs itself again as a process of its own, since only a new
 /// process can be given a variable.
 #[test]
-fn is_set_counts_a_variable_set_to_nothing() {
+fn dispatch_pin_refuses_each_variable_of_its_own_environment_even_set_to_nothing() {
     const CHILD: &str = "IRONAFS_CELL_TEST_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        assert!(is_set("IRONAFS_CELL_ENGINE"));
-        assert!(!is_set("IRONAFS_CELL_TEST_UNSET"));
+    if let Ok(name) = std::env::var(CHILD) {
+        let scratch = crate::fixture::test_dir(&format!("cell-environment-{name}")).unwrap();
+        let host = FakeHost::marked(&scratch);
+
+        let result = dispatch(
+            CellCommand::Pin,
+            || check_with_environment(&host),
+            never_read,
+            never_started,
+            &mut Vec::new(),
+        );
+
+        let Err(Error::Cell(Failure::EngineVariables(set))) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(set, [name.as_str()]);
+        fs::remove_dir_all(&scratch).unwrap();
         return;
     }
 
-    let ran = crate::Command::new(std::env::current_exe().unwrap())
-        .args([
+    for name in SPECIFIED_VARIABLES {
+        let mut child = crate::Command::new(std::env::current_exe().unwrap());
+        child.args([
             "--exact",
-            "cell::tests::is_set_counts_a_variable_set_to_nothing",
-        ])
-        .env(CHILD, "1")
-        .env("IRONAFS_CELL_ENGINE", "")
-        .env_remove("IRONAFS_CELL_TEST_UNSET")
-        .output()
-        .unwrap();
+            "cell::tests::dispatch_pin_refuses_each_variable_of_its_own_environment_even_set_to_nothing",
+        ]);
+        for other in SPECIFIED_VARIABLES {
+            child.env_remove(other);
+        }
+        let ran = child.env(CHILD, name).env(name, "").output().unwrap();
 
-    let shown = String::from_utf8_lossy(&ran.stdout);
-    assert!(ran.status.success(), "{shown}");
-    assert!(shown.contains("1 passed"), "{shown}");
-}
-
-/// The names in the directory `dir`, sorted.
-fn listing(dir: &Path) -> Vec<OsString> {
-    let mut names: Vec<OsString> = fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    names.sort();
-    names
+        let shown = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{shown}");
+        assert!(shown.contains("1 passed"), "{shown}");
+    }
 }
 
 /// Runs `cell pin` on a marked machine that `change` then changed, and
@@ -634,25 +619,71 @@ fn listing(dir: &Path) -> Vec<OsString> {
 /// the workspace read or a file written.
 #[track_caller]
 fn refused(name: &str, change: impl FnOnce(&mut FakeHost), expected: MachineError) {
+    refused_with(name, |host| {
+        change(host);
+        Failure::Machine(expected)
+    });
+}
+
+/// As [`refused`], with the failure that `change` returns.
+#[track_caller]
+fn refused_with(name: &str, change: impl FnOnce(&mut FakeHost) -> Failure) {
     let scratch = crate::fixture::test_dir(&format!("cell-machine-{name}")).unwrap();
     let mut host = FakeHost::marked(&scratch);
-    change(&mut host);
-    let before = listing(&scratch);
+    let expected = change(&mut host);
+    let before = entries(&scratch);
 
+    assert_eq!(refusal(&host), expected);
+
+    assert_eq!(entries(&scratch), before);
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// The failure with which `cell pin` is refused on `host` before it reads
+/// the workspace or starts the engine.
+#[track_caller]
+fn refusal(host: &FakeHost) -> Failure {
     let result = dispatch(
         CellCommand::Pin,
-        || check(&host, |_| false, |_| true),
+        || checked(host),
         never_read,
         never_started,
         &mut Vec::new(),
     );
+    match result {
+        Err(Error::Cell(failure)) => failure,
+        result => panic!("{result:?}"),
+    }
+}
 
-    let Err(Error::Cell(failure)) = result else {
-        panic!("{result:?}");
-    };
-    assert_eq!(failure, Failure::Machine(expected));
-    assert_eq!(listing(&scratch), before);
-    fs::remove_dir_all(&scratch).unwrap();
+#[test]
+fn dispatch_pin_refuses_a_mark_or_boot_id_it_cannot_open() {
+    for (name, path, operation) in [
+        ("closed-mark", "/run/ironafs-cell-machine", "open the mark"),
+        (
+            "closed-boot",
+            "/proc/sys/kernel/random/boot_id",
+            "open the boot id",
+        ),
+    ] {
+        refused_with(name, |host| {
+            Failure::io(operation, Path::new(path))(host.deny(path))
+        });
+    }
+}
+
+/// Only on Unix, where a directory can be opened and not read.
+#[cfg(unix)]
+#[test]
+fn dispatch_pin_refuses_a_mark_or_boot_id_it_cannot_read() {
+    for (name, path) in [
+        ("unread-mark", "/run/ironafs-cell-machine"),
+        ("unread-boot", "/proc/sys/kernel/random/boot_id"),
+    ] {
+        refused_with(name, |host| {
+            Failure::io("read a boot id", Path::new(path))(host.garble(path))
+        });
+    }
 }
 
 #[test]
@@ -674,12 +705,15 @@ fn dispatch_pin_refuses_a_mark_or_boot_id_that_is_no_uuid() {
     let mark = "/run/ironafs-cell-machine";
     let kernel = "/proc/sys/kernel/random/boot_id";
     let long = BOOT.repeat(2);
+    let upper = BOOT.to_uppercase();
     for (name, on_mark, boot, place) in [
         ("mark", "yes\n", BOOT, mark),
         ("empty-mark", "", BOOT, mark),
         ("long-mark", &long, BOOT, mark),
+        ("upper-mark", &upper, BOOT, mark),
         ("boot", BOOT, "none\n", kernel),
         ("empty-boot", BOOT, "", kernel),
+        ("upper-boot", BOOT, &upper, kernel),
         ("both-empty", "", "", mark),
         ("both-alike", "none\n", "none\n", mark),
     ] {
@@ -773,7 +807,7 @@ fn dispatch_pin_on_a_marked_machine_runs_to_its_end() {
 
     dispatch(
         CellCommand::Pin,
-        || check(&host, |_| false, |_| true),
+        || checked(&host),
         || Ok(workspace),
         |_: &Entering, _: &Path| Ok(run),
         &mut output,
@@ -782,6 +816,14 @@ fn dispatch_pin_on_a_marked_machine_runs_to_its_end() {
 
     assert_eq!(String::from_utf8(output).unwrap(), pins);
     fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// Requires that `cell pin` is refused on `host` because another run holds
+/// the lock. Only on Unix, as its one user.
+#[cfg(unix)]
+#[track_caller]
+fn refused_in_use(host: &FakeHost) {
+    assert_eq!(refusal(host), Failure::Machine(MachineError::InUse));
 }
 
 /// Only on Unix: on Windows, where no cell command runs, the lock would
@@ -794,31 +836,18 @@ fn dispatch_pin_second_run_is_refused_at_once_and_the_first_finishes() {
     let pins = synthetic_pins();
     let workspace = workspace(&scratch, Some(&pins));
     let run = clean_pin(&parse(&pins).unwrap(), BOOT);
-    let second = || {
-        let result = dispatch(
-            CellCommand::Pin,
-            || check(&host, |_| false, |_| true),
-            never_read,
-            never_started,
-            &mut Vec::new(),
-        );
-        let Err(Error::Cell(failure)) = result else {
-            panic!("{result:?}");
-        };
-        assert_eq!(failure, Failure::Machine(MachineError::InUse));
-    };
     let mut output = Vec::new();
 
     dispatch(
         CellCommand::Pin,
-        || check(&host, |_| false, |_| true),
+        || checked(&host),
         || Ok(workspace),
         |_: &Entering, dir: &Path| {
-            let before = listing(dir);
-            second();
+            let before = entries(dir);
+            refused_in_use(&host);
             assert!(host.is_locked("/run/ironafs-cell-machine"));
             assert!(!host.is_locked("/proc/sys/kernel/random/boot_id"));
-            assert_eq!(listing(dir), before);
+            assert_eq!(entries(dir), before);
             Ok(run)
         },
         &mut output,
@@ -827,7 +856,7 @@ fn dispatch_pin_second_run_is_refused_at_once_and_the_first_finishes() {
 
     assert_eq!(String::from_utf8(output).unwrap(), pins);
     // The lock lasts as long as the process.
-    second();
+    refused_in_use(&host);
     fs::remove_dir_all(&scratch).unwrap();
 }
 
@@ -841,38 +870,29 @@ fn pin_on_server(
     sabotage: fn(&Path),
 ) -> (Result<String, Failure>, PathBuf, PathBuf) {
     let step = "engine version";
-    let scratch = crate::fixture::test_dir("cell-pin-server").unwrap();
-    let workspace = workspace(&scratch, Some(&synthetic_pins()));
     let run = SharedRun::default();
     *run.0.borrow_mut() = FakeRun::strict();
     match answer {
         Some(answer) => run.0.borrow_mut().script(step, answer),
         None => run.0.borrow_mut().stall(step),
     }
-    let engine = run.clone();
-    let mut started = None;
 
-    let start = |_: &Entering, dir: &Path| {
-        started = Some(dir.to_path_buf());
-        sabotage(dir);
-        Ok(engine)
-    };
-    let result = pin_command(&workspace, machine(&scratch), start, Disk);
+    let ended = pin_after("server", sabotage, Ok(run.clone()));
 
     assert_eq!(run.0.borrow().names(), [step]);
     assert_eq!(
-        run.0.borrow().steps[0].args,
+        run.0.borrow().step(step).args,
         os(&[
             "version",
             "--format",
             "{{.Server.Version}} {{json (index .Server.Components 0).Name}}"
         ])
     );
-    (result, started.unwrap(), scratch)
+    ended
 }
 
 #[test]
-fn pin_command_refuses_every_server_but_docker_before_any_other_step() {
+fn pin_command_refuses_every_reply_but_the_specified_one_before_any_other_step() {
     let step = "engine version";
     let named = |name: &str| Failure::Machine(MachineError::NotDocker(name.to_owned()));
     let unread = || Failure::UnexpectedOutput { step, line: 1 };
@@ -944,22 +964,19 @@ fn pin_command_refuses_every_server_but_docker_before_any_other_step() {
         ),
         (None, Failure::Deadline(step)),
     ] {
+        let case = format!("{answer:?}");
         let (result, dir, scratch) = pin_on_server(answer, |_| ());
 
-        assert_eq!(result, Err(expected));
-        assert_eq!(listing(dir.parent().unwrap()), ["latest"]);
+        assert_eq!(result, Err(expected), "{case}");
+        assert_eq!(entries(dir.parent().unwrap()), ["latest"], "{case}");
         fs::remove_dir_all(&scratch).unwrap();
     }
 }
 
 #[test]
 fn pin_command_refused_server_keeps_a_failed_removal_beside_it() {
-    // A file where the run directory was: removing it as a directory fails.
     let answer = Some(ok(b"5.4.2 \"Podman Engine\"\n"));
-    let (result, dir, scratch) = pin_on_server(answer, |dir| {
-        fs::remove_dir_all(dir).unwrap();
-        fs::write(dir, b"not a directory").unwrap();
-    });
+    let (result, dir, scratch) = pin_on_server(answer, put_a_file_in_place_of);
 
     let error = fs::remove_dir_all(&dir).unwrap_err();
     let refusal = Failure::Machine(MachineError::NotDocker(r#""Podman Engine""#.to_owned()));
@@ -1049,22 +1066,20 @@ fn pin_command_builder_with_another_boot_id_is_removed_before_any_fetch() {
         );
 
         assert_eq!(result, Err(Failure::Machine(expected)));
-        let container = format!("ironafs-cell-{:x}-0-pin-amd64", std::process::id());
+        let container = pin_container(&first_run(), "amd64");
         let fake = run.0.borrow();
         // The fake is strict: a step that is not scripted, such as a fetch,
         // would have failed the test.
         assert_eq!(fake.unused(), Vec::<&str>::new());
-        assert_eq!(
-            fake.step(step).args,
-            os(&["exec", &container, "cat", "/proc/sys/kernel/random/boot_id"])
-        );
+        assert_eq!(fake.step(step).args, boot_id_of(&container));
         let mut removals = vec![rm(container)];
+        // `cell pin` still removes a base image that it pulled.
         if !held {
             removals.push(rmi(base_image(&definition, Arch::Amd64)));
         }
         assert_eq!(fake.removals(), removals);
         assert_eq!(
-            listing(&workspace.target_dir.join("xtask-cell")),
+            entries(&workspace.target_dir.join("xtask-cell")),
             ["latest"]
         );
         fs::remove_dir_all(&scratch).unwrap();
@@ -1083,6 +1098,17 @@ fn pin_with_failed_start(
     name: &str,
     sabotage: fn(&Path),
 ) -> (Result<String, Failure>, PathBuf, PathBuf) {
+    pin_after(name, sabotage, Err::<FakeRun, _>(not_started()))
+}
+
+/// Runs `cell pin` in a fresh workspace: its engine's start first does
+/// `sabotage` to the run directory, then gives `engine`. Returns the result,
+/// the run directory and the scratch directory holding the workspace.
+fn pin_after<R: Run>(
+    name: &str,
+    sabotage: fn(&Path),
+    engine: Result<R, Failure>,
+) -> (Result<String, Failure>, PathBuf, PathBuf) {
     let scratch = crate::fixture::test_dir(&format!("cell-pin-start-{name}")).unwrap();
     let workspace = workspace(&scratch, Some(&committed()));
     let mut started = None;
@@ -1090,15 +1116,22 @@ fn pin_with_failed_start(
     let result = pin_command(
         &workspace,
         machine(&scratch),
-        |_: &Entering, dir: &Path| -> Result<FakeRun, Failure> {
+        |_: &Entering, dir: &Path| {
             started = Some(dir.to_path_buf());
             sabotage(dir);
-            Err(not_started())
+            engine
         },
         Disk,
     );
 
     (result, started.unwrap(), scratch)
+}
+
+/// Puts a file where the run directory `dir` was: removing it as a
+/// directory fails.
+fn put_a_file_in_place_of(dir: &Path) {
+    fs::remove_dir_all(dir).unwrap();
+    fs::write(dir, b"not a directory").unwrap();
 }
 
 #[test]
@@ -1113,11 +1146,7 @@ fn pin_command_engine_start_failure_with_its_run_directory_gone_reports_only_the
 
 #[test]
 fn pin_command_engine_start_failure_keeps_a_failed_cleanup_beside_it() {
-    // A file where the run directory was: removing it as a directory fails.
-    let (result, dir, scratch) = pin_with_failed_start("blocked", |dir| {
-        fs::remove_dir_all(dir).unwrap();
-        fs::write(dir, b"not a directory").unwrap();
-    });
+    let (result, dir, scratch) = pin_with_failed_start("blocked", put_a_file_in_place_of);
 
     let error = fs::remove_dir_all(&dir).unwrap_err().to_string();
     assert_eq!(
@@ -1143,8 +1172,7 @@ struct PinRun {
     pins: String,
     run: SharedRun,
     faults: Faults,
-    /// The run's id: the first for this process in a fresh target
-    /// directory.
+    /// The run's id ([`first_run`]).
     id: String,
 }
 
@@ -1174,8 +1202,19 @@ impl PinRun {
             pins,
             run,
             faults,
-            id: format!("{:x}-0", std::process::id()),
+            id: first_run(),
         }
+    }
+
+    /// A run whose second builder reports another boot id, after `teardown`
+    /// scripted its clean-up; with what `teardown` returned.
+    fn other_boot_on_arm64<T>(name: &str, teardown: impl FnOnce(&mut FakeRun) -> T) -> (Self, T) {
+        let pin = Self::new(name, Faults::new(), &["pull image", "start builder"]);
+        let mut fake = pin.run.0.borrow_mut();
+        fake.script("builder's boot id", ok(OTHER_BOOT.as_bytes()));
+        let scripted = teardown(&mut fake);
+        drop(fake);
+        (pin, scripted)
     }
 
     /// The run directory `pin_command` creates.
@@ -1184,7 +1223,7 @@ impl PinRun {
     }
 
     fn container(&self, arch: &str) -> String {
-        format!("ironafs-cell-{}-pin-{arch}", self.id)
+        pin_container(&self.id, arch)
     }
 
     fn base(&self, arch: Arch) -> String {
@@ -1211,6 +1250,65 @@ impl PinRun {
         runs
     }
 
+    /// Requires that teardown removed both builders and then both base
+    /// images, the last made first, and the run directory, and that every
+    /// scripted step ran.
+    #[track_caller]
+    fn tore_down_both(&self) {
+        self.tried_to_remove_both();
+        assert_eq!(self.runs(), ["latest"]);
+    }
+
+    /// Requires that teardown tried to remove both builders and then both
+    /// base images, the last made first, and that every scripted step ran.
+    #[track_caller]
+    fn tried_to_remove_both(&self) {
+        let fake = self.run.0.borrow();
+        assert_eq!(
+            fake.removals(),
+            [
+                rm(self.container("arm64")),
+                rm(self.container("amd64")),
+                rmi(self.base(Arch::Arm64)),
+                rmi(self.base(Arch::Amd64)),
+            ]
+        );
+        assert_eq!(fake.unused(), Vec::<&str>::new());
+    }
+
+    /// Requires that the run ended with `first` and, beside it, only the
+    /// failed removal `kept`; that its record names only `record`; and that
+    /// a later teardown then makes only `removal`, with the step `step`.
+    #[track_caller]
+    fn left_only(
+        &self,
+        ended: &Result<String, Failure>,
+        (first, kept): (Failure, Failure),
+        record: &str,
+        (step, removal): (&'static str, Vec<OsString>),
+    ) {
+        assert_eq!(
+            ended,
+            &Err(Failure::AndTeardown {
+                failure: Box::new(first),
+                teardown: Box::new(Failure::Teardown(vec![kept])),
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(self.dir().join("state.txt")).unwrap(),
+            record
+        );
+        let mut later = FakeRun::strict();
+        later.script_ok(&[step]);
+        assert_eq!(
+            down(&mut later, &self.workspace.target_dir, Unknown::Keep),
+            Ok(Some(self.id.clone()))
+        );
+        assert_eq!(later.removals(), [removal]);
+        assert_eq!(later.names(), [step]);
+        assert_eq!(self.runs(), ["latest"]);
+    }
+
     fn unpublished(&self) -> Failure {
         Failure::Io {
             operation: "write the cell state file",
@@ -1220,12 +1318,80 @@ impl PinRun {
     }
 }
 
+/// The id of this process's first run in a fresh target directory.
+fn first_run() -> String {
+    format!("{:x}-0", std::process::id())
+}
+
+/// The name of the builder that the `cell pin` run `id` makes for `arch`.
+fn pin_container(id: &str, arch: &str) -> String {
+    format!("ironafs-cell-{id}-pin-{arch}")
+}
+
+/// The arguments that ask the builder `container` for its boot id.
+fn boot_id_of(container: &str) -> Vec<OsString> {
+    os(&["exec", container, "cat", "/proc/sys/kernel/random/boot_id"])
+}
+
 fn rm(name: String) -> Vec<OsString> {
     vec!["rm".into(), "-f".into(), name.into()]
 }
 
 fn rmi(name: String) -> Vec<OsString> {
     vec!["rmi".into(), name.into()]
+}
+
+#[test]
+fn pin_command_second_builder_with_another_boot_id_is_removed_before_any_fetch_in_it() {
+    let (pin, ()) = PinRun::other_boot_on_arm64("boot-arm64", script_full_teardown);
+
+    let result = pin.pin();
+
+    assert_eq!(result, Err(Failure::Machine(MachineError::OtherKernel)));
+    let run = pin.run.0.borrow();
+    let asked = run
+        .steps
+        .iter()
+        .filter(|step| step.name == "builder's boot id");
+    assert_eq!(
+        args(asked),
+        ["amd64", "arm64"].map(|arch| boot_id_of(&pin.container(arch)))
+    );
+    drop(run);
+    // The fake is strict: a fetch in the second builder is not scripted.
+    pin.tore_down_both();
+    fs::remove_dir_all(&pin.scratch).unwrap();
+}
+
+#[test]
+fn pin_command_builder_with_another_boot_id_that_cannot_be_removed_is_kept_on_record() {
+    let (pin, kept) = PinRun::other_boot_on_arm64("boot-kept", |fake| {
+        // The second builder, made last, is removed first.
+        let kept = fake.script_failure("remove container", "Error: device busy");
+        fake.script_ok(&["remove container", "remove image", "remove image"]);
+        kept
+    });
+
+    let ended = pin.pin();
+
+    pin.tried_to_remove_both();
+    let arm64 = pin.container("arm64");
+    pin.left_only(
+        &ended,
+        (Failure::Machine(MachineError::OtherKernel), kept),
+        &format!("container {arm64}\n"),
+        ("remove container", rm(arm64.clone())),
+    );
+    fs::remove_dir_all(&pin.scratch).unwrap();
+}
+
+#[test]
+fn another_boot_id_is_reported_without_saying_where_the_engine_runs() {
+    assert_eq!(
+        Failure::Machine(MachineError::OtherKernel).to_string(),
+        "the builder reports another boot id than this machine, so it cannot be shown to run on \
+         this machine"
+    );
 }
 
 #[test]
@@ -1315,38 +1481,22 @@ fn pin_command_unpublished_record_after_a_failed_prior_removal_leaves_only_prior
         &[],
     );
     pin.run.0.borrow_mut().script_ok(&["remove container"]);
-    pin.run.0.borrow_mut().script(
-        "remove image",
-        failed(1, b"Error: image is in use by a container\n"),
-    );
+    let kept = pin
+        .run
+        .0
+        .borrow_mut()
+        .script_failure("remove image", "Error: image is in use by a container");
 
-    let result = pin.pin();
+    let ended = pin.pin();
 
-    assert_eq!(
-        result,
-        Err(Failure::AndTeardown {
-            failure: Box::new(pin.unpublished()),
-            teardown: Box::new(Failure::Teardown(vec![Failure::Step {
-                name: "remove image",
-                code: Some(1),
-                detail: "Error: image is in use by a container".to_owned(),
-            }])),
-        })
-    );
     // Only the prior record that was not removed stays, for a later run.
-    assert_eq!(
-        fs::read_to_string(pin.dir().join("state.txt")).unwrap(),
-        format!("pulled {}\n", pin.base(Arch::Amd64))
+    let base = pin.base(Arch::Amd64);
+    pin.left_only(
+        &ended,
+        (pin.unpublished(), kept),
+        &format!("pulled {base}\n"),
+        ("remove image", rmi(base.clone())),
     );
-    let mut later = FakeRun::strict();
-    later.script_ok(&["remove image"]);
-    assert_eq!(
-        down(&mut later, &pin.workspace.target_dir, Unknown::Keep),
-        Ok(Some(pin.id.clone()))
-    );
-    assert_eq!(later.removals(), [rmi(pin.base(Arch::Amd64))]);
-    assert_eq!(later.names(), ["remove image"]);
-    assert_eq!(pin.runs(), ["latest"]);
     fs::remove_dir_all(&pin.scratch).unwrap();
 }
 
@@ -1364,27 +1514,13 @@ fn pin_command_records_make_no_cleanup_call_after_publication_and_pin() {
         let mut fake = pin.run.0.borrow_mut();
         script_trust(&mut fake, &pin.definition, Arch::Arm64);
         fake.script("apt-get print uris", ok(ARM64.as_bytes()));
-        fake.script_ok(&[
-            "remove container",
-            "remove container",
-            "remove image",
-            "remove image",
-        ]);
+        script_full_teardown(&mut fake);
     }
 
     let result = pin.pin();
 
     assert_eq!(result, Ok(pin.pins.clone()));
-    assert_eq!(
-        pin.run.0.borrow().removals(),
-        [
-            rm(pin.container("arm64")),
-            rm(pin.container("amd64")),
-            rmi(pin.base(Arch::Arm64)),
-            rmi(pin.base(Arch::Amd64)),
-        ]
-    );
-    assert_eq!(pin.run.0.borrow().unused(), Vec::<&str>::new());
+    pin.tore_down_both();
     assert_eq!(
         pin.faults.unused(),
         (1..=4)
@@ -1392,6 +1528,5 @@ fn pin_command_records_make_no_cleanup_call_after_publication_and_pin() {
             .collect::<Vec<_>>()
     );
     assert!(pin.faults.log().iter().all(|op| op.call != Call::Remove));
-    assert_eq!(pin.runs(), ["latest"]);
     fs::remove_dir_all(&pin.scratch).unwrap();
 }

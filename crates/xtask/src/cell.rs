@@ -52,7 +52,7 @@ use ca::CaError;
 use definition::DefinitionError;
 use index::IndexError;
 use install::InstallViolation;
-use machine::{Entering, Machine, MachineError, ThisMachine};
+use machine::{Entering, Host, Machine, MachineError, ThisMachine};
 use pin::BindError;
 
 #[cfg(test)]
@@ -388,6 +388,15 @@ fn is_set(name: &str) -> bool {
     std::env::var_os(name).is_some()
 }
 
+/// Checks `host` ([`machine::check`]) with this process's own environment.
+///
+/// # Errors
+///
+/// As [`machine::check`].
+fn check_with_environment(host: &impl Host) -> Result<Machine, Failure> {
+    machine::check(host, is_set, check::in_path)
+}
+
 /// Runs a cell command on this machine, which is checked before anything
 /// else ([`machine::check`]).
 ///
@@ -398,7 +407,7 @@ fn is_set(name: &str) -> bool {
 pub(super) fn run(command: CellCommand, output: &mut impl Write) -> Result<(), Error> {
     dispatch(
         command,
-        || machine::check(&ThisMachine, is_set, check::in_path),
+        || check_with_environment(&ThisMachine),
         || metadata::load(None, &[]),
         |entering: &Entering, dir: &Path| EngineRun::new(entering, dir, PIN_LIMIT),
         output,

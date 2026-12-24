@@ -13,9 +13,11 @@ The sections follow the reviewed design, not the order of the
 [template](template.md): the design was written and reviewed as one
 argument. The template's parts are here under other numbers: what it
 implements and its limits in 12, the specification in 3 to 7, security in 2
-and 8, tests in 10, sources and open facts in 13. It defines no bytes and
-decodes no peer input, so layout, caps, versions and arithmetic do not
-apply.
+and 8, tests in 10, sources and open facts in 13. It defines no format, so
+the template's layout, versions and arithmetic do not apply. The two small
+readings that decide whether a command may run, a boot id and the engine's
+version answer, have their exact form and limit in section 3, checks 2, 6
+and 7.
 
 **Evidence.** "Step N" is an entry in the [record of the bring-up
 measurement](../reviews/evidence/269/cell-bring-up.txt) at commit
@@ -73,8 +75,10 @@ writes a file or calls the engine. A refusal there leaves nothing behind.
 
 1. It was built for Linux. On macOS and Windows it refuses at once. `[OWN]`
 2. The mark is a regular file, not a link, owned by root and writable only
-   by root. It holds this boot's id. Both ids must be well-formed UUIDs, so
-   two empty readings never match. `[OWN; Q1, T6, T7: OBSERVED]`
+   by root. It holds this boot's id. Both ids must be well-formed UUIDs in
+   lowercase, as the kernel writes them, so two empty readings never match:
+   8, 4, 4, 4 and 12 hexadecimal digits with a hyphen between the groups. One
+   newline (0x0a) may follow. A file of more than 64 bytes is refused. `[OWN; Q1, T6, T7: OBSERVED]`
 3. Neither `/.dockerenv` nor `/run/.containerenv` exists: it is not inside
    a container that has one of them. The threat assumed is a tool that
    replays hosted jobs on a laptop, in a container given the laptop's engine
@@ -85,7 +89,9 @@ writes a file or calls the engine. A refusal there leaves nothing behind.
    the local socket. `[OWN]`
 5. It takes an exclusive lock on the mark and holds it until it exits:
    `flock` on the file opened for reading, so that a user without the right
-   to write it can take the lock. `[OWN; Q3, T6, T7: OBSERVED]`
+   to write it can take the lock. The lock belongs to the file, not to its
+   path, so root must not replace the mark during the boot: a second run
+   would lock the new file. `[OWN; Q3, T6, T7: OBSERVED]`
 
 Then it creates its private run directory with an empty engine
 configuration, and only now calls the engine:
@@ -101,7 +107,9 @@ configuration, and only now calls the engine:
    reply is accepted only if the call succeeds, its error output is empty,
    and its output is exactly this: a version of one or more ASCII bytes
    from 0x21 to 0x7e, one space (0x20), and `"Engine"` with its quotes. One
-   newline (0x0a) may follow. Everything else is a refusal: no version,
+   newline (0x0a) may follow. For this call and that of check 7, an answer
+   of more than 16 MiB on either stream is refused. Everything else is a refusal
+   too: no version,
    another name or an empty one, no component, any further text, and a call
    that fails or reaches its deadline, whatever it printed before. A refusal
    removes the run directory; if that fails too, both are reported.
@@ -115,20 +123,33 @@ configuration, and only now calls the engine:
    package, leaves it empty, and names its first component `Engine`. An
    engine from Docker's own packages was not asked; if its first component
    has another name, the check refuses it. `[Q4, T6: OBSERVED]`
-7. The builder container reports the same boot id as the host, before any
-   package is fetched. A container on the local engine does: the record's
+7. The builder container reports the same boot id as the host, in the form
+   of check 2, before any package is fetched in it. `cell pin` makes two builders, one after the
+   other, on the same engine, and checks each. A container on the local engine does: the record's
    entry "the host's boot id" and steps 39 and 46 show one value. A remote
    engine should report another: a container on a second machine, asked
    there, reported that machine's. No remote connection was tried. By now
-   the base image is pulled and the builder runs: a refusal removes the
-   builder and the run directory, and leaves the base image. `[OWN; local engine T1: OBSERVED; a container
+   the builder runs from the base image, pulled if it was absent. After a
+   refusal the command tries to remove the builder and then the run
+   directory; the base image is not part of that clean-up, but `cell pin`
+   still removes one that it pulled itself (#333). `cell pin` keeps its run
+   directory if an object could not be removed; it then tries to delete the
+   keys in it, and to rewrite its record to name only what is left. Apart
+   from that, a step of the clean-up that fails stops none of the others. Each
+   failure is reported beside the refusal. `[OWN; local engine T1: OBSERVED; a container
    on a second machine Q5, T6: OBSERVED]`
 
-**What this proves:** someone with root marked this machine during this
-boot, and the engine shares its kernel. **What it cannot prove:** that the
+**What this proves:** the filesystem this command runs in holds a mark that
+root owns, that only root may write and that names this boot, and the builder
+reported the same boot id. The mark
+alone says nothing about the engine. Check 7 does, if no other machine has
+this boot id: the two measured, each booted on its own, had different ones.
+Virtual machines resumed from one snapshot of a running machine were not
+measured, and may share one. **What it cannot prove:** that the
 machine is really disposable, holds no secret, has no login agent forwarded
 to it, or cannot reach a private network. Root can mark a laptop by hand.
-A container that has neither of the two files of check 3 is not noticed.
+A container that has neither of the two files of check 3 is not noticed: its
+own filesystem can hold a mark, and it can report the host's boot id.
 Another engine that shares the kernel and names its first component `Engine`
 is not told from Docker.
 Leftovers of an earlier killed run on the same machine are not looked for:
@@ -315,15 +336,17 @@ signed, is refused until its hash is reviewed.
 ## 10. Cases that must fail, and the one that must pass
 
 Each id is one refusal or failure that a test claims (testing.md §5.2.8,
-N1). R1 to R14 hold for `cell smoke` and for `cell pin`. For R1 to R11, and
-for the refused run of R14, their tests show that the engine was never
-called.
+N1), by a line in `crates/xtask/tests/refusal-cases.txt`. R1 to R14 hold for
+`cell smoke` and for `cell pin`. Today `cell pin` alone claims them, since
+there is no `cell smoke` command yet; every other case is claimed with that
+command. For R1 to R11, and for the refused run of R14, their tests show that
+the engine was never called.
 
 | Id | Case | Required result |
 |---|---|---|
 | R1 | No mark | Refused |
 | R2 | Mark from an earlier boot | Refused |
-| R3 | Mark or boot id that is not a UUID, or both empty | Refused |
+| R3 | Mark or boot id that is not a UUID in lowercase, or cannot be opened or read, or both empty | Refused |
 | R4 | Mark not owned by root | Refused |
 | R5 | Mark owned by root but writable by group or others | Refused |
 | R6 | Mark that is a link | Refused |
@@ -332,9 +355,9 @@ called.
 | R9 | macOS | Refused |
 | R10 | Windows | Refused |
 | R11 | Any variable of check 4 set, each on its own | Refused |
-| R12 | The version call of check 6 fails, or its reply is not the one that check 6 accepts | Refused before any package is fetched; the run directory is gone |
-| R13 | The builder reports another boot id | Refused before any package is fetched; the builder and the run directory are gone |
-| R14 | Second run while one is active | Second refused; the first finishes |
+| R12 | The version call of check 6 fails, or its reply is not the one that check 6 accepts | Refused before any package is fetched; the run directory is removed, and a removal that fails is reported beside the refusal |
+| R13 | A builder reports another boot id | Refused before any package is fetched in it; the clean-up of check 7 (§3) follows, and each failure in it is reported beside the refusal (R25) |
+| R14 | Second run while one is active, the mark not replaced | Second refused; the first finishes |
 | R15 | Wrong package hash | Stops before install |
 | R16 | Builder still running at commit | Stops; no image |
 | R17 | Pinned package installed at the wrong version | Stops before any service starts |

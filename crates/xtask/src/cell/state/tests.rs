@@ -88,21 +88,14 @@ fn teardown_other_failure_is_reported_and_rest_still_run() {
     let target = target("other-failure");
     let (dir, state) = recorded(&target, four_objects());
     let mut run = FakeRun::default();
-    run.script(
+    let kept = run.script_failure(
         "remove container",
-        failed(1, b"Error: cannot remove container c2: device busy\n"),
+        "Error: cannot remove container c2: device busy",
     );
 
     let result = teardown(&mut run, &dir, &state);
 
-    assert_eq!(
-        result,
-        Err(Failure::Teardown(vec![Failure::Step {
-            name: "remove container",
-            code: Some(1),
-            detail: "Error: cannot remove container c2: device busy".to_owned(),
-        }]))
-    );
+    assert_eq!(result, Err(Failure::Teardown(vec![kept])));
     assert_eq!(run.steps.len(), 4);
     // What was not removed stays recorded for the next `down`; the keys go.
     assert_eq!(
@@ -721,8 +714,8 @@ fn record_makes_no_cleanup_call_after_publication_and_keeps_the_object() {
 }
 
 /// Two containers recorded through `faults`, the second of which teardown
-/// fails to remove.
-fn two_containers(target: &Path, faults: &Faults) -> (RunDir, State<Faults>, FakeRun) {
+/// fails to remove, with that failure.
+fn two_containers(target: &Path, faults: &Faults) -> (RunDir, State<Faults>, FakeRun, Failure) {
     let dir = RunDir::create(target, "r1".to_owned()).unwrap();
     fs::create_dir(dir.root.join("keys")).unwrap();
     let mut state = State::with_staging(faults.clone());
@@ -732,34 +725,22 @@ fn two_containers(target: &Path, faults: &Faults) -> (RunDir, State<Faults>, Fak
             .unwrap();
     }
     let mut run = FakeRun::strict();
-    run.script("remove container", failed(1, b"Error: device busy\n"));
+    let busy = run.script_failure("remove container", "Error: device busy");
     run.script("remove container", ok(b""));
-    (dir, state, run)
-}
-
-/// The removal failure [`two_containers`] scripts.
-fn busy() -> Failure {
-    Failure::Step {
-        name: "remove container",
-        code: Some(1),
-        detail: "Error: device busy".to_owned(),
-    }
+    (dir, state, run, busy)
 }
 
 #[test]
 fn teardown_rewrite_that_is_not_published_keeps_the_old_record_and_reports_it() {
     let target = target("rewrite-unpublished");
     let faults = Faults::new().fail(3, Fault::Rename);
-    let (dir, state, mut run) = two_containers(&target, &faults);
+    let (dir, state, mut run, busy) = two_containers(&target, &faults);
 
     let result = teardown(&mut run, &dir, &state);
 
     assert_eq!(
         result,
-        Err(Failure::Teardown(vec![
-            busy(),
-            planted_at(&dir.state_file())
-        ]))
+        Err(Failure::Teardown(vec![busy, planted_at(&dir.state_file())]))
     );
     // The rewrite was not published: the old record, naming both, stays.
     assert_eq!(
@@ -787,11 +768,11 @@ fn teardown_rewrite_that_is_not_published_keeps_the_old_record_and_reports_it() 
 fn teardown_rewrite_attempts_no_cleanup_after_publication() {
     let target = target("rewrite-published");
     let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
-    let (dir, state, mut run) = two_containers(&target, &faults);
+    let (dir, state, mut run, busy) = two_containers(&target, &faults);
 
     let result = teardown(&mut run, &dir, &state);
 
-    assert_eq!(result, Err(Failure::Teardown(vec![busy()])));
+    assert_eq!(result, Err(Failure::Teardown(vec![busy])));
     assert_eq!(
         fs::read_to_string(dir.state_file()).unwrap(),
         "container c2\n"

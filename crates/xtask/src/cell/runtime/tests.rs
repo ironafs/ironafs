@@ -76,6 +76,17 @@ impl FakeRun {
         }
     }
 
+    /// Queues, for the next step called `name`, exit code 1 with `detail` as
+    /// its error output, and returns the failure that makes.
+    pub(in crate::cell) fn script_failure(&mut self, name: &'static str, detail: &str) -> Failure {
+        self.script(name, failed(1, format!("{detail}\n").as_bytes()));
+        Failure::Step {
+            name,
+            code: Some(1),
+            detail: detail.to_owned(),
+        }
+    }
+
     /// Has the time limit end at the next step called `name`, as a hanging
     /// engine makes it.
     pub(in crate::cell) fn stall(&mut self, name: &'static str) {
@@ -116,11 +127,11 @@ impl FakeRun {
     /// The arguments of each teardown step that ran, in order: the steps
     /// [`TEARDOWN_STEPS`] names.
     pub(in crate::cell) fn removals(&self) -> Vec<Vec<OsString>> {
-        self.steps
-            .iter()
-            .filter(|step| TEARDOWN_STEPS.contains(&step.name))
-            .map(|step| step.args.clone())
-            .collect()
+        args(
+            self.steps
+                .iter()
+                .filter(|step| TEARDOWN_STEPS.contains(&step.name)),
+        )
     }
 
     /// The names of scripted results no step has taken yet.
@@ -166,8 +177,19 @@ impl Run for FakeRun {
 const TEARDOWN_STEPS: [&str; 3] = ["remove container", "remove network", "remove image"];
 
 /// The arguments of each of `steps`, in order.
-pub(in crate::cell) fn args(steps: &[Step]) -> Vec<Vec<OsString>> {
-    steps.iter().map(|step| step.args.clone()).collect()
+pub(in crate::cell) fn args<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Vec<Vec<OsString>> {
+    steps.into_iter().map(|step| step.args.clone()).collect()
+}
+
+/// Scripts the teardown of two builders and the two base images pulled for
+/// them.
+pub(in crate::cell) fn script_full_teardown(run: &mut FakeRun) {
+    run.script_ok(&[
+        "remove container",
+        "remove container",
+        "remove image",
+        "remove image",
+    ]);
 }
 
 /// `args` as a step's arguments.
@@ -318,19 +340,26 @@ fn check_engine_docker_absent_reports_not_found() {
     assert_eq!(check_engine(|_| false, |name| name == "docker"), Ok(()));
 }
 
+/// The variables that check 4 of the test cell specification lists.
+pub(in crate::cell) const SPECIFIED_VARIABLES: [&str; 6] = [
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+    "IRONAFS_CELL_ENGINE",
+];
+
+/// For the refusals that come before the engine is looked for.
+pub(in crate::cell) fn never_looked_for(_: &str) -> bool {
+    panic!("looked for an engine")
+}
+
 #[test]
 fn check_engine_names_every_variable_set() {
-    // The names as the test cell specification's check 4 lists them.
     assert_eq!(
-        check_engine(|_| true, |_| panic!("looked for an engine")),
-        Err(Failure::EngineVariables(vec![
-            "DOCKER_HOST",
-            "DOCKER_CONTEXT",
-            "DOCKER_CONFIG",
-            "DOCKER_TLS_VERIFY",
-            "DOCKER_CERT_PATH",
-            "IRONAFS_CELL_ENGINE",
-        ]))
+        check_engine(|_| true, never_looked_for),
+        Err(Failure::EngineVariables(SPECIFIED_VARIABLES.to_vec()))
     );
 }
 
