@@ -276,7 +276,7 @@ Section 9 shows where each is kept and which test fails if it is broken.
    32, are read from the nodes themselves. Crossing a 33rd mount point,
    or a mount point already crossed on the path, is refused. Every
    caller operation that uses a node proves the path to it again, from
-   `/afs`, by the caller's own results (5.6.2, point 9).
+   `/afs`, using only what the caller itself is answered (5.6.2, point 9).
 5. `/afs` is IronAFS's own dynamic root. For each cell it lists the cell
    name, entering the cell's root volume on the read-only path, and the
    cell name with a leading `.`, entering it on the read/write path.
@@ -427,16 +427,18 @@ MISSING for the target: no admissible document states one.
 | `ns.mount.target_max` | the target string, in bytes; checked on the status record the fetch is planned from, and again on the fetch reply's own status record ([vl-fs-read.md](vl-fs-read.md), 5.4, point 9) | MISSING | 512 bytes | the longest target the grammar accepts is 1 + 253 + 1 + 64 + 9 = 328 bytes (a type mark, a cell name of `dns.name_max` less its root and length octets, `:`, a base name of `vl.name_max`, `.readonly`), plus a terminator of at most a few octets once Q1 names it; 512 holds that with room, and is far below `fs.symlink.target_max` |
 | `ns.mount.depth_max` | the depth of a node (section 4) | — | 32 | the owner's decision of 2026-11-20 (issue #80): crossing 32 is allowed, crossing 33 is refused |
 | `ns.path.depth_max` | the components of a node's path below `/afs` (5.6.1, point 8) | — | 255 | bounds the walk of 5.6.2, point 9 and the loop test of 5.6.4, point 2; a path of 4,095 bytes holds far more components only if nearly all are one octet long |
-| `ns.link.hops_max` | links the core itself resolves in one request (SMB only, L32, point 2) | — | 32 | one number for both kinds of hop in the visited set (5.6.1, point 7); the SMB specification may lower it, never raise it |
+| `ns.link.hops_max` | links the core itself resolves in one attempt of a request (SMB only, L32, point 2) | — | 32 | one number for both kinds of hop in the visited set (5.6.1, point 7); the SMB specification may lower it, never raise it |
 | `ns.sysname.count_max` | names in the system-name list | — | 16 | each name is one in-memory lookup in one decoded directory (5.6.5, point 4); 16 bounds the work of one `@sys` lookup and holds every list a site plausibly configures |
 | `ns.sysname.len_max` | one name in the list, in bytes | — | 64 | the names the registry records are under 20 octets `[Y1: UNVERIFIED]`; 64 leaves room for site names and bounds the list at 16 × 64 = 1 024 bytes |
 | `ns.cell_discovery.per_crossing_max` | cell discoveries one crossing may start | — | 1 | a target names one cell; a crossing never fans out (5.6.2, point 7) |
 | `ns.cell_discovery.per_request_max` | cell discoveries one request may start, those of dynamic-root names included | — | `ns.mount.depth_max` + 1 = 33 | one for the cell root and one for each allowed crossing (5.6.2, point 11) |
 
-1. **Nothing is sized from input** `[OWN]`. The target's buffer is
-   reserved once, for the status record's length after it has passed
-   `ns.mount.target_max`; the list is fixed-capacity, and a chain is read
-   from at most `ns.mount.depth_max` records.
+1. **Nothing is sized from input** `[OWN]`. The target's buffer has
+   `ns.mount.target_max` bytes, whatever length a status record gives, so
+   the second fetch of 5.1, point 2 fits it as the first did; each fetch
+   asks for the length its own record gave, after that length has passed
+   the cap. The list is fixed-capacity, and a chain is read from at most
+   `ns.mount.depth_max` records.
 2. **`ns.sysname.count_max` bounds the configured list and nothing
    else.** No configuration key lowers or raises it `[OWN]`. A site that
    wants less work per lookup configures a shorter list
@@ -598,11 +600,14 @@ of `/afs` waits for those, and for A6, V6 and V7 (5.6.3, point 6).
      crossing is refused with `MountCycle`.
 
    Otherwise the crossing goes on, and a node found in the root it enters
-   has the chain c followed by m, of length d + 1. The tests apply to
-   every mount point an operation must enter, those on the path to its
-   node included (5.6.2, point 9), and they run for all of them before
-   any call is sent `[OWN]`. Looking a mount point up, and reading its own
-   attributes, does not enter that mount point (5.6.4, point 3); the
+   has the chain c followed by m, of length d + 1. The tests apply to every
+   mount point an operation must enter, those on the path to its node
+   included (5.6.2, point 9). For the mount points that the node records
+   already show, they all run before the request sends anything; for one the
+   request learns of only on its way (from a link's text the core resolves,
+   point 7), they run when it is learnt, before its target is fetched and
+   before its cell is used `[OWN]`. Looking a mount point up, and reading
+   its own attributes, does not enter that mount point (5.6.4, point 3); the
    operation still enters the mount points above it.
 2. **Where the count starts** `[OWN]`, from C11, point 1, and C12,
    point 1. A cell root has depth 0 and an empty chain: entering it from
@@ -632,9 +637,9 @@ of `/afs` waits for those, and for A6, V6 and V7 (5.6.3, point 6).
    stores its **anchor** (5.6.2, point 6): the node through which the
    volume it stands in was entered. The chain of a node is the
    mount-point identities of its anchor, of that node's anchor, and so on
-   up to the entry node, which adds none. Following the anchors gives the
-   chain from the innermost mount point outwards; its order along the
-   path is the reverse. Point 1's tests follow the anchors, at most
+   up to the entry node, which adds none. The anchors are met innermost
+   first, so they give the chain in the reverse of its order along the
+   path. Point 1's tests follow the anchors, at most
    `ns.mount.depth_max` records, and send nothing. A
    record never changes, so a chain never does. In a mount-point identity
    the cell is the cell table's index for that cell, which is never reused
@@ -658,19 +663,21 @@ of `/afs` waits for those, and for A6, V6 and V7 (5.6.3, point 6).
      UNVERIFIED]` `[M1 "DESCRIPTION": UNVERIFIED]`, works so long as no
      single mount point repeats; a mount point that leads back into its
      own volume works for one crossing and is refused at the second.
-7. **The visited set** `[ADR 0004 L32.3: Working]`. On a surface where
-   the core resolves links itself (SMB, L32, point 2), one request keeps
-   one visited set for its whole resolution: the identity of every mount
-   point crossed during the request, and the file id of every link the
-   core resolved. The request is refused with the loop error when it
-   would cross a mount point already in the set, resolve a link already
-   in the set, cross more than `ns.mount.depth_max` mount points in all,
-   or take more than `ns.link.hops_max` link hops in all. A link whose
-   text climbs with `..` to a lower root does not empty the set, so
-   links cannot re-cross mount points to multiply work. Point 1's test
-   on the node's own chain applies to each crossing as well. On Linux
-   and macOS the kernel follows links, with its own hop limit (L32,
-   point 3), and this point does not apply.
+7. **The visited set** `[ADR 0004 L32.3: Working]`. On a surface where the
+   core resolves links itself (SMB, L32, point 2), each attempt of a request
+   (5.6.2, point 6) keeps one visited set for its whole resolution, every
+   link it expands included: the identity of every mount point the attempt
+   crossed, and the file id of every link the core resolved in it. A new
+   attempt starts with an empty set, since it walks the same path again; the
+   count of discoveries and the deadline stay the request's (5.6.2, point
+   11). The request is refused with the loop error when it would cross a
+   mount point already in the set, resolve a link already in the set, cross
+   more than `ns.mount.depth_max` mount points in all, or take more than
+   `ns.link.hops_max` link hops in all. A link whose text climbs with `..`
+   to a lower root does not empty the set, so links cannot re-cross mount
+   points to multiply work. Point 1's test on the node's own chain applies
+   to each crossing as well. On Linux and macOS the kernel follows links,
+   with its own hop limit (L32, point 3), and this point does not apply.
 8. **Ancestors stay in the node table** `[OWN]`, from C11, points 3 and 4.
    Every record names its parent node and its anchor (5.6.2, point 6). A
    record is not removed from the node table while another record names it
@@ -683,7 +690,9 @@ of `/afs` waits for those, and for A6, V6 and V7 (5.6.3, point 6).
    **Records cannot keep each other.** A record names only records made
    before it, and never changes. So the records form a tree below the
    dynamic root, whatever any context was told: once the last hold on a
-   leaf is gone the leaf can be removed, then its parent. Two contexts
+   leaf is gone the leaf can be removed, then its parent. The table may
+   remove such records when it likes, and it removes every one of them
+   before it refuses a reservation for want of room. Two contexts
    that were shown the same two directories in opposite orders made four
    records (5.6.2, point 6), not a ring.
 
@@ -749,8 +758,9 @@ follows is the table, `[OWN]` where a row says so.
      cell.
 
    **The capability names the caller; the core chooses the context**
-   `[OWN; gated: C8.1, C40.1, C40.7]`. A layer's caller capability is for
-   one binding and one live attested caller. It reaches no cell by itself.
+   `[OWN; gated: C8.1, C40.1, C40.7]`. A layer's caller capability belongs to
+   one binding and to one attested caller who is still live. By itself it
+   reaches no cell.
    For each cell whose state a request uses, the core derives a **step
    authority**: the caller's context for that cell and its generation,
    after that cell's admission rules (its refusal, its floor, its token
@@ -792,12 +802,13 @@ follows is the table, `[OWN]` where a row says so.
    **Other operations.** A handle operation checks the handle's state, its
    recorded context and generation, the cell's admission now, the
    incarnation and the rights (C13, point 2); a change of the caller's
-   selection in another cell does not touch it. Binding operations prove
-   no path. The client's own answers (5.6.3, point 4) derive no authority
-   for any cell; a caller operation on an entry node still proves the
-   entry's own edge (point 9), from the current list and substitutions,
-   without contact. The dynamic root has no edge. Local clean-up
-   completes on a refused cell (point 7).
+   selection in another cell does not touch it. No path is proven for a
+   binding operation. What the client answers by itself (5.6.3, point 4)
+   needs no cell's authority, but a caller operation that names an entry
+   node proves that entry's edge all the same (point 9), from the list
+   and the substitutions as they are now, with no contact. For the
+   dynamic root there is no edge to prove. On a refused cell, local
+   clean-up still completes (point 7).
 
    **One protection per request** `[ADR 0004 C19.1: Firm]`, and `[OWN]`
    for the reading (Q17). At a crossing, and at the entry into a cell, the
@@ -845,7 +856,8 @@ follows is the table, `[OWN]` where a row says so.
    data under the same path, and the reference documentation states the
    read/write fallback only for a volume that is not replicated `[G1 rule
    2: UNVERIFIED]`. So a consistent VL entry that names a read-only
-   version never makes a read-only path serve the read/write volume. A
+   version never turns a read-only path into one that serves the
+   read/write volume. A
    forged entry that is consistent, for example one that names no
    read-only version, still can, for the one unauthenticated request that
    received it (section 8).
@@ -905,8 +917,8 @@ follows is the table, `[OWN]` where a row says so.
      applied, a purge that covers the node's attributes and all its
      entries: in the acknowledging step, before the node's gate opens, the
      presentations made up to that purge's delivery are removed, except
-     one that a live handle of that binding, opened through the node,
-     still shows. A purge reported as failed, a repeated or an older
+     one still shown by a live handle that this binding opened through the
+     node. A purge reported as failed, a repeated or an older
      acknowledgement, and an overflow's acknowledgement for a node
      reported failed under it, remove nothing. Where there is no room for
      a presentation, and one of this node could be removed by such a
@@ -928,26 +940,32 @@ follows is the table, `[OWN]` where a row says so.
      undecided; the rights generation; the configuration's revision where a
      name was substituted or a list consulted, and the membership revision
      of the dynamic root's list where that list was consulted (5.6.3, point
-     5), also when no private entry was read; the network generation where
-     trust was used, and the DNS client's generation pair where discovery or
-     a route from it was used). It also depends on the binding's state for
+     5), also when no private entry was read; the network generation at the
+     sending of every call whose reply the request used and at the making
+     of every grant it used, so also for a fetch that stood in for a grant;
+     and the DNS client's generation pair where discovery or a route from
+     it was used). It also depends on the binding's state for
      the nodes it names or returns, a handle's node, and the nodes on its
      path: none may be gated for the state used or marked stale. Other nodes
      that show the same object are not among them: a failed purge of one
      node fails no other (C15, point 6). And it depends on the request's
-     identity (point 3) or its handle.
-   - **Checked and claimed in one step** `[OWN; gated: C39.4]`. All of it
-     is compared in the
-     step that claims the request, under one lock that every recorder of
-     such a change also takes, so that a change is wholly before the
-     comparison or after the claim. The claim reads the clock itself; a
+     identity (point 3) or its handle. A page of a listing served from a
+     handle's own snapshot is compared as C22, point 7 has it: the
+     snapshot the handle holds, its cookie and its incarnation, and the
+     caller's grant to list the directory as it is now. A newer version
+     of that directory, or a break of it, does not by itself stop the
+     page.
+   - **One step compares and claims** `[OWN; gated: C39.4]`. The step that
+     claims the request compares all of it, under one lock that every
+     recorder of such a change also takes, so that a change is wholly before
+     the comparison or after the claim. The claim reads the clock itself; a
      reply whose authority has run out by that reading is not claimed. An
      entry that is no longer there fails the comparison as a changed one
-     does. A failed comparison discards the reply; the request is tried again
-     under the same identity, at most 3 times in all, or ends with
+     does. A failed comparison discards the reply; the request is tried
+     again under the same identity, at most 3 times in all, or ends with
      `stale`.
-   - **Only a winning claim publishes.** Before submission an attempt
-     reserves the room and the charge its reply may need. The records,
+   - **Only a winning claim publishes.** An attempt sets aside, before it
+     is submitted, the room and the charge its reply may need. The records,
      the presentations, the layer's reference and a handle are added by
      the winning claim and by nothing else; it uses only the reservations
      that newly published state needs and gives the others back in the
@@ -958,8 +976,8 @@ follows is the table, `[OWN]` where a row says so.
    - **A write that fails.** If the reply is known not to have been
      delivered, the request gives back that reply's own reference, its
      handle and the handle's holders, and nothing more. If delivery is
-     uncertain, what may have been delivered is kept until the binding
-     accounts for it or ends (Q19). In neither case is a presentation
+     uncertain, what may have been delivered stays until the binding has
+     accounted for it, or is gone (Q19). In neither case is a presentation
      removed, nor a record that anything holds: another reply may already
      rest on them.
 
@@ -979,8 +997,12 @@ follows is the table, `[OWN]` where a row says so.
    5.6.6, point 7 `[OWN]` for the errors:
    - "Not a cell", from a query or from the negative cache, fails the
      crossing with `CellUnknown` (`not found`). So do `DiscoveryOff` and
-     `NotLookedUp`: such a name can come only from the configuration,
-     which does not hold it;
+     `NotLookedUp` for a name that is not listed;
+   - a listed cell for which no servers can be had (none configured, and
+     discovery off or not applicable to its name:
+     [config-schema.md](config-schema.md), 5.2.2, lets a cell be
+     configured so) fails with `CellDiscoveryFailed` (`unreachable`): the
+     cell is known, its servers are not;
    - any other failure fails the crossing with `CellDiscoveryFailed`
      (section 7). It is never reported as "no such cell": the client does
      not know that (dns-client.md, 5.6.7, point 8).
@@ -993,7 +1015,8 @@ follows is the table, `[OWN]` where a row says so.
    handle retained inside it that uses the cell's state fail with
    `CellRefused` ([config-schema.md](config-schema.md), section 7). Two
    kinds of operation do not:
-   - what the client answers itself still succeeds (5.6.3, point 4);
+   - what the client answers itself is answered as for any cell (5.6.3,
+     point 4);
    - local clean-up completes locally, with no call: the binding operations
      that wait on nothing (`forget`, `release`, `release_directory`,
      `reclaim`, `cancel`, `pin`, `unpin`, `acknowledge` and `purge_failed`;
@@ -1007,14 +1030,18 @@ follows is the table, `[OWN]` where a row says so.
    root this context entered, not the mount-point or entry node the layer
    holds for it.
    - **Anything cached** (a lookup result, a kept target, a binding) is used
-     only under the reader's current grant on the directory and, for the
-     target, on the mount-point object at that data version. So a revoked
+     only while the reader holds a current grant on the directory and, for
+     the target, on the mount-point object at that data version. So a revoked
      right, an ACL change or a callback break stops the next step.
    - **Undecided:** the reader's own fresh fetch of the directory or the
      target decides (vl-fs-read.md, 5.7, point 7). If the reply leaves it
      undecided, the result serves this one request, the use that depends on
      it included (point 9), and neither it nor anything computed from it is
-     kept.
+     kept as an entry. A handle is not an entry: an open that succeeds
+     keeps the root it resolved, with the rights and the incarnation it
+     established for itself (5.6.4, point 3). An open whose own right on
+     the object it opens stays undecided has no rights to bind (C13, point
+     1) and fails with `access`.
    - **Denied:** no call is sent, and the step fails with `access`.
 
    The root entered is then read under its own status reply, as any
@@ -1050,15 +1077,16 @@ follows is the table, `[OWN]` where a row says so.
      ends when either generation ends. The version chosen is held only
      here, per context, never on a node.
 
-   An entry is kept only if every input it rests on (the target fetch, the
-   status reply that granted it, the VL lookup, the containing binding) may
-   be kept and was obtained with authentication under this caller's context
-   and generation for the input's own cell (C19, point 1). A request made
-   under a credential may also use a fresh authenticated reply that may not
-   be kept, for that request alone, where point 8 and the walk below allow
-   it. Each input is checked under that authority whenever the entry is
-   used, and when the reply is submitted. A binding's mention of an input in
-   another cell gives no authority to read it. A context without a
+   An entry is kept only when each thing it rests on (the target fetch,
+   the status reply that granted it, the VL lookup, the containing
+   binding) is itself allowed to be kept, and came with authentication in
+   the context and generation this caller has for the cell that thing
+   belongs to (C19, point 1). Besides such entries, a credentialed request
+   may use an authenticated reply it has just fetched and may not keep,
+   for itself alone, where point 8 and the walk below allow it. At every
+   use of the entry, and again at submission, each of those things is
+   checked under its own cell's authority. That a binding names something
+   in another cell gives no authority to read it. A context without a
    credential keeps none of the three across requests: each of its requests
    fetches the target and asks the VL service again (C20, point 1). Nothing
    of the three is shared between contexts.
@@ -1209,8 +1237,21 @@ follows is the table, `[OWN]` where a row says so.
    entered in this context `[OWN]`: L32, point 4 makes no exception, and
    it keeps `/afs` listings cheap whatever has been entered.
 
-   **A proposal that needs an amendment** `[OWN; gated: L32.4]` (Q16). In
-   this draft the first VL lookup is made when a name is looked up inside
+   **What `access` answers** `[ADR 0004 N28.4: Firm]`. A synthesised
+   attribute is no grant. On the dynamic root and on an entry node,
+   `access` with an empty mask says that the node exists; with any right
+   in the mask it fails with `access`, because N28, point 4 backs every
+   right of an access answer with a server's grant and the client's own
+   directories have none. `rights` answers with no rights. That refuses
+   the search right on `/afs` and on a cell's entry, which programs ask
+   for before they enter a directory; whether the client may answer read
+   and search for its own directories is the owner's (5.8, row A11), and
+   write is refused under either answer. Every other caller operation on
+   the dynamic root that this section does not name fails with
+   `not supported`; on an entry node it enters the cell (5.6.2, point 6).
+
+   **An amendment this draft proposes** `[OWN; gated: L32.4]` (Q16). Here
+   the first VL lookup is made when a name is looked up inside
    the entry, or when the entry is opened (`open_directory`), because the
    handle must be bound at open (5.6.4, point 3). So opening an entry
    contacts the cell. L32, point 4 lets contact start only at a read of the
@@ -1226,13 +1267,14 @@ follows is the table, `[OWN]` where a row says so.
    9. A node found in the cell root has an empty chain (5.6.1, point 2).
    The two names of a cell have two entry nodes, so the two paths give
    different nodes even on one volume, and `@cell` has an entry node of
-   its own `[ADR 0004 C11.1: Working]` `[OWN; gated: C11.1]`.
+   its own `[OWN; gated: C11.1]`, under `[ADR 0004 C11.1: Working]`.
 
    **A held entry keeps its cell's name listed** `[OWN]`. A cell found by
    discovery stays a listed name while any entry node for it is held,
    whatever becomes of the DNS answer or of a route: their expiry or
-   eviction does not unprove the entry's edge. An operation that needs the
-   cell obtains a current location outcome (5.6.2, point 7). The table of
+   eviction does not unprove the entry's edge. Whatever needs the cell
+   itself still has to get a current outcome of the location service
+   (5.6.2, point 7). The table of
    discovered names is bounded (5.2); a name that no configuration holds
    may be dropped once no node holds it and its discovery entry is gone.
    A cell's index is never used again. The list has a membership revision,
@@ -1264,9 +1306,9 @@ follows is the table, `[OWN]` where a row says so.
    mount-point node or dynamic-root entry node through which that volume
    was entered; for any other name, the node of the directory it was
    found in; for a dynamic-root entry node, and for the dynamic root, the
-   dynamic root. A step to `..` takes the parent's depth and adds no
-   crossing; it removes nothing from a request's visited set or its count
-   of crossings (5.6.1, point 7).
+   dynamic root. Going to `..` is not a crossing: the depth is then the
+   parent's, and the visited set and the count of crossings of 5.6.1,
+   point 7 stay as they were.
 
    **One parent, and no loop** `[ADR 0004 C11.3: Working]`, and `[OWN]`
    for the refusal. A server can name one directory in two places. Each
@@ -1442,7 +1484,7 @@ A lookup's result in the core is one of: an entry's node; for a mount
 point, its mount-point node, not yet crossed (5.6.2, point 6; 5.6.4,
 point 3); for a dynamic-root name, its entry node (5.6.3, point 5); or a
 failure of section 7. A lookup may enter its parent or a mount point
-above it; it does not enter the mount point it returns. The core reports a
+above it, but never the mount point that is its result. The core reports a
 mount point's attributes as 5.6.4, point 3 says, never as a link or a file. A
 layer shows it as a directory in both cases `[ADR 0004 L32.1: Working]`.
 
@@ -1461,12 +1503,13 @@ the gate's refusal stands.
 | A2 | C11, point 3, Working | the reverse index also leads from a volume's root, and from the volume, to every node that shows that root, until the layer lets go of the node or has been made to forget what it showed | 5.6.2, point 6 |
 | A3 | C11, point 9, Working | a mount-point node names the mount-point object and is shared; each context resolves it for itself; a node found through it names the root it was found in | 5.6.2, point 6 |
 | A4 | C11, point 10, Working | a record is charged once, to the account whose operation first made it, until it is removed; a release never needs room | 5.6.1, point 8 |
-| A5 | C8, point 1, Firm; with C40, points 1 and 7, Firm | a caller capability is for one binding and one live attested caller (on SMB, one authenticated session), not for one credential context; for each cell a request uses, the core selects the caller's context and generation, and a request never changes that selection. C45, point 3 and L9, point 1 bind a per-user mount to its owner and credential context; L17, point 1 selects the logon's context; L18, point 10 checks continuity at re-authentication; L30, point 6 and L31, point 4 show an object as the user's own only on a view bound to one verified credential context. Each follows, and keeps: the same account and logon, each open's recorded authority, and the identity verified in the object's own cell | 5.6.2, point 3 |
+| A5 | C8, point 1, Firm; with C40, points 1 and 7, Firm | a caller capability belongs to a binding and to a live attested caller (on SMB, one authenticated session), not for one credential context; for each cell a request uses, the core selects the caller's context and generation, and a request never changes that selection. C45, point 3 and L9, point 1 tie a per-user mount to the owner's uid and that user's credential context; L17, point 1 selects the logon's context; L18, point 10 checks continuity at re-authentication; L30, point 6 and L31, point 4 show an object as the user's own only on a view bound to one verified credential context. Each follows, and keeps: the same account and logon, each open's recorded authority, and the identity verified in the object's own cell | 5.6.2, point 3 |
 | A6 | C13, point 1, Firm; with C40, point 7, Firm | a handle on the client's own dynamic root has no cell, context or volume: it is bound to the binding, the attested caller and the node. C22, points 6 and 7 (Firm) are for server directories: the dynamic root's listing and cookies use its own handle and list, with no grant and no incarnation | 5.6.3, point 6 |
 | A7 | C39, point 4, Working | the lock order gains, after "chunk", the lock of 5.6.2, point 6's one step, then leaf locks; locks of one level are taken in ascending key order | 5.6.2, point 6 |
-| A8 | C20, point 1, Working; C22, points 6 and 7, Firm; C5, point 1, Working | Q15's answer, with its exception for a listing that can keep no snapshot and no grant | 5.6.4, point 3 |
+| A8 | C5, point 1, Working; C20, point 1, Working; C22, points 6 and 7, Firm | Q15's answer, with its exception for a listing that can keep no snapshot and no grant | 5.6.4, point 3 |
 | A9 | L32, point 4, Working | Q16's answer | 5.6.3, point 4 |
 | A10 | C19, point 1, Firm | Q17's ruling. None is needed for the reading taken here | 5.6.2, point 3 |
+| A11 | N28, point 4, Firm | whether the client itself may answer the read and search rights for the dynamic root and its entry nodes, which are its own and have no server's grant. As the point stands they are refused | 5.6.3, point 4 |
 
 **Other specifications.** "Apart" marks a gap that exists whatever this
 specification says, and is a change of its own.
@@ -1474,25 +1517,25 @@ specification says, and is a change of its own.
 | Row | Where | What it must come to say |
 |---|---|---|
 | V1 | [vfs-contract.md](vfs-contract.md), 5.3 | the capability of row A5: minted from the attestation alone, one live value per caller; the caller's record ends with the caller; the selection revision of 5.6.2, point 3; the bounds of caller records and revisions (5.2, point 3) |
-| V2 | vfs-contract.md, 5.4, `open`. Apart: the FUSE open names a node and no name ([fuse-codec.md](fuse-codec.md), 5.1), and the contract's `open` takes a parent and a name | `open` selects either a node the binding holds, or a parent and a name. An open by node takes only the disposition "open", never creates, replaces or truncates, never opens another object than the node's, applies 5.6.2, point 9 here, and binds the handle to that object. The handle takes its own hold on the node; the layer gets no lookup reference |
-| V3 | vfs-contract.md, section 4 "Ticket", and 5.9, points 1 to 3 | 5.6.2, point 6, "What a reply depends on" and "Checked and claimed in one step": the ticket lists every entry read; the lock set is unchanged, and no volume lock is taken; each entry is checked under its own context and generation by its store's own decision ([callbacks.md](callbacks.md), 5.6, points 4 and 5, for a cached object); the locks of every key of each server used are taken first, in key order, then the lock set, then the one lock, then leaves; the most entries, in bytes, one ticket may list (its 5.2), past which the request fails with `busy` |
+| V2 | vfs-contract.md, 5.4, `open`. Apart: the FUSE open names a node and no name ([fuse-codec.md](fuse-codec.md), 5.1), while `open` in the contract is given a parent and a name | `open` selects either a node the binding holds, or a parent and a name. An open by node takes only the disposition "open", never creates, replaces or truncates, never opens another object than the node's, applies 5.6.2, point 9 here, and binds the handle to that object. The handle takes its own hold on the node; the layer gets no lookup reference |
+| V3 | vfs-contract.md, section 4 "Ticket", and 5.9, points 1 to 3 | 5.6.2, point 6, "What a reply depends on" and "One step compares and claims": the ticket lists every entry read; the lock set is unchanged, and no volume lock is taken; each entry is checked under its own context and generation by its store's own decision ([callbacks.md](callbacks.md), 5.6, points 4 and 5, for a cached object); the locks of every key of each server used are taken first, in key order, then the lock set, then the one lock, then leaves; the network generation at each call and each grant; the comparison of a listing page from a handle's snapshot, as 5.6.2, point 6 has it; the most entries, in bytes, one ticket may list (its 5.2), past which the request fails with `busy` |
 | V4 | vfs-contract.md, 5.8, points 4 and 5 | a worker's reply is not the completion if an expiry it rests on is at or before the claim's clock sample, or a new clock episode is seen; a reply's node ids are bound in the claim; 5.6.2, point 6, "Only a winning claim publishes" and "A write that fails" |
-| V5 | vfs-contract.md, 5.10, points 1 to 3, 5, 6 and 9 | gates, stale marks, overflows and acknowledgements are recorded under the one lock; a presentation records the binding's revision when it is made, and 5.6.2, point 6 says when an acknowledgement removes it |
+| V5 | vfs-contract.md, 5.10, points 1 to 3, 5, 6 and 9 | the one lock is held whenever a gate, a stale mark, an overflow or an acknowledgement is recorded; a presentation records the binding's revision when it is made, and 5.6.2, point 6 says when an acknowledgement removes it |
 | V6 | vfs-contract.md, 5.5 and 5.7, point 1 | a listing entry carries no node id: a name, a display number and a kind that may be "unknown". The display number is a fixed function of the object's key, or of an own node's key, kept in no table; two objects may share one |
 | V7 | vfs-contract.md, 5.5; 5.2, point 2; 5.6, point 7; 5.12, point 5. Apart: [directory-format.md](directory-format.md), 5.4, point 13 keeps `.` and `..`, and the contract's `Name` refuses both | a listing entry's name is `Dot`, `DotDot` or a `Name`; the first two are returned where the directory holds them, with the display numbers of the presented directory and of its node's parent (5.6.4, point 2), never of the stored identifiers |
 | V8 | vfs-contract.md, 5.5, point 3. Apart: it fails a cookie "from before the directory changed", and C22, point 7 checks a cookie "against the handle's own snapshot, not against the directory's live version" | a listing continues from the handle's own snapshot under the handle's cookie bindings, its current authority and a valid incarnation, whatever the directory's live version; a cookie the core did not issue for the handle fails with `stale`. A handle that can keep no snapshot follows Q15 |
-| V9 | vfs-contract.md, 5.9, point 7 with its 13, Q9; and the loop value of Q6 here | for a binding in its own process, every change row V3's lock orders, and the changes no lock orders, advance the fence epoch. `ProtectionMixed` is reported as `SecurityFloor`, which the contract has; `PathDepthExceeded` uses the loop value Q6 asks the contract for |
-| V10 | vfs-contract.md, 5.3, points 2 and 3; 5.5; 5.9; 5.7, point 1 and 5.6, point 7 | the dynamic root's own handle of 5.6.3, point 6: its check is the binding, the live caller, the handle and its list; a node that is the client's own adds no object lock. The synthesised attributes Q11 settles, marked as such. Its 5.2 open-handle limit: a dynamic-root handle and its list are reserved against the attested caller's local account and the binding's total, and refused with `busy` |
+| V9 | vfs-contract.md, 5.9, point 7 and its open question Q9; the loop value of Q6 here | for a binding in its own process, every change row V3's lock orders, and those that no lock orders, move the fence epoch forward. `ProtectionMixed` is reported as `SecurityFloor`, which the contract has; `PathDepthExceeded` uses the loop value Q6 asks the contract for |
+| V10 | vfs-contract.md, 5.3, points 2 and 3; 5.5; 5.9; 5.7, point 1 and 5.6, point 7 | the handle that 5.6.3, point 6 gives the dynamic root: it is checked by binding, live caller, handle and list; a node that is the client's own adds no object lock. Its 5.5, point 3 for this handle: a cookie is judged by the list the handle was opened on, and later changes of the dynamic root's list do not fail it. `access` and `rights` on the client's own nodes, as 5.6.3, point 4 has them. The synthesised attributes Q11 settles, marked as such. Its 5.2 open-handle limit: a dynamic-root handle and its list count against the local account of the attested caller and against the binding's total, and are refused with `busy` past either |
 | V11 | vfs-contract.md, 5.2 (pinned nodes) and 5.6 (`pin`) | the charge of row A4; the dynamic root's record is charged to the pool |
-| L1 | [vl-fs-read.md](vl-fs-read.md), 5.1.3, 5.4, points 9 and 11, and 5.6, point 3 | the amendments 5.1, point 1 and 5.6.2, point 4 here ask for; a kept location entry is private to its context and generation (row I3) |
+| L1 | [vl-fs-read.md](vl-fs-read.md), 5.1.3; 5.1.4, point 6; 5.4, points 3, 9 and 11; 5.6, point 3; 5.7, points 4 to 7 | the amendments 5.1, point 1 and 5.6.2, point 4 here ask for. If Q1 finds a file type of its own for a mount point: its status record is decoded and not refused, its target has a data fetch, and the evaluator can grant that fetch, as it does for a link today; a kept location entry is private to its context and generation (row I3) |
 | K1 | [callbacks.md](callbacks.md), 5.4, point 6 and 5.6, point 9, rows B1 and B2 | 5.6.2, point 6, "Where a change is sent"; the other volume cases unchanged |
 | K2 | callbacks.md, 5.6, points 2, 3, 6, 7 and 9 to 12; [keepalive-and-server-time.md](keepalive-and-server-time.md), 5.6, point 10 | every step that records, or may record, a value a reply is checked against takes the one lock after its server lock and before the fence table's; the exit of a hold takes every key of the server |
 | I1 | [volume-incarnation.md](volume-incarnation.md), 5.2, point 7 | the reservation of 5.6.4, point 3: a holder on a named record and epoch, refused if either is gone, moved or given back by the request |
-| I2 | volume-incarnation.md, 5.6, points 1, 3, 6 and 8 | each takes the one lock inside the volume's and before the fence table's. Nothing else: its 5.6, point 1 already has an evicted record leave "its last copy in the table" until "the next 'new' outcome replaces it", and a cached read is served under that rule as it is today; an open does not rely on the copy (5.6.4, point 3) |
+| I2 | volume-incarnation.md, 5.6, points 1, 3, 6 and 8 | all four take the one lock, inside the volume's lock and before the fence table's. Nothing else: its 5.6, point 1 already has an evicted record leave "its last copy in the table" until "the next 'new' outcome replaces it", and a cached read is served under that rule as it is today; an open does not rely on the copy (5.6.4, point 3) |
 | I3 | volume-incarnation.md, 5.4, point 3 and 13, Q11. Apart: it says the location cache "is not said to be per context", and C18, point 1 makes location data private | a kept location entry belongs to the context and generation that fetched it; a file-service observation still carries no compared value |
 | I4 | volume-incarnation.md, 5.4, point 1 | Q15's answer |
 | S1 | [seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 5 | a level for the one lock, below chunk, and a leaf level |
-| S2 | seams-and-scheduling.md, 5.4, point 7; 5.8, its worked operation and points 1 to 3; section 9; 10.5, point 9. Apart: it puts an overload counter in the ticket, and callbacks.md, 5.6, point 2 says "There is no overload counter" | follow callbacks.md, 5.6, points 2 and 7. A submission takes row V3's locks after its yield and holds them through the claim, with no further yield, and releases them before the completion is written; the simulator and production use the one order |
+| S2 | seams-and-scheduling.md, 5.4, point 7; 5.8, its worked operation and points 1 to 3; section 9; 10.5, point 9. Apart: it puts an overload counter in the ticket, and callbacks.md, 5.6, point 2 says "There is no overload counter" | follow callbacks.md, 5.6, points 2 and 7. A submission yields first, then takes row V3's locks and keeps them until it has claimed, without yielding again; the completion is written after they are released; the simulator and production use the one order |
 | N1 | The node table (`ironafs-cache`, #91) | 5.6.1, point 8 and 5.6.2, point 6: the key, the charge, presentations, bounds in bytes for each account and in all, with the counts of 5.2, point 3; the dynamic root's list of names, its machine-wide bound and its membership revision (5.6.3, point 5) |
 
 **What no lock orders** `[OWN]`. Two things a reply is checked against
@@ -1507,7 +1550,7 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
 
 | Id | Operation | Operands' range | Bound and result at overflow |
 |---|---|---|---|
-| A1 | the target's planned length against `ns.mount.target_max` (5.4, point 2) | the status record's `length`, a `u64` | compared in `u64`; never narrowed before the test; the narrowing to `usize` after it is `try_from` and cannot fail |
+| A1 | the target's length against `ns.mount.target_max` (5.4, point 2), on the planning record and on each reply's own record | a status record's `length`, a `u64` | compared in `u64`; never narrowed before the test; the narrowing to `usize` after it is `try_from` and cannot fail |
 | A2 | depth d + 1 for the root entered (5.6.1, point 1) | d ≤ `ns.mount.depth_max` − 1 after the check | `checked_add` in `u8`; cannot overflow after the check |
 | A3 | the suffix test, `len(volume part) − len(suffix)` (5.4, point 7) | the suffix length ≤ the volume part's length, tested first | computed only after that test, so it cannot underflow |
 | A4 | the split at `:` (5.4, point 6) | indexes within the target | slicing by checked indexes from a search, never by arithmetic on input values |
@@ -1527,16 +1570,16 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
    |---|---|---|
    | `MountTargetInvalid` | 5.4, points 2 to 9, with the reason (too long, empty, control octet, terminator, unknown type, separator, volume name, numeric, cell name, the cell-name constructor's refusal) | `not supported` |
    | `FetchObjectMismatch` | 5.4, point 1: a reply no longer marks a mount point | `stale`, as [vl-fs-read.md](vl-fs-read.md), section 7 |
-   | `MountDepthExceeded` | 5.6.1, point 1; and 5.6.1, point 7's total of crossings in one request | the loop error (Q6) |
-   | `MountCycle` | 5.6.1, point 1; and 5.6.1, point 7's repeat in one request | the loop error (Q6) |
+   | `MountDepthExceeded` | 5.6.1, point 1; and 5.6.1, point 7's total of crossings in one attempt | the loop error (Q6) |
+   | `MountCycle` | 5.6.1, point 1; and 5.6.1, point 7's repeat in one attempt | the loop error (Q6) |
    | `LinkHopsExceeded` | 5.6.1, point 7 (SMB only) | the loop error (Q6) |
    | `VersionAbsent` | 5.6.2, point 4: on any row, or for a dynamic-root name, the version chosen has id 0 | `not found` |
    | the VL lookup's errors | [vl-fs-read.md](vl-fs-read.md), 5.9 and section 7 | as that specification maps them |
    | `VlEntryInconsistent` | 5.6.2, point 4: two versions with one id, or a site for a version whose id is 0 | `Protocol` |
    | `CellRefused` | 5.6.2, point 7: an operation that uses the state of a refused cell; never local clean-up | `SecurityFloor`, with the refusal's reason in the side channel |
    | `CellDiscoveryLimit` | 5.6.2, point 11: one discovery too many in one request | `not supported`, until the contract has a value for an exhausted bound |
-   | `CellUnknown` | 5.6.2, point 7: not a cell, or a cell that only the configuration could name and does not | `not found` |
-   | `CellDiscoveryFailed` | 5.6.2, point 7: discovery ended without an answer | `busy` for the DNS client's `Busy`, `timed out` for its `Timeout`, else `unreachable` |
+   | `CellUnknown` | 5.6.2, point 7: a name that is not a cell and is not listed | `not found` |
+   | `CellDiscoveryFailed` | 5.6.2, point 7: discovery ended without an answer, or a listed cell has no source of servers | `busy` for the DNS client's `Busy`, `timed out` for its `Timeout`, else `unreachable` |
    | `NodeUnproven` | 5.6.2, point 9: the caller's own results, kept or obtained again in this request, do not give the node's record for some edge of its path | `stale` |
    | `DirectoryCycle` | 5.6.4, point 2: an entry whose object is the root of its volume, its own directory, or a directory above it in that volume | `Protocol` |
    | `AnchorMismatch` | 5.6.2, point 9: a crossing, resolved for this caller, gives another root than the one in the node's record | `stale` |
@@ -1546,8 +1589,9 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
    | `SysnameNoMatch` | 5.6.5, point 3, or an empty list | `not found` |
    | `HomeCellUnset` | 5.6.5, point 7 | `not found` |
 
-   **Which error** `[OWN]`. `MountCycle` is a repeated mount point; a
-   repeated link, or link hops used up, is `LinkHopsExceeded`. When a held
+   **Which error** `[OWN]`. `MountCycle` means that a mount point came
+   twice; a link that came twice, or too many link hops, is
+   `LinkHopsExceeded`. When a held
    node is proven, a crossing that gives another root is `AnchorMismatch`,
    and an edge that is gone or changed, a substitution that no longer
    matches included, is `NodeUnproven`; a lookup of a name keeps its own
@@ -1594,7 +1638,7 @@ come from the configuration, which only the administrator writes.
 | Steering a path to the read/write version, or a backup, against the administrator's layout | the selection follows the target's own marks, the containing version and only the VL entry's read-only id (5.6.2); a VL entry that contradicts itself is refused before it is cached or compared (5.6.2, point 4); one that hides every read-only site makes the read-only path fail, never fall back to the read/write version (5.6.2, point 5); a version id of 0 is refused on every row (5.6.2, point 4). A forged target or VL entry under the null class can still choose the volume for that one unauthenticated request: the null class's residual (N5; O23; A13) |
 | Unauthenticated location or target data steering an authenticated path | kept entries rest only on inputs obtained with authentication under the caller's context for each input's own cell, and a request under a credential uses only those (5.6.2, point 9; C19, point 1); without an authenticated VL lookup the crossing fails closed with `LocationUnauthenticated` (5.6.2, point 10); a context without a credential keeps no target, VL entry, binding, version choice or data beyond the request (C20, point 1); only the node table's records and presentations outlive it, and they carry no trust, version or binding (5.6.2, point 9). Every request by node proves each edge of its path by the caller's own results, else `NodeUnproven`, and each crossing must give the root in the node's record, else `AnchorMismatch` (5.6.2, point 9); a path that would leave a cell without a credential for one with a credential, or the reverse, is refused with `ProtectionMixed` (5.6.2, point 3) |
 | A cached target outliving the mount point's change or the reader's right | the decoded target is that object's cached data, used only under the reader's current grant at that data version; a callback break, a new data version, an incarnation change or a revoked right ends it (5.6.2, points 8 and 9) |
-| Links that climb with `..` and re-cross mount points to multiply work (SMB) | one visited set for the whole request, refusing any repeated mount point or link, and capping total crossings and hops (5.6.1, point 7) |
+| Links that climb with `..` and re-cross mount points to multiply work (SMB) | one visited set for each attempt of a request, refusing any repeated mount point or link, and capping total crossings and hops (5.6.1, point 7) |
 | Silently serving a read/write volume when the read-only sites fail | no silent change of version (5.6.2, point 5) |
 | One context's resolution used for another | resolution is per context: the binding from a mount-point node to a root, with the version it chose, is a private entry; a node found inside holds the root it was found in, so another resolution gives another node; a crossing uses only its own context's containing version (5.6.2, points 6 and 9; C11, point 9) |
 | A `@sys` list or entry used to multiply work | at most `ns.sysname.count_max` in-memory lookups in one decoded directory, no extra calls (5.6.5, point 4); no recursion (5.6.5, point 6) |
@@ -1627,7 +1671,7 @@ come from the configuration, which only the administrator writes.
 | C22, point 2 | 5.6.2, point 8 | N16 (10.5) |
 | C22, point 6 | 5.6.2, points 8 and 9; 5.6.4, point 3; 5.6.5, point 4 | N7, N19, N32, R2, Y5 (10.5) |
 | C40, point 3 | 5.6.2, point 3 | N11, N21, R6 (10.5) |
-| C46, point 4 | 5.6.4, point 4; section 7, point 2 | T1 to T11 (10.3); F1 to F3 (10.5) |
+| C46, point 4 | 5.6.4, point 4; section 7, point 2 | T1 to T11 (10.3); F1 to F4 (10.5) |
 | L32, point 1 | 5.7; 5.6.4, point 3 | R2 (10.5) |
 | L32, point 3 | 5.6.1, points 1 and 7 | D1 to D5 (10.5); L1 (10.5, SMB, later) |
 | L32, point 4 | 5.6.3, point 4, for lookup, get attributes and access. Not kept for an open, which this draft has contact the cell: an amendment is needed (Q16) | R1, R5 (10.5) |
@@ -1707,7 +1751,14 @@ inside it, fails with `not supported`, and nothing is sent. No mount-point
 node can be reached while the gate is closed, so the same guard on a mount
 point is a unit test with an injected node. A case that says "by node" sends
 a caller operation that names a node the layer already holds, with no lookup
-before it in that request.
+before it in that request. Two more things hold unless a case says otherwise.
+A mount point with a regular target and no suffix stands in a read-only
+containing version (row S5), so that the version it reaches depends on the
+VL entry. And the simulator's caches keep every entry they may keep, use it
+while it is usable, and evict nothing: 5.6.2, point 9 lets a context use its
+kept entry and does not oblige it to, so a case that counts calls needs this.
+Where a case says that records are gone, the node table has first been asked
+to remove what nothing holds (5.6.1, point 8).
 
 **Depth and cycles (C11, point 8; the owner's bound):**
 
@@ -1767,11 +1818,14 @@ before it in that request.
   read-only site excluded by the site filter (unknown flag bit, not
   released): `#v1` in an RO containing version fails with `offline`; no
   read/write fetch is sent.
-- **V9 unknown cell.** `#unknown.example:v1`, with discovery off: fails
-  with `not found`, no DNS query; with discovery on and a conclusive
-  "not a cell" answer with a lifetime above zero: the queries of one
-  discovery, then the negative cache answers a repeat within that
-  lifetime.
+- **V9 unknown cell.** `#unknown.example:v1`, a name no configuration
+  holds, with discovery off: fails with `not found`, no DNS query. A
+  cell that is configured with no servers and with discovery off, and
+  one configured under a one-label name with no servers: each is listed,
+  and entering it fails with `unreachable`, never `not found`. Back to
+  the unlisted name, with discovery on and a conclusive "not a cell"
+  answer with a lifetime above zero: the queries of one discovery, and a
+  second lookup inside that lifetime is answered by the negative cache.
 - **V12 failed discovery.** As V9 with discovery on, and the query times
   out: the crossing fails with `timed out`, never `not found`, and the
   negative cache stays empty.
@@ -1806,7 +1860,8 @@ before it in that request.
   different objects and different roots.
 - **N2 nothing kept without a credential.** An anonymous context crosses
   `m1` twice: two target fetches and two VL lookups; an authenticated
-  test context crosses it twice: one of each, while the entry lives.
+  test context crosses it twice: one of each, while its entries stay
+  usable.
 - **N3 two paths, two nodes, two identities.** `v1` mounted by `m1` in
   `root.cell` and by `m2` in `v2`: a file `f` in its root has two nodes,
   with parents `m1` and `m2`; the chain above the first holds `m1`, the
@@ -1857,34 +1912,33 @@ before it in that request.
   `SecurityFloor`; no null-class VL lookup is sent for that request,
   nothing is kept, and the same context with an authenticated VL model
   succeeds (5.6.2, point 10; C19, point 1).
-- **N9 another context's record proves nothing.** `v1` is replicated,
-  with read-only id x. An anonymous context crosses mount point `m`
-  (target `#v1`) and receives a forged VL entry naming x as its read/write
-  id and no read-only id, so its crossing chooses RW for volume x. An
-  authenticated context crosses the same `m` with an authenticated entry
-  and chooses RO for x. The authenticated context then crosses `#subvol`
-  in `v1`, with `subvol` replicated: it reaches `subvol`'s RO version (its
-  own containing version, row S5), never RW, in either order of the two
-  crossings. Then with `v1`'s read-only id x and read/write id y distinct:
-  the anonymous context's forged entry (read/write id y, no read-only id)
-  enters volume y, and the OS keeps the node of a directory `d` there. The
-  authenticated context's request on that node resolves `m` itself, to
-  volume x: `AnchorMismatch`, before anything in `d` is asked, and no
-  private entry of the authenticated context (no target, VL entry,
-  binding, grant or data) is kept in volume y. The same holds when the
-  forged entry names another volume z of the cell. Last, in the right
-  volume: `v1`'s root holds `d` naming directory (11,1), and a forged
-  anonymous reply maps `d` to the real directory (13,1) of `v1`, making
-  the node (root of `v1`, `d`, (13,1)). The authenticated context, with
-  grants on both, sends a request on that node: its own lookup of `d`
-  gives (11,1): `NodeUnproven`, and the only calls sent are its own
-  authenticated ones for that lookup. Its own lookup of `d` returns
-  another node, for (11,1). The same when the forged entry names a real
-  mount point instead of `d`. Then with a second name: `v1`'s root also
-  holds `e`, which truly names (13,1), and the authenticated context has
-  looked up `e`: that is a third node, (root of `v1`, `e`, (13,1)). A
-  request on it succeeds; a request on the forged node for `d` still fails
-  with `NodeUnproven`.
+- **N9 another context's record proves nothing.** `v1` is replicated, with
+  read-only id x. An anonymous context crosses mount point `m` (target
+  `#v1`) and receives a forged VL entry naming x as its read/write id and no
+  read-only id, so its crossing chooses RW for volume x. An authenticated
+  context crosses the same `m` with an authenticated entry and chooses RO
+  for x. The authenticated context then crosses `#subvol` in `v1`, with
+  `subvol` replicated: it reaches `subvol`'s RO version (its own containing
+  version, row S5), never RW, in either order of the two crossings. Then
+  with `v1`'s read-only id x and read/write id y distinct: the anonymous
+  context's forged entry (read/write id y, no read-only id) enters volume y,
+  and the OS keeps the node of a directory `d` there. The authenticated
+  context's request on that node resolves `m` itself, to volume x:
+  `AnchorMismatch`, before anything in `d` is asked, and no private entry of
+  the authenticated context (no target, VL entry, binding, grant or data) is
+  kept in volume y. The same holds when the forged entry names another
+  volume z of the cell. Last, in the right volume: `v1`'s root holds `d`
+  naming directory (11,1), and a forged reply to the anonymous context has
+  `d` name (13,1), a directory that does exist in `v1`, making the node
+  (root of `v1`, `d`, (13,1)). The authenticated context, with grants on
+  both, sends a request on that node: its own lookup of `d` gives (11,1):
+  `NodeUnproven`, and the only calls sent are its own authenticated ones for
+  that lookup. Its own lookup of `d` returns another node, for (11,1). The
+  same when the forged entry names a real mount point instead of `d`. Then
+  with a second name: `v1`'s root also holds `e`, which truly names (13,1),
+  and the authenticated context has looked up `e`: that is a third node,
+  (root of `v1`, `e`, (13,1)). A request on it succeeds; a request on the
+  forged node for `d` still fails with `NodeUnproven`.
 - **N10 no version kept across anonymous requests.** An anonymous
   context crosses `m` (target `#v1`) (request 1) and the OS keeps a
   subdirectory `d` of `v1`. Request 2 crosses `#subvol` in `d`: it
@@ -1922,7 +1976,8 @@ before it in that request.
   `a/b/..` is A. An entry in A that names `v1`'s root fails the same way. If
   the root also names B directly, both names are looked up, in either order,
   and give two nodes for B, with parents A and the mount-point node. After
-  every hold is released, none of these directory records stays. Then across
+  every hold is released and the table has removed what nothing holds,
+  none of these directory records stays. Then across
   contexts: one context's reply places directory D under P1, and the layer
   keeps a file below D. A second context's own lookup finds `d` in P2 naming
   D: it succeeds, gives another node, and its `d/..` is P2. The same whether
@@ -1959,8 +2014,9 @@ before it in that request.
 - **N18 opposite orders.** Under one mount point, one context's replies
   give `P/Q` and another's give `Q/P`, for the same two directory objects.
   Four nodes exist, each with one parent, and neither context was refused.
-  After the layer forgets them all, only the dynamic root and what else
-  was held before stays, whatever the order of the forgets.
+  After the layer forgets them all, in any order, and the table has
+  removed what nothing holds, only the dynamic root and what else was
+  held before stays.
 - **N19 a path the caller cannot walk.** `private` denies everyone but
   user Z the lookup right; `private/sub` allows anyone. Z walks to
   `private/sub/f`. A context without a credential then sends a request by
@@ -1992,7 +2048,7 @@ before it in that request.
   reference is given back, the node the second returned stays, and a
   later break of the root still reaches `m`. In a second run the first
   write's delivery is uncertain: both references stay until the binding
-  accounts for them or ends.
+  has accounted for them, or is gone.
 - **N23 what a walk costs.** A context without a credential sends a
   request by node on a file at `/afs/<cell>/m/d/f`, cold: one VL lookup
   for the cell root and one for `m`'s volume, one target read, one
@@ -2022,8 +2078,9 @@ before it in that request.
   same for a request cancelled at that moment.
 - **N26 no room for a presentation.** With the account's room used up by
   presentations of `m1` that no handle shows, a request that needs a new
-  one causes one purge of `m1` and succeeds on its next attempt, and its
-  first submission has ended before it waits. With every presentation of
+  one causes one purge of `m1`, which the binding acknowledges, and
+  succeeds on its next attempt; its first submission has ended before it
+  waits. With every presentation of
   `m1` shown by a live handle it fails with `busy`, no purge is queued and
   nothing is published.
 - **N27 the last comparison.** A reply is ready. After its last read and
@@ -2039,8 +2096,11 @@ before it in that request.
   `b.example` a listed cell: a reply for the kept `/afs/@sys` node is ready
   when another request adds the discovered cell `a.example`, and neither the
   configuration nor the DNS client's view changes. The reply is not
-  delivered, and the next attempt fails with `NodeUnproven`. A listing
-  through a handle opened before goes on with its own list.
+  delivered, and the next attempt ends in `NodeUnproven`. A handle that
+  was opened earlier keeps listing from its own list. Last, with
+  configured servers, no trust and no grant in play: a directory's right
+  is undecided, the caller's own fetch of it has been answered, and the
+  network generation moves before the claim. The reply is not delivered.
 - **N28 a binding between two cells.** A caller with credentials in
   `a.example` and `b.example` holds a binding across `#b.example:v`. The
   binding of the volume that holds the mount point is replaced, the target
@@ -2095,8 +2155,10 @@ before it in that request.
   in its root has two node ids.
 - **R5 a refused cell.** The layer keeps `/afs/b.example` and a directory
   inside it; a reload then refuses the cell. Lookup, get attributes and
-  access on the entry still answer, and `@cell` still reaches it when it is
-  the home cell. Opening it, a lookup inside it, and a get-attributes or a
+  access with an empty mask on the entry still answer, `access` asking for
+  read, for write or for search fails with `access` as it does for any
+  entry (5.6.3, point 4), and `@cell` still reaches the entry when it is the
+  home cell. Opening it, a lookup inside it, and a get-attributes or a
   read on the kept directory fail with the refusal's reason. `forget`,
   `reclaim` and `unpin` of the kept directory, and `release_directory` and
   `unsubscribe` of a handle opened on it before the reload, complete as
@@ -2170,6 +2232,11 @@ before it in that request.
   the bytes `#v1`: `FetchObjectMismatch`, and nothing is decoded. The file
   type also stays the same if Q1 finds a marker separate from it. The same on
   the second fetch after a length change.
+- **F4 a target that grows.** The planning record gives 16 bytes; the
+  first reply's own record gives 32 and a valid target of 32 bytes is
+  there: the second fetch asks for 32 and the target is decoded whole. With
+  a third length on the second reply the read fails; with 513 on the first
+  reply no second fetch is sent.
 
 **SMB, later (L32, point 3):**
 
@@ -2177,21 +2244,26 @@ before it in that request.
   hops are each refused with the loop error, and a crossing reached
   through a link keeps its depth count. Thirty-two links, each climbing
   with `..` back to the cell root and re-crossing one mount point: the
-  second crossing of a mount point already in the request's visited set
-  is refused, and no request crosses more than 32 mount points in all.
+  second crossing of a mount point already in the attempt's visited set
+  is refused, and no attempt crosses more than 32 mount points in all. A
+  link whose text, not read before, leads through `m2` back to `m1`: the
+  link is fetched, and the repeat is refused when it is found, before
+  `m1`'s target is fetched again. A read that crosses `m` once is fenced
+  on its first attempt: the second attempt crosses `m` again and
+  succeeds.
 
 ### 10.6 Gaps
 
 - Every golden target, and the terminator cases T4: section 13, Q1.
-- D1 to D6, V1 to V15, N1 to N32 and R2 to R6 need the simulator's VL and
-  fileserver models (#96), the node table (#91) and the contract of 5.8,
-  rows V1 to V11.
+- The simulator's VL and fileserver models (#96), the node table (#91)
+  and the contract of 5.8, rows V1 to V11, are needed by D1 to D6, V1 to
+  V15, N1 to N32 and R2 to R6.
 - R1, R7, R8 and R9 need the smaller gate of 5.6 for the client's own
   answers, and no more, with two exceptions: every listing of `/afs` in
   them needs the listing's rows too, and R8's node below an entry needs the
   full gate and the models above.
-- N15's third run waits for 5.8, row I1. Every open inside a cell by a
-  context without a credential waits for Q15.
+- For N15's third run, row I1 of 5.8 must land. Until Q15 is answered no
+  context without a credential opens anything inside a cell.
 - No case that crosses a mount point or enters a cell runs before the gate of
   5.6 is lifted.
 - No crossing case passes against a real cell before Q1 and Q2 here, and
@@ -2251,7 +2323,7 @@ This specification's own choices are reopened if:
 | G3 | DOCUMENTATION | OpenAFS Administration Guide, page "About Volumes" (HDRWQ177): "About Mounting Volumes", "About Volume Names", "Volume Information in the VLDB", register of editions row E11. A lead only | 4, 5.1, 5.4, 5.6.1 |
 | Y1 | DOCUMENTATION | AFS Assigned Numbers Registry, "System Type Names and ID's" (`systypes.txt`), register of editions row E83. A lead only | 5.2, 5.6.5 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-054]` and `[ADR-008]`, re-read against their sources on 2026-11-21 | 4, 12 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A13; C4, C5, C6, C7, C8, C11, C12, C13, C15, C16, C18, C19, C20, C22, C23, C24, C25, C27, C33, C39, C40, C45, C46 ([part 1](../adr/0004-architecture-1-core.md)); L5, L9, L17, L18, L27, L30, L31, L32, L34, L35, L37, L41 ([part 2](../adr/0004-architecture-2-os-layers.md)); O23, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N4, N5 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A13; C4, C5, C6, C7, C8, C11, C12, C13, C15, C16, C18, C19, C20, C22, C23, C24, C25, C27, C33, C39, C40, C45, C46 ([part 1](../adr/0004-architecture-1-core.md)); L5, L9, L17, L18, L27, L30, L31, L32, L34, L35, L37, L41 ([part 2](../adr/0004-architecture-2-os-layers.md)); O23, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N4, N5, N28 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | The owner's decision of 2026-11-20 on the mount-chain bound (crossing 32 allowed, 33 refused, a repeat refused at any depth), recorded in issue #80 | 1, 5.2, 5.6.1 |
 | D3 | DECISION | [vl-fs-read.md](vl-fs-read.md), [directory-format.md](directory-format.md), [volume-incarnation.md](volume-incarnation.md), [callbacks.md](callbacks.md), [keepalive-and-server-time.md](keepalive-and-server-time.md), [seams-and-scheduling.md](seams-and-scheduling.md), [dns-client.md](dns-client.md), [config-syntax.md](config-syntax.md), [config-schema.md](config-schema.md), [vfs-contract.md](vfs-contract.md) and [fuse-codec.md](fuse-codec.md) | 2, 4, 5, 7, 8, 10, 13 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 5.4, 6, 7, 10, 12 |
@@ -2461,14 +2533,14 @@ block every crossing and every entry into a cell.
 - **Q14. Submission through a mount point.** Settled in 5.6.2, point 6,
   "What a reply depends on": the contract carries it (5.8, rows V3 and V5).
 - **Q15. A handle without a credential (an owner question).** C13, point 1
-  (Firm) binds every handle to the rights at open and the volume's
-  incarnation. C20, point 1 (Working) keeps nothing from an unauthenticated
-  call beyond its request, and
+  (Firm) binds every handle to the rights it had at open and to the
+  incarnation of its volume. C20, point 1 (Working) keeps nothing from an
+  unauthenticated call beyond its request, and
   [volume-incarnation.md](volume-incarnation.md), 5.4, point 1, keeps its
   values nowhere. So such a handle has nothing to be bound to. It blocks
   every `open` and `open_directory` inside a cell by a context without a
-  credential, and with them every read M2a needs. Until it is answered
-  those opens fail with `not supported`. Options:
+  credential, and with them every read M2a needs. Until it is answered those
+  opens fail with `not supported`. Options:
   - **(a)** the handle holds, for itself alone and until its release: its
     open mode, the rights its open established, the object's key and kind,
     the volume id and version chosen, and the volume's compared values
@@ -2482,9 +2554,10 @@ block every crossing and every entry into a cell.
   - **(c)** such an open is refused. No amendment, and no anonymous read.
 
   Recommendation: (a), with these rules `[OWN]`:
-  - each operation on the handle that reads from the cell first obtains
-    fresh location evidence for the recorded volume id, in the opener's
-    context, and compares its values with the handle's; a difference, or a
+  - each operation on the handle that reads from the cell first asks the
+    location service again, in the opener's context, about the volume id
+    the handle recorded, and compares the answer's values with the
+    handle's; a difference, or a
     value that is missing, fails with `stale`. A file-service reply carries
     none of those values, so it cannot stand in for them. The mount-point
     target is never resolved again for the handle;
