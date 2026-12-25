@@ -1004,9 +1004,21 @@ fn run_push(
     push: &Push,
     slow: Option<fn(&State) -> bool>,
 ) -> (Outcome, Arc<Shared>, SharedWorld) {
+    run_push_into(config, lose, push, slow, || None)
+}
+
+/// [`run_push`], each run writing its trace to a fresh `sink`.
+#[track_caller]
+fn run_push_into(
+    config: &Config,
+    lose: u32,
+    push: &Push,
+    slow: Option<fn(&State) -> bool>,
+    sink: fn() -> Option<Box<dyn Write + Send>>,
+) -> (Outcome, Arc<Shared>, SharedWorld) {
     let once = |replay| {
         let world = SharedWorld::new(lose, Some(push.clone()));
-        let (outcome, shared) = run_shared(config, None, replay, slow, |setup| {
+        let (outcome, shared) = run_shared(config, sink(), replay, slow, |setup| {
             caller_and_acceptor(setup, &world, b"push");
         });
         (outcome, shared, world)
@@ -1156,21 +1168,29 @@ fn push_retry_interval_overflow_fails_without_queueing_retransmission() {
     assert!(outcome.trace.contains(" sched time +"), "{}", outcome.trace);
 }
 
-/// A caller runs `before`, then calls a server that answers at once.
-fn caller_and_server(setup: &mut Setup, before: fn(&TaskCx)) {
-    setup.server(|_: &[u8]| b"ok".to_vec());
-    setup.task("caller", move |cx: &TaskCx| {
-        before(cx);
-        let _ = cx.call(b"req", boot_in(cx, Duration::from_secs(1)));
-    });
+/// Runs a caller that does `before` and then calls a server that answers at
+/// once, over a latency that no instant can hold: nothing is queued, and a
+/// replay repeats the run.
+#[track_caller]
+fn run_undeliverable_call(name: &'static str, before: fn(&TaskCx)) -> Outcome {
+    let mut config = Config::new(name, 3);
+    config.latency = (u64::MAX, u64::MAX);
+    let scenario = |setup: &mut Setup| {
+        setup.server(|_: &[u8]| b"ok".to_vec());
+        setup.task("caller", move |cx: &TaskCx| {
+            before(cx);
+            let _ = cx.call(b"req", boot_in(cx, Duration::from_secs(1)));
+        });
+    };
+    let (outcome, shared) = run_shared(&config, None, None, None, scenario);
+    assert!(shared.lock().events.is_empty());
+    assert_replays(&outcome, |replay| run(&config, None, replay, scenario));
+    outcome
 }
 
 #[test]
 fn task_delivery_and_answer_latency_overflow_fail_without_queueing_event() {
-    let mut config = Config::new("delivery-overflow", 3);
-    config.latency = (u64::MAX, u64::MAX);
-    let scenario = |setup: &mut Setup| caller_and_server(setup, |_| {});
-    let (outcome, shared) = run_shared(&config, None, None, None, scenario);
+    let outcome = run_undeliverable_call("delivery-overflow", |_| {});
     assert_time_overflowed(&outcome);
     assert!(outcome.trace.contains(" t0 call c0 726571\n"));
     assert!(!outcome.trace.contains("delivery#"), "{}", outcome.trace);
@@ -1179,8 +1199,6 @@ fn task_delivery_and_answer_latency_overflow_fail_without_queueing_event() {
         "{}",
         outcome.trace
     );
-    assert!(shared.lock().events.is_empty());
-    assert_replays(&outcome, |replay| run(&config, None, replay, scenario));
 
     // The push is in the acceptor's inbox, so its answer meets the overflow.
     let answerable: fn(&State) -> bool =
@@ -1218,39 +1236,23 @@ fn push_first_arrival_latency_overflow_fails_and_zero_attempts_needs_no_arrival(
 
 #[test]
 fn virtual_time_overflow_preserves_an_earlier_failure() {
-    let misuse = |cx: &TaskCx| cx.op("bad word", "x", None);
-
-    let mut delivery_config = Config::new("first-failure-delivery", 3);
-    delivery_config.latency = (u64::MAX, u64::MAX);
-    let misuse_then_call = |setup: &mut Setup| caller_and_server(setup, misuse);
-    let (outcome, shared) = run_shared(&delivery_config, None, None, None, misuse_then_call);
-    assert_misused(&outcome);
-    assert!(shared.lock().events.is_empty());
-    assert_replays(&outcome, |replay| {
-        run(&delivery_config, None, replay, misuse_then_call)
-    });
+    let misuse: fn(&TaskCx) = |cx| cx.op("bad word", "x", None);
+    assert_misused(&run_undeliverable_call("first-failure-delivery", misuse));
 
     let push_config = Config::new("first-failure-push", 3);
     let push = Push {
         timeout: Duration::MAX,
         ..push_to_zero(7)
     };
-    let refused_reply = |replay| {
-        let world = SharedWorld::new(0, Some(push.clone()));
-        let sink = Box::new(RefuseLine(b" world reply c0 6f6b"));
-        let (outcome, shared) = run_shared(&push_config, Some(sink), replay, None, |setup| {
-            caller_and_acceptor(setup, &world, b"push");
-        });
-        (outcome, shared, world)
-    };
-    let (outcome, shared, world) = refused_reply(None);
+    let (outcome, shared, world) = run_push_into(&push_config, 0, &push, None, || {
+        Some(Box::new(RefuseLine(b" world reply c0 6f6b")))
+    });
     assert_eq!(outcome.failure, Some(Failure::Host("trace-output")));
     assert_eq!(
         terminal(&outcome.trace),
         Some("end failed host:trace-output")
     );
     assert_push_not_started(&outcome, &shared, &world);
-    assert_replays(&outcome, |replay| refused_reply(replay).0);
 
     let mut step_config = Config::new("first-failure-step-cost", 3);
     step_config.step_cost = Duration::MAX;
