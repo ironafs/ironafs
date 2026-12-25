@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::Error;
 use crate::fixture::{self, write_file};
-use crate::fuzz::{git_in, git_ls_files, is_git_id};
+use crate::fuzz::{git_in, is_git_id};
 use crate::metadata;
 use crate::repository::{self, Sources, git_text, records};
 
@@ -58,10 +58,7 @@ fn source_or_manifest(path: &str) -> bool {
 }
 
 fn paths(text: &str) -> Result<BTreeSet<String>, Error> {
-    records(text)?
-        .filter(|path| scoped(path))
-        .map(|path| checked(path).map(str::to_owned))
-        .collect()
+    repository::paths(CHECK, text, scoped)
 }
 
 /// A complete path inventory and the subset needed by the two readers.
@@ -130,17 +127,8 @@ pub(crate) fn snapshot(
 }
 
 fn worktree(root: &Path, changed: &mut BTreeSet<String>) -> Result<Snapshot, Error> {
-    let list = |options: &[&str]| {
-        let bytes = git_ls_files(root, options, Path::new("."))?;
-        paths(std::str::from_utf8(&bytes).map_err(|_| Error::UnexpectedOutput("git ls-files"))?)
-    };
-    let mut paths = list(&["--cached"])?;
-    for deleted in list(&["--deleted"])? {
-        paths.remove(&deleted);
-    }
-    let new = list(&["--others", "--exclude-standard"])?;
-    changed.extend(new.iter().cloned());
-    paths.extend(new);
+    let (paths, new) = repository::working_paths(CHECK, root, scoped)?;
+    changed.extend(new);
     let mut files = Sources::new();
     for path in paths.iter().filter(|path| source_or_manifest(path)) {
         let file = repository::working_file(CHECK, root, path)?;

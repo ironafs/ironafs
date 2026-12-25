@@ -90,18 +90,67 @@ fn invoke(
     .map_err(report)?;
 
     let directory = Path::new(DIRECTORY);
-    let files: Vec<_> = inventory
-        .files
-        .iter()
-        .map(|file| directory.join(&file.name))
-        .collect();
+    let mut files = Vec::new();
+    for file in &inventory.files {
+        let path = directory.join(&file.name);
+        let path = path
+            .to_str()
+            .ok_or(Error::UnexpectedOutput("workflow path"))?;
+        files.push(path.to_owned());
+    }
+    let mut findings = Vec::new();
+    let mut failure = None;
+    for file in &files {
+        match lint_file(root, actionlint, shellcheck, config, file, output) {
+            Ok(()) => {}
+            Err(Error::Rules { violations, .. }) => findings.extend(violations),
+            Err(error) => {
+                writeln!(output, "{CHECK}: {file}: {error}").map_err(report)?;
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(error) = failure {
+        for finding in findings {
+            writeln!(output, "{finding}").map_err(report)?;
+        }
+        return Err(error);
+    }
+    if !findings.is_empty() {
+        return Err(Error::Rules {
+            check: CHECK,
+            violations: findings,
+        });
+    }
+    for file in files {
+        writeln!(output, "{CHECK}: {file}: zero findings").map_err(report)?;
+    }
+    Ok(())
+}
+
+/// Lints one file in a process of its own. Given several files, actionlint
+/// logs them side by side and can mix their lines, which spoils the summary
+/// line that [`completed`] needs.
+///
+/// # Errors
+///
+/// Returns the file's findings as [`Error::Rules`], and any other error if
+/// the tool failed or did not prove that it checked the file.
+fn lint_file(
+    root: &Path,
+    actionlint: &Path,
+    shellcheck: &Path,
+    config: &Path,
+    file: &str,
+    output: &mut impl Write,
+) -> Result<(), Error> {
     let result = Command::new(actionlint)
         .current_dir(root)
         .args(["-verbose", "-no-color", "-oneline", "-config-file"])
         .arg(config)
         .arg("-shellcheck")
         .arg(shellcheck)
-        .args(&files)
+        .arg(file)
         .env_remove("SHELLCHECK_OPTS")
         .output()
         .map_err(Error::io("run actionlint"))?;
@@ -116,20 +165,13 @@ fn invoke(
         });
     }
     if let Err(error) = Error::check_status("actionlint", result.status) {
-        writeln!(output, "{log}").map_err(report)?;
+        writeln!(output, "{log}").map_err(Error::io("report workflow lint"))?;
         return Err(error);
     }
     if !result.stdout.is_empty() {
         return Err(Error::UnexpectedOutput("actionlint"));
     }
-    for path in files {
-        let file = path
-            .to_str()
-            .ok_or(Error::UnexpectedOutput("workflow path"))?;
-        completed(log, file)?;
-        writeln!(output, "{CHECK}: {file}: zero findings").map_err(report)?;
-    }
-    Ok(())
+    completed(log, file)
 }
 
 /// A zero exit alone also covers a disabled rule or a skipped file.

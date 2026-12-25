@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use super::{CHECK, DIR, FEATURE_SETS, Files, REMOVED, Run, listing};
+use super::{Base, CHECK, DIR, FEATURE_SETS, Files, REMOVED, Run, listing};
 use crate::cell::read_capped;
 use crate::repository::git_text;
 use crate::{Command, Error, junit, output_text, reuse_report};
@@ -147,10 +147,8 @@ fn execute(cargo: &Cargo<'_>) -> Result<(PathBuf, bool), Error> {
 /// Returns an error if the report is missing, unreadable, too long or holds
 /// no test.
 pub(super) fn read_report(path: &Path, limit: usize) -> Result<Vec<junit::Case>, Error> {
-    let unread = |reason: String| Error::CouldNotRun {
-        check: CHECK,
-        reason: format!("{}: {reason}", path.display()),
-    };
+    let unread =
+        |reason: String| Error::unverified(CHECK, &[format!("{}: {reason}", path.display())]);
     let read = Error::path_io("read JUnit report", path);
     let bytes = File::open(path)
         .and_then(|file| read_capped(Some(file), limit, || ()))
@@ -237,12 +235,9 @@ pub(super) fn write_files(dir: &Path, changed: &[(String, String)]) -> Result<()
 /// it: in a shallow clone, or in one without that remote branch.
 pub(super) fn default_base(root: &Path) -> Result<String, Error> {
     let base = git_text(root, &["merge-base", "HEAD", "origin/main"]).map_err(|error| {
-        Error::CouldNotRun {
-            check: CHECK,
-            reason: format!(
-                "no merge base of HEAD and origin/main: {error}; fetch main, or name the revision to compare with: --base <rev>"
-            ),
-        }
+        Error::unverified(CHECK, &[format!(
+            "no merge base of HEAD and origin/main: {error}; fetch main, or name the revision to compare with: --base <rev>"
+        )])
     })?;
     Ok(base.trim_end().to_owned())
 }
@@ -253,17 +248,9 @@ pub(super) fn default_base(root: &Path) -> Result<String, Error> {
 /// # Errors
 ///
 /// Returns that the check could not run if the revision does not exist or a
-/// file cannot be read, or if the revision lists no test: with nothing to
-/// compare against, a removed test would go unseen.
-pub(super) fn base_files(
-    root: &Path,
-    scratch: &Path,
-    base: &str,
-) -> Result<(String, Files), Error> {
-    let could_not_run = |reason: String| Error::CouldNotRun {
-        check: CHECK,
-        reason,
-    };
+/// file cannot be read or parsed, or if the revision lists no test: with
+/// nothing to compare against, a removed test would go unseen.
+pub(super) fn base_files(root: &Path, scratch: &Path, base: &str) -> Result<(String, Base), Error> {
     let id = reuse_report::resolve(root, base)?;
     let shown = format!("{base} ({id})");
     let prefix = format!("{DIR}/");
@@ -274,17 +261,13 @@ pub(super) fn base_files(
         |path| path.strip_prefix(&prefix).and_then(stem).is_some(),
         |_| true,
     )
-    .map_err(|error| could_not_run(format!("the inventory of {shown}: {error}")))?;
+    .map_err(|error| Error::unverified(CHECK, &[format!("the inventory of {shown}: {error}")]))?;
     let mut files = Files::default();
     for (path, text) in found.files {
         if let Some(name) = path.strip_prefix(&prefix) {
             file(&mut files, name, || Ok(text))?;
         }
     }
-    if files.inventories.iter().all(|(_, text)| text.is_empty()) {
-        return Err(could_not_run(format!(
-            "{shown} lists no test in {DIR}, so a removal could not be seen; name a revision that does: --base <rev>"
-        )));
-    }
+    let files = super::parse_base(&files, &shown)?;
     Ok((shown, files))
 }

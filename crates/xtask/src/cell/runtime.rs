@@ -15,12 +15,13 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use super::Failure;
+use super::definition::is_word;
 use super::machine::Entering;
+use super::{Failure, is_plain};
 use crate::Command;
 
 /// The engine's program name: the cell uses Docker, on the local socket.
-const ENGINE: &str = "docker";
+pub(super) const ENGINE: &str = "docker";
 
 /// The environment variables that would choose another engine, another
 /// configuration or another machine's engine (test cell specification,
@@ -51,7 +52,7 @@ pub(crate) fn clean_up_share(objects: usize) -> Duration {
 const DETAIL_LINES: usize = 20;
 
 /// What is reported in place of a secret step's output.
-const WITHHELD: &str = "(output withheld: secret step)";
+pub(super) const WITHHELD: &str = "(output withheld: secret step)";
 
 /// The most bytes a step may print on either stream, unless it sets its
 /// own [`Step::limit`].
@@ -60,19 +61,20 @@ pub(crate) const OUTPUT_LIMIT: usize = 16 << 20;
 #[cfg(test)]
 pub(super) mod tests;
 
-/// One engine invocation.
+/// One invocation of the engine or of a tool of the host's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Step {
     /// What the step does, as reported when it fails.
     pub(crate) name: &'static str,
-    /// The arguments after the engine's program name.
+    /// The arguments after the engine's program name; for a tool of the
+    /// host's, the program first.
     pub(crate) args: Vec<OsString>,
     pub(crate) stdin: Option<Vec<u8>>,
     /// A step that handles key material: its output is never reported.
     pub(crate) secret: bool,
     /// The most bytes the step may print on each of its streams. At the
-    /// first byte past it on either stream the engine process is killed
-    /// and the step fails with [`Failure::OutputLimit`].
+    /// first byte past it on either stream the process is killed and the
+    /// step fails with [`Failure::OutputLimit`].
     pub(crate) limit: usize,
 }
 
@@ -152,7 +154,8 @@ impl Step {
 /// and `DOCKER_AUTH_CONFIG` is removed.
 #[derive(Debug)]
 pub(crate) struct EngineRun {
-    countdown: Countdown,
+    /// The steps' time limit, or why it did not start: then no step runs.
+    countdown: io::Result<Countdown>,
     config: PathBuf,
     auth: PathBuf,
 }
@@ -196,27 +199,22 @@ impl EngineRun {
 
 impl Run for EngineRun {
     fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
-        if self.countdown.over() {
+        let countdown = self.countdown.as_ref().map_err(|error| Failure::Io {
+            operation: "start the steps' time limit",
+            path: ENGINE.into(),
+            error: error.to_string(),
+        })?;
+        if countdown.over() {
             return Err(Failure::Deadline(step.name));
         }
-        let child = self
-            .command(step)
-            .stdin(if step.stdin.is_some() {
-                Stdio::piped()
+        let child = spawn(&mut self.command(step), step).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                Failure::EngineNotFound("docker on PATH")
             } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| {
-                if error.kind() == io::ErrorKind::NotFound {
-                    Failure::EngineNotFound("docker on PATH")
-                } else {
-                    Failure::io("start the container engine", Path::new(ENGINE))(error)
-                }
-            })?;
-        collect(child, step, &self.countdown)
+                Failure::io("start the container engine", Path::new(ENGINE))(error)
+            }
+        })?;
+        collect(child, &engine_client(), step, countdown)
     }
 
     fn allow(&mut self, limit: Duration) {
@@ -224,28 +222,79 @@ impl Run for EngineRun {
     }
 }
 
+/// A program that runs a step as a child process, and what its failures
+/// call it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Program<'a> {
+    pub(super) path: &'a Path,
+    /// The operation reported when its output cannot be read.
+    pub(super) read: &'static str,
+    /// The operation reported when it cannot be waited for.
+    pub(super) wait: &'static str,
+    /// The operation reported when it cannot be killed.
+    pub(super) end: &'static str,
+}
+
+/// The engine's client.
+fn engine_client() -> Program<'static> {
+    Program {
+        path: Path::new(ENGINE),
+        read: "read the container engine's output",
+        wait: "wait for the container engine",
+        end: "end the engine client, which may still run,",
+    }
+}
+
+/// Starts `command` for `step`, with a pipe on each output stream, and one
+/// for the input if the step has any, for [`collect`].
+pub(super) fn spawn(command: &mut Command, step: &Step) -> io::Result<Child> {
+    command
+        .stdin(if step.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+}
+
 /// A time limit that runs out by itself. A thread waits for it, so no
 /// clock is read (coding standards rule 7).
 #[derive(Debug)]
-struct Countdown {
+pub(super) struct Countdown {
     over: Arc<AtomicBool>,
-    /// Never sent on: dropped with the countdown, it ends the thread.
+    /// Never sent on: dropped with the countdown, it ends the thread, if
+    /// there is one.
     _running: mpsc::Sender<()>,
 }
 
 impl Countdown {
-    fn new(limit: Duration) -> Self {
+    /// Starts the time limit `limit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error if the thread cannot be started.
+    fn new(limit: Duration) -> io::Result<Self> {
         let over = Arc::new(AtomicBool::new(limit.is_zero()));
         let (running, stopped) = mpsc::channel::<()>();
         let ends = Arc::clone(&over);
-        thread::spawn(move || {
+        thread::Builder::new().spawn(move || {
             if stopped.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
                 ends.store(true, Ordering::Relaxed);
             }
-        });
-        Self {
+        })?;
+        Ok(Self {
             over,
             _running: running,
+        })
+    }
+
+    /// A limit that never ends, for which no thread waits.
+    pub(super) fn never() -> Self {
+        Self {
+            over: Arc::default(),
+            _running: mpsc::channel().0,
         }
     }
 
@@ -274,9 +323,9 @@ enum Part {
     Err(io::Result<Option<Vec<u8>>>),
 }
 
-/// Feeds a started engine `child` the input of `step` and reads both of
-/// its output streams, each capped at the step's limit, then waits for
-/// it. If that fails, or `countdown` is over first, it kills the engine
+/// Feeds a started `child`, which runs `program`, the input of `step` and
+/// reads both of its output streams, each capped at the step's limit, then
+/// waits for it. If that fails, or `countdown` is over first, it kills the
 /// process and waits for nothing more: not for another process that still
 /// holds one of the pipes open, whose thread is left behind.
 ///
@@ -284,57 +333,74 @@ enum Part {
 ///
 /// Returns [`Failure::Deadline`] if the time limit ends first,
 /// [`Failure::OutputLimit`] if either stream passes the step's limit, and
-/// [`Failure::Io`] if a stream cannot be read or the child waited for. If
-/// the child then cannot be killed and is not shown to have ended, that is
-/// reported with it ([`after_kill`]).
-fn collect(mut child: Child, step: &Step, countdown: &Countdown) -> Result<Ran, Failure> {
-    finished(&mut child, step, countdown).map_err(|failure| {
+/// [`Failure::Io`] if a pipe's thread cannot be started, a stream cannot be
+/// read or the child cannot be waited for. If the child then cannot be
+/// killed and is not shown to have ended, that is reported with it
+/// ([`after_kill`]).
+pub(super) fn collect(
+    mut child: Child,
+    program: &Program<'_>,
+    step: &Step,
+    countdown: &Countdown,
+) -> Result<Ran, Failure> {
+    finished(&mut child, program, step, countdown).map_err(|failure| {
         let killed = child.kill();
         // This collects the ended process, without waiting for it.
-        after_kill(failure, killed, &child.try_wait())
+        after_kill(failure, program, killed, &child.try_wait())
     })
 }
 
 /// The failure to report for a step that ended with `failure`, once its
-/// engine client was killed, with the result `killed`, and then `seen`: a
-/// client that could not be killed and is not shown to have ended is
-/// reported too.
+/// `program` was killed, with the result `killed`, and then `seen`: one
+/// that could not be killed and is not shown to have ended is reported too.
 fn after_kill(
     failure: Failure,
+    program: &Program<'_>,
     killed: io::Result<()>,
     seen: &io::Result<Option<ExitStatus>>,
 ) -> Failure {
     match (killed, seen) {
         (Ok(()), _) | (Err(_), Ok(Some(_))) => failure,
         (Err(error), Ok(None) | Err(_)) => {
-            let operation = "end the engine client, which may still run,";
-            failure.and_teardown(Failure::io(operation, Path::new(ENGINE))(error))
+            failure.and_teardown(Failure::io(program.end, program.path)(error))
         }
     }
 }
 
 /// [`collect`], leaving the child as it is on a failure.
-fn finished(child: &mut Child, step: &Step, countdown: &Countdown) -> Result<Ran, Failure> {
-    let failed = |operation| Failure::io(operation, Path::new(ENGINE));
+fn finished(
+    child: &mut Child,
+    program: &Program<'_>,
+    step: &Step,
+    countdown: &Countdown,
+) -> Result<Ran, Failure> {
+    let failed = |operation| Failure::io(operation, program.path);
+    let refused = |error: io::Error| {
+        let error = format!("a thread for one of its pipes did not start: {error}");
+        failed(program.read)(io::Error::other(error))
+    };
     // The input and each output stream have their own thread, so a step
     // that fills one pipe before reading all its input cannot deadlock.
     let (send, parts) = mpsc::channel();
     let limit = step.limit;
     let (pipe, input, done) = (child.stdin.take(), step.stdin.clone(), send.clone());
-    thread::spawn(move || {
+    let write = move || {
         let written = match (pipe, input) {
             (Some(mut pipe), Some(input)) => pipe.write_all(&input),
             _ => Ok(()),
         };
         done.send(Part::Written(written))
-    });
+    };
+    thread::Builder::new().spawn(write).map_err(refused)?;
     let (stdout, done) = (child.stdout.take(), send.clone());
-    thread::spawn(move || done.send(Part::Out(read_capped(stdout, limit, || ()))));
+    let read_out = move || done.send(Part::Out(read_capped(stdout, limit, || ())));
+    thread::Builder::new().spawn(read_out).map_err(refused)?;
     let stderr = child.stderr.take();
-    thread::spawn(move || send.send(Part::Err(read_capped(stderr, limit, || ()))));
+    let read_err = move || send.send(Part::Err(read_capped(stderr, limit, || ())));
+    thread::Builder::new().spawn(read_err).map_err(refused)?;
 
     let read = |read: io::Result<_>| {
-        let read = read.map_err(failed("read the container engine's output"))?;
+        let read = read.map_err(failed(program.read))?;
         within_limit(step, read)
     };
     let (mut written, mut stdout, mut stderr) = (None, None, None);
@@ -347,7 +413,7 @@ fn finished(child: &mut Child, step: &Step, countdown: &Countdown) -> Result<Ran
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 let error = io::Error::other("a thread on one of its pipes panicked");
-                return Err(failed("read the container engine's output")(error));
+                return Err(failed(program.read)(error));
             }
         }
         if let (Some(written), Some(stdout), Some(stderr)) =
@@ -361,9 +427,7 @@ fn finished(child: &mut Child, step: &Step, countdown: &Countdown) -> Result<Ran
         }
     };
     let status = loop {
-        let status = child
-            .try_wait()
-            .map_err(failed("wait for the container engine"))?;
+        let status = child.try_wait().map_err(failed(program.wait))?;
         if let Some(status) = status {
             break status;
         }
@@ -383,7 +447,7 @@ fn finished(child: &mut Child, step: &Step, countdown: &Countdown) -> Result<Ran
 
 /// Folds the result of writing a step's input into what the step returned.
 /// A failed write fails the step, which keeps its own status and output, so
-/// the engine's diagnostic is reported with the write failure after it.
+/// the program's diagnostic is reported with the write failure after it.
 pub(crate) fn with_input(mut ran: Ran, written: Result<(), String>) -> Ran {
     if let Err(error) = written {
         ran.success = false;
@@ -446,8 +510,35 @@ pub(crate) fn run_step(run: &mut impl Run, step: &Step) -> Result<String, Failur
     Ok(String::from_utf8_lossy(&run_bytes(run, step)?).into_owned())
 }
 
-/// Runs `step` and requires it to succeed with nothing on its error stream
-/// and UTF-8 on its output; returns the output.
+/// Runs `step` and returns its output as [`checked`] does.
+///
+/// # Errors
+///
+/// Returns the failure to start the step, and as [`checked`].
+pub(crate) fn checked_output(run: &mut impl Run, step: &Step) -> Result<String, Failure> {
+    let ran = run.run(step)?;
+    checked(step, ran)
+}
+
+/// Runs `step`, which prints one line of plain text, and returns the line.
+///
+/// # Errors
+///
+/// As [`checked_output`], and [`Failure::UnexpectedOutput`] for anything
+/// else.
+pub(super) fn one_line(run: &mut impl Run, step: &Step) -> Result<String, Failure> {
+    checked_output(run, step)?
+        .strip_suffix('\n')
+        .filter(|line| is_word(line, is_plain))
+        .map(str::to_owned)
+        .ok_or(Failure::UnexpectedOutput {
+            step: step.name,
+            line: 1,
+        })
+}
+
+/// Requires `step`, which returned `ran`, to have succeeded with nothing on
+/// its error stream and UTF-8 on its output; returns the output.
 ///
 /// # Errors
 ///
@@ -455,8 +546,7 @@ pub(crate) fn run_step(run: &mut impl Run, step: &Step) -> Result<String, Failur
 /// any error output, or none of it for a secret step, and
 /// [`Failure::UnexpectedOutput`] naming the line where output that is not
 /// UTF-8 starts.
-pub(crate) fn checked_output(run: &mut impl Run, step: &Step) -> Result<String, Failure> {
-    let ran = run.run(step)?;
+pub(crate) fn checked(step: &Step, ran: Ran) -> Result<String, Failure> {
     require_success(step, &ran)?;
     if !ran.stderr.is_empty() {
         let line = if step.secret {
@@ -472,16 +562,15 @@ pub(crate) fn checked_output(run: &mut impl Run, step: &Step) -> Result<String, 
     }
     String::from_utf8(ran.stdout).map_err(|error| Failure::UnexpectedOutput {
         step: step.name,
-        line: utf8_error_line(error.as_bytes(), error.utf8_error()),
+        line: line_at(error.as_bytes(), error.utf8_error().valid_up_to()),
     })
 }
 
-/// The 1-based line of `bytes` where text that is not UTF-8 starts, by
-/// `error`, the error reading `bytes` as UTF-8 gave.
-pub(crate) fn utf8_error_line(bytes: &[u8], error: std::str::Utf8Error) -> usize {
+/// The 1-based line of `bytes` that the offset `at` is on.
+pub(crate) fn line_at(bytes: &[u8], at: usize) -> usize {
     bytes
-        .get(..error.valid_up_to())
-        .map_or(1, |valid| valid.split(|byte| *byte == b'\n').count())
+        .get(..at)
+        .map_or(1, |before| before.split(|byte| *byte == b'\n').count())
 }
 
 /// One of `step`'s output streams, as [`read_capped`] read it at the

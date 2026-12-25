@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::junit::Case;
-use crate::{Error, fixture, metadata};
+use crate::{Error, repository};
 
 mod listing;
 mod self_test;
@@ -129,7 +129,7 @@ impl fmt::Display for Key {
 type Mark = Option<Option<u64>>;
 
 /// What an entry's line says about its test.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Status {
     place: Place,
     mark: Mark,
@@ -254,6 +254,7 @@ pub(crate) struct Outcome {
 /// One parsed line.
 #[derive(Debug)]
 struct Entry {
+    line: usize,
     binary: String,
     name: String,
     target: Option<String>,
@@ -322,6 +323,7 @@ fn parse_inventory(crate_name: &str, text: &str, violations: &mut Vec<Violation>
             continue;
         }
         let mut entry = Entry {
+            line: number,
             binary: (*binary).to_owned(),
             name: (*name).to_owned(),
             target: None,
@@ -395,7 +397,7 @@ fn place(tier: &str, venue: &str) -> Result<Place, String> {
         .iter()
         .find(|place| place.tier == tier && place.venue == venue);
     found.copied().ok_or_else(|| {
-        let known: Vec<_> = PLACES.iter().map(ToString::to_string).collect();
+        let known = crate::finding_lines(PLACES);
         format!(
             "no job runs tests at tier={tier} venue={venue}; the places are: {}",
             known.join(", ")
@@ -441,7 +443,7 @@ fn expand(files: &Files, violations: &mut Vec<Violation>) -> BTreeMap<Key, Statu
                 if keys.insert(key.clone(), status).is_some() {
                     violations.push(Violation::Format {
                         file: format!("{crate_name}.txt"),
-                        line: 0,
+                        line: entry.line,
                         reason: format!("{key} is listed by two lines"),
                     });
                 }
@@ -508,16 +510,47 @@ fn removed_format(line: usize) -> Violation {
     }
 }
 
+/// The base entries and the removal lines that must stay in order.
+#[derive(Debug, PartialEq, Eq)]
+struct Base {
+    keys: BTreeMap<Key, Status>,
+    removed: Vec<String>,
+}
+
+fn parse_base(files: &Files, shown: &str) -> Result<Base, Error> {
+    let mut violations = Vec::new();
+    let keys = expand(files, &mut violations);
+    let (removed, _) = parse_removed(
+        files.removed.as_deref().unwrap_or_default(),
+        &mut violations,
+    );
+    if let Some(violation) = violations.first() {
+        return Err(Error::unverified(
+            CHECK,
+            &[format!("the inventory of {shown}: {violation}")],
+        ));
+    }
+    if keys.is_empty() {
+        return Err(Error::unverified(
+            CHECK,
+            &[format!(
+                "{shown} lists no test in {DIR}, so a removal could not be seen; name a revision that does: --base <rev>"
+            )],
+        ));
+    }
+    Ok(Base { keys, removed })
+}
+
 /// Reconciles the entries of [`HOSTED`] with the run and checks the removal
 /// and quarantine rules against the base revision's inventory. Only entries
 /// of the run's target and feature set are compared with the run; the base
 /// rules cover every entry.
-fn reconcile(current: &Files, base: &Files, run: &Run) -> Outcome {
+fn reconcile(current: &Files, base: &Base, run: &Run) -> Outcome {
     let mut outcome = Outcome::default();
     let keys = expand(current, &mut outcome.violations);
     let results = compare_run(&keys, run, &mut outcome);
-    let base_keys = compare_base(current, &keys, base, run, &results, &mut outcome);
-    count(&keys, &base_keys, run, &mut outcome);
+    compare_base(current, &keys, base, run, &results, &mut outcome);
+    count(&keys, &base.keys, run, &mut outcome);
     outcome
 }
 
@@ -593,22 +626,22 @@ fn compare_run(
 }
 
 /// Checks the removal record and the quarantine marks against the base
-/// revision's inventory, and returns the base's entries.
+/// revision's inventory.
 fn compare_base(
     current: &Files,
     keys: &BTreeMap<Key, Status>,
-    base: &Files,
+    base: &Base,
     run: &Run,
     results: &BTreeMap<Key, bool>,
     outcome: &mut Outcome,
-) -> BTreeMap<Key, Status> {
+) {
+    let Base {
+        keys: base_keys,
+        removed: base_lines,
+    } = base;
     let violations = &mut outcome.violations;
     let (removed_lines, records) =
         parse_removed(current.removed.as_deref().unwrap_or_default(), violations);
-    // The base revision's own format was checked when it landed.
-    let mut ignored = Vec::new();
-    let base_keys = expand(base, &mut ignored);
-    let (base_lines, _) = parse_removed(base.removed.as_deref().unwrap_or_default(), &mut ignored);
     // Only a line this change adds records a removal it makes: a line the
     // base already holds recorded an earlier removal of the same name.
     let recorded: BTreeMap<(String, String), String> = records
@@ -619,11 +652,11 @@ fn compare_base(
     // The base's lines come first, unchanged and in order. The first that
     // does not is named; those after it may only have shifted.
     if let Some(line) = base_lines
-        .into_iter()
+        .iter()
         .enumerate()
-        .find_map(|(index, line)| (removed_lines.get(index) != Some(&line)).then_some(line))
+        .find_map(|(index, line)| (removed_lines.get(index) != Some(line)).then_some(line))
     {
-        violations.push(Violation::RemovalRecordChanged { line });
+        violations.push(Violation::RemovalRecordChanged { line: line.clone() });
     }
     // Keys are ordered by binary and name first, so one name's keys are
     // adjacent.
@@ -641,7 +674,7 @@ fn compare_base(
             violations.push(Violation::UnrecordedRemoval { binary, name });
         }
     }
-    for (key, before) in &base_keys {
+    for (key, before) in base_keys {
         let now = keys.get(key);
         if let Some(now) = now.filter(|now| now.place != before.place) {
             outcome
@@ -677,7 +710,6 @@ fn compare_base(
             outcome.newly_quarantined.push(format!("{key} (#{issue})"));
         }
     }
-    base_keys
 }
 
 /// One line per crate: its entries of the run's target and feature set,
@@ -742,18 +774,6 @@ fn update(current: &Files, run: &Run) -> Vec<(String, String)> {
 
 const CHECK: &str = "inventory";
 
-/// Keeps a found violation or a self-test failure as it is (exit status 1)
-/// and turns every other error into "could not run" (exit status 2).
-fn could_not_run(error: Error) -> Error {
-    match error {
-        Error::Rules { .. } | Error::SelfTest { .. } | Error::CouldNotRun { .. } => error,
-        other => Error::CouldNotRun {
-            check: CHECK,
-            reason: other.to_string(),
-        },
-    }
-}
-
 /// Violations fail (exit status 1); a run that compared no entry verified
 /// nothing (exit status 2).
 ///
@@ -765,12 +785,12 @@ fn verdict(outcome: &Outcome) -> Result<(), Error> {
         return Err(Error::rules(CHECK, &outcome.violations));
     }
     if outcome.compared == 0 {
-        return Err(Error::CouldNotRun {
-            check: CHECK,
-            reason:
-                "no inventory entry of this run's target and feature set at tier=pull-request venue=hosted was compared"
-                    .to_owned(),
-        });
+        return Err(Error::unverified(
+            CHECK,
+            &[
+                "no inventory entry of this run's target and feature set at tier=pull-request venue=hosted was compared",
+            ],
+        ));
     }
     Ok(())
 }
@@ -813,14 +833,14 @@ fn report(base: &str, run: &Run, outcome: &Outcome, output: &mut impl Write) -> 
 /// Refuses a run on a target the inventory keeps no entries for.
 fn check_target(run: &Run) -> Result<(), Error> {
     if !TARGETS.contains(&run.target.as_str()) {
-        return Err(Error::CouldNotRun {
-            check: CHECK,
-            reason: format!(
+        return Err(Error::unverified(
+            CHECK,
+            &[format!(
                 "the inventory keeps no entries for target {}; its targets are {}",
                 run.target,
                 TARGETS.join(", ")
-            ),
-        });
+            )],
+        ));
     }
     Ok(())
 }
@@ -855,19 +875,10 @@ fn check_against(
 /// Returns the violations (exit status 1), or why it could not run (exit
 /// status 2).
 pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
-    run_mode(mode, output).map_err(could_not_run)
-}
-
-fn run_mode(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
-    let workspace = metadata::load(None, &[])?;
-    let root = &workspace.root;
-    let cargo = source::Cargo::Repository(root);
-    match mode {
-        Mode::SelfTest => fixture::with_fresh_dir(&workspace.target_dir, CHECK, |dir| {
-            self_test::run(dir, output)
-        }),
+    repository::with_scratch(CHECK, |root, scratch| match mode {
+        Mode::SelfTest => self_test::run(scratch, output),
         Mode::Update => {
-            let run = source::list(&cargo)?;
+            let run = source::list(&source::Cargo::Repository(root))?;
             check_target(&run)?;
             let dir = root.join(DIR);
             let changed = update(&source::read_files(&dir)?, &run);
@@ -890,11 +901,10 @@ fn run_mode(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
                 Some(base) => base.clone(),
                 None => source::default_base(root)?,
             };
-            let run = source::run(&cargo)?;
-            let outcome = fixture::with_fresh_dir(&workspace.target_dir, CHECK, |scratch| {
-                check_against(root, scratch, &base, &run, output)
-            })?;
+            let run = source::run(&source::Cargo::Repository(root))?;
+            let outcome = check_against(root, scratch, &base, &run, output)?;
             verdict(&outcome)
         }
-    }
+    })
+    .map_err(|error| error.could_not_run(CHECK))
 }

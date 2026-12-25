@@ -4,10 +4,10 @@
 //! Tests for the inventory's format, its reconciliation with a run, and the
 //! rules checked against the base revision's inventory.
 
-use super::{Files, Listed, Outcome, Run, Violation, reconcile, self_test, source, update};
+use super::{Base, Files, Listed, Outcome, Run, Violation, parse_base, self_test, source, update};
 use crate::junit::Case;
 use crate::reuse_report::commit;
-use crate::{Error, fixture};
+use crate::{Error, finding_lines, fixture};
 
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 
@@ -52,14 +52,19 @@ fn files(demo: &str, removed: Option<&str>) -> Files {
     }
 }
 
-fn violations(outcome: &Outcome) -> Vec<String> {
-    outcome.violations.iter().map(ToString::to_string).collect()
+#[track_caller]
+fn reconcile(current: &Files, base: &Files, run: &Run) -> Outcome {
+    super::reconcile(current, &parse_base(base, "base").unwrap(), run)
 }
 
+fn violations(outcome: &Outcome) -> Vec<String> {
+    finding_lines(&outcome.violations)
+}
+
+#[track_caller]
 fn assert_only(outcome: &Outcome, expect: impl Fn(&Violation) -> bool) {
-    assert!(!outcome.violations.is_empty(), "nothing found");
     assert!(
-        outcome.violations.iter().all(expect),
+        self_test::only(outcome, expect),
         "{:?}",
         violations(outcome)
     );
@@ -211,7 +216,7 @@ fn inventory_check_fails_on_malformed_removal_record() {
         "demo c #9 merged\ndemo c #09 merged  again",
     ] {
         let current = files("demo a\ndemo b\n", Some(&format!("{line}\n")));
-        let outcome = reconcile(&current, &current, &ordinary_run());
+        let outcome = reconcile(&current, &files("demo a\ndemo b\n", None), &ordinary_run());
         assert_only(
             &outcome,
             |found| matches!(found, Violation::Format { file, .. } if file == "removed.txt"),
@@ -270,7 +275,11 @@ fn inventory_check_fails_on_quarantine_without_issue() {
         "quarantined=#0",
     ] {
         let current = files(&format!("demo a\ndemo b\ndemo q {mark}\n"), None);
-        let outcome = reconcile(&current, &current, &quarantined_run);
+        let outcome = reconcile(
+            &current,
+            &files("demo a\ndemo b\ndemo q\n", None),
+            &quarantined_run,
+        );
         assert_only(&outcome, |found| {
             matches!(found, Violation::QuarantineWithoutIssue { .. })
         });
@@ -300,7 +309,7 @@ fn inventory_check_fails_on_listed_test_not_run() {
 
     // Listed under a feature set no job runs: refused as unknown.
     let current = files("demo a\ndemo b\ndemo::gated g features=extra\n", None);
-    let outcome = reconcile(&current, &current, &ordinary_run());
+    let outcome = reconcile(&current, &files("demo a\ndemo b\n", None), &ordinary_run());
     assert_only(&outcome, |found| matches!(found, Violation::Format { .. }));
 }
 
@@ -356,7 +365,7 @@ fn inventory_check_passes_on_marked_quarantine() {
 #[test]
 fn inventory_check_compares_nothing_on_an_empty_run() {
     let current = files("", None);
-    let outcome = reconcile(&current, &current, &run(&[], &[]));
+    let outcome = reconcile(&current, &files("demo a\n", None), &run(&[], &[]));
 
     assert_eq!(outcome.compared, 0);
 }
@@ -408,7 +417,7 @@ fn inventory_check_fails_on_malformed_lines() {
         ("demo a\ndemo b", "does not end with a newline"),
     ] {
         let current = files(text, None);
-        let outcome = reconcile(&current, &current, &ordinary_run());
+        let outcome = reconcile(&current, &files("demo a\ndemo b\n", None), &ordinary_run());
         assert!(
             outcome.violations.iter().any(
                 |found| matches!(found, Violation::Format { reason: found, .. } if found.contains(reason))
@@ -453,33 +462,24 @@ fn update_writes_a_file_for_a_new_crate_and_nothing_when_complete() {
 
 #[test]
 fn inventory_exits_2_when_it_could_not_run_and_1_on_violations() {
-    let unrun = super::could_not_run(Error::UnexpectedOutput("cargo nextest list"));
+    let unrun = Error::UnexpectedOutput("cargo nextest list").could_not_run(super::CHECK);
     assert!(matches!(
         unrun,
-        Error::CouldNotRun {
+        Error::Unverified {
             check: "inventory",
             ..
         }
     ));
     assert_eq!(unrun.exit_code(), 2);
 
-    let found = super::could_not_run(Error::Rules {
-        check: "inventory",
-        violations: vec!["x".to_owned()],
-    });
+    let found = Error::rule(super::CHECK, "x").could_not_run(super::CHECK);
     assert_eq!(found.exit_code(), 1);
 }
 
 #[test]
 fn inventory_verdict_refuses_a_run_that_compared_nothing() {
     let empty = Outcome::default();
-    assert!(matches!(
-        super::verdict(&empty),
-        Err(Error::CouldNotRun {
-            check: "inventory",
-            ..
-        })
-    ));
+    assert_unverified(super::verdict(&empty), "no inventory entry");
 
     let compared = Outcome {
         compared: 1,
@@ -573,7 +573,7 @@ fn inventory_check_fails_on_unknown_venue_tag() {
         "tier=phase-gate venue=lab",
     ] {
         let current = files(&format!("demo a\ndemo b\ndemo g {tags}\n"), None);
-        let outcome = reconcile(&current, &current, &ordinary_run());
+        let outcome = reconcile(&current, &files("demo a\ndemo b\n", None), &ordinary_run());
         assert_only(
             &outcome,
             |found| matches!(found, Violation::Format { line: 3, reason, .. } if reason.starts_with("no job runs tests at ")),
@@ -721,7 +721,7 @@ fn inventory_check_fails_on_a_quarantine_lifted_after_a_move_to_an_unchecked_pla
 /// Writes each file of `present`, a name and its text, below the inventory's
 /// directory of a new repository and reads the files back from the working
 /// tree and from a commit.
-fn read_both(test: &str, present: &[(&str, &str)]) -> (Files, Result<Files, Error>) {
+fn read_both(test: &str, present: &[(&str, &str)]) -> (Files, Result<Base, Error>) {
     let dir = fixture::test_dir(test).unwrap();
     let root = dir.join("root");
     for (path, text) in present {
@@ -754,8 +754,7 @@ fn inventory_base_holds_the_files_the_working_tree_holds() {
             .map(|(name, text)| (name.to_owned(), text.to_owned()))
     );
     assert_eq!(tree.removed.as_deref(), Some("demo c #9 merged\n"));
-    assert_eq!(base.inventories, tree.inventories);
-    assert_eq!(base.removed, tree.removed);
+    assert_eq!(base, parse_base(&tree, "tree").unwrap());
 }
 
 #[test]
@@ -774,11 +773,58 @@ fn inventory_refuses_a_base_whose_directory_holds_no_list() {
             tree.inventories.iter().all(|(_, text)| text.is_empty()),
             "{present:?}: {tree:?}"
         );
-        assert!(
-            matches!(&base, Err(Error::CouldNotRun { reason, .. }) if reason.contains(super::DIR)),
-            "{present:?}: {base:?}"
-        );
+        assert_unverified(base, "lists no test in tests/inventory");
     }
+}
+
+#[test]
+fn inventory_refuses_a_base_with_a_blank_line() {
+    let (_, base) = read_both("inventory-blank", &[("demo.txt", "\n")]);
+    assert_unverified(base, "tests/inventory/demo.txt:1:");
+}
+
+#[test]
+fn inventory_refuses_a_base_with_a_malformed_entry_among_good_ones() {
+    let (_, base) = read_both(
+        "inventory-malformed",
+        &[("demo.txt", "demo a\ndemo b bad\ndemo c\n")],
+    );
+    assert_unverified(base, "tests/inventory/demo.txt:2:");
+}
+
+#[test]
+fn inventory_refuses_a_base_with_overlapping_targets() {
+    let (_, base) = read_both(
+        "inventory-overlap",
+        &[(
+            "demo.txt",
+            "demo a\ndemo a target=x86_64-unknown-linux-gnu\n",
+        )],
+    );
+    assert_unverified(base, "tests/inventory/demo.txt:2:");
+}
+
+#[test]
+fn inventory_refuses_a_base_with_a_malformed_removal_record() {
+    let (_, base) = read_both(
+        "inventory-bad-removal",
+        &[
+            ("demo.txt", "demo a\n"),
+            ("removed.txt", "demo c #9 merged\ndemo d\n"),
+        ],
+    );
+    assert_unverified(base, "tests/inventory/removed.txt:2:");
+}
+
+#[track_caller]
+fn assert_unverified<T: std::fmt::Debug>(result: Result<T, Error>, expected: &str) {
+    let error = result.unwrap_err();
+    assert_eq!(error.exit_code(), 2);
+    assert!(
+        matches!(&error, Error::Unverified { check: "inventory", reasons }
+            if reasons.iter().any(|reason| reason.contains(expected))),
+        "{error}"
+    );
 }
 
 #[test]
@@ -798,8 +844,8 @@ fn inventory_report_must_hold_a_test_and_fit_its_limit() {
     let missing = source::read_report(&path, report.len());
 
     assert_eq!(whole.unwrap(), ordinary_run().results[..1]);
-    assert!(matches!(long, Err(Error::CouldNotRun { reason, .. }) if reason.contains("longer")));
-    assert!(matches!(empty, Err(Error::CouldNotRun { reason, .. }) if reason.contains("no test")));
+    assert_unverified(long, "longer");
+    assert_unverified(empty, "no test");
     assert!(matches!(missing, Err(Error::PathIo { .. })));
 }
 
@@ -808,10 +854,7 @@ fn inventory_refuses_a_target_it_keeps_no_entries_for() {
     let mut other = ordinary_run();
     assert!(super::check_target(&other).is_ok());
     other.target = "riscv64gc-unknown-linux-gnu".to_owned();
-    assert!(matches!(
-        super::check_target(&other),
-        Err(Error::CouldNotRun { reason, .. }) if reason.contains("riscv64gc-unknown-linux-gnu")
-    ));
+    assert_unverified(super::check_target(&other), &other.target);
 }
 
 #[test]
@@ -820,10 +863,7 @@ fn inventory_default_base_says_what_to_do_without_a_remote_main() {
     fixture::git(&dir, &["init", "-q"]).unwrap();
     let base = source::default_base(&dir);
     fixture::remove_dir(&dir).unwrap();
-    let Err(Error::CouldNotRun { reason, .. }) = base else {
-        panic!("not reported as unable to run: {base:?}");
-    };
-    assert!(reason.contains("--base <rev>"), "{reason}");
+    assert_unverified(base, "--base <rev>");
 }
 
 #[test]

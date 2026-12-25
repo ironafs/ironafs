@@ -52,6 +52,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         crate::grants::run(self_test, output)?;
         crate::length::run(self_test, output)?;
         crate::pure::run(self_test, output)?;
+        crate::retries::run(self_test, output)?;
         crate::seams::run(self_test, output)?;
         crate::os::run(self_test, output)?;
     }

@@ -160,7 +160,8 @@ impl Reader<'_> {
 
     /// The next start or end tag, skipping comments, processing instructions
     /// and, `inside` the root element, text and character data; `None` at
-    /// the end. A declaration, which nextest never writes, is refused.
+    /// the end. The XML declaration is skipped like a processing instruction.
+    /// Other `<!` declarations, such as `<!DOCTYPE ...>`, are refused.
     fn next_event(&mut self, inside: bool) -> Result<Option<Event>, ParseError> {
         const OUTSIDE: &str = "text outside the testsuites element";
         loop {

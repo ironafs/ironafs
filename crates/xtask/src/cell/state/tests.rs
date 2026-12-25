@@ -10,20 +10,28 @@ use std::path::{Path, PathBuf};
 use super::{Kind, Object, RunDir, State, Unknown, down, teardown};
 use crate::cell::Failure;
 use crate::cell::runtime::CLEAN_UP_LIMIT;
-use crate::cell::runtime::tests::{FakeRun, args, failed, ok, os};
+use crate::cell::runtime::tests::{
+    FakeRun, add_key_file, add_keys, args, failed, marked_dir, ok, os, prior_state,
+};
 use crate::files::Disk;
-use crate::files::tests::{Call, Fault, Faults};
+use crate::files::tests::{Call, Fault, Faults, entries, make_unreadable};
 
 /// A fresh target directory for one test, private to its process.
 fn target(name: &str) -> PathBuf {
     crate::fixture::test_dir(&format!("cell-state-{name}")).unwrap()
 }
 
+/// A marked run directory under `target`, with a directory for keys.
+fn keyed_dir(target: &Path) -> RunDir {
+    let dir = marked_dir(target);
+    add_keys(&dir);
+    dir
+}
+
 /// A run directory holding a key file and these recorded objects.
 fn recorded(target: &Path, objects: Vec<Object>) -> (RunDir, State) {
-    let dir = RunDir::create(target, "r1".to_owned()).unwrap();
-    fs::create_dir(dir.root.join("keys")).unwrap();
-    fs::write(dir.root.join("keys").join("rxkad.keytab"), b"key").unwrap();
+    let dir = keyed_dir(target);
+    add_key_file(&dir);
     let mut state = State::default();
     for object in objects {
         state.record(&dir, object).unwrap();
@@ -202,6 +210,32 @@ fn state_load_refuses_unknown_line() {
 }
 
 #[test]
+fn state_load_reads_a_missing_file_as_empty_and_refuses_an_unreadable_one() {
+    let target = target("state-unread");
+    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    let path = dir.root.join("state.txt");
+    assert!(!path.exists());
+    assert_eq!(
+        State::load(&dir),
+        Ok(State {
+            objects: Vec::new(),
+            staging: Disk,
+        })
+    );
+
+    let error = make_unreadable(&path);
+    assert_eq!(
+        State::load(&dir),
+        Err(Failure::Io {
+            operation: "read the cell state file",
+            path,
+            error,
+        })
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
 fn run_dir_create_existing_reports_in_use() {
     let target = target("in-use");
     let first = RunDir::create(&target, "r1".to_owned()).unwrap();
@@ -226,13 +260,35 @@ fn run_dir_create_new_skips_taken_ids() {
 }
 
 #[test]
-fn run_dir_latest_is_the_last_created() {
+fn run_dir_latest_is_the_last_marked() {
     let target = target("latest");
     assert_eq!(RunDir::latest(&target), Ok(None));
-    RunDir::create(&target, "r1".to_owned()).unwrap();
+    let first = RunDir::create(&target, "r1".to_owned()).unwrap();
+    assert_eq!(RunDir::latest(&target), Ok(None));
+    first.mark_latest().unwrap();
     let second = RunDir::create(&target, "r2".to_owned()).unwrap();
+    assert_eq!(RunDir::latest(&target), Ok(Some(first)));
+    second.mark_latest().unwrap();
 
     assert_eq!(RunDir::latest(&target), Ok(Some(second)));
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn run_dir_latest_refuses_a_marker_it_cannot_read() {
+    let target = target("latest-unread");
+    marked_dir(&target);
+    let path = target.join("xtask-cell").join("latest");
+    let error = make_unreadable(&path);
+
+    assert_eq!(
+        RunDir::latest(&target),
+        Err(Failure::Io {
+            operation: "read the latest cell run",
+            path,
+            error,
+        })
+    );
     fs::remove_dir_all(&target).unwrap();
 }
 
@@ -250,33 +306,32 @@ fn run_dir_is_private_to_its_owner() {
 }
 
 #[test]
-fn run_dir_create_ignores_another_runs_staging_file() {
+fn mark_latest_ignores_another_runs_staging_file() {
     let target = target("staging");
     // Another process's marker staged under the old fixed name.
     fs::create_dir_all(target.join("xtask-cell").join("latest.new")).unwrap();
 
     let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    dir.mark_latest().unwrap();
 
     assert_eq!(RunDir::latest(&target), Ok(Some(dir)));
-    let staged: Vec<_> = fs::read_dir(target.join("xtask-cell"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .filter(|name| name.to_string_lossy().starts_with(".ironafs-"))
-        .collect();
-    assert_eq!(staged, Vec::<std::ffi::OsString>::new());
+    let mut staged = entries(&target.join("xtask-cell"));
+    staged.retain(|name| name.starts_with(".ironafs-"));
+    assert_eq!(staged, Vec::<String>::new());
     fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]
-fn run_dir_create_removes_its_directory_when_the_marker_fails() {
+fn mark_latest_that_fails_removes_the_run_directory() {
     let target = target("marker-fails");
     // A non-empty directory where the marker goes: the rename fails.
     fs::create_dir_all(target.join("xtask-cell").join("latest").join("x")).unwrap();
 
-    let result = RunDir::create(&target, "r1".to_owned());
+    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    let result = dir.mark_latest();
 
     assert!(matches!(result, Err(Failure::Io { .. })));
-    assert!(!target.join("xtask-cell").join("r1").exists());
+    assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
 }
 
@@ -553,24 +608,9 @@ fn prior_text() -> String {
 /// A keyed run directory holding a container and a pulled base image,
 /// recorded through `faults` as its first two writes.
 fn prior_through(target: &Path, faults: &Faults) -> (RunDir, State<Faults>) {
-    let dir = RunDir::create(target, "r1".to_owned()).unwrap();
-    fs::create_dir(dir.root.join("keys")).unwrap();
-    let mut state = State::with_staging(faults.clone());
-    state
-        .record(&dir, Object::Container("c".to_owned()))
-        .unwrap();
-    state.record(&dir, Object::Pulled(BASE.to_owned())).unwrap();
+    let dir = keyed_dir(target);
+    let state = prior_state(&dir, faults, "c", BASE);
     (dir, state)
-}
-
-/// The run directory's entries, sorted.
-fn entries(dir: &RunDir) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(&dir.root)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
 }
 
 /// The planted failure of a state write, at `path`.
@@ -610,11 +650,13 @@ fn record_after_prior_records_publishes_all_of_them_before_returning() {
 
 /// Records an image after the prior records with `fault` on its write,
 /// and checks that the file, what loads from it and the record are as
-/// before. Returns the error and the staging log.
+/// before. Then does `after` with the run directory and the record, and
+/// returns the error, the staging log and the state file's path.
 #[track_caller]
 fn record_unpublished(
     name: &str,
     fault: Fault,
+    after: impl FnOnce(&RunDir, &State<Faults>),
 ) -> (Failure, Vec<crate::files::tests::Op>, PathBuf) {
     let target = target(name);
     let faults = Faults::new().fail(3, fault);
@@ -626,17 +668,18 @@ fn record_unpublished(
     assert_eq!(fs::read_to_string(dir.state_file()).unwrap(), prior_text());
     assert_eq!(State::load(&dir).unwrap(), before);
     assert_eq!(state, before);
-    assert_eq!(entries(&dir), ["keys", "state.txt"]);
+    assert_eq!(entries(&dir.root), ["keys", "state.txt"]);
     assert_eq!(faults.unused(), []);
     let failure = result.unwrap_err();
     let state_file = dir.state_file();
+    after(&dir, &state);
     fs::remove_dir_all(&target).unwrap();
     (failure, faults.log(), state_file)
 }
 
 #[test]
 fn record_create_failure_leaves_bytes_reload_and_memory_as_before() {
-    let (failure, log, _) = record_unpublished("record-create-fails", Fault::Create);
+    let (failure, log, _) = record_unpublished("record-create-fails", Fault::Create, |_, _| ());
 
     let create = log.iter().find(|op| op.write == 3).unwrap();
     assert_eq!(failure, planted_at(&create.path));
@@ -651,7 +694,7 @@ fn record_create_failure_leaves_bytes_reload_and_memory_as_before() {
 
 #[test]
 fn record_write_failure_leaves_bytes_reload_and_memory_as_before() {
-    let (failure, log, _) = record_unpublished("record-write-fails", Fault::Write);
+    let (failure, log, _) = record_unpublished("record-write-fails", Fault::Write, |_, _| ());
 
     let create = log.iter().find(|op| op.write == 3).unwrap();
     // The write's own error text is the system's, and differs by platform.
@@ -676,7 +719,8 @@ fn record_write_failure_leaves_bytes_reload_and_memory_as_before() {
 
 #[test]
 fn record_rename_failure_leaves_bytes_reload_and_memory_as_before() {
-    let (failure, log, state_file) = record_unpublished("record-rename-fails", Fault::Rename);
+    let (failure, log, state_file) =
+        record_unpublished("record-rename-fails", Fault::Rename, |_, _| ());
 
     assert_eq!(failure, planted_at(&state_file));
     assert_eq!(
@@ -716,8 +760,7 @@ fn record_makes_no_cleanup_call_after_publication_and_keeps_the_object() {
 /// Two containers recorded through `faults`, the second of which teardown
 /// fails to remove, with that failure.
 fn two_containers(target: &Path, faults: &Faults) -> (RunDir, State<Faults>, FakeRun, Failure) {
-    let dir = RunDir::create(target, "r1".to_owned()).unwrap();
-    fs::create_dir(dir.root.join("keys")).unwrap();
+    let dir = keyed_dir(target);
     let mut state = State::with_staging(faults.clone());
     for name in ["c1", "c2"] {
         state
@@ -784,7 +827,7 @@ fn teardown_rewrite_attempts_no_cleanup_after_publication() {
 
 #[test]
 fn record_with_an_unreadable_staged_file_leaves_bytes_reload_and_memory_as_before() {
-    let (failure, log, _) = record_unpublished("record-unreadable", Fault::Unreadable);
+    let (failure, log, _) = record_unpublished("record-unreadable", Fault::Unreadable, |_, _| ());
 
     let create = log.iter().find(|op| op.write == 3).unwrap();
     let Failure::Io {
@@ -808,23 +851,24 @@ fn record_with_an_unreadable_staged_file_leaves_bytes_reload_and_memory_as_befor
 
 #[test]
 fn record_write_failure_after_a_prefix_leaves_bytes_reload_memory_and_teardown_as_before() {
-    let target = target("record-partial-write");
-    let faults = Faults::new().fail(3, Fault::PartialWrite);
-    let (dir, mut state) = prior_through(&target, &faults);
-    let before = state.clone();
+    let name = "record-partial-write";
+    let (failure, log, _) = record_unpublished(name, Fault::PartialWrite, |dir, state| {
+        // Teardown removes the earlier objects alone.
+        let mut run = FakeRun::strict();
+        run.script_ok(&["remove container", "remove image"]);
+        assert_eq!(teardown(&mut run, dir, state), Ok(()));
+        assert_eq!(
+            args(&run.steps),
+            [os(&["rm", "-f", "c"]), os(&["rmi", BASE])]
+        );
+        assert!(!dir.root.exists());
+    });
 
-    let result = state.record(&dir, Object::Image("i".to_owned()));
-
-    let create = faults.log().into_iter().find(|op| op.write == 3).unwrap();
-    assert_eq!(result, Err(planted_at(&create.path)));
-    assert_eq!(fs::read_to_string(dir.state_file()).unwrap(), prior_text());
-    assert_eq!(State::load(&dir).unwrap(), before);
-    assert_eq!(state, before);
+    let create = log.iter().find(|op| op.write == 3).unwrap();
+    assert_eq!(failure, planted_at(&create.path));
     // The partly written staged file was removed.
     assert_eq!(
-        faults
-            .log()
-            .iter()
+        log.iter()
             .filter(|op| op.write == 3)
             .map(|op| (op.call, op.path.clone(), op.done))
             .collect::<Vec<_>>(),
@@ -833,15 +877,4 @@ fn record_write_failure_after_a_prefix_leaves_bytes_reload_memory_and_teardown_a
             (Call::Remove, create.path.clone(), true)
         ]
     );
-    assert_eq!(entries(&dir), ["keys", "state.txt"]);
-    // Teardown removes the earlier objects alone.
-    let mut run = FakeRun::strict();
-    run.script_ok(&["remove container", "remove image"]);
-    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
-    assert_eq!(
-        args(&run.steps),
-        [os(&["rm", "-f", "c"]), os(&["rmi", BASE])]
-    );
-    assert!(!dir.root.exists());
-    fs::remove_dir_all(&target).unwrap();
 }

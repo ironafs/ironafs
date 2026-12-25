@@ -10,7 +10,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::{Disk, Staging, publish_staged, remove_dir, replace_staged, staged_path, write_staged};
+use super::{
+    Disk, Staging, publish_staged, read_if_exists, remove_dir, replace_staged, staged_path,
+    write_staged,
+};
 
 /// Which step of a staged write [`Faults`] fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +213,13 @@ pub(crate) fn entries(dir: &Path) -> Vec<String> {
     names
 }
 
+/// Makes the file at `path` one that is there but cannot be read as text,
+/// and returns the system's words for that.
+pub(crate) fn make_unreadable(path: &Path) -> String {
+    fs::write(path, [0xff]).unwrap();
+    fs::read_to_string(path).unwrap_err().to_string()
+}
+
 /// Describes a staging failure by its operation and kind.
 fn describe() -> impl Fn(&'static str, &Path, io::Error) -> String {
     |operation, _, error| format!("{operation}: {}", error.kind())
@@ -231,6 +241,20 @@ fn remove_dir_removes_contents() {
 
     assert_eq!(remove_dir(&dir, |error| error.kind()), Ok(()));
     assert!(!dir.exists());
+}
+
+#[test]
+fn read_if_exists_missing_is_none_and_any_other_failure_an_error() {
+    let dir = fresh("read-if-exists");
+    let path = dir.join("file");
+    let read = || read_if_exists(&path, |error| error.kind());
+
+    assert_eq!(read(), Ok(None));
+    fs::write(&path, "text\n").unwrap();
+    assert_eq!(read(), Ok(Some("text\n".to_owned())));
+    make_unreadable(&path);
+    assert_eq!(read(), Err(io::ErrorKind::InvalidData));
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

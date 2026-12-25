@@ -384,6 +384,18 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     fs::write(path, contents).map_err(Error::path_io("write fixture file", path))
 }
 
+/// Makes a planted script runnable.
+///
+/// # Errors
+///
+/// Returns an error naming the path if its mode cannot be set.
+#[cfg(unix)]
+pub(crate) fn executable(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .map_err(Error::path_io("make runnable", path))
+}
+
 /// A fresh, empty directory for one check's self-test fixtures, private to
 /// this process.
 ///
@@ -430,6 +442,25 @@ pub(crate) fn test_dir(test: &str) -> Result<PathBuf, Error> {
     // A plain create: a directory that reappeared is an error, not reused.
     fs::create_dir(&dir).map_err(Error::path_io("create fixture directory", &dir))?;
     Ok(dir)
+}
+
+/// Runs the unit test at the path `test` again, alone, in a process of its
+/// own that `prepare` sets up, requires that one test to pass there, and
+/// returns the process's output.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn rerun_test(
+    test: &str,
+    prepare: impl FnOnce(&mut crate::Command),
+) -> std::process::Output {
+    let mut child = crate::Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", test]);
+    prepare(&mut child);
+    let ran = child.output().unwrap();
+    let shown = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{shown}");
+    assert!(shown.contains("1 passed"), "{shown}");
+    ran
 }
 
 /// The directory holding `executable`. Cargo writes a test executable

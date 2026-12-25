@@ -73,6 +73,7 @@ name = "ironafs-test-support"
 version = "0.0.0"
 dependencies = [
  "ironafs-time",
+ "ironafs-vfs",
 ]
 
 [[package]]
@@ -84,6 +85,7 @@ name = "ironafs-vfs"
 version = "0.0.0"
 dependencies = [
  "ironafs-test-support",
+ "ironafs-time",
 ]
 
 [[package]]

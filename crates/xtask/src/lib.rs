@@ -21,8 +21,10 @@ mod junit;
 mod length;
 mod metadata;
 mod os;
+mod prepush;
 mod pure;
 mod repository;
+mod retries;
 mod reuse_report;
 mod rust_source;
 mod seams;
@@ -40,10 +42,10 @@ use std::process::ExitStatus;
 mod tests;
 
 /// The subprocess builder for repository automation: xtask runs cargo,
-/// git, rustup and the checks' tools. Coding standards rule 7 bans
-/// `std::process::Command` everywhere, since a subprocess can read the
-/// host's clock or randomness; xtask is never shipped, so it is exempt by
-/// this one alias, and every other ban still applies to it.
+/// git, rustup, and the checks' and the cell's tools. Coding standards rule
+/// 7 bans `std::process::Command` everywhere, since a subprocess can read
+/// the host's clock or randomness; xtask is never shipped, so it is exempt
+/// by this one alias, and every other ban still applies to it.
 #[expect(
     clippy::disallowed_types,
     reason = "rule 7: xtask is repository automation, never shipped; it runs tools as \
@@ -77,10 +79,10 @@ enum Error {
         check: &'static str,
         violations: Vec<String>,
     },
-    /// A check could not run, so it verified nothing (exit status 2).
-    CouldNotRun {
+    /// A check could not run and so verified nothing, for these reasons.
+    Unverified {
         check: &'static str,
-        reason: String,
+        reasons: Vec<String>,
     },
     /// A self-test case did not end as planted.
     SelfTest {
@@ -114,6 +116,22 @@ impl Error {
         Self::Rules {
             check,
             violations: finding_lines(violations),
+        }
+    }
+
+    fn unverified<T: fmt::Display>(check: &'static str, reasons: &[T]) -> Self {
+        Self::Unverified {
+            check,
+            reasons: finding_lines(reasons),
+        }
+    }
+
+    /// Keep a check's findings or self-test failure and report any other
+    /// error as a reason the check verified nothing.
+    fn could_not_run(self, check: &'static str) -> Self {
+        match self {
+            Self::Rules { .. } | Self::SelfTest { .. } | Self::Unverified { .. } => self,
+            other => Self::unverified(check, &[other]),
         }
     }
 
@@ -151,7 +169,7 @@ impl Error {
 
     fn exit_code(&self) -> i32 {
         match self {
-            Self::Usage(_) | Self::CouldNotRun { .. } => 2,
+            Self::Usage(_) | Self::Unverified { .. } => 2,
             Self::Failed { status, .. } => {
                 #[cfg(unix)]
                 {
@@ -195,23 +213,23 @@ impl fmt::Display for Error {
             Self::Cell(failure) => write!(formatter, "cell: {failure}"),
             Self::Rules { check, violations } => {
                 write!(formatter, "{check} found {} violations:", violations.len())?;
-                violations
-                    .iter()
-                    .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+                cell::write_each(formatter, violations)
             }
-            Self::CouldNotRun { check, reason } => write!(
-                formatter,
-                "{check} could not run, so it verified nothing: {reason}"
-            ),
+            Self::Unverified { check, reasons } => {
+                write!(
+                    formatter,
+                    "{check} verified nothing, for {} reasons:",
+                    reasons.len()
+                )?;
+                cell::write_each(formatter, reasons)
+            }
             Self::SelfTest { check, case, found } => {
                 write!(
                     formatter,
                     "{check} --self-test: case \"{case}\" did not end as planted; found {}:",
                     found.len()
                 )?;
-                found
-                    .iter()
-                    .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+                cell::write_each(formatter, found)
             }
         }
     }
@@ -238,6 +256,7 @@ fn run_task(
         args::Task::CheckGrants { self_test } => grants::run(self_test, output),
         args::Task::CheckLength { self_test } => length::run(self_test, output),
         args::Task::CheckPure { self_test } => pure::run(self_test, output),
+        args::Task::CheckRetries { self_test } => retries::run(self_test, output),
         args::Task::CheckOs { self_test } => os::run(self_test, output),
         args::Task::CheckAbi {
             self_test,
@@ -249,6 +268,7 @@ fn run_task(
         args::Task::Inventory(mode) => inventory::run(&mode, output),
         args::Task::InstallHook { force } => hooks::install(force, output),
         args::Task::UninstallHook => hooks::uninstall(),
+        args::Task::PrePush => prepush::run(&mut io::stdin().lock(), output),
         args::Task::Trailers(mode) => trailers::run(mode, output),
         args::Task::Cell(command) => cell::run(command, output),
     }

@@ -71,7 +71,7 @@ struct Case {
 }
 
 /// Whether the check found something, and nothing but what `expect` names.
-fn only(outcome: &Outcome, expect: impl Fn(&Violation) -> bool) -> bool {
+pub(super) fn only(outcome: &Outcome, expect: impl Fn(&Violation) -> bool) -> bool {
     !outcome.violations.is_empty() && outcome.violations.iter().all(expect)
 }
 
@@ -320,7 +320,8 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     }
     // A base with no inventory: a removal could not be seen.
     match check_case(root, &scratch, &run, (&[], &[]), (CLEAN, &[])) {
-        Err(Error::CouldNotRun { reason, .. }) if reason.contains(DIR) => {}
+        Err(Error::Unverified { reasons, .. })
+            if reasons.iter().any(|reason| reason.contains(DIR)) => {}
         other => {
             return Err(Error::self_test(
                 CHECK,
@@ -336,7 +337,7 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     empty.listed.retain(|test| test.name == "tests::guest");
     empty.results.clear();
     let outcome = check_case(root, &scratch, &empty, elsewhere, elsewhere)?;
-    if !matches!(verdict(&outcome), Err(Error::CouldNotRun { .. })) {
+    if !matches!(verdict(&outcome), Err(Error::Unverified { .. })) {
         return Err(Error::self_test(
             CHECK,
             "a run that compared no test",
