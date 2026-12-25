@@ -3,7 +3,7 @@
 
 # Volume location and file-service reads, and operation grants
 
-Status: draft (2026-12-22). Raised in issue #65.
+Status: draft (2026-12-24). Raised in issue #65.
 
 Kind: protocol, with one behaviour part (5.7, the operation grants).
 Class: S. A hostile or broken volume location server or fileserver
@@ -16,14 +16,17 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (V1, D1 and so
 on) are in section 12.
 
-**The observations in 12.1 cover site flags and UUID octets in one lab.**
-No admissible document gives the argument and result layouts of the
-AFS-3 volume location and file-service procedures (section 12, "What was
-not used"). Those layouts remain MISSING or UNVERIFIED. Nothing is coded
-from them until the capture-backed revision (section 13, Q1). This draft
-sets out which procedures M2a uses, their roles, the caps, the hostile-input
-rule for every field, the fallback catalogue, the error mapping and the
-grant rule.
+**The observations in 12.1 come from one lab.** They cover site flags
+and UUID octets (B1), and what released servers accepted and sent in
+five recorded runs of a lab prototype (B2, B3). No admissible document
+gives the argument and result layouts of the AFS-3 volume location and
+file-service procedures (section 12, "What was not used"). Those layouts
+remain MISSING or UNVERIFIED but for what section 5 marks OBSERVED.
+Nothing is coded from any of them, the OBSERVED ones included, until the
+capture-backed revision (section 13, Q1). This draft sets out which
+procedures M2a uses, their roles, the caps, the hostile-input rule for
+every field, the fallback catalogue, the error mapping and the grant
+rule.
 
 ## 1. What this implements
 
@@ -297,7 +300,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
 
 1. **A request** is the procedure number as a 32-bit integer, then the
    procedure's arguments, XDR-encoded, carried as the Rx call's request
-   bytes `[X1 "RPC Layer": UNVERIFIED]`. Whether the number is signed or
+   bytes `[X1 "RPC Layer": UNVERIFIED]`. Requests under four procedure
+   numbers were served, and 12.1 lists the argument bytes that the
+   recordings show `[B2, B3: OBSERVED (12.1)]`. The framing of all other
+   arguments is UNVERIFIED (Q1). Whether the number is signed or
    unsigned on the wire does not matter for the values used here, which
    are all below 2³¹ (5.1.2).
 2. **A reply** is the procedure's results, XDR-encoded, carried as the Rx
@@ -314,34 +320,43 @@ Section 9 shows where each is kept and which test fails if it is broken.
 4. **A data fetch** returns, after any fixed results, a length, then that
    many bytes of file data, then the rest of the results: X1 names this
    as one convention for streaming calls `[X1 "RPC Layer": UNVERIFIED]`.
-   For the two fetch procedures here, the width of the length word (32 or
-   64 bits), whether the data bytes are padded to a unit, and which
-   results come before and after the data are MISSING (section 13, Q3).
+   In the recorded reads a reply to `fs.fetch_data64` held a zero
+   word, a count, that many data bytes and 120 further bytes, for 40
+   bytes of a file and 2,048 bytes of a directory
+   `[B2, B3: OBSERVED (12.1)]`. Whether the zero word is the upper half
+   of a 64-bit length, whether the data bytes are padded to a unit, and
+   what the further bytes hold are MISSING, as is everything about
+   `fs.fetch_data` (section 13, Q3).
 5. **Services.** The file service is Rx service 1 at UDP port 7000; the
    VL service is Rx service 52 at UDP port 7003 `[V1 rxservice.txt:
-   UNVERIFIED]` `[DES-011]`. The service id cannot change on a connection
-   after its first call `[X1 "Rx Connections": UNVERIFIED]`; IronAFS opens
-   one connection per service ([rx.md](rx.md), 5.6).
+   UNVERIFIED]` `[DES-011]`. Calls to both were served at those ports
+   under those service ids `[B2, B3: OBSERVED (12.1)]` (the file
+   service's id: program); a stock client's calls carried the same two
+   ids ([rx.md](rx.md), 12.1, SA18). The service id cannot change on a
+   connection after its first call `[X1 "Rx Connections": UNVERIFIED]`;
+   IronAFS opens one connection per service ([rx.md](rx.md), 5.6).
 
 #### 5.1.2 The procedures M2a uses
 
 Numbers are from the registry's procedure-number tables. The registry is
 registered (row E7) but no passage of it is allowlisted yet (section 13,
-Q2), so every number is UNVERIFIED until a capture shows it. None is
-taken from an interface definition or a generated definition (ADR 0004,
-N31, point 2). The "Registry source" column is the registry's own note of
-where each number came from.
+Q2), so a number is UNVERIFIED until a capture shows it. The recordings
+of the prototype's runs show a server answering a request under each of
+132, 65537, 527 and 533 `[B2, B3: OBSERVED (12.1)]`. None is taken from
+an interface definition or a generated definition (ADR 0004, N31, point
+2). The "Registry source" column is the registry's own note of where
+each number came from.
 
 | IronAFS name | Registry name | Service | Number | Registry source | Purpose in M2a | Label |
 |---|---|---|---|---|---|---|
-| `vl.get_entry_by_name` | GetEntryByNameU | VL | 527 | IBM AFS 3.4 | the VL entry for a volume name (#80 picks the name) | `[V1 rx/VL.txt: UNVERIFIED]` |
+| `vl.get_entry_by_name` | GetEntryByNameU | VL | 527 | IBM AFS 3.4 | the VL entry for a volume name (#80 picks the name) | `[V1 rx/VL.txt: UNVERIFIED]` `[B3: OBSERVED (12.1)]` |
 | `vl.get_entry_by_id` | getEntryByIDU | VL | 526 | IBM AFS 3.4 | the VL entry for a volume id and version (read/write, read-only or backup) | `[V1 rx/VL.txt: UNVERIFIED]` |
-| `vl.get_addrs` | GetAddrsU | VL | 533 | IBM AFS 3.4 | the addresses of a server named in an entry by identity rather than address (5.1.4, point 3) | `[V1 rx/VL.txt: UNVERIFIED]` |
-| `fs.fetch_status` | FetchStatus | file | 132 | IBM AFS 3.0 | one file's status record, callback promise and volume sync record | `[V1 rx/RXAFS.txt: UNVERIFIED]` |
+| `vl.get_addrs` | GetAddrsU | VL | 533 | IBM AFS 3.4 | the addresses of a server named in an entry by identity rather than address (5.1.4, point 3) | `[V1 rx/VL.txt: UNVERIFIED]` `[B3: OBSERVED (12.1)]` |
+| `fs.fetch_status` | FetchStatus | file | 132 | IBM AFS 3.0 | one file's status record, callback promise and volume sync record | `[V1 rx/RXAFS.txt: UNVERIFIED]` `[B2, B3: OBSERVED (12.1)]` |
 | `fs.bulk_status` | BulkStatus | file | 155 | IBM AFS 3.0 | the status records of several files in one volume | `[V1 rx/RXAFS.txt: UNVERIFIED]` |
 | `fs.inline_bulk_status` | InlineBulkStatus | file | 65536 | a registration request (`shadow (#600)`) | as `fs.bulk_status`, preferred (5.8, F2) | `[V1 rx/RXAFS.txt: UNVERIFIED]` `[DES-076]` |
 | `fs.fetch_data` | FetchData | file | 130 | IBM AFS 3.0 | a byte range of a file, directory or symbolic link, 32-bit offsets | `[V1 rx/RXAFS.txt: UNVERIFIED]` |
-| `fs.fetch_data64` | FetchData64 | file | 65537 | a registration request (`reuter (#720)`) | as `fs.fetch_data`, 64-bit offsets, preferred (5.8, F1) | `[V1 rx/RXAFS.txt: UNVERIFIED]` `[V2 §4: UNVERIFIED]` |
+| `fs.fetch_data64` | FetchData64 | file | 65537 | a registration request (`reuter (#720)`) | as `fs.fetch_data`, 64-bit offsets, preferred (5.8, F1) | `[V1 rx/RXAFS.txt: UNVERIFIED]` `[V2 §4: UNVERIFIED]` `[B2, B3: OBSERVED (12.1)]` |
 | `fs.get_volume_status` | GetVolumeStatus | file | 149 | IBM AFS 3.0 | a volume's quota and usage, for the operating system's file-system statistics | `[V1 rx/RXAFS.txt: UNVERIFIED]` |
 
 `[OWN]` The registry's names are used only to identify the procedure;
@@ -372,8 +387,14 @@ removed, and its use is redesigned, before any codec merges.
 
 1. **File id.** A volume id, a vnode number and a uniquifier, decoded
    into three distinct unsigned 32-bit types `[ADR 0004 N38.2: Firm]`.
-   That each is one 32-bit XDR word, and their order, are MISSING (Q1);
-   the signedness is IronAFS's reading and stays UNVERIFIED until a
+   A file service served requests that carried a file id as three
+   32-bit words with the volume id first `[B2: OBSERVED (12.1)]`. In
+   the reads by name the second and third words were the two
+   identifier words of the name's directory entry, in the entry's
+   order `[B3: OBSERVED (12.1)]`. Which of the two is the vnode rests
+   on the directory format's lead alone
+   ([directory-format.md](directory-format.md), 5.1, point 8).
+   The signedness is IronAFS's reading and stays UNVERIFIED until a
    capture with values of 2³¹ and above (Q6).
 2. **Status record.** The fields IronAFS uses, by role. That the record
    carries each of them is UNVERIFIED (Q1); that it is of fixed size is
@@ -446,16 +467,19 @@ removed, and its use is redesigned, before any codec merges.
      word from 0 to 255. Use zero extension because it is the only
      client form observed. V4 describes sign extension. Q8 settles
      the choice. Never copy the reply words into the request.
-     Whether a VL server accepts this form in this call is UNVERIFIED
-     (Q8).
+     A VL server served one such request `[B3: OBSERVED (12.1)]`.
+     Whether any of its octets was 128 or more, where the two forms
+     differ, is MISSING, so whether a VL server accepts this form for
+     such an octet is UNVERIFIED (Q8).
    - In a reply, accept only sign extension. Check each signed word
      is in −128 to 127 before taking its value modulo 256. This keeps
      the clock-sequence fields to one octet each (Q8).
 
    In both directions each 16-bit time field is at most 65 535.
    Compare UUIDs by the 16 octets they denote, never by the eleven words.
-7. **Server address.** An IPv4 address, four octets `[DES-058]`. Its
-   byte order within its XDR word is MISSING (Q1).
+7. **Server address.** An IPv4 address, four octets `[DES-058]`. One
+   address arrived as one word, most significant octet first
+   `[B3: OBSERVED (12.1)]`.
 
 #### 5.1.4 Arguments and results, per procedure
 
@@ -467,7 +491,10 @@ order within each message is MISSING (Q1). Caps are in 5.2.
    - Arguments: the volume name, as bytes. IronAFS sends only names it
      has validated: 1 to `vl.name_max` bytes, none NUL or `/` `[OWN]`;
      whether the name travels as an XDR string or a fixed-size field is
-     MISSING (Q1).
+     MISSING (Q1). One request that carried an 8-byte name as a length
+     and then the bytes was answered `[B3: OBSERVED (12.1)]`; that it
+     had this form rests on the program alone, the server's release is
+     MISSING, and padding was not exercised.
    - Results: one VL entry (5.1.3, point 5).
    - Needs no grant: the location of a volume is not data (C22 binds
      reads of cached data). The answer is a hint over the null class
@@ -1363,6 +1390,8 @@ This specification's own choices are reopened if:
 | V7 | DOCUMENTATION | OpenAFS reference pages `vos_examine(1)` ("OUTPUT") and `vos_create(1)` (the name length), register of editions row E10. A lead only | 5.1.3, 5.1.4, 5.2, 5.4 |
 | V8 | DOCUMENTATION | OpenAFS Administration Guide, "How AFS Interprets the UNIX Mode Bits" (HDRWQ580) and "About Volumes" (HDRWQ177), register of editions row E11. A lead only | 5.7 |
 | B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, VL rows and “Limits” | 5.1.3, 5.4, 12.1, 12.2, 13 |
+| B2 | OBSERVED | The same record, “Runs”, “How it was checked”, “What the runs say about the specifications” and “Limits”: two recorded reads by identifier | 5.1, 12.1, 12.2, 13 |
+| B3 | OBSERVED | [Second lab session](../reviews/2026-12-23-462-second-read.md), 2026-12-23, the same sections: three recorded runs, each a read by identifier and a read by name | 5.1, 12.1, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
@@ -1399,11 +1428,67 @@ zero-extended the eight UUID octets and the servers sign-extended them
 form in `vl.get_addrs` is UNVERIFIED.
 
 The offline test took its expected flags from the same recordings.
-The EXECUTED file reads of 2026-12-22 used one server release and did
-not exercise VL. The flag meanings and server acceptance of a
-zero-extended UUID in `vl.get_addrs` remain UNVERIFIED. B1 gives no
+The EXECUTED file reads of 2026-12-22 (B2) used one server release and
+did not exercise VL; those of the night after (B3) did. The flag
+meanings, and a server's acceptance in `vl.get_addrs` of a
+zero-extended octet of 128 or more, remain UNVERIFIED. B1 gives no
 verified release number, client system or capture tool for the earlier
-readings. The stage C fixtures are MISSING (Q1, Q8).
+readings. The stage C fixtures are MISSING (Q1, Q8). So B1 is no fixture
+under README, rule 14, and nothing is coded from it.
+
+**B2 and B3 (EXECUTED).** On 2026-12-22 and in the night after it, a
+program that is never shipped and never merges read one known 40-byte
+file from released servers in the same lab: by its identifier in two
+recorded runs (B2), and by its identifier and by a volume name and a
+file name in three more (B3). Every run started from freshly reset
+machines. The servers were released software run as a black box. The
+sender was IronAFS's own, so only what a server accepted or sent is an
+observation here, and that a program decoded a reply states no layout.
+A separate checker compared each recording with the program's log, and
+no model read a recording. "(program)" marks what rests on the
+program's own checks alone.
+
+Their limits are the two records' own. The records mark the release and
+the tools MISSING. The sessions' own logs, kept in the private campaign
+record, hold most of it; INSPECTED on 2026-12-24 by fixed patterns, and
+shown by neither record. In both runs of B2 the file server called, and
+in all three of B3 both file servers, ran OpenAFS 1.8.16.1-1 (Debian
+package). In all five the capture tool was tcpdump 4.99.6 with libpcap
+1.10.6, and the client's kernel was 7.1.8+deb14-amd64. MISSING: the
+version of the client's distribution in all five, and the release of the
+volume location server in the three of B3. B3's checker had not passed
+its last review, and the maintainer ruled that its result counts. One
+file server release, one client address, no loss reported, the null
+class. While anything here is MISSING, these runs are no fixture under
+README, rule 14, and nothing is coded from a fact that rests on them.
+
+- The file service answered at UDP port 7000 under service 1
+  (the service id: program), and the VL service at port 7003 under
+  service 52.
+- Requests under 132 and 65537 were answered for a file and for a
+  directory, and requests under 527 and 533 by the VL service.
+- A file id went as three 32-bit words, the volume id first. By name,
+  the second and third words were those the checker itself found in
+  the recorded directory page for that name.
+- A status record gave the type and the length of one file and one
+  directory (program). No other field was read.
+- A data reply held a zero word, a count, the data and 120 further
+  bytes. Requests for more than the object's length returned 40 bytes
+  of the file and 2,048 bytes of the directory, with matching counts.
+- One 8-byte volume name, sent as a length and then the bytes, was
+  answered with that volume's entry (the name: program).
+- In the entry, the site count, the server identity, the flags and
+  the read-only id were where the program expects them. No record
+  states those positions.
+- A `vl.get_addrs` request with the identity's octets zero-extended
+  was answered. Whether an octet was 128 or more is not printed:
+  MISSING. The reply's own form is not shown: checker and program
+  take both.
+- One address came as one word, most significant octet first.
+
+Not exercised: the numbers 526, 155, 65536, 130 and 149; 5.4, point
+11's site rule, since the program chose a site by a rule of its own;
+padding; the width of a data reply's length.
 
 Stage C uses synthetic cell names, users, keys and data in the
 observation lab (#51). Read raw bytes first. Use a protocol analyser
@@ -1418,22 +1503,24 @@ independent source or capture that would confirm the fact, and its state.
 
 | Item | Fact | Source and register | Corroboration | Label |
 |---|---|---|---|---|
-| Framing | procedure number, then XDR arguments; XDR results | X1 "RPC Layer", E5 | stage C capture of any call (Q1) | UNVERIFIED |
+| Framing | procedure number, then XDR arguments | X1 "RPC Layer", E5; B2 and B3, 12.1 | stage C capture of any call (Q1) | OBSERVED in one lab: four numbers answered, and the argument bytes that the recordings show (12.1). The 8-byte name's form rests on the program alone. It and the rest of the framing: UNVERIFIED, under Q1. MISSING: the client's distribution version for all four, the server's release for the two of the VL service |
+| Framing | XDR results | X1 "RPC Layer", E5 | stage C capture of any call (Q1) | UNVERIFIED |
 | Framing | server errors positive, Rx errors negative | V1 errors.html, E7; `[DES-055]` | stage C error scenarios (Q10) | UNVERIFIED |
-| Services | file service 1 at 7000, VL service 52 at 7003 | V1 rxservice.txt, E7; `[DES-011]` | stage C capture | UNVERIFIED |
-| Numbers | 526, 527, 533 (VL); 130, 132, 149, 155, 65536, 65537 (file service) | V1 rx/VL.txt, rx/RXAFS.txt, E7 | stage C capture of each call; Q2 | UNVERIFIED |
+| Services | file service 1 at 7000, VL service 52 at 7003 | V1 rxservice.txt, E7; `[DES-011]`; B2 and B3, 12.1 | stage C capture (Q1) | OBSERVED in one lab (the file service's id: program). MISSING: the client's distribution version, and the VL server's release |
+| Numbers | 527, 533 (VL); 132, 65537 (file service) | V1 rx/VL.txt, rx/RXAFS.txt, E7; B2 and B3, 12.1 | stage C capture of each call (Q1); Q2 | OBSERVED in one lab. MISSING: the client's distribution version, and the VL server's release |
+| Numbers | 526 (VL); 130, 149, 155, 65536 (file service) | V1 rx/VL.txt, rx/RXAFS.txt, E7 | stage C capture of each call; Q2 | UNVERIFIED |
 | Number | −455, "unknown procedure" | V1 errors.html, E7 | a stage C call of an unassigned number (Q10) | UNVERIFIED |
 | Abort codes | every other code in 5.9 (Rx −1, −3, −5, −100; rxgen −450 to −457; volume 101 to 120; VL 363 520 to 363 552; system 1, 2, 13) | V1 errors.html and et/VL.html, E7; `[DES-055]` | stage C error scenarios (Q10) | UNVERIFIED |
 | 64-bit fetch | the 64-bit fetch exists beside the 32-bit one, with 64-bit offsets | V1 rx/RXAFS.txt, E7; V2 §4, E9 | stage C capture of both calls (Q3) | UNVERIFIED |
-| File id | three unsigned 32-bit values | D1, N38.2 (decision); layout MISSING | Q1, Q6 | MISSING |
+| File id | three unsigned 32-bit values | D1, N38.2 (decision); B2 and B3, 12.1 | Q1, Q6 | OBSERVED: three 32-bit words, the volume id first. Which of the other two is the vnode, and signedness: UNVERIFIED. MISSING: the client's distribution version |
 | Status record | every field of 5.1.3, point 2 | none admissible | Q1, Q4, Q6, Q7 | MISSING |
 | Data version | 64-bit | D1, N38.1 (decision). `[DES-057]` is cited through the claim record only: its source draft is not cited for any fact here, so it has no register row | Q4 | UNVERIFIED (wire) |
 | Callback promise, volume sync | fixed-size records | none admissible | Q1 | MISSING |
 | VL entry | the roles of 5.1.3, point 5; a 0 id means no version | V7 vos_examine(1), E10; `[ADR-008]` | Q1, Q8 | UNVERIFIED (roles); MISSING (layout) |
 | Site flags | a bit with no name on each of seven sites | B1, 12.1 | Q1, Q8 | OBSERVED (presence only). Meanings MISSING |
 | Volume name | at most 22 characters for a read/write volume | V7 vos_create(1), E10 | not load-bearing: the cap is IronAFS's own | UNVERIFIED |
-| UUID | eleven XDR integers. The client zero-extended the eight octets in an unspecified message and the servers sign-extended them | V4 §§4.1, 4.2, E8 (layout). B1, 12.1 (directions) | Q8 | OBSERVED (directions only). Layout, client form in `vl.get_addrs` and server acceptance UNVERIFIED |
-| Address | four-octet IPv4 | `[DES-058]`, through the claim record only (a mailing-list post, rule 13; not re-read for this version, so no register row) | Q1 | UNVERIFIED (wire) |
+| UUID | eleven XDR integers. The client zero-extended the eight octets in an unspecified message and the servers sign-extended them | V4 §§4.1, 4.2, E8 (layout). B1, 12.1 (directions); B3, 12.1 (one zero-extended request answered) | Q8 | OBSERVED (directions, and one answered request; the VL server's release and the client's distribution version are MISSING). Layout, the stock client's form in `vl.get_addrs` and acceptance of an octet of 128 or more UNVERIFIED |
+| Address | four-octet IPv4 | `[DES-058]`, through the claim record only (a mailing-list post, rule 13; not re-read for this version, so no register row); B3, 12.1 | Q1 | OBSERVED for one address: one word, most significant octet first. MISSING: the VL server's release and the client's distribution version |
 | Bulk calls | both exist; inline preferred; per-item checks | V1, E7; `[DES-076]`; V5, E12 | Q5 | UNVERIFIED |
 | Rights letters | the meanings of `r l i d w k a`, and `A` to `H` | V6 fs_setacl(1), E10; `[DES-052]` | Q7 | UNVERIFIED (meaning); MISSING (bits) |
 | Mode rule | owner bits only; read needs `r`, `l` and the owner read bit | V8 HDRWQ580, E11; `[ADR-017]` | Q7 | UNVERIFIED |
@@ -1468,6 +1555,10 @@ otherwise. Q1 blocks all code written from this specification.
   Every field more than one reading fits stays open. Until then no
   codec for these procedures merges, and #65 stays open (its "Order"
   paragraph). Recommendation: run it as one campaign with Q3 to Q10.
+  B1, B2 and B3 (12.1) open nothing here. No code of
+  `ironafs-proto` is written before the table of wire time fields
+  ([wire-time.md](wire-time.md)) is reviewed (ADR 0004, C6, point 3:
+  Firm).
 - **Q2. Allowlisting the registry.** The registry (E7) is a published
   list of assigned numbers, kept apart from any implementation's
   repository, and the issue's failure case names "a published source"
@@ -1560,3 +1651,4 @@ otherwise. Q1 blocks all code written from this specification.
 
 The review record is
 [2026-11-21-m2a-65-vl-fs-read](../reviews/2026-11-21-m2a-65-vl-fs-read.md).
+The prototype's reads, B2 and B3, have [their own record](../reviews/2026-12-24-55-rx-facts.md).
