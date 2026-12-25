@@ -94,7 +94,7 @@ fn temp() -> RootTemp {
 }
 
 fn replace() -> RootReplace {
-    RootReplace::new(temp(), RootRecord::GenerationEvidenceB).unwrap()
+    RootReplace::new(RootRecord::GenerationEvidenceB, [7; 16], 3)
 }
 
 #[test]
@@ -112,6 +112,34 @@ fn durable_root_replace_creates_renames_and_syncs_in_that_order() {
         ]
     );
     assert!(plan.is_at_root());
+}
+
+#[test]
+fn durable_root_remove_syncs_the_root_in_the_same_plan() {
+    let plan = Plan::durable_root_remove(temp());
+    assert_eq!(
+        plan.steps,
+        [PlanStep::RemoveRoot(temp()), PlanStep::SyncRoot]
+    );
+}
+
+#[test]
+fn durable_create_dir_syncs_the_parent_in_the_same_plan() {
+    let top = StoreDir::parse("clean").unwrap();
+    let below = StoreDir::parse("clean/0f3a").unwrap();
+    let deeper = StoreDir::parse("clean/0f3a/tmp").unwrap();
+    assert_eq!(
+        Plan::durable_create_dir(top.clone()).steps,
+        [PlanStep::CreateDir(top.clone()), PlanStep::SyncRoot]
+    );
+    assert_eq!(
+        Plan::durable_create_dir(below.clone()).steps,
+        [PlanStep::CreateDir(below.clone()), PlanStep::SyncDir(top)]
+    );
+    assert_eq!(
+        Plan::durable_create_dir(deeper.clone()).steps,
+        [PlanStep::CreateDir(deeper), PlanStep::SyncDir(below)]
+    );
 }
 
 #[test]

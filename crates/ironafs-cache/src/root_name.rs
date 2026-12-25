@@ -7,10 +7,14 @@
 //! Every record family shares the root, so its names are one closed list,
 //! kept here: each family's fixed records ([`RootRecord`]) and the one
 //! grammar of its temporaries ([`RootTemp`]). No value of these types
-//! names anything else, and none converts to a [`crate::StoreName`]. So a
-//! `Disk` call at the root reaches only an entry a family reserved, a
-//! listing shows one family's temporaries and nothing foreign, and a root
-//! record has no path below the root:
+//! names anything else, so a `_root` call reaches only an entry a family
+//! reserved. That a listing shows one family's temporaries and nothing
+//! foreign is the driver's contract ([`crate::Disk::list_root`]), not a
+//! property of a type.
+//!
+//! A root name is not a [`crate::StoreName`], so it is never a file's name
+//! below the root by mistake. Its text can still be made into one; that
+//! names another file, in a store's directory:
 //!
 //! ```compile_fail,E0308
 //! use ironafs_cache::{RootRecord, StoreDir, StorePath};
@@ -20,7 +24,8 @@
 //! ```
 //!
 //! A temporary is built from its parts, never from a literal, and a
-//! replacement only by [`RootReplace::new`], which compares the families:
+//! replacement only by [`RootReplace::new`], which takes the family from
+//! the record, so no value renames onto another family's record:
 //!
 //! ```compile_fail,E0451
 //! use ironafs_cache::{RootFamily, RootTemp};
@@ -144,7 +149,8 @@ impl RootTemp {
 
     /// The temporary named `name`, or `None` if `name` is not exactly one
     /// family's grammar: an entry that is not a temporary, whoever made
-    /// it.
+    /// it. `name` is untrusted: it is whatever the directory holds. A name
+    /// that is not UTF-8 is no temporary either.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         RootFamily::ALL.iter().find_map(|&family| {
@@ -209,11 +215,14 @@ pub struct RootReplace {
 }
 
 impl RootReplace {
-    /// The rename of `from` onto `to`, or `None` if another family owns
-    /// `to`.
+    /// The rename onto `record` of the temporary of its family that the
+    /// run with the instance id `instance` numbered `attempt`.
     #[must_use]
-    pub fn new(from: RootTemp, to: RootRecord) -> Option<Self> {
-        (from.family() == to.family()).then_some(Self { from, to })
+    pub const fn new(record: RootRecord, instance: [u8; 16], attempt: u64) -> Self {
+        Self {
+            from: RootTemp::new(record.family(), instance, attempt),
+            to: record,
+        }
     }
 
     /// The temporary renamed.

@@ -7,7 +7,7 @@
 # cargo xtask check-fuzz-manifest reads the registry, and cargo xtask fuzz
 # takes each target's limits from it. The site rows are ADR 0008's appendix.
 crate	ironafs-bans-canary	tooling	Planted calls linted by check-bans; never built into a shipped binary.
-crate	ironafs-cache	none	Holds no decoder of input from outside the process: StorePath validates names IronAFS writes in its own state directory. RootTemp::parse classifies the names of that directory's own entries.
+crate	ironafs-cache	decoders
 crate	ironafs-cli	none	Prints its version and reads no input.
 crate	ironafs-config	decoders
 crate	ironafs-crypto	none	No decoder. SHA-256 and HMAC-SHA-256 share a split property.
@@ -21,6 +21,7 @@ crate	ironafs-time	none	Clock and randomness interfaces and time types; no decod
 crate	ironafs-vfs	decoders
 crate	ironafs-xdr	decoders
 crate	xtask	tooling	Repository automation; reads only the repository, tool output and the files by which it checks its own machine.
+decoder	ironafs-cache	crates/ironafs-cache/src/root_name.rs	parse	ironafs-cache_root_temp
 decoder	ironafs-config	crates/ironafs-config/src/syntax.rs	parse	ironafs-config_syntax
 decoder	ironafs-config	crates/ironafs-config/src/cell_name.rs	new	ironafs-config_cell_name
 decoder	ironafs-config	crates/ironafs-config/src/schema/reader.rs	validate_local	ironafs-config_local
@@ -39,6 +40,7 @@ site	linux-mount	none	`linux_mount::mount` passes input strings only and checks 
 site	linux-udp6	none	Opens and configures a socket (`linux_udp6::open`, `restrict`, `bind_to`).
 site	linux-statvfs	ironafs-os_statvfs
 site	mem-wipe	none	Writes zeros locally (`mem_wipe::wipe`, `zero`).
+target	ironafs-cache_root_temp	cap	255
 target	ironafs-config_cell_name	cap	254
 target	ironafs-config_local	cap	262144	malloc_limit_mb	4	4 MiB is the next power of two above (MAX_DEPTH + 2) x MAX_FILE_BYTES = 10 x 262,144 bytes, the conservative allowance for decoded header paths of the single varying source (docs/specs/config-syntax.md 5.2).
 target	ironafs-config_policy_source	cap	262144	malloc_limit_mb	4	4 MiB is the next power of two above (MAX_DEPTH + 2) x MAX_FILE_BYTES = 10 x 262,144 bytes, the conservative allowance for decoded header paths of the single varying source (docs/specs/config-syntax.md 5.2).

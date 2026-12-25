@@ -7,3 +7,4 @@
 //! the standard library is available.
 
 mod root_name;
+mod root_name_invariants;

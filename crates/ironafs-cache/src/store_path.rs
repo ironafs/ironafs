@@ -84,6 +84,12 @@ impl StoreDir {
     pub fn names(&self) -> &[StoreName] {
         &self.0
     }
+
+    /// The directory that holds this one, or `None` if that is the root.
+    pub(crate) fn parent(&self) -> Option<Self> {
+        let (_, above) = self.0.split_last()?;
+        (!above.is_empty()).then(|| Self(above.to_vec()))
+    }
 }
 
 /// A file in the state directory: a [`StoreDir`] and a [`StoreName`].

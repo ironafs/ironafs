@@ -15,21 +15,49 @@ const COUNTING: [u8; 16] = [
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
 ];
 
+// Generate the expected list and an exhaustive match from the same rows:
+// a variant without a row does not compile.
+macro_rules! table {
+    ($rows:ident, $expected:ident: $kind:ident { $($variant:ident => $text:literal,)* }) => {
+        const $rows: &[$kind] = &[$($kind::$variant),*];
+
+        fn $expected(value: $kind) -> &'static str {
+            match value {
+                $($kind::$variant => $text,)*
+            }
+        }
+    };
+}
+
+table! {
+    FAMILIES, expected_prefix: RootFamily {
+        Generation => "cfggen-t-",
+    }
+}
+
+table! {
+    RECORDS, expected_name: RootRecord {
+        GenerationA => "cfggen-a",
+        GenerationB => "cfggen-b",
+        GenerationEvidenceA => "cfggen-e",
+        GenerationEvidenceB => "cfggen-e2",
+    }
+}
+
 #[test]
-fn record_names_are_the_reserved_ones() {
-    let names: Vec<(RootRecord, &str)> = RootRecord::ALL
-        .iter()
-        .map(|&record| (record, record.name()))
-        .collect();
-    assert_eq!(
-        names,
-        [
-            (RootRecord::GenerationA, "cfggen-a"),
-            (RootRecord::GenerationB, "cfggen-b"),
-            (RootRecord::GenerationEvidenceA, "cfggen-e"),
-            (RootRecord::GenerationEvidenceB, "cfggen-e2"),
-        ]
-    );
+fn all_families_are_listed_with_their_prefixes() {
+    assert_eq!(RootFamily::ALL, FAMILIES);
+    for &family in RootFamily::ALL {
+        assert_eq!(family.temp_prefix(), expected_prefix(family), "{family:?}");
+    }
+}
+
+#[test]
+fn all_records_are_listed_with_their_reserved_names() {
+    assert_eq!(RootRecord::ALL, RECORDS);
+    for &record in RootRecord::ALL {
+        assert_eq!(record.name(), expected_name(record), "{record:?}");
+    }
 }
 
 #[test]
@@ -144,30 +172,25 @@ fn no_family_prefix_starts_another() {
 }
 
 #[test]
-fn replace_joins_a_temporary_and_a_record_of_one_family_only() {
-    // With one family every pair is joined; a second family's rows are
-    // refused here without a change to this test.
-    for &family in RootFamily::ALL {
-        let from = RootTemp::new(family, COUNTING, 7);
-        for &to in RootRecord::ALL {
-            let replace = RootReplace::new(from, to);
-            assert_eq!(replace.is_some(), family == to.family(), "{from:?} {to:?}");
-            if let Some(replace) = replace {
-                assert_eq!(replace.temp(), from);
-                assert_eq!(replace.record(), to);
-            }
-        }
+fn replace_renames_a_temporary_of_the_records_own_family() {
+    for &record in RootRecord::ALL {
+        let replace = RootReplace::new(record, COUNTING, 7);
+        assert_eq!(replace.record(), record);
+        assert_eq!(
+            replace.temp(),
+            RootTemp::new(record.family(), COUNTING, 7),
+            "{record:?}"
+        );
     }
 }
 
 #[test]
 fn page_lists_the_family_of_its_start() {
-    let temp = RootTemp::new(RootFamily::Generation, COUNTING, 7);
-    assert_eq!(
-        RootPage::First(RootFamily::Generation).family(),
-        RootFamily::Generation
-    );
-    assert_eq!(RootPage::After(temp).family(), temp.family());
+    for &family in RootFamily::ALL {
+        let temp = RootTemp::new(family, COUNTING, 7);
+        assert_eq!(RootPage::First(family).family(), family);
+        assert_eq!(RootPage::After(temp).family(), family);
+    }
 }
 
 #[test]

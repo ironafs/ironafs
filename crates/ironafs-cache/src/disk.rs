@@ -73,7 +73,7 @@ use crate::{RootPage, RootRecord, RootReplace, RootTemp, StoreDir, StoreName, St
 #[cfg(test)]
 mod tests;
 
-/// What [`Disk::read`] returns of a file.
+/// What [`Disk::read`] and [`Disk::read_root`] return of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReadRange {
     /// The whole file, or [`DiskError::TooLarge`] and nothing if it is
@@ -153,7 +153,7 @@ pub trait Disk: Send + Sync {
     fn create(&self, path: &StorePath, bytes: &[u8], d: Durability) -> Result<(), DiskError>;
 
     /// Creates a directory exclusively. Durable only after its parent's
-    /// `sync_dir`.
+    /// `sync_dir`, or `sync_root` where the parent is the root.
     ///
     /// # Errors
     ///
@@ -187,7 +187,7 @@ pub trait Disk: Send + Sync {
     fn remove(&self, path: &StorePath) -> Result<(), DiskError>;
 
     /// Removes an empty directory. Durable only after its parent's
-    /// `sync_dir`.
+    /// `sync_dir`, or `sync_root` where the parent is the root.
     ///
     /// # Errors
     ///
@@ -257,7 +257,8 @@ pub trait Disk: Send + Sync {
     /// starts, in byte order of their names, each with its kind, read
     /// without following a link. It leaves out every other entry of the
     /// root: records, directories, other families' temporaries, and names
-    /// no family reserved.
+    /// no family reserved, whatever their bytes. Such a name never fails
+    /// the call.
     ///
     /// # Errors
     ///
@@ -279,7 +280,7 @@ pub enum DiskError {
     NotFound,
     /// The entry to create exists.
     Exists,
-    /// No space, from `create` and `create_dir` only.
+    /// No space, from `create`, `create_dir` and `create_root` only.
     NoSpace,
     /// A whole read over its maximum, or a range that overflows.
     TooLarge,
@@ -425,6 +426,11 @@ impl PlanStep {
 /// A multi-step change as pure code expresses it (5.5, point 6): `Disk`
 /// steps in order, which operation code runs one at a time and stops at
 /// the first error. A plan is data, so its crash points can be enumerated.
+///
+/// A plan that makes a durable change in the root also holds the
+/// [`PlanStep::SyncRoot`] that covers it: a later plan's sync may not
+/// cover it (5.5, point 6). The constructors here keep that rule; nothing
+/// checks it in a plan built from `steps`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Plan {
     /// The steps, in the order they run.
@@ -444,6 +450,26 @@ impl Plan {
                 PlanStep::RenameRoot(replace),
                 PlanStep::SyncRoot,
             ],
+        }
+    }
+
+    /// The durable removal of a stale temporary of the root (5.5,
+    /// point 6): the temporary removed, and the root synced.
+    #[must_use]
+    pub fn durable_root_remove(temp: RootTemp) -> Self {
+        Self {
+            steps: alloc::vec![PlanStep::RemoveRoot(temp), PlanStep::SyncRoot],
+        }
+    }
+
+    /// The durable making of a directory (5.5, point 6): the directory
+    /// created, and its parent synced, which is the root for a directory
+    /// of one component.
+    #[must_use]
+    pub fn durable_create_dir(dir: StoreDir) -> Self {
+        let sync = dir.parent().map_or(PlanStep::SyncRoot, PlanStep::SyncDir);
+        Self {
+            steps: alloc::vec![PlanStep::CreateDir(dir), sync],
         }
     }
 
