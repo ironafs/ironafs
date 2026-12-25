@@ -328,7 +328,11 @@ EXECUTED on Linux x86-64, on 2026-12-25, at `7a1c1c654efd50143e02c81f47cc571d29f
 
 EXECUTED on macOS, arm64, on 2026-12-25, at `e4aa236ee3319d4939b7909c35a5eaf5050cf2b6`: `cargo nextest run -p ironafs-fuse`, 110 passed; `cargo clippy` for the crate, no warning.
 
-NOT EXECUTED: `cargo xtask check` since fix round 10; any test on Windows; the fuzz target under its engine; `cargo deny check` (no dependency changes); anything on a FUSE mount.
+The join with `main` at `782625bd34a403af1ac2bcf26d066b629ec11c36` is `a95066dc34d529028907caec78e00559db84d44b`. It had no conflict, and it changes no definition of this change and no candidate of one, so the consistency lines stay as they were.
+
+EXECUTED on macOS, arm64, on 2026-12-25, at that join: `cargo xtask check`, exit 0, with `reuse lint` and `cargo deny check`; `cargo nextest run --workspace --retries 0 --no-tests fail`, 2809 passed and 2 skipped; `cargo xtask plant`, all 31 defects caught.
+
+NOT EXECUTED: any test on Windows; the full check on Linux since fix round 10; the fuzz target under its engine; anything on a FUSE mount.
 
 Red runs, each with one planted fault, on macOS. Those of round 2 ran on its code:
 
@@ -363,7 +367,7 @@ No existing function has a changed production caller.
 
 ## Consistency pass
 
-Commit: 3dd8af702533ed727bd754e2fe3830324c582ea2
+Commit: a95066dc34d529028907caec78e00559db84d44b
 
 - **Writer:** `gemini:gemini-4-neon-high`, with the repository, in three sessions, on all 80 definitions at `86f4735875a7ee8e01b7aecb3cf6dd5736ce517e`: PASS each. One minor finding, the comment at the head of `reply/tests.rs`; fixed (round 6, finding 4). For fix round 6, positions only were moved. The join with `main`, `74bcd97c34c0c59d61a348ad64783be8195ca4e4`, moved none.
 - Fix round 6 changed `Framed::expected` and `Framed::expected_readdir`. The same family wrote their two lines again in a new session, at `088c5ddb9ad5f54b1ce071b968f153459eb2226c`: PASS. It looked at the lines of `Expected` and `assert_expected` too, and kept them.
