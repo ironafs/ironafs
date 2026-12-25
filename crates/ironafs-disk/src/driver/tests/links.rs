@@ -181,8 +181,9 @@ fn a_directory_exchanged_for_a_link_is_not_removed() {
         fs::remove_dir(&at).unwrap();
         symlink(&target, &at).unwrap();
     });
-    // rmdir(2) refuses a link itself.
-    assert_eq!(driver.remove_dir(&dir("e")), Err(DiskError::IsLink));
+    // rmdir(2) refuses a link itself, as it does a file.
+    let op = DiskOp::RemoveDir;
+    assert_eq!(driver.remove_dir(&dir("e")), Err(DiskError::Io { op }));
     assert!(scratch.at("e").is_symlink());
 }
 
@@ -205,7 +206,14 @@ fn a_file_exchanged_for_a_directory_is_refused_as_one() {
     let read = driver.read(&file("d", "r"), WHOLE).map(|_| ());
     assert_eq!(read, Err(DiskError::IsDir));
     exchange("remove-file", "d/a");
-    assert_eq!(driver.remove(&file("d", "a")), Err(DiskError::IsDir));
+    // unlink(2): POSIX has another error for it than Linux, and that one has
+    // other causes too.
+    let refused = if cfg!(target_os = "linux") {
+        DiskError::IsDir
+    } else {
+        DiskError::Io { op: DiskOp::Remove }
+    };
+    assert_eq!(driver.remove(&file("d", "a")), Err(refused));
     // The name replaced, then the name renamed.
     exchange("rename", "d/new");
     assert_eq!(rename(&driver, "b", "new"), Err(DiskError::IsDir));

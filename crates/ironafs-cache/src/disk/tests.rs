@@ -2,14 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The `Disk` error's text is a fixed vocabulary, never a host's message
-//! (seams and scheduling specification, 5.6, point 11 (c)), and every plan
-//! at the root ends in the sync that covers it (5.5, point 6).
+//! (seams and scheduling specification, 5.6, point 11 (c)).
 
 use alloc::string::ToString;
-use alloc::vec;
 
-use super::{DiskError, DiskOp, RootPlan, RootStep};
-use crate::{RootFamily, RootRecord, RootReplace, RootTemp};
+use super::{DiskError, DiskOp};
 
 // Generate the sweep and the exhaustive match from the same rows.
 macro_rules! table {
@@ -87,30 +84,4 @@ fn disk_op_names_are_distinct() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), OPS.len());
-}
-
-#[test]
-fn durable_replace_creates_renames_and_syncs_in_that_order() {
-    let replace = RootReplace::new(RootRecord::GenerationEvidenceB, [7; 16], 3);
-    let plan = RootPlan::durable_replace(replace, vec![1, 2, 3]);
-    assert_eq!(
-        plan.steps(),
-        [
-            RootStep::Create {
-                temp: RootTemp::new(RootFamily::Generation, [7; 16], 3),
-                bytes: vec![1, 2, 3],
-            },
-            RootStep::Rename(replace),
-            RootStep::Sync,
-        ]
-    );
-}
-
-#[test]
-fn durable_remove_syncs_the_root_in_the_same_plan() {
-    let temp = RootTemp::new(RootFamily::Generation, [7; 16], 3);
-    assert_eq!(
-        RootPlan::durable_remove(temp).steps(),
-        [RootStep::Remove(temp), RootStep::Sync]
-    );
 }

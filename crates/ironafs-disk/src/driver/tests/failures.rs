@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 
 use ironafs_cache::{Disk, DiskError, DiskOp, ReadRange, Space};
 
-use super::{Recorder, Scratch, dir, file, name, put};
+use super::{Recorder, Scratch, WHOLE, dir, file, name, put};
 use crate::driver::Driver;
 use crate::host::Kind;
 
@@ -120,11 +120,72 @@ fn a_file_that_changes_during_a_read_gives_no_short_or_long_result() {
             Err(io(DiskOp::Read))
         );
     }
+    // Grown past it while it was read.
     rewrite(b"abcdef");
-    assert_eq!(
-        driver.read(&path, ReadRange::Whole { max: 4 }),
-        Err(DiskError::TooLarge)
-    );
+    let read = driver.read(&path, ReadRange::Whole { max: 3 });
+    assert_eq!(read, Err(io(DiskOp::Read)));
+}
+
+#[test]
+fn a_failed_or_short_read_leaves_nothing_of_the_file_in_memory() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    let read = |wanted: usize| {
+        let file = recorder.number_file(std::fs::File::open(scratch.at("d/a")).unwrap());
+        let mut bytes = [0xEE; 6];
+        let filled = driver.state.fill(&file, 0, &mut bytes, wanted);
+        (filled, bytes)
+    };
+    assert_eq!(read(4), (Ok(()), *b"abcd\xEE\xEE"));
+    let failed = (Err(io(DiskOp::Read)), [0; 6]);
+    assert_eq!(read(6), failed);
+    recorder.fail("read", ErrorKind::Other);
+    assert_eq!(read(4), failed);
+}
+
+#[test]
+fn an_uncertain_failure_is_never_told_by_what_the_entry_is_now() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    let runs: [(&str, DiskOp, Run<'_>); 3] = [
+        ("rename", DiskOp::Rename, &|| {
+            driver.rename(&dir("d"), &name("a"), &name("b"))
+        }),
+        ("remove-file", DiskOp::Remove, &|| {
+            driver.remove(&file("d", "a"))
+        }),
+        ("remove-dir", DiskOp::RemoveDir, &|| {
+            driver.remove_dir(&dir("d"))
+        }),
+    ];
+    for (call, op, run) in runs {
+        // The change can have been made, and the name be another's by now.
+        let at = scratch.at(if call == "remove-dir" { "d" } else { "d/a" });
+        recorder.before(call, move || {
+            std::fs::remove_dir_all(&at)
+                .or_else(|_| std::fs::remove_file(&at))
+                .unwrap();
+            std::os::unix::fs::symlink("/nowhere", &at).unwrap();
+        });
+        recorder.fail(call, ErrorKind::Other);
+        assert_eq!(run(), Err(io(op)), "{call}");
+        let last = recorder.take().pop().unwrap();
+        assert!(last.starts_with(call), "{last}");
+        // Back to a file for the next call.
+        if call != "remove-dir" {
+            std::fs::remove_file(scratch.at("d/a")).unwrap();
+            put(&driver, &file("d", "a"), b"abcd");
+        }
+    }
+}
+
+#[test]
+fn a_directory_met_by_the_removal_is_told_by_the_systems_error_alone() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    recorder.fail("remove-file", ErrorKind::IsADirectory);
+    assert_eq!(driver.remove(&file("d", "a")), Err(DiskError::IsDir));
+    assert_eq!(recorder.take().last().unwrap(), "remove-file d a");
 }
 
 #[test]
@@ -186,7 +247,7 @@ fn an_entry_gone_since_the_look_is_told_as_missing() {
     let path = file("d", "a");
     for call in ["open-dir d", "open-file"] {
         recorder.fail(call, ErrorKind::NotFound);
-        assert_eq!(driver.read(&path, super::WHOLE).map(|_| ()), missing);
+        assert_eq!(driver.read(&path, WHOLE).map(|_| ()), missing);
     }
     recorder.fail("remove-file", ErrorKind::NotFound);
     assert_eq!(driver.remove(&path), missing);

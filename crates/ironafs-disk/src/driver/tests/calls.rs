@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The exact file calls of the plans (seams and scheduling specification,
+//! The exact file calls of each multi-step change (seams and scheduling specification,
 //! 5.5, points 3 and 6). A step missing, added or on another handle changes
 //! the list.
 
@@ -14,9 +14,7 @@ use super::{Scratch, WHOLE, dir, file, name, put};
 fn durable_replace_syncs_the_file_then_renames_then_syncs_the_root() {
     let scratch = Scratch::new();
     let (_driver, mut root, recorder) = scratch.recorded_root();
-    root.create_root(temp(), b"record").unwrap();
-    root.rename_root(replace()).unwrap();
-    root.sync_root().unwrap();
+    root.replace_root(replace(), b"record").unwrap();
     assert_eq!(
         recorder.take(),
         [
@@ -37,10 +35,8 @@ fn durable_replace_syncs_the_file_then_renames_then_syncs_the_root() {
 fn durable_removal_removes_then_syncs_the_root() {
     let scratch = Scratch::new();
     let (_driver, mut root, recorder) = scratch.recorded_root();
-    root.create_root(temp(), b"x").unwrap();
-    recorder.take();
+    std::fs::write(scratch.root().join(TEMP), b"x").unwrap();
     root.remove_root(temp()).unwrap();
-    root.sync_root().unwrap();
     assert_eq!(
         recorder.take(),
         [
@@ -100,9 +96,8 @@ fn every_call_closes_what_it_opened() {
     only_root("remove");
     driver.remove_dir(&dir("d/e")).unwrap();
     only_root("remove_dir");
-    root.create_root(temp(), b"x").unwrap();
-    root.rename_root(replace()).unwrap();
-    root.sync_root().unwrap();
+    root.replace_root(replace(), b"x").unwrap();
+    root.make_clean().unwrap();
     driver
         .read_root(RootRecord::GenerationA, ReadRange::Whole { max: 1 })
         .unwrap();

@@ -559,21 +559,20 @@ The index cannot recreate any generation.
 1. **G16.** One operation owner serialises recovery, repair, admission,
    loss, change and reset across the whole table. Keep readers behind
    the affected gate. No core lock spans a `Disk` call. The root's
-   writer [D §5.5.6] holds the one `RootWriter` and runs every plan at
+   writer [D §5.5.6] holds the one `RootWriter` and makes every change of
    the root one at a time across families, and this owner hands it each
    `W(X)`. A failed root sync leaves every
-   uncovered change uncertain, including earlier plans' changes. Use
-   only the following pure `RootPlan` for each replacement `W(X)`, which
-   `RootPlan::durable_replace` builds, executed
-   in order by operation code. [I07, D §5.5.3–7, OWN]
+   uncovered change uncertain, including earlier calls' changes. Each
+   replacement `W(X)` is one call of `replace_root`, which takes these
+   steps in order and stops at its first error. [I07, D §5.5.3–7, OWN]
 
-   | Step | Call and postcondition |
+   | Step | Postcondition |
    |---|---|
-   | W1 | With a fresh `RootTemp` per attempt, `create_root(tmp, bytes)` exclusively writes a new daemon-only file and syncs the writing handle. A short or failed write or failed sync never proceeds. |
-   | W2 | `rename_root` of the `RootReplace` built from the record X and `tmp`'s instance id and attempt replaces the binding in the root. |
-   | W3 | `sync_root()` on the held root handle must succeed before the next replacement. |
+   | W1 | With a fresh `RootTemp` per attempt, a new daemon-only file is created exclusively, written, and synced on the writing handle. A short or failed write or failed sync never proceeds. |
+   | W2 | The rename of the `RootReplace` built from the record X, the instance id and the attempt replaces the binding in the root. |
+   | W3 | The sync of the held root handle must succeed before the next replacement. |
 
-   Stop the plan on any error. A failed rename may have applied.
+   Stop on any error. A failed rename may have applied.
    Never retry a sync as proof. Ignore temporary files as evidence.
    Before preflight obtain the daemon's startup instance id [L].
    Use one checked u64 starting at 1 for that run, shared by all G16 calls.
@@ -592,7 +591,7 @@ The index cannot recreate any generation.
    Never follow a link.
    Subject to G02 at bootstrap or G18 on open, sweep only regular
    matches in a second paged pass under the writer, each by
-   `remove_root` then `sync_root`. A failed cleanup stops the plan. A removed name
+   `remove_root`, which syncs the root. A failed cleanup stops the sweep. A removed name
    can reappear after a crash. No later create depends on its absence.
 
 2. **G17.** Start from a recovered table. Check the pending operation,
@@ -625,7 +624,7 @@ The index cannot recreate any generation.
    Keep the full copy bytes, including the base, until a later
    numbered operation. Never edit a row in place. If a deadline ends
    the caller's wait, drain the writer before allowing a successor.
-   Do not report a failed or uncertain plan as successful.
+   Do not report a failed or uncertain replacement as successful.
    A failed W4, W5 or W6 cannot select a put. Failure before the
    first W7 rename leaves only a proposal. Once either W7 rename
    may have applied, never give a definite rejection that recovery
@@ -732,7 +731,7 @@ The index cannot recreate any generation.
    before repair. Keep the observation even if reads later succeed.
    Withhold all use until the following steps succeed in this
    incarnation. Reread all finals after any failure. Recovery never
-   acknowledges a failed plan.
+   acknowledges a failed replacement.
 
    **G20a.** First establish both evidence files under fresh
    identities. Each call below runs a complete G16 replacement,
@@ -747,7 +746,7 @@ The index cannot recreate any generation.
 
    **G20b.** Always anchor the selected evidence slot first, even
    when its peer is missing. Replace atomically with identical bytes.
-   Never unlink it. A failed plan leaves its old binding or another
+   Never unlink it. A failed replacement leaves its old binding or another
    whole copy, subject to the original binding's durability. This
    fresh W3 protects the selection before it can spread. For example,
    one slot can show `h+1` after a failed sync over `h−1` while the
@@ -1305,13 +1304,13 @@ and the public cell-list comparison remain evidence to collect.
 
 - **Q1 (#71, #61, decided).** `Disk` names the root's entries by a
   closed list of records and temporaries, one family per owner, and
-  has six calls for them: read a record, create a synced temporary,
-  rename a temporary onto a record of its family, sync the root,
-  remove a temporary, and list one family's temporaries [D §5.5.1–2].
+  has four calls for them: read a record, replace one through a synced
+  temporary of its family, remove a temporary, and list one family's
+  temporaries [D §5.5.1–2].
   No value names the root itself or its parent, so no call creates,
   removes or renames it. The root's writer, one operation owner in the
-  composition crate, holds the one handle that changes or syncs the
-  root and runs every plan there one at a time across families
+  composition crate, holds the one handle that changes the
+  root and makes every change there one at a time across families
   [D §5.5.3 and 5.5.6]. No subdirectory and no
   driver bypass is used. Each further record of the root adds its
   family to that list with its own section.

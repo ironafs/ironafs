@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The driver's construction (seams and scheduling specification, 5.5,
-//! point 6): the walk, the checks, the lock, the sync of the parent and
-//! the clean tree's directory. The rights are real ones; another account is
+//! point 6): the walk, the checks, the lock and the sync of the parent. The
+//! rights are real ones; another account is
 //! shown by the host.
 
 use std::fs::{self, Permissions};
@@ -11,9 +11,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use ironafs_cache::{Disk, DiskError, DiskOp, RootWriter};
-
-use super::{Recorder, Scratch, StdHost, dir, make_pipe};
+use super::{Recorder, Scratch, StdHost, make_pipe};
 use crate::driver::Driver;
 use crate::driver::construction::{Fault, OpenError};
 use crate::host::{Host, Kind};
@@ -47,7 +45,7 @@ fn chmod(path: &Path, mode: u32) {
 }
 
 #[test]
-fn construction_walks_checks_locks_syncs_the_parent_and_makes_clean() {
+fn construction_walks_checks_locks_syncs_the_parent_and_makes_nothing() {
     let scratch = Scratch::new();
     let recorder = Recorder::default();
     let (_driver, _root) = Driver::open(recorder.clone(), &scratch.root()).unwrap();
@@ -68,26 +66,8 @@ fn construction_walks_checks_locks_syncs_the_parent_and_makes_clean() {
     expected.push("lock state".to_owned());
     // The handle of the walk: the parent is not opened a second time.
     expected.push(format!("sync-dir {base}"));
-    expected.push("make-dir state clean".to_owned());
     assert_eq!(calls, expected);
-}
-
-#[test]
-fn clean_is_kept_and_a_start_goes_on_without_it() {
-    let scratch = Scratch::new();
-    drop(scratch.driver());
-    fs::write(scratch.at("kept"), b"").unwrap();
-    drop(scratch.driver());
-    assert!(scratch.at("kept").exists());
-
-    let scratch = Scratch::new();
-    let recorder = Recorder::default();
-    recorder.fail("make-dir", ErrorKind::StorageFull);
-    let (driver, mut root) = Driver::open(recorder, &scratch.root()).unwrap();
-    assert_eq!(driver.list(None, None, 9), Err(DiskError::NotFound));
-    let op = DiskOp::CreateDir;
-    assert_eq!(driver.create_dir(&dir("d")), Err(DiskError::Io { op }));
-    root.sync_root().unwrap();
+    assert_eq!(fs::read_dir(scratch.root()).unwrap().count(), 0);
 }
 
 #[test]
@@ -100,7 +80,6 @@ fn a_failed_sync_of_the_parent_refuses_the_start() {
         matches!(&refused, OpenError::Parent(error) if error.kind() == ErrorKind::StorageFull),
         "{refused:?}"
     );
-    assert!(!scratch.at("").exists());
     // The refused start leaves no lock behind.
     let _driver = scratch.driver();
 }

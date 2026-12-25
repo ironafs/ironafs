@@ -11,7 +11,7 @@
 //! - **One handle is kept, the root's,** open from the construction on. So
 //!   every sync of the root goes through a handle that was open when each
 //!   change was made (5.5, point 3). Nothing else is ever synced but the
-//!   file [`RootWriter::create_root`] wrote, and the root's parent once.
+//!   temporary of [`RootWriter::replace_root`], and the root's parent once.
 //! - **One volume.** An entry on another volume than the root's is not
 //!   used, so the free space of the root's is that of every write (5.5,
 //!   point 10).
@@ -30,6 +30,7 @@ use ironafs_cache::{
     CLEAN_DIR, Disk, DiskError, DiskOp, EntryKind, ReadRange, RootPage, RootRecord, RootReplace,
     RootTemp, RootWriter, Space, StoreDir, StoreName, StorePath,
 };
+use ironafs_os::wipe;
 
 use crate::host::{Host, Identity, Kind, Refused, Status};
 
@@ -117,8 +118,7 @@ impl<H: Host> Driver<H> {
     /// that no other account can reach or exchange it, and syncs its parent,
     /// so that its own entry is durable before anything in it is
     /// ([`construction`]). The lock lasts as long as either half. It makes
-    /// the clean tree's directory if that is not there; the state directory
-    /// itself it never makes.
+    /// nothing, neither the state directory nor anything in it.
     ///
     /// # Errors
     ///
@@ -193,22 +193,6 @@ impl<H: Host> State<H> {
         regular(entry.kind, op).map(|()| entry)
     }
 
-    /// Why `op` failed on the entries `names` in `dir`, none of them
-    /// anything but a file at the look before it. One exchanged since is
-    /// told as what it is now.
-    fn refused(&self, dir: &H::Dir, names: &[&str], op: DiskOp, error: &io::Error) -> DiskError {
-        match error.kind() {
-            ErrorKind::NotFound => return DiskError::NotFound,
-            ErrorKind::IsADirectory => return DiskError::IsDir,
-            _ => {}
-        }
-        names
-            .iter()
-            .filter_map(|name| self.host.entry(dir, name).ok())
-            .find_map(|entry| regular(entry.kind, op).err())
-            .unwrap_or(DiskError::Io { op })
-    }
-
     /// Why an exclusive creation of `name` in `dir` failed.
     fn not_created(&self, dir: &H::Dir, name: &str, op: DiskOp, error: &io::Error) -> DiskError {
         if error.kind() != ErrorKind::AlreadyExists {
@@ -236,35 +220,36 @@ impl<H: Host> State<H> {
         if status.identity != entry.identity {
             return Err(DiskError::Io { op: OP });
         }
-        match range {
-            ReadRange::Whole { max } => {
-                if status.size > max {
-                    return Err(DiskError::TooLarge);
-                }
-                // One byte more than `max` shows a file that grew. No file
-                // is longer than the largest `max`, so there the sum may
-                // saturate.
-                let limit = max.saturating_add(1);
-                let bytes = self.host.read(&file, 0, limit).map_err(failed(OP))?;
-                match u64::try_from(bytes.len()) {
-                    Ok(len) if len == status.size => Ok(bytes),
-                    // Short, or grown: a failure, never a result.
-                    Ok(len) if len <= max => Err(DiskError::Io { op: OP }),
-                    _ => Err(DiskError::TooLarge),
-                }
-            }
+        let (offset, wanted, probe) = match range {
+            ReadRange::Whole { max } if status.size > max => return Err(DiskError::TooLarge),
+            // One byte more than the file has shows one that grew.
+            ReadRange::Whole { .. } => (0, status.size, 1),
             ReadRange::Part { offset, len } => {
-                let wanted = status.size.saturating_sub(offset).min(len);
-                if wanted == 0 {
-                    return Ok(Vec::new());
-                }
-                let bytes = self.host.read(&file, offset, wanted).map_err(failed(OP))?;
-                // Short inside the file is a failure, never a result.
-                if u64::try_from(bytes.len()) == Ok(wanted) {
-                    Ok(bytes)
-                } else {
-                    Err(DiskError::Io { op: OP })
-                }
+                (offset, status.size.saturating_sub(offset).min(len), 0)
+            }
+        };
+        let wanted = usize::try_from(wanted).map_err(|_| DiskError::Io { op: OP })?;
+        let mut bytes = vec![0; wanted.saturating_add(probe)];
+        self.fill(&file, offset, &mut bytes, wanted)?;
+        bytes.truncate(wanted);
+        Ok(bytes)
+    }
+
+    /// Reads `file` from `offset` into `bytes`. If that does not give
+    /// exactly `wanted` bytes, the file changed or the read failed: what was
+    /// read may be a part of a secret, and is wiped.
+    fn fill(
+        &self,
+        file: &File,
+        offset: u64,
+        bytes: &mut [u8],
+        wanted: usize,
+    ) -> Result<(), DiskError> {
+        match self.host.read(file, offset, bytes) {
+            Ok(len) if len == wanted => Ok(()),
+            _ => {
+                wipe(bytes);
+                Err(DiskError::Io { op: DiskOp::Read })
             }
         }
     }
@@ -292,7 +277,7 @@ impl<H: Host> State<H> {
         }
         self.host
             .rename(dir, from, to)
-            .map_err(|error| self.refused(dir, &[from, to], OP, &error))
+            .map_err(|error| refused(OP, &error))
     }
 
     /// Removes the file `name` in `dir`.
@@ -301,7 +286,7 @@ impl<H: Host> State<H> {
         self.file(dir, name, OP)?;
         self.host
             .remove_file(dir, name)
-            .map_err(|error| self.refused(dir, &[name], OP, &error))
+            .map_err(|error| refused(OP, &error))
     }
 
     /// The first `max` entries of `dir`, in the order of what `pick` makes
@@ -361,6 +346,19 @@ fn regular(kind: Kind, op: DiskOp) -> Result<(), DiskError> {
         Kind::Dir => Err(DiskError::IsDir),
         Kind::Link => Err(DiskError::IsLink),
         Kind::Special => Err(DiskError::Io { op }),
+    }
+}
+
+/// Why `op`, a rename or a removal, failed on what were files at the look
+/// before it. Only an error that says the call was refused is told as more
+/// than `Io`: after any other the effect is uncertain, and a look at the
+/// entry now could not say what the call met.
+fn refused(op: DiskOp, error: &io::Error) -> DiskError {
+    match error.kind() {
+        ErrorKind::NotFound => DiskError::NotFound,
+        // A directory in place of the target, or of the source.
+        ErrorKind::IsADirectory | ErrorKind::NotADirectory => DiskError::IsDir,
+        _ => DiskError::Io { op },
     }
 }
 
@@ -441,10 +439,7 @@ impl<H: Host> Disk for Driver<H> {
             .map_err(|error| match error.kind() {
                 // rmdir(2): POSIX allows either.
                 ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists => DiskError::NotEmpty,
-                _ => match state.host.entry(&parent, name) {
-                    Ok(entry) if entry.kind == Kind::Link => DiskError::IsLink,
-                    _ => Miss::from(error).of(OP),
-                },
+                _ => Miss::from(error).of(OP),
             })
     }
 
@@ -500,31 +495,45 @@ impl<H: Host> Disk for Driver<H> {
     }
 }
 
-impl<H: Host> RootWriter for RootHandle<H> {
-    fn create_root(&mut self, temp: RootTemp, bytes: &[u8]) -> Result<(), DiskError> {
-        let file = self.state.create(&self.state.root, &temp.name(), bytes)?;
-        // A full volume found here is a failed sync all the same: the bytes
-        // are not durable.
-        self.state
-            .host
-            .sync_file(&file)
-            .map_err(failed(DiskOp::Sync))
-    }
-
-    fn rename_root(&mut self, replace: RootReplace) -> Result<(), DiskError> {
-        let from = replace.temp().name();
-        self.state
-            .rename(&self.state.root, &from, replace.record().name())
-    }
-
-    fn sync_root(&mut self) -> Result<(), DiskError> {
+impl<H: Host> RootHandle<H> {
+    /// Syncs the root, as the last step of each change.
+    fn sync(&self) -> Result<(), DiskError> {
         self.state
             .host
             .sync_dir(&self.state.root)
             .map_err(failed(DiskOp::SyncDir))
     }
+}
+
+impl<H: Host> RootWriter for RootHandle<H> {
+    fn replace_root(&mut self, replace: RootReplace, bytes: &[u8]) -> Result<(), DiskError> {
+        let State { host, root, .. } = &*self.state;
+        let temp = replace.temp().name();
+        let file = self.state.create(root, &temp, bytes)?;
+        // A full volume found here is a failed sync all the same: the bytes
+        // are not durable.
+        host.sync_file(&file).map_err(failed(DiskOp::Sync))?;
+        drop(file);
+        self.state.rename(root, &temp, replace.record().name())?;
+        self.sync()
+    }
 
     fn remove_root(&mut self, temp: RootTemp) -> Result<(), DiskError> {
-        self.state.remove(&self.state.root, &temp.name())
+        self.state.remove(&self.state.root, &temp.name())?;
+        self.sync()
+    }
+
+    fn make_clean(&mut self) -> Result<(), DiskError> {
+        const OP: DiskOp = DiskOp::CreateDir;
+        let State { host, root, .. } = &*self.state;
+        match host.make_dir(root, CLEAN_DIR) {
+            Ok(()) => self.sync(),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => self
+                .state
+                .directory(root, CLEAN_DIR)
+                .map(|_| ())
+                .map_err(|miss| miss.of_new(OP)),
+            Err(error) => Err(full_or(&error, OP)),
+        }
     }
 }

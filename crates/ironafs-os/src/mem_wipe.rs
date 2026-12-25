@@ -29,8 +29,8 @@
 //! the stores wherever the body lands. Until the gate has run on a target,
 //! the site does not ship there.
 //!
-//! Callers outside this crate reach it only by injection: the pure crates
-//! that hold secrets cannot depend on this crate, so each takes a
+//! The pure crates that hold secrets cannot depend on this crate, so each
+//! reaches it only by injection: it takes a
 //! `fn(&mut [u8])` at composition, and production passes this function.
 
 use core::sync::atomic::{Ordering, compiler_fence};

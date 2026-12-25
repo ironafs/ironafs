@@ -3,52 +3,55 @@
 
 //! The `Disk` and `RootWriter` interfaces (ADR 0004, C3, point 3; seams
 //! and scheduling specification, 5.5) and the plans that pure code writes
-//! for them.
+//! for the clean tree.
 //!
 //! This crate defines the interfaces and never calls them: operation code
-//! in the core runs a [`Plan`] or a [`RootPlan`] step by step and stops at
-//! the first error. The production driver and the simulated disk implement
-//! both.
+//! in the core runs a [`Plan`] step by step and stops at the first error.
+//! The production driver and the simulated disk implement both.
 //!
 //! [`Disk`] is shared. Its calls that take a [`StoreDir`] or a
 //! [`StorePath`] work in the clean tree and promise nothing about a host
-//! crash. The others read the root. Every call that changes or syncs the
-//! root is on the one [`RootWriter`], through `&mut self`: a record is
-//! replaced by a temporary of its own family and never created in place or
-//! removed. That the temporary was written whole and synced is not held by
-//! a type: whoever runs the steps stops at the first error, so no rename
-//! follows a failed [`RootWriter::create_root`].
+//! crash. The others read the root. Every change of the root is a whole
+//! operation of the one [`RootWriter`], which syncs the root itself and
+//! stops at the first error. So no record is replaced by a temporary that
+//! was not written whole and synced, and no change of the root is reported
+//! done before its own sync.
 //!
 //! ```
 //! use ironafs_cache::{DiskError, RootReplace, RootWriter};
 //!
-//! /// The durable replace of 5.5, point 6.
 //! fn replace(
 //!     root: &mut dyn RootWriter,
 //!     replace: RootReplace,
 //!     image: &[u8],
 //! ) -> Result<(), DiskError> {
-//!     root.create_root(replace.temp(), image)?;
-//!     root.rename_root(replace)?;
-//!     root.sync_root()
+//!     root.replace_root(replace, image)
 //! }
 //! ```
 //!
-//! The root is not changed or synced through a [`Disk`], nor through a
-//! shared [`RootWriter`]:
+//! The root is not changed through a [`Disk`], nor through a shared
+//! [`RootWriter`], and no caller has its sync alone:
 //!
 //! ```compile_fail,E0599
-//! use ironafs_cache::{Disk, DiskError};
+//! use ironafs_cache::{Disk, DiskError, RootTemp};
 //!
-//! fn sync(disk: &dyn Disk) -> Result<(), DiskError> {
-//!     disk.sync_root()
+//! fn remove(disk: &dyn Disk, temp: RootTemp) -> Result<(), DiskError> {
+//!     disk.remove_root(temp)
 //! }
 //! ```
 //!
 //! ```compile_fail,E0596
+//! use ironafs_cache::{DiskError, RootTemp, RootWriter};
+//!
+//! fn remove(root: &dyn RootWriter, temp: RootTemp) -> Result<(), DiskError> {
+//!     root.remove_root(temp)
+//! }
+//! ```
+//!
+//! ```compile_fail,E0599
 //! use ironafs_cache::{DiskError, RootWriter};
 //!
-//! fn sync(root: &dyn RootWriter) -> Result<(), DiskError> {
+//! fn sync(root: &mut dyn RootWriter) -> Result<(), DiskError> {
 //!     root.sync_root()
 //! }
 //! ```
@@ -60,7 +63,7 @@
 //! use ironafs_cache::{DiskError, RootRecord, RootWriter};
 //!
 //! fn in_place(root: &mut dyn RootWriter, image: &[u8]) -> Result<(), DiskError> {
-//!     root.create_root(RootRecord::GenerationA, image)
+//!     root.replace_root(RootRecord::GenerationA, image)
 //! }
 //! ```
 //!
@@ -77,16 +80,6 @@
 //!
 //! fn trust(disk: &dyn Disk, temp: RootTemp) -> Result<Vec<u8>, DiskError> {
 //!     disk.read_root(temp, ReadRange::Whole { max: 64 })
-//! }
-//! ```
-//!
-//! A [`RootPlan`] is not built from steps, so none leaves out its sync:
-//!
-//! ```compile_fail,E0451
-//! use ironafs_cache::{RootPlan, RootReplace, RootStep};
-//!
-//! fn unsynced(replace: RootReplace) -> RootPlan {
-//!     RootPlan { steps: vec![RootStep::Rename(replace)] }
 //! }
 //! ```
 
@@ -241,52 +234,52 @@ pub trait Disk: Send + Sync {
     fn space(&self) -> Result<Space, DiskError>;
 }
 
-/// Every call that changes or syncs the root (5.5, point 3). The driver's
-/// construction gives one, and an implementation is not `Clone` and offers
-/// no other way to a second, so nobody but its holder can take the error
-/// of a failed sync. The holder runs one [`RootPlan`] at a time (5.5,
-/// point 6).
+/// Every change of the root (5.5, points 1 and 3), each a whole operation
+/// that ends in a sync of the root and stops at its first error. The
+/// driver's construction gives one, and an implementation is not `Clone`
+/// and offers no other way to a second, so nobody but its holder can take
+/// the error of a failed sync, and no other change comes between a change
+/// and its sync.
 ///
-/// A failed sync means the data is not durable, never to be trusted as
-/// durable later (5.5, point 4).
+/// After `Ok` the change is durable. A failed sync, `Io` with `Sync` or
+/// `SyncDir`, means the data is not durable, never to be trusted as durable
+/// later (5.5, point 4). Under the simulator each step inside an operation
+/// is a yield point.
 pub trait RootWriter: Send {
-    /// Creates a temporary of the root exclusively, readable only by the
-    /// daemon's account, writes all of `bytes` and syncs them on the same
-    /// handle before closing. Never replaces a file.
+    /// Replaces a record, or makes it: creates the temporary exclusively,
+    /// readable only by the daemon's account, writes all of `bytes`, syncs
+    /// them on the same handle, renames the temporary onto the record and
+    /// syncs the root.
     ///
     /// # Errors
     ///
-    /// `Exists`, `NoSpace`, `IsLink`, or `Io` with `Create`, `Write` or
-    /// `Sync`. Where it failed decides what is left, and the error does not
-    /// say where.
-    fn create_root(&mut self, temp: RootTemp, bytes: &[u8]) -> Result<(), DiskError>;
+    /// The record is as it was, and the temporary may be left, after
+    /// `Exists`, `NoSpace`, `NotFound` (the temporary was gone before the
+    /// rename), `IsLink`, `IsDir`, or `Io` with `Create`, `Write` or `Sync`.
+    /// After `Io` with `Rename` or `SyncDir` it is uncertain which image the
+    /// record has, and whether that is durable.
+    fn replace_root(&mut self, replace: RootReplace, bytes: &[u8]) -> Result<(), DiskError>;
 
-    /// Replaces a record of the root with a temporary of its family.
-    /// Durable only after `sync_root`.
+    /// Removes a temporary and syncs the root.
     ///
     /// # Errors
     ///
-    /// `NotFound` (the temporary), `IsLink`, `IsDir`, or
-    /// `Io { op: Rename }`, after which whether it was applied is
-    /// uncertain.
-    fn rename_root(&mut self, replace: RootReplace) -> Result<(), DiskError>;
-
-    /// Syncs the root through the handle held on it since the driver was
-    /// constructed.
-    ///
-    /// # Errors
-    ///
-    /// `Io { op: SyncDir }`, after which every change in the root that no
-    /// earlier successful sync covered is of uncertain durability,
-    /// whichever family made it.
-    fn sync_root(&mut self) -> Result<(), DiskError>;
-
-    /// Removes a temporary of the root. Durable only after `sync_root`.
-    ///
-    /// # Errors
-    ///
-    /// `NotFound`, `IsLink`, `IsDir`, or `Io { op: Remove }`.
+    /// `NotFound`, `IsLink`, `IsDir`, or `Io` with `Remove` or `SyncDir`,
+    /// after which the removal is uncertain.
     fn remove_root(&mut self, temp: RootTemp) -> Result<(), DiskError>;
+
+    /// Makes the clean tree's top, open only to the daemon's account, and
+    /// syncs the root. If it is there already, nothing is changed. The
+    /// clean store's start calls it once, after the check of the state
+    /// directory's format and before any other change of the root (5.5,
+    /// point 6).
+    ///
+    /// # Errors
+    ///
+    /// `NoSpace`, `IsLink`, or `Io` with `CreateDir`, also if something that
+    /// is no directory has the name, or with `SyncDir`. The clean cache then
+    /// stays off for this start.
+    fn make_clean(&mut self) -> Result<(), DiskError>;
 }
 
 /// Why a [`Disk`] or [`RootWriter`] call failed: the seams' only error
@@ -297,7 +290,8 @@ pub enum DiskError {
     NotFound,
     /// The entry to create exists.
     Exists,
-    /// No space, from `create`, `create_dir` and `create_root` only.
+    /// No space, from `create`, `create_dir`, `replace_root` and
+    /// `make_clean` only, and never from a sync.
     NoSpace,
     /// A whole read over its maximum, or a range that overflows.
     TooLarge,
@@ -414,61 +408,4 @@ pub enum PlanStep {
 pub struct Plan {
     /// The steps, in the order they run.
     pub steps: Vec<PlanStep>,
-}
-
-/// One step of a [`RootPlan`]: a [`RootWriter`] call.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum RootStep {
-    /// [`RootWriter::create_root`].
-    Create {
-        /// The temporary to create.
-        temp: RootTemp,
-        /// What to write and sync.
-        bytes: Vec<u8>,
-    },
-    /// [`RootWriter::rename_root`].
-    Rename(RootReplace),
-    /// [`RootWriter::sync_root`].
-    Sync,
-    /// [`RootWriter::remove_root`].
-    Remove(RootTemp),
-}
-
-/// A durable change of the root (5.5, point 6), run as a [`Plan`] is. Its
-/// last step is the [`RootStep::Sync`] that covers it, because only the
-/// constructors here build one: a later plan's sync may not cover it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RootPlan {
-    steps: Vec<RootStep>,
-}
-
-impl RootPlan {
-    /// The durable replace of a record: the temporary created with `bytes`
-    /// and synced, renamed onto the record, and the root synced.
-    #[must_use]
-    pub fn durable_replace(replace: RootReplace, bytes: Vec<u8>) -> Self {
-        let temp = replace.temp();
-        Self {
-            steps: alloc::vec![
-                RootStep::Create { temp, bytes },
-                RootStep::Rename(replace),
-                RootStep::Sync,
-            ],
-        }
-    }
-
-    /// The durable removal of a stale temporary: the temporary removed, and
-    /// the root synced.
-    #[must_use]
-    pub fn durable_remove(temp: RootTemp) -> Self {
-        Self {
-            steps: alloc::vec![RootStep::Remove(temp), RootStep::Sync],
-        }
-    }
-
-    /// The steps, in the order they run.
-    #[must_use]
-    pub fn steps(&self) -> &[RootStep] {
-        &self.steps
-    }
 }

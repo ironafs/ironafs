@@ -18,9 +18,6 @@ mod disk;
 mod root_name;
 mod store_path;
 
-pub use disk::{
-    Disk, DiskError, DiskOp, EntryKind, Plan, PlanStep, ReadRange, RootPlan, RootStep, RootWriter,
-    Space,
-};
+pub use disk::{Disk, DiskError, DiskOp, EntryKind, Plan, PlanStep, ReadRange, RootWriter, Space};
 pub use root_name::{CLEAN_DIR, RootFamily, RootPage, RootRecord, RootReplace, RootTemp};
 pub use store_path::{MAX_COMPONENTS, MAX_NAME_BYTES, StoreDir, StoreName, StorePath};

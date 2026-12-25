@@ -5,8 +5,7 @@
 //! point 6): the walk to the state directory by open handles, the checks of
 //! who may reach it, its lock, and the sync of its parent.
 //!
-//! It changes nothing but the last step's directory of the clean tree, and
-//! repairs nothing.
+//! It makes, changes and repairs nothing.
 //!
 //! TODO(#99): the probes of the root's volume (O41, point 3), and what an
 //! access list grants beside the mode (section 13, Q16), are not checked
@@ -17,8 +16,6 @@ use std::fmt;
 use std::fs::TryLockError;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
-
-use ironafs_cache::CLEAN_DIR;
 
 use super::{State, enter};
 use crate::host::{Host, Kind, Refused, Status};
@@ -127,7 +124,7 @@ impl Error for OpenError {
     }
 }
 
-/// Opens the state directory at `path` in the five steps of 5.5, point 6.
+/// Opens the state directory at `path` in the four steps of 5.5, point 6.
 pub(super) fn construct<H: Host>(host: H, path: &Path) -> Result<State<H>, OpenError> {
     let names = plain_names(path).ok_or_else(|| OpenError::Path(path.to_owned()))?;
     let Some((name, above)) = names.split_last() else {
@@ -167,10 +164,6 @@ pub(super) fn construct<H: Host>(host: H, path: &Path) -> Result<State<H>, OpenE
 
     // 4. The state directory's own entry.
     host.sync_dir(&parent).map_err(OpenError::Parent)?;
-
-    // 5. Mostly it is there already. If it cannot be made, the calls on the
-    // clean tree say so.
-    let _ = host.make_dir(&root, CLEAN_DIR);
 
     Ok(State {
         host,

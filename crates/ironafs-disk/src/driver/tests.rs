@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ironafs_cache::{Disk, ReadRange, StoreDir, StoreName, StorePath};
+use ironafs_cache::{Disk, ReadRange, RootWriter, StoreDir, StoreName, StorePath};
 
 use super::{Driver, RootHandle};
 use crate::host::{Host, Kind, Refused, Status};
@@ -66,11 +66,14 @@ impl Scratch {
         self.root().join("clean").join(below)
     }
 
+    /// A driver whose clean tree is made.
     fn driver(&self) -> Driver<StdHost> {
-        Driver::open(StdHost, &self.root()).unwrap().0
+        let (driver, mut root) = Driver::open(StdHost, &self.root()).unwrap();
+        root.make_clean().unwrap();
+        driver
     }
 
-    /// A driver whose calls are recorded, from after its construction.
+    /// The same with its calls recorded from then on.
     fn recorded(&self) -> (Driver<Recorder>, Recorder) {
         let (driver, _, recorder) = self.recorded_root();
         (driver, recorder)
@@ -79,7 +82,8 @@ impl Scratch {
     /// The same with the root's handle.
     fn recorded_root(&self) -> (Driver<Recorder>, RootHandle<Recorder>, Recorder) {
         let recorder = Recorder::default();
-        let (driver, root) = Driver::open(recorder.clone(), &self.root()).unwrap();
+        let (driver, mut root) = Driver::open(recorder.clone(), &self.root()).unwrap();
+        root.make_clean().unwrap();
         recorder.take();
         (driver, root, recorder)
     }
@@ -349,10 +353,12 @@ impl Host for Recorder {
         Ok(self.shown("file-status", &number, StdHost.file_status(file)?))
     }
 
-    fn read(&self, file: &File, offset: u64, limit: u64) -> io::Result<Vec<u8>> {
-        let number = self.file_number(file);
-        self.note("read", &format!("{number} {offset} {limit}"))?;
-        StdHost.read(file, offset, limit)
+    /// A failed read leaves what it read in `bytes`.
+    fn read(&self, file: &File, offset: u64, bytes: &mut [u8]) -> io::Result<usize> {
+        let operands = format!("{} {offset} {}", self.file_number(file), bytes.len());
+        let noted = self.note("read", &operands);
+        let len = StdHost.read(file, offset, bytes)?;
+        noted.map(|()| len)
     }
 
     fn create_file(&self, dir: &Named, name: &str) -> io::Result<File> {

@@ -8,8 +8,8 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -105,11 +105,15 @@ impl Host for StdHost {
         file.metadata().map(Status::from)
     }
 
-    fn read(&self, mut file: &File, offset: u64, limit: u64) -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        file.seek(SeekFrom::Start(offset))?;
-        file.take(limit).read_to_end(&mut bytes)?;
-        Ok(bytes)
+    fn read(&self, file: &File, offset: u64, bytes: &mut [u8]) -> io::Result<usize> {
+        let mut len = 0;
+        while len < bytes.len() {
+            match file.read_at(&mut bytes[len..], offset + len as u64)? {
+                0 => break,
+                more => len += more,
+            }
+        }
+        Ok(len)
     }
 
     fn create_file(&self, dir: &HeldDir, name: &str) -> io::Result<File> {

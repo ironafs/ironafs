@@ -112,9 +112,10 @@ pub(crate) trait Host: Send + Sync {
     /// Opens for reading, without waiting on what is there.
     fn open_file(&self, dir: &Self::Dir, name: &str) -> Result<File, Refused>;
     fn file_status(&self, file: &File) -> io::Result<Status>;
-    /// The bytes from `offset`, at most `limit` of them, fewer only at the
-    /// file's end.
-    fn read(&self, file: &File, offset: u64, limit: u64) -> io::Result<Vec<u8>>;
+    /// Fills `bytes` from `offset` on and gives how many there were, fewer
+    /// only at the file's end. The bytes go nowhere else: they may be a
+    /// secret, and the caller wipes them.
+    fn read(&self, file: &File, offset: u64, bytes: &mut [u8]) -> io::Result<usize>;
     /// Creates exclusively, open to the owner only from its creation.
     fn create_file(&self, dir: &Self::Dir, name: &str) -> io::Result<File>;
     /// Writes all of `bytes`, or fails: a short write is continued, never
