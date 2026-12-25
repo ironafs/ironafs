@@ -126,14 +126,12 @@ ADR 0004, C20, point 1 (**Working**):
 > 1. Data from an unauthenticated call lives only in that request's buffers:
 >    no cache entry, no shared fetch, no reuse.
 
-ADR 0004, N27, point 6 (**Firm**), the parts on the key and the handles:
+ADR 0004, N27, point 6 (**Firm**), its first part:
 
 > 6. **Configuration generation.** Each cell has a configuration generation,
 >    kept in the state directory and changed on every change of its protocol
 >    identifier, so `afs3`, then another identifier, then `afs3` again is
->    three generations. […]
->    - On a change, handles opened under the earlier generation fail with
->      `Stale`.
+>    three generations.
 
 ADR 0004, N38, point 8 (**Firm**), its second part, on the incarnation
 component of the stable object key:
@@ -250,8 +248,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
    that context, and its handles, snapshots, Windows identities and
    pending journal records made under the old one have lost their
    authority; it then emits an incarnation change for their owners (C25,
-   points 3 and 5; N38, point 8). A volume with no record (never seen, evicted, or after a restart) gets a
-   new epoch, so nothing cached under an earlier one is reachable. A
+   points 3 and 5; N38, point 8). A volume with no record (never seen,
+   evicted, or after a restart) gets a new epoch, so nothing cached under an earlier one is reachable. A
    reply that cannot be decoded is not an observation: it serves nothing
    and changes no record. Fail safe: whenever the evidence cannot show
    the volume is the same, nothing cached under the old epoch is served.
@@ -321,9 +319,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
   by its key (C27, point 1), so that change is never revalidated by
   refetch: the chunk is fetched anew. A change in the object's own break
   counter alone is **narrow**.
-- **Holder:** a handle, a directory snapshot or a journal record that the
-  context holds for the volume; a record with a holder is **pinned**
-  (5.2).
+- **Holder:** a handle, a directory snapshot or a pending journal record
+  (one not quarantined) that the context holds for the volume; a record
+  with a holder is **pinned** (5.2).
 - **Verify by refetch:** fetching a chunk's byte range again in the
   reader's own context and comparing the bytes with the cached chunk
   (5.6, point 6).
@@ -491,13 +489,6 @@ Eviction and the full table `[OWN]`:
    journal records are detached from it first (C18, point 9), and from
    then on their recorded incarnation is treated as 5.8, point 3, treats
    a record from an earlier run: unconfirmed, and kept quarantined.
-
-   A change of a cell's configuration generation ends the use of every
-   record made under the earlier one: no later observation can carry its
-   key, even when the protocol identifier returns to an earlier value
-   `[ADR 0004 N27.6: Firm]`. Its handles fail with `Stale`, its journal
-   records are detached as above, and it is removed when its last holder
-   is released. No holder passes to a record of the new generation.
 5. **Unrecorded.** A context reaches it only when the shared part is full
    or it is at its own cap, every record it holds is pinned (it holds a
    holder on each volume it has a record for), and no idle context's
@@ -554,6 +545,7 @@ in this order `[OWN]`:
    fenced on the fence tuple's other five values (5.6, point 1, "A reply
    that is never cached").
 2. **Lookup.** The record of (context and generation, cell, volume id).
+   One whose `epoch` is 0 fails the observation (section 6, A1).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
    apply, and point 4's rule on caching does. A new record holds the
@@ -732,61 +724,59 @@ Not applicable: nothing is encoded or sent.
       cached"). The one exception is the reply whose own check caused the
       change (T7 or T8, points 6 and 8): it passed its fence check in this
       same step (points 6 and 8), so no value moved while it was in
-      flight. In its fence tuple only the volume's break counter and the
-      local volume epoch take the values steps 1 and 2 gave them, whether
-      it carried data or not, so that the change it caused does not fence
-      it at its own submission. If it carried data, its bytes are
-      installed under the new epoch as part of this step, with that
-      tuple, and are not fetched again;
+      flight. If it carried data, its bytes are installed under the new
+      epoch as part of this step, with the fence tuple they were sent
+      under, in which only the volume's break counter and the local volume
+      epoch take the values steps 1 and 2 gave them, and are not fetched
+      again;
    4. the incarnation change event names the context, its generation,
       the cell and the volume id, and is queued to the context's
       handles, directory snapshots and Windows identities, and to its
       journal records for the volume, whose owners apply C25, point 5
-      `[ADR 0004 C25.5: Working]`. It names nothing in another context.
+      `[ADR 0004 C25.5: Working]`. This event names nothing in another
+      context.
       The owners only clean up: the authority ended in step 1, however
-      late the event arrives. The journal marks each such record
-      quarantined and then lowers `holders` for it, so a record that waits
-      for its user does not pin the volume's record.
+      late the event arrives. The journal quarantines each such record,
+      which is then no holder.
 
    **Holders of an earlier epoch** `[OWN, under ADR 0004 C13.1: Firm]`. A
-   handle, a directory snapshot and a journal record keep the `epoch` the
-   volume's record had when they became its holders (5.2, point 7); a
-   Windows identity carries it in the stable object key (N38, point 8).
-   Each has authority only while that value equals the record's `epoch`.
-   The holder pins the record, so the comparison is always possible;
-   `epoch` is written with a sequentially consistent store and read with
-   a sequentially consistent load, so a reader needs no lock above its own
+   handle, a directory snapshot and a pending journal record keep the
+   `epoch` the volume's record had when they became its holders (5.2,
+   point 7), and have authority only while it equals the record's. A
+   holder pins the record, so the comparison is always possible; `epoch`
+   is written with a sequentially consistent store and read with a
+   sequentially consistent load, so a reader needs no lock above its own
    (the contract specification, 5.9, point 3).
    - **Handles and snapshots.** The comparison is part of "the handle is
      live", at the start of each handle operation and again at submission
      (the contract specification, 5.3, point 3, and 5.9, point 2). An old
-     handle fails with `Stale`, the read whose own refetch caused the
-     change included, and so does a listing from an old snapshot. An equal
-     data version or equal bytes never bring it back; the file is opened
-     again. What an old handle with uncommitted writes reports is C14,
-     point 4's.
+     one fails with `Stale`, the read whose own refetch caused the change
+     included, or with the write error where C14, point 4, gives it. An
+     equal data version or equal bytes never bring it back; the file is
+     opened again. Its release ends it and lowers `holders` as any does.
+   - **Windows identities** are not holders and pin nothing. An identity
+     carries the epoch in its stable object key (N38, point 8), and each
+     use of it compares that with the context's current record: another
+     epoch, or no record, is `Stale`.
    - **Journal records.** A store is marked as sent under the volume's
      lock, after the comparison and before it is handed to Rx. A pending
      record of an earlier epoch is never marked, so it is never sent, and
      is kept for explicit recovery `[ADR 0004 C28.3: Firm]`. A commit
-     that a release of an old handle would start is such a record.
-   - **What goes on.** A store already marked as sent is completed or read
-     back (C28, point 4), a reply already submitted counts as delivered
-     (C16, point 3), and a release of an old handle ends it and lowers
-     `holders` as any release does.
-   - **Caller operations** (`get_attributes`, `lookup`, a new `open`) name
-     no handle. They go on, the one whose reply caused the change
-     included, under a grant minted from a reply of the new epoch.
+     that a release of an old handle would start is recorded already
+     quarantined. A store marked before the change is completed or read
+     back (C28, point 4).
 
-   **Bindings.** Steps 1 and 2 are changes a binding must learn of, so
-   the contract specification, 5.9, points 3, 5 and 7, applies to them:
-   the gates of the affected nodes are set in the same step, before
-   anything is queued, and a fence epoch advance is due to every binding
-   in its own process that serves any context whose volume break counter
-   step 2 raised, not only the observing one. A caller operation
-   on a gated node, the one that caused the change included, therefore
-   waits for the acknowledgement before it submits, within its deadline
-   `[ADR 0004 C16.5: Firm]`; it does not fail for the change alone.
+   **Caller operations** (`get_attributes`, `lookup`, a new `open`) name
+   no handle and go on, under a grant of the new epoch.
+
+   **Bindings.** Step 2 is a recorded break of every node of the volume,
+   so the contract specification, 5.9, points 3 to 7, and 5.10 apply, in
+   every binding that holds such a node: the nodes are gated in the same
+   step, with every effect merged into their slots (or the binding's
+   overflow), and step 4 queues these invalidations too. A read reply that
+   the gate or the change fences, the one that caused the change included,
+   is retried after the acknowledgement, within its deadline
+   `[ADR 0004 C16.2, C16.5: Firm]`.
 4. **Another context's ambiguity** is weak input for every other context
    `[ADR 0004 C25.4: Working; C24.2: Firm]`. It reaches them through the
    one counter the cache already compares on every serve: the volume's
@@ -1020,7 +1010,7 @@ are fetched again before they are served (5.6, points 6 and 12).
 
 | Id | Operation | Operands' range | Bound and result at overflow |
 |---|---|---|---|
-| A1 | the next local volume epoch (5.6, points 1 and 3) | N38, point 8's `u64` counter | `checked_add`; at overflow the counter is exhausted and the observation fails with the generic failure ([vl-fs-read.md](vl-fs-read.md), section 13, Q11), the volume is unusable in that context, and an event is emitted. An incarnation change that meets it still runs, with 0 for the new `epoch`, a value the counter must never give (a duty on S5) and no holder, chunk or tuple is made under: every old holder loses its authority, no bytes are installed, and every later observation of the volume in that context fails the same way; the counter never wraps, so no epoch repeats. At one new epoch per microsecond it lasts over 500 000 years |
+| A1 | the next local volume epoch (5.6, points 1 and 3) | N38, point 8's `u64` counter | `checked_add`; at overflow the counter is exhausted and the observation fails with the generic failure ([vl-fs-read.md](vl-fs-read.md), section 13, Q11), the volume is unusable in that context, and an event is emitted. In an incarnation change the record's `epoch` then becomes 0, which the counter never gives, so every old holder loses its authority; while it is 0, every observation of the volume in that context fails the same way, installs nothing, and no holder is added; the counter never wraps, so no epoch repeats. At one new epoch per microsecond it lasts over 500 000 years |
 | A2 | record counts against the caps, and the `holders` count (5.2) | `u32` counters | `checked_add` and `checked_sub`. A record count cannot exceed its cap, because a record is made only after the cap check, in the same atomic step (5.2, point 7). A `holders` add that would overflow refuses the new holder with the retryable busy error (5.2, point 6); a subtract below zero is a fault in IronAFS, counted and reported, and leaves the count at zero, never wrapped |
 | A3 | the table's bytes, `inc.record_max × (inc.records.total_max + inc.records.floors_max × inc.records.floor_per_context)` (5.2) | constants | a compile-time assertion that the product fits in `usize` and equals 24 MiB (16 MiB shared, 8 MiB floors); a floor is granted only while fewer than `inc.records.floors_max` are held, a count checked with `checked_add` |
 | A4 | comparing bytes in verify by refetch (5.6, point 6) | two chunks, each at most `fs.fetch.chunk_max` | the data versions are compared first (a lower one is T8); under an equal data version, equal lengths are checked first: a different length is T7; then a constant-memory comparison with no arithmetic on untrusted values |
@@ -1031,10 +1021,10 @@ are fetched again before they are served (5.6, points 6 and 12).
 
 1. **No outcome is an error to a caller operation** `[OWN]`: after an
    incarnation change it goes on under the new epoch. An operation on a
-   handle opened before the change fails with `Stale` (5.6, point 3), the
-   read whose own reply showed the change included. The fetches it causes
-   can fail, as any fetch can (point 3). The one refusal is 5.2, points 5
-   and 6's busy error for a holder on an unrecorded volume.
+   handle opened before the change fails as 5.6, point 3, says. The
+   fetches it causes can fail, as any fetch can (point 3). The one
+   refusal is 5.2, points 5 and 6's busy error for a holder on an
+   unrecorded volume.
 2. **Exhausted epoch counter** (A1): the generic failure, counted and
    reported; nothing is served under an old epoch.
 3. **A failed verify by refetch** (a timeout, an abort, a reply that
@@ -1086,7 +1076,7 @@ the user's own key (N5, point 2).
 | C25, point 4 | 5.6, point 8 (the cache applies it) | AC11 |
 | C25, point 5; C14, point 3 | 5.6, point 3, steps 1 and 4 | AC4 (the event names only the observing context); AC19 |
 | C13, point 1 | 5.6, point 3, "Holders of an earlier epoch" | AC8, AC16, AC19 |
-| N27, point 6 | 5.1.2 (the key); 5.2, point 4 | the generation property (10.2); AC18 |
+| N27, point 6 | 5.1.2 (the key); old handles are [state-directory.md](state-directory.md)'s, G15 | the generation property (10.2); AC18 |
 | C25, point 6 | 5.6, point 10 (vl-fs-read.md, 5.4, point 11) | vl-fs-read.md's acceptance cases |
 | C26, point 3 | 5.8, point 6 (the callback specification) | the callback specification's restart case |
 | C26, point 4 | 5.7; 5.8 | AC1 |
@@ -1124,10 +1114,12 @@ None: nothing is encoded or decoded here.
   no `epoch` is reused after its record is replaced or evicted (N38,
   point 8).
 - **The generation is whole** (`generation_halves`): two keys that differ
-  only in one bit of the configuration generation, drawn from its first
-  eight octets in one run and from its last eight in another, are two
-  records with two epochs, and a lookup of either never finds the other
-  or its holders.
+  only in the configuration generation are two records with two epochs,
+  and a lookup of either never finds the other or its holders. With the
+  generation as two halves (a, b) and a random m other than 0, the second
+  key has (a ^ m, b), (a, b ^ m), (a ^ m, b ^ m) or, where a and b
+  differ, (b, a). The same holds of two keys that differ only in the
+  protocol identifier.
 - **Table bounds (model test):** against a reference model, the table
   never holds more than its caps; an eviction at either cap removes only
   an unpinned record of the context making the observation, or an
@@ -1277,32 +1269,36 @@ able to restore a volume from a dump it holds:
 - **AC18. The protocol identifier changes and returns.** With a test-only
   second identifier, A opens F under `afs3`; the cell changes to the
   second identifier and back. Result: three generations, three records
-  for the volume, no epoch or holder shared; the first handle fails with
-  `Stale`; its release removes the first record and lowers no other
-  record's `holders`.
+  for the volume, no epoch or holder shared; the release of the first
+  handle lowers no other record's `holders`.
 - **AC19. Authority ends before the notification**
   (`retire_before_notification`). A holds, for F in V, an open handle, a
-  directory snapshot and a pending journal record; B has F cached and
-  open. The delivery of every queued event is held back. A's reply shows
-  the change: in one run T7, from a verify by refetch on the old handle;
-  in one T7, from a `lookup` whose directory chunk is refetched; in one
-  T8, from `get_attributes`. Before any event is delivered:
-  - A's old handle and snapshot fail with `Stale`, also when the new
-    reply's data version or bytes equal those A had; releasing the handle
-    succeeds, lowers `holders` and sends no store;
-  - the pending record is never sent; a store marked as sent before the
-    change is read back, not repeated;
-  - the caller operation goes on under a new grant and is not fenced by
-    the change it caused; where a binding's gate covers its node, its
-    reply waits for the acknowledgement and is then written;
-  - B's epoch, handle and journal records are as before, and B's next
-    read revalidates; a reply for B already on its way to a binding in its
-    own process is discarded there after the advance.
+  directory snapshot, a Windows identity and a pending journal record; B
+  has F cached and open. The delivery of every queued event is held back.
+  Before the change, one read on A's handle has been submitted, and
+  another has passed its first check and is stopped before submission.
+  A's reply then shows the change: in one run T7, from a verify by refetch
+  on the old handle; in one T7, from a `lookup` whose directory chunk is
+  refetched; in one T8, from `get_attributes`. While delivery is held
+  back:
+  - the stopped read fails at submission, and it and every later use of
+    the old handle, snapshot and identity fail with `Stale`, also when
+    the new data version or bytes equal those A had;
+  - releasing the old handle and snapshot succeeds and sends no store; the
+    pending record is never sent; a store marked as sent before the change
+    is read back, not repeated;
+  - the causing `lookup` or `get_attributes` has not failed and waits for
+    the acknowledgement;
+  - B's epoch, handle and journal records are as before.
 
-  When delivery resumes, the pending record is marked quarantined and no
-  longer counted in `holders`, and each binding purges before it
-  acknowledges. Variant: the counter is exhausted (A1). Result: the
-  observation fails, the old handle fails with `Stale`, and nothing is
+  When delivery resumes, each binding lets the read already submitted
+  finish, purges, and only then acknowledges; the waiting caller operation
+  then succeeds under a new grant; B's next read revalidates; the pending
+  record is quarantined and `holders` is 0. Variant: the handle has
+  uncommitted writes. Result: it fails with the write error (C14, point
+  4), and its release leaves a quarantined record that is no holder.
+  Variant: the counter is exhausted (A1). Result: the observation, the old
+  handle, a second observation and a new open all fail, and nothing is
   served or stored.
 
 ### 10.6 Gaps

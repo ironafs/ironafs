@@ -375,8 +375,9 @@ named, and nothing else happens.
    handle, the handle is live (C13, point 2) and its generation current or
    suspended (C14). A handle whose recorded incarnation, the local volume
    epoch at its open, is no longer its volume's is not live, whether or not
-   an event has reached its owner, and is refused with `Stale` (the volume
-   incarnation specification, 5.6, point 3) [ADR 0004 C14.3: Working]. A
+   an event has reached its owner, and is refused with `Stale`, or with the
+   write error where C14, point 4, gives it (the volume incarnation
+   specification, 5.6, point 3) [ADR 0004 C14.3, C14.4: Working]. A
    capability with no record is refused with `Stale`; a caller capability of
    a retired generation with `Stale`; a capability recorded for another
    binding with `Stale`, and the event is counted as a layer fault [ADR 0004
