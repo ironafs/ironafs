@@ -76,6 +76,7 @@ MISSING, because the specification does not state the layouts: the invalidation 
 | 10, whole change and security, in a new session | 2026-12-25 | `glm:glm-5.3`, max, with the repository, read-only; it ran no build or test (uncalibrated on IronAFS) | `d517571e8b5c1c1255442310f2f9a416320deec2`, base `ab44cd8c56b802df59b2e5ef066583a983d2022c` | PASS 0/0/2 |
 | 11, verification of fix round 10, and the lines it made stale | 2026-12-25 | `gemini:gemini-4-neon-high`, with the repository, read-only; it ran no build or test | `e4aa236ee3319d4939b7909c35a5eaf5050cf2b6` | PASS 0/0/0 |
 | 12, the ten lines written after fix round 10, and rounds 10 and 11 of this record | 2026-12-25 | `codex:gpt-6.2-sol`, xhigh, with the repository, read-only; it ran no build or test | `9319f231213c1b6997b9fcaffeec59b2e9f47799` | FAIL 0/0/3 |
+| 13, whole change and security, in a new session | 2026-12-25 | `gemini:gemini-4-neon-high`, with the repository, read-only; it ran no build or test (uncalibrated on IronAFS) | `d1ca56c3d7a0de4b05300427c4807de4ba80349c`, base `ab44cd8c56b802df59b2e5ef066583a983d2022c` | PASS 0/0/4 |
 
 Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Round 4 was asked to verify fix round 3; it returned no finding on it and no separate verdict for each. It could not read the run's log, which is not in this repository. Round 5 could not check the run's log, the reported executions, what the report's cap left out, or the authorship. Round 6 could not check the run's log, the state of the issue or the authorship. Round 8 could not check the run's log, the reported executions, the candidates that the report's cap left out, or the authorship. Open: the check that the consistency pass names under its verifier. Claude wrote the change, so no Claude seat may review it.
 
@@ -257,6 +258,19 @@ Each was checked at its source; none is refuted. The fixes are in `e4aa236ee3319
 | 7 | minor, consistency between parts | This record said that the lines of round 8 were still missing | Fixed: below |
 
 Fix round 10 changes tests, words of the specification and this record, and no production code, so the whole-change read is carried forward to it.
+
+## Findings of round 13
+
+All four hold; none concerns what the codec accepts or answers.
+
+| # | Severity, kind | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | minor, consistency | fuse-codec.md 5.3, point 3, does not name STATX among the uses of the negotiated minor | Fixed |
+| 2 | minor, consistency | The index row and section 11 of fuse-codec.md lack N47, point 6; those of vfs-contract.md lack C10, point 6 | Fixed for fuse-codec.md. The change for #67 corrects vfs-contract.md, which it edits |
+| 3 | minor, consistency | `EncodeError::DataTooLong` and 7, point 4, blame the 1 MiB cap also when the reply is over a smaller size asked for | Fixed: the comment, the message and the sentence |
+| 4 | minor, consistency | Q6 names the wrong register rows | Fixed: E61 and E62 |
+
+EXECUTED on macOS, arm64, on 2026-12-25, with these fixes: `cargo nextest run -p ironafs-fuse`, 110 passed. MISSING: a check of the fixes and of the lines for `EncodeError` and its `Display`.
 
 ## Convergence
 

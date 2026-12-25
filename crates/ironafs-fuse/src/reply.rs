@@ -303,7 +303,7 @@ pub enum Listing {
 /// Why an encoder refused a value (fuse-codec.md 7, point 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeError {
-    /// Data over [`MAX_DATA`](crate::MAX_DATA).
+    /// Data over the size the request asks for.
     DataTooLong,
     /// A link target empty, over 4,095 bytes, or holding a NUL.
     LinkTarget,
@@ -315,7 +315,7 @@ pub enum EncodeError {
 impl core::fmt::Display for EncodeError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str(match self {
-            Self::DataTooLong => "reply data over the 1 MiB cap",
+            Self::DataTooLong => "reply data over the read size",
             Self::LinkTarget => "link target empty, over 4,095 bytes or holding a nul",
             Self::DirectoryTooSmall => "the next directory entry does not fit the size asked for",
         })

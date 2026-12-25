@@ -345,7 +345,8 @@ READDIR, at the size the request asked for).
 3. **Features come from flags** (L2, point 3). The codec branches on the
    negotiated minor only where E70 gives a field a meaning from a minor on:
    the header's `total_extlen` (5.4, point 3) and OPEN's second word (5.4,
-   point 6); every request it decodes has the same size across 7.23 to
+   point 6), and where E70 adds a request: STATX (5.4, point 11). Every
+   request it decodes has the same size from the minor that defines it to
    7.46 (5.1, point 4).
 
 ### 5.4 Decoding
@@ -825,11 +826,11 @@ Section 13, Q1, part 2, says what is missing.
    decoder (its body, its flags, or another INIT's reply still owed,
    `InitPending`) gets the request error's `EIO`, and the phase stays
    too.
-4. **Encoder refusals** (data over 1 MiB, a link target outside its cap,
-   a configuration over its cap) are errors returned to the layer, which
-   answers `EIO` instead (vfs-contract 5.12, `Protocol`) [OWN]. For a
-   listing that goes on with no entry that fits it answers `EINVAL` (5.5,
-   point 12).
+4. **Encoder refusals** (data over the size the READ asked for, a link
+   target outside its cap, a configuration over its cap) are errors
+   returned to the layer, which answers `EIO` instead (vfs-contract
+   5.12, `Protocol`) [OWN]. For a listing that goes on with no entry
+   that fits it answers `EINVAL` (5.5, point 12).
 5. No path panics; the crate inherits the workspace lints that deny
    `unwrap`, `expect`, `panic!` and indexing.
 
@@ -975,6 +976,8 @@ None in the codec; the mount's are M2a-30's.
   found to need, in an earlier phase, work this order schedules later."
 - N43: "the kernel's handling of `ENOSYS` for these requests changes so
   that it is no longer permanent for the mount."
+- N47 (point 6): "a specification written for M2a or M2b shows one of these
+  fields cannot be populated from what an AFS-3 server returns."
 - A kernel above 7.46 is a tier 1 target: `MAX_MINOR` rises only after its
   header is registered and read for layout changes in what the codec
   decodes.
@@ -1133,7 +1136,7 @@ matter. Section 13, Q11, lists the kernels still to be measured.
   depend on the answer elsewhere.
 - **Q5. Fuzzing.** The target `ironafs-fuse_codec` exists, with its bound
   in `fuzz/decoders.tsv` (10.4). The scheduled job is pending #75.
-- **Q6. Register rows.** E73 and E72 overlap rows E62 and E63 of
+- **Q6. Register rows.** E73 and E72 overlap rows E61 and E62 of
   vfs-contract's register entries; when both land, the duplicates are
   merged into one row each.
 - **Q7. The per-operation error check** of vfs-contract Q8: each Linux
