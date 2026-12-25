@@ -652,15 +652,15 @@ fn full_list(base_tag: u32, count: usize) -> Vec<Extension> {
 }
 
 fn nested_from_lists(lists: [Vec<Extension>; 5]) -> NestedMessage {
-    let [a, b, c, d, e] = lists;
+    let [left, right, first, second, outer] = lists;
     NestedMessage {
         first: Branch {
-            left: Leaf { ext: a },
-            right: Leaf { ext: b },
-            ext: c,
+            left: Leaf { ext: left },
+            right: Leaf { ext: right },
+            ext: first,
         },
-        second: Leaf { ext: d },
-        ext: e,
+        second: Leaf { ext: second },
+        ext: outer,
     }
 }
 
@@ -762,7 +762,7 @@ fn assert_encode_refuses_before_allocating<T: Encode + MessageType>(
     let mut fresh = Vec::new();
     check(encode_into(value, &mut fresh).unwrap_err());
     assert_eq!(fresh.capacity(), 0);
-    assert!(fresh.is_empty());
+    assert_eq!(fresh, [] as [u8; 0]);
 
     let mut reused = vec![0xaa; 32];
     let before = (reused.as_ptr(), reused.capacity());
@@ -1141,15 +1141,15 @@ fn secret_nested_extensions_refuse_over_aggregate_on_encode_into() {
     }
 
     fn secret_nested(lists: [Vec<SecretExtension<'_>>; 5]) -> SecretNestedMessage<'_> {
-        let [a, b, c, d, e] = lists;
+        let [left, right, first, second, outer] = lists;
         SecretNestedMessage {
             first: SecretBranch {
-                left: SecretLeaf { ext: a },
-                right: SecretLeaf { ext: b },
-                ext: c,
+                left: SecretLeaf { ext: left },
+                right: SecretLeaf { ext: right },
+                ext: first,
             },
-            second: SecretLeaf { ext: d },
-            ext: e,
+            second: SecretLeaf { ext: second },
+            ext: outer,
         }
     }
 

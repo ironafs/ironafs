@@ -1084,6 +1084,7 @@ fn opaque_aggregate_checks_bound_cap_enclosing_then_aggregate_then_truncated() {
         bound: Some(8),
         bytes: 6,
     };
+    #[derive(Debug)]
     struct Inner;
     impl<'a> super::Decode<'a> for Inner {
         const S_MIN: u64 = 4;
