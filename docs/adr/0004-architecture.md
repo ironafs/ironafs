@@ -11,6 +11,7 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
+Amended 2026-12-25 (#55): C31, its revisit line.
 
 ## Context
 

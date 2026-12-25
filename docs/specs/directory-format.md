@@ -786,6 +786,8 @@ This specification's own choices:
 
 ## 12. Sources
 
+The ids are this page's own. B2 here is B3 of [vl-fs-read.md](vl-fs-read.md).
+
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
 | I1 | SPECIFICATION | T. Keiser, "AFS-3 Directory Object Type Definition", Internet-Draft draft-keiser-afs3-directory-object-00, 2012-04-23, expired, register of editions row E3 ([README](README.md)), <https://datatracker.ietf.org/doc/draft-keiser-afs3-directory-object/>. A lead only: no passage is allowlisted (register row E3), so every fact taken from it is UNVERIFIED. Its Appendix B is excluded by name. | 3, 5.1, 5.3, 5.4, 7 |
