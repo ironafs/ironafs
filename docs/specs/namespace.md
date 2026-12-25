@@ -1774,14 +1774,17 @@ follows is the table, `[OWN]` where a row says so.
 
    **The handle's holder is reserved first** `[OWN]`. An open, or a
    snapshot, that needs the volume's evidence record reserves a holder on
-   the exact record and epoch it observed, when it sends its first call
-   under that record or, if it sends none, in a step of its own
+   the exact record and epoch it observed: in the step that takes in the VL
+   reply it waited for, when it sends its first call
+   under that record or, if it does neither, in a step of its own
    ([volume-incarnation.md](volume-incarnation.md), 5.2, point 7), before
    its reply is submitted. If the record is gone or its epoch has changed,
    the attempt ends and the open is tried again within its attempts; an open
    that cannot get its holder fails with `busy`, as volume-incarnation.md,
-   5.2, point 5 has it. The winning claim moves the holder to the handle;
-   every other end gives it back (5.6.2, point 6). So no handle exists
+   5.2, point 5 has it. The winning claim moves that holder, on the
+   volume of the object opened, to the handle. The holders the open reserved
+   on the volumes its path was walked through are given back when the attempt
+   ends, and so are all of them on any other end (5.6.2, point 6). So no handle exists
    without the record it observed, and the step that claims the reply needs
    no lock of the volume.
 
@@ -1970,7 +1973,7 @@ existed whatever this specification said.
 | L2 | vl-fs-read.md, 5.7, point 7 and its case G6 | the reader's own fetch decides a lookup, a link read, a target read and a step of a path whose right is undecided. A read and a listing come only through a handle, and an open under an undecided right is refused (5.6.2, point 8) | carried, as ADR 0012, decision 4 decided |
 | K1 | [callbacks.md](callbacks.md), 5.4, point 6 and 5.6, point 9, rows B1 and B2 | 5.6.2, point 6, "Where a change is sent"; the other volume cases unchanged | carried |
 | K2 | callbacks.md, 5.6, points 2, 11 and 12; [keepalive-and-server-time.md](keepalive-and-server-time.md), 5.6, point 10; vfs-contract.md, 5.9, point 3 | every step that records, or may record, a value a reply is checked against takes the one lock, and a step over a server's callback state takes every key of the server. The contract's 5.9, point 3 lists each step and its locks, and the other pages point there | carried |
-| I1 | [volume-incarnation.md](volume-incarnation.md), 5.2, point 7 | the reservation of 5.6.4, point 3: a holder on a named record and epoch, refused if either is gone, moved or given back by the request. Every attempt that sends a file-service call holds one until it ends | carried |
+| I1 | [volume-incarnation.md](volume-incarnation.md), 5.2, point 7 | the reservation of 5.6.4, point 3: a holder on a named record and epoch, refused if either is gone, moved or given back by the request. Every attempt that waited for a VL lookup of a volume or sends a file-service call there holds one on that volume until it ends; a winning open gives back all but the one its handle takes | carried |
 | I2 | volume-incarnation.md, 5.6, points 1, 3, 6, 8 and 11; vfs-contract.md, 5.9, point 3 | each of these steps takes the one lock, in the order the contract's 5.9, point 3 gives. An evicted record takes the fence table's copy of its epoch with it (its 5.6, point 1, "The record rule"), so what was cached under it is not served, and an open that finds the record gone (5.6.4, point 3) finds the cached status fenced too and fetches | carried |
 | I3 | volume-incarnation.md, 5.4, point 3 and 13, Q11; vl-fs-read.md, 5.6, point 3. Apart: it said the location cache "is not said to be per context", and C18, point 1 makes location data private | a kept location entry belongs to the context and generation that fetched it; a file-service observation still carries no compared value | carried |
 | I4 | volume-incarnation.md, 5.4, point 1 | Q15's answer | **Open:** it waits for the ADR on opens without a login |
@@ -2456,7 +2459,8 @@ to remove what nothing holds (5.6.1, point 8).
   incarnation stay valid, a read on the handle lists `v1`; once the
   context's entry for the target is no longer usable, a new open lists
   `v2`. In a second run, `v1` is restored and the context has recorded the
-  incarnation change: a read on the old handle fails with `stale`. In a
+  incarnation change: a read on the old handle fails with `stale`, also
+  before the change's event is handled. In a
   third, the evidence record of `v1` is evicted after the open observed it
   and before the open is submitted: the open is not delivered with that
   observation, and no handle exists without a holder on the record its

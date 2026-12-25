@@ -928,12 +928,14 @@ The first failure ends the decode and nothing from the reply is used
    a credential, and is not used for its requests (C19, point 1; ADR
    0012, decision 5, point 1; [namespace.md](namespace.md), 5.6.2, point
    10). A kept entry routes a file-service call only while its
-   context has an evidence record of the volume; without one the client
+   context has an evidence record of the volume, with the entry's compared
+   values for that volume id; otherwise the client
    asks the VL service again first
    ([volume-incarnation.md](volume-incarnation.md), 5.6, point 1, "The
-   record rule"). It keeps the boot-clock instant its reply was taken in,
-   and a reply to a lookup sent no later than that instant does not
-   replace it (that page's 5.4, point 1). A VL entry replaces the cached
+   record rule"). At most one lookup of a volume id is in flight in a
+   context, so an older reply never replaces a newer one for it; that
+   page's 5.4, "One VL lookup at a time", says who shares a lookup, who
+   waits, and what a lookup by name may change. A VL entry replaces the cached
    entry for that volume, in that context, only when it passes 5.4,
    points 11 and 12, the consistency rule of point 11 first. An abort
    code that asks for a fresh location (5.9) makes the client ask the VL

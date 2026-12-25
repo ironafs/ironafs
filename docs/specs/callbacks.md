@@ -988,9 +988,12 @@ point 7). The service never sends a datagram itself.
      the context's evidence record of the volume, under the volume's
      lock. If the record lives and the table has lost
      its copy, that step writes the copy again, as a "confirmed" outcome
-     does; then it records it, and reserves the record for the attempt. If
-     there is none, the call is sent only after a VL lookup in the same
-     attempt, and records "no epoch".
+     does; then it records it, and reserves the record for the attempt,
+     unless the attempt's VL lookup has reserved it already. If
+     there is none, the call is sent only after the answer of a VL lookup in
+     the same attempt, and records "no epoch"; for an unrecorded volume only
+     while the volume's break counter is the one the attempt noted with that
+     answer.
    - **"No epoch" is a value like the others.** It equals only "no epoch".
      A call that recorded none passes its fence only while the
      context still has no epoch for the volume and the table's record is
@@ -1006,17 +1009,27 @@ point 7). The service never sends a datagram itself.
      A move, a release or a restore that an observation of the context
      shows is an incarnation change, which gives the volume a new epoch
      (the incarnation specification, 5.6, points 2 and 3). A first record,
-     made while a call with no epoch is in flight, gives it one too. A
+     made while a call with no epoch is in flight, gives it one too. For a
+     volume without an evidence record, a VL reply that differs from the
+     context's kept entry, or finds none kept, raises the volume's break
+     counter in that context instead, if the table holds its record (the
+     incarnation specification, 5.6, point 1, item 4). A
      change that no observation of the context shows
      is not seen by this rule or by any other (the incarnation
      specification, section 8).
    - **It cannot loop against a healthy server.** An eviction never fails
-     a call in flight, because the attempt's reservation pins the evidence
-     record. A call with no epoch fails on the epoch only when a record
-     has been made, and its retry finds that record or makes a lookup of
-     its own. So each failed attempt has a change behind it that a server
-     reported, or the loss of the table's own record (an eviction by
-     size), and the attempts are bounded (the contract specification,
+     a call in flight, or comes between a VL lookup and the call that
+     follows it, because the attempt's reservation pins the evidence
+     record from the step that takes the VL reply in. A call with no epoch
+     is sent only for a volume that lookup could not record. It fails with
+     no change at the server in two cases: a slot came free and another
+     lookup made the record, or the context had lost its kept entry when
+     another lookup was answered. The next attempt makes no call before it
+     has found the record or an answer of its own. So each failed attempt
+     has behind it a change that a server
+     reported, one of these two, or the loss of the table's own record (an
+     eviction by size), and the attempts are bounded (the contract
+     specification,
      5.9, point 6), after which the read fails with `Stale`.
    - A keepalive names no volume and records no epoch. A callback
      is no call of the client's and records nothing.
@@ -1797,8 +1810,8 @@ with a callback state record on the family named.
   break of the object.
   **No reply takes an epoch it was not sent under.** Each run has a
   positive control: the same fetch with nothing between its send and its
-  reply passes. In every run the read is then served from a retry,
-  within the contract's bounded attempts.
+  reply passes. In each run in which F is discarded (runs 1, 2, 4 and 7) the
+  read is then served from a retry, within the contract's bounded attempts.
   1. Fetch F is sent to the volume's old site while the context's table
      is full of pinned records, so the volume is unrecorded and F has no
      epoch. A slot comes free, and a second request gets a VL entry that
@@ -1821,12 +1834,17 @@ with a callback state record on the family named.
      a restore to the context: an incarnation change, E1. F is
      discarded. The same when the volume could not be cached at E0
      because of a release flag.
-  5. The evidence record is evicted between a location lookup and the
-     file call that follows it: the call is sent with no epoch, and its
-     reply is handed over and not cached.
+  5. A location lookup makes the evidence record, and the context then
+     needs room for another volume before the file call is sent: the record
+     is not evicted, the call records its epoch, and its reply passes. When
+     every slot is pinned at the lookup, the call is sent with no epoch, and
+     its reply is handed over and not cached.
   6. An entry is cached at E0, and the evidence record is evicted with no
      call in flight: the entry's next serve fails its check, and does not
      pass again after the next record is made.
+  7. F is sent with no epoch, for a volume that stays unrecorded. Another
+     request's VL reply differs from the context's kept entry: F is
+     discarded on the volume's break counter. With an equal entry F passes.
 - **C20 Rx's own drops.** Rx debug and version packets, and a call for an
   unregistered service id, from a known server's address: no packet in
   reply, no row reached (rx.md's tests carry the counters).

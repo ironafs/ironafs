@@ -478,8 +478,9 @@ named, and nothing else happens.
    request's binding. The operation is refused unless: the record exists;
    its binding is the request's binding and the capability's; and, for a
    caller, the caller record is still live (point 8); for a
-   handle in a cell, the handle is live (C13, point 2) and its generation
-   current or suspended (C14); for a handle on the dynamic root, point 10.
+   handle in a cell, the handle is live (C13, point 2), its generation
+   current or suspended (C14), and the volume epoch it recorded the current
+   one (below); for a handle on the dynamic root, point 10.
    A capability with no record is refused with `Stale`; a
    caller capability whose record has ended with `Stale`; a capability
    recorded for another binding with `Stale`, and the event is counted as a
@@ -491,6 +492,18 @@ named, and nothing else happens.
    An out-of-process handle operation also checks the supplied handle
    identifier against that record. A mismatch is counted as a layer fault
    and refused with `Stale`. S1 specifies the wire codec.
+   **The volume epoch of a handle** `[OWN, under ADR 0004 C13.1: Firm;
+   C25.5: Working]`. A handle in a cell records the local volume epoch of
+   its open. Every operation on it compares that value, under the one lock,
+   with the epoch the evidence record of the handle's context and volume has
+   now ([volume-incarnation.md](volume-incarnation.md), 5.1.2): here, and
+   again at submission (5.9, point 2). If they differ, or there is no such
+   record, the handle ends in that step and the operation fails with
+   `Stale`; it is not tried again under the new epoch. So the incarnation
+   change event, which ends the handles too, can come late and no operation
+   passes before it. The `release` of a handle that has ended still
+   completes. A caller operation has no handle to compare, and is tried
+   again under the new epoch (5.9, point 6).
 4. **Accessors are display.** `CallerCap::binding()` and the other
    accessors exist for logging and for the layer's own routing; the core
    never takes a decision from a value a capability reports about itself,
@@ -1115,7 +1128,9 @@ says how the step is made.
       - for every caller operation, that its caller record is still
         live, and, where the request used a cell, its selection revision
         ([namespace.md](namespace.md), 5.6.2, point 3; 5.3, point 9); for
-        a handle operation, the handle's state, and that the handle is
+        a handle operation, the handle's state, that the volume epoch it
+        recorded is still the current one (5.3, point 3; if not, the handle
+        ends and the operation fails with `Stale`), and that the handle is
         still live, which for a handle on the dynamic root means that
         its opener's caller record is (5.3, point 10). A handle operation that carries the caller who asks
         (`rename_handle`, 5.5, point 4) is checked for both;
@@ -1181,13 +1196,13 @@ says how the step is made.
 
    | Step | Server | Volume | Object, chunk | The one lock | Leaf |
    |---|---|---|---|---|---|
-   | A submission (point 2) | every key of each server whose state the reply used | none | the lock set (point 1) | kept from before the comparison until after the claim | the fence table's, for each fence check; the tables that step 3 reads and step 4 writes |
-   | The recording of a call when it is sent, with its look-up of the epoch (the callback specification, 5.6, point 3) | every key of the call's server | the volume, for the look-up and the reservation of its record; none for a keepalive | none | yes | the fence table's |
+   | A submission (point 2) | every key of each server whose state the reply used | none | the lock set (point 1) | kept from before the comparison until after the claim; it guards the table of evidence records, which a handle's epoch is compared with | the fence table's, for each fence check; the tables that step 3 reads and step 4 writes |
+   | The recording of a call when it is sent, with its look-up of the epoch (the callback specification, 5.6, point 3) | every key of the call's server | the volume, for the look-up and the reservation of its record; none for a keepalive | none | yes | the fence table's; the location cache's, for the entry the call goes by |
    | A serve's decision outside a submission, and the fence check of `afs cache show` (the callback specification, 5.6, points 4 and 5; the incarnation specification, 5.6, point 11) | every key of the entry's server | none | the object served | yes | the fence table's |
    | Every other step over a server's callback state: a lowering, an end and a raise of trust, an advance and the tick, a retirement, the start and the exit of a hold, a reset shown by a reply, and the effect of each row of the callback specification's 5.6, point 9 | every key of each server concerned | none | none | yes | the fence table's; for a break, also the node table's, to find the nodes that show the object, and the slots of the bindings affected |
    | The install of a reply with its observation, an incarnation change, a verify by refetch and a status reply under suspicion (the incarnation specification, 5.6, points 1, 3, 6 and 8) | none | the volume | the object and chunk it reads or changes | yes | the fence table's; the private store it writes; for an incarnation change, also the node table's and the slots of the bindings affected |
-   | A step on the table of evidence records alone: a reservation of a holder outside a call's recording, its return, a reclaim, a retirement (the incarnation specification, 5.2, points 4 and 7). The one lock guards that table in every row, so an eviction, in whichever step it falls, takes no lock of the volume evicted | none | none | none | yes | the fence table's, where a record is removed |
-   | This page's own recorders: a gate, a stale mark, an overflow and an acknowledgement (5.10, point 11); the end of a caller record and a change of a caller's selection (5.3, point 8); the end, the revocation and the suspension of a handle, one on the dynamic root included | none | none | none | yes | the table it writes |
+   | A step on the table of evidence records alone: a reservation of a holder outside a call's recording and a VL reply's install, its return, a reclaim, a retirement (the incarnation specification, 5.2, points 4 and 7); the start of a VL lookup, a wait that joins or leaves it, and its end without a reply (its 5.4). The one lock guards that table in every row, so an eviction, in whichever step it falls, takes no lock of the volume evicted | none | none | none | yes | the fence table's, where a record is removed |
+   | This page's own recorders: a gate, a stale mark, an overflow and an acknowledgement (5.10, point 11); the end of a caller record and a change of a caller's selection (5.3, point 8); the check of a handle's epoch (5.3, point 3); the end, the revocation and the suspension of a handle, one on the dynamic root included | none | none | none | yes | the table it writes |
    | The other recorders: the replacement and the eviction of a private entry; a change of a credential or rights generation or of a grant; a change of the network generation or of the DNS client's generation pair; a configuration reload; a change of the dynamic root's list | none | none | the entry's object, where the store needs it | yes | the table it writes |
 
    The leaves are the fence table's lock and the locks of the private
@@ -1243,6 +1258,8 @@ says how the step is made.
    then fails with `Stale` [ADR 0004 C16.2: Firm; OWN: three attempts
    outlast a single break and a racing revalidation, and bound the work a
    break storm can cause; the seams specification's `fence_retries`]. A
+   handle operation whose handle's epoch is no longer current is not
+   retried (5.3, point 3). A
    fenced mutation reply is never retried: its outcome is read back (C28,
    point 4).
 7. **Out of process, the fence epoch carries the fence tuple** [ADR 0004
@@ -1689,7 +1706,7 @@ act for the users it currently serves on its own bindings (ADR 0004 C8,
 | ADR 0012, decision 5, point 4 | 5.5, point 4; 5.4, point 3 | `ironafs-client`: `handle::rename_without_asker_refused` (10.5, point 21; M3 for the rest) |
 | C9, point 4 | 5.6, point 2 | `ironafs-client`: `binding::release_never_fails` (including a stale cap) |
 | C9, point 5 | 5.8, point 4; 5.12, point 6 | `ironafs-client`: `commit::not_yet_stored_at_deadline`, `commit::deadline_claim_by_worker_is_not_yet_stored` (M3) |
-| C13, point 2 | 5.3, point 3; 5.5 | `ironafs-client`: `handle::lost_right_refused_kept_right_works` |
+| C13, point 2 | 5.3, point 3; 5.5 | `ironafs-client`: `handle::lost_right_refused_kept_right_works`, `handle::earlier_epoch_is_stale` (10.5, point 24) |
 | C16, point 2 | 5.9, points 2 and 6 | `ironafs-client`: `read::break_before_submission_is_fenced` (the seams specification's) |
 | C16, point 3 | 5.9, points 1 to 3; 5.8, point 4 | `ironafs-client`: `submit::break_after_claim_is_delivered`, `submit::parent_break_fences_lookup`, `submit::generation_change_between_register_and_check`, `submit::expiry_at_claim_sample_is_not_delivered` (10.5, point 23); the namespace's cases N12 and N27 |
 | C16, point 5 | 5.9, points 3 and 5 | `ironafs-client`: `binding::gate_set_when_recorded` |
@@ -1880,6 +1897,15 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     lock. The opener of a handle on a dynamic root ends between a page's
     comparison and its claim: the end waits for the one lock, and finds
     the page delivered; when it comes first, the page is not delivered.
+24. **A handle of an earlier incarnation** (5.3, point 3). A handle is
+    open; a VL reply then gives the volume a new epoch, and the incarnation
+    change event is held back. Events: a `read`, a page of a listing and
+    `get_information` on the handle; in a second run the reply comes while
+    a `read` is in flight; in a third that `read`'s own refetch shows other
+    bytes. Result: `Stale` each time, no byte is delivered, and the handle
+    has ended; `release` completes; when the event comes it changes nothing
+    more. A `lookup` by the same caller at that moment is tried again under
+    the new epoch and succeeds.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
