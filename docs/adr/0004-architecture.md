@@ -628,6 +628,11 @@ invariant.
      syncs it.
    - If either sync fails, setup reports failure and, if it can, removes
      its entry and leaves nothing that the daemon's account owns.
+   - An interruption before the hand-over can leave an empty directory
+     that belongs to root. A second run names it and refuses it. With the
+     daemon still stopped, the administrator removes that directory by
+     hand with `rmdir`, which removes only an empty directory, then runs
+     setup again.
    - The package creates and keeps a dedicated daemon account for the
      life of the state directory. No other package step creates, repairs
      or changes ownership of the state directory or its parent.

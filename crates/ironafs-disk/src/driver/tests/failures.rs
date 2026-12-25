@@ -258,6 +258,15 @@ fn an_entry_gone_since_the_look_is_told_as_missing() {
 }
 
 #[test]
+fn a_status_failure_on_a_held_directory_is_not_a_missing_name() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    recorder.fail("dir-status d", ErrorKind::NotFound);
+    assert_eq!(driver.remove(&file("d", "a")), Err(io(DiskOp::Remove)));
+    assert_eq!(recorder.take().last().unwrap(), "dir-status d");
+}
+
+#[test]
 fn a_name_taken_and_gone_again_was_there() {
     let scratch = Scratch::new();
     let (driver, recorder) = prepared(&scratch);
@@ -286,4 +295,36 @@ fn a_file_over_the_callers_maximum_is_not_read() {
     let read = driver.read(&file("d", "a"), ReadRange::Whole { max: 3 });
     assert_eq!(read, Err(DiskError::TooLarge));
     assert!(!recorder.take().iter().any(|call| call.starts_with("read")));
+}
+
+#[test]
+fn a_read_that_cannot_fit_in_memory_fails_before_reading() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    let whole = ReadRange::Whole { max: u64::MAX };
+    let part = ReadRange::Part {
+        offset: 0,
+        len: u64::MAX,
+    };
+    // The whole file needs room for one more byte to detect growth.
+    for (size, range) in [
+        (isize::MAX as u64, whole),
+        (u64::MAX, whole),
+        (u64::MAX, part),
+    ] {
+        recorder.file_size(size);
+        assert_eq!(driver.read(&file("d", "a"), range), Err(io(DiskOp::Read)));
+        assert!(!recorder.take().iter().any(|call| call.starts_with("read")));
+    }
+}
+
+#[test]
+fn an_empty_part_needs_no_host_read() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    for (offset, len) in [(0, 0), (4, 1), (u64::MAX, 0)] {
+        let part = ReadRange::Part { offset, len };
+        assert_eq!(driver.read(&file("d", "a"), part), Ok(Vec::new()));
+        assert!(!recorder.take().iter().any(|call| call.starts_with("read")));
+    }
 }

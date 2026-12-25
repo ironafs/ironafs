@@ -348,6 +348,21 @@ fn a_root_another_account_owns_or_can_use_is_refused() {
 }
 
 #[test]
+fn the_root_requires_read_write_and_search_for_its_owner() {
+    let scratch = Scratch::new();
+    let recorder = Recorder::default();
+    let state = scratch.root();
+    for mode in [0o600, 0o500, 0o400] {
+        chmod(&state, mode);
+        assert_refuses(&recorder, &state, &state, |fault| {
+            matches!(fault, Fault::OwnerAccess)
+        });
+    }
+    chmod(&state, 0o700);
+    drop(Driver::open(recorder, &state).unwrap());
+}
+
+#[test]
 fn a_directory_above_the_root_that_another_account_can_change_is_refused() {
     let scratch = Scratch::new();
     let recorder = Recorder::default();
@@ -387,6 +402,7 @@ fn open_error_messages_are_lowercase_without_a_trailing_period() {
         place(Fault::NotDirectory),
         place(Fault::Volume),
         place(Fault::Owner),
+        place(Fault::OwnerAccess),
         place(Fault::Access),
         OpenError::Locked,
         OpenError::Lock(cause()),

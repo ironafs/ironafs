@@ -148,6 +148,8 @@ struct Script {
     link: BTreeSet<&'static str>,
     /// What the handle a call looks at is shown to be.
     shown: At<Kind>,
+    /// The size the next look at an open file reports.
+    size: Option<u64>,
     /// The directory shown as belonging to this account.
     owner: Option<(&'static str, u32)>,
     /// Each open file's number, by its descriptor.
@@ -243,6 +245,10 @@ impl Recorder {
     /// Shows the handle the next `call` looks at as of `kind`.
     fn show(&self, call: &'static str, kind: Kind) {
         self.script.lock().unwrap().shown.insert(call, kind);
+    }
+
+    fn file_size(&self, size: u64) {
+        self.script.lock().unwrap().size = Some(size);
     }
 
     /// Writes the call down, and fails it if that was asked.
@@ -373,7 +379,11 @@ impl Host for Recorder {
     fn file_status(&self, file: &File) -> io::Result<Status> {
         let number = self.file_number(file).to_string();
         self.note("file-status", &number)?;
-        Ok(self.shown("file-status", &number, StdHost.file_status(file)?))
+        let mut status = StdHost.file_status(file)?;
+        if let Some(size) = self.script.lock().unwrap().size.take() {
+            status.size = size;
+        }
+        Ok(self.shown("file-status", &number, status))
     }
 
     /// A failed read leaves what it read in `bytes`.

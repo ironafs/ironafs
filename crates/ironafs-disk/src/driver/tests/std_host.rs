@@ -3,7 +3,14 @@
 
 //! The tests' host: real file calls by the directory's path. Its opens
 //! follow a link, which a production host's do not, so here the driver's
-//! own comparison is what refuses an exchanged entry.
+//! own comparison is what refuses an exchanged entry. An open for reading
+//! waits on a pipe. These tests cannot show that the open returns without
+//! waiting if a pipe takes the entry's place after the look.
+//!
+//! No test here can tell a driver that resolves by path from one that
+//! resolves by handle. With the production host, move the root after
+//! opening it, check that calls still reach it and record the system
+//! calls as the kernel sees them.
 
 use std::ffi::OsString;
 use std::fmt;

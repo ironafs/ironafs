@@ -73,6 +73,8 @@ pub(crate) enum Fault {
     Volume,
     /// An account it must not belong to owns it.
     Owner,
+    /// The owner lacks a right the daemon needs.
+    OwnerAccess,
     /// Another account has a right to it that none may have.
     Access,
 }
@@ -103,6 +105,9 @@ impl fmt::Display for Fault {
                 "it is on another volume than its parent; mount the volume on the parent",
             ),
             Self::Owner => formatter.write_str("it belongs to another account"),
+            Self::OwnerAccess => {
+                formatter.write_str("the owner needs read, write and search rights")
+            }
             Self::Access => formatter.write_str("other accounts have too many rights to it"),
         }
     }
@@ -252,7 +257,11 @@ fn check(status: Status, owner: u32, forbidden: u32) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Checks that the directory a handle has as `status` is `account`'s alone.
+/// Checks that `account` alone owns, reads, writes and searches the directory.
 pub(super) fn check_own(status: Status, account: u32) -> Result<(), Fault> {
-    check(status, account, OTHERS_ANY)
+    check(status, account, OTHERS_ANY)?;
+    if status.mode & 0o700 != 0o700 {
+        return Err(Fault::OwnerAccess);
+    }
+    Ok(())
 }

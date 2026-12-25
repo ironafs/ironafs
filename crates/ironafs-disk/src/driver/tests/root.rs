@@ -252,6 +252,8 @@ fn an_entry_of_the_root_on_another_volume_is_not_used() {
     fs::remove_file(&root.temp).unwrap();
     root.recorder.elsewhere(&[TEMP]);
     assert_eq!(root.writer.replace_root(replace(), b"y"), rename);
+    let created = root.writer.replace_root(replace(), b"y");
+    assert_eq!(created, Err(io(DiskOp::Create)));
     assert_eq!(root.writer.remove_root(temp()), Err(io(DiskOp::Remove)));
     assert_eq!(fs::read(&root.record).unwrap(), b"x");
 }
@@ -374,6 +376,10 @@ fn make_clean_refuses_a_directory_that_is_not_the_daemons_alone() {
         // Refused, never repaired.
         let mode = fs::metadata(&clean).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700 | right);
+    }
+    for mode in [0o600, 0o500, 0o400] {
+        fs::set_permissions(&clean, Permissions::from_mode(mode)).unwrap();
+        refused(&mut writer);
     }
     fs::set_permissions(&clean, Permissions::from_mode(0o700)).unwrap();
     for owner in [0, StdHost.account() + 1] {

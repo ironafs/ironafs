@@ -1803,10 +1803,11 @@ encoding is the simulator's specification's.
      it, so that no write error of an optional directory is left for a
      record's sync to report. After such a failure the call returns the
      creation's error, whatever the sync gave.
-     A `clean` that is there must be a directory on the root's volume that the
-     daemon's account owns, with no right for group or others and, on macOS, no
-     access list. This is read from a handle that followed no link. If it does
-     not hold, the call fails and changes nothing.
+     A `clean` that is there must be a directory on the root's volume.
+     The daemon's account owns it and has read, write and search rights.
+     Group and others have no rights. On macOS it has no access list.
+     This is read from a handle that followed no link. If it does not hold,
+     the call fails and changes nothing.
      **Its place in a start:** first the preflight of the directory's
      marker and of all final records ([state directory](state-directory.md),
      G08); then, in a directory without a marker, the whole of its
@@ -1829,9 +1830,10 @@ encoding is the simulator's specification's.
      3. The root is a directory on its parent's volume: the same device
         number and, on macOS, the same filesystem id. A mount point on
         another volume is refused, and the message says to mount on the
-        parent. The daemon's account owns the root, with no right for group
-        or others. Its filesystem passes the probes of O41, point 3 [U; what
-        no handle shows, that point must settle or drop].
+        parent. The daemon's account owns the root and has read, write and
+        search rights. Group and others have no rights. Its filesystem
+        passes the probes of O41, point 3 [U; what no handle shows,
+        that point must settle or drop].
      4. On macOS none of these directories has an access list [U on a new and
         a managed Mac; else entries above the root that only deny, and that
         nothing inherits, are admitted], read through a search-only handle

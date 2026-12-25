@@ -154,7 +154,7 @@ impl<H: Host> State<H> {
     fn enter(&self, dir: &H::Dir, name: &str) -> Result<(H::Dir, Status), Miss> {
         let entry = self.directory(dir, name)?;
         let opened = self.host.open_dir(dir, name)?;
-        match identify(&self.host, opened, entry.identity)? {
+        match identify(&self.host, opened, entry.identity).map_err(|_| Miss::Unusable)? {
             Opened::Same(opened, status) => Ok((opened, status)),
             Opened::NoDirectory | Opened::Another => Err(Miss::Unusable),
         }
@@ -198,12 +198,11 @@ impl<H: Host> State<H> {
         if error.kind() != ErrorKind::AlreadyExists {
             return full_or(error, op);
         }
-        match self.host.entry(dir, name) {
+        match self.look(dir, name) {
             Ok(entry) if entry.kind == Kind::Link => DiskError::IsLink,
-            Ok(_) => DiskError::Exists,
             // It was there when the creation was refused.
-            Err(error) if error.kind() == ErrorKind::NotFound => DiskError::Exists,
-            Err(_) => DiskError::Io { op },
+            Ok(_) | Err(Miss::NotFound) => DiskError::Exists,
+            Err(miss) => miss.of_new(op),
         }
     }
 
@@ -228,8 +227,15 @@ impl<H: Host> State<H> {
                 (offset, status.size.saturating_sub(offset).min(len), 0)
             }
         };
-        let wanted = usize::try_from(wanted).map_err(|_| DiskError::Io { op: OP })?;
-        let mut bytes = vec![0; wanted.saturating_add(probe)];
+        let failure = DiskError::Io { op: OP };
+        let wanted = usize::try_from(wanted).map_err(|_| failure)?;
+        let capacity = wanted.checked_add(probe).ok_or(failure)?;
+        if capacity == 0 {
+            return Ok(Vec::new());
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(capacity).map_err(|_| failure)?;
+        bytes.resize(capacity, 0);
         self.fill(&file, offset, &mut bytes, wanted)?;
         bytes.truncate(wanted);
         Ok(bytes)

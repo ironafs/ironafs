@@ -20,21 +20,33 @@ fn rename(driver: &impl Disk, from: &str, to: &str) -> Result<(), DiskError> {
     driver.rename(&dir("d"), &name(from), &name(to))
 }
 
-/// Asserts that every call through the directory `parent` answers `IsLink`.
+/// Asserts how each call refuses an unusable directory on its path.
 #[track_caller]
-fn assert_all_refuse(driver: &impl Disk, parent: &str) {
-    let refused = Err(DiskError::IsLink);
+fn assert_all_refuse(driver: &impl Disk, parent: &str, refused: impl Fn(DiskOp) -> DiskError) {
     let path = file(parent, "a");
     let below = dir(&format!("{parent}/new"));
     let parent = dir(parent);
-    let create = driver.create(&path, b"");
-    assert_eq!(create, refused);
-    assert_eq!(driver.read(&path, WHOLE).map(|_| ()), refused);
-    assert_eq!(driver.create_dir(&below), refused);
-    assert_eq!(driver.remove_dir(&below), refused);
-    assert_eq!(driver.rename(&parent, &name("a"), &name("b")), refused);
-    assert_eq!(driver.remove(&path), refused);
-    assert_eq!(driver.list(Some(&parent), None, 9).map(|_| ()), refused);
+    assert_eq!(driver.create(&path, b""), Err(refused(DiskOp::Create)));
+    assert_eq!(driver.read(&path, WHOLE), Err(refused(DiskOp::Read)));
+    assert_eq!(driver.create_dir(&below), Err(refused(DiskOp::CreateDir)));
+    assert_eq!(driver.remove_dir(&below), Err(refused(DiskOp::RemoveDir)));
+    let renamed = driver.rename(&parent, &name("a"), &name("b"));
+    assert_eq!(renamed, Err(refused(DiskOp::Rename)));
+    assert_eq!(driver.remove(&path), Err(refused(DiskOp::Remove)));
+    assert_eq!(
+        driver.list(Some(&parent), None, 9),
+        Err(refused(DiskOp::List))
+    );
+}
+
+#[test]
+fn a_file_in_place_of_a_directory_fails_each_call_at_its_own_step() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    put(&driver, &file("d", "a"), b"x");
+    assert_all_refuse(&driver, "d/a", io);
+    assert_all_refuse(&driver, "d/a/e", io);
+    assert_eq!(fs::read(scratch.at("d/a")).unwrap(), b"x");
 }
 
 #[test]
@@ -48,7 +60,7 @@ fn a_link_at_any_directory_component_is_refused_by_every_call() {
     symlink(&outside, scratch.at("first")).unwrap();
     symlink(&outside, scratch.at("d/second")).unwrap();
     for parent in ["first", "first/e", "d/second", "d/second/e"] {
-        assert_all_refuse(&driver, parent);
+        assert_all_refuse(&driver, parent, |_| DiskError::IsLink);
     }
     assert_eq!(fs::read(outside.join("a")).unwrap(), b"secret");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 2);
@@ -61,7 +73,7 @@ fn a_link_in_place_of_the_clean_tree_is_refused() {
     let (clean, moved) = (scratch.root().join("clean"), scratch.base.join("moved"));
     fs::rename(&clean, &moved).unwrap();
     symlink(&moved, &clean).unwrap();
-    assert_all_refuse(&driver, "d");
+    assert_all_refuse(&driver, "d", |_| DiskError::IsLink);
     let top = driver.list(None, None, 9).map(|_| ());
     assert_eq!(top, Err(DiskError::IsLink));
 }
@@ -233,31 +245,16 @@ fn an_entry_on_another_volume_is_refused_by_every_call() {
     put(&driver, &file("d", "a"), b"x");
     put(&driver, &file("d", "b"), b"x");
     recorder.elsewhere(&["mounted"]);
-    let (inside, below) = (file("d/mounted", "a"), dir("d/mounted/e"));
+    assert_all_refuse(&driver, "d/mounted", io);
     let mounted = dir("d/mounted");
-    assert_eq!(
-        driver.read(&inside, WHOLE).map(|_| ()),
-        Err(io(DiskOp::Read))
-    );
-    let create = driver.create(&inside, b"x");
-    assert_eq!(create, Err(io(DiskOp::Create)));
-    assert_eq!(driver.create_dir(&below), Err(io(DiskOp::CreateDir)));
-    assert_eq!(
-        driver.rename(&mounted, &name("a"), &name("b")),
-        Err(io(DiskOp::Rename))
-    );
-    assert_eq!(driver.remove(&inside), Err(io(DiskOp::Remove)));
-    assert_eq!(driver.remove_dir(&below), Err(io(DiskOp::RemoveDir)));
-    assert_eq!(
-        driver.list(Some(&mounted), None, 9).map(|_| ()),
-        Err(io(DiskOp::List))
-    );
     // The volume's own top directory.
+    assert_eq!(driver.create_dir(&mounted), Err(io(DiskOp::CreateDir)));
     assert_eq!(driver.remove_dir(&mounted), Err(io(DiskOp::RemoveDir)));
     assert!(scratch.at("d/mounted").is_dir());
     // A single file mounted over one.
     recorder.elsewhere(&["a"]);
     let path = file("d", "a");
+    assert_eq!(driver.create(&path, b"x"), Err(io(DiskOp::Create)));
     assert_eq!(driver.read(&path, WHOLE).map(|_| ()), Err(io(DiskOp::Read)));
     assert_eq!(driver.remove(&path), Err(io(DiskOp::Remove)));
     assert_eq!(rename(&driver, "a", "b"), Err(io(DiskOp::Rename)));

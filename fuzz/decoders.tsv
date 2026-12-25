@@ -11,6 +11,7 @@ crate	ironafs-cache	decoders
 crate	ironafs-cli	none	Prints its version and reads no input.
 crate	ironafs-config	decoders
 crate	ironafs-crypto	none	No decoder. SHA-256 and HMAC-SHA-256 share a split property.
+crate	ironafs-disk	none	Reads and writes bytes. The name decoders are in ironafs-cache.
 crate	ironafs-events	none	Encodes events for log sinks and decodes no input: ServerText::from_wire only counts server bytes and keeps none of them.
 crate	ironafs-fuse	decoders
 crate	ironafs-os	sites

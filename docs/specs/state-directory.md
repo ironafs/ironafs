@@ -1348,7 +1348,12 @@ and the public cell-list comparison remain evidence to collect.
   made again.
 
   A directory that fails a check of [D §5.5.6] is refused, never
-  repaired, and is not taken as missing: G02 does not run on it. [OWN]
+  repaired, and is not taken as missing: G02 does not run on it.
+  If setup was interrupted before the hand-over, it can leave an empty
+  directory that belongs to root. A second run of setup names it and
+  refuses it. Keeping the daemon stopped, the administrator removes that
+  directory by hand with `rmdir`, which removes only an empty directory,
+  then runs setup again (ADR 0004, S8). [OWN]
 
 ## 14. Review
 
