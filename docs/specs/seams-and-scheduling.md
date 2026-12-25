@@ -3045,8 +3045,9 @@ real platforms.
   and unwinding rules at the pinned toolchain (a panic while unwinding
   and a stack overflow abort; `cfg(panic = "abort")` is available to
   refuse a build). Blocks: each driver that relies on one. Tracked in
-  issues #99 (the disk facts), #57 (the condition variable) and #79 (the
-  Rust rules and datagram acceptance).
+  issues #99 (the disk facts) and #79 (the Rust rules and datagram
+  acceptance), and for the condition variable in the issue of
+  `ironafs-clock` once it is filed (Q20).
 - **Q17. `ironafs-os` sites for `ironafs-disk`.** ADR 0005's closed list
   has the free-space query on Linux only. `ironafs-disk` also needs, per
   platform where the standard library has no safe route: the stronger

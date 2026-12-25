@@ -637,7 +637,9 @@ invariant.
     `SystemTime`. Five files stated the old home. Each was changed and
     then read in full for a paraphrase, and none is left: part 1 of this
     ADR, the seams specification, the HMAC specification, the crate
-    comment of `ironafs-time`, and the seams table of `xtask`. ADR 0005
+    comment of `ironafs-time`, and the seams table of `xtask`. The testing
+    specification stated no home; its quotation of point 4 and its
+    locator in point 7 follow the new text. ADR 0005
     was read only where a term matched; it names the reads, which stay.
   - Actors. The maintainer's session, contributors and their agents: who
     writes the production `Clock` now does it in `ironafs-clock`.
