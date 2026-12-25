@@ -245,14 +245,22 @@ fn workflow_lint_reports_a_finding_and_a_tool_failure_in_either_order() {
 
 #[test]
 fn workflow_lint_refuses_a_mixed_summary_line_from_a_successful_run() {
-    let mut mixed = clean("ci.yml");
-    mixed.stderr.insert_str(0, "verbose: ");
-    let (result, written) = lint("lint-mixed-summary", &[mixed]);
-    assert!(
-        matches!(result, Err(Error::UnexpectedOutput("actionlint"))),
-        "{result:?}"
-    );
-    assert!(!written.contains("zero findings"), "{written}");
+    let summary = clean("ci.yml").stderr;
+    for (case, stderr) in [
+        ("lint-doubled-prefix", format!("verbose: {summary}")),
+        ("lint-missing-prefix", summary.replace("verbose: ", "")),
+    ] {
+        let mixed = Answer {
+            stderr,
+            ..clean("ci.yml")
+        };
+        let (result, written) = lint(case, &[mixed]);
+        assert!(
+            matches!(result, Err(Error::UnexpectedOutput("actionlint"))),
+            "{case}: {result:?}"
+        );
+        assert!(!written.contains("zero findings"), "{case}: {written}");
+    }
 
     let (result, written) = lint("lint-clean-summary", &[clean("ci.yml")]);
     assert!(matches!(result, Ok(())), "{result:?}");
