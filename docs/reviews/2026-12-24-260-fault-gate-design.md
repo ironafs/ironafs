@@ -19,12 +19,14 @@ of the first text remains, and wrote the later fixes and this record.
 | Round | Revision | Seat | Verdict (blocker/major/minor) |
 |---|---|---|---|
 | 1 | `39963dd62d269fbfb315d05829e70157a2607cd2` | Design review: `gemini:gemini-4-neon-high` | FAIL 2/6/2 |
-| 2, after fix round 1 | `ee37fa59e148f959e301828c0b2a07a60da478e1` | The same, in a new session | FAIL 0/3/3, "accept with named changes" |
-| 3, after fix round 2 | `00d654e50a10bb82fa0c334c5dbc9c3b537359c6` | The same, in a new session | FAIL 0/3/3 |
+| 2, after fix round 1 | `ee37fa59e148f959e301828c0b2a07a60da478e1` | The same, in a new session | FAIL 0/3/3, "accept with named changes" (uncalibrated on IronAFS) |
+| 3, after fix round 2 | `00d654e50a10bb82fa0c334c5dbc9c3b537359c6` | The same, in a new session | FAIL 0/3/3 (uncalibrated on IronAFS) |
+| 4, after fix round 3 | `f8cb9ac8c5e5ddc96d4f20545f094e864a4d063e` | The same, in a new session | FAIL 0/2/1 (uncalibrated on IronAFS) |
 
 The pin is calibrated for the design review of a class S change
-([workflow](../workflow.md) §2, "Model routing"). The seat read the
-repository and ran no build. Its lane reports no quota headroom.
+([workflow](../workflow.md) §2, "Model routing"), and not for the
+verification of fixes, rounds 2 to 4. The seat read the repository and ran
+no build. Its lane reports no quota headroom.
 
 ## Round 1
 
@@ -57,7 +59,7 @@ Origin is fix round 1, except B2, whose first part is A1's.
 |---|---|---|---|---|
 | B1 | Major | Correctness | `check-seams` drops strings, cannot tell a raw string from a plain one, and gets files but not the workspace's members, so a package with no scanned file passes | Fixed: 5.3, points 2 and 6, and the two needs at its end. Confirmed in `workspace_tokens`, `source_file`, `starts_item` and `check` of `seams.rs` |
 | B2 | Major | Correctness | Two honest mistakes pass every check: a guard narrowed to one system, and an unconditional `mod entry;` with the feature moved to the guard. Macros, further submodules and build scripts are unchecked | Fixed: 5.1, points 2 and 3, fix both texts; 5.3, points 3 to 5, refuse the rest; 5.5 lists what remains. Both mistakes were reproduced (O7). The build script is refused by `check-seams`, not `check-deps`, so that one check holds the rule |
-| B3 | Major | Correctness | The planted packages cannot build as described: `--locked` with no lock file, no `[workspace]` table, the third plant fails its control; build directory, workspace wrapper and typed reasons are missing | Fixed: 5.2, points 4 to 7. Measured: the plants and their controls (O3), the lock file and the `[workspace]` table (O5), the wrappers (O6). Not measured: the reasons as types, which need code, and the letter case on Windows. Not taken: a copy of `rust-toolchain.toml`, which the inherited `RUSTUP_TOOLCHAIN` makes unnecessary (O8) |
+| B3 | Major | Correctness | The planted packages cannot build as described: `--locked` with no lock file, no `[workspace]` table, the third plant fails its control; build directory, workspace wrapper and typed reasons are missing | Fixed: 5.2, points 4 to 7. Measured: the plants and their controls (O3), the lock file and the `[workspace]` table (O5), the wrappers and, since fix round 4, the build directory (O6). Not measured: the reasons as types, which need code, and the letter case on Windows. Not taken: a copy of `rust-toolchain.toml`, which the inherited `RUSTUP_TOOLCHAIN` makes unnecessary (O8) |
 | B4 | Minor | Correctness | A developer's profile settings can fail the second plant; 5.5 says that such files can only hide a defect | Fixed: 5.2, point 7, and 5.5, point 2. The proposed repair, a Cargo home of its own, was not enough when measured: Cargo also reads `.cargo` in every directory above the one it runs in. So the planted builds also run in the root directory (O4) |
 | B5 | Minor | Consistency between parts | The step's command omits `--profile ci` and names one workflow of two | Fixed: 5.2, point 3 |
 | B6 | Minor | Contract | The draft text of #260 carries a line of an agent's brief, says that the driver has a dependency today, and omits one test | Fixed in the draft |
@@ -75,6 +77,19 @@ The seat ran no build.
 | C5 | Minor | Fix round 2 | Correctness | This record claims more than was measured in A5 and B3, and gives no revision for fix round 2 | Fixed in A5, B3 and the evidence below |
 | C6 | Minor | Fix round 2 | Contract | The draft text of #260 forbids more modules than 5.3, point 4 | Fixed in the draft, with the changes of C1 and C2 |
 
+## Round 4
+
+The seat ran no build. It gave the state of round 3's findings: C2, C3, C4
+and C6 fixed, C1 and C5 in part. D2 closes the rest of C1, and D1 and D3
+the rest of C5. It did not rule on the refuted part of A5, a finding of its
+own family.
+
+| Id | Severity | Origin | Kind | Finding | Disposition |
+|---|---|---|---|---|---|
+| D1 | Major | Fix round 2 | Correctness | O3 says that the third plant's control fails when its error has no condition. In the form of 5.1 that cannot happen: `entry.rs` is not compiled without `fault` | Fixed: confirmed by running it. In `src/gate/entry.rs` the control exits 0; at the top level of `src/gate.rs` or `src/lib.rs` it exits 101. O3 now names the files. In which file the earlier run had the error was not recorded |
+| D2 | Major | Fix round 3 | Correctness | `check-seams` leaves an attribute above `#[cfg(test)]` in place, so it is read as the next item's: an unguarded module passes, and a right declaration of `entry` is refused. "Directly under" in 5.3, point 4, is unclear for a second attribute | Fixed: reproduced on that function (O10). 5.3, point 7, refuses the pair, before test code is left out, and point 4 accepts one attribute only. Not taken: the proposed change of the function. Every crate's check rests on it, and nothing in the gate needs the pair. 5.3 lists what the checker needs and the self-test's cases |
+| D3 | Minor | Fix rounds 2 and 3 | Correctness | O2 ran without `--profile ci`; parts of O1, O7 and O8 were neither run again nor carried forward; `CARGO_BUILD_BUILD_DIR` is not in B3; verifications lack the calibration label | Fixed: every measurement was run again, so nothing is carried forward. O2 ran the step as written, with `--profile ci`. The build directory was measured (O6). The label is added |
+
 ## Evidence of the fix rounds
 
 EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain,
@@ -82,32 +97,41 @@ by Cargo commands on throwaway packages; the specification's section 12
 gives the commands and results.
 
 - **Fix round 1** (`ee37fa59e148f959e301828c0b2a07a60da478e1`): O2 and the
-  trial `ironafs-disk` of O1. Not run again.
+  trial `ironafs-disk` of O1.
 - **Fix round 2** (`00d654e50a10bb82fa0c334c5dbc9c3b537359c6`): the rest of
-  O1, and O3 to O8 as they stood there. O4, O5, O6 and, in O3, the error
-  under no condition are carried forward: the later changes do not touch
-  what they show.
-- **Fix round 3** (the commit that adds this line): the rest of O3, O7 but
-  for the compiled entry point, the runs by `cargo test` and without the
-  variable in O8, and O9.
+  O1, and O3 to O8 as they stood there.
+- **Fix round 3** (`f8cb9ac8c5e5ddc96d4f20545f094e864a4d063e`): O3 but for
+  the error under no condition, O7 but for the compiled entry point, the
+  runs by `cargo test` and without the variable in O8, and O9.
+- **Fix round 4** (the commit that adds this line): all of O1 to O9 again,
+  on packages made anew from the present text, and O10. Section 12 gives
+  these results; none rests on an earlier round. The results that O1 to O9
+  stated before were seen again, except the sentence of D1.
 
-MISSING: a run of the rule of 5.3 and of the judgement of 5.2, which need
-code, and any run on Linux or Windows.
+MISSING: a run of the rule of 5.3 in `check-seams` and of the judgement of
+5.2, which need code (O10 ran a trial form of point 7 only), and any run on
+Linux or Windows.
 
-## Convergence note, after round 3
+## Convergence note, after round 4
 
-- **Trend** of the one seat, blocker and major: 8, 3, 3. Open confirmed
-  findings of correctness or contract at the end of round 3: six, all
-  fixed in fix round 3 and not yet verified.
+- **Trend** of the one seat, blocker and major: 8, 3, 3, 2; all findings:
+  10, 6, 6, 3. Open confirmed findings of correctness or contract at the
+  end of round 3: six; of round 4: three, all fixed in fix round 4 and not
+  yet verified.
 - **Introduced by the last fix:** four of the six of round 3 (C3 to C6),
-  one of them major.
-- **Kinds:** no drift: correctness and contract. The subjects narrow from
-  the design to the exact form of a rule and to what a measurement shows.
+  one of them major. Of the three of round 4, D2 and a part of D3; D1 was
+  introduced by fix round 2 and carried forward by fix round 3.
+- **Kinds:** no drift: correctness. The subjects narrow further: one pair of
+  attributes in the source rule, one sentence about a measurement, and this
+  record. None touches the design, the guard or the tests of 5.2.
+- **Against convergence:** each fix round so far has brought in a major
+  finding. Fix round 4 adds one refusal (5.3, point 7), which is what the
+  next verification should read first.
 
 ## What is still open
 
-- The verification of fix round 3 by the design's reviewer.
-- The permission for fix round 3, the first past the second
+- The verification of fix round 4 by the design's reviewer.
+- The permission for fix rounds 3 and 4, both past the second
   ([workflow](../workflow.md) §3, step 7), which the controller records
   here.
 - The refutation seat for the refuted part of A5.

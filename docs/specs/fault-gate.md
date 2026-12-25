@@ -118,7 +118,7 @@ asks for none.
    succeeded; or it failed otherwise than with the guard's error alone.
 5. The builds of point 4 use:
    - a fresh directory under the target directory, as Cargo's target
-     directory and as its build directory;
+     directory and as its build directory `[O6]`;
    - no compiler wrapper: `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER`
      are set empty, since one left unset can still come from a Cargo
      configuration file `[O6]`;
@@ -174,40 +174,71 @@ it also refuses:
    ```
 
    So the feature in `any(...)`, `all(...)`, `cfg!`, `cfg_attr` or an
-   inner attribute, or as an escape or a raw string, is refused. The two are enough for 5.1 and 5.2
-   `[O9]`: a second condition is an attribute of its own, and the probe
-   and its site are under `#[cfg(test)]`;
+   inner attribute, or as an escape or a raw string, is refused. The two
+   are enough for 5.1 and 5.2 `[O9]`. Outside test code, a second
+   condition is an attribute of its own; for test code, see point 7;
 3. a `gate.rs` without the declaration of 5.1, point 2, or an `entry.rs`
    without the guard of 5.1, point 3, each exactly as written there, once
    and at the file's top level. A visibility or another attribute on
    either is refused, and so is a `cfg` or `cfg_attr` over either whole
    file;
 4. in the gate's files, a macro definition, and a module declared outside
-   `entry` that is neither test code nor directly under
-   `#[cfg(feature = "fault")]`;
+   `entry` that is not test code, unless `#[cfg(feature = "fault")]` is its
+   one outer attribute. So a module for one system is declared inside
+   `entry`, where it may have a condition of its own;
 5. a build script in the package `[OWN: it could set a predicate that no
    rule here reads]`;
 6. a workspace that has the package, if `gate.rs` or `gate/entry.rs` of
    its library directory is not among the files read: then the rule read
-   nothing.
+   nothing;
+7. in the gate's files, a `#[cfg(test)]` with another outer attribute
+   directly before or after it, whatever the two stand on. The probe and
+   its site have `#[cfg(test)]` alone. Test code that needs `fault` or
+   another attribute goes in a module under `#[cfg(test)]`, as the tests of
+   5.2 do: there `#[cfg(feature = "fault")]` may stand beside `#[test]`
+   `[OWN: test code is left out from its `#[cfg(test)]` to the item's end.
+   An attribute above that stays, and is read as the next item's. Refusing
+   the pair keeps the reader that every crate's check uses unchanged;
+   O10]`.
 
-`check-seams --self-test` plants each refusal. Four of its cases are
-mistakes that the two builds of 5.2, point 4, did not show on macOS
-`[O7]`:
+Points 1 to 4 read what remains when test code is left out. Point 7 reads
+a gate file before that, and takes for `#[cfg(test)]` what the reader takes
+for it, `#[r#cfg(test)]` included. A doc comment is not an attribute here,
+since the reader drops it; `#[doc = "..."]` is one.
+
+`check-seams --self-test` plants each refusal. For points 4 and 7 it has at
+least these cases, each in a gate file that is right but for them:
+
+| Text | Result |
+|---|---|
+| `#[cfg(feature = "fault")]`, `#[cfg(test)]`, `fn helper() {}`, then `mod extra;` | refused by point 7 |
+| the same with the two attributes in the other order | refused by points 4 and 7 |
+| `#[cfg(feature = "fault")]`, `#[cfg(test)]`, `fn helper() {}`, then the declaration of `entry` | refused by points 3 and 7 |
+| `#[cfg(test)]`, `fn helper() {}`, then the declaration of `entry` | accepted |
+| `#[cfg(test)]`, `fn helper() {}`, then `mod extra;` | refused by point 4 |
+| `#[cfg(feature = "fault")]`, then `mod extra;` | accepted |
+| `#[cfg(feature = "fault")]` and `#[cfg(target_os = "linux")]`, in either order, then `mod extra;` in `gate.rs` | refused by point 4 |
+| `#[cfg(target_os = "linux")]`, then `mod extra;` in `entry.rs` | accepted |
+| a test module that holds `#[cfg(feature = "fault")]`, `#[test]` and a function | accepted |
+
+Four more of its cases are mistakes that the two builds of 5.2, point 4,
+did not show on macOS `[O7]`:
 
 - a guard narrowed to macOS;
 - a `mod entry;` with no condition, whose feature has moved to the guard;
 - a function under `#[cfg(any(feature = "fault", target_os = "macos"))]`;
 - a function called behind `cfg!(feature = "fault")`.
 
-The rule needs two things that `check-seams` does not have today:
+The rule needs three things that `check-seams` does not have today:
 
 - the string literals, with their spelling. `rust_source` can keep them.
   `check-seams` drops them, and how it reads items, test items among them,
   rests on the string in `extern "C"` being absent. That must still work;
 - the workspace's members, from `cargo metadata`: whether the package is
   there, its library's directory, and its build script. The files alone
-  cannot tell a package with no file read from no package.
+  cannot tell a package with no file read from no package;
+- the tokens of the gate's files before test code is left out, for point 7.
+  `check-seams` keeps only what remains.
 
 ### 5.4 The shipped profile
 
@@ -225,7 +256,7 @@ a shipped file was built so is the release check's to show (#238).
 | Profile | `release`, as the root manifest sets it | any other profile, `dev` included, and any with debug assertions on: the guard is silent there |
 | Committed Cargo configuration | its effect on the host's `release` build | its effect on any other build |
 | Ambient configuration | the variables of 5.2, point 5, have no effect | Cargo configuration files outside the repository are trusted |
-| Source | the form of the gate and the guard; no feature predicate outside the gate, and only the two of 5.3, point 2, in it | the next paragraph |
+| Source | the form of the gate and the guard; outside test code, no feature predicate outside the gate, and only the two of 5.3, point 2, in it | the next paragraph |
 
 **What an honest mistake can still get past.** Fault code with no feature
 predicate, in the driver or in `gate.rs` itself, or under
@@ -292,12 +323,13 @@ target do not apply: there is no format and no decoder.
 |---|---|---|---|
 | S1 | DECISION | ADR 0004, C4, point 3 (Working) | 1, 5, 9 |
 | S2 | DECISION | Test strategy, 5.2.3 (S4) and 8, point 2 | 1, 2, 5.5 |
-| S3 | OBSERVED | O1 to O9, EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain 1.100.0 and nextest 0.9.143; outputs not kept | 5 |
+| S3 | OBSERVED | O1 to O10, EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain 1.100.0 and nextest 0.9.143; outputs not kept | 5 |
 
 The packages of O1 and O3 to O7 were a `src/lib.rs`, `src/gate.rs` and
-`src/gate/entry.rs` in the form of 5.1, with a short text in the guard.
-Unless a line says otherwise, each was built twice, without and with
-`--features fault`, in fresh directories as in 5.2, points 5 and 7:
+`src/gate/entry.rs` in the form of 5.1, with the further parts that O9
+names. Unless a line says otherwise, each was built twice, without and with
+`--features fault`, as in 5.2, points 5 and 7: run in `/`, with a fresh
+Cargo home, and with `CARGO_BUILD_BUILD_DIR` set to the fresh `<dir>`:
 `cargo build --release --message-format=json --offline --target-dir <dir>
 --manifest-path <package>/Cargo.toml`.
 
@@ -305,38 +337,49 @@ Unless a line says otherwise, each was built twice, without and with
   messages held one of level `error`, the guard's text, from the package's
   `lib` target, and ended in `build-finished` with `success` false. The
   build without exited 0. The predicate passed in `RUSTFLAGS` gave the same
-  error. A trial `ironafs-disk` with driver code and a dependency on
-  `ironafs-cache` failed the same way with `--features fault`, and in a
-  build of a workspace where another member asked for the feature; it
-  built without it.
-- **O2.** On that trial package the step of 5.2, point 3, ran one test and
-  exited 0; with the name of no compiled test it exited 4.
+  error. In a copy of this workspace, built there with `--locked`, a trial
+  `ironafs-disk` with driver code and a dependency on `ironafs-cache`
+  failed the same way with `--features fault`, and in a build where
+  another member asked for the feature; it built without it.
+- **O2.** In that copy of the workspace, the step of 5.2, point 3, as
+  written there, used nextest's profile `ci`, ran one test and exited 0. With the name of no compiled test it exited 4. Without
+  `--profile ci` both gave the same results.
 - **O3.** The unchanged package exited 0 without `fault`, and 101 with it,
   with the guard's text as its one error. The control of each of the three
   plants, each made from it by the one change of 5.2, point 6, exited 0.
   With `fault`, the first and the second exited 0; the third exited 101
-  with the other text as its one error. With that error under no
-  condition, its control failed too.
+  with the other text as its one error. The third plant's result does not
+  depend on the condition over its error: with that error under no
+  condition, in the guard's place in `src/gate/entry.rs`, the control still
+  exited 0, since that file is not compiled without `fault`. With the
+  guard gone and that error at the top level of `src/gate.rs`, or of
+  `src/lib.rs`, the control exited 101.
 - **O4.** The second plant, whose manifest turns debug assertions on,
   gave the guard's error again when an environment variable turned them
   off, when the `config.toml` of its Cargo home did, and when a
   `.cargo/config.toml` in a directory above the package did, with a fresh
   Cargo home and Cargo run in the package. Run in `/`, that last case
   built with exit 0. A Cargo home that turned them on let the good package
-  build with `fault`. So did a `[target.<host>]` flag or a custom profile;
-  a flag for another target went unseen.
+  build with `fault`. So did a custom profile, and a `[target.<host>]` flag
+  in the package's own `.cargo/config.toml`, with Cargo run in the package;
+  there a flag for another target went unseen.
 - **O5.** With `--locked` added, a package with no lock file exited 101 in
   both builds: Cargo "cannot create the lock file". Below another
   workspace's root, a package without its own `[workspace]` table exited
   101 in both; with the table it built.
 - **O6.** A `build.rustc-workspace-wrapper` in Cargo's configuration ran
   when `RUSTC_WRAPPER` alone was set empty, and did not run when both
-  variables were.
+  variables were. A `build.build-dir` in that configuration received the
+  compiled library when `CARGO_BUILD_BUILD_DIR` was not set, although
+  `--target-dir` was given. With the variable set, that directory was not
+  made.
 - **O7.** With each of the four mistakes of 5.3, the build without `fault`
   exited 0 and the build with it failed with the guard's error alone. The
-  build without it compiled the entry point in the second, and its library
-  held the function's symbol in the third and the fourth. A guard narrowed
-  to Linux (`target_os = "linux"`) let the build with `fault` through.
+  build without it compiled the entry point in the second (Cargo's
+  dependency file named `entry.rs`), and its library held the function's
+  symbol, marked `#[inline(never)]`, in the third and the fourth. A guard
+  narrowed to Linux (`target_os = "linux"`) let the build with `fault`
+  through.
 - **O8.** In a test run by `cargo nextest run`, and in one run by `cargo
   test`, in a package that pins the toolchain, `RUSTUP_TOOLCHAIN` was set
   and `cargo` run in `/` was the pinned version. With the variable removed,
@@ -347,6 +390,14 @@ Unless a line says otherwise, each was built twice, without and with
   included. With warnings as errors it built as O3 says, and `cargo nextest
   run` passed the one test compiled without `fault` and the one compiled
   with it.
+- **O10.** In a copy of `xtask`, a trial test gave sources to the function
+  of `check-seams` that leaves test code out. Of `#[cfg(feature = "fault")]
+  #[cfg(test)] fn helper() {}` before `mod extra;`, the feature's attribute
+  and `mod extra;` remained; before the declaration of `entry`, that
+  attribute stood twice over `mod entry;`. A trial form of 5.3, point 7,
+  refused both, the two attributes in the other order, and the spelling
+  `#[r#cfg(test)]`. It accepted `#[cfg(test)]` alone, with doc comments, and
+  after an inner attribute, and both gate files of O9.
 
 ## 13. Open questions
 
