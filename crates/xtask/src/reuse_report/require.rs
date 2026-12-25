@@ -55,7 +55,7 @@ pub(super) fn complete(
         if !rows.paths.contains(path) {
             return Err(refusal(format!("missing report path {path}")));
         }
-        if tree::rust(path) && !inputs.hunks.contains_key(path) {
+        if crate::repository::rust(path) && !inputs.hunks.contains_key(path) {
             return Err(refusal(format!("missing diff hunks for {path}")));
         }
     }

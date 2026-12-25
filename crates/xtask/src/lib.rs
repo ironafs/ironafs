@@ -21,6 +21,7 @@ mod junit;
 mod length;
 mod metadata;
 mod os;
+mod plant;
 mod prepush;
 mod pure;
 mod repository;
@@ -104,6 +105,22 @@ fn finding_lines<T: fmt::Display>(findings: &[T]) -> Vec<String> {
     findings.iter().map(ToString::to_string).collect()
 }
 
+/// The violations that `check` found, or none if it passed.
+///
+/// # Errors
+///
+/// Returns every other error of `result`.
+fn refusals(check: &str, result: Result<(), Error>) -> Result<Vec<String>, Error> {
+    match result {
+        Ok(()) => Ok(Vec::new()),
+        Err(Error::Rules {
+            check: found,
+            violations,
+        }) if found == check => Ok(violations),
+        Err(error) => Err(error),
+    }
+}
+
 impl Error {
     fn rule(check: &'static str, detail: impl Into<String>) -> Self {
         Self::Rules {
@@ -126,11 +143,11 @@ impl Error {
         }
     }
 
-    /// Keep a check's findings or self-test failure and report any other
-    /// error as a reason the check verified nothing.
-    fn could_not_run(self, check: &'static str) -> Self {
-        match self {
-            Self::Rules { .. } | Self::SelfTest { .. } | Self::Unverified { .. } => self,
+    /// Turns an error into the reason why `check` verified nothing, unless it
+    /// says already what the check or its self-test found.
+    fn could_not_run(check: &'static str) -> impl FnOnce(Self) -> Self {
+        move |error| match error {
+            Self::Rules { .. } | Self::SelfTest { .. } | Self::Unverified { .. } => error,
             other => Self::unverified(check, &[other]),
         }
     }
@@ -266,6 +283,7 @@ fn run_task(
         args::Task::CheckSeams { self_test } => seams::run(self_test, output),
         args::Task::CheckWipe { self_test } => wipe::run(self_test, output),
         args::Task::Inventory(mode) => inventory::run(&mode, output),
+        args::Task::Plant { self_test } => plant::run(self_test, output),
         args::Task::InstallHook { force } => hooks::install(force, output),
         args::Task::UninstallHook => hooks::uninstall(),
         args::Task::PrePush => prepush::run(&mut io::stdin().lock(), output),

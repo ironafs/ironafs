@@ -905,5 +905,5 @@ pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
             verdict(&outcome)
         }
     })
-    .map_err(|error| error.could_not_run(CHECK))
+    .map_err(Error::could_not_run(CHECK))
 }

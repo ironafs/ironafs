@@ -160,6 +160,11 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
         (&["check-pure"], Ok(Task::CheckPure { self_test: false })),
         (&["fuzz"], Ok(Task::Fuzz { self_test: false })),
         (&["fuzz", "--self-test"], Ok(Task::Fuzz { self_test: true })),
+        (&["plant"], Ok(Task::Plant { self_test: false })),
+        (
+            &["plant", "--self-test"],
+            Ok(Task::Plant { self_test: true }),
+        ),
         (
             &["check-pure", "--self-test"],
             Ok(Task::CheckPure { self_test: true }),
@@ -227,6 +232,10 @@ fn parse_rejects_extra_rule_check_arguments() {
         (
             &["check-seams", "--all"],
             Err(UsageError::UnexpectedArgument("--all".into())),
+        ),
+        (
+            &["plant", "ironafs-xdr"],
+            Err(UsageError::UnexpectedArgument("ironafs-xdr".into())),
         ),
     ]);
 }

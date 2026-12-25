@@ -462,7 +462,7 @@ fn update_writes_a_file_for_a_new_crate_and_nothing_when_complete() {
 
 #[test]
 fn inventory_exits_2_when_it_could_not_run_and_1_on_violations() {
-    let unrun = Error::UnexpectedOutput("cargo nextest list").could_not_run(super::CHECK);
+    let unrun = Error::could_not_run(super::CHECK)(Error::UnexpectedOutput("cargo nextest list"));
     assert!(matches!(
         unrun,
         Error::Unverified {
@@ -472,7 +472,7 @@ fn inventory_exits_2_when_it_could_not_run_and_1_on_violations() {
     ));
     assert_eq!(unrun.exit_code(), 2);
 
-    let found = Error::rule(super::CHECK, "x").could_not_run(super::CHECK);
+    let found = Error::could_not_run(super::CHECK)(Error::rule(super::CHECK, "x"));
     assert_eq!(found.exit_code(), 1);
 }
 
