@@ -5,7 +5,7 @@
 
 Part of #66, class S. The change repairs [callbacks.md](../specs/callbacks.md) and amends ADR 0004, C31 (Working): rows 1 and 2 of its table and its "Revisit if". It is text only; no crate implements the callback service yet.
 
-`claude-code:claude-opus-5-6` wrote the change and this record. **Draft:** the text was reviewed once and failed; the fixes below have had no review.
+`claude-code:claude-opus-5-6` wrote the change and this record. **Draft:** the text was reviewed twice and failed twice; the fixes of round 2 have had no review.
 
 ## The gap
 
@@ -17,6 +17,7 @@ A server's promise on a read-only volume covers the whole volume (UNVERIFIED; ca
 | --- | --- | --- | --- |
 | Before the text | the written proposal for this change | `gemini:gemini-4-neon-high`, Antigravity CLI, read-only, uncalibrated on IronAFS as a security seat | PASS over all it read; two majors and one minor against the proposal |
 | 1 | the text at `79fa96e7` | `gemini:gemini-4-neon-high`, Antigravity CLI, read-only, uncalibrated on IronAFS as a security seat | FAIL: three majors and three minors |
+| 2 | the text at `f6a0fa61` | `gemini:gemini-4-neon-high`, Antigravity CLI, read-only, uncalibrated on IronAFS as a security seat | FAIL: one blocker, three majors and two minors |
 
 The first run also read the proposed decision named above, and its verdict is for both. The result has a terminal marker and the status COMPLETE. Quota headroom was not reported.
 
@@ -36,23 +37,49 @@ Each was checked at the lines it cites. All six hold. They are fixed in one batc
 
 | # | Severity | Finding | Origin, kind | Disposition |
 | --- | --- | --- | --- | --- |
-| 1 | major | A break naming vnode 0 from an unmatched source covered a whole read/write volume in 5.4, point 6, row B2 and C17, while 5.2, section 8 and volume-incarnation.md said that only read-only and backup volumes are covered. Any host could fail every read of any volume by its number | introduced by the change, which opened row B2 to 5.4, point 6; security, consistency between parts | fixed: for a read/write volume vnode 0 counts only from a known server (5.4, point 6; C31, row 2). This can lose a genuine break in a case the page treats as possible: a server behind a NAT64 translator that names a whole read/write volume so. Section 8 states that limit and its bound, and Q1 the measurement. C17 has the case for both sources |
+| 1 | major | A break naming vnode 0 from an unmatched source covered a whole read/write volume in 5.4, point 6, row B2 and C17, while 5.2, section 8 and volume-incarnation.md said that only read-only and backup volumes are covered. Any host could fail every read of any volume by its number | introduced by the change, which opened row B2 to 5.4, point 6; security, consistency between parts | fixed: for a read/write volume vnode 0 counts only from a known server (5.4, point 6; C31, row 2). This can lose a genuine break in a case the page treats as possible: a server behind a NAT64 translator that names a whole read/write volume so. Section 8 states that limit and its bound, and Q1 the measurement. C17 has the case for both sources. **Replaced in round 2, finding 2** |
 | 2 | major | The summary for the maintainer, not part of the change, understated the cost and left out two changes | introduced with the change; contract | fixed: rewritten; it names both changes, and that a host which knows only the volume's number can make reads repeat or fail |
-| 3 | major | Without a credential the mark lasted to the check at submission, which a binding in its own process makes outside the daemon, with no message that says when | introduced by the change; contract | fixed: for such a binding the count is lowered at the daemon's own check, before the reply is handed over (5.6, point 3). No message is added. What remains is stated in section 8 and is part of vfs-contract.md, Q9, which blocks every such binding |
+| 3 | major | Without a credential the mark lasted to the check at submission, which a binding in its own process makes outside the daemon, with no message that says when | introduced by the change; contract | fixed: for such a binding the count is lowered at the daemon's own check, before the reply is handed over (5.6, point 3). No message is added. What remains is stated in section 8 and is part of vfs-contract.md, Q9, which blocks every such binding. **Replaced in round 2, finding 1** |
 | 4 | minor | C31, row 1, did not say that a file id can name its volume; ADR 0004's status line left out the "Revisit if"; the amendment names no design issue | introduced by the change; consistency between parts, process | fixed: row 1 (Working) and its quotation, and the status line. **Open:** the design issue is owed |
 | 5 | minor | The count behind the mark had no type and no rule for overflow | introduced by the change; contract | fixed: section 6, point 7: `u32`, checked; a rise past the maximum refuses the call as busy, a fall below 0 stays 0 and is counted; C17 has both |
 | 6 | minor | N29's registry still said "in every context" for a volume break; C17 did not test a held promise across contexts; the source row D4 lacked two places | the first two introduced by the change, the third too; consistency between parts | fixed: all three |
 
+## Findings of round 2
+
+Each was checked at the lines it cites. All six hold. Findings 1 and 2 are right that a Working amendment cannot state a limit against a Firm line, so both limits are gone, not reworded.
+
+| # | Severity | Finding | Origin, kind | Disposition |
+| --- | --- | --- | --- | --- |
+| 1 | blocker | For a binding in its own process the mark ended at the daemon's own check, so a volume break that came while the reply was on its way did not stop it. That is against C16, points 2, 3 and 6 (Firm) and vfs-contract.md, 5.9, point 7 | introduced by fix round 1; contract | fixed: the mark lasts until the front end reports the reply written or discarded, or the binding is torn down (callbacks.md, 5.6, point 3). C16, point 6, already needs that report; 5.9, point 7, now says so, and Q9 asks only for its form. The limit row is removed; C17 has the case |
+| 2 | major | A break naming vnode 0 of a read/write volume from an unmatched source was ignored, against C16, point 2 (Firm) | introduced by fix round 1; contract | fixed by a new ruling, which also replaces the fix of finding 1 of round 1: vnode 0 covers a volume of any type from any source (5.4, point 6; C31, row 2). The limit is gone. The price is stated in sections 3 and 8, Q10 and volume-incarnation.md. The proposed extra trigger in "Revisit if" is not needed: nothing depends on that capture any more |
+| 3 | major | The summary for the maintainer, not part of the change, said no firm rule was touched, and did not say what the two limits cost | introduced by fix round 1; contract | fixed: rewritten for the new rules |
+| 4 | major | The mark's count was lowered when the request ended, not the call, so a fenced and retried call raised it for good | introduced by fix round 1; correctness | fixed: each call, a retry included, lowers it once (5.6, point 3); C17 has a case for each way a call ends |
+| 5 | minor | Row B1 and section 3 said "in every context" for a volume's break; section 8 and Q10 said a read/write volume needs a file id | introduced by the change; consistency between parts | fixed: all four, and the row in volume-incarnation.md |
+| 6 | minor | The amendment names no design issue | introduced by the change; process | **Open:** the text of the issue is drafted; filing it needs the maintainer's approval |
+
+## Convergence note
+
+One seat has read the text.
+
+| | Round 1 | Round 2 |
+| --- | --- | --- |
+| Blockers and majors | 3 | 4 |
+| Confirmed correctness or contract findings, any severity | 4 | 4 |
+| Introduced by the last fix | not applicable | 4 of 6 |
+
+The counts did not fall. Four findings of round 2, the blocker among them, came from the fixes of round 1. Two of those fixes each added a limit against a Firm line, and most of the rest follows from them. The kind has not drifted: how far a break reaches and how long a mark lasts. Fix round 2 removes both limits instead of adding text around them. Two fix rounds are now used; whether the counts fall is for round 3 to show.
+
 ## Choices the text makes
 
 - **The promise rule is now per context too.** The old rule widened a break in every context if any context held a promise. Each context with a credential marks its own record when it sends a call, so it does not need another's promise. What this gives up: a context that was shown a read-only volume as read/write is no longer helped by another context's promise. Section 8 states that residual.
-- **Without a credential the mark lasts to the daemon's last check of the reply,** not only to the reply's arrival, since a break can come between the two. In the daemon's process that is the check at submission.
-- **A cost, stated in section 8 and Q10.** On a read-only volume a forged break needs only the volume's number, from any source within its rate, to make fetches in flight fail. Before, that held only while a promise was held.
+- **Without a credential the mark lasts until the reply is submitted,** not only to its arrival, since a break can come between the two. In a binding in its own process that is when the front end reports the reply written.
+- **A cost, stated in section 8 and Q10.** A forged break needs only a volume's number, from any address, to make reads of a volume of any type repeat or fail. The budget for such breaks is unchanged, but one unit of it reached one file before and reaches a whole volume now. By arithmetic, not measurement: at a round trip of 50 ms one source can hold about 50 volumes, and all sources about 200.
+- **What the budget still discards.** A break from an unmatched source over its budget is discarded (row B4), a genuine one too, and a reset from one moves nothing (row R2). Both rules are older than this change, which keeps them; section 8 names both.
 
 ## Decisions touched
 
 - **Amended (Working):** C31, rows 1 and 2, and its "Revisit if".
-- **Relied on, unchanged (Firm):** C16, point 2; C18, point 2; C19, point 1; C24, points 2, 3, 6 and 7; O23, rule 4.
+- **Relied on, unchanged (Firm):** C16, points 2, 3 and 6; C18, point 2; C19, point 1; C24, points 2, 3, 6 and 7; O23, rule 4.
 - **Relied on, unchanged (Working):** C20, point 1; C31, points 1 to 4; C32, points 2 and 3; C34, point 6.
 
 The sweep is listed in ADR 0004's Review section.
@@ -60,10 +87,10 @@ The sweep is listed in ADR 0004's Review section.
 ## Still owed
 
 - The design issue with which an amendment starts (docs/adr/README.md, "Amending a working decision"). #66 is the specification's task.
-- A verification of the fixes of round 1, and the other reviews that class S and an amendment of an architecture ADR require.
+- A verification of the fixes of round 2, and the other reviews that class S and an amendment of an architecture ADR require.
 - The tests of C17. They come with the code; the cases with no promise held must first fail under the old rule.
-- Whether servers break a read-only volume this way at all, and whether they name vnode 0 of a read/write volume: callbacks.md, Q1.
-- How long the mark lasts for a binding in its own process: vfs-contract.md, Q9.
+- Whether servers break a read-only volume this way at all, and whether they name vnode 0: callbacks.md, Q1.
+- The form of the front end's report that a reply was written or discarded: vfs-contract.md, Q9.
 
 ## Consistency pass
 

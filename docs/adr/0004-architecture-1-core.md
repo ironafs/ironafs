@@ -1604,7 +1604,7 @@ table governs all of it:
 | Received | Effect |
 |---|---|
 | A break naming files, from a known server's address | those files' promises are suspended and their entries marked suspect in every context (C24, point 2); where the callback service's specification reads a file id as naming its volume, so are the whole volume's, in the contexts it names; each reader revalidates on its next use. Nothing is evicted |
-| A break naming files, from an address matching no known server | the same, for what it names only: the named files, and a whole volume only if the client knows it as read-only or backup. No server's suspect epoch moves |
+| A break naming files, from an address matching no known server | the same, for what it names only: the files, or their volume. No server's suspect epoch moves |
 | A break or reset naming no files | every promise from the servers that source could be moves to a new suspect epoch; affected entries are suspect until their reader revalidates them |
 | More than the rate limit can process | the suspect epoch of the affected servers (of every server, if the source is unknown) advances **before** work is dropped or acknowledged; drops are counted |
 | A probe | answered per the allowlist (point 4); never raises callback trust (C24, point 7) and is never authority over any data |

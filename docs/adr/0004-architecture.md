@@ -1164,11 +1164,11 @@ The full record, with every finding and its disposition, is
   "Revisit if".** C31 is Working and stays Working; no firm decision changes.
   - What changed. Row 2 said that a break from an address matching no
     known server acts "for the named files only". It now acts for what it
-    names only: the named files, and a whole volume only if the client
-    knows it as read-only or backup. It still moves no server's suspect epoch. Row 1,
-    for a known server, now says that the callback service's
-    specification may read a file id as naming its whole volume, in the
-    contexts it names; that specification did so already. The trigger
+    names only: the files, or their volume. It still moves no server's
+    suspect epoch. Row 1, for a known server, now says that the callback
+    service's specification may read a file id as naming its whole volume,
+    in the contexts it names; that specification did so already. Both
+    rows read a file id alike, whatever the volume's type. The trigger
     gains: a capture shows servers granting promises for single files of
     read-only volumes.
   - Evidence. The texts disagreed: the
@@ -1181,16 +1181,18 @@ The full record, with every finding and its disposition, is
     it). Under row 2 as it stood, such a break through a NAT64 translator
     (C34, point 6) would leave the old bytes to pass their fence, which
     C16, point 2 (Firm), forbids.
-  - Limit. From an unmatched address, a break that names a whole
-    read/write volume (vnode 0) changes nothing, as a reset from there
-    does. Whether servers send one is MISSING (callbacks.md, section 8
-    and Q1).
+  - Price. Anyone who knows or guesses a volume's number can make reads
+    of that volume repeat or fail, in every context the break covers,
+    from any address. From an address of no known server the budget for
+    unmatched breaks (`cb.unmatched.units`) is the only bound. It is
+    unchanged, but one unit of it, which reached one file, now reaches a
+    whole volume (callbacks.md, section 8 and Q10).
   - Owed. An amendment starts from a design issue
     ([README](README.md), "Amending a working decision"). #66 is the
     specification's task, not a design issue; the design issue is not
     filed yet.
-  - Firm decisions it rests on, unchanged: C16, point 2; C18, point 2;
-    C19, point 1; C24, points 2, 3, 6 and 7. A break still only suspends.
+  - Firm decisions it rests on, unchanged: C16, points 2, 3 and 6;
+    C18, point 2; C19, point 1; C24, points 2, 3, 6 and 7. A break still only suspends.
   - Sweep on 2026-12-24: the repository, review records and research notes
     apart, was searched for "C31", "whole-volume", "whole volume", "named
     files", "names a file", "suspends the files", "matches no known
@@ -1198,9 +1200,9 @@ The full record, with every finding and its disposition, is
     "volume".
     - Rewritten: callbacks.md, its quotation of C31 and of the trigger,
       section 3, 5.1.3, 5.2, 5.4, 5.6 (points 2, 3, 9 and 11), 5.9,
-      sections 6, 8, 9, 11 and 12, C17, Q1 and Q10;
+      sections 6, 8, 9, 11 and 12, C17 and Q10;
       volume-incarnation.md, section 8's row on forged breaks;
-      vfs-contract.md, Q9; and the quoted trigger in rx.md and
+      vfs-contract.md, 5.9, point 7, and Q9; and the quoted trigger in rx.md and
       seams-and-scheduling.md.
     - Agree, unchanged: C31, points 1 to 4; C34, point 6, whose "a break
       still suspends the files it names" stays true and which takes the

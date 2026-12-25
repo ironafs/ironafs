@@ -908,6 +908,13 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
    - every change of a credential or rights generation, and every
      revocation, as C16, point 6, already says.
 
+   The front end reports each reply it has written or discarded [ADR 0004
+   C16.6: Firm: a read reply not acknowledged as written is undelivered,
+   and a fenced fetch reply is retried]. A reply reported written is
+   submitted; until then, or until the binding is torn down, the volume's
+   mark of a call without a credential stays (the callback specification,
+   5.6, point 3), so a break of the volume still advances the epoch.
+
    This is a duty, not a mechanism: which task observes each change and
    pushes the advance, how the daemon knows which bindings hold data from
    a server key or a record, and how a change made with no event behind
@@ -1561,12 +1568,8 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   break storm stays within the stream's bounds (5.10, point 9). The
   push must follow the record (C16, point 1) and must never let a reply
   produced before the change be written after the binding applied the
-  advance. Also open: a break that names another file of a read-only or
-  backup volume, received after the daemon handed a reply without a
-  credential to the binding. The volume's mark has ended by then (the
-  callback specification, 5.6, point 3), so no counter rises, no advance
-  is pushed and the reply can be written; whether the mark should last
-  until the binding answers for the reply is part of this question.
+  advance. S1 also gives the form of the front end's report that a reply
+  was written or discarded (5.9, point 7); that there is one is settled.
   **Recommendation:** settle it with S1 (the adapter endpoint),
   before the first out-of-process binding is built. Blocks: every
   out-of-process binding; nothing in the daemon's process.
@@ -1575,6 +1578,6 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
 
 The review record is [2026-11-21-m2a-67-contract](../reviews/2026-11-21-m2a-67-contract.md).
 
-Changed on 2026-12-24: Q9 also names the break that arrives while a reply
-is on its way to an out-of-process binding. The record is
+Changed on 2026-12-24: 5.9, point 7, and Q9 name the front end's report
+that a reply was written or discarded. The record is
 [2026-12-24-66-volume-break](../reviews/2026-12-24-66-volume-break.md).
