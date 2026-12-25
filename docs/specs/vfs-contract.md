@@ -299,7 +299,7 @@ named, and nothing else happens.
 | `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
 | Open handles per binding | the context's budget (C27, point 4) | `Busy` | [ADR 0004 C11.10: Working] |
-| Pinned nodes | the budget of the account that pins, and the node table's; a node counts once for each binding that pins it | `Busy` | [ADR 0004 C11.10: Working]; [OWN] what counts, point 10 |
+| Pinned nodes | one for each node and binding, within the budget of the account that pays for the binding's hold, and the node table's | `Busy` | [OWN] point 10; it follows ADR 0004 C11, point 10, as issue #80 amends it, not as it stands ("the pinning context's budget") |
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
 1. **Ids from a layer.** A `RequestId` is unique among the binding's open
@@ -377,15 +377,17 @@ named, and nothing else happens.
    request is refused with `Busy` [OWN: both are core memory a layer could
    otherwise grow without limit; the figures are generous for one desktop
    and are revisited with C27's budgets].
-10. **What a pin costs.** The first pin on a node in a binding is charged
-    to the account that pins, whoever pays for the binding's hold on the
-    node [ADR 0004 C11.10: Working]. Further pins on that node in that
-    binding only raise a counter; only a counter at its maximum refuses
-    one, with `Busy`. The charge ends when the counter returns to zero or
-    the binding's hold on the node ends. The dynamic root is charged like
-    any other node. An `unpin` where the counter is zero is a layer fault:
-    it is counted, changes nothing, and completes with `OutOfRange`, the
-    error that reaches applications as an invalid argument (5.12) [OWN].
+10. **What a pin costs.** A node is charged for one pin per binding,
+    whatever the number of pins, to the account that pays for that
+    binding's hold on the node. The charge ends with the binding's last
+    pin on it. Further pins on the same binding only raise a counter and
+    cost nothing; only a counter at its maximum refuses one, with `Busy`.
+    A pin on the dynamic root, held like any other node, succeeds and is
+    never charged: that node stays without pins [OWN, following the
+    amendment of ADR 0004 C11, point 10, in issue #80]. An `unpin` where
+    the counter is zero is a layer fault: it is counted, changes nothing,
+    and completes with `OutOfRange`, the error that reaches applications
+    as an invalid argument (5.12) [OWN].
 
 ### 5.3 Capabilities
 
@@ -1560,8 +1562,8 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     the deadline's completion is written and the entry gone before the
     worker applies the pin. Result: it completes once, with `TimedOut`,
     `Interrupted`, `Stale` and `TimedOut`; once its worker has finished,
-    the binding holds no pin from it and the budget of the account that
-    pinned is what it was.
+    the binding holds no pin from it and the paying account's budget
+    is what it was.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
