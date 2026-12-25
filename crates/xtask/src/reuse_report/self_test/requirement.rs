@@ -82,14 +82,14 @@ fn heading(code: &str) -> String {
     format!("## Consistency pass\nCommit: {code}\n")
 }
 
-/// The heading of a complete record on `code` and its verdict on each
-/// function of [`PAIR`].
-fn record_parts(code: &str) -> (String, String, String) {
-    (
-        heading(code),
-        format!("- [new] {FIRST} | compared the other same\n"),
-        format!("- [extends] {SECOND} | shares the first case\n"),
-    )
+/// The heading of a complete record on `code`, its verdict on each function
+/// of [`PAIR`], and the three together.
+fn record_parts(code: &str) -> [String; 4] {
+    let heading = heading(code);
+    let first = format!("- [new] {FIRST} | compared the other same\n");
+    let second = format!("- [extends] {SECOND} | shares the first case\n");
+    let full = format!("{heading}{first}{second}");
+    [heading, first, second, full]
 }
 
 struct Cases<'a> {
@@ -390,8 +390,7 @@ impl Cases<'_> {
     fn sections(&mut self, base: &str) -> Result<(), Error> {
         let main = self.change(base, LIB, UPSTREAM)?;
         let code = self.change(base, LIB, PAIR)?;
-        let (heading, first, second) = record_parts(&code);
-        let full = format!("{heading}{first}{second}");
+        let [heading, first, _, full] = record_parts(&code);
         let missing = format!("missing verdict for {SECOND}");
         let short = code
             .get(..8)
@@ -433,8 +432,7 @@ impl Cases<'_> {
 
     fn verdicts(&mut self, base: &str) -> Result<(), Error> {
         let code = self.change(base, LIB, PAIR)?;
-        let (heading, first, second) = record_parts(&code);
-        let full = format!("{heading}{first}{second}");
+        let [heading, first, _, full] = record_parts(&code);
         let text = report(self.root, self.scratch, base, Some(&code))?;
         let raw = text
             .lines()
@@ -484,8 +482,7 @@ impl Cases<'_> {
     fn commits(&mut self, base: &str) -> Result<(), Error> {
         let main = &self.change(base, LIB, UPSTREAM)?;
         let code = &self.change(base, LIB, PAIR)?;
-        let (heading, a, b) = record_parts(code);
-        let full = format!("{heading}{a}{b}");
+        let [title, a, b, full] = record_parts(code);
         let saved = self.change(code, RECORD, &full)?;
         write_file(&self.root.join(RECORD), "dirty\n")?;
         let success = format!("{base}..{saved}: 2 verdicts");
@@ -515,14 +512,10 @@ impl Cases<'_> {
         self.check("stale configuration", base, &config, Err("stale commit"));
         std::fs::remove_file(self.root.join("tool.toml"))
             .map_err(Error::io("remove fixture configuration"))?;
-        write_file(&self.root.join(RECORD), &format!("{heading}{a}"))?;
-        let split = self.change(code, OTHER, &format!("#{heading}{b}"))?;
+        write_file(&self.root.join(RECORD), &format!("{title}{a}"))?;
+        let split = self.change(code, OTHER, &format!("#{title}{b}"))?;
         self.check("two records", base, &split, Ok("2 verdicts"));
-        let stale = self.change(
-            code,
-            OTHER,
-            &format!("### Consistency pass\nCommit: {base}\n{b}"),
-        )?;
+        let stale = self.change(code, OTHER, &format!("#{}{b}", heading(base)))?;
         self.check("second record stale", base, &stale, Err("stale commit"));
         Ok(())
     }
