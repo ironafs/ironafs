@@ -252,9 +252,10 @@ impl ScriptedCore {
 
     /// The binding dies: its caller capabilities and handles act no more
     /// (C14, point 3), any open requests complete once with
-    /// [`VfsError::Interrupted`] (5.8, point 9), its pending events are
-    /// dropped, and a node stale only from its failed purge is stale no
-    /// more (5.10, point 5).
+    /// [`VfsError::Interrupted`] (5.8, point 9), its hold on every node
+    /// (the root included) ends, its pending events are dropped, and a
+    /// node stale only from its failed purge is stale no more (5.10,
+    /// point 5).
     pub fn detach(&self, binding: BindingId) {
         {
             let mut state = self.state();

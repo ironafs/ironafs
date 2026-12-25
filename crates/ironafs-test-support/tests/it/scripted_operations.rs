@@ -14,9 +14,9 @@ use std::thread;
 
 use ironafs_test_support::{Evidence, Flag, ScriptedCore, SubmitOutcome};
 use ironafs_vfs::{
-    AccessMask, Ack, BindingId, ByteRange, CallerCap, Cookie, Core, Extensions, HandleCap,
-    ListingBudget, Mint, NodeId, NodeKind, OpenTarget, PurgeFailed, Reply, RequestId, Scope,
-    VfsError,
+    AccessMask, Ack, Attestation, BindingId, ByteRange, CallerCap, Cookie, Core, Extensions,
+    HandleCap, ListingBudget, Mint, NodeId, NodeKind, OpenTarget, PurgeFailed, Reply, RequestId,
+    Scope, VfsError,
 };
 
 use crate::support::{
@@ -640,6 +640,11 @@ fn the_root_stays_held_and_every_caller_lists_it_by_its_own_right() {
         AccessMask::from_bits(AccessMask::READ | AccessMask::EXECUTE).unwrap(),
     );
 
+    // forget of zero changes neither held references nor layer faults.
+    Core::forget(&core, binding, ROOT, 0);
+    assert_eq!(core.held_refs(binding, ROOT), 1);
+    assert_eq!(core.layer_faults(binding), 0);
+
     // forget never drops the reference that attaching gave: no lookup gave
     // one, so each count is over what the layer holds.
     Core::forget(&core, binding, ROOT, 1);
@@ -667,9 +672,86 @@ fn the_root_stays_held_and_every_caller_lists_it_by_its_own_right() {
     core.script_access(ROOT, BOB_CTX, AccessMask::from_bits(0).unwrap());
     Core::open_directory(&core, envelope(binding, 6), &bob, ROOT);
     assert_eq!(take_err(&next, binding, 6).0, VfsError::Access);
+
+    // An unscripted user (a context without a login) lists the root too.
+    let guest = core
+        .mint_caller(binding, Attestation::FuseUid { uid: 2000 })
+        .unwrap();
+    Core::open_directory(&core, envelope(binding, 7), &guest, ROOT);
+    let Reply::DirectoryOpened(guest_h) = take_ok(&next, binding, 7).0 else {
+        panic!("expected DirectoryOpened");
+    };
+    assert_eq!(core.check_handle(binding, &guest_h), Ok(ROOT));
+    Core::release_directory(&core, binding, RequestId(8), guest_h);
+    assert!(matches!(take_ok(&next, binding, 8).0, Reply::Done));
+
     // The root reference remains pinned for ordinary lookups.
-    Core::lookup(&core, envelope(binding, 7), &alice, ROOT, name(b"file"));
-    assert!(matches!(take_ok(&next, binding, 7).0, Reply::Entry(_)));
+    Core::lookup(&core, envelope(binding, 9), &alice, ROOT, name(b"file"));
+    assert!(matches!(take_ok(&next, binding, 9).0, Reply::Entry(_)));
+}
+
+#[test]
+fn root_refuses_open_by_node_other_binding_failed_purge_and_detach() {
+    let (core, binding, alice) = setup(ScriptedCore::DEFAULT_EVENT_BOUND);
+    let next = |b| core.next_completion(b);
+
+    // `open` (not `open_directory`) by node of the root still needs a lookup.
+    Core::open(
+        &core,
+        envelope(binding, 1),
+        &alice,
+        open_read(OpenTarget::Node(ROOT)),
+    );
+    assert_eq!(take_err(&next, binding, 1).0, VfsError::Stale);
+    assert_eq!(core.open_handles(binding), 0);
+
+    // A second binding whose root is another directory refuses open_directory
+    // of ROOT without a lookup, even if it holds a reference to ROOT.
+    let second = core.attach();
+    core.set_root(second, SUBDIR).unwrap();
+    let second_alice = core.mint_caller(second, ALICE).unwrap();
+    Core::open_directory(&core, envelope(second, 1), &second_alice, ROOT);
+    assert_eq!(take_err(&next, second, 1).0, VfsError::Stale);
+    core.hold(second, ROOT).unwrap();
+    Core::open_directory(&core, envelope(second, 2), &second_alice, ROOT);
+    assert_eq!(take_err(&next, second, 2).0, VfsError::Stale);
+    assert_eq!(core.open_handles(second), 0);
+
+    // After a failed purge of the root, open_directory of the root gives
+    // Stale, even on another binding whose own break was acknowledged.
+    let peer = core.attach();
+    core.set_root(peer, ROOT).unwrap();
+    let peer_alice = core.mint_caller(peer, ALICE).unwrap();
+    core.break_node(ROOT, Evidence::Weak, Scope::Object, &DATA);
+    let root_ev = node_event(&core, binding);
+    assert_eq!(root_ev.node, ROOT);
+    let peer_ev = node_event(&core, peer);
+    ack_node(&core, peer, ROOT, peer_ev.revision);
+    assert!(!core.gated(peer, ROOT));
+    Core::purge_failed(
+        &core,
+        binding,
+        PurgeFailed::Node {
+            node: ROOT,
+            revision: root_ev.revision,
+        },
+    );
+    assert!(core.node_stale(ROOT));
+    Core::open_directory(&core, envelope(binding, 2), &alice, ROOT);
+    assert_eq!(take_err(&next, binding, 2).0, VfsError::Stale);
+    Core::open_directory(&core, envelope(peer, 1), &peer_alice, ROOT);
+    assert_eq!(take_err(&next, peer, 1).0, VfsError::Stale);
+    assert_eq!(core.open_handles(binding), 0);
+    assert_eq!(core.open_handles(peer), 0);
+
+    // After detach, open_directory of the root delivers no completion, opens
+    // no handle and holds no reference.
+    core.detach(binding);
+    assert_eq!(core.held_refs(binding, ROOT), 0);
+    Core::open_directory(&core, envelope(binding, 3), &alice, ROOT);
+    assert!(core.next_completion(binding).is_none());
+    assert_eq!(core.open_handles(binding), 0);
+    assert_eq!(core.held_refs(binding, ROOT), 0);
 }
 
 #[test]
