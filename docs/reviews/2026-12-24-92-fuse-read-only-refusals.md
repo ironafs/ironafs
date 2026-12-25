@@ -9,7 +9,7 @@ Class S. Part of [#92](https://github.com/ironafs/ironafs/issues/92), which stay
 
 `claude-code:claude-opus-5-6` wrote the specification text, the code, the tests and this record.
 
-Base: `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, and since the join with `main`, `ab44cd8c56b802df59b2e5ef066583a983d2022c`. The change as fix round 3 leaves it, without this record's own commit: `c189ce492c061661ea6ab5eaf1f26fcb2673a6cf`, tree `1b6f204bfa81c146ca31f13e963aaa8314c59ee6`.
+Base: `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, then `ab44cd8c56b802df59b2e5ef066583a983d2022c`, and since the last join with `main`, `52d59c72a289f848edcf5fb995aadd3d73ee809b`, `5b9628677ef63757e9b84b9ea217895d8433d6b4`. The change as fix round 3 leaves it, without this record's own commit: `c189ce492c061661ea6ab5eaf1f26fcb2673a6cf`, tree `1b6f204bfa81c146ca31f13e963aaa8314c59ee6`.
 
 ## What changes
 
@@ -78,7 +78,7 @@ MISSING, because the specification does not state the layouts: the invalidation 
 | 12, the ten lines written after fix round 10, and rounds 10 and 11 of this record | 2026-12-25 | `codex:gpt-6.2-sol`, xhigh, with the repository, read-only; it ran no build or test | `9319f231213c1b6997b9fcaffeec59b2e9f47799` | FAIL 0/0/3 |
 | 13, whole change and security, in a new session | 2026-12-25 | `gemini:gemini-4-neon-high`, with the repository, read-only; it ran no build or test (uncalibrated on IronAFS) | `d1ca56c3d7a0de4b05300427c4807de4ba80349c`, base `ab44cd8c56b802df59b2e5ef066583a983d2022c` | PASS 0/0/4 |
 
-Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Round 4 was asked to verify fix round 3; it returned no finding on it and no separate verdict for each. It could not read the run's log, which is not in this repository. Round 5 could not check the run's log, the reported executions, what the report's cap left out, or the authorship. Round 6 could not check the run's log, the state of the issue or the authorship. Round 8 could not check the run's log, the reported executions, the candidates that the report's cap left out, or the authorship. Open: the check that the consistency pass names under its verifier. Claude wrote the change, so no Claude seat may review it.
+Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Round 4 was asked to verify fix round 3; it returned no finding on it and no separate verdict for each. It could not read the run's log, which is not in this repository. Round 5 could not check the run's log, the reported executions, what the report's cap left out, or the authorship. Round 6 could not check the run's log, the state of the issue or the authorship. Round 8 could not check the run's log, the reported executions, the candidates that the report's cap left out, or the authorship. Claude wrote the change, so no Claude seat may review it.
 
 ## Findings of round 1
 
@@ -283,7 +283,7 @@ The same seat checked the fixes there (0/0/4). It asked for the two verdict line
 | 1 | minor, other (tests) | Of the three refusal arms of `for_read_only_mount`, only RENAME2 had a planted defect, so a weaker test could stop telling read-only from not supported | Fixed: one planted defect for each of the other two arms. EXECUTED on macOS, arm64, on 2026-12-25: the named test passes without them and fails with each |
 | 2 | minor, consistency | vfs-contract.md 5.6, point 8, gives `ReadOnly` to a change that the contract does not name, such as TMPFILE; fuse-codec.md 5.4, point 12, and the code answer `NotSupported` | Fixed: point 8 names such a kind beside one reserved whole |
 
-## Findings of rounds 16 to 23
+## Findings of rounds 16 to 24
 
 Round 16 is `gemini:gemini-4-neon-high` and round 17 `glm:glm-5.3` at max, each in a new session on the whole change with its security at `5e9c1e4616fa9c12a992568cf0c781748aea74e1`: PASS 0/0/0 both. Round 18 is `deepseek:deepseek-flash` on the same commit, asked which wrong implementation the tests would let pass: PASS 0/0/4. Round 19 is the same seat on the first fix commit, `ae3ab840`: PASS 0/0/3. Round 20 is `glm:glm-5.3` at max on both fix commits with their security and the two new verdict lines, at `1ec4d2d6727ef96fc58568cd2937c5d0c6bbc6b2`: PASS 0/0/3, both lines right. All are uncalibrated on IronAFS for this kind of seat. None ran a build or a test.
 
@@ -321,10 +321,12 @@ The controller decided on fix round 21 on the same words. Of its two majors one 
 
 The code implements sections of two `draft` specifications, and rests on others of them:
 
-- fuse-codec.md: implemented, 5.1 points 4 and 5, 5.4 points 9, 10 and 12, 5.5 points 11 and 12, 5.6 point 1, 5.7 and 7; rested on, 5.2, 5.3, the other points of 5.1, 5.4 to 5.6, section 6, and the observations of 12.1.
-- vfs-contract.md: implemented, 5.6 points 8 and 9; rested on, 5.5 point 3 and 5.12. The change also corrects 5.10, point 4, which no code implements yet.
+- fuse-codec.md: implemented, 5.1 point 5, the rows of 5.2 for READ and READDIR, 5.4 points 9, 10 and 12, 5.5 points 11 and 12, 5.6 point 1, 5.7, 6 point 5, and 7; rested on, the rest of 5.1 to 5.6 and of 6, section 8, and the sources and observations of 12.
+- vfs-contract.md: implemented, 5.6 points 8 and 9; rested on, 5.2, 5.4, 5.5, 5.8 and 5.12. The change also corrects 5.10, point 4, which no code implements yet.
 
-Rounds 16, 17 and 21 read them with their security as part of the whole change, and round 22 what changed after. This list was shorter until round 22 had passed. Round 23 checks it, as docs/specs/README.md asks since the join `52d59c72a289f848edcf5fb995aadd3d73ee809b`, and reads the sections again as they land, with the code against them.
+Rounds 16, 17 and 21 read them with their security as part of the whole change, and round 22 what changed after. This list was shorter until round 22 had passed.
+
+**Round 23** checked the list, as docs/specs/README.md asks since the join `52d59c72a289f848edcf5fb995aadd3d73ee809b`, and read the sections as they land, the code against them and its security, at `b860075b3b201cd75c1aeef596ec25482c728877`: `gemini:gemini-4-neon-high` PASS 0/0/5, `glm:glm-5.3` at max FAIL 0/0/1, and PASS for the security by itself at both. Neither found a defect in the code or the specifications. Both missed vfs-contract.md 5.4 and the operation table of 5.5 in the list, and read them. Gemini also asked for 5.2 and 5.8 of the contract and section 8 and the sources of the codec, which it read, and named four sentences of this record that were out of date. All are fixed. No code and no specification changed.
 
 ## Convergence
 
@@ -352,7 +354,9 @@ Rounds 16, 17 and 21 read them with their security as part of the whole change, 
 | 21 | `glm:glm-5.3`, on the fixes and the sections | 0/0/2 |
 | 22 | `gemini:gemini-4-neon-high`, on the fixes of round 21 and the sections | 0/0/1 |
 | 22 | `glm:glm-5.3`, the same and the rewritten line | 0/0/0 |
-| 23 | `gemini:gemini-4-neon-high` and `glm:glm-5.3`, on the list of sections, the sections and the code against them, after the join | MISSING |
+| 23 | `gemini:gemini-4-neon-high`, on the list of sections, the sections and the code against them, after the join | 0/0/5 |
+| 23 | `glm:glm-5.3`, the same | 0/0/1 |
+| 24 | `glm:glm-5.3`, on the list as corrected and the sections added to it | MISSING |
 
 The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. Round 6 found no blocker and no major, and three minors, one of them wholly from fix round 5 and one in part; the consistency lines brought a fourth. All four concern a test's independence or the reach of a sentence. Round 7 found nothing. Round 8, the second family's second read, found no blocker, where its first had one, and one major, where it had three. It found no defect in the decoder or the encoder: what it named is one condition stated in one place of three, tests that could not fail for a named fault, sentences, and the consistency lines.
 
@@ -362,7 +366,7 @@ Fix round 8 rests on what the owner wrote on 2026-12-24 about rounds past the se
 
 Rounds 9 to 11 found no blocker and no major. The second family went from three majors to one to none. Round 10 named one gap in the tests, sentences and record lines, and nothing in the decoder or the encoder. The controller decided on fix round 10 on the owner's same words, because only minors were left. Round 12's three minors are wording of this record: two verdict lines and the count of finding 1 of round 10. They are fixed as the seat gave them, with nothing else changed.
 
-Rounds 13 and 14 found no blocker and no major either. The controller decided on fix round 13 on the owner's same words. What round 14 found is wording, fixed as the seat gave it, and the rounds stop there.
+Rounds 13 and 14 found no blocker and no major either. The controller decided on fix round 13 on the owner's same words. What round 14 found is wording, fixed as the seat gave it. Rounds 15 to 23 followed on reads of the whole change in new sessions; their findings are above.
 
 ## Evidence
 
@@ -389,7 +393,7 @@ The join with `main` at `5b9628677ef63757e9b84b9ea217895d8433d6b4` is `52d59c72a
 
 EXECUTED on macOS, arm64, on 2026-12-25, at `ae63006973ecb0c5e9cf31bc1faa00119f357b05`: `cargo xtask check`, exit 0, with `reuse lint` and `cargo deny check`; `cargo nextest run --workspace --retries 0 --no-tests fail`, 2816 passed and 2 skipped.
 
-NOT EXECUTED: any test on Windows; the full check on Linux since fix round 10; the fuzz target under its engine; anything on a FUSE mount.
+NOT EXECUTED: any test on Windows; the full check on Linux since fix round 8, outside hosted CI; the fuzz target under its engine; anything on a FUSE mount.
 
 Red runs, each with one planted fault, on macOS. Those of round 2 ran on its code:
 
