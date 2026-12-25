@@ -41,10 +41,11 @@ of the first text remains, and wrote the later fixes and this record.
 | 13 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/0/1; K2 and L1 fixed, K5 in part |
 | 13, whole change and security, in a new session | the same, base `ab44cd8c56b802df59b2e5ef066583a983d2022c` | Third family, `glm:glm-5.3`, max | PASS 0/0/3 (uncalibrated on IronAFS) |
 | 14, whole change and security, in a new session | `71b964270a38ad2f9d96459ec62901674e37dbcc`, base `ab44cd8c56b802df59b2e5ef066583a983d2022c` | The first seat | FAIL 0/1/2 (uncalibrated on IronAFS) |
+| 15, whole change and security, in a new session, after the join with `main` | `867850bf5544933a0f0cd93a7e3a3e54a07dde41`, base `5ee18e2f5639ee641488412b3938c17492aa3bde`, tree `5458dd73d37ddf06a46b4cd934e82aac6d244a9b` | The first seat | PASS 0/0/0 (uncalibrated on IronAFS) |
 
 The pin is calibrated for the design review of a class S change
 ([workflow](../workflow.md) §2, "Model routing"), and not for the
-verification of fixes, rounds 2 to 14, nor for the security review of round 14. The seat read the repository and ran
+verification of fixes, rounds 2 to 14, nor for the security reviews of rounds 14 and 15. The seat read the repository and ran
 no build. Its lane reports no quota headroom.
 
 ## Round 1
@@ -267,14 +268,19 @@ build run. All three findings hold.
 | N2 | Minor | Fix round 1 | Contract | No planted case shows that a failing control is refused, so a judgement that ignores the control passes every test | Fixed: a fifth planted package, and tests on recorded messages for the other refusals |
 | N3 | Minor | Fix round 8 | Correctness | The rule names a link below `src`, not `src` itself as a link | Fixed |
 
-The text of #260 names four planted packages and a link below `src`; it
-follows this page once the owner approves the change of its text.
+The text of #260 now follows this page; the owner approved it on 2026-12-25.
 
 The first seat checked the three fixes at
 `63a0a11197d54eb5c7aaa9c41608a358096bfb15`, in a new session with no build run: all
 three hold. It found four minor faults in this record (FAIL 0/0/4): fix round
 13 had no evidence line, three origins and the convergence note were wrong, and
 the note on calibration named the wrong kind of seat. All four are corrected.
+
+## Round 15
+
+`main` moved to `5ee18e2f5639ee641488412b3938c17492aa3bde`, which touches none
+of this change's three files. The first seat read the whole change on the
+joined tree and found nothing. After it only this record changed.
 
 ## Evidence of the fix rounds
 
@@ -317,6 +323,10 @@ gives the commands and results.
 EXECUTED on 2026-12-25 on Linux at `c3f6f68ed0d338e09ed92a1262701fedd915a04d`:
 `cargo xtask check` passed with 2817 tests, without `reuse` and `cargo-deny`,
 which are not installed there. It shows nothing about the page's own rules.
+
+EXECUTED on 2026-12-25 on macOS Arm64 at
+`867850bf5544933a0f0cd93a7e3a3e54a07dde41`: the tests of `cargo xtask check`,
+2787 passed and 2 skipped. Hosted CI passed on the same commit.
 
 MISSING: what Cargo's messages show when a compiler flag sets the predicate
 (Q2); how `cargo metadata` names a dependency on a package named `core`
