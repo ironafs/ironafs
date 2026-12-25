@@ -65,6 +65,24 @@ ADR 0004, N43 (**Working**):
 > 2. Such a request is answered with a per-operation "not supported" error
 >    instead.
 
+ADR 0004, C38 (**Working**), points 1, 3 and 5:
+
+> 1. Inside IronAFS, wall time is one signed 64-bit type (seconds and
+>    nanoseconds since 1970). Boot and awake time are 64-bit nanoseconds. No
+>    32-bit time exists outside the wire codecs.
+> 3. Conversion never sign-extends by accident and never wraps. A value the
+>    wire field cannot carry is refused with the "out of range" error
+>    (C46, point 1); for example, a
+>    file time the server cannot store is refused at store, not truncated.
+> 5. Tests cover the 32-bit boundaries of 2038 and 2106 `[DES-019]`, times
+>    before 1970 and zero, and simulator runs with the clock set in 2039 and
+>    in 2107.
+
+ADR 0004, C46 (**Working**), point 4:
+
+> 4. **A failure never looks like success:** never an empty or short
+>    listing, zero bytes or a made-up attribute.
+
 ADR 0004, N47 (**Working**), point 6:
 
 > 6. A creation time records whether the server supplied it. A layer
@@ -457,14 +475,33 @@ In this order; the first failure is the result.
 8. **Attributes** (L3, point 2): the type is a directory, a regular file
    or a symbolic link and nothing else, so no device node can be shown;
    the mode's permission bits are the low twelve with set-uid and set-gid
-   always cleared. Times are seconds from 0 to `i64::MAX` and nanoseconds
-   below 1,000,000,000; a value outside that cannot be built [OWN: E70
-   types the seconds as u64, and no source says how the kernel reads one
-   above `i64::MAX`]. STATFS's `namelen` is 255 (5.2). STATX's reply
-   follows the same rules: its `mode` carries the same bits, `rdev` and
-   `dev` are zero, `attributes` and `attributes_mask` are zero, and its
-   mask is `STATX_BASIC_STATS`, with `STATX_BTIME` only when a birth time
-   is given (N47, point 6); a time it does not fill is zero.
+   always cleared. `Timestamp` carries signed 64-bit seconds since
+   1970-01-01T00:00:00Z (`i64`) and nanoseconds below 1,000,000,000,
+   matching C38's 64-bit wall time (`vfs-contract.md` 5.7, point 1);
+   nanoseconds of 1,000,000,000 or more cannot be built, and unsigned
+   values above `i64::MAX` are outside `Timestamp` `[ADR 0004 C38.1:
+   Working; OWN: E70 types fuse_attr seconds as u64, and no registered
+   source says how the kernel reads values above i64::MAX]`. STATX
+   encodes every `Timestamp` directly into `fuse_sx_time`'s signed
+   `tv_sec` (`i64`) and `tv_nsec` (`u32`), including instants before 1970
+   `[E70 struct fuse_sx_time: CONFIRMED]`. LOOKUP (`fuse_entry_out`) and
+   GETATTR (`fuse_attr_out`) carry `fuse_attr`, whose `atime`, `mtime`
+   and `ctime` fields are unsigned (`u64`) `[E70 struct fuse_attr:
+   CONFIRMED]`: until permitted Linux observations
+   (`negative_attribute_round_trip`, section 13, Q8) establish the
+   application-visible round trip for the negative bit pattern and
+   WT1/WT2 are settled (`wire-time.md` 5.3 and 5.4; section 13, Q8),
+   the `entry` and `attr` encoders check each timestamp with a
+   fallible conversion into `u64` and refuse any negative `atime`,
+   `mtime` or `ctime` with `EncodeError::NegativeTimestamp` (7, point 4),
+   returning the reply token inside `Refused` (5.5, point 11), never
+   clamping to zero or casting silently `[ADR 0004 C38.3, C46.4: Working;
+   OWN]`. STATFS's `namelen` is 255 (5.2). STATX's reply follows the same
+   rules: its `mode` carries the same bits, `rdev` and `dev` are zero,
+   `attributes` and `attributes_mask` are zero, and its mask is
+   `STATX_BASIC_STATS`, with `STATX_BTIME` only when a birth time is
+   given (N47, point 6); an absent birth time writes zero in `btime` and
+   leaves `STATX_BTIME` clear.
 9. **Errors** are sent as the negative of an `Errno`; `Errno` is a closed
    set of values from E74, none of them `ENOSYS` (N43). A success reply
    has error zero.
@@ -478,9 +515,13 @@ In this order; the first failure is the result.
     from a request id, cloned or copied, and each encoder consumes it, so
     a request is answered at most once and only in its shapes; every
     token can also answer with an error. READ's token carries the size the
-    request asked for, and its data encoder refuses more. An encoder's
-    refusal hands the token back, so the layer can still answer with an
-    error. Encoders return a `Reply`, which the layer can neither build
+    request asked for, and its data encoder refuses more; LOOKUP's
+    `entry` and GETATTR's `attr` encoders refuse negative attribute
+    timestamps (5.5, point 8), and READLINK's `readlink` encoder refuses
+    targets outside its cap. Each fallible encoder returns
+    `Result<Reply, Refused<S>>`, handing the unused token back so the
+    layer can still answer with an error. Encoders return a `Reply`,
+    which the layer can neither build
     nor read; its bytes come only from the issuing session's `finish`.
     Raw decoding is not public. The compiler shows each of these rules
     (the compile-fail examples of `reply.rs`) [OWN: a layer that could
@@ -652,8 +693,13 @@ is observed when they are (section 13, Q1).
    `InitPending`) gets the request error's `EIO`, and the phase stays
    too.
 4. **Encoder refusals** (data over 1 MiB, a link target outside its cap,
-   a configuration over its cap) are errors returned to the layer, which
-   answers `EIO` instead (vfs-contract 5.12, `Protocol`) [OWN].
+   a negative timestamp in a LOOKUP or GETATTR `fuse_attr` reply, a
+   configuration over its cap) are errors returned to the layer, which
+   answers `EIO` instead (vfs-contract 5.12, `Protocol`) [OWN]. For
+   reply encoders (`data`, `readlink`, `entry` and `attr`), a refusal
+   returns `Refused<S>` carrying the `EncodeError` and the unused reply
+   token, so the layer can still answer with that error reply (5.5,
+   point 11).
 5. No path panics; the crate inherits the workspace lints that deny
    `unwrap`, `expect`, `panic!` and indexing.
 
@@ -690,7 +736,8 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L3, point 2 | 5.5, point 8 | `reply::tests::attr_clears_set_id_bits`, `statx_clears_set_id_bits`, the `Kind` type |
 | L2, point 4; N47, point 6 | 5.4, point 10 | `request::tests::statx_decodes`, `reply::tests::statx_reply_layout_without_birth_time`, `statx_reply_reports_a_birth_time_it_has` |
 | L2, point 3 (flags checked against their minor) | 5.3, point 2 | `init::tests::decode_init_refuses_flags_before_their_minor`, `decode_init_refuses_bodies_of_other_sizes`, `decode_init_other_major_reads_only_the_major`, `negotiated_flags_are_defined_at_the_negotiated_minor` |
-| L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
+| L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`, `entry_refuses_negative_timestamp_and_returns_token`, `attr_refuses_negative_timestamp_and_returns_token`; `request::tests::refused_requests_reply_only_when_owed` |
+| C38, points 1, 3 and 5; C46, point 4 (signed 64-bit timestamps, checked refusal in `fuse_attr`, no clamping or made-up attribute) | 5.5, point 8; 7, point 4 | `reply::tests::timestamp_refuses_out_of_range`, `statx_reply_encodes_negative_timestamps`, `zero_and_signed_max_timestamps_encode_in_all_attribute_replies`, `entry_refuses_negative_timestamp_and_returns_token`, `attr_refuses_negative_timestamp_and_returns_token`; `wire::tests::writer_writes_little_endian` |
 | One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `requests_without_a_reply_take_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
 | INIT answered from its own offer, in its major's shape | 5.3, point 1 | `session::tests::init_answers_in_the_shape_its_major_allows`; `reply::tests::init_major_only_reply_for_a_newer_major`, `init_refusal_is_eproto` |
 | N43 for an opcode above the minor | 5.4, point 11 | `session::tests::statx_needs_7_39` |
@@ -708,7 +755,9 @@ and without `FUSE_GETATTR_FH`, a READ of 4,096 bytes at offset 8,192, a
 BATCH_FORGET of two records, an INIT at 7.23 (16 bytes) and at 7.46 (64
 bytes with `flags2`), a STATX with and without `FUSE_GETATTR_FH`, and
 one reply of each kind in 5.1, point 5, STATX's with and without a birth
-time.
+time and with negative timestamps (`-1` second and the 1901 instant
+`-2_147_483_648` seconds), and zero and `i64::MAX` timestamps across
+LOOKUP, GETATTR and STATX.
 
 ### 10.2 Round-trip properties
 
@@ -741,7 +790,11 @@ finished on another session; STATX at 7.38. In `src/init/tests.rs`: a major-7 IN
 `FUSE_INIT_EXT`, of 16, 20, 63 or 65 bytes with it, and of 64 without it;
 `FUSE_INIT_EXT` offered at 7.35 and `FUSE_NO_EXPORT_SUPPORT` at 7.39; a
 newer major's body of 4 bytes, read for its major alone, and of 3 bytes,
-refused.
+refused. In `src/reply/tests.rs`: nanoseconds of `1_000_000_000` and
+`u32::MAX` on zero, positive and negative seconds; negative `atime`,
+`mtime` and `ctime` (`-1`, `-2_147_483_648` and `i64::MIN` seconds)
+refused by `entry` and `attr` with `EncodeError::NegativeTimestamp` and
+the reply token preserved for an error reply.
 
 ### 10.4 Fuzz target
 
@@ -758,6 +811,10 @@ None in the codec; the mount's are M2a-30's.
 
 ## 11. Revisit if
 
+- C38: "the wire time table (C6) shows a field whose published definition
+  this rule cannot represent."
+- C46: "a layer's error mapping cannot express a contract error without
+  losing what the user needs to act on it."
 - L2: "assumption A1 fails or the RHEL 7.9 candidate row lapses (the floor
   may then rise to the oldest remaining target's level), or a target kernel
   lacks a notification this part depends on."
@@ -780,8 +837,9 @@ None in the codec; the mount's are M2a-30's.
 | E72 | DOCUMENTATION | Linux `Documentation/filesystems/fuse/fuse.rst` and `fuse-io.rst` at v7.3; register row E72 | 5.4, 5.5, 5.6 |
 | E73 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, 2026-02-08; register row E73 | 5.1, 5.3, 5.4, 5.6 |
 | E74 | DOCUMENTATION | Linux `include/uapi/linux/limits.h`, `stat.h`, `asm-generic/errno-base.h`, `asm-generic/errno.h` and `asm-generic/Kbuild` at v7.3, and the listing of the x86 and arm64 uapi `asm` directories there; register row E74 | 5.1, 5.2, 5.7 |
-| ADR 0004 | DECISION | L2 to L5, N43, constraint 4; the claim record's DES-022 and DES-026 | 1, 5, 8 |
-| vfs-contract | DECISION | `vfs-contract.md` (issue #67): 5.2, 5.6, 5.8, 5.10, 5.12 | 1, 5.2, 5.6, 5.7 |
+| ADR 0004 | DECISION | C38 (points 1, 3 and 5), C46 (point 4), L2 to L5, N43, N47 (point 6), constraint 4; the claim record's DES-022 and DES-026 | 1, 5, 7, 8, 9, 11 |
+| vfs-contract | DECISION | `vfs-contract.md` (issue #67): 5.2, 5.6, 5.7, 5.8, 5.10, 5.12 | 1, 5.2, 5.5, 5.6, 5.7, 7 |
+| wire-time | DECISION | `wire-time.md` (issue #82): 5.3 and 5.4 | 5.5, 13 |
 | OWN | OWN | IronAFS's choices, each with its reason where it is stated | throughout |
 
 No FUSE library's source and no part of the kernel's FUSE implementation
@@ -836,6 +894,59 @@ None yet. Section 13 lists what is to be observed.
   row against the documented errors of the operations M2a serves
   (`stat`, `open`, `read`, `readlink`, `access`), once those pages are
   registered. It can change a row of 5.7, not the codec's structure.
+- **Q8. `negative_attribute_round_trip` (negative timestamps in
+  `fuse_attr`).** `struct fuse_attr` types `atime`, `mtime` and `ctime`
+  as unsigned `u64` `[E70]`, and no allowed source states how Linux
+  presents a two's-complement negative 64-bit bit pattern written into
+  those fields, or any unsigned value above `i64::MAX`. The codec's
+  contract (`i64` seconds in `Timestamp`, direct signed encoding in
+  STATX, and checked `EncodeError::NegativeTimestamp` refusal preserving
+  the reply token in `ReplyTo::entry` and `ReplyTo::attr`) is
+  independent of this observation, #485, #82 and #51 Stage B, and stands
+  on its own.
+  - **Measurement (`negative_attribute_round_trip`), on #485's Linux
+    VM.** Using approved interfaces only (ADR 0007, decision 1, points 2
+    and 7 — never reading the kernel's FUSE implementation or libfuse's
+    implementation files, and quoting no kernel log or trace naming
+    internal functions or files): mount a synthetic `/dev/fuse` test
+    filesystem with zero entry and attribute timeouts and observe the
+    bytes written to `/dev/fuse` and the timestamps returned to user
+    space by standard system calls (`stat(2)` / `lstat(2)` / `fstat(2)`
+    / `fstatat(2)`, reading `st_atim`, `st_mtim` and `st_ctim` `tv_sec`
+    and `tv_nsec`, and `statx(2)` where GETATTR rather than `FUSE_STATX`
+    answers it). Record the venue metadata required by
+    `docs/specs/README.md`, "Sources and provenance", rule 4 (kernel
+    version, architecture, date, tool used, evidence label EXECUTED).
+  - **Cases exercised, separately for LOOKUP (`fuse_entry_out`) and
+    GETATTR (`fuse_attr_out`):** exercise LOOKUP on an uncached entry
+    and GETATTR directly on an open descriptor (`fstat(2)`) or an
+    uncached `stat(2)` after lookup, confirming from the `/dev/fuse`
+    transcript which opcode answered each call. Vary `atime`, `mtime`
+    and `ctime` one value at a time with:
+    - `-1` second (`0xffff_ffff_ffff_ffff` in `fuse_attr`'s `u64`) with
+      `0` and `500_000_000` nanoseconds (`1969-12-31T23:59:59.0Z` and
+      `1969-12-31T23:59:59.5Z`);
+    - a 1901 instant, `-2_147_483_648` seconds (`0xffff_ffff_8000_0000`
+      in `fuse_attr`'s `u64`) with `0` and `123_456_789` nanoseconds
+      (`1901-12-13T20:45:52.0Z` and `1901-12-13T20:45:52.123456789Z`);
+    - controls at `0` seconds (`1970-01-01T00:00:00Z`) and `i64::MAX`
+      seconds (`0x7fff_ffff_ffff_ffff`), each with `0` and
+      `999_999_999` nanoseconds.
+  - **Matching criterion:** for both LOOKUP and GETATTR, and for each of
+    `atime`, `mtime` and `ctime`, the `/dev/fuse` reply write succeeds
+    and the application-visible signed `tv_sec` and `tv_nsec` match the
+    intended signed seconds (`-1`, `-2_147_483_648`, `0`, `i64::MAX`)
+    and exact nanoseconds (`0`, `500_000_000`, `123_456_789`,
+    `999_999_999`), with no clamping to zero, no sign flip and no
+    carry/borrow shift of `tv_sec` when `tv_nsec > 0`.
+  - **Gate on any relaxation:** relaxing `entry` and `attr` to emit the
+    negative two's-complement bit pattern into `fuse_attr` is gated on
+    both (a) matching `negative_attribute_round_trip` EXECUTED results
+    from #485's Linux VM (and the tier 1 kernel coverage its gate
+    requires) and (b) settled WT1 and WT2 layouts (width, signedness,
+    epoch, unit and granularity) in `docs/specs/wire-time.md` (#82)
+    after #51 Stage B's capture-backed evidence. Unsigned values above
+    `i64::MAX` remain unresolved and outside `Timestamp`.
 
 ## 14. Review
 
