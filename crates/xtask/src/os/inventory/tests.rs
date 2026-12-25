@@ -34,19 +34,16 @@ fn the_repository_copy_matches_the_adr_table_and_its_own_rules() {
 
 #[test]
 fn approved_linux_row_accepts_its_staged_headers() {
-    let fixture = include_str!("../../../tests/fixtures/os-inventory/rtnetlink-staged.json.in");
-    let (_, member) = fixture.split_once("\n\n").unwrap();
-    let id = "      \"id\": \"linux-rtnetlink\",\n";
-    let copy = replace_once(&inventory_text(), id, &format!("{id}{member}"));
-    let adr = with_adr_headers(&adr_text(), "linux-rtnetlink", "`linux/rtnetlink.h`");
+    let copy = inventory_text();
+    let adr = adr_text();
     let inventory = parse(&copy).unwrap();
     let rows = complete_rows(&adr, &inventory, EXPECTED).unwrap();
     let position = EXPECTED
         .iter()
-        .position(|identity| *identity == ("23", "linux-rtnetlink"))
+        .position(|identity| *identity == ("25", "linux-role-ids"))
         .unwrap();
-    assert_eq!(rows[position].number, "23");
-    assert_eq!(rows[position].id, "linux-rtnetlink");
+    assert_eq!(rows[position].number, "25");
+    assert_eq!(rows[position].id, "linux-role-ids");
     let row = &inventory.rows[position];
     assert_eq!(row.status.len(), 4);
     for target in [
@@ -63,7 +60,7 @@ fn approved_linux_row_accepts_its_staged_headers() {
     assert!(raw_row.get("code").is_none());
     assert_eq!(
         raw_row.get("approved_headers").unwrap().as_array().unwrap(),
-        [crate::json::Value::String("linux/rtnetlink.h".to_owned())]
+        ["grp.h", "unistd.h"].map(|name| crate::json::Value::String(name.to_owned()))
     );
     assert_eq!(problems(&inventory, &adr), [] as [String; 0]);
 }
@@ -166,26 +163,13 @@ impl Table {
 
     #[track_caller]
     pub(in crate::os) fn extended() -> Self {
-        Self::extended_inputs(false).0
+        Self::extended_inputs().0
     }
 
     #[track_caller]
-    pub(in crate::os) fn extended_with_staged_headers() -> Self {
-        Self::extended_inputs(true).0
-    }
-
-    #[track_caller]
-    fn extended_inputs(stage_headers: bool) -> (Self, String) {
-        let (mut adr, _) = append_row(&adr_text(), EXTRA);
-        let mut text = inventory_text();
-        if stage_headers {
-            adr = with_adr_headers(&adr, "linux-rtnetlink", "`linux/rtnetlink.h`");
-            let fixture =
-                include_str!("../../../tests/fixtures/os-inventory/rtnetlink-staged.json.in");
-            let (_, member) = fixture.split_once("\n\n").unwrap();
-            let id = "      \"id\": \"linux-rtnetlink\",\n";
-            text = replace_once(&text, id, &format!("{id}{member}"));
-        }
+    fn extended_inputs() -> (Self, String) {
+        let (adr, _) = append_row(&adr_text(), EXTRA);
+        let text = inventory_text();
         let (rows, end) = text.rsplit_once(']').unwrap();
         let extra = r#"{
             "row": 9001,
@@ -264,11 +248,7 @@ pub(in crate::os) fn complete_rows(
 
 #[test]
 fn adr_rows_match_expected_identities_and_copy() {
-    for table in [
-        Table::current(),
-        Table::extended(),
-        Table::extended_with_staged_headers(),
-    ] {
+    for table in [Table::current(), Table::extended()] {
         let rows = complete_rows(&table.adr, &table.inventory, &table.expected).unwrap();
         assert_eq!(problems(&table.inventory, &table.adr), [] as [String; 0]);
         assert_eq!(rows.first().map(|row| row.id.as_str()), Some("linux-clock"));
@@ -1256,31 +1236,28 @@ fn extended_tables_preserve_rendered_rows_and_lookup_cells() {
         "`items(C, unsafe)`",
         "`call(fixture_call, 1)`",
     ];
-    for staged in [false, true] {
-        let (table, copy) = Table::extended_inputs(staged);
-        let mut expected = EXPECTED.to_vec();
-        expected.push(("9001", "fixture-call"));
-        let rows = complete_rows(&table.adr, &table.inventory, &expected).unwrap();
-        let extra = rows.last().unwrap();
-        assert_eq!(extra.columns, columns);
-        assert_eq!(extra.headers.as_ref().unwrap(), &[] as &[String]);
-        let expected_headers: &[_] = if staged { &["linux/rtnetlink.h"] } else { &[] };
-        let rtnetlink = rows.iter().find(|row| row.id == "linux-rtnetlink").unwrap();
-        assert_eq!(rtnetlink.headers.as_ref().unwrap(), expected_headers);
-        let pair = super::fixtures::Pair {
-            adr: table.adr,
-            copy,
-        };
-        let read = pair.read(&root).unwrap().unwrap();
-        assert_eq!(read.rows.len(), expected.len());
-        assert_eq!(
-            super::adr_row_cells(&root, "fixture-call")
-                .unwrap()
-                .unwrap(),
-            columns
-        );
-        assert_eq!(super::adr_row_cells(&root, "absent").unwrap(), None);
-    }
+    let (table, copy) = Table::extended_inputs();
+    let mut expected = EXPECTED.to_vec();
+    expected.push(("9001", "fixture-call"));
+    let rows = complete_rows(&table.adr, &table.inventory, &expected).unwrap();
+    let extra = rows.last().unwrap();
+    assert_eq!(extra.columns, columns);
+    assert_eq!(extra.headers.as_ref().unwrap(), &[] as &[String]);
+    let staged = rows.iter().find(|row| row.id == "linux-role-ids").unwrap();
+    assert_eq!(staged.headers.as_ref().unwrap(), &["grp.h", "unistd.h"]);
+    let pair = super::fixtures::Pair {
+        adr: table.adr,
+        copy,
+    };
+    let read = pair.read(&root).unwrap().unwrap();
+    assert_eq!(read.rows.len(), expected.len());
+    assert_eq!(
+        super::adr_row_cells(&root, "fixture-call")
+            .unwrap()
+            .unwrap(),
+        columns
+    );
+    assert_eq!(super::adr_row_cells(&root, "absent").unwrap(), None);
     fixture::remove_dir(&root).unwrap();
 }
 
@@ -1997,14 +1974,15 @@ fn both_header_lists_are_validated_independently() {
 #[test]
 fn none_omits_the_staged_mirror_and_keeps_an_implemented_empty_array() {
     let mut inventory = parse(&inventory_text()).unwrap();
-    let adr = adr_text();
-    let route = inventory
+    // An approved Linux row whose headers are not named yet.
+    let adr = with_adr_headers(&adr_text(), "linux-role-ids", "`none`");
+    let approved = inventory
         .rows
-        .iter()
-        .find(|row| row.id == "linux-rtnetlink")
+        .iter_mut()
+        .find(|row| row.id == "linux-role-ids")
         .unwrap();
-    assert!(route.code.is_none());
-    assert!(route.approved_headers.is_none());
+    assert!(approved.code.is_none());
+    approved.approved_headers = None;
     let wipe = inventory
         .rows
         .iter_mut()
@@ -2014,12 +1992,12 @@ fn none_omits_the_staged_mirror_and_keeps_an_implemented_empty_array() {
     assert_eq!(*headers, [] as [String; 0]);
     assert_eq!(problems(&inventory, &adr), [] as [String; 0]);
 
-    let changed_adr = with_adr_headers(&adr, "linux-rtnetlink", "`linux/rtnetlink.h`");
-    assert!(changed_adr.contains("| `linux/rtnetlink.h` |"));
+    let changed_adr = with_adr_headers(&adr, "linux-role-ids", "`grp.h`");
+    assert!(changed_adr.contains("| `grp.h` |"));
     let found = problems(&inventory, &changed_adr);
     assert_eq!(found.len(), 1);
-    assert!(found[0].contains("row 23 (linux-rtnetlink) approved_headers"));
-    assert!(found[0].contains("expected [\"linux/rtnetlink.h\"], found []"));
+    assert!(found[0].contains("row 25 (linux-role-ids) approved_headers"));
+    assert!(found[0].contains("expected [\"grp.h\"], found []"));
 
     let wipe = inventory
         .rows

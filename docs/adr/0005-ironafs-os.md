@@ -27,6 +27,9 @@ Partly superseded by
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
 Amended 2026-12-15 (#343): point 2, sheets 1 and 24.
+Amendment proposed 2026-12-24 (#97): point 2, row 23 and sheet 23, the
+notify socket's groups, the row's headers and the wait on a wake alone.
+It holds once the owner accepts it.
 
 ## Context
 
@@ -224,7 +227,7 @@ Amended 2026-12-15 (#343): point 2, sheets 1 and 24.
   | `RLIMIT_CORE` (Linux) | a limit of zero prevents a dump, "However, RLIMIT_CORE will be ignored if the system is configured to pipe core dumps to a program" | [core(5)](https://man7.org/linux/man-pages/man5/core.5.html); CONFIRMED 2026-11-20 |
   | `MADV_DONTDUMP` | since Linux 3.4: "Exclude from a core dump those pages in the range"; "addr must be page-aligned" (`EINVAL` otherwise) | [madvise(2)](https://man7.org/linux/man-pages/man2/madvise.2.html); CONFIRMED 2026-11-20 |
   | `RLIMIT_CORE` (macOS) | "The maximum size of a core file is limited by setrlimit(2). Files which would be larger than the limit are not created"; "Core dumps are disabled by default"; "To disable core dumps, set the limit to 0". macOS has no `PR_SET_DUMPABLE` | core(5) and setrlimit(2) in the macOS 27.2 manual; CONFIRMED 2026-11-20 |
-  | `poll` (Linux) | `int poll(struct pollfd *fds, nfds_t nfds, int timeout)`; `struct pollfd` is `int fd; short events; short revents`; "Specifying a negative value in timeout means an infinite timeout", zero returns at once, and the interval "will be rounded up to the system clock granularity" and "may overrun by a small amount"; 0 means the call "timed out before any file descriptors became ready"; `EINTR`: "A signal occurred before any requested event"; `POLLERR`, `POLLHUP` and `POLLNVAL` are "only returned in revents; ignored in events" | [poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html); CONFIRMED 2026-11-22. The width of `nfds_t` in glibc and musl is not on the page: UNVERIFIED until point 5.6's check |
+  | `poll` (Linux) | `int poll(struct pollfd *fds, nfds_t nfds, int timeout)`; `struct pollfd` is `int fd; short events; short revents`; "Specifying a negative value in timeout means an infinite timeout", zero returns at once, and the interval "will be rounded up to the system clock granularity" and "may overrun by a small amount"; 0 means the call "timed out before any file descriptors became ready"; `EINTR`: "A signal occurred before any requested event"; `POLLERR`, `POLLHUP` and `POLLNVAL` are "only returned in revents; ignored in events"; of a negative `fd`: "the corresponding events field is ignored and the revents field returns zero" | [poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html); CONFIRMED 2026-11-22, the negative `fd` 2026-12-24. The width of `nfds_t` in glibc and musl is not on the page: UNVERIFIED until point 5.6's check |
   | `eventfd` | `int eventfd(unsigned int initval, int flags)`; `EFD_CLOEXEC` and `EFD_NONBLOCK` since Linux 2.6.27; the wrapper since glibc 2.8. A read of fewer than 8 bytes fails with `EINVAL`; a read of a non-zero counter returns it and "the counter's value is reset to zero"; a zero counter fails a non-blocking read with `EAGAIN`; a write adds its 8-byte value, and one that would pass 0xfffffffffffffffe fails a non-blocking write with `EAGAIN`; the descriptor is readable "if the counter has a value greater than 0"; an overflowed counter makes `poll` return `POLLERR` | [eventfd(2)](https://man7.org/linux/man-pages/man2/eventfd.2.html); CONFIRMED 2026-11-22 |
   | `clock_gettime` in glibc 2.17 | "The `clock_*' suite of functions ... is now available directly in the main C library. Previously it was necessary to link with -lrt" (2.17) | glibc `NEWS`, 2.17 entry; CONFIRMED 2026-11-20 |
 
@@ -551,11 +554,11 @@ source count require the owner's decision before code (point 7).
 `ConnectNamedPipe`, `ReadFile`, `WriteFile` and `CancelIoEx` use
 overlapped I/O on the instance the driver owns (sheet 18).
 There is no completion routine (`ReadFileEx`, an APC). Row 23's
-calls and their stated arguments are fixed. The notify group set
-requires its own amendment before implementation. That amendment
-gives the exact group union for the notify socket in the cell,
-with zero groups for the request socket. The socket role must
-agree with the selected group value.
+calls and their stated arguments are fixed. Its cell gives the exact
+group union for the notify socket, as the number `2147747281`
+(`0x8004_05d1`; sheet 23 names its eight groups), with zero groups for
+the request socket. The socket role must agree with the selected group
+value, which `proof(netlink_bind_groups)` holds.
 
 The **Linux ABI headers** cell gives the ordered list of direct,
 row-specific C includes for point 5.6's Linux proof. It also governs
@@ -593,9 +596,9 @@ matches the cell.
 Adding, removing, replacing or reordering a header changes the row
 under point 7 and requires owner acceptance before the code is written.
 The cell alone does not determine implementation status. An approved
-row may have no proof inputs yet, as for row 23. Before that row's
-Linux implementation is written, its amendment must name each needed
-header here. The cell does not replace any platform proof.
+row may have no proof inputs yet, and then says `none`. Before that
+row's Linux implementation is written, its amendment must name each
+needed header here. The cell does not replace any platform proof.
 
 | # | Site id | Targets | Foreign items, calls and restrictions | Link | Declarations | Site counts | Linux ABI headers |
 |---|---|---|---|---|---|---|---|
@@ -621,7 +624,7 @@ header here. The cell does not replace any platform proof.
 | 20 | `windows-pipe-server` | `targets(windows)`, `consumer_scope(server_check_in_token_senders)` | `decl(GetNamedPipeServerProcessId)`, `decl(OpenProcess)`, `decl(OpenProcessToken)`, `decl(GetTokenInformation)`, `arg(OpenProcess, 0, eq(PROCESS_QUERY_LIMITED_INFORMATION))`, `arg(OpenProcessToken, 1, eq(TOKEN_QUERY))`, `arg(server_length, 1, eq(TokenUser))`, `arg(server_length, 2, null())`, `arg(server_length, 3, eq(0))`, `arg(server_data, 2, non_null())`, `arg(server_data, 3, at_least(1))`, `arg(server_data, 3, at_most(1024))`, `arg(server_data, 1, eq(TokenUser))`, `proof(server_token_pair)`, `proof(server_token_reads)`, `proof(server_pid_twice)`, `proof(server_check_in_token_senders)` | `pending(windows_link_5_4)` | `items(system, unsafe)` | `call(GetNamedPipeServerProcessId, 1)`, `call(OpenProcess, 1)`, `call(OpenProcessToken, 1)`, `call(GetTokenInformation, server_length, 1)`, `call(GetTokenInformation, server_data, 1)`, `read(core::ptr::read_unaligned, token_user_sid_pointer, abi_type(PSID), reviewed(server_token_reads), 1)`, `read(core::ptr::read_unaligned, sid_byte, u8, reviewed(server_token_reads), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, server_process, std::os::windows::io::OwnedHandle, guarded_return(OpenProcess, non_null()), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, server_token, std::os::windows::io::OwnedHandle, successful_out(OpenProcessToken, 2), 1)` | `none` |
 | 21 | `linux-udp6` | `targets(linux)` | `decl(socket, "int(int, int, int)")`, `decl(setsockopt, "int(int, int, int, const void *, socklen_t)")`, `decl(bind, "int(int, const struct sockaddr *, socklen_t)")`, `arg(socket, 0, eq(AF_INET6))`, `arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))`, `arg(socket, 2, eq(0))`, `arg(setsockopt, 1, eq(IPPROTO_IPV6))`, `arg(setsockopt, 2, eq(IPV6_V6ONLY))`, `pointee(setsockopt, 3, eq(1))`, `pointee(setsockopt, 3, type(core::ffi::c_int))`, `arg(setsockopt, 4, eq(size_of(core::ffi::c_int)))`, `pointee(bind, 1, type(sockaddr_in6))`, `pointee(bind, 1, fields(sin6_family, AF_INET6, sin6_scope_id, 0))`, `arg(bind, 2, eq(size_of(sockaddr_in6)))`, `proof(udp6_bound_and_owned)` | `items(c_library)` | `items(C, unsafe)` | `call(socket, 1)`, `call(setsockopt, 1)`, `call(bind, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)` | `errno.h`, `sys/socket.h`, `netinet/in.h` |
 | 22 | `linux-statvfs` | `targets(linux)` | `decl(fstatvfs, "int(int, struct statvfs *)")`, `pointee(fstatvfs, 1, type(statvfs))`, `proof(statvfs_chunk_store_descriptor)` | `items(c_library)` | `items(C, unsafe)` | `call(fstatvfs, 1)` | `sys/statvfs.h` |
-| 23 | `linux-rtnetlink` | `targets(linux)`, `pending(netlink_group_set)` | `decl(socket)`, `decl(bind)`, `decl(sendto, "ssize_t(int, const void *, size_t, int, const struct sockaddr *, socklen_t)")`, `decl(recvmsg, "ssize_t(int, struct msghdr *, int)")`, `decl(eventfd, "int(unsigned int, int)")`, `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `arg(socket, 0, eq(AF_NETLINK))`, `arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))`, `arg(socket, 2, eq(NETLINK_ROUTE))`, `arg(sendto, 3, eq(MSG_DONTWAIT))`, `pointee(sendto, 4, type(sockaddr_nl))`, `pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))`, `arg(sendto, 5, eq(size_of(sockaddr_nl)))`, `arg(recvmsg, 2, eq(MSG_DONTWAIT))`, `arg(eventfd, 0, eq(0))`, `arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))`, `arg(poll, 1, eq(2))`, `arg(poll, 2, at_least(0))`, `pointee(poll, 0, length(2))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(bind, 1, type(sockaddr_nl))`, `pointee(bind, 1, fields(nl_family, AF_NETLINK))`, `arg(bind, 2, eq(size_of(sockaddr_nl)))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(netlink_bind_groups)`, `abi_names(MSG_TRUNC)`, `proof(netlink_receive_and_truncation)`, `proof(netlink_poll_roles)`, `proof(netlink_descriptor_adoption)` | `items(c_library)` | `items(C, unsafe)` | `call(socket, 1)`, `call(bind, 1)`, `call(sendto, 1)`, `call(recvmsg, 1)`, `call(eventfd, 1)`, `call(poll, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)` | `none` |
+| 23 | `linux-rtnetlink` | `targets(linux)` | `decl(socket, "int(int, int, int)")`, `decl(bind, "int(int, const struct sockaddr *, socklen_t)")`, `decl(sendto, "ssize_t(int, const void *, size_t, int, const struct sockaddr *, socklen_t)")`, `decl(recvmsg, "ssize_t(int, struct msghdr *, int)")`, `decl(eventfd, "int(unsigned int, int)")`, `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `arg(socket, 0, eq(AF_NETLINK))`, `arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))`, `arg(socket, 2, eq(NETLINK_ROUTE))`, `arg(sendto, 3, eq(MSG_DONTWAIT))`, `pointee(sendto, 4, type(sockaddr_nl))`, `pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))`, `arg(sendto, 5, eq(size_of(sockaddr_nl)))`, `arg(recvmsg, 2, eq(MSG_DONTWAIT))`, `arg(eventfd, 0, eq(0))`, `arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))`, `arg(poll, 1, eq(2))`, `arg(poll, 2, at_least(0))`, `pointee(poll, 0, length(2))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(bind, 1, type(sockaddr_nl))`, `pointee(bind, 1, fields(nl_family, AF_NETLINK, nl_groups, one_of(0, 2147747281)))`, `arg(bind, 2, eq(size_of(sockaddr_nl)))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(netlink_bind_groups)`, `abi_names(MSG_TRUNC, ENOBUFS, EAGAIN, EINTR, POLLERR, POLLHUP, POLLNVAL, RTMGRP_LINK, RTMGRP_IPV4_IFADDR, RTMGRP_IPV4_ROUTE, RTMGRP_IPV4_RULE, RTMGRP_IPV6_IFADDR, RTMGRP_IPV6_ROUTE, RTNLGRP_IPV6_RULE, RTNLGRP_NEXTHOP)`, `proof(netlink_receive_and_truncation)`, `proof(netlink_poll_roles)`, `proof(netlink_descriptor_adoption)` | `items(c_library)` | `items(C, unsafe)` | `call(socket, 1)`, `call(bind, 1)`, `call(sendto, 1)`, `call(recvmsg, 1)`, `call(eventfd, 1)`, `call(poll, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)` | `errno.h`, `poll.h`, `sys/eventfd.h`, `sys/socket.h`, `sys/uio.h`, `linux/netlink.h`, `linux/rtnetlink.h` |
 | 24 | `mem-wipe` | `targets(all)` | `arg(core::ptr::write_volatile, 1, eq(0))`, `operand_type(core::ptr::write_volatile, 1, u8)`, `safe_call(core::sync::atomic::compiler_fence)`, `arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))`, `source_proof(wipe_exclusive_slice_and_order)` | `none()` | `none()` | `write(core::ptr::write_volatile, 1)` | `none` |
 | 25 | `linux-role-ids` | `targets(linux)` | `decl(setgroups, "int(size_t, const gid_t *)")`, `decl(setresgid, "int(gid_t, gid_t, gid_t)")`, `decl(setresuid, "int(uid_t, uid_t, uid_t)")`, `decl(getgroups, "int(int, gid_t *)")`, `decl(getresgid, "int(gid_t *, gid_t *, gid_t *)")`, `decl(getresuid, "int(uid_t *, uid_t *, uid_t *)")`, `arity(clear_groups, 2)`, `arg(clear_groups, 0, eq(0))`, `pointee(clear_groups, 1, type(gid_t))`, `arity(set_gids, 3)`, `arg(set_gids, 0, at_least(1))`, `arg(set_gids, 0, at_most(4294967294))`, `arg(set_gids, 1, at_least(1))`, `arg(set_gids, 1, at_most(4294967294))`, `arg(set_gids, 2, at_least(1))`, `arg(set_gids, 2, at_most(4294967294))`, `arity(set_uids, 3)`, `arg(set_uids, 0, at_least(1))`, `arg(set_uids, 0, at_most(4294967294))`, `arg(set_uids, 1, at_least(1))`, `arg(set_uids, 1, at_most(4294967294))`, `arg(set_uids, 2, at_least(1))`, `arg(set_uids, 2, at_most(4294967294))`, `arity(count_groups, 2)`, `arg(count_groups, 0, eq(0))`, `pointee(count_groups, 1, type(gid_t))`, `arity(read_gids, 3)`, `pointee(read_gids, 0, type(gid_t))`, `pointee(read_gids, 1, type(gid_t))`, `pointee(read_gids, 2, type(gid_t))`, `arity(read_uids, 3)`, `pointee(read_uids, 0, type(uid_t))`, `pointee(read_uids, 1, type(uid_t))`, `pointee(read_uids, 2, type(uid_t))`, `proof(role_id_transition)`, `proof(role_id_outputs)` | `items(c_library)` | `items(C, unsafe)` | `call(setgroups, clear_groups, 1)`, `call(setresgid, set_gids, 1)`, `call(setresuid, set_uids, 1)`, `call(getgroups, count_groups, 1)`, `call(getresgid, read_gids, 1)`, `call(getresuid, read_uids, 1)` | `grp.h`, `unistd.h` |
 | 26 | `linux-capabilities` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arity(cap_set, 7)`, `arg(cap_set, 0, eq(SYS_capset))`, `arg(cap_set, 3, eq(0))`, `arg(cap_set, 4, eq(0))`, `arg(cap_set, 5, eq(0))`, `arg(cap_set, 6, eq(0))`, `operand_type(cap_set, every, core::ffi::c_long)`, `arity(cap_get, 7)`, `arg(cap_get, 0, eq(SYS_capget))`, `arg(cap_get, 3, eq(0))`, `arg(cap_get, 4, eq(0))`, `arg(cap_get, 5, eq(0))`, `arg(cap_get, 6, eq(0))`, `operand_type(cap_get, every, core::ffi::c_long)`, `abi_names(_LINUX_CAPABILITY_VERSION_3, _LINUX_CAPABILITY_U32S_3)`, `proof(capability_buffers)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, cap_set, 1)`, `call(syscall, cap_get, 1)` | `unistd.h`, `sys/syscall.h`, `linux/capability.h` |
@@ -1394,19 +1397,22 @@ header here. The cell does not replace any platform proof.
     floor); a descriptor on another filesystem measures that one.
     Fuzz classification is `ironafs-os_statvfs`.
 23. **`linux-rtnetlink`.** Amended 2026-11-22: the bounded wait, the
-    wake descriptor and non-blocking sends and receives. **Working.**
-    Revisit this row if: point 5.6's check finds a declaration of the
+    wake descriptor and non-blocking sends and receives. Amendment
+    proposed 2026-12-24 (#97): the group set, the row's headers, and the
+    wait on a wake alone. **Working.**
+    Revisit this row if: a supported kernel refuses the notify socket's
+    bind with its group set; point 5.6's check finds a declaration of the
     wait or the wake wrong on a target (`nfds_t` among them); a run
     shows a send to the kernel waiting inside the kernel despite
     `MSG_DONTWAIT`, a wake lost or a wait not ending at its timeout; or
     `std` gains a safe way to wait on a socket and a wake together.
-    The owner accepts this amendment before its code is written (point
-    7.1). The network-change monitor's redesign that uses it is a
+    The owner accepts an amendment of this row before its code is written
+    (point 7.1). The network-change monitor's redesign that uses it is a
     separate class S change: its design is reviewed by a non-author
     family before code, then its code (point 6.6).
     *Interface:* open a notify socket subscribed to a fixed group set
-    (links, the addresses and routes of both families, and the policy
-    rules of both families), or a request socket with no groups; send
+    (links, the addresses and routes of both families, the policy
+    rules of both families, and nexthop objects), or a request socket with no groups; send
     one request to the kernel, without waiting for buffer space;
     receive one datagram into a caller's buffer, without waiting for
     one to arrive, returning its length,
@@ -1418,8 +1424,10 @@ header here. The cell does not replace any platform proof.
     milliseconds and subject to the kernel's rounding and scheduling
     delay (Context, poll(2)), returning, for the route socket, which of
     readable, error and hangup were reported, whether the wake is
-    signalled, "timed out" or "interrupted". That wait is the site's
-    explicit readiness wait, and always has a finite timeout;
+    signalled, "timed out" or "interrupted"; and wait in the same way on
+    one wake alone, with the same outcomes and nothing reported for a
+    route socket. Those two waits are the site's explicit readiness
+    waits, and each always has a finite timeout;
     `MSG_DONTWAIT` keeps the send from waiting for buffer space and the
     receive from waiting for a datagram. Whether a send can still wait
     inside the kernel is UNVERIFIED (below).
@@ -1427,22 +1435,35 @@ header here. The cell does not replace any platform proof.
     fuzzed decoder outside this crate (Decision 1, point 3; rules 1 and
     9).
     *Obligations:*
-    - The `sockaddr_nl` values are zero-initialised wrapper-owned locals;
-      the group set is a constant (the owner named its members, 2026-11-20; a review also named
-      the relevant nexthops, settled with the network-change monitor's
-      design before the row is final). The members, as the interface
-      above names them: links, the addresses, routes and policy rules
-      of IPv4 and of IPv6. The nexthop group (`RTNLGRP_NEXTHOP`) is
-      proposed by the network-change monitor's specification (PR #143,
-      not yet landed; its 5.1, point 3), with an open question there on
-      binding that bit on a kernel before Linux 5.3. **Open item for
-      the monitor's change:** the group set becomes final only when
-      that specification is accepted and the set, nexthops included or
-      not, is restated here by amendment (point 7.1). Until then row 23
-      stays approved-only on every target; it is marked implemented on
-      a target only as a whole row, once that amendment is accepted
-      and the full row is implemented there (point 6.7); a
-      measurement on a kernel before 5.3 settles the open question.
+    - The `sockaddr_nl` values are zero-initialised wrapper-owned locals.
+      The group set is a constant mask of eight groups, joined through
+      `nl_groups` (netlink(7)). Six have a mask in
+      `<linux/rtnetlink.h>`: links (`RTMGRP_LINK`), the addresses, routes
+      and policy rules of IPv4 (`RTMGRP_IPV4_IFADDR`,
+      `RTMGRP_IPV4_ROUTE`, `RTMGRP_IPV4_RULE`), and the addresses and
+      routes of IPv6 (`RTMGRP_IPV6_IFADDR`, `RTMGRP_IPV6_ROUTE`). Two
+      have only a group number there, and are joined by the mask bit
+      `1 << (group - 1)`: the policy rules of IPv6 (`RTNLGRP_IPV6_RULE`)
+      and nexthop objects (`RTNLGRP_NEXTHOP`, group 32, mask bit
+      `1 << 31`), the last for the reason the network-change monitor's
+      specification gives (`docs/specs/network-generation.md`, 5.1,
+      point 3: a change to a nexthop object changes where the routes
+      using it lead, and the kernel's reporting of those routes can be
+      turned off). Together they are `0x8004_05d1`, the row's
+      `2147747281`. The row's check reads numbers and not shifts, so the
+      code writes the last two bits as numbers, each held to its group
+      number by a compile-time assertion. Point 5.6's check proves each
+      mask and each group number against the build's
+      `<linux/rtnetlink.h>`, which must be from Linux 5.3 or later or
+      carry the nexthop group's backport. A bind that names the nexthop
+      bit succeeds on a kernel before 5.3 (`4.19.0-27-arm64`, measured
+      2026-11-24) and on `7.1.4-200.fc44.aarch64`, and the socket then
+      receives the other kinds of change. On Ubuntu 24.04 x86-64
+      (`6.8.0-147-generic`, one run, 2026-12-24) the socket receives each
+      kind, nexthop objects included. **Open item:** the other supported
+      kernels (that specification's section 13, Q5). If a kernel refuses
+      that bind, the monitor does not start, and no network generation
+      is readable there.
       The descriptor is adopted as an `OwnedFd` as in
       sheet 21.
     - `sendto` always names the kernel (port id 0, no groups): that a
@@ -1500,6 +1521,11 @@ header here. The cell does not replace any platform proof.
       with a non-zero `revents`, is an error. Both may be ready at once,
       and both are reported. The wait clears nothing: the caller clears
       the wake.
+    - **The wait on a wake alone** is the same call, with the same two
+      zero-initialised entries, the same timeout and the same validator.
+      Its route entry's descriptor is -1, which `poll` ignores, returning
+      0 in its `revents` (Context, poll(2)); any other value there is an
+      error.
     - Policy is the caller's (owner, 2026-11-20; the network-change monitor): subscribe before the first
       snapshot and reconcile notifications received during it; on
       overflow, truncation, an interrupted dump or a monitor failure,
@@ -1516,8 +1542,8 @@ header here. The cell does not replace any platform proof.
       with it under point 6.6. They rest on two documents: the seams
       and scheduling specification (`docs/specs/seams-and-scheduling.md`,
       5.3) for samples and deadlines, and the network-change monitor's
-      specification (PR #143, not yet landed) for the attempts and the
-      failure count. Where that specification does not yet say what a
+      specification (`docs/specs/network-generation.md`) for the attempts
+      and the failure count. Where that specification does not yet say what a
       point below needs, the point is an open item that its change
       settles before code.
       - **One wake per blocked worker, cleared only by it.** Each thread
@@ -1544,6 +1570,18 @@ header here. The cell does not replace any platform proof.
         owner with this amendment, 2026-11-22). With nothing due, the
         worker waits to the horizon and looks again, so an idle worker
         wakes once per horizon.
+      - **No route socket is waited on while it is to be made again and
+        the next try must not follow at once.** After a request socket
+        could not be made, a dump could not be sent, a dump came back
+        interrupted, or a request socket failed with no dump live, the
+        worker waits at most `ROUTE_WAIT_HORIZON` on its wake alone, then
+        starts its turn again: what the old socket still holds or
+        reports would end a wait on it at once. The worker clears its
+        wake and reads the stop before that wait, so only a signal made
+        during it ends it early. No attempt is live on that socket, and
+        the generation is already unavailable. A wait on the wake that
+        fails is a failed snapshot unless the failure before it was
+        counted.
       - **The time left is recomputed after every `EINTR`.** After an
         "interrupted" return of the wait, a send or a receive, and after
         any other early return, the worker checks its stop, whether the
@@ -1589,10 +1627,12 @@ header here. The cell does not replace any platform proof.
         to it.
       - **Each expired or failed attempt is counted once** as a failed
         snapshot under the monitor's failure count: in its
-        specification (PR #143, 5.5, point 4), 8 failed snapshots in a
+        specification (5.5, point 4), 8 failed snapshots in a
         row, with no snapshot completed between them, stop the source,
         and a completed snapshot resets the run. A dirty snapshot is not
-        a failure there. If that specification changes the count, the
+        a failure there, and neither is one whose dump the kernel marked
+        interrupted, which invalidates the consumers at once all the
+        same. If that specification changes the count, the
         once-only rule here still holds.
       - **Clock failure** (C37, point 5). The monitor uses the shared
         `Clock`, so C37's own rules (startup refused without a valid
@@ -1618,7 +1658,7 @@ header here. The cell does not replace any platform proof.
         are invalidated at once, and the socket is made again, before
         any snapshot can publish, as the monitor's specification already
         rules for "any other failed receive on the notify socket"
-        (PR #143, section 7). Whether a route socket ever reports an
+        (section 7). Whether a route socket ever reports an
         error or hangup that a receive does not explain is UNVERIFIED:
         **open item**, measured on the supported kernels by the
         monitor's change.
@@ -1633,8 +1673,9 @@ header here. The cell does not replace any platform proof.
         two of the monitor's samples; an intermediate dump record before
         and after its deadline; and an error or hangup followed by an
         empty receive and by a valid datagram.
-    *Test:* in a network namespace, an address, a route and a rule added
-    and removed, each seen on the notify socket; a dump answered on the
+    *Test:* in a network namespace, a link changed, and an address, a
+    route, a rule and a nexthop object added and removed, each seen on
+    the notify socket; a dump answered on the
     request socket; an overflow provoked with a small receive buffer,
     where the wait reports the socket ready and the receive returns the
     overflow error; a
@@ -1646,14 +1687,17 @@ header here. The cell does not replace any platform proof.
     wake signalled before the wait starts ends it at once; two signals
     are cleared by one clear; a receive with nothing queued returns
     "nothing queued" without blocking; a timeout below one millisecond is
-    not passed as 0. "Interrupted" and the `POLLNVAL` and wake-`POLLERR`
+    not passed as 0; a wait on a wake alone times out with nothing
+    signalled, ends at once once it is, and clears nothing. "Interrupted"
+    and the `POLLNVAL` and wake-`POLLERR`
     errors are tested through the stand-in (point 6.5), which returns
     them on demand, and the `revents` validator has its fuzz target
     (point 6.5: invalid bits, a count that disagrees with the entries,
     both entries ready); on the OS, delivering a signal to the waiting thread
     needs a handler that the crate does not install (Decision 1, point
     2), so that path is UNVERIFIED on the OS unless a test can do it
-    without a new site.
+    without a new site. Fuzz classification is `ironafs-os_revents` and
+    `ironafs-os_sender`.
 24. **`mem-wipe`.** Owner, 2026-11-20 (the cryptography decision).
     *Interface:* `wipe(&mut [u8])`, safe, returning nothing. It writes
     zero to every byte with `core::ptr::write_volatile`, one byte per
@@ -3725,3 +3769,41 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
   findings and include two consequential edits, all verified.
   The owner accepted this text on 2026-12-05, before any of its code,
   at file SHA-256 `8e1681cf1a28` (point 7).
+- **Proposed amendment, 2026-12-24 (#97): point 2, row 23 and sheet 23,
+  the route sockets' group set, headers and wait on a wake alone.** It
+  waits for the owner (point 7.1).
+  - What changed: the row states the notify socket's groups as one number
+    in place of the pending prerequisite, the prototypes, ABI names and
+    seven headers its check needs, and stays at one `poll` call. Sheet 23
+    names the eight groups, nexthop objects included, and allows the same
+    `poll` call to wait on a wake alone, its route entry holding the
+    descriptor -1. It says when the caller waits that way, that an
+    interrupted dump is no failed snapshot, and which fuzz targets hold
+    the two validators. Point 2's prose follows, and the Context `poll`
+    row gains poll(2)'s words on a negative descriptor. The calls the row
+    names do not change.
+  - Evidence: the Context row (poll(2)); the runs in the monitor's
+    specification ([13.1](../specs/network-generation.md#131-measurements)),
+    which also names the kernels still to be measured; and `check-os`,
+    which holds the row to the code.
+  - Rejected: a second `poll` site for the wake alone, since a descriptor
+    of -1 needs none.
+  - Written ahead of the acceptance: the code of the wait and of the
+    group set is in the same change, so that both are reviewed with their
+    caller. If the owner refuses the amendment, that code goes with it.
+  - Review: a draft of this amendment was reviewed by
+    `gemini:gemini-4-neon-high`, which accepted it with named changes (no
+    blocker, seven major and three minor findings). Each finding and its
+    disposition is in the
+    [review record](../reviews/2026-11-21-m2a-97-netgen.md#round-of-2026-12-24).
+    The text as it stands here has not been reviewed.
+  - **Sweep.** Searched the tracked files for the group set, the pending
+    prerequisite, the nexthop group, the two sheet sentences on the wait,
+    "PR #143", and rows and sheets 23. Changed: the monitor's
+    specification (5.1, point 3; 5.8's opening and point 9; 13, Q5; 13.1),
+    `sites.json`, and the tests and fixtures of `check-os` that used
+    row 23 as their approved-only row. Kept: ADRs 0010 and 0011, this
+    section's entry of 2026-11-22 and the review records, which describe
+    their own dates. Actors: the maintainer's session, contributors and
+    their agents read the row and the sheet here; CI holds the row with
+    `check-os` and `check-abi`; Dependabot does not act on it.

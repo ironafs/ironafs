@@ -35,11 +35,7 @@ fn read_clauses(rows: &[AdrRow]) -> Result<Vec<(&str, &str)>, Vec<String>> {
 
 #[test]
 fn every_row_of_the_adr_reads() {
-    for table in [
-        Table::current(),
-        Table::extended(),
-        Table::extended_with_staged_headers(),
-    ] {
+    for table in [Table::current(), Table::extended()] {
         let rows = complete_rows(&table.adr, &table.inventory, &table.expected).unwrap();
         assert_eq!(read_clauses(&rows).unwrap(), table.expected);
         assert_eq!(problems(&table.inventory, &table.adr), [] as [String; 0]);
@@ -124,10 +120,7 @@ fn on_limits_a_clause_to_its_group() {
 #[test]
 fn pending_names_the_prerequisites_that_refuse_implementation() {
     let target = "x86_64-unknown-linux-gnu";
-    assert_eq!(
-        contract("linux-rtnetlink").pending(target),
-        ["netlink_group_set"]
-    );
+    assert_eq!(contract("linux-rtnetlink").pending(target), [] as [&str; 0]);
     assert_eq!(
         contract("windows-pipe-io").pending("x86_64-pc-windows-msvc"),
         ["windows_link_5_4", "pipe_completion_owner"]

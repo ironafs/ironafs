@@ -46,6 +46,10 @@ pub(super) const EFD_NONBLOCK: c_int = 2048;
 pub(super) const POLLIN: c_short = 1;
 pub(super) const RTMGRP_LINK: u32 = 1;
 pub(super) const RTMGRP_IPV4_IFADDR: u32 = 16;
+pub(super) const RTMGRP_IPV4_ROUTE: u32 = 64;
+pub(super) const RTMGRP_IPV4_RULE: u32 = 128;
+pub(super) const RTMGRP_IPV6_IFADDR: u32 = 256;
+pub(super) const RTMGRP_IPV6_ROUTE: u32 = 1024;
 
 pub(super) fn last_error() -> std::io::Error {
     std::io::Error::last_os_error()

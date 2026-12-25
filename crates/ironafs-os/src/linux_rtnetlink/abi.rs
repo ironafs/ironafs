@@ -146,9 +146,9 @@ pub(super) const RTMGRP_IPV6_ROUTE: u32 = 1024;
 pub(super) const RTNLGRP_IPV6_RULE: u32 = 19;
 
 /// `RTNLGRP_NEXTHOP`: the nexthop objects' group number (Linux 5.3 and
-/// later). What a `bind` with its bit does on a kernel before 5.3 is
-/// unmeasured: an open question of ADR 0005, sheet 23, and of the
-/// network-change monitor's specification (section 13, Q5).
+/// later). On one kernel before 5.3 (`4.19.0-27-arm64`) a `bind` with its
+/// bit succeeds; the oldest supported kernel is still to be measured
+/// (docs/specs/network-generation.md, section 13, Q5).
 pub(super) const RTNLGRP_NEXTHOP: u32 = 32;
 
 /// `sizeof(struct sockaddr_nl)` (proved against that expression).

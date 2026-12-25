@@ -78,6 +78,30 @@ pub(crate) const PINNED: &[Gap] = &[
         group: "linux",
     },
     Gap {
+        row: "linux-rtnetlink",
+        clause: "proof(netlink_bind_groups)",
+        reason: EVIDENCE,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-rtnetlink",
+        clause: "proof(netlink_receive_and_truncation)",
+        reason: EVIDENCE,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-rtnetlink",
+        clause: "proof(netlink_poll_roles)",
+        reason: EVIDENCE,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-rtnetlink",
+        clause: "proof(netlink_descriptor_adoption)",
+        reason: EVIDENCE,
+        group: "linux",
+    },
+    Gap {
         row: "linux-statvfs",
         clause: "proof(statvfs_chunk_store_descriptor)",
         reason: EVIDENCE,

@@ -53,18 +53,25 @@ use abi::{
 #[cfg(test)]
 mod tests;
 
-/// The notify socket's groups: the owner's set (ADR 0005, sheet 23),
-/// with the nexthop group the network-change monitor's specification
-/// proposes (docs/specs/network-generation.md, 5.1, point 3). The ABI check
-/// proves each mask and group number against the kernel's header.
+/// The groups with only a number in the kernel's header, as mask bits. The
+/// row's check reads numbers, not shifts, so each bit is written out and
+/// checked against its group here.
+const IPV6_RULES: u32 = 262_144;
+const NEXTHOPS: u32 = 2_147_483_648;
+
+const _: () =
+    assert!(IPV6_RULES == 1 << (RTNLGRP_IPV6_RULE - 1) && NEXTHOPS == 1 << (RTNLGRP_NEXTHOP - 1));
+
+/// The notify socket's groups (ADR 0005, row 23 and sheet 23). The ABI
+/// check proves each mask and group number against the kernel's header.
 const GROUPS: u32 = RTMGRP_LINK
     | RTMGRP_IPV4_IFADDR
     | RTMGRP_IPV4_ROUTE
     | RTMGRP_IPV4_RULE
     | RTMGRP_IPV6_IFADDR
     | RTMGRP_IPV6_ROUTE
-    | (1 << (RTNLGRP_IPV6_RULE - 1))
-    | (1 << (RTNLGRP_NEXTHOP - 1));
+    | IPV6_RULES
+    | NEXTHOPS;
 
 /// The socket's type: raw (netlink's own), close-on-exec.
 const KIND: c_int = SOCK_RAW | SOCK_CLOEXEC;
@@ -80,9 +87,6 @@ const WAKE_FLAGS: c_int = EFD_CLOEXEC | EFD_NONBLOCK;
 
 /// The wait's entries: the route socket's and its wake's.
 const ENTRIES: nfds_t = 2;
-
-/// The entries of a wait on a wake alone.
-const WAKE_ENTRIES: nfds_t = 1;
 
 const _: () =
     assert!(NAME_LENGTH as usize == size_of::<sockaddr_nl>() && FAMILY as c_int == AF_NETLINK);
@@ -232,7 +236,7 @@ impl RouteSocket {
     /// [`RouteError::Readiness`] if it reported what sheet 23 does not
     /// allow. An interrupted wait is [`Waited::Interrupted`].
     pub fn wait(&self, wake: &Wake, timeout: Duration) -> Result<Waited, RouteError> {
-        match poll_on(self.socket.as_fd(), wake.descriptor.as_fd(), timeout) {
+        match poll_on(Some(self.socket.as_fd()), wake.descriptor.as_fd(), timeout) {
             Ok((0, 0, 0)) => Ok(Waited::TimedOut),
             Ok((count, socket, woken)) => {
                 judged(POLL_RULES, count, socket, woken).map(Waited::Ready)
@@ -297,11 +301,17 @@ impl Wake {
     ///
     /// # Errors
     ///
-    /// As [`RouteSocket::wait`]'s.
+    /// As [`RouteSocket::wait`]'s; anything reported on the entry of no
+    /// socket is a [`RouteError::Readiness`] too.
     pub fn wait(&self, timeout: Duration) -> Result<Waited, RouteError> {
-        match poll_wake(self.descriptor.as_fd(), timeout) {
-            Ok((0, 0)) => Ok(Waited::TimedOut),
-            Ok((count, woken)) => judged(POLL_RULES, count, 0, woken).map(Waited::Ready),
+        match poll_on(None, self.descriptor.as_fd(), timeout) {
+            Ok((0, 0, 0)) => Ok(Waited::TimedOut),
+            Ok((count, 0, woken)) => judged(POLL_RULES, count, 0, woken).map(Waited::Ready),
+            Ok((count, socket, wake)) => Err(RouteError::Readiness {
+                count,
+                socket,
+                wake,
+            }),
             Err(error) => wait_failed(RULES, error),
         }
     }
@@ -464,16 +474,18 @@ fn receive_message(socket: BorrowedFd<'_>, message: &mut msghdr) -> io::Result<u
     usize::try_from(count).map_err(|_| abi::last_error())
 }
 
-/// One `poll` call that asks for `POLLIN` on `route` and on `wake`, for
-/// at most `limit`: the count it returned, and what it reported on each.
+/// One `poll` call that asks for `POLLIN` on `route`, if there is one, and
+/// on `wake`, for at most `limit`: the count it returned, and what it
+/// reported on each. With no `route` its entry's descriptor is -1, which
+/// `poll(2)` ignores, reporting 0 for it.
 fn poll_on(
-    route: BorrowedFd<'_>,
+    route: Option<BorrowedFd<'_>>,
     wake: BorrowedFd<'_>,
     limit: Duration,
 ) -> io::Result<(c_int, c_short, c_short)> {
     let mut entries = [
         pollfd {
-            fd: route.as_raw_fd(),
+            fd: route.map_or(-1, |route| route.as_raw_fd()),
             events: POLLIN,
             revents: 0,
         },
@@ -495,7 +507,8 @@ fn poll_on(
     // `entries`, this function's own array, unused by anything else during
     // the call: exactly `ENTRIES` (2) initialised `struct pollfd`, the
     // route socket's and the wake's descriptors with `POLLIN` asked, each
-    // borrowed from its owner for the whole call; so the call reads and
+    // borrowed from its owner for the whole call, or -1 for no route
+    // socket, an entry the call ignores; so the call reads and
     // writes only memory it may, and nothing keeps the pointer afterwards.
     // `timeout` was just checked not to be negative, so the wait is never
     // infinite. A failure is -1 and errno, never undefined behaviour. The
@@ -508,36 +521,4 @@ fn poll_on(
     }
     let [route, wake] = entries;
     Ok((count, route.revents, wake.revents))
-}
-
-/// One `poll` call that asks for `POLLIN` on `wake` alone, for at most
-/// `limit`: the count it returned, and what it reported.
-fn poll_wake(wake: BorrowedFd<'_>, limit: Duration) -> io::Result<(c_int, c_short)> {
-    let mut entry = pollfd {
-        fd: wake.as_raw_fd(),
-        events: POLLIN,
-        revents: 0,
-    };
-    let pointer: *mut pollfd = &raw mut entry;
-    let timeout: c_int = milliseconds(limit);
-    // `poll(2)` reads a negative timeout as no limit.
-    if timeout < 0 {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    }
-    #[expect(unsafe_code, reason = "linux-rtnetlink")]
-    // SAFETY: as `poll_on`'s call, for one entry. `pointer` points to
-    // `entry`, this function's own local, unused by anything else during
-    // the call: exactly `WAKE_ENTRIES` (1) initialised `struct pollfd`, the
-    // wake's descriptor with `POLLIN` asked, borrowed from its owner for
-    // the whole call; so the call reads and writes only memory it may, and
-    // nothing keeps the pointer afterwards. `timeout` was just checked not
-    // to be negative, so the wait is never infinite. A failure is -1 and
-    // errno, never undefined behaviour. The call shares no state with other
-    // threads. The declarations are in `abi`, proved by the ABI check.
-    let count = unsafe { abi::poll(pointer, WAKE_ENTRIES, timeout) };
-    if count < 0 {
-        // At once, with no call in between, on the thread that made it.
-        return Err(abi::last_error());
-    }
-    Ok((count, entry.revents))
 }

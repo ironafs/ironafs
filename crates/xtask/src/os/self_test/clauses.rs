@@ -818,36 +818,6 @@ pub(crate) fn adr_cells(root: &Path) -> Result<[String; 5], Error> {
         .ok_or_else(|| Error::self_test(CHECK, "row 23", vec!["not in the ADR".to_owned()]))
 }
 
-/// The fixture contract: the ADR's row 23 with the notify group set
-/// settled (no `pending`; the bound socket's groups zero or the exact
-/// union).
-pub(crate) fn settled_cells(root: &Path) -> Result<[String; 5], Error> {
-    const PENDING: &str = ", `pending(netlink_group_set)`";
-    const BIND: &str = "`pointee(bind, 1, fields(nl_family, AF_NETLINK))`";
-    let [targets, foreign, link, declared, counts] = adr_cells(root)?;
-    // Both anchors must be in the row: a reworded row would otherwise
-    // leave the fixture contract unsettled without a word.
-    if !targets.contains(PENDING) || !foreign.contains(BIND) {
-        return Err(Error::self_test(
-            CHECK,
-            "row 23's settled contract",
-            vec![format!("the row no longer holds `{PENDING}` and `{BIND}`")],
-        ));
-    }
-    Ok([
-        targets.replacen(PENDING, "", 1),
-        foreign.replacen(
-            BIND,
-            "`pointee(bind, 1, fields(nl_family, AF_NETLINK, nl_groups, one_of(0, bits(RTMGRP_LINK, \
-             RTMGRP_IPV4_IFADDR))))`",
-            1,
-        ),
-        link,
-        declared,
-        counts,
-    ])
-}
-
 /// The clause problems the comparison finds for row 23 implemented on
 /// Linux, under `cells`, with a record of exactly the fixture's sites.
 fn compare_row23(cells: [String; 5], files: &[CrateFile]) -> Comparison {
@@ -864,8 +834,20 @@ fn compare_row23(cells: [String; 5], files: &[CrateFile]) -> Comparison {
         "EFD_CLOEXEC",
         "EFD_NONBLOCK",
         "POLLIN",
+        "ENOBUFS",
+        "EAGAIN",
+        "EINTR",
+        "POLLERR",
+        "POLLHUP",
+        "POLLNVAL",
         "RTMGRP_LINK",
         "RTMGRP_IPV4_IFADDR",
+        "RTMGRP_IPV4_ROUTE",
+        "RTMGRP_IPV4_RULE",
+        "RTMGRP_IPV6_IFADDR",
+        "RTMGRP_IPV6_ROUTE",
+        "RTNLGRP_IPV6_RULE",
+        "RTNLGRP_NEXTHOP",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -939,7 +921,7 @@ pub(crate) const HISTORICAL_MISSES: &[&str] = &[
 /// The settled fixture's clause problems with `plants`.
 pub(crate) fn settled(root: &Path, plants: &[Edit]) -> Result<Vec<String>, Error> {
     let files = fixture(root, "rtnetlink-settled", SETTLED, plants)?;
-    row23_problems(compare_row23(settled_cells(root)?, &files))
+    row23_problems(compare_row23(adr_cells(root)?, &files))
 }
 
 /// Row 23 as it stood at `bcd0495`, held to the amended row, fails naming
@@ -2440,7 +2422,7 @@ fn operand_positives(root: &Path, output: &mut impl Write) -> Result<(), Error> 
 fn settled_operand_keys(root: &Path) -> Result<(), Error> {
     const CASE: &str = "settled row 23 operand proof records";
     let files = fixture(root, "rtnetlink-settled", SETTLED, &[])?;
-    let compared = compare_row23(settled_cells(root)?, &files);
+    let compared = compare_row23(adr_cells(root)?, &files);
     let expected = [
         (
             "open",
@@ -2456,7 +2438,7 @@ fn settled_operand_keys(root: &Path) -> Result<(), Error> {
             "bind",
             &[
                 "1|pointee(bind, 1, type(sockaddr_nl))",
-                "1|pointee(bind, 1, fields(nl_family, AF_NETLINK, nl_groups, one_of(0, bits(RTMGRP_LINK, RTMGRP_IPV4_IFADDR))))",
+                "1|pointee(bind, 1, fields(nl_family, AF_NETLINK, nl_groups, one_of(0, 2147747281)))",
                 "2|arg(bind, 2, eq(size_of(sockaddr_nl)))",
             ][..],
         ),
@@ -2544,7 +2526,7 @@ fn distinct_guarded_roles(
             ),
         ],
     )?;
-    let [targets, foreign, link, declaration, counts] = settled_cells(root)?;
+    let [targets, foreign, link, declaration, counts] = adr_cells(root)?;
     let mut terms = Vec::new();
     wanted.retain(|key| !key.contains("|adopt std::"));
     for (role, producer, function) in [
@@ -2656,6 +2638,34 @@ linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|2|arg(setsockopt, 2, eq(
 linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|4|arg(setsockopt, 4, eq(size_of(core::ffi::c_int)))
 linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|3|pointee(setsockopt, 3, eq(1))
 linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|3|pointee(setsockopt, 3, type(core::ffi::c_int))
+linux|linux-rtnetlink|linux_rtnetlink::adopt|adopt std::os::fd::OwnedFd::from_raw_fd|1|-|-
+linux|linux-rtnetlink|linux_rtnetlink::adopt|adopt std::os::fd::OwnedFd::from_raw_fd|1|guarded_return(eventfd, at_least(0))|adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)
+linux|linux-rtnetlink|linux_rtnetlink::adopt|adopt std::os::fd::OwnedFd::from_raw_fd|1|guarded_return(socket, at_least(0))|adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)
+linux|linux-rtnetlink|linux_rtnetlink::adopt|adopt std::os::fd::OwnedFd::from_raw_fd|1|role(route_or_wake_fd)|adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)
+linux|linux-rtnetlink|linux_rtnetlink::bind_to|call bind|1|-|-
+linux|linux-rtnetlink|linux_rtnetlink::bind_to|call bind|1|1|pointee(bind, 1, fields(nl_family, AF_NETLINK, nl_groups, one_of(0, 2147747281)))
+linux|linux-rtnetlink|linux_rtnetlink::bind_to|call bind|1|1|pointee(bind, 1, type(sockaddr_nl))
+linux|linux-rtnetlink|linux_rtnetlink::bind_to|call bind|1|2|arg(bind, 2, eq(size_of(sockaddr_nl)))
+linux|linux-rtnetlink|linux_rtnetlink::make_wake|call eventfd|1|-|-
+linux|linux-rtnetlink|linux_rtnetlink::make_wake|call eventfd|1|0|arg(eventfd, 0, eq(0))
+linux|linux-rtnetlink|linux_rtnetlink::make_wake|call eventfd|1|1|arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))
+linux|linux-rtnetlink|linux_rtnetlink::open|call socket|1|-|-
+linux|linux-rtnetlink|linux_rtnetlink::open|call socket|1|0|arg(socket, 0, eq(AF_NETLINK))
+linux|linux-rtnetlink|linux_rtnetlink::open|call socket|1|1|arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))
+linux|linux-rtnetlink|linux_rtnetlink::open|call socket|1|2|arg(socket, 2, eq(NETLINK_ROUTE))
+linux|linux-rtnetlink|linux_rtnetlink::poll_on|call poll|1|-|-
+linux|linux-rtnetlink|linux_rtnetlink::poll_on|call poll|1|0|pointee(poll, 0, every_field(events, eq(POLLIN)))
+linux|linux-rtnetlink|linux_rtnetlink::poll_on|call poll|1|0|pointee(poll, 0, length(2))
+linux|linux-rtnetlink|linux_rtnetlink::poll_on|call poll|1|1|arg(poll, 1, eq(2))
+linux|linux-rtnetlink|linux_rtnetlink::poll_on|call poll|1|2|arg(poll, 2, at_least(0))
+linux|linux-rtnetlink|linux_rtnetlink::receive_message|call recvmsg|1|-|-
+linux|linux-rtnetlink|linux_rtnetlink::receive_message|call recvmsg|1|1|pointee(recvmsg, 1, type(msghdr))
+linux|linux-rtnetlink|linux_rtnetlink::receive_message|call recvmsg|1|2|arg(recvmsg, 2, eq(MSG_DONTWAIT))
+linux|linux-rtnetlink|linux_rtnetlink::send_to|call sendto|1|-|-
+linux|linux-rtnetlink|linux_rtnetlink::send_to|call sendto|1|3|arg(sendto, 3, eq(MSG_DONTWAIT))
+linux|linux-rtnetlink|linux_rtnetlink::send_to|call sendto|1|4|pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))
+linux|linux-rtnetlink|linux_rtnetlink::send_to|call sendto|1|4|pointee(sendto, 4, type(sockaddr_nl))
+linux|linux-rtnetlink|linux_rtnetlink::send_to|call sendto|1|5|arg(sendto, 5, eq(size_of(sockaddr_nl)))
 all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|-|-
 all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|1|arg(core::ptr::write_volatile, 1, eq(0))
 all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|1|operand_type(core::ptr::write_volatile, 1, u8)

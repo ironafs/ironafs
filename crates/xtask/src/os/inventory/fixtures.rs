@@ -1045,20 +1045,18 @@ fn live_cases(root: &Path) -> Result<Vec<Case>, Error> {
             &format!(r#""{target}": "implemented""#),
         )?;
     }
-    let route = live_row(root, "23", "linux-rtnetlink")?;
-    let name = "row 23 staged pending its group amendment";
-    let mut staged = route.copy_edit(
-        name,
-        "\n      }\n    }",
-        "\n      },\n      \"approved_headers\": [\"linux/rtnetlink.h\"]\n    }",
-    )?;
-    staged.adr = plant(&staged.adr, "| `none` |", "| `linux/rtnetlink.h` |", name)?;
-    let pending_label = "row 23 implemented with the group prerequisite open";
-    let mut pending = staged.copy_edit(
+    let staged = live_row(root, "25", "linux-role-ids")?;
+    let pending_label = "row 25 implemented with a prerequisite open";
+    let (settled, open) = (
+        "`targets(linux)`",
+        "`targets(linux)`, `pending(fixture_prerequisite)`",
+    );
+    let mut pending = staged.copy_edit(pending_label, settled, open)?.copy_edit(
         pending_label,
-        ",\n      \"approved_headers\": [\"linux/rtnetlink.h\"]",
-        &CODE.replace(HEADERS, "[\"linux/rtnetlink.h\"]"),
+        ",\n      \"approved_headers\": [\n        \"grp.h\",\n        \"unistd.h\"\n      ]",
+        &CODE.replace(HEADERS, "[\"grp.h\", \"unistd.h\"]"),
     )?;
+    pending.adr = plant(&pending.adr, settled, open, pending_label)?;
     for target in LINUX {
         pending = pending.copy_edit(
             pending_label,
@@ -1073,9 +1071,9 @@ fn live_cases(root: &Path) -> Result<Vec<Case>, Error> {
             "linux-fdpass: implemented on aarch64-unknown-linux-musl, which the ADR's row withholds under sheet14",
             "linux-fdpass: implemented on x86_64-unknown-linux-musl, which the ADR's row withholds under sheet14",
         ]),
-        Case::new(name, staged, [] as [&str; 0]),
+        Case::new("row 25 approved with its staged headers", staged, [] as [&str; 0]),
         Case::new(pending_label, pending, LINUX.iter().map(|target| {
-            format!("linux-rtnetlink: implemented on {target}, but `pending(netlink_group_set)` leaves a prerequisite open, so it cannot be implemented until a change settles it (points 2 and 6.7)")
+            format!("linux-role-ids: implemented on {target}, but `pending(fixture_prerequisite)` leaves a prerequisite open, so it cannot be implemented until a change settles it (points 2 and 6.7)")
         })),
     ])
 }

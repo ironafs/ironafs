@@ -310,10 +310,11 @@ fn a_wait_asks_pollin_on_exactly_the_two_entries_with_the_timeout_rounded_up() {
 }
 
 #[test]
-fn a_wait_on_a_wake_alone_asks_pollin_on_its_one_entry_and_reports_only_it() {
+fn a_wait_on_a_wake_alone_passes_no_route_socket_and_refuses_a_report_on_it() {
     let (_socket, wake) = pair();
     let second = Duration::from_secs(1);
-    let entry = vec![(wake.descriptor.as_raw_fd(), POLLIN, 0)];
+    // A negative descriptor is an entry `poll(2)` ignores.
+    let entries = vec![(-1, POLLIN, 0), (wake.descriptor.as_raw_fd(), POLLIN, 0)];
     for (timeout, milliseconds) in [
         (Duration::ZERO, 0),
         (Duration::from_nanos(1), 1),
@@ -322,7 +323,7 @@ fn a_wait_on_a_wake_alone_asks_pollin_on_its_one_entry_and_reports_only_it() {
     ] {
         answer(Answer::Report(0, 0, 0));
         assert_eq!(wake.wait(timeout).unwrap(), Waited::TimedOut);
-        assert_eq!(calls(), [Call::Poll(entry.clone(), 1, milliseconds)]);
+        assert_eq!(calls(), [Call::Poll(entries.clone(), 2, milliseconds)]);
     }
     answer(Answer::Report(1, 0, POLLIN));
     let woken = Ready {
@@ -337,22 +338,28 @@ fn a_wait_on_a_wake_alone_asks_pollin_on_its_one_entry_and_reports_only_it() {
         wake.wait(second),
         Err(RouteError::Wait(error)) if error.raw_os_error() == Some(22)
     ));
-    for (count, on_wake) in [
-        (1, POLLNVAL),
-        (1, POLLERR),
-        (1, POLLIN | POLLERR),
-        (2, POLLIN),
-        (1, 0),
-        (0, POLLIN),
+    for (count, on_none, on_wake) in [
+        (1, 0, POLLNVAL),
+        (1, 0, POLLERR),
+        (1, 0, POLLIN | POLLERR),
+        (2, 0, POLLIN),
+        (1, 0, 0),
+        (0, 0, POLLIN),
+        // Allowed on a route socket, but there is none.
+        (1, POLLIN, 0),
+        (2, POLLIN, POLLIN),
+        (1, POLLERR, 0),
+        (1, POLLHUP, 0),
+        (1, POLLNVAL, 0),
     ] {
-        answer(Answer::Report(count, 0, on_wake));
+        answer(Answer::Report(count, on_none, on_wake));
         assert!(
             matches!(
                 wake.wait(second),
-                Err(RouteError::Readiness { count: c, socket: 0, wake: w })
-                    if (c, w) == (count, on_wake)
+                Err(RouteError::Readiness { count: c, socket: s, wake: w })
+                    if (c, s, w) == (count, on_none, on_wake)
             ),
-            "{count} {on_wake}"
+            "{count} {on_none} {on_wake}"
         );
     }
 }

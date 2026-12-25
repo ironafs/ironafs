@@ -116,11 +116,11 @@ Not covered, and where it is:
    route change moves it `[OWN]`. Narrowing would need the route answer
    (section 2) and a list of servers; the cost is more moves on a host
    whose routes change often (C23's "Revisit if").
-3. **Nexthop objects** `[OWN]`, proposed here: ADR 0005, sheet 23, makes
-   the group set final only by an amendment of row 23 accepted by the
-   owner; this point is the proposal that amendment restates (5.8,
-   point 9), and stays a proposal until it is accepted. Routes can point at a nexthop object (Linux 5.3 and later), and a
-   change to that object changes where those routes lead. Whether the
+3. **Nexthop objects** `[OWN]`. ADR 0005's row 23 and sheet 23 hold the
+   group set, by an amendment proposed on 2026-12-24 (5.8, point 9);
+   this point gives the reason for its nexthop group. Routes can point at
+   a nexthop object (Linux 5.3 and later), and a change to that object
+   changes where those routes lead. Whether the
    kernel also reports each route using the object is a run-time setting
    (`net.ipv4.nexthop_compat_mode`, ip-sysctl in the kernel's
    documentation) that routing daemons may turn off. So the notify socket
@@ -128,10 +128,10 @@ Not covered, and where it is:
    `1 << 31`, which `nl_groups` can still carry; the ABI check proves the
    number against the build's `<linux/rtnetlink.h>`, which must therefore
    be from Linux 5.3 or later, or carry the backport). On a kernel without
-   the group the bit names no group; whether its bind then succeeds is
-   UNVERIFIED: `netlink(7)` documents the mask, not this case
-   (section 13, Q5). If it failed, the monitor would not start, which
-   fails closed.
+   the group the bit names no group. `netlink(7)` documents the mask, not
+   this case; on the one kernel before 5.3 measured, the bind succeeds
+   (section 13.1, Q5). Where it failed, the monitor would not start,
+   which fails closed.
 4. Neighbour entries, multicast routes and the IPv6 prefix and
    router-advertisement groups are not watched `[OWN]`: none changes an
    address or a route toward a server.
@@ -408,11 +408,11 @@ any byte it covers is read, and every sum uses checked arithmetic.
 Status: built, with the two durations of point 8 still provisional. This
 subsection is the design of the monitor's driver under ADR 0005, sheet
 23, as amended on 2026-11-22 (row 23: the bounded wait, the wake
-descriptor and non-blocking sends and receives). One call here is not in
-that sheet: the wait on a wake alone (point 4, step 9), which row 23 must
-be amended to allow, with point 9's amendment. Where a point applies
-sheet 23, it quotes the text it applies. Point 12 lists where the code
-fills a gap in these points or differs from them.
+descriptor and non-blocking sends and receives) and by the amendment
+proposed on 2026-12-24 (the group set of point 9 and the wait on a wake
+alone, point 4, step 9). Where a point applies sheet 23, it quotes the
+text it applies. Point 12 lists where the code fills a gap in these
+points or differs from them.
 
 1. **The parts** `[OWN]`.
    - **Two workers,** each a thread of `ironafs-net` that owns one route
@@ -1017,42 +1017,13 @@ fills a gap in these points or differs from them.
    - Each must stay above `ROUTE_WAIT_HORIZON`, so that a worker checks
      an attempt at least once before it expires.
 
-9. **The group set and the nexthops.** Under sheet 23 the group set
-   becomes final only by an amendment of row 23, accepted by the owner
-   (ADR 0005, point 7.1); until then row 23 stays approved-only on
-   every target, and 5.1, point 3's choice is a proposal. That choice
-   is what the amendment restates. The text proposed for sheet 23's
-   first obligation, in place of the sentences from "the group set is a
-   constant" to "a measurement on a kernel before 5.3 settles the open
-   question", not applied here:
-
-   > The group set is a constant mask of eight groups, joined through
-   > `nl_groups` (netlink(7)). Six have a mask in `<linux/rtnetlink.h>`:
-   > links (`RTMGRP_LINK`), the addresses, routes and policy rules of
-   > IPv4 (`RTMGRP_IPV4_IFADDR`, `RTMGRP_IPV4_ROUTE`,
-   > `RTMGRP_IPV4_RULE`), and the addresses and routes of IPv6
-   > (`RTMGRP_IPV6_IFADDR`, `RTMGRP_IPV6_ROUTE`). Two have only a group
-   > number there, and are joined by the mask bit `1 << (group - 1)`:
-   > the policy rules of IPv6 (`RTNLGRP_IPV6_RULE`) and nexthop objects
-   > (`RTNLGRP_NEXTHOP`, group 32, mask bit `1 << 31`), the last for the
-   > reason the network-change monitor's specification gives (its 5.1,
-   > point 3: a change to a nexthop object changes where the routes
-   > using it lead, and the kernel's reporting of those routes can be
-   > turned off). Together they are `0x8004_05d1`. Point 5.6's check
-   > proves each mask and each group number against the build's
-   > `<linux/rtnetlink.h>`, which must be from Linux 5.3 or later or
-   > carry the nexthop group's backport. Whether a bind that
-   > names the nexthop bit succeeds on a running kernel before 5.3 is
-   > UNVERIFIED; if it fails, the monitor does not start, and no
-   > network generation is readable on that kernel. Revisit this row if
-   > a supported kernel refuses that bind.
-
-   Accepting it needs section 13, Q5, measured on a running kernel
-   before 5.3, named as the venue with its version when the measurement
-   is made. If the oldest supported Linux kernel is not that kernel, it
-   is measured too, separately: a bind that succeeds there says nothing
-   about an unknown group bit on a kernel before 5.3, unless that
-   kernel is itself before 5.3 and carries no nexthop backport.
+9. **The group set and the nexthops.** The group set is the one ADR 0005
+   states in row 23 and in sheet 23's first obligation, by the amendment
+   proposed on 2026-12-24 (#97): the eight groups of 5.1, points 1 and 3,
+   as the constant mask `0x8004_05d1`. It is final once the owner accepts
+   that amendment (ADR 0005, point 7.1). The bind with the nexthop bit
+   was measured on a kernel before 5.3; section 13, Q5, says which
+   kernels remain.
 
 10. **The failure cases this model excludes,** each by the point named:
     - a stop a worker can miss, by a signal made before the clear or a
@@ -1424,12 +1395,14 @@ Not applicable: the monitor talks only to the local kernel.
   (5.7, point 8). 5.8, point 1, adds two edges to that amendment:
   `ironafs-netgen` depends on `ironafs-time` and on nothing else, which
   `check-deps` enforces; and `ironafs-net` depends on `ironafs-time`.
-- **Q5. The nexthop bit on a kernel before 5.3**: whether binding with an
-  unknown group bit succeeds. A measurement on a running kernel before
-  5.3, without the nexthop backport, settles it; its venue is named with
-  the kernel's version when it is made (5.8, point 9). The oldest
-  supported kernel, if it is not that kernel, is measured separately
-  (5.1, point 3).
+- **Q5. The nexthop bit**: whether the notify socket's bind with the
+  nexthop bit succeeds, and whether the socket then receives each kind of
+  change, on every supported kernel. On a kernel before 5.3, without the
+  nexthop backport, the bind succeeds (section 13.1). Open: the
+  measurement on Ubuntu 24.04, the oldest supported kernel, and on
+  26.04, each on x86-64 and Arm64. It settles a kernel if its one run
+  passes there: the bind succeeds, the kinds the test makes are each
+  received, and the barrier's no-op is acknowledged.
 - **Q6.** Closed: every wait is finite and every request has a deadline
   (5.8, points 5 and 6).
 - **Q7. The deadline durations** (5.8, point 8): `DUMP_DEADLINE` and
@@ -1537,13 +1510,32 @@ is the longest of all rounds. EXECUTED 2026-11-24 unless marked pending.
   `3.10.0-1160` series (L39, point 3), is x86_64 only and was not
   measured: no x86_64 guest runs here.
 
-**Q5. The nexthop bit on a kernel before 5.3.** On `4.19.0-27-arm64`,
+**The privileged tests on Ubuntu 24.04.** EXECUTED 2026-12-24, one run
+each, on x86-64 with the kernel `6.8.0-147-generic`, as root in a private
+network namespace, at `6da4aa35`. No other kernel ran them in that round.
+All six passed:
+
+- `ironafs-os`, in `linux_rtnetlink::tests::kernel`:
+  `each_change_of_link_address_route_and_rule_is_seen_on_the_notify_socket`,
+  `a_nexthop_object_added_and_removed_is_seen_on_the_notify_socket`,
+  `a_burst_the_socket_does_not_read_is_an_overflow` and
+  `a_datagram_another_netlink_socket_sends_to_the_group_is_not_the_kernel_s`;
+- `ironafs-net`, the monitor on a real kernel:
+  `an_address_a_route_and_a_policy_rule_each_move_the_generation` and
+  `an_overflow_moves_the_generation_then_a_snapshot_moves_it_again`.
+
+They show that the bind with the nexthop bit succeeds there and that each
+kind of change arrives. They are not the measurements of Q5, Q7 or Q8,
+which stay open. The code of the wait on a wake alone and of the
+monitor's workers has changed since that commit, so the tests run again
+on Linux before the change lands.
+
+**Q5. The nexthop bit.** On `4.19.0-27-arm64`,
 which has no nexthop objects (`ip nexthop add` fails), the notify
 socket's bind with the nexthop bit succeeds, and the socket then
 receives a link, an address, a route and a rule change, each seen; the
 barrier's no-op is acknowledged. On `7.1.4-200.fc44.aarch64` the same,
-with nexthop objects present. The oldest supported kernel (Ubuntu
-24.04's): pending.
+with nexthop objects present. Ubuntu 24.04 and 26.04: pending.
 
 **Q7. The deadline durations.** At the caps' worst case (1,024 links
 and 4,096 addresses, counted in each dump), 1,000 rounds of each, on
