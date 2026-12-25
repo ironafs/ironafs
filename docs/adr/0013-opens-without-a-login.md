@@ -7,8 +7,8 @@ Status: proposed (2026-12-24). Raised in issue #80, as question Q15 of the
 [namespace specification](../specs/namespace.md), which
 [ADR 0012](0012-authority-on-a-path-under-afs.md) left to an ADR of its
 own; until this one is accepted such an open is refused as `not supported`.
-Class S. Not accepted: three review rounds are recorded, and the last fixes
-are not yet verified (Review). If accepted it partly supersedes three firm
+Class S. Not accepted: four review rounds are recorded, and the second
+family's read is still owed (Review). If accepted it partly supersedes three firm
 points of [ADR 0004](0004-architecture.md), O23, C13, point 4 and C22, point
 7, and amends one working point, C20.
 
@@ -249,7 +249,7 @@ until a page has its item its refusal stays.
 
 | Item | Page | What it must say and test |
 |---|---|---|
-| H1, the evidence | volume-incarnation.md, 5.4 and 5.6, point 1 | which values the handle keeps and what counts as a difference, the data version included (C25, point 4); the hold of point 11; the sites of point 12. Cases, between two reads and between two pages: a move; a new id; a release seen in progress; a completed release that changed the object, and one that did not (not detected, stated); a backup volume replaced in place, with the object's data version changed (revoked) and equal (not detected, stated); a lower data version; another kind. Two calls on a read/write volume whose replies arrive in the other order, the older version last: it is served, the last seen stays, and a later reply below it revokes. The ten seconds pass; a call fails; a retried abort. A site fails and an unmarked one goes on; any site marked new release or old release (revoked); another site marked not released (goes on, never at that site); the new site has another data version. A revoked handle stays revoked |
+| H1, the evidence | volume-incarnation.md, 5.4 and 5.6, point 1 | which values the handle keeps and what counts as a difference, the data version included (C25, point 4); the hold of point 11; the sites of point 12. Cases, between two reads and between two pages: a move; a new id; a release seen in progress; a completed release that changed the object, and one that did not (not detected, stated); a backup volume replaced in place, with the object's data version changed (revoked) and equal (not detected, stated); a lower data version; another kind. Two calls on a read/write volume whose replies arrive in the other order, the older version last: it is served, the last seen stays, and a later call whose reply is below it revokes. The ten seconds pass; a call fails; a retried abort. A site fails and an unmarked one goes on; any site marked new release or old release (revoked); another site marked not released (goes on, never at that site); the new site has another data version. A revoked handle stays revoked |
 | H2, the calls | vl-fs-read.md, 5.4, 5.6, 5.7 and 5.9 | that a fetch is sent without a status call before it and its own status record decides; what each operation sends; that a held location reply never enters the location cache (5.6, point 3); that a routine refresh resolves the serving site only (5.4, point 11). Cases: a right taken away, left undecided, gained; replies of two versions in one read; another request finds no held location |
 | H3, the listing | vfs-contract.md, 5.5 and 5.9; namespace.md, 5.6.2, point 6 and row V8 | when the snapshot is fetched, the bound on its decoded size and the account it is charged to (C27, point 4), the rewind, what a page's submission compares. Cases: one page; a second request while a read/write directory changes (goes on), and while one on a read-only or backup volume does (revoked); a page with the grant gone; a rewind to cookie 0, then an old cookie; a listing over the budget (busy); another handle's cookie; a lookup answered from a snapshot (planted) |
 | H4, the open and the end | namespace.md, 5.6.2 and 5.6.4, Q15; vfs-contract.md, 5.5, for `subscribe` | the open's order, the revocations of point 2, the operations of point 8. Cases: each refusal of admission before the open, and each revocation of point 2 after it; a login in the middle of a read; an open for attributes, then a read; `fstat` and `seek`; `commit`, `unsubscribe` and release while the cell is out, and on a revoked handle; `commit` and `unsubscribe` with the marker store or the cell's record unreadable (they fail); `create` and `subscribe` refused; a passed file and a passed directory |
@@ -365,8 +365,13 @@ named as partly superseded (blocker); replies that overtake each other (point
 `commit` and `unsubscribe` check admission (point 8); `subscribe` is a
 numbered working point with its right reason (point 13); the limits for a
 backup volume (Context, points 4 and 10, H1); citations (points 2 and 11,
-"Cost"); and repetitions cut, the summary among them. Fix round 3 is not yet
-verified.
+"Cost"); and repetitions cut, the summary among them.
+**Round 4.** The same seat, `gemini-4-neon-high` in a new conversation, at
+`a0aa06e4`: PASS 0/0/2, "accept". All eight findings are fixed, and no
+unnamed firm point changes. One minor was a word in H1, "a later call whose
+reply" in place of "a later reply", now corrected; the other was about the
+note to the owner. MISSING: one read by a second family that wrote neither
+this text nor the decisions it changes, on the strongest row.
 
 **The sweep** is run when the status changes, and listed here: `docs/` for
 C20, O23, C13, point 4, C22, point 7, Q15, "not supported" beside an open,
