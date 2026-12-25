@@ -19,8 +19,10 @@ mod json;
 mod length;
 mod metadata;
 mod os;
+mod prepush;
 mod pure;
 mod repository;
+mod retries;
 mod reuse_report;
 mod rust_source;
 mod seams;
@@ -75,6 +77,11 @@ enum Error {
         check: &'static str,
         violations: Vec<String>,
     },
+    /// A check could not run and so verified nothing, for these reasons.
+    Unverified {
+        check: &'static str,
+        reasons: Vec<String>,
+    },
     /// A self-test case did not end as planted.
     SelfTest {
         check: &'static str,
@@ -107,6 +114,13 @@ impl Error {
         Self::Rules {
             check,
             violations: finding_lines(violations),
+        }
+    }
+
+    fn unverified<T: fmt::Display>(check: &'static str, reasons: &[T]) -> Self {
+        Self::Unverified {
+            check,
+            reasons: finding_lines(reasons),
         }
     }
 
@@ -144,7 +158,7 @@ impl Error {
 
     fn exit_code(&self) -> i32 {
         match self {
-            Self::Usage(_) => 2,
+            Self::Usage(_) | Self::Unverified { .. } => 2,
             Self::Failed { status, .. } => {
                 #[cfg(unix)]
                 {
@@ -188,9 +202,15 @@ impl fmt::Display for Error {
             Self::Cell(failure) => write!(formatter, "cell: {failure}"),
             Self::Rules { check, violations } => {
                 write!(formatter, "{check} found {} violations:", violations.len())?;
-                violations
-                    .iter()
-                    .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+                cell::write_each(formatter, violations)
+            }
+            Self::Unverified { check, reasons } => {
+                write!(
+                    formatter,
+                    "{check} verified nothing, for {} reasons:",
+                    reasons.len()
+                )?;
+                cell::write_each(formatter, reasons)
             }
             Self::SelfTest { check, case, found } => {
                 write!(
@@ -198,9 +218,7 @@ impl fmt::Display for Error {
                     "{check} --self-test: case \"{case}\" did not end as planted; found {}:",
                     found.len()
                 )?;
-                found
-                    .iter()
-                    .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+                cell::write_each(formatter, found)
             }
         }
     }
@@ -227,6 +245,7 @@ fn run_task(
         args::Task::CheckGrants { self_test } => grants::run(self_test, output),
         args::Task::CheckLength { self_test } => length::run(self_test, output),
         args::Task::CheckPure { self_test } => pure::run(self_test, output),
+        args::Task::CheckRetries { self_test } => retries::run(self_test, output),
         args::Task::CheckOs { self_test } => os::run(self_test, output),
         args::Task::CheckAbi {
             self_test,
@@ -237,6 +256,7 @@ fn run_task(
         args::Task::CheckWipe { self_test } => wipe::run(self_test, output),
         args::Task::InstallHook { force } => hooks::install(force, output),
         args::Task::UninstallHook => hooks::uninstall(),
+        args::Task::PrePush => prepush::run(&mut io::stdin().lock(), output),
         args::Task::Trailers(mode) => trailers::run(mode, output),
         args::Task::Cell(command) => cell::run(command, output),
     }
