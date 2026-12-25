@@ -3,7 +3,7 @@
 
 # Volume location and file-service reads, and operation grants
 
-Status: draft (2026-12-24). Raised in issue #65.
+Status: draft (2026-12-25). Raised in issue #65.
 
 Kind: protocol, with one behaviour part (5.7, the operation grants).
 Class: S. A hostile or broken volume location server or fileserver
@@ -16,21 +16,16 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (V1, D1 and so
 on) are in section 12.
 
-**The observations in 12.1 come from one lab.** They cover site flags
-and UUID octets (B1), what one server release accepted and sent in
-five recorded reads by a lab prototype (B2, B3), and the layouts a
-program read out of two recorded campaigns of the stock client against
-that release (B4, B5).
+**The observations in 12.1 come from one lab and one server release.**
 No admissible document gives the argument and result layouts of the
 AFS-3 volume location and file-service procedures (section 12, "What was
-not used"). A layout is stated here only where 12.1 shows it, for the
-cases recorded there; the rest remain MISSING or UNVERIFIED, and
-nothing is coded from a MISSING or UNVERIFIED point. Section 13, Q1 says
-for each group of claims what may be coded, what is refused meanwhile,
-and what waits for which observation. This draft
-sets out which procedures M2a uses, their roles, the caps, the hostile-input
-rule for every field, the fallback catalogue, the error mapping and the
-grant rule.
+not used"). Section 5 states a layout only where the stock client's two
+recorded campaigns show it (B4, B5). The rest stays MISSING or
+UNVERIFIED, and nothing is coded from it. Section 13, Q1 says what may
+be coded, what is refused meanwhile, and what each waiting claim needs.
+This draft sets out which procedures M2a uses, their roles, the caps,
+the hostile-input rule for every field, the fallback catalogue, the
+error mapping and the grant rule.
 
 ## 1. What this implements
 
@@ -346,7 +341,7 @@ Section 9 shows where each is kept and which test fails if it is broken.
 5. **Services.** The file service is Rx service 1 at UDP port 7000; the
    VL service is Rx service 52 at UDP port 7003 `[V1 rxservice.txt:
    UNVERIFIED]` `[DES-011]`. Calls to both were served at those ports
-   under those service ids `[B2, B3: OBSERVED (12.1)]`; a stock
+   under those service ids `[B4, B5: OBSERVED (12.1, L1)]`; a stock
    client's calls carried the same two ids ([rx.md](rx.md), 12.1,
    SA18). The service id cannot change on a connection
    after its first call `[X1 "Rx Connections": UNVERIFIED]`; IronAFS opens
@@ -422,7 +417,7 @@ code that reads it merges.
    on the directory format's lead alone
    ([directory-format.md](directory-format.md), 5.1, point 8).
    The signedness is IronAFS's reading and stays UNVERIFIED until a
-   capture with values of 2³¹ and above (Q6); section 13, Q1, row 5
+   capture with values of 2³¹ and above (Q6); section 13, Q1, row 6
    says which values are sent meanwhile.
 2. **Status record.** In every recorded reply the record was 21 words,
    84 octets `[B4, B5: OBSERVED (12.1, L6)]`. What the words showed
@@ -587,7 +582,7 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
      for two names of 8 octets, three zero octets for three names of
      9 `[B4, B5: OBSERVED (12.1, L2)]`. A length that leaves 2 or 3
      over a multiple of four was not recorded, so such a name waits
-     (Q1, row 5).
+     (Q1, row 3).
    - Results: one VL entry (5.1.3, point 5), and nothing else: the
      reply was the entry's 1,048 octets
      `[B4, B5: OBSERVED (12.1, L3)]`.
@@ -642,7 +637,7 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
      octets. Item *i* was for file id *i*: its length word was that
      file's known size. No item failed, so how a failed item shows
      is not in this layout, and the call is not sent meanwhile
-     (section 13, Q1, row 6). Nothing of `fs.bulk_status` was
+     (section 13, Q1, row 10). Nothing of `fs.bulk_status` was
      recorded.
    - Results: a list of status records and a list of callback promises,
      and a volume sync record; that the plain variant returns this
@@ -976,7 +971,7 @@ The first failure ends the decode and nothing from the reply is used
      out-of-range case (5.8, F1).
 
    Section 13, Q1 refuses more before sending while its rows are
-   narrowed: row 5 for a volume name and for a file id, row 6 for a
+   narrowed: row 3 for a volume name, row 6 for a file id, row 7 for a
    fetch.
 3. No request carries a reserved field whose value IronAFS chooses until
    the capture-backed revision shows one; that revision states each
@@ -1273,12 +1268,12 @@ conversions throughout (coding standards rule 2); nothing saturates.
 
    | Kind | When | Contract error (C46) |
    |---|---|---|
-   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error, or a refusal of section 13, Q1, rows 5 and 6, while they are narrowed | the generic failure (Q11) |
+   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error, or a refusal of section 13, Q1, rows 3, 5, 6 and 7, while they are narrowed | the generic failure (Q11) |
    | `UnknownFileType` | 5.4, point 3 | `not supported` |
    | `FetchLengthMismatch` | 5.4, point 9 | the generic failure (Q11) |
    | `FetchObjectMismatch` | 5.4, point 9: the reply's file type is not the kind planned | `stale` |
    | `SymlinkTooLong` | 5.4, point 9: a link over `fs.symlink.target_max` | `not supported` |
-   | `RangeNotSupported` | 5.5, point 2: a 32-bit fetch ending at 2³¹ or beyond (5.8, F1); while section 13, Q1, row 6 is narrowed, a 64-bit fetch that is not at offset 0; while row 5 is narrowed, a file id whose volume id is 2³¹ or more or whose other words are 256 or more | `not supported` |
+   | `RangeNotSupported` | 5.5, point 2: a 32-bit fetch ending at 2³¹ or beyond (5.8, F1); while section 13, Q1, row 7 is narrowed, a 64-bit fetch that is not at offset 0; while row 6 is narrowed, a file id whose volume id is 2³¹ or more or whose other words are 256 or more | `not supported` |
    | `NameInvalid` | 5.5, point 2: a volume name that cannot be sent | `not found` |
    | `BulkCountMismatch` | 5.4, point 10 | none: the files are asked again one by one (5.8, F3) |
    | `VlEntryMismatch` | 5.4, point 12 | the generic failure (Q11) |
@@ -1327,7 +1322,7 @@ ADR 0006). They can try:
 | Invariant (section 1) | Kept by | Test that fails if it is broken |
 |---|---|---|
 | Constraint 4 | 5.2; 5.4; 5.6, point 2; section 6; section 7, point 4 | fuzz targets (10.4); reject corpus (10.3); C5 (10.5) |
-| C6, points 1 and 4 | every point labelled. The observations in 12.1 leave the procedure layouts open (section 13, Q1) | review of this specification (section 14); no codec for a MISSING layout merges (README, "Labelling claims", point 4) |
+| C6, points 1 and 4 | every point labelled. Section 13, Q1 lists the layouts that the observations in 12.1 open | review of this specification (section 14); no codec for a MISSING layout merges (README, "Labelling claims", point 4) |
 | C22, point 1 | 5.4, point 10; 5.7, points 4 and 6 | G3, G4 (10.5) |
 | C22, point 2 | 5.7, point 7 | G6 (10.5) |
 | C22, point 3 | 5.4, point 7; 5.7, point 6 | G5 (10.5) |
@@ -1550,8 +1545,8 @@ This specification's own choices are reopened if:
 | B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, VL rows and “Limits” | 5.1.3, 5.4, 12.1, 12.2, 13 |
 | B2 | OBSERVED | The same record, “Runs”, “How it was checked”, “What the runs say about the specifications” and “Limits”: two recorded reads by identifier | 5.1, 12.1, 12.2, 13 |
 | B3 | OBSERVED | [Second lab session](../reviews/2026-12-23-462-second-read.md), 2026-12-23, the same sections: three recorded runs, each a read by identifier and a read by name | 5.1, 12.1, 12.2, 13 |
-| B4 | OBSERVED | The stage A campaign of 2026-12-08, run `P20261208T150938Z-c5e368826004`, whose venue [rx.md](rx.md), 12.1 records; its layouts as a program read them on 2026-12-24 ([record](../reviews/2026-12-24-65-read-layouts.md)) | 5.1, 5.4, 12.1, 12.2, 13 |
-| B5 | OBSERVED | A second campaign in the same lab, 2026-12-12, run `P20261212T115248Z-485b3400dc54`, read the same way (the same record) | 5.1, 5.4, 12.1, 12.2, 13 |
+| B4 | OBSERVED | The stage A campaign of 2026-12-08, run `P20261208T150938Z-c5e368826004`, the first campaign of [rx.md](rx.md), 12.1; its layouts as a program read them on 2026-12-24 ([record](../reviews/2026-12-25-65-read-gates.md)) | 5.1, 5.4, 12.1, 12.2, 13 |
+| B5 | OBSERVED | The stage A campaign of 2026-12-12, run `P20261212T115248Z-485b3400dc54`, the second campaign of [rx.md](rx.md), 12.1, read the same way (the same record) | 5.1, 5.4, 12.1, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
@@ -1589,10 +1584,11 @@ zero-extended the eight UUID octets and the servers sign-extended them
 The offline test took its expected flags from the same recordings.
 The EXECUTED file reads of 2026-12-22 (B2) used one server release and
 did not exercise VL; those of the night after (B3) did. The flag
-meanings remain UNVERIFIED but for what L3 records. B1 gives no
+meanings, and a server's acceptance in `vl.get_addrs` of a
+zero-extended octet of 128 or more, remain UNVERIFIED. B1 gives no
 verified release number, client system or capture tool for the earlier
-readings; B4 below is the same campaign, with its venue. The reduced
-fixtures are MISSING (Q1, Q8).
+readings. The stage C fixtures are MISSING (Q1, Q8). So B1 is no fixture
+under README, rule 14, and nothing is coded from it.
 
 **B2 and B3 (EXECUTED).** On 2026-12-22 and in the night after it, a
 program that is never shipped and never merges read one known 40-byte
@@ -1606,19 +1602,19 @@ A separate checker compared each recording with the program's log, and
 no model read a recording. "(program)" marks what rests on the
 program's own checks alone.
 
-Their limits are the two records' own. The records give the expected
-server release from the lab's build record; the version line of the
-sessions' own logs was not read, so the release is MISSING as fixture
-provenance. Neither record gives the client's operating system and
-version or the capture tool and its version: MISSING. Read since, on
-2026-12-24: in each of the five sessions the log of every file
-server read from prints the package line
-`openafs-fileserver 1.8.16.1-1`, and every role's log, the client
-machine's among them, opens with the kernel string of Debian's Linux
-7.1.8 package. The capture tool's version
-line is in no log. B3's checker had not passed its last review, and the
-maintainer ruled that its result counts. One server release, one
-client address, no loss reported, the null class.
+Their limits are the two records' own. The records mark the release and
+the tools MISSING. The sessions' own logs, kept in the private campaign
+record, hold most of it; INSPECTED on 2026-12-24 by fixed patterns, and
+shown by neither record. In both runs of B2 the file server called, and
+in all three of B3 both file servers, ran OpenAFS 1.8.16.1-1 (Debian
+package). In all five the capture tool was tcpdump 4.99.6 with libpcap
+1.10.6, and the client's kernel was 7.1.8+deb14-amd64. MISSING: the
+version of the client's distribution in all five, and the release of the
+volume location server in the three of B3. B3's checker had not passed
+its last review, and the maintainer ruled that its result counts. One
+file server release, one client address, no loss reported, the null
+class. While anything here is MISSING, these runs are no fixture under
+README, rule 14, and nothing is coded from a fact that rests on them.
 
 - The file service answered at UDP port 7000 under service 1
   (the service id: program), and the VL service at port 7003 under
@@ -1649,66 +1645,37 @@ Not exercised by B2 and B3: the numbers 526, 155, 65536, 130 and 149;
 5.4, point 11's site rule, since the program chose a site by a rule of
 its own; padding; the width of a data reply's length.
 
-**B4 and B5 (EXECUTED recordings, read on 2026-12-24).** B4 is run
-`P20261208T150938Z-c5e368826004`, the stage A campaign of 2026-12-08
-whose venue, tools and windows [rx.md](rx.md), 12.1 records. B5 is
-run `P20261212T115248Z-485b3400dc54`, a second campaign in the same
-lab on 2026-12-12 UTC, from 11:52:47Z to about 12:36:42Z, whose record
-the owner signed that day. In both, the stock client ran as a black
-box against one database server and two fileservers, on Linux 7.1.8
-guests, with a synthetic realm, cell, users and data, an anonymous
-caller and the null security class, and both sides of the forwarding
-hop were captured. The lab's build record and both signed records
-give the servers and the client as Debian's OpenAFS 1.8.16.1-1
-packages. No log of either run prints a version line, so the release
-read from the run itself is MISSING as fixture provenance (Q1,
-condition 3). The capture tool's version was not re-read for B5.
+**B4 and B5 (EXECUTED recordings, read on 2026-12-24).** These are the
+two stage A campaigns of [rx.md](rx.md), 12.1, which records their
+venue, releases, capture tool, windows and limits. The stock client ran
+as a black box against one database server and two fileservers. The
+releases are those of the signed records: no log of either run prints a
+version line.
 
-| Run | Window | Observation id | What the lab did |
-|---|---|---|---|
-| B4 | 001 | `OBS-7122f0e01c5f4e22-001` | a cold client start, then a long listing of a directory of 3 files, reached through two mount objects |
-| B4 | 002 | `OBS-7122f0e01c5f4e22-002` | reads of files of 40, 65,536 and 1,048,576 octets |
-| B4 | 003 | `OBS-7122f0e01c5f4e22-003` | 600 s idle |
-| B5 | 001 | `OBS-bdb283d303cc1df5-001` | a cold client start, then a long listing of a directory of 20 files |
-| B5 | 002 | `OBS-bdb283d303cc1df5-002` | reads of files of 704, 2,128, 3,536, 10,624 and 65,536 octets |
-| B5 | 003 | `OBS-bdb283d303cc1df5-003` | six reads of 10,624-octet files around two restarts of the client |
-| B5 | 004 | `OBS-bdb283d303cc1df5-004` | ten reads of 4,194,304-octet files, in two parallel batches; three of the files were in a fourth volume |
-| B5 | 005 | `OBS-bdb283d303cc1df5-005` | one read of 65,536 octets while the hop's MTU was lowered |
-| B5 | 006 | `OBS-bdb283d303cc1df5-006` | one read of 65,536 octets from a fileserver that was held frozen for a time |
+The known values are the lab's own logs of each run: its volume listing
+(each volume's ids, its sites and their kinds), the name, size and
+SHA-256 of every file it made, and the client's long listing (each
+file's mode, link count, owner, group and minute). B4 had three volumes,
+each with a read/write version and a released read-only version, over
+two fileservers. B5 had those and a fourth with a read/write version
+only, reached through a mount object the lab made as a read/write mount.
 
-The known values are the lab's own logs of each run: its volume
-listing (each volume's ids, its sites and their kinds), the name,
-size and SHA-256 of every file it made, and the client's long listing
-(each file's mode, link count, owner, group and minute). B4 had three
-volumes, each with a read/write version and a released read-only
-version, over two fileservers. B5 had those and a fourth with a
-read/write version only, reached through a mount object the lab made
-as a read/write mount.
+A program read the recordings with Python's standard library and no
+protocol analyser. It joined each call's request and reply from the DATA
+packets under the header of [rx.md](rx.md), 5.1, and printed reduced
+tables: each call's lengths, and the words under study with their
+offsets. A model wrote the program and read those tables. No model read
+a recording, and file contents were compared by digest only. The same
+program read the recordings of the five prototype sessions (B2, B3) for
+what L3 and L4 take from them. The recordings, the program and its
+tables are kept in the private campaign record, outside this repository.
 
-A program read the raw recordings: Python's standard library, and no
-protocol analyser. It joined each call's request and reply from the
-DATA packets by connection, call number and sequence, under the header
-layout of [rx.md](rx.md), 5.1, and printed reduced tables: each call's
-lengths, and the words under study with their offsets. A model wrote
-the program and read those tables. No model read a recording, and
-file contents were compared by digest only. The maintainer allowed
-this reading on 2026-12-08 and 2026-12-24 while ADR 0001 and the
-specifications' README state the stricter rule, as for B1. The
-same program read the recordings of the five prototype sessions
-(B2, B3) under the same permission, for what L3 and L4 take from
-them. Two
-earlier readings of B4 by other models (B1's) agree with this one at
-every position; nobody had read B5. The recordings, the program and
-its tables are kept in the private campaign record, outside this
-repository.
-
-Both capture sides gave the same request and reply bytes for every
-call of all nine windows. All 292 calls were complete in both
-directions, and no abort was recorded. "C" marks the client-facing
-side, and a number is the one-based pcap record index of the call's
-first packet. Offsets are decimal, from the start of the call's
-request or reply bytes. A word is four octets, most significant
-first; w*N* is the word at offset 4*N*.
+Both capture sides gave the same request and reply bytes for every call
+of all nine windows. All 292 calls were complete in both directions, and
+no abort was recorded. "C" marks the client-facing side, and a number is
+the one-based pcap record index of the call's first packet. Offsets are
+decimal, from the start of the call's request or reply bytes. A word is
+four octets, most significant first; w*N* is the word at offset 4*N*.
 
 1. **L1. Calls.** The stock client's calls, by first request word:
 
@@ -1884,7 +1851,7 @@ independent source or capture that would confirm the fact, and its state.
 | Volume name | at most 22 characters for a read/write volume | V7 vos_create(1), E10 | not load-bearing: the cap is IronAFS's own | UNVERIFIED |
 | UUID | eleven XDR integers. The client zero-extended the eight octets and the servers sign-extended them | V4 §§4.1, 4.2, E8 (layout). B1, 12.1 (directions); B3, B4 and B5, 12.1, L4 (zero-extended requests with octets of 128 and more, answered) | Q8 | OBSERVED: eleven words, the stock client's form in `vl.get_addrs`, and a VL server's acceptance of it. A sign-extended request UNVERIFIED |
 | Address | four-octet IPv4 | `[DES-058]`, through the claim record only (a mailing-list post, rule 13; not re-read for this version, so no register row); B3, B4 and B5, 12.1, L4 | Q1 | OBSERVED for two servers' addresses: one word, most significant octet first |
-| Bulk calls | both exist; inline preferred; per-item checks | V1, E7; `[DES-076]`; V5, E12; B4 and B5, 12.1, L9 | Q5 | OBSERVED: the inline call's request and reply for 3 and 20 files, none failing. The plain call and a failed item UNVERIFIED; neither call is sent (Q1, rows 4 and 6) |
+| Bulk calls | both exist; inline preferred; per-item checks | V1, E7; `[DES-076]`; V5, E12; B4 and B5, 12.1, L9 | Q5 | OBSERVED: the inline call's request and reply for 3 and 20 files, none failing. The plain call and a failed item UNVERIFIED; neither call is sent (Q1, row 10) |
 | Rights letters | the meanings of `r l i d w k a`, and `A` to `H` | V6 fs_setacl(1), E10; `[DES-052]` | Q7 | UNVERIFIED (meaning); MISSING (bits) |
 | Mode rule | owner bits only; read needs `r`, `l` and the owner read bit | V8 HDRWQ580, E11; `[ADR-017]` | Q7 | UNVERIFIED |
 | Dropbox reads | an owner may read a file without `r` | V6 "DROPBOXES", E10 | Q7 | UNVERIFIED |
@@ -1905,118 +1872,37 @@ re-read; it is a lead either way (rule 13). No contradiction with ADR
 ## 13. Open questions
 
 Each is settled by the observation lab's stage C (#51) unless it says
-otherwise. Q1 says which code written from this specification may
-merge, and which waits for what.
+otherwise.
 
-- **Q1. The gate, claim by claim.** Section 12.1 holds B1, the
-  prototype's runs, B2 and B3, and the stock client's two recorded
-  campaigns, B4 and B5. The table below says what code written
-  from this specification may hold for each group of claims. A row is
-  in one of three states:
-  - **open:** every wire fact its code reads or writes is OBSERVED in
-    12.1 and stated in section 5, or the row is IronAFS's own choice
-    or an ADR's decision and needs no fact about a peer. Its code may
-    be written, and may merge only once the conditions below are met
-    (including README, "Status").
-  - **narrowed:** part of it is OBSERVED and stated. That part is
-    open. The rest is kept out by the refusal in the row, which is a
-    rule of this specification for as long as the row is narrowed
-    `[OWN]`: each refusal fails closed, and none reads a field or
-    sends a value that rests on a MISSING or UNVERIFIED claim.
-  - **waits:** no observation covers it, or this specification does
-    not state it. None of it is coded, and the refusal in the row
-    holds meanwhile `[OWN]`.
+- **Q1. What the first anonymous read may rest on.** Open, narrowed and
+  waits mean what they mean in [rx.md](rx.md), section 13, Q1, and what
+  no row names waits. The rows rest on the stock client's campaigns, B4
+  and B5. B1, B2 and B3 open nothing (12.1).
+  - No code of `ironafs-proto` is written before the table of wire time
+    fields ([wire-time.md](wire-time.md)) is reviewed (ADR 0004, C6,
+    point 3: Firm). So the rows say what that code may then hold.
+  - A layout enters the code with its reduced fixture under
+    `crates/ironafs-proto/tests/fixtures/` (README, rule 14). None is
+    there yet.
+  - A decoder reads a role only from a word that 5.1.3 ties to it with
+    an OBSERVED label. It carries every other word uninterpreted.
 
-  A row changes state only by a revision of this specification, at
-  class S, that records the new observation in 12.1, states the
-  layout in 5.1 and relabels the claims it settles. Evidence may
-  narrow a refusal. Nothing else may.
-
-  These conditions hold for every row:
-
-  1. An OBSERVED claim holds for its recorded cases: one lab, one
-     server release, the null class (README, "Sources and provenance",
-     rule 4). Code written from it claims no more, and every trigger
-     of section 11 stands.
-  2. Code merges together with a reduced, synthetic fixture for each
-     wire fact it reads or writes, under
-     `crates/ironafs-proto/tests/fixtures/`, inspected by a person
-     before it is added, with its fixture provenance (README, rules 4
-     and 14; ADR 0001, "Test tools and test data"). Nothing merges
-     from a fact that has no such fixture.
-  3. A fact that rests on B2 to B5 also needs what 12.1 marks MISSING
-     for them (README, rule 4). For B2 and B3: the capture tool's
-     version line; their release line and kernel string are now
-     recorded there. For B4 and
-     B5: the version lines of the server release and of the capture
-     tool read from the run itself; 12.1 has them from the lab's
-     build record and the signed records only. A fact that rests on
-     B1, B4 or B5, or on what L3 and L4 take from B2 and B3, also
-     needs the difference between the written rule
-     on raw captures and the permission they were read under resolved
-     by the owner.
-  4. That a program decoded a reply is no statement of its layout. A
-     codec merges for a field only once 5.1.3 or 5.1.4 states the
-     field's position, width and order with an OBSERVED label (ADR
-     0004, C6, point 1: no specification, no code).
-  5. This gate stands beside README, "Status", and lifts no part of
-     it.
-  6. ADR 0004, C6, point 3 (Firm) stands beside this gate: the table
-     of wire time fields ([wire-time.md](wire-time.md)) is written and
-     reviewed before any code of `ironafs-proto` merges, whatever the
-     state of a row here.
-
-  | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
+  | Row | Claims | State | Evidence | Kept out | Opened by |
   |---|---|---|---|---|---|
-  | 1 | IronAFS's own rules, which read no layout: the caps and limits (5.2) and the absence of versions (5.3); the canonical encoding and the encoder's refusals (5.5, point 1 but for its UUID clause, and point 2); the checks of 5.4, points 1 to 9 and 12, as rules over decoded values; the order of a read and the location cache (5.6, points 1 and 3); the evaluator and the rights report with an empty table of known bits (5.7, but for points 1, 2 and 5 and the letters point 4 needs, which row 9 holds); section 6, A2 to A7; the error set (section 7, but for its `Aborted` row) | decisions and `[OWN]` points | open | none | — |
-  | 2 | Framing of a request: a procedure number, then XDR arguments; the two services and their ports (5.1.1, points 1 and 5) | B2 to B5; [rx.md](rx.md), 12.1, SA18 for the two service ids from a stock client | open | none. The framing of a reply (5.1.1, point 2) is row 6's, and how a failure arrives (5.1.1, point 3) waits with row 10 | — |
-  | 3 | The numbers 132, 65537, 65536, 527 and 533 (their rows of 5.1.2) | B2 to B5; 65536 by B4 and B5 alone | open | none | — |
-  | 4 | The numbers 526, 155, 130 and 149, and everything of those four procedures (their rows of 5.1.2; 5.1.4, points 2 and 7, point 5 for `fs.bulk_status` and point 6 for `fs.fetch_data`; 5.4, point 10 for `fs.bulk_status` and point 14; section 6, A10) | none: the registry alone, a lead (Q2) | waits | None of the four is sent. A lookup by id fails with `not supported`. A listing asks for each file's status with `fs.fetch_status`, F3's base case (row 6 keeps the inline call unsent as well). Where a server refuses the 64-bit fetch there is no fallback and the read fails. A statistics answer fails with the generic failure (Q11). | A stock client's capture of each: a lookup by volume id, the quota command, and the plain bulk call and a 32-bit fetch if a supported release still sends one (Q3, Q5, Q9) |
-  | 5 | The layouts this specification stated first, with the prototype's observation: a server address as one word, most significant octet first; a volume name as a length, its bytes and zero fill; a `fs.fetch_data64` reply as a zero word, a count, that many data bytes with no fill, and 120 further bytes; a file id as three 32-bit words with the volume id first (5.1.1, point 4; 5.1.3, points 1 and 7; the arguments of 5.1.4, points 1 and 4) | B2 to B5 | narrowed | A volume name whose length leaves 2 or 3 over a multiple of four is refused before sending (`NameInvalid`): names of 8 and 9 bytes were sent, so the fill for those lengths is not shown. A fetch reply whose first word is not zero, or whose count is one more than a multiple of four, is `ReplyInvalid`: the count's upper half is MISSING, and the absence of fill is shown for counts that leave 0, 2 and 3 (Q3). A file id's last two words are sent only as the two identifier words of a directory entry, in the entry's order, as the directory decoder hands them on ([directory-format.md](directory-format.md), section 13, Q1, row 3): that order was served for 24 files and one mount object whose two words differ (12.1, L5). Which of the two is the vnode and which the uniquifier still rests on a lead alone, so no code depends on which is which, and a file id from any other origin is not sent. The directory decoder hands each of the two as four octets; here each is read as one number, most significant octet first, and sent as that word. An identifier word of 256 or more, one whose first three octets are not all zero, is not sent (`RangeNotSupported`): every recorded word was below 256, so the byte order of a larger one is UNVERIFIED ([directory-format.md](directory-format.md), section 13, Q2), and its signedness too (Q6). A volume id of 2³¹ or more is not sent either (`RangeNotSupported`): its signedness is UNVERIFIED (Q6). | For the file id: a file whose vnode and uniquifier are known from a record of the lab's own, not from the directory page; entries with identifier words of 256 and more (directory-format.md, Q2); and ids of 2³¹ and above (Q6). For the rest: a fetch of a file one byte longer than a multiple of four, a lookup of volumes with names of 10 and 11 bytes, and a fetch past 2³² (Q3) |
-  | 6 | The layouts 5.1.3 and 5.1.4 now state from the stock client's recordings: the framing of a reply; the status record, the callback promise and the volume sync record as 21, 3 and 6 words, and their order after the data; in the status record, the kind (a file or a directory), the length and the mode; the VL entry's words; the arguments and results of `vl.get_addrs` for a server with one address; the offset and length words of a fetch request; the reserved words of those two requests (5.1.1, point 2; 5.1.3, points 2 to 4, and point 5 but for the meaning of its flags; the results of 5.1.4, points 1 and 4; 5.1.4, point 3, and point 6 for `fs.fetch_data64`; 5.5, point 3; section 6, A1, A8 and A12), with the rules of 5.4, point 11 that guard an entry's structure: its first three items, on the name, the count of site rows and a volume id of 0. The recorded layout of `fs.inline_bulk_status` (5.1.4, point 5; 5.4, point 10) is stated and stays closed | B4, B5; B2 and B3 for one file, one directory and one volume | narrowed | A decoder reads a role only from a word that 5.1.3 ties to it with an OBSERVED label, and carries every other word as a wire word that nothing interprets (5.1.3, point 2, last row; point 5, last row). While this row is narrowed: (a) `fs.inline_bulk_status` is neither coded nor sent, since how an item reports a failure is MISSING and a reply that hid one would pass 5.4, point 10 (Q5); (b) a fetch is sent only at offset 0 and for at most `fs.fetch.chunk_max` bytes, so its two upper words and its offset word are zero and its length word is below 2³¹; a fetch at another offset is `RangeNotSupported` before sending, 5.5, point 2's own refusals stand, and an object longer than that cannot be read: with no word for a file's data version, 5.4, point 9 lets nothing be assembled from two fetches or cached, and two reads at different offsets could not be shown to be of one version; (c) a status record whose words 15 to 20 are not all zero is `ReplyInvalid`, since no such record was seen and an upper half of the length is MISSING; (d) a status record of kind 3 is `UnknownFileType`, since only mount objects were seen with it; (e) in a VL entry, each of these is `ReplyInvalid`: a name word above 127; no zero word among w0 to w64, so that the name is at most 64 bytes; a nonzero name word after a zero one; a count of site rows above 13; a nonzero word in a site row at or past the count; a volume id of 2³¹ or more in w248, w249 or w250, whose signedness is UNVERIFIED (Q6); (f) a `vl.get_addrs` reply that is not 60 bytes, or whose three words after the identity are not each 1, is `ReplyInvalid`, and the call is open as a codec only (the summary below); (g) a role with no word (the access masks, the owner and group, the times, the parent) is not read, so A8's conversion of a protection id is not coded: with no mask, 5.7, point 2 leaves every mask operation undecided (row 9); (h) the length is read from one word, and A1's second half is not coded. | Stage C for what the recordings do not hold, as 12.1 lists under "Not exercised by B4 and B5": first a file rewritten once, for the data version's word, and a bulk call with an item that fails (Q5); then a file linked, re-owned and in a directory below a root; an object past 2³² bytes; a server with two addresses; a volume whose ids are 2³¹ and above (Q6). For kind 3: one recorded ordinary symbolic link, or the namespace specification's rule for mount objects (#80), which L11 bears on |
-  | 7 | The meaning of each site flag, and so which site holds which version in which release state (the flags of 5.1.3, point 5; 5.4, point 11 but for its first three items, which are row 6's, and its item on a site's address, which is row 8's) | B1 and B3 for presence. B4 and B5: one whole value on the read/write site and another on a read-only site, in fully released volumes only; no other value, and no release state, varied | waits | As 5.4, point 11 says: no site qualifies, and a lookup that reaches site selection fails with `offline`. | One site's version or release state changed at a time, with the VL entries compared (Q8) |
-  | 8 | The UUID: its eleven words and the form of its octets in a request and in a reply (5.1.3, point 6; 5.4, point 13, and the item of 5.4, point 11 on a site's address, which point 13 applies to the reply's address; the UUID clause of 5.5, point 1; section 6, A11) | B1 for the two directions. B4 and B5: eight `vl.get_addrs` requests and replies, four UUIDs, each with octets of 128 and more, zero-extended in the request and sign-extended in the reply and in every site row (12.1, L3 and L4); B3 for three more answered requests. The meaning of the first three words is V4's alone, a lead | narrowed | As 5.1.3, point 6 says: a request is zero-extended, and a reply is accepted only sign-extended. No code reads the three leading words but to compare and to carry them. What is open is the UUID's codec and comparison, and 5.4, point 11's address rule as a rule over the reply's address: an address it excludes leaves an empty usable list, as 5.4, point 13 says, and is not `ReplyInvalid`. Which site that makes unusable, and every caller, are row 7's (the summary below). | Q8's paired requests, for the sign-extended form in a request, which nothing sends |
-  | 9 | The bit and the meaning of each rights letter, and the mode rule (5.7, points 1, 2 and 5, and the letters point 4 needs) | none: V6 and V8, leads | waits | As 5.7, point 2 says: the table of known bits is empty, every mask operation is undecided, and the server decides on a fresh call. | One ACL right at a time, then each mode bit, as one user, on a file, a directory and a link (Q7) |
-  | 10 | Abort codes, how a failure arrives, the variant memo and the choice of a fallback on an abort (5.1.1, point 3; 5.9; 5.6, point 2; 5.8, F1 to F3 and V1; section 6, A9; section 7's `Aborted` row) | none: the registry alone | waits | Rx reports no `Aborted` while rx.md's row 3 waits: a refused call ends as `Timeout`. Once Rx does report one, and for as long as this row waits, every `Aborted` outcome is classified as 5.9's row R23, whatever its code: the generic failure, counted, with no memo, no fallback and no retry. | The refused reads of rx.md's row 3 give the codes for a missing volume, a missing file and a refused permission. #236's crafted request gives the answer to an unknown procedure (Q10) |
+  | 1 | IronAFS's own rules, which read no layout: 5.2; 5.3; 5.4, points 1 to 9 and 12, as rules over decoded values; 5.5, points 1 and 2; 5.6, points 1 and 3; 5.7, but for points 1, 2 and 5; section 6, A2 to A7; section 7, but for `Aborted` | open | `[OWN]` and decisions | — | — |
+  | 2 | The framing of a request and of a reply, the two services, and the numbers 527, 533, 132 and 65537 (5.1.1, points 1, 2 and 5; 5.1.2) | open | L1, L3, L4, L6, L10; [rx.md](rx.md), SA18 | — | — |
+  | 3 | Finding a volume by name: the request and the entry (5.1.3, point 5 but for its flags; 5.1.4, point 1; 5.4, point 11's items on the name, the count of rows and an id of 0) | narrowed | L2, L3 | `NameInvalid`, before sending: a name whose length leaves 2 or 3 over a multiple of four. `ReplyInvalid`: a name word above 127; no zero word among w0 to w64; a nonzero name word after a zero one; a nonzero word in a site row at or past the count; an id of 2³¹ or more in w248 to w250 | A lookup of volumes with names of 10 and 11 octets; ids of 2³¹ and above (Q6) |
+  | 4 | Choosing a site: which version it holds, and its release state (the flags of 5.1.3, point 5; the rest of 5.4, point 11) | waits | L3 has two whole values, 0x14 on a read/write site and 0x12 on a read-only one, in released volumes only | No site qualifies, so a lookup by name ends with `offline`, fills no location cache and leads to no other call | One volume listed and looked up before it has a read-only site, with one not yet released, after release, and after a change not yet released (Q8) |
+  | 5 | A server's address from its identity (5.1.3, points 6 and 7; 5.1.4, point 3; 5.4, point 13 and point 11's item on addresses; 5.5, point 3; section 6, A11) | narrowed | L4: 8 calls, 4 identities | `ReplyInvalid`: a reply that is not 60 bytes, or whose three words after the identity are not each 1 | A server with two addresses (Q8) |
+  | 6 | The status of a file or directory (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 for the length) | narrowed | L5 to L8 | `RangeNotSupported`, before sending: a volume id of 2³¹ or more, or another word of 256 or more. A file id is sent only as a directory entry's two words in the entry's order, or as the root that the namespace names (#80); no code depends on which of the two is the vnode. `UnknownFileType`: kind 3, seen for mount objects only. `ReplyInvalid`: a nonzero word among w15 to w20. The masks, owner, group, times, parent and data version have no word, so none is read and nothing is cached | A file rewritten once, for the data version; one ordinary symbolic link; words of 256 and above (Q6) |
+  | 7 | The data of a file or a directory in one fetch (5.1.1, point 4; 5.1.4, point 6 for `fs.fetch_data64`; section 6, A12) | narrowed | L10: 191 calls, 25 files by digest | `RangeNotSupported`, before sending: an offset other than 0. A larger object than `fs.fetch.chunk_max` is not read: with no data version, two fetches cannot be shown to be of one version. `ReplyInvalid`: a first word other than 0, or a count one more than a multiple of four | The rewrite of row 6; a file of 41 octets (Q3) |
+  | 8 | Rights and mode bits (5.7, points 1, 2 and 5) | waits | none | The table of known bits is empty: every mask operation is undecided, and the server decides on a fresh call (5.7, point 2) | Q7 |
+  | 9 | How a failure arrives, its codes, the variant memo and the fallbacks (5.1.1, point 3; 5.6, point 2; 5.8; 5.9) | waits | none | Rx reports no `Aborted` yet ([rx.md](rx.md), section 13, Q1, row 7). Once it does, every one is 5.9's row R23, with no memo, no fallback and no retry | The refused reads of that row, and Q10 |
+  | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A listing asks for each file's status on its own. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
 
-  So today the open code is the rules of row 1, the request framing
-  and numbers of rows 2 and 3, and, under the refusals of rows 5, 6
-  and 8, the requests and reply decoders of four of the five
-  procedures of row 3, all but the inline bulk call: enough, each by
-  itself, to ask for a volume's entry by name and decode it, to ask for
-  a server's one address, and to read the status of a file or a
-  directory named by a directory entry and, in one fetch, the bytes of
-  one no longer than `fs.fetch.chunk_max`.
-  Site selection still fails with `offline` (row 7), every mask
-  operation is still undecided (row 9), no object is read in more
-  than one fetch, and no symbolic link or mount object can be read
-  (row 6), so no path can be walked across a volume boundary on these
-  rows alone.
-
-  What rows 5, 6 and 8 open is the codecs and rules of those four
-  procedures, with their tests, and nothing that joins them. While
-  row 7 waits, a lookup by name ends with `offline` at site selection
-  (5.4, point 11), and it replaces no entry in the location cache
-  (5.6, point 3). So no `vl.get_addrs` call and no file-service call is
-  composed from a lookup, and the checks that row 7 holds before such
-  a call, the flag rules and `vl.get_addrs.per_lookup_max` among them,
-  are not passed by. Each open part still needs its inspected fixture
-  and what condition 3 names before its code merges, and none of it
-  merges before conditions 5 and 6 are met.
-
-  **What stage C still owes.** Derive each remaining layout from raw
-  bytes of the capture matrix's baseline (#51), varying one input at
-  a time against known values: a file changed after it was made, and
-  one with a second link, another owner and another group; a
-  directory below a volume's root; an ordinary symbolic link; one ACL
-  right at a time; a volume with a backup version; a read-only site
-  not yet released; a site on a second partition; a server with two
-  addresses; an object and an offset past 2³².
-  Site selection needs evidence for the requested version and any
-  required release state. A bit with no name supplies neither (Q8).
-  Every field more than one reading fits stays open. #65 stays open
-  until that revision is accepted (its "Order" paragraph).
-  Recommendation: run it as one campaign with Q3 to Q10.
+  **What stage C still owes.** Each layout that 12.1 lists under "Not
+  exercised by B4 and B5", from raw bytes, varying one input at a time
+  against known values (#51). #65 stays open until then.
 - **Q2. Allowlisting the registry.** The registry (E7) is a published
   list of assigned numbers, kept apart from any implementation's
   repository, and the issue's failure case names "a published source"
@@ -2082,7 +1968,7 @@ merge, and which waits for what.
   addresses. Compare UUIDs in VL replies with the known value. Do
   clock-sequence words ever exceed the signed 8-bit range (5.1.3,
   point 6)? A zero-extended request and a sign-extended reply are open
-  under Q1, row 8; the sign-extended request, the width of the
+  under Q1, row 5; the sign-extended request, the width of the
   clock-sequence words and the wire rules for sites wait on these
   fixtures.
 - **Q9. Volume status.** Which fields `fs.get_volume_status` returns,
@@ -2112,5 +1998,6 @@ merge, and which waits for what.
 
 The review record is
 [2026-11-21-m2a-65-vl-fs-read](../reviews/2026-11-21-m2a-65-vl-fs-read.md).
-The gate by claim has
-[its own record](../reviews/2026-12-24-55-gates-by-claim.md).
+The prototype's reads, B2 and B3, have
+[their own record](../reviews/2026-12-24-55-rx-facts.md), and so have the
+layouts with Q1's rows ([record](../reviews/2026-12-25-65-read-gates.md)).
