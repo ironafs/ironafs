@@ -21,12 +21,9 @@ use std::process::Stdio;
 
 use super::super::abi::{SCM_RIGHTS, SOL_SOCKET, cmsghdr, iovec, msghdr};
 use super::super::{DATA, ONE, RULES, SPACE, adopt, receive_fd, send_fd, send_message};
-use crate::descriptors::open_descriptors;
+use crate::descriptors::{assert_close_on_exec, open_descriptors};
 use crate::dump::harness::Command;
 use crate::fdpass::{FdPassError, Received, accept};
-
-/// `O_CLOEXEC` in `/proc/self/fdinfo`'s octal `flags`.
-const O_CLOEXEC: u32 = 0o2_000_000;
 
 /// Whether `descriptor` is open in this process.
 fn is_open(descriptor: i32) -> bool {
@@ -73,14 +70,7 @@ fn one_descriptor_arrives_close_on_exec_and_nothing_else_stays_open() {
     send_fd(&sender, passed.as_fd()).unwrap();
     let arrived = receive_fd(&receiver).unwrap();
     assert_eq!(open_descriptors(), before + 1);
-    let info =
-        std::fs::read_to_string(format!("/proc/self/fdinfo/{}", arrived.as_raw_fd())).unwrap();
-    let flags = info
-        .lines()
-        .find_map(|line| line.strip_prefix("flags:"))
-        .map(|flags| u32::from_str_radix(flags.trim(), 8).unwrap())
-        .unwrap();
-    assert_eq!(flags & O_CLOEXEC, O_CLOEXEC, "{info}");
+    assert_close_on_exec(arrived.as_raw_fd());
     drop(arrived);
     assert_eq!(open_descriptors(), before);
 }

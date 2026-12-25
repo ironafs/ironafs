@@ -1051,12 +1051,11 @@ fn live_cases(root: &Path) -> Result<Vec<Case>, Error> {
         "`targets(linux)`",
         "`targets(linux)`, `pending(fixture_prerequisite)`",
     );
-    let mut pending = staged.copy_edit(pending_label, settled, open)?.copy_edit(
+    let mut pending = staged.both_edit(pending_label, settled, open)?.copy_edit(
         pending_label,
         ",\n      \"approved_headers\": [\n        \"grp.h\",\n        \"unistd.h\"\n      ]",
         &CODE.replace(HEADERS, "[\"grp.h\", \"unistd.h\"]"),
     )?;
-    pending.adr = plant(&pending.adr, settled, open, pending_label)?;
     for target in LINUX {
         pending = pending.copy_edit(
             pending_label,

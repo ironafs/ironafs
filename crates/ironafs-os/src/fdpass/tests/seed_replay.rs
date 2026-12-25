@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use super::invariants::{Outcome, check, check_input};
+use crate::tests::SENTINEL;
 
 /// Reads the named receive model seed from the tracked corpus.
 ///
@@ -93,10 +94,6 @@ fn replay_peer_pidfd() {
 /// The descriptor `picked-rules` delivers: its rules accept one
 /// `SCM_RIGHTS` descriptor with their data byte, the 63rd byte.
 const PICKED_DESCRIPTOR: i32 = 5;
-
-/// The trailing byte of `picked-rules-sentinel`: not zero, so it differs
-/// from the zero the reader supplies past an input's end.
-const SENTINEL: u8 = 0xA5;
 
 #[test]
 fn replay_picked_rules() {

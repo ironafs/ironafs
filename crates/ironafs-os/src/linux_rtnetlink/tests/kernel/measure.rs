@@ -30,7 +30,6 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read as _, Write as _};
-use std::os::fd::AsRawFd;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -42,7 +41,7 @@ use super::{
     AF_INET, AF_INET6, Event, FRA_SRC, HEADER, IFA_ADDRESS, IFLA_MTU, NLM_F_REQUEST, NLMSG_DONE,
     NLMSG_ERROR, PATIENCE, RTA_DST, RTM_GETADDR, RTM_GETLINK, RTM_NEWADDR, RTM_NEWLINK,
     RTM_NEWROUTE, RTM_NEWRULE, batch, dump, events, ip, link_mtu, listed, messages, now, object,
-    whole_messages,
+    overflow_burst, whole_messages,
 };
 use crate::dump::harness::{Command, command, role, run};
 use crate::route::{Ready, Receipt, RouteError, Waited};
@@ -95,13 +94,13 @@ fn setting(name: &str, default: u64, max: u64) -> u64 {
     }
 }
 
-/// A request of `kind` with sequence `sequence` and `flags`.
-fn request(kind: u16, flags: u16, sequence: u32) -> Vec<u8> {
+/// A barrier or dump request with the given sequence number.
+fn request(kind: u16, sequence: u32) -> Vec<u8> {
     let mut bytes = if kind == NLMSG_NOOP {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&16_u32.to_ne_bytes());
         bytes.extend_from_slice(&kind.to_ne_bytes());
-        bytes.extend_from_slice(&flags.to_ne_bytes());
+        bytes.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
         bytes.extend_from_slice(&0_u32.to_ne_bytes());
         bytes.extend_from_slice(&0_u32.to_ne_bytes());
         bytes
@@ -132,16 +131,13 @@ fn answers(datagram: &[u8]) -> Vec<(i32, u32)> {
 fn dones_and_count(datagram: &[u8], kind: u16) -> (Vec<u32>, usize) {
     let mut dones = Vec::new();
     let mut count = 0;
-    let mut rest = datagram;
-    while rest.len() >= HEADER {
-        let length = u32::from_ne_bytes(rest[0..4].try_into().unwrap()) as usize;
-        let found = u16::from_ne_bytes(rest[4..6].try_into().unwrap());
+    for message in whole_messages(datagram) {
+        let (found, sequence, _) = header(message);
         if found == NLMSG_DONE {
-            dones.push(u32::from_ne_bytes(rest[8..12].try_into().unwrap()));
+            dones.push(sequence);
         } else if found == kind {
             count += 1;
         }
-        rest = &rest[((length + 3) & !3).min(rest.len())..];
     }
     (dones, count)
 }
@@ -437,27 +433,9 @@ fn a_churn_goes_on_from_process_to_process_and_tells_how_it_ended() {
     assert!(reason.ends_with("KiB, more than 1"), "{reason}");
 }
 
-/// The bytes queued on the socket whose descriptor is `descriptor`
-/// (`/proc/net/netlink`'s `Rmem`, found by the socket's inode).
-fn queued(descriptor: i32) -> Option<u64> {
-    let link = fs::read_link(format!("/proc/self/fd/{descriptor}")).ok()?;
-    let inode = link
-        .to_str()?
-        .strip_prefix("socket:[")?
-        .strip_suffix(']')?
-        .to_owned();
-    let table = fs::read_to_string("/proc/net/netlink").ok()?;
-    table.lines().skip(1).find_map(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        (fields.get(9) == Some(&inode.as_str()))
-            .then(|| fields.get(4).and_then(|rmem| rmem.parse().ok()))
-            .flatten()
-    })
-}
-
 /// The bytes queued on `socket`, which the kernel must list.
 fn queue(socket: &RouteSocket) -> u64 {
-    queued(socket.socket.as_raw_fd()).expect("measure the socket's queue")
+    listed(socket, "Rmem").parse().unwrap()
 }
 
 /// The first size of `socket`'s unread queue other than `from`, or `None` if
@@ -610,9 +588,7 @@ fn q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind() {
     }
     // The barrier's acknowledgement on this kernel (spec, open items).
     let started = now();
-    socket
-        .send(&request(NLMSG_NOOP, NLM_F_REQUEST | NLM_F_ACK, 7))
-        .unwrap();
+    socket.send(&request(NLMSG_NOOP, 7)).unwrap();
     let mut acknowledged = false;
     while !acknowledged && now() - started < 5_000_000_000 {
         if let Got::Datagram(count) =
@@ -647,7 +623,7 @@ fn dump_round(
     kind: u16,
     sequence: u32,
 ) -> Option<(u64, u64, usize)> {
-    let message = request(kind, NLM_F_REQUEST | 0x300, sequence);
+    let message = request(kind, sequence);
     let started = now();
     if socket.send(&message).is_err() {
         return None;
@@ -762,7 +738,7 @@ fn barrier_round(
     let pre_send_overflows = drain_before_barrier(socket, buffer, sequence);
     let fill = refill_before_barrier(socket, churn, target, sequence);
     let started = now();
-    let sent = socket.send(&request(NLMSG_NOOP, NLM_F_REQUEST | NLM_F_ACK, sequence));
+    let sent = socket.send(&request(NLMSG_NOOP, sequence));
     let send_time = now() - started;
     let outcome = if sent.is_err() {
         BarrierOutcome::SendFailed
@@ -999,14 +975,7 @@ fn q8_every_report_is_explained_by_its_receive_over_overflows_and_churn() {
         // tests provoke.
         if now() - started >= next_burst {
             churn.check();
-            let mut lines = String::new();
-            for index in 0..4000 {
-                writeln!(lines, "address add 2001:db8:9::{index:x}/128 dev lo").unwrap();
-            }
-            for index in 0..4000 {
-                writeln!(lines, "address del 2001:db8:9::{index:x}/128 dev lo").unwrap();
-            }
-            batch(&lines);
+            overflow_burst();
             bursts += 1;
             next_burst += 60_000_000_000;
         }
@@ -1273,7 +1242,7 @@ fn q10_what_a_notification_of_another_process_s_change_carries() {
         .filter(|message| matches!(header(message).0, NLMSG_ERROR | NLMSG_DONE))
         .count();
     // This socket's own barrier, for the port id its acknowledgement carries.
-    socket.send(&request(NLMSG_NOOP, CHANGE, 7)).unwrap();
+    socket.send(&request(NLMSG_NOOP, 7)).unwrap();
     let own = received_until_quiet(&socket, &wake)
         .iter()
         .filter(|message| answers(message).contains(&(0, 7)))

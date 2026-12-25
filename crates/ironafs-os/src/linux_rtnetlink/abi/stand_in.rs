@@ -34,11 +34,9 @@ use std::collections::VecDeque;
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
 
-use super::{
-    EAGAIN, EINTR, MSG_TRUNC, iovec, msghdr, nfds_t, pollfd, sockaddr, sockaddr_nl, socklen_t,
-};
-pub(in crate::linux_rtnetlink) use crate::stand_in_errno::last_error;
-use crate::stand_in_errno::{refused, set_errno};
+use super::{EAGAIN, MSG_TRUNC, iovec, msghdr, nfds_t, pollfd, sockaddr, sockaddr_nl, socklen_t};
+pub(in crate::linux_rtnetlink) use crate::stand_in_errno::{Plan, last_error};
+use crate::stand_in_errno::{failed, planned_failure, refused, set_errno};
 
 /// The length of `struct sockaddr_nl`.
 const NAME: usize = size_of::<sockaddr_nl>();
@@ -140,43 +138,9 @@ pub(in crate::linux_rtnetlink) fn peer() -> Option<UnixStream> {
     PEERS.with(|peers| peers.borrow_mut().pop())
 }
 
-/// The next `sendto` and `recvmsg` answers.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::linux_rtnetlink) enum Plan {
-    /// As the kernel answers.
-    Answer,
-    /// -1 with `EINTR` for this many calls, then as the kernel answers.
-    Interrupt(usize),
-    /// -1 with this errno, once.
-    Fail(c_int),
-}
-
 /// Plans the next calls' answer on this thread.
 pub(in crate::linux_rtnetlink) fn plan(next: Plan) {
     PLAN.with(|plan| plan.set(next));
-}
-
-/// Answers a call as planned: `true` for a planned failure, with its
-/// errno set.
-fn planned_failure() -> bool {
-    let errno = match PLAN.with(Cell::get) {
-        Plan::Answer => return false,
-        Plan::Interrupt(left) => {
-            let next = if left > 1 {
-                Plan::Interrupt(left - 1)
-            } else {
-                Plan::Answer
-            };
-            PLAN.with(|plan| plan.set(next));
-            EINTR
-        }
-        Plan::Fail(errno) => {
-            PLAN.with(|plan| plan.set(Plan::Answer));
-            errno
-        }
-    };
-    set_errno(errno);
-    true
 }
 
 /// The calls made on this thread so far, which it then forgets.
@@ -266,7 +230,7 @@ pub(in crate::linux_rtnetlink) unsafe fn sendto(
     if sockfd < 0 || usize::try_from(addrlen) != Ok(NAME) {
         return refused();
     }
-    if planned_failure() {
+    if PLAN.with(planned_failure) {
         record(Call::Failed);
         return -1;
     }
@@ -309,7 +273,7 @@ pub(in crate::linux_rtnetlink) unsafe fn recvmsg(
     if sockfd < 0 {
         return refused();
     }
-    if planned_failure() {
+    if PLAN.with(planned_failure) {
         return -1;
     }
     let Some(queued) = REPLIES.with(|replies| replies.borrow_mut().pop_front()) else {
@@ -422,10 +386,7 @@ pub(in crate::linux_rtnetlink) unsafe fn poll(
     };
     let (returned, socket, wake) = match answer {
         Answer::Report(returned, socket, wake) => (returned, socket, wake),
-        Answer::Fail(code) => {
-            set_errno(code);
-            return -1;
-        }
+        Answer::Fail(code) => return failed(code),
     };
     if count != 2 {
         return refused();

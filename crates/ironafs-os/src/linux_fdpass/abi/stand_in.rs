@@ -27,28 +27,14 @@ use std::os::fd::{BorrowedFd, IntoRawFd, OwnedFd};
 
 use super::{MSG_CMSG_CLOEXEC, MSG_NOSIGNAL, SCM_RIGHTS, SOL_SOCKET, cmsghdr, iovec, msghdr};
 use crate::linux_fdpass::{Control, ONE, SPACE, TWO};
-pub(in crate::linux_fdpass) use crate::stand_in_errno::last_error;
-use crate::stand_in_errno::{refused, set_errno};
+pub(in crate::linux_fdpass) use crate::stand_in_errno::{Plan, last_error};
+use crate::stand_in_errno::{planned_failure, refused};
 
 thread_local! {
     /// The messages sent and not yet received on this thread.
     static QUEUE: RefCell<VecDeque<(u8, Vec<OwnedFd>)>> = const { RefCell::new(VecDeque::new()) };
     static PLAN: Cell<Plan> = const { Cell::new(Plan::Answer) };
     static CALLS: Cell<usize> = const { Cell::new(0) };
-}
-
-/// `EINTR`.
-const EINTR: c_int = 4;
-
-/// The next calls' answer.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::linux_fdpass) enum Plan {
-    /// As the kernel answers.
-    Answer,
-    /// -1 with `EINTR` for this many calls, then as the kernel answers.
-    Interrupt(usize),
-    /// -1 with this errno, once.
-    Fail(c_int),
 }
 
 /// Plans the next calls' answer on this thread.
@@ -65,24 +51,7 @@ pub(in crate::linux_fdpass) fn calls() -> usize {
 /// failure, with its errno set, or `None` to answer as the kernel.
 fn planned() -> Option<isize> {
     CALLS.with(|calls| calls.set(calls.get() + 1));
-    let errno = match PLAN.with(Cell::get) {
-        Plan::Answer => return None,
-        Plan::Interrupt(left) => {
-            let next = if left > 1 {
-                Plan::Interrupt(left - 1)
-            } else {
-                Plan::Answer
-            };
-            PLAN.with(|plan| plan.set(next));
-            EINTR
-        }
-        Plan::Fail(errno) => {
-            PLAN.with(|plan| plan.set(Plan::Answer));
-            errno
-        }
-    };
-    set_errno(errno);
-    Some(-1)
+    PLAN.with(planned_failure).then_some(-1)
 }
 
 /// Reads and queues the message at `msg` as `sendmsg` would.

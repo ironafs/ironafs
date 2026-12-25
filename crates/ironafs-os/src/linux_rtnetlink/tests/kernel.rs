@@ -43,7 +43,7 @@ use std::time::Duration;
 
 use super::super::{GROUPS, RouteSocket, Wake};
 use crate::clock::OsClock;
-use crate::descriptors::open_descriptors;
+use crate::descriptors::{assert_close_on_exec, open_descriptors};
 use crate::dump::harness::Command;
 use crate::linux_clock::read_clock;
 use crate::route::{Ready, Receipt, RouteError, Waited};
@@ -378,9 +378,6 @@ fn a_notify_socket_joins_its_groups_without_privilege_and_a_request_socket_none(
     assert_eq!(joined(&RouteSocket::request().unwrap()), 0);
 }
 
-/// `O_CLOEXEC` in `/proc/self/fdinfo`'s octal `flags`.
-const O_CLOEXEC: u32 = 0o2_000_000;
-
 #[test]
 fn both_sockets_and_a_wake_are_close_on_exec_and_their_drop_leaves_none_open() {
     let before = open_descriptors();
@@ -392,13 +389,7 @@ fn both_sockets_and_a_wake_are_close_on_exec_and_their_drop_leaves_none_open() {
     assert_eq!(open_descriptors(), before + 3);
     let [notify, request] = sockets.each_ref().map(|socket| socket.socket.as_raw_fd());
     for descriptor in [notify, request, wake.descriptor.as_raw_fd()] {
-        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{descriptor}")).unwrap();
-        let flags = info
-            .lines()
-            .find_map(|line| line.strip_prefix("flags:"))
-            .map(|flags| u32::from_str_radix(flags.trim(), 8).unwrap())
-            .unwrap();
-        assert_eq!(flags & O_CLOEXEC, O_CLOEXEC, "{info}");
+        assert_close_on_exec(descriptor);
     }
     drop((sockets, wake));
     assert_eq!(open_descriptors(), before);
@@ -585,11 +576,7 @@ fn a_nexthop_object_added_and_removed_is_seen_on_the_notify_socket() {
     wait_for(&socket, &nexthop(RTM_DELNEXTHOP, 7));
 }
 
-#[test]
-#[ignore = "needs CAP_NET_ADMIN in a network namespace of its own, and iproute2: run there, one test at a time"]
-fn a_burst_the_socket_does_not_read_is_an_overflow() {
-    ip("link set lo up");
-    let socket = RouteSocket::notify().unwrap();
+fn overflow_burst() {
     let mut lines = String::new();
     for index in 0..4000 {
         writeln!(lines, "address add 2001:db8:9::{index:x}/128 dev lo").unwrap();
@@ -598,6 +585,14 @@ fn a_burst_the_socket_does_not_read_is_an_overflow() {
         writeln!(lines, "address del 2001:db8:9::{index:x}/128 dev lo").unwrap();
     }
     batch(&lines);
+}
+
+#[test]
+#[ignore = "needs CAP_NET_ADMIN in a network namespace of its own, and iproute2: run there, one test at a time"]
+fn a_burst_the_socket_does_not_read_is_an_overflow() {
+    ip("link set lo up");
+    let socket = RouteSocket::notify().unwrap();
+    overflow_burst();
     // The writer has exited, so every notification of the burst is queued
     // or dropped: the wait reports the socket at once, and a drain that
     // finds nothing queued before the overflow error has missed it.

@@ -11,6 +11,10 @@ pub(crate) mod determinism;
 
 use determinism::check_twice;
 
+/// The trailing byte of a `-sentinel` seed: not zero, so it differs from
+/// the zero the reader supplies past an input's end.
+pub(crate) const SENTINEL: u8 = 0xA5;
+
 #[test]
 fn check_twice_checks_the_original_slice_twice_and_returns_the_first_result() {
     #[derive(PartialEq)]

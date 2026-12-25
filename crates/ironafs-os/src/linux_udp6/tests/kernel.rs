@@ -16,11 +16,8 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::fd::AsRawFd;
 
 use super::super::udp6_socket;
-use crate::descriptors::open_descriptors;
+use crate::descriptors::{assert_close_on_exec, open_descriptors};
 use crate::udp6::Udp6Error;
-
-/// `O_CLOEXEC` in `/proc/self/fdinfo`'s octal `flags`.
-const O_CLOEXEC: u32 = 0o2_000_000;
 
 /// The port `socket` is bound to.
 fn port(socket: &UdpSocket) -> u16 {
@@ -77,14 +74,7 @@ fn the_socket_is_close_on_exec_and_carries_datagrams() {
     let receiver = udp6_socket(Ipv6Addr::LOCALHOST, 0).unwrap();
     let sender = udp6_socket(Ipv6Addr::LOCALHOST, 0).unwrap();
     for socket in [&receiver, &sender] {
-        let info =
-            std::fs::read_to_string(format!("/proc/self/fdinfo/{}", socket.as_raw_fd())).unwrap();
-        let flags = info
-            .lines()
-            .find_map(|line| line.strip_prefix("flags:"))
-            .map(|flags| u32::from_str_radix(flags.trim(), 8).unwrap())
-            .unwrap();
-        assert_eq!(flags & O_CLOEXEC, O_CLOEXEC, "{info}");
+        assert_close_on_exec(socket.as_raw_fd());
     }
     sender
         .send_to(b"ping", receiver.local_addr().unwrap())

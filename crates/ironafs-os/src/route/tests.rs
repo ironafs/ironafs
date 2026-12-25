@@ -46,10 +46,6 @@ fn check(received: &Received, port: u32) -> Result<usize, RouteError> {
     checked(RULES, received, || port)
 }
 
-fn errno(code: i32) -> io::Error {
-    io::Error::from_raw_os_error(code)
-}
-
 #[test]
 fn a_whole_datagram_from_the_kernel_is_returned_with_its_length() {
     assert_eq!(check(&KERNEL, 0).unwrap(), 100);
@@ -184,20 +180,20 @@ fn the_sweep_of_every_field_returns_only_the_kernel_s_whole_datagram() {
 #[test]
 fn a_receive_error_tells_nothing_queued_an_interruption_and_an_overflow_apart() {
     assert!(matches!(
-        receive_failed(RULES, errno(11)),
+        receive_failed(RULES, io::Error::from_raw_os_error(11)),
         Ok(Receipt::NothingQueued)
     ));
     assert!(matches!(
-        receive_failed(RULES, errno(4)),
+        receive_failed(RULES, io::Error::from_raw_os_error(4)),
         Ok(Receipt::Interrupted)
     ));
     assert!(matches!(
-        receive_failed(RULES, errno(105)),
+        receive_failed(RULES, io::Error::from_raw_os_error(105)),
         Err(RouteError::Overflow(error)) if error.raw_os_error() == Some(105)
     ));
     for other in [9, 22, 111] {
         assert!(matches!(
-            receive_failed(RULES, errno(other)),
+            receive_failed(RULES, io::Error::from_raw_os_error(other)),
             Err(RouteError::Receive(error)) if error.raw_os_error() == Some(other)
         ));
     }
@@ -210,16 +206,16 @@ fn a_receive_error_tells_nothing_queued_an_interruption_and_an_overflow_apart() 
 #[test]
 fn a_send_error_tells_an_interruption_and_would_block_apart() {
     assert!(matches!(
-        send_failed(RULES, errno(4)),
+        send_failed(RULES, io::Error::from_raw_os_error(4)),
         Ok(Sent::Interrupted)
     ));
     assert!(matches!(
-        send_failed(RULES, errno(11)),
+        send_failed(RULES, io::Error::from_raw_os_error(11)),
         Err(RouteError::WouldBlock)
     ));
     for other in [9, 105, 111] {
         assert!(matches!(
-            send_failed(RULES, errno(other)),
+            send_failed(RULES, io::Error::from_raw_os_error(other)),
             Err(RouteError::Send(error)) if error.raw_os_error() == Some(other)
         ));
     }
@@ -255,12 +251,12 @@ fn a_timeout_is_rounded_up_to_whole_milliseconds_and_clamped() {
 #[test]
 fn a_wait_error_tells_an_interruption_apart() {
     assert!(matches!(
-        wait_failed(RULES, errno(4)),
+        wait_failed(RULES, io::Error::from_raw_os_error(4)),
         Ok(Waited::Interrupted)
     ));
     for other in [9, 11, 22] {
         assert!(matches!(
-            wait_failed(RULES, errno(other)),
+            wait_failed(RULES, io::Error::from_raw_os_error(other)),
             Err(RouteError::Wait(error)) if error.raw_os_error() == Some(other)
         ));
     }
@@ -527,7 +523,7 @@ fn a_wake_transfer_of_8_bytes_moves_and_would_block_does_not() {
         !transferred(
             RULES,
             RouteError::WakeSignal,
-            scripted(vec![Err(errno(11))], &calls)
+            scripted(vec![Err(io::Error::from_raw_os_error(11))], &calls)
         )
         .unwrap()
     );
@@ -541,7 +537,7 @@ fn a_wake_transfer_is_made_once_more_after_one_interruption_and_no_more() {
         transferred(
             RULES,
             RouteError::WakeClear,
-            scripted(vec![Err(errno(4)), Ok(8)], &calls)
+            scripted(vec![Err(io::Error::from_raw_os_error(4)), Ok(8)], &calls)
         )
         .unwrap()
     );
@@ -551,7 +547,7 @@ fn a_wake_transfer_is_made_once_more_after_one_interruption_and_no_more() {
         transferred(
             RULES,
             RouteError::WakeClear,
-            scripted(vec![Err(errno(4)), Err(errno(4))], &calls)
+            scripted(vec![Err(io::Error::from_raw_os_error(4)), Err(io::Error::from_raw_os_error(4))], &calls)
         ),
         Err(RouteError::WakeClear(error)) if error.raw_os_error() == Some(4)
     ));
@@ -571,7 +567,7 @@ fn a_wake_transfer_of_other_than_8_bytes_or_another_error_fails() {
         transferred(
             RULES,
             RouteError::WakeSignal,
-            scripted(vec![Err(errno(9))], &calls)
+            scripted(vec![Err(io::Error::from_raw_os_error(9))], &calls)
         ),
         Err(RouteError::WakeSignal(error)) if error.raw_os_error() == Some(9)
     ));
@@ -579,7 +575,7 @@ fn a_wake_transfer_of_other_than_8_bytes_or_another_error_fails() {
         transferred(
             RULES,
             RouteError::WakeClear,
-            scripted(vec![Err(errno(22))], &calls)
+            scripted(vec![Err(io::Error::from_raw_os_error(22))], &calls)
         ),
         Err(RouteError::WakeClear(error)) if error.raw_os_error() == Some(22)
     ));

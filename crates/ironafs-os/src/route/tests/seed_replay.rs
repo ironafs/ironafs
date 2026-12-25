@@ -10,10 +10,7 @@ use std::path::Path;
 
 use super::{revents, sender};
 use crate::route::{Ready, RouteError};
-
-/// The trailing byte of a `-sentinel` seed: not zero, so it differs from
-/// the zero the reader supplies past an input's end.
-const SENTINEL: u8 = 0xA5;
+use crate::tests::SENTINEL;
 
 /// Every seed of `target`, by name, with what `check` returned for it.
 #[track_caller]

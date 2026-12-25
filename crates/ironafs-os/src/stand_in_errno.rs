@@ -32,6 +32,34 @@ pub(crate) fn failed(errno: c_int) -> c_int {
     -1
 }
 
+/// The next calls' answer for a stand-in that can interrupt or fail a call.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Plan {
+    /// As the kernel answers.
+    Answer,
+    /// Interrupt at least once, even for a count of zero.
+    Interrupt(usize),
+    /// Fail once with this errno.
+    Fail(c_int),
+}
+
+/// Takes one call from the stand-in's plan and sets errno on failure.
+pub(crate) fn planned_failure(plan: &Cell<Plan>) -> bool {
+    const EINTR: c_int = 4;
+    let errno = match plan.replace(Plan::Answer) {
+        Plan::Answer => return false,
+        Plan::Interrupt(left) => {
+            if left > 1 {
+                plan.set(Plan::Interrupt(left - 1));
+            }
+            EINTR
+        }
+        Plan::Fail(errno) => errno,
+    };
+    set_errno(errno);
+    true
+}
+
 /// `EINVAL`.
 const EINVAL: c_int = 22;
 

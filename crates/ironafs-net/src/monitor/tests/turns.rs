@@ -3,7 +3,6 @@
 
 //! The workers' turns, one step or one turn at a time.
 
-use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,7 +13,7 @@ use ironafs_os::{Ready, RouteError, Sent, Waited};
 use ironafs_time::ClockKind;
 
 use super::Rig;
-use super::script::{Reply, SentRequest, ack, interrupted, refusal, route};
+use super::script::{Reply, SentRequest, ack, broken, interrupted, refusal, route};
 use crate::monitor::startup::Running;
 use crate::monitor::state::Pair;
 use crate::monitor::worker::{
@@ -46,7 +45,7 @@ const HANGUP: Ready = Ready {
 };
 
 fn overflow() -> RouteError {
-    RouteError::Overflow(io::Error::other("scripted"))
+    RouteError::Overflow(broken())
 }
 
 #[test]
@@ -282,7 +281,7 @@ fn eight_dumps_never_answered_stop_the_source_after_eight_deadlines() {
         counted.fetch_add(1, Ordering::SeqCst);
         clock.advance(ROUTE_WAIT_HORIZON).unwrap();
     });
-    while rig.request.turn().is_ok() {}
+    rig.request.run();
     // One second a wait.
     let deadline = usize::try_from(DUMP_DEADLINE.as_secs()).unwrap();
     assert_eq!(waits.load(Ordering::SeqCst), 8 * deadline);
@@ -314,10 +313,7 @@ fn the_eighth_expiry_ends_the_worker_before_its_wait_and_signals_the_other() {
 
 #[test]
 fn a_failing_clock_ends_the_attempt_once_then_leaves_one_horizon_per_turn() {
-    let mut rig = Rig::started();
-    rig.resumed();
-    let look = rig.request.look().unwrap();
-    rig.request.dispatch(&look).unwrap();
+    let (mut rig, look) = outstanding(Side::Request);
     let losses = rig.told.losses().len();
     rig.clock.set_failing(ClockKind::Awake, true);
     assert_eq!(rig.request.check(look.due), Ok(Checked::Renew));
@@ -351,15 +347,9 @@ fn a_failing_clock_ends_the_attempt_once_then_leaves_one_horizon_per_turn() {
 #[test]
 fn a_clock_that_failed_and_returned_ends_the_attempt_once_before_the_wait() {
     for side in SIDES {
-        let mut rig = Rig::started();
-        rig.resumed();
-        if side == Side::Notify {
-            rig.dumps();
-        }
-        let look = rig.worker(side).look().unwrap();
+        let (mut rig, look) = outstanding(side);
         let due = look.due;
         assert!(due.is_some());
-        rig.worker(side).dispatch(&look).unwrap();
         let losses = rig.told.losses().len();
         rig.clock.set_failing(ClockKind::Awake, true);
         assert!(ironafs_time::Clock::sample(&*rig.clock).is_err());
@@ -449,7 +439,7 @@ fn an_unexplained_flag_or_a_failed_wait_ends_the_live_attempt_and_renews_the_soc
                 }
                 let receives = rig.script.receives(side);
                 let waited = ready.map_or_else(
-                    || Err(RouteError::Wait(io::Error::other("scripted"))),
+                    || Err(RouteError::Wait(broken())),
                     |ready| Ok(Waited::Ready(ready)),
                 );
                 let read = rig.worker(side).act(&waited).unwrap();
@@ -583,10 +573,7 @@ fn each_receive_failure_is_told_as_its_own_loss() {
         (overflow(), Some(Loss::Overflow)),
         (RouteError::Truncated, Some(Loss::Truncated)),
         (RouteError::Empty, Some(Loss::Failed)),
-        (
-            RouteError::Receive(io::Error::other("scripted")),
-            Some(Loss::Failed),
-        ),
+        (RouteError::Receive(broken()), Some(Loss::Failed)),
         (RouteError::BadSender, None),
         (RouteError::NotKernel(7), None),
     ] {
@@ -606,7 +593,7 @@ fn a_failed_wait_renews_the_socket_keeps_the_wake_and_the_eighth_stops_the_sourc
         rig.script.set_silent(true);
         for round in 1..=8_usize {
             let error = if round % 2 == 0 {
-                RouteError::Wait(io::Error::other("scripted"))
+                RouteError::Wait(broken())
             } else {
                 RouteError::Readiness {
                     count: 1,
@@ -764,9 +751,7 @@ fn barriers_that_cannot_be_sent_are_a_horizon_apart_however_fast_the_dumps_are()
     // The request worker answers the restarted snapshot, and asks for its
     // barrier, before each turn of the notify worker.
     for _ in 0..1_000 {
-        while !rig.wants_barrier() {
-            rig.request.turn().unwrap();
-        }
+        rig.dumps();
         rig.script
             .send_returns(Side::Notify, Err(RouteError::WouldBlock));
         let (sends, waits) = (rig.sent(Side::Notify), rig.script.timeouts(Side::Notify));
@@ -853,10 +838,8 @@ fn a_hold_that_ends_between_the_look_and_the_wait_delays_the_barrier_no_further(
 fn a_barrier_late_when_its_socket_fails_is_counted_once() {
     for ready in [BOTH, ERROR, HANGUP] {
         let (mut rig, look) = outstanding(Side::Notify);
-        rig.script.reply(
-            Side::Notify,
-            Reply::Error(RouteError::Receive(io::Error::other("scripted"))),
-        );
+        rig.script
+            .reply(Side::Notify, Reply::Error(RouteError::Receive(broken())));
         rig.advance(10);
         assert_eq!(rig.notify.act(&Ok(Waited::Ready(ready))), Ok(true));
         rig.notify.receive(&look).unwrap();
@@ -1057,10 +1040,9 @@ fn nothing_the_old_request_socket_reports_shortens_the_wait_or_counts_again() {
                     Stale::Flag(ready) => rig
                         .script
                         .wait_returns(Side::Request, Ok(Waited::Ready(ready))),
-                    Stale::Broken => rig.script.wait_returns(
-                        Side::Request,
-                        Err(RouteError::Wait(io::Error::other("scripted"))),
-                    ),
+                    Stale::Broken => rig
+                        .script
+                        .wait_returns(Side::Request, Err(RouteError::Wait(broken()))),
                 }
             }
             let failures = if sockets {
@@ -1104,9 +1086,9 @@ fn a_wait_on_the_wake_alone_that_fails_adds_nothing_to_the_failure_before_it() {
     // The second resume ends a dump, so the socket must be made again.
     rig.request.look().unwrap();
     rig.resumed();
-    let broken = || Err(RouteError::Wait(io::Error::other("scripted")));
+    let failed_wait = || Err(RouteError::Wait(broken()));
     for round in 1..=8 {
-        rig.script.pause_returns(Side::Request, broken());
+        rig.script.pause_returns(Side::Request, failed_wait());
         let ended = rig.request.turn();
         // The eighth failure, not the fourth.
         assert_eq!(ended.is_ok(), round < 8, "{round}");
@@ -1117,7 +1099,7 @@ fn a_wait_on_the_wake_alone_that_fails_adds_nothing_to_the_failure_before_it() {
     for round in 1..=8 {
         rig.script
             .send_returns(Side::Request, Err(RouteError::WouldBlock));
-        rig.script.pause_returns(Side::Request, broken());
+        rig.script.pause_returns(Side::Request, failed_wait());
         let ended = rig.request.turn();
         assert_eq!(ended.is_ok(), round < 8, "{round}");
         if round < 8 {
@@ -1167,10 +1149,8 @@ fn an_interrupted_dump_whose_wait_fails_is_counted_and_the_eighth_stops_the_sour
         let sequence = if round == 1 { 3 } else { 1 };
         rig.script
             .reply(Side::Request, Reply::Datagram(interrupted(sequence)));
-        rig.script.pause_returns(
-            Side::Request,
-            Err(RouteError::Wait(io::Error::other("scripted"))),
-        );
+        rig.script
+            .pause_returns(Side::Request, Err(RouteError::Wait(broken())));
         let ended = rig.request.turn();
         assert_eq!(ended.is_ok(), round < 8, "{round}");
         if round < 8 {

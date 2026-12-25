@@ -192,7 +192,7 @@ fn key(socket: &Socket) -> (bool, u32) {
     (socket.side == Side::Notify, socket.number)
 }
 
-fn broken() -> io::Error {
+pub(super) fn broken() -> io::Error {
     io::Error::other("scripted")
 }
 

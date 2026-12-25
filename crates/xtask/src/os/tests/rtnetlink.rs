@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::super::inventory::tests::replace_once;
 use super::super::inventory::{ADR, Status, parse, problems};
 use super::super::self_test::clauses::{SETTLED, empty_code, fixture, historical, record_of};
 use super::super::self_test::{Edit, add, replace};
@@ -43,9 +44,8 @@ fn a_prerequisite_left_pending_refuses_the_same_source() {
     assert_eq!(row.columns[0], "`targets(linux)`");
     pending.clone_into(&mut row.columns[0]);
     let start = "| 23 | `linux-rtnetlink` | ";
-    let adr = repository(ADR);
-    assert_eq!(adr.matches(start).count(), 1);
-    let adr = adr.replace(
+    let adr = replace_once(
+        &repository(ADR),
         &format!("{start}`targets(linux)` |"),
         &format!("{start}{pending} |"),
     );
