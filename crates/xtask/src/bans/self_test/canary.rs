@@ -106,7 +106,7 @@ const CASES: &[Case] = &[
             ("crates/planted/Cargo.toml", PLANTED_MANIFEST),
             (
                 "crates/planted/build.rs",
-                "fn main() { println!(\"cargo::rustc-env=CLIPPY_CONF_DIR={root}\"); }\n",
+                "fn main() { println!(\"cargo::rustc-env=CLIPPY_CONF_DIR=.\"); }\n",
             ),
             ("crates/planted/src/lib.rs", ""),
         ],

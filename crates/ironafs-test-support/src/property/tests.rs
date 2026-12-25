@@ -43,15 +43,52 @@ fn parse_seed_rejects_malformed_text() {
 
 #[test]
 fn resolve_seed_prefers_environment_then_explicit_then_name() {
-    assert_eq!(resolve_seed(Some("0x10"), Some(5), "name"), Ok(16));
     let property = Property::new("name").seed(5);
-    assert_eq!(resolve_seed(None, property.seed, "name"), Ok(5));
-    let text = seed_text(std::env::var(super::SEED_VARIABLE)).unwrap();
     assert_eq!(
-        property.resolved_seed(),
-        resolve_seed(text.as_deref(), Some(5), "name").unwrap()
+        resolve_seed(Some("0x10"), property.seed, &property.name),
+        Ok(16)
     );
+    assert_eq!(resolve_seed(None, property.seed, &property.name), Ok(5));
     assert_eq!(resolve_seed(None, None, "name"), Ok(seed_from_name("name")));
+}
+
+#[test]
+fn property_uses_its_configured_seed_unless_overridden() {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "rule 7: isolate the seed variable in a child that only resolves a fixed seed"
+    )]
+    type Command = std::process::Command;
+
+    for (text, expected) in [(None, 5), (Some("0x10"), 16)] {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args([
+            "--ignored",
+            "--exact",
+            "property::tests::child_prints_resolved_seed",
+            "--show-output",
+        ]);
+        if let Some(text) = text {
+            child.env(super::SEED_VARIABLE, text);
+        } else {
+            child.env_remove(super::SEED_VARIABLE);
+        }
+        let ran = child.output().unwrap();
+        let shown = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{shown}");
+        let wanted = format!("resolved seed {expected}");
+        assert!(
+            shown.lines().any(|line| line == wanted),
+            "{text:?}: {shown}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "child of the property seed test, which controls the seed variable"]
+fn child_prints_resolved_seed() {
+    let seed = Property::new("name").seed(5).resolved_seed();
+    println!("resolved seed {seed}");
 }
 
 #[test]

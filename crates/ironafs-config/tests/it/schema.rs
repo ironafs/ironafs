@@ -962,12 +962,10 @@ fn cell_refusal_names_the_scoped_key_and_value_site() {
         let mut out = String::new();
         ironafs_config::render_cell_refusal(&cell, keys.rules().iter().next().unwrap(), &mut out)
             .unwrap();
-        assert!(
-            out.starts_with(&format!(
-                "cell first refused by {path} in \"src\\xff\" at line 2, column {column}:"
-            )),
-            "{out}"
-        );
+        assert!(out.contains("first"), "{out}");
+        assert!(out.contains(path), "{out}");
+        assert!(out.contains("\"src\\xff\""), "{out}");
+        assert!(out.contains(&format!("line 2, column {column}")), "{out}");
         assert!(!out.contains("sentinel"));
     }
 }

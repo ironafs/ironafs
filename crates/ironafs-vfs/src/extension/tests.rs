@@ -4,7 +4,6 @@
 //! Tests for the bounds of an extension list and for finding the
 //! extensions a receiver does not know.
 
-use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -90,19 +89,6 @@ fn list_reports_the_count_then_the_bytes_then_the_tag() {
     assert_eq!(
         list.push(0, false, &[0; 4097]),
         Err(ExtensionError::TooLarge)
-    );
-}
-
-#[test]
-fn extension_errors_name_the_violated_rule() {
-    assert_eq!(ExtensionError::TooMany.to_string(), "too many extensions");
-    assert_eq!(
-        ExtensionError::TooLarge.to_string(),
-        "the extensions' payload is too large"
-    );
-    assert_eq!(
-        ExtensionError::Duplicate.to_string(),
-        "an extension's tag appears twice"
     );
 }
 

@@ -17,15 +17,20 @@ use crate::random::{Piece, RandomError};
 #[test]
 fn fill_random_fills_buffers_of_each_size_the_sheet_names() {
     for length in [0_usize, 1, 256, 257, 4096] {
-        // Zero, then a fill: a 1-byte buffer can draw zero honestly, so
-        // only the larger ones are checked for content.
         let mut buffer = vec![0_u8; length];
         fill_random(&mut buffer).unwrap();
+        // A single byte can be zero. A full block is all zero with
+        // probability 2^-2048.
+        let (blocks, _) = buffer.as_chunks::<256>();
+        for (index, block) in blocks.iter().enumerate() {
+            assert!(
+                block.iter().any(|byte| *byte != 0),
+                "{length}, block {index}"
+            );
+        }
         if cfg!(miri) {
             // The stand-in writes a nonzero byte at every position.
             assert!(buffer.iter().all(|byte| *byte != 0), "{length}");
-        } else if length >= 256 {
-            assert!(buffer.iter().any(|byte| *byte != 0), "{length}");
         }
     }
 }
@@ -71,15 +76,20 @@ fn getrandom_reports_a_full_piece_of_at_most_256_bytes() {
     assert!(matches!(getrandom(&mut piece), Piece::Filled(256)));
 }
 
-// The stand-in refuses an empty piece without setting a new errno.
+// The stand-in refuses an empty piece without setting errno. A fresh
+// thread keeps an earlier call's errno out of the classification.
 #[cfg(miri)]
 #[test]
 fn getrandom_captures_the_os_error_on_a_negative_return() {
-    let expected = io::Error::last_os_error().raw_os_error();
-    let Piece::Failed(error) = getrandom(&mut []) else {
-        panic!("expected a failed call");
-    };
-    assert_eq!(error.raw_os_error(), expected);
+    std::thread::spawn(|| {
+        let expected = io::Error::last_os_error().raw_os_error();
+        let Piece::Failed(error) = getrandom(&mut []) else {
+            panic!("expected a failed call");
+        };
+        assert_eq!(error.raw_os_error(), expected);
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]

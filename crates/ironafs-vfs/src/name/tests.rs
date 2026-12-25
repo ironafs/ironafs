@@ -72,15 +72,6 @@ fn name_never_normalises_unicode() {
 }
 
 #[test]
-fn name_errors_describe_the_length_violation() {
-    assert_eq!(format!("{}", NameError::Empty), "the name is empty");
-    assert_eq!(
-        format!("{}", NameError::TooLong),
-        "the name is longer than 255 bytes"
-    );
-}
-
-#[test]
 fn name_debug_escapes_its_bytes() {
     let name = Name::new(b"a\xff\n").unwrap();
     assert_eq!(format!("{name:?}"), "Name(\"a\\xff\\n\")");

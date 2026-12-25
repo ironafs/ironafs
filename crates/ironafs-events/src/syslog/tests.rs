@@ -61,10 +61,19 @@ fn with_cap_never_raises_the_cap() {
 
 /// An encoder with `cap` set directly, below what `with_cap` qualifies.
 fn unqualified(cap: usize) -> SyslogEncoder {
-    let origin = Origin::new("client1", AppName::new("ironafsd").unwrap(), Some(0));
+    let origin = Origin::new("client1", AppName::new("ironafsd").unwrap(), Some(4242));
     let mut encoder = SyslogEncoder::new(origin, Policy::Routine);
     encoder.cap = cap;
     encoder
+}
+
+#[test]
+fn zero_procid_is_written_as_a_single_zero() {
+    let mut encoder = unqualified(SYSLOG_FALLBACK_MAX);
+    encoder.origin.procid = Some(0);
+    let message = encoder.encode(&volume_offline(None)).unwrap();
+    let header = String::from_utf8_lossy(message.bytes());
+    assert_eq!(header.split(' ').nth(4), Some("0"));
 }
 
 #[test]
@@ -76,7 +85,7 @@ fn server_text_is_left_out_whole_to_fit_and_marked() {
     assert_eq!(
         String::from_utf8_lossy(encoded.bytes()),
         alloc::format!(
-            "<28>1 - client1 ironafsd 0 ironafs.diag.200 - event=volume.offline v=1 \
+            "<28>1 - client1 ironafsd 4242 ironafs.diag.200 - event=volume.offline v=1 \
              subsystem=volume audience=operational truncated=1 \
              f_message=\"{TRUNCATION_MARKER}\" msg=\"volume [omitted] offline: {TRUNCATION_MARKER}\""
         )

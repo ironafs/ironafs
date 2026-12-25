@@ -265,24 +265,39 @@ fn signal_raised_before_the_wait_is_not_lost() {
                     }
                     step(cx);
                 };
-                let wait = Wait {
+                let waited = cx.wait(Wait {
                     signal: Some(signal),
                     cancel: None,
                     deadline: boot_in(cx, Duration::from_secs(3_600)),
-                };
-                let before = cx.wait(wait);
-                cx.lower(signal);
-                let after = cx.wait(wait);
-                record.lock().unwrap().extend([before, after]);
+                });
+                record.lock().unwrap().push(waited);
             });
         });
         assert_eq!(outcome.failure, None, "seed {seed}");
         assert_eq!(
             *outcomes.lock().unwrap(),
-            vec![Waited::Signalled, Waited::DeadlinePassed],
+            vec![Waited::Signalled],
             "seed {seed}"
         );
     }
+}
+
+#[test]
+fn lowering_a_raised_signal_clears_it_for_the_next_wait() {
+    let outcome = run_with(&Config::new("lower", 1), |setup| {
+        setup.task("waiter", |cx: &TaskCx| {
+            let signal = cx.signal();
+            cx.raise(signal);
+            cx.lower(signal);
+            let waited = cx.wait(Wait {
+                signal: Some(signal),
+                cancel: None,
+                deadline: boot_in(cx, Duration::from_secs(1)),
+            });
+            assert_eq!(waited, Waited::DeadlinePassed);
+        });
+    });
+    assert_eq!(outcome.failure, None, "{}", outcome.trace);
 }
 
 #[test]
