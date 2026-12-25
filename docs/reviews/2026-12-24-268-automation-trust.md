@@ -21,6 +21,7 @@ Gemini ran three rounds on 2026-12-24. GLM read the whole change on 2026-12-25 a
 | 6, whole read in a new conversation | `b4caf0c1` | Gemini | `gemini:gemini-4-neon-high` | FAIL 0/4/4 (uncalibrated on IronAFS) |
 | 7, fix round 5 verified | `911790d6` | Gemini | `gemini:gemini-4-neon-high` | PASS 0/0/2 (uncalibrated on IronAFS) |
 | 7, the same | `911790d6` | GLM, max | `glm:glm-5.3` | FAIL 0/1/1 (uncalibrated on IronAFS) |
+| 8, fix round 6 verified, and the whole change read | `adbfc499` | GLM, max | `glm:glm-5.3` | FAIL 0/0/1 (uncalibrated on IronAFS) |
 
 Round 3 verified fix round 2 at `d2d78cf1c23cd286813b3d0d6fe1b0fe4ccccc77`. GLM checked the five round 3 dispositions against fix round 3 (`d293a96d76bbdce032cc78fe5b13d9853dbd1986` and `1802f8a2`). It read the diff from `ab44cd8c` to `84bbee30` covering the standards, both skills, the registry and this record. It also checked the relevant `xtask` readers and registry checks. It could not check the external issues. No candidate squash tree was reported.
 
@@ -97,6 +98,8 @@ GLM judged both refusals right that it had not raised itself: finding 6 of round
 - Major, pre-existing, consistency. A private function in `cell/archive.rs` was still named `trusted_index`, and its comment called the package index signed. Only the release file is signed. The function is `snapshot_index` now and the word is gone. Its two callers change with it, nothing else.
 - Minor, introduced by fix round 2, consistency. The reason of the `xtask` row in `fuzz/decoders.tsv` named only #268. It names #271 and #288 as well.
 
+GLM's last read, of the whole change, found both fixes right and the rules, the skills, the test strategy and the code in agreement. Its one minor finding is fixed: the pass below counted one row for manual comparison instead of three.
+
 ## Convergence
 
 Through round 3, Gemini's blocker/major counts fell from 2/6 to 0/1 to
@@ -143,8 +146,8 @@ INSPECTED: #288 covers both kinds of reader. Its first point asks for a bound wh
 Commit: 34fac79445d09a9170db911d6d62bcd5c5a11001
 
 - **Writer:** Gemini, `gemini:gemini-4-neon-high` (uncalibrated on IronAFS for this seat). It also compared the `xtask` row of `fuzz/decoders.tsv` and the comments in `cell/archive.rs`, `workflows.rs` and `workflows/manifest.rs` with their neighbours, the code and rules 1, 3, 9 and 15, and found nothing wrong.
-- **Verifier:** GLM, `glm:glm-5.3`. MISSING for the three lines.
-- **Report:** `cargo xtask reuse-report ab44cd8c56b802df59b2e5ef066583a983d2022c..34fac79445d09a9170db911d6d62bcd5c5a11001`, floor 40, cap 5, nothing cut. Three definitions, highest score 41, and one row for manual comparison. The removed `trusted_index` is the old name of `snapshot_index`.
+- **Verifier:** GLM, `glm:glm-5.3`, max (uncalibrated on IronAFS). It read `adbfc499` and found label, identity and reason of all three lines right. It compared the changed comments and the row with the code and the rules.
+- **Report:** `cargo xtask reuse-report ab44cd8c56b802df59b2e5ef066583a983d2022c..34fac79445d09a9170db911d6d62bcd5c5a11001`, floor 40, cap 5, nothing cut. Three definitions, highest score 41, and three rows for manual comparison: `workflows.rs`, `workflows/manifest.rs` and `fuzz/decoders.tsv`. The removed `trusted_index` is the old name of `snapshot_index`.
 
 - [reuses] crates/xtask/src/cell/archive.rs:966 - prepare_owned	fn	31728..32219 | Calls held_base_image, Owned::container and snapshot_index (renamed from trusted_index; body unchanged) for cell::install::install (crates/xtask/src/cell/install.rs:639). Compared report candidate crates/xtask/src/cell/archive.rs:997 - prepare (score 41, cut=0): prepare records pulled images and a named container in State for cell::pin, whereas prepare_owned tracks only the builder container in Owned and leaves the digest-pinned base image unrecorded; both share held_base_image and snapshot_index.
 - [reuses] crates/xtask/src/cell/archive.rs:997 - prepare	fn	33113..33989 | Calls held_base_image, State::record, run_step and snapshot_index (renamed from trusted_index; body unchanged) for cell::pin (crates/xtask/src/cell/pin.rs:387). Compared report candidates crates/xtask/src/cell/archive.rs:966 - prepare_owned (score 41) and crates/xtask/src/cell/runtime/tests.rs:353 - prior_state (score 40, cut=0): prepare_owned is the installer's sibling that tracks only the container in Owned without recording pulled base images (both share held_base_image and snapshot_index), and prior_state is a cfg(test) fixture that writes container and pulled-image state records without starting a builder or checking the archive.
@@ -152,12 +155,9 @@ Commit: 34fac79445d09a9170db911d6d62bcd5c5a11001
 
 ## MISSING
 
-- GLM's check of fix round 6.
-- GLM's check of the three verdict lines above.
 - The issue for the byte cap of the `cargo metadata` reader.
-- Hosted CI.
 - The test strategy's own comparison of the fuzz registry with the rules that govern it (section 9).
-- The full check on the final change against the latest `main`.
-- A passing whole-change read on the final candidate (`docs/workflow.md` §3, step 8).
+- Hosted CI on the final head. At `adbfc499` all 18 checks passed.
+- If main moves before the merge, the join and a fresh basis for the whole read (`docs/workflow.md` §3, step 8).
 
 Written by claude-code:claude-opus-5-6 and codex:gpt-6.3-astra for the maintainer.
