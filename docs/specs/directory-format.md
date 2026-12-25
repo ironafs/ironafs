@@ -993,7 +993,8 @@ merge, and which waits for what; the others block the point they name.
   may hold for each group of claims. A row is in one of three states:
   - **open:** every layout fact its code reads is OBSERVED in 12.1, or
     the row is IronAFS's own choice and needs no fact about a peer.
-    Its code may be written and merged.
+    Its code may be written, and may merge only once the conditions
+    below are met (including README, "Status").
   - **narrowed:** part of it is OBSERVED. That part is open. The rest
     is kept out by the refusal in the row, which is a rule of this
     specification for as long as the row is narrowed `[OWN]`: each
@@ -1049,10 +1050,11 @@ merge, and which waits for what; the others block the point they name.
 
   The decoder is one function. It merges when row 8 is open, rows 1
   to 4, 6 and 7 are open or under their refusals, row 5 is open or
-  narrowed, and condition 5 is met. Today the rows allow it: row 5 is
-  narrowed, with both branches of the rule shown. So, once conditions
-  2, 3 and 5 are met, the decoder may merge for one-page directories
-  whose names are at most 15 octets and hold no octet of 128 or more.
+  narrowed, and the conditions above are met. Today the rows allow it:
+  row 5 is narrowed, with both branches of the rule shown. So, once
+  conditions 2 to 5 are met, the decoder may merge for one-page
+  directories whose names are at most 15 octets and hold no octet of
+  128 or more.
   Under row 6 it still refuses every volume root, the only
   directories recorded so far, until the namespace specification
   gives the root's identity (#80). Rows 1, 2 and 4 then need one

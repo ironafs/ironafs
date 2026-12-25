@@ -2971,12 +2971,16 @@ marks what rests on the program's own checks alone.
 
 The limits are those of the two records. They give the expected server
 release from the lab's build record; the version line of the sessions'
-own logs was not read, so the release is MISSING as fixture
-provenance. Neither record gives the client's operating system and
-version or the capture tool and its version: MISSING. The second session's checker had not passed its last
-review, and the maintainer ruled that its result counts. One server
-release, one client address, no loss reported, the null class, no
-reply longer than two packets. Neither record settles ADR 0006's
+own logs was not read, and neither the client's operating system and
+version nor the capture tool and its version is given. Read since, on
+2026-12-24 ([vl-fs-read.md](vl-fs-read.md), 12.1): in each of the five
+sessions the log of every file server read from prints the package
+line of the release, and every role's log, the client machine's among
+them, opens with the kernel string. The capture tool's version line is
+in no log: MISSING. The second session's checker had not passed its
+last review, and the maintainer ruled that its result counts. One
+server release, one client address, no loss reported, the null class,
+no reply longer than two packets. Neither record settles ADR 0006's
 test 14 or #236, and neither qualifies a sender.
 
 1. **SB1. A drawn identity is accepted.** In every run the file
@@ -3015,7 +3019,9 @@ test 14 or #236, and neither qualifies a sender.
   is in one of three states:
   - **open:** every wire fact its code reads or writes is OBSERVED in
     12.1, or the row is IronAFS's own choice or an ADR's decision and
-    needs no fact about a peer. Its code may be written and merged.
+    needs no fact about a peer. Its code may be written, and may merge
+    only once the conditions below are met (including README,
+    "Status").
   - **narrowed:** part of it is OBSERVED. That part is open. The rest
     is kept out by the refusal in the row, which is a rule of this
     specification for as long as the row is narrowed `[OWN]`: each
@@ -3041,9 +3047,9 @@ test 14 or #236, and neither qualifies a sender.
      ADR 0001, "Test tools and test data"). Nothing merges from a
      fact that has no such fixture.
   3. A fact that rests on SB observations alone also needs what 12.1
-     marks MISSING for them: the server release read from that
-     session's own log, the client's operating system and version,
-     and the capture tool and its version (README, rule 4).
+     marks MISSING for them (README, rule 4): the capture tool's
+     version line; their release line and kernel string are now
+     recorded ([vl-fs-read.md](vl-fs-read.md), 12.1).
   4. This gate stands beside README, "Status", and lifts no part of
      it. A fired "Revisit if" of ADR 0006 keeps the rows it affects
      waiting until the triggered decision is resolved.
