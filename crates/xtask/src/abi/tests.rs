@@ -1842,3 +1842,34 @@ fn read_functions_reads_a_return_arrow_only_when_its_characters_touch() {
         None
     );
 }
+
+#[test]
+fn check_target_verifies_nothing_on_a_target_outside_the_allowlist_or_without_rows() {
+    let workspace = crate::metadata::load(None, &[]).unwrap();
+    // Windows has no row with a foreign item yet (the self-test's own note).
+    for (target, says) in [
+        (
+            "wasm32-unknown-unknown",
+            "wasm32-unknown-unknown is not a target of ADR 0005, point 5.3",
+        ),
+        (
+            "x86_64-pc-windows-msvc",
+            "no row with a foreign item is implemented on x86_64-pc-windows-msvc",
+        ),
+    ] {
+        let error = super::check_target(
+            &workspace,
+            target,
+            super::Mode::Complete,
+            Path::new("unused"),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, crate::Error::Unverified { reasons, .. }
+                if matches!(reasons.as_slice(), [only] if only.starts_with(says))),
+            "{target}: {error:?}"
+        );
+        assert_eq!(error.exit_code(), 2, "{target}");
+    }
+}

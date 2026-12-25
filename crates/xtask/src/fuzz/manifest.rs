@@ -866,21 +866,35 @@ fn seed_dirs(fuzz_dir: &Path) -> Result<BTreeSet<String>, Error> {
 ///
 /// # Errors
 ///
-/// Returns every violation, or why the check could not run.
+/// Returns every violation, or [`Error::Unverified`] if the check could
+/// not run or read a file it needs.
 pub(crate) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    let workspace = metadata::load(None, &[])?;
+    let workspace = metadata::load(None, &[]).map_err(Error::could_not_run(CHECK))?;
     if self_test {
-        return self_test::run(&workspace.target_dir, output);
+        return self_test::run(&workspace.target_dir, output).map_err(Error::could_not_run(CHECK));
     }
     let members: Vec<String> = workspace
         .members
         .iter()
         .map(|member| member.name.clone())
         .collect();
-    match check(&workspace.root, &members)? {
+    match check(&workspace.root, &members).map_err(Error::could_not_run(CHECK))? {
         Ok(census) => census
             .write(output)
             .map_err(Error::io("report check-fuzz-manifest")),
-        Err(violations) => Err(Error::rules(CHECK, &violations)),
+        Err(violations) => settle(violations),
     }
+}
+
+/// The check's verdict: every violation, after which come the files it
+/// could not read; with no violation, an unread file verifies nothing.
+///
+/// # Errors
+///
+/// As [`Error::verdict`].
+fn settle(violations: Vec<Violation>) -> Result<(), Error> {
+    let (unread, violations): (Vec<_>, Vec<_>) = violations
+        .into_iter()
+        .partition(|violation| matches!(violation, Violation::Unreadable { .. }));
+    Error::verdict(CHECK, &violations, &unread)
 }

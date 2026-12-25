@@ -102,3 +102,32 @@ fn seed_gaps_follow_d9_for_each_kind_of_bound() {
         [Gap::LongerThan(4)]
     );
 }
+
+#[test]
+fn settle_verifies_nothing_on_an_unreadable_file_alone() {
+    use super::Violation;
+
+    let unreadable = || Violation::Unreadable {
+        file: super::APPENDIX_ADR.to_owned(),
+        error: "No such file or directory (os error 2)".to_owned(),
+    };
+    let error = super::settle(vec![unreadable()]).unwrap_err();
+    assert!(
+        matches!(&error, crate::Error::Unverified { reasons, .. }
+            if *reasons == [unreadable().to_string()]),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 2);
+
+    let missing = Violation::CrateWithoutRow {
+        member: "ironafs-time".to_owned(),
+    };
+    let shown = missing.to_string();
+    let error = super::settle(vec![unreadable(), missing]).unwrap_err();
+    assert!(
+        matches!(&error, crate::Error::Rules { violations, .. }
+            if *violations == [shown.clone(), unreadable().to_string()]),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 1);
+}

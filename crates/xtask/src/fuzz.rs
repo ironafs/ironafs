@@ -622,34 +622,45 @@ fn replay(
 ///
 /// # Errors
 ///
-/// Returns every violation, or why the step could not run.
+/// Returns every violation, [`Error::Unverified`] if the step could not
+/// run or replayed nothing, or why the report could not be written.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    let workspace = metadata::load(None, &[])?;
+    let workspace = metadata::load(None, &[]).map_err(Error::could_not_run(CHECK))?;
     let fuzz_dir = workspace.root.join(FUZZ_DIR);
     if self_test {
-        return self_test::run(&fuzz_dir, &workspace.target_dir, output);
+        return self_test::run(&fuzz_dir, &workspace.target_dir, output)
+            .map_err(Error::could_not_run(CHECK));
     }
     let manifest_path = fuzz_dir.join(MANIFEST);
     let manifest = fs::read_to_string(&manifest_path)
-        .map_err(Error::path_io("read fuzz manifest", &manifest_path))?;
-    let targets = plan(&manifest).map_err(|violation| Error::rules(CHECK, &[violation]))?;
-    let registry = read_registry(&workspace.root)?;
+        .map_err(Error::path_io("read fuzz manifest", &manifest_path))
+        .map_err(Error::could_not_run(CHECK))?;
+    let targets = match plan(&manifest) {
+        Ok(targets) => targets,
+        Err(violation) => return settle(vec![violation], Vec::new()),
+    };
+    let registry = read_registry(&workspace.root).map_err(Error::could_not_run(CHECK))?;
     // The lock file is used as committed: a stale one fails here, before
     // cargo-fuzz, which has no --locked, could rewrite it.
     let status = in_fuzz_crate(&fuzz_dir)
         .args(["--locked", "fetch"])
         .status()
-        .map_err(Error::io("run cargo --locked fetch"))?;
-    Error::check_status("cargo --locked fetch in fuzz/", status)?;
+        .map_err(Error::io("run cargo --locked fetch"))
+        .map_err(Error::could_not_run(CHECK))?;
+    Error::check_status("cargo --locked fetch in fuzz/", status)
+        .map_err(Error::could_not_run(CHECK))?;
     // Built first, its output shown: a build reads no input, so a failure
     // here is reported as one, not as a failed replay.
     let status = in_fuzz_crate(&fuzz_dir)
         .args(["fuzz", "build"])
         .status()
-        .map_err(Error::io("run cargo fuzz build"))?;
-    Error::check_status("cargo fuzz build in fuzz/", status)?;
+        .map_err(Error::io("run cargo fuzz build"))
+        .map_err(Error::could_not_run(CHECK))?;
+    Error::check_status("cargo fuzz build in fuzz/", status)
+        .map_err(Error::could_not_run(CHECK))?;
 
-    let artefacts = fixture::fresh_dir(&workspace.target_dir, CHECK)?;
+    let artefacts =
+        fixture::fresh_dir(&workspace.target_dir, CHECK).map_err(Error::could_not_run(CHECK))?;
     // Removed whatever the replay returned, an error included.
     let result = replay_all(&fuzz_dir, &targets, &registry, &artefacts, output);
     fixture::remove_dir(&artefacts)?;
@@ -669,11 +680,12 @@ pub(crate) fn read_registry(root: &Path) -> Result<Registry, Error> {
 
 /// Replays every seed of each target with its registered limits, putting
 /// the artefacts for each target under `artefacts`. A missing target row
-/// is a violation, so that target is skipped.
+/// is a violation, so that target is skipped; a target whose seeds could
+/// not be listed or replayed is skipped too, and is unread.
 ///
 /// # Errors
 ///
-/// Returns replay violations or an error that prevented running or reporting.
+/// Returns the step's verdict, as [`settle`], or why it could not report.
 fn replay_all(
     fuzz_dir: &Path,
     targets: &[String],
@@ -682,6 +694,7 @@ fn replay_all(
     output: &mut impl Write,
 ) -> Result<(), Error> {
     let mut violations = Vec::new();
+    let mut unread = Vec::new();
     let mut replayed = 0_usize;
     for target in targets {
         let row = match registered_target(registry, target) {
@@ -691,10 +704,14 @@ fn replay_all(
                 continue;
             }
         };
-        let seeds = match seeds(fuzz_dir, target)? {
-            Ok(seeds) => seeds,
-            Err(violation) => {
+        let seeds = match seeds(fuzz_dir, target) {
+            Ok(Ok(seeds)) => seeds,
+            Ok(Err(violation)) => {
                 violations.push(violation);
+                continue;
+            }
+            Err(error) => {
+                unread.push(format!("{target}: {error}"));
                 continue;
             }
         };
@@ -704,22 +721,45 @@ fn replay_all(
             });
             continue;
         }
-        match replay(fuzz_dir, row, &seeds, &artefacts.join(target))? {
-            Ok(()) => {
+        match replay(fuzz_dir, row, &seeds, &artefacts.join(target)) {
+            Ok(Ok(())) => {
                 replayed += seeds.len();
                 writeln!(output, "{CHECK}: {target}: {} seeds ran clean", seeds.len())
                     .map_err(Error::io("report fuzz"))?;
             }
-            Err(violation) => violations.push(violation),
+            Ok(Err(violation)) => violations.push(violation),
+            Err(error) => unread.push(format!("{target}: {error}")),
         }
     }
-    if !violations.is_empty() {
-        return Err(Error::rules(CHECK, &violations));
-    }
+    settle(violations, unread)?;
     writeln!(
         output,
         "{CHECK}: {replayed} seeds of {} targets ran clean",
         targets.len()
     )
     .map_err(Error::io("report fuzz"))
+}
+
+/// The step's verdict on `violations` and on the targets it could not
+/// list or replay (`unread`). A violation fails it even if another target
+/// was not replayed; with none, an unread target, or a finding that only
+/// says nothing was replayed (no target, no seed, a seed the engine did
+/// not report running), verifies nothing.
+///
+/// # Errors
+///
+/// As [`Error::verdict`].
+fn settle(violations: Vec<Violation>, mut unread: Vec<String>) -> Result<(), Error> {
+    let (nothing, violations): (Vec<_>, Vec<_>) =
+        violations.into_iter().partition(replayed_nothing);
+    unread.extend(nothing.iter().map(ToString::to_string));
+    Error::verdict(CHECK, &violations, &unread)
+}
+
+/// Whether `violation` only says that nothing was replayed.
+fn replayed_nothing(violation: &Violation) -> bool {
+    matches!(
+        violation,
+        Violation::NoTargets | Violation::NoSeeds { .. } | Violation::NotExecuted { .. }
+    )
 }

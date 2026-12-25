@@ -695,7 +695,10 @@ New code reuses what exists and reads like its neighbours.
   (macOS) does not see Linux- or Windows-only code.
 - **A check passes only on proof of success.** A script that cannot run, or
   cannot parse a result, reports failure, never green. Every check command (`cargo xtask check-…`)
-  has a `--self-test` that plants a failure and confirms it is caught. The
+  has a `--self-test` that plants a failure and confirms it is caught. A
+  new check's exit status tells a proven violation (1) from a run that
+  verified nothing (2); [testing.md](specs/testing.md) §7, point 1, lists
+  what each command gives. The
   traps:
   - in a `set -e` script, a failing `cmd` in `cmd && echo ok` does not stop
     the script, and a later successful command can hide its status: write

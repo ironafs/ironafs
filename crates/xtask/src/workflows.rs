@@ -223,12 +223,13 @@ fn evaluate(destination: Option<&Destination>, inventories: &[Inventory]) -> Rep
 ///
 /// # Errors
 ///
-/// Returns a refusal on untrusted syntax, an unreviewed route, missing
-/// evidence, or an I/O failure. A passing inspection has no ref authority.
+/// Returns a refusal on untrusted syntax, an unreviewed route or missing
+/// evidence, or [`Error::Unverified`] if an input could not be read. A
+/// passing inspection has no ref authority.
 pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
     let mut admits_pr = false;
     let report = match mode {
-        Mode::SelfTest => return self_test::run(output),
+        Mode::SelfTest => return self_test::run(output).map_err(Error::could_not_run(CHECK)),
         Mode::Inspect => {
             if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
                 hosted_event(
@@ -239,11 +240,12 @@ pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
                 )
                 .map_err(refusal)?;
             }
-            let local = inspect(Path::new("."))?;
+            let local = inspect(Path::new(".")).map_err(Error::could_not_run(CHECK))?;
             evaluate(None, &[local])
         }
         Mode::Admit(path) => {
-            let (destination, sources) = manifest::read(path)?;
+            let (destination, sources) =
+                manifest::read(path).map_err(Error::could_not_run(CHECK))?;
             admits_pr = sources.iter().any(|source| source.role == Role::Merge);
             evaluate(Some(&destination), &sources)
         }

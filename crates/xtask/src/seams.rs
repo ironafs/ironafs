@@ -2114,15 +2114,30 @@ impl WorkspaceFiles {
 ///
 /// # Errors
 ///
-/// Returns the violations found, or why the check could not run.
+/// Returns the violations found, or [`Error::Unverified`] if the check
+/// could not run or read nothing.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
     if self_test {
-        self_test::run(output)?;
-        let workspace = metadata::load(None, &[])?;
-        return census::self_test::run(&workspace.target_dir, output);
+        self_test::run(output).map_err(Error::could_not_run(CHECK))?;
+        let workspace = metadata::load(None, &[]).map_err(Error::could_not_run(CHECK))?;
+        return census::self_test::run(&workspace.target_dir, output)
+            .map_err(Error::could_not_run(CHECK));
     }
-    let workspace = metadata::load(None, &[])?;
+    let workspace = metadata::load(None, &[]).map_err(Error::could_not_run(CHECK))?;
     run_workspace(&workspace, output)
+}
+
+/// The walk's verdict: every violation, after which comes that nothing was
+/// read, if so; with no violation, that alone verifies nothing.
+///
+/// # Errors
+///
+/// As [`Error::verdict`].
+fn settle(violations: Vec<Violation>) -> Result<(), Error> {
+    let (nothing, violations): (Vec<_>, Vec<_>) = violations
+        .into_iter()
+        .partition(|violation| matches!(violation, Violation::NothingScanned));
+    Error::verdict(CHECK, &violations, &nothing)
 }
 
 fn run_workspace(workspace: &Workspace, output: &mut impl Write) -> Result<(), Error> {
@@ -2131,13 +2146,12 @@ fn run_workspace(workspace: &Workspace, output: &mut impl Write) -> Result<(), E
         architecture: files,
         unreadable: mut violations,
         sources,
-    } = workspace_files(workspace)?;
+    } = workspace_files(workspace).map_err(Error::could_not_run(CHECK))?;
     violations.extend(renamed_dependencies(&workspace.members));
     violations.extend(check(&files, SAMPLING));
-    if !violations.is_empty() {
-        return Err(Error::rules(CHECK, &violations));
-    }
-    census::report(workspace, &canonical_root, &sources, output)?;
+    settle(violations)?;
+    census::report(workspace, &canonical_root, &sources, output)
+        .map_err(Error::could_not_run(CHECK))?;
     let pure = files.iter().filter(|file| file.pure).count();
     writeln!(
         output,

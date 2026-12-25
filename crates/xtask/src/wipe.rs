@@ -370,24 +370,31 @@ fn write_harness(dir: &Path, crate_dir: &Path, profile: &str, source: &str) -> R
 ///
 /// # Errors
 ///
-/// Returns the targets on which it failed, or why it could not run.
+/// Returns the targets on which it failed, or [`Error::Unverified`] if it
+/// could not run or ran on no target.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
     let workspace = metadata::load_in(None, &[], |command| {
         os::pin::without_wrappers(command);
         command.arg("--offline");
-    })?;
-    let crate_dir = os::crate_dir(&workspace)?;
-    let tools = Tools::resolve(&workspace.root)?;
+    })
+    .map_err(Error::could_not_run(CHECK))?;
+    let crate_dir = os::crate_dir(&workspace).map_err(Error::could_not_run(CHECK))?;
+    let tools = Tools::resolve(&workspace.root).map_err(Error::could_not_run(CHECK))?;
     let manifest_path = workspace.root.join("Cargo.toml");
     let manifest = fs::read_to_string(&manifest_path)
-        .map_err(Error::path_io("read manifest", &manifest_path))?;
-    let profile = profile_table(&manifest).ok_or(Error::UnexpectedOutput(
-        "Cargo.toml: no [profile.release] table",
-    ))?;
+        .map_err(Error::path_io("read manifest", &manifest_path))
+        .map_err(Error::could_not_run(CHECK))?;
+    let profile = profile_table(&manifest)
+        .ok_or(Error::UnexpectedOutput(
+            "Cargo.toml: no [profile.release] table",
+        ))
+        .map_err(Error::could_not_run(CHECK))?;
     if self_test {
-        return self_test::run(&tools, &workspace, &crate_dir, &profile, output);
+        return self_test::run(&tools, &workspace, &crate_dir, &profile, output)
+            .map_err(Error::could_not_run(CHECK));
     }
-    let dir = crate::fixture::fresh_dir(&workspace.target_dir, CHECK)?;
+    let dir = crate::fixture::fresh_dir(&workspace.target_dir, CHECK)
+        .map_err(Error::could_not_run(CHECK))?;
     let result = check_targets(
         &tools,
         &workspace.root,
@@ -396,7 +403,8 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         HARNESS_SOURCE,
         &dir,
         output,
-    );
+    )
+    .map_err(Error::could_not_run(CHECK));
     crate::fixture::remove_dir(&dir)?;
     result
 }
@@ -479,7 +487,10 @@ fn check_targets(
         }
     }
     if passed == 0 && violations.is_empty() {
-        violations.push("no Linux target's standard library is installed: nothing ran".to_owned());
+        return Err(Error::unverified(
+            CHECK,
+            &["no Linux target's standard library is installed: nothing ran"],
+        ));
     }
     if violations.is_empty() {
         Ok(())

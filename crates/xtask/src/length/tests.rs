@@ -3,8 +3,12 @@
 
 //! The index grammar, the opening note and the largest-file report.
 
-use super::{CHECK, check_note, report, staged};
+use std::collections::BTreeMap;
+use std::fs;
+
+use super::{CHECK, check_note, report, scan, staged};
 use crate::Error;
+use crate::fixture::{git, remove_dir, test_dir, write_file};
 use ironafs_test_support::{Property, Source};
 
 #[test]
@@ -105,6 +109,44 @@ fn note_refuses_a_broken_opening_even_in_a_short_file() {
         check_note("p.rs", "/*", 0),
         Err("p.rs: line 1: unterminated block comment".into())
     );
+}
+
+#[test]
+fn scan_lists_an_unreadable_working_copy_after_violations_and_alone_verifies_nothing() {
+    let dir = test_dir("length-unread-working-copy")
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    let root = dir.join("repository");
+    let scratch = dir.join("scratch");
+    let long = format!("{}{}", super::self_test::HEADER, "\n".repeat(3001));
+    write_file(&root.join("a.rs"), &long).unwrap();
+    write_file(&root.join("b.rs"), "fn b() {}\n").unwrap();
+    git(&root, &["init", "-q", "--template="]).unwrap();
+    git(&root, &["add", "-f", "--", "a.rs", "b.rs"]).unwrap();
+    fs::remove_file(root.join("b.rs")).unwrap();
+    let unread = format!("inspect source at {}: ", root.join("b.rs").display());
+
+    let found = scan(&root, &scratch, &mut BTreeMap::new()).unwrap_err();
+    assert!(
+        matches!(&found, Error::Rules { check: CHECK, violations }
+            if matches!(violations.as_slice(), [note, last]
+                if note.starts_with("a.rs: 3004 lines, missing opening ")
+                    && last.starts_with(&unread))),
+        "{found:?}"
+    );
+    assert_eq!(found.exit_code(), 1);
+
+    write_file(&root.join("a.rs"), "fn a() {}\n").unwrap();
+    git(&root, &["add", "--", "a.rs"]).unwrap();
+    let found = scan(&root, &scratch, &mut BTreeMap::new()).unwrap_err();
+    assert!(
+        matches!(&found, Error::Unverified { check: CHECK, reasons }
+            if matches!(reasons.as_slice(), [only] if only.starts_with(&unread))),
+        "{found:?}"
+    );
+    assert_eq!(found.exit_code(), 2);
+    remove_dir(&dir).unwrap();
 }
 
 #[test]

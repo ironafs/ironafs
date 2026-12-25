@@ -60,6 +60,7 @@ mod tree;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write;
+use std::path::Path;
 
 use crate::Error;
 use crate::repository::{self, Sources, git_text};
@@ -91,26 +92,39 @@ fn refusal(detail: impl Into<String>) -> Error {
 ///
 /// # Errors
 ///
-/// Returns an error on any missing input, unreadable item or failed tool.
+/// Returns a refusal on an unreadable item, [`Error::Unverified`] on a
+/// missing input or a failed tool, or why the report could not be written.
 pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
     let text = match mode {
-        Mode::Range(base, head) => {
-            repository::with_scratch(CHECK, |root, dir| report(root, dir, base, Some(head)))
-        }
-        Mode::Worktree(base) => {
-            repository::with_scratch(CHECK, |root, dir| report(root, dir, base, None))
-        }
-        Mode::Require(base, head) => {
-            repository::with_scratch(CHECK, |root, dir| require::check(root, dir, base, head))
-        }
+        Mode::Range(base, head) => in_scratch(|root, dir| report(root, dir, base, Some(head))),
+        Mode::Worktree(base) => in_scratch(|root, dir| report(root, dir, base, None)),
+        Mode::Require(base, head) => in_scratch(|root, dir| require::check(root, dir, base, head)),
         Mode::SelfTest => {
-            let workspace = crate::metadata::load(None, &[])?;
-            return self_test::run(&workspace.root, &workspace.target_dir, output);
+            let workspace =
+                crate::metadata::load(None, &[]).map_err(Error::could_not_run(CHECK))?;
+            return self_test::run(&workspace.root, &workspace.target_dir, output)
+                .map_err(Error::could_not_run(CHECK));
         }
     }?;
     output
         .write_all(text.as_bytes())
         .map_err(Error::io("write reuse report"))
+}
+
+/// The text `write` gives at the repository root with private scratch
+/// space.
+///
+/// # Errors
+///
+/// Returns a refusal, or [`Error::Unverified`] for every other error of
+/// `write` and if it could not start.
+fn in_scratch(write: impl FnOnce(&Path, &Path) -> Result<String, Error>) -> Result<String, Error> {
+    let mut text = String::new();
+    repository::with_scratch_settled(CHECK, |root, dir| {
+        text = write(root, dir).map_err(Error::could_not_run(CHECK))?;
+        Ok(())
+    })?;
+    Ok(text)
 }
 
 impl Site {

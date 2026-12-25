@@ -1647,10 +1647,11 @@ pub(crate) fn crate_member(workspace: &Workspace) -> Result<&metadata::Member, E
 ///
 /// # Errors
 ///
-/// Returns the violations found, or why the check could not run.
+/// Returns the violations found, or [`Error::Unverified`] if the check
+/// could not run.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    let workspace = metadata::load(None, &[])?;
-    let member = crate_member(&workspace)?;
+    let workspace = metadata::load(None, &[]).map_err(Error::could_not_run(CHECK))?;
+    let member = crate_member(&workspace).map_err(Error::could_not_run(CHECK))?;
     let crate_dir = &member.dir;
     let registered = member.build_script.as_deref();
     // Nothing below compiles or runs the script before it is known to be
@@ -1664,7 +1665,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
             }],
         ));
     }
-    let pinned = match pin::resolve(&workspace.root)? {
+    let pinned = match pin::resolve(&workspace.root).map_err(Error::could_not_run(CHECK))? {
         Ok(pinned) => pinned,
         Err(problem) => {
             return Err(Error::rules(
@@ -1677,17 +1678,21 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         }
     };
     let build_dir = workspace.target_dir.join(PINNED_BUILD_DIR);
-    let cfgs = allowlist::target_cfgs(&pinned, &workspace.root)?;
-    let (mut violations, unlisted) = target_violations(&pinned, &workspace, &build_dir, &cfgs)?;
-    let (compiled, found) = compiled_files(&pinned, &workspace, crate_dir, &build_dir)?;
+    let cfgs =
+        allowlist::target_cfgs(&pinned, &workspace.root).map_err(Error::could_not_run(CHECK))?;
+    let (mut violations, unlisted) = target_violations(&pinned, &workspace, &build_dir, &cfgs)
+        .map_err(Error::could_not_run(CHECK))?;
+    let (compiled, found) = compiled_files(&pinned, &workspace, crate_dir, &build_dir)
+        .map_err(Error::could_not_run(CHECK))?;
     violations.extend(found);
-    let inventory = match read_inventory(&workspace.root, crate_dir)? {
-        Ok(inventory) => inventory,
-        Err(problems) => {
-            violations.extend(problems);
-            return Err(Error::rules(CHECK, &violations));
-        }
-    };
+    let inventory =
+        match read_inventory(&workspace.root, crate_dir).map_err(Error::could_not_run(CHECK))? {
+            Ok(inventory) => inventory,
+            Err(problems) => {
+                violations.extend(problems);
+                return Err(Error::rules(CHECK, &violations));
+            }
+        };
     if self_test {
         if !violations.is_empty() {
             return Err(Error::rules(CHECK, &violations));
@@ -1703,12 +1708,16 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
             &inventory,
             &compiled,
             output,
-        );
+        )
+        .map_err(Error::could_not_run(CHECK));
     }
-    violations.extend(outside_violations(&workspace.root, crate_dir)?);
-    let keys = allowlist::musl_keys(&pinned, &workspace.root)?;
-    violations.extend(musl_key_violations(crate_dir, &keys)?);
-    let (files, unreadable) = crate_files(crate_dir)?;
+    violations.extend(
+        outside_violations(&workspace.root, crate_dir).map_err(Error::could_not_run(CHECK))?,
+    );
+    let keys =
+        allowlist::musl_keys(&pinned, &workspace.root).map_err(Error::could_not_run(CHECK))?;
+    violations.extend(musl_key_violations(crate_dir, &keys).map_err(Error::could_not_run(CHECK))?);
+    let (files, unreadable) = crate_files(crate_dir).map_err(Error::could_not_run(CHECK))?;
     violations.extend(unreadable);
     let evidence = binding::CurrentEvidence::new();
     let compared = compare_with_evidence(&inventory, &files, &compiled, &evidence);

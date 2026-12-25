@@ -216,21 +216,34 @@ fn check(root: &Path, named: &[Named]) -> Vec<Violation> {
     violations
 }
 
+/// The check's verdict: every violation, after which come the policy
+/// files it could not read; with no violation, an unread file verifies
+/// nothing.
+///
+/// # Errors
+///
+/// As [`Error::verdict`].
+fn settle(violations: Vec<Violation>) -> Result<(), Error> {
+    let (unread, violations): (Vec<_>, Vec<_>) = violations
+        .into_iter()
+        .partition(|violation| matches!(violation, Violation::Unreadable { .. }));
+    Error::verdict(CHECK, &violations, &unread)
+}
+
 /// Checks this repository's two policy files, or with `self_test` proves
 /// on planted copies of them that each drift is caught.
 ///
 /// # Errors
 ///
-/// Returns the violations found, or why the check could not run.
+/// Returns the violations found, or [`Error::Unverified`] if the check
+/// could not run or read a policy file.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    let workspace = metadata::load(None, &[])?;
+    let workspace = metadata::load(None, &[]).map_err(Error::could_not_run(CHECK))?;
     if self_test {
-        return self_test::run(&workspace.root, &workspace.target_dir, output);
+        return self_test::run(&workspace.root, &workspace.target_dir, output)
+            .map_err(Error::could_not_run(CHECK));
     }
-    let violations = check(&workspace.root, NAMED);
-    if !violations.is_empty() {
-        return Err(Error::rules(CHECK, &violations));
-    }
+    settle(check(&workspace.root, NAMED))?;
     writeln!(
         output,
         "{CHECK}: {FUZZ_FILE} is {ROOT_FILE} with {} named entries changed, and {ROOT_FILE} \

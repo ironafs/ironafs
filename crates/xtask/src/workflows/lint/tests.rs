@@ -227,20 +227,43 @@ fn workflow_lint_reports_a_finding_and_a_tool_failure_in_either_order() {
     ] {
         let (result, written) = lint(case, &answers);
 
-        let Err(Error::Failed { command, status }) = result else {
-            panic!("{case}: expected the tool's failure: {result:?}");
+        let Err(error) = result else {
+            panic!("{case}: expected the finding: {result:?}");
         };
-        assert_eq!((command, status.code()), ("actionlint", Some(2)), "{case}");
-        assert_eq!(
-            written,
-            format!(
-                "planted failure\n\nlint-workflows: {}: actionlint failed with {status}\n\
-                 {found}: planted finding\n",
-                path_of(failed)
-            ),
-            "{case}"
+        assert_eq!(error.exit_code(), 1, "{case}");
+        let failed = format!("{}: actionlint failed with ", path_of(failed));
+        let found = format!("{found}: planted finding");
+        let Error::Rules { violations, .. } = error else {
+            panic!("{case}: expected the finding: {error:?}");
+        };
+        assert!(
+            matches!(violations.as_slice(), [finding, failure]
+                if *finding == found && failure.starts_with(&failed)),
+            "{case}: {violations:?}"
         );
+        assert!(
+            written.starts_with(&format!("planted failure\n\nlint-workflows: {failed}")),
+            "{case}: {written}"
+        );
+        assert!(!written.contains("planted finding"), "{case}: {written}");
     }
+}
+
+#[test]
+fn workflow_lint_verifies_nothing_without_a_workflow() {
+    let root = fixture::test_dir("lint-no-workflow").unwrap();
+    std::fs::create_dir_all(root.join(DIRECTORY)).unwrap();
+    let missing = root.join("missing");
+
+    let error = invoke(&root, &missing, &missing, &missing, &mut Vec::new()).unwrap_err();
+
+    let empty = "empty workflow inventory";
+    assert!(
+        matches!(&error, Error::Unverified { reasons, .. } if *reasons == [empty]),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 2);
+    fixture::remove_dir(&root).unwrap();
 }
 
 #[test]

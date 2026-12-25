@@ -19,8 +19,19 @@ const CHECK: &str = "lint-workflows";
 ///
 /// # Errors
 ///
-/// Fails on missing inputs, tool failures, findings or incomplete evidence.
+/// Fails on findings, or with [`Error::Unverified`] on missing inputs, tool
+/// failures or incomplete evidence alone.
 pub(crate) fn run(
+    actionlint: &Path,
+    shellcheck: &Path,
+    self_test: bool,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    run_in_scratch(actionlint, shellcheck, self_test, output).map_err(Error::could_not_run(CHECK))
+}
+
+/// As [`run`], with each error as it arose.
+fn run_in_scratch(
     actionlint: &Path,
     shellcheck: &Path,
     self_test: bool,
@@ -68,7 +79,7 @@ fn invoke(
 ) -> Result<(), Error> {
     let inventory = inspect(root)?;
     if inventory.files.is_empty() {
-        return Err(Error::rule(CHECK, "empty workflow inventory"));
+        return Err(Error::unverified(CHECK, &["empty workflow inventory"]));
     }
 
     // actionlint silently disables ShellCheck if it cannot find it.
@@ -99,6 +110,7 @@ fn invoke(
         files.push(path.to_owned());
     }
     let mut findings = Vec::new();
+    let mut failures = Vec::new();
     let mut failure = None;
     for file in &files {
         match lint_file(root, actionlint, shellcheck, config, file, output) {
@@ -106,22 +118,19 @@ fn invoke(
             Err(Error::Rules { violations, .. }) => findings.extend(violations),
             Err(error) => {
                 writeln!(output, "{CHECK}: {file}: {error}").map_err(report)?;
+                failures.push(format!("{file}: {error}"));
                 failure.get_or_insert(error);
             }
         }
     }
-    if let Some(error) = failure {
-        for finding in findings {
-            writeln!(output, "{finding}").map_err(report)?;
-        }
+    // A finding stands even if another file was not proved clean, which
+    // follows it; a failure alone returns the tool's own error.
+    if findings.is_empty()
+        && let Some(error) = failure
+    {
         return Err(error);
     }
-    if !findings.is_empty() {
-        return Err(Error::Rules {
-            check: CHECK,
-            violations: findings,
-        });
-    }
+    Error::verdict(CHECK, &findings, &failures)?;
     for file in files {
         writeln!(output, "{CHECK}: {file}: zero findings").map_err(report)?;
     }

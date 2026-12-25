@@ -1159,6 +1159,45 @@ arithmetic, which D7 tests.
    fails, and never reports success (rule 16). Every new `xtask` check
    exits 0 for pass, 1 for fail and 2 for "could not run, verified
    nothing".
+
+   - **2, nothing verified:** the check could not start (no repository
+     or workspace, a tool missing or failing), could not read an input,
+     found its input set empty, or got tool output that does not prove
+     what it needs. Each check converts these at its own boundary, never
+     in the mapping from errors to exit statuses that all commands share.
+   - **1, fail:** the check proved a violation, including a value it read
+     and refuses. A violation found while another input could not be read
+     still fails with 1: the violations come first, then what was not
+     read. A report that cannot be written after the verdict is 1; a
+     command that writes its report as it runs (each `--self-test`,
+     `lint-workflows`) gives 2 then.
+   - A usage error is 2 for every command.
+
+   | Command | 0 | 1 | 2 |
+   |---|---|---|---|
+   | `check-retries` | no retry anywhere it reads | a retry count or a name that can set one, a link, an include, a line it cannot read | no repository; a file it must read missing or unreadable; no file below `.github` or the xtask package |
+   | `check-length` | every staged Rust file's note holds and its working copy matches | a missing, stale or empty note; a working copy that differs; a staged link or conflict | no repository; no Rust file staged; a staged blob git cannot give; a working copy that cannot be read; git output it cannot read |
+   | `lint-workflows` | each workflow proved clean by actionlint with ShellCheck | a finding; a workflow entry it refuses | no workflow directory or no workflow in it; actionlint or ShellCheck missing or failing; output that does not prove a file clean |
+   | `check-workflows` | every workflow, or the manifest's route, admitted | a definition, route, syntax or manifest field it refuses | the workflow directory or the manifest missing or unreadable; `git hash-object` failing |
+   | `reuse-report` | the report written; with `--require`, every verdict present | a source or range it refuses; a verdict missing or refused | no repository; git or cargo failing or answering unexpectedly |
+   | `check-seams` | every seam and deadline rule and the census hold | a seam, deadline or census violation; a source it cannot lex | no workspace; a source that cannot be read; no source read at all |
+   | `fuzz` | every seed of every target ran clean | a crash; a seed over its bound; an untracked seed; a target without a bound; a manifest line it refuses | no workspace; manifest or registry unreadable; `cargo fetch` or `cargo fuzz build` failing; no target; a target without seeds; a seed the engine did not report running; seeds git cannot list |
+   | `check-fuzz-deny` | the two policies differ only in the named entries | drift; an anchor; the engine's licence in the root policy | no workspace; a policy file that cannot be read |
+   | `check-fuzz-manifest` | the registry reconciles | a registry, site, appendix, binary, seed or bound violation | no workspace; a file it reads that cannot be read; git failing |
+   | `check-os` | confinement, inventory, gate and targets hold | a site, inventory, gate, target or gap violation; a compiler that is not the pin | no workspace; the toolchain file, site list or a source unreadable; cargo or a compiler that cannot run |
+   | `check-abi` | the C compiler accepted every row | a row the C compiler refuses; a declaration or inventory mismatch; the crate not building for the target | no workspace; a target outside ADR 0005's list; a target with no row to prove; a source, compiler or build that cannot be read or started |
+   | `check-wipe` | the gate passed on every installed Linux target, at least one | a target where `wipe` is not inlined, stores are missing, the control keeps its stores or the profile differs; a compiler that is not the pin | no workspace; no `[profile.release]`; no Linux target installed; a build that cannot run; Cargo output it cannot read |
+   | each `--self-test` | every planted case ended as planted | a case that did not | a fixture that cannot be written; a tool or git that cannot run |
+
+   `check-pure`, `check-grants`, `check-deps` and `check-bans` predate this
+   point. They exit 0 only on proof of success and non-zero otherwise, but
+   a failure to run may give 1 or a tool's own status: a caller cannot tell
+   it from a violation by the status. `check` runs the checks in turn and
+   ends with the status of the first that failed, which can be a tool's own
+   (cargo's 101, for one). `trailers`, `pre-push`, `hooks` and `cell` are
+   not checks: 0 on success, otherwise 1 or a tool's own status. A script,
+   the scheduled runner (#75) among them, may read 2 as "verified
+   nothing" only from the commands in the table.
 2. A missing inventory, manifest, seed list, corpus, baseline or golden
    fixture fails its job.
 3. A nightly or weekly failure never blocks unrelated pull requests. It

@@ -1838,8 +1838,8 @@ pub(crate) fn applies_here() -> Result<(bool, String), Error> {
 ///
 /// # Errors
 ///
-/// Returns the rows whose check failed, a target with nothing to prove, or
-/// why the check could not run.
+/// Returns the rows whose check failed, or [`Error::Unverified`] for a
+/// target with nothing to prove or if the check could not run.
 pub(super) fn run(
     self_test: bool,
     target: Option<&str>,
@@ -1852,16 +1852,17 @@ pub(super) fn run(
             violations: vec!["--legacy-glibc-2-28 requires an explicit GNU target".to_owned()],
         });
     }
-    let workspace = metadata::load(None, &[])?;
-    let dir = crate::fixture::fresh_dir(&workspace.target_dir, CHECK)?;
+    let workspace = metadata::load(None, &[]).map_err(Error::could_not_run(CHECK))?;
+    let dir = crate::fixture::fresh_dir(&workspace.target_dir, CHECK)
+        .map_err(Error::could_not_run(CHECK))?;
     let result = if self_test {
-        self_test::run(&dir, output)
+        self_test::run(&dir, output).map_err(Error::could_not_run(CHECK))
     } else {
         let target = match target {
-            Some(target) => target.to_owned(),
-            None => host_target()?,
+            Some(target) => Ok(target.to_owned()),
+            None => host_target().map_err(Error::could_not_run(CHECK)),
         };
-        check_target(&workspace, &target, mode, &dir, output)
+        target.and_then(|target| check_target(&workspace, &target, mode, &dir, output))
     };
     crate::fixture::remove_dir(&dir)?;
     result
@@ -1874,25 +1875,28 @@ fn check_target(
     dir: &Path,
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    let crate_dir = os::crate_dir(workspace)?;
+    let crate_dir = os::crate_dir(workspace).map_err(Error::could_not_run(CHECK))?;
     let fail = |violations: Vec<String>| Error::Rules {
         check: CHECK,
         violations,
     };
+    let unproven = |reason: String| Error::unverified(CHECK, &[reason]);
     if !os::ALLOWLIST.contains(&target) {
-        return Err(fail(vec![format!(
+        return Err(unproven(format!(
             "{target} is not a target of ADR 0005, point 5.3: run this check on one that is"
-        )]));
+        )));
     }
-    let inventory = read_inventory(workspace, &crate_dir)?;
+    let inventory = read_inventory(workspace, &crate_dir).map_err(Error::could_not_run(CHECK))?;
     let to_prove = rows_to_prove(&inventory, target);
     if to_prove.is_empty() {
-        return Err(fail(vec![format!(
+        return Err(unproven(format!(
             "no row with a foreign item is implemented on {target}, so this run proves nothing"
-        )]));
+        )));
     }
     let build_dir = workspace.target_dir.join(BUILD_DIR);
-    let read = match os::files_for(None, workspace, &crate_dir, &build_dir, target)? {
+    let built = os::files_for(None, workspace, &crate_dir, &build_dir, target)
+        .map_err(Error::could_not_run(CHECK))?;
+    let read = match built {
         Built::Files(files) => files,
         Built::Refused(error) => return Err(fail(vec![format!("{target}: {error}")])),
     };
@@ -1904,20 +1908,22 @@ fn check_target(
     // `core`, a glob import from another file included.
     for file in &read {
         let path = crate_dir.join(file);
-        let text = fs::read_to_string(&path).map_err(Error::path_io("read source file", &path))?;
+        let text = fs::read_to_string(&path)
+            .map_err(Error::path_io("read source file", &path))
+            .map_err(Error::could_not_run(CHECK))?;
         if let Some(problem) = compiled_source_problem(file, &text) {
             violations.push(problem);
         }
     }
     for row in &inventory.rows {
         let proof = if musl && withheld_on_musl(row) {
-            prove_withheld(row, target, dir)?
+            prove_withheld(row, target, dir)
         } else if to_prove.contains(&row.id.as_str()) {
-            prove_row(row, &crate_dir, &read, target, mode, dir)?
+            prove_row(row, &crate_dir, &read, target, mode, dir)
         } else {
             continue;
         };
-        match proof {
+        match proof.map_err(Error::could_not_run(CHECK))? {
             Proof::Proved(proved) => checked.push(proved),
             Proof::Partial(why) => incomplete.push(format!("partial {why}")),
             Proof::Withheld(why) => incomplete.push(format!("withheld {why}")),

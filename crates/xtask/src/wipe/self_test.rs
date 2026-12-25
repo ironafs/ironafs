@@ -96,9 +96,9 @@ pub(super) fn run(
 ) -> Result<(), Error> {
     let targets = installed_targets(tools);
     let Some(target) = targets.first() else {
-        return Err(failure(
-            "the clean harness",
-            &["no Linux target's standard library is installed: nothing ran".to_owned()],
+        return Err(Error::unverified(
+            CHECK,
+            &["no Linux target's standard library is installed: nothing ran"],
         ));
     };
     let dir = crate::fixture::fresh_dir(&workspace.target_dir, CHECK)?;

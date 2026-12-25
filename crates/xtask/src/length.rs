@@ -31,14 +31,15 @@ const MARKER: &str = "// Keep whole:";
 ///
 /// # Errors
 ///
-/// Returns every rule violation, or why the scan could not be completed.
+/// Returns every rule violation, [`Error::Unverified`] if the scan could
+/// not be completed, or why the report of a pass could not be written.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    repository::with_scratch(CHECK, |root, scratch| {
+    repository::with_scratch_settled(CHECK, |root, scratch| {
         if self_test {
-            return self_test::run(scratch, output);
+            return self_test::run(scratch, output).map_err(Error::could_not_run(CHECK));
         }
         let mut files = BTreeMap::new();
-        scan(root, scratch, &mut files)?;
+        scan(root, scratch, &mut files).map_err(Error::could_not_run(CHECK))?;
         report(files, output)
     })
 }
@@ -63,22 +64,36 @@ fn staged(listing: &str) -> Result<BTreeMap<&str, &str>, Error> {
 }
 
 /// Only staged bytes determine counts and notes. Compare the working
-/// bytes directly, since Git can skip paths marked assume-unchanged.
+/// bytes directly, since Git can skip paths marked assume-unchanged. An
+/// empty index, or a staged blob git cannot give, verifies nothing; a
+/// working copy that cannot be read is listed after the violations.
 fn scan(root: &Path, scratch: &Path, files: &mut BTreeMap<String, usize>) -> Result<(), Error> {
     let listing = git_ls_files_text(root, &["--stage"], Path::new("*.rs"))?;
     let blobs = staged(&listing)?;
     if blobs.is_empty() {
-        return Err(Error::rule(CHECK, "no Rust files in the git index"));
+        return Err(Error::unverified(
+            CHECK,
+            &["no Rust files in the git index"],
+        ));
     }
     let sources = repository::read_blobs(root, scratch, &blobs, |path| {
-        Error::rule(CHECK, format!("{path}: cannot read staged blob"))
+        Error::unverified(CHECK, &[format!("{path}: cannot read staged blob")])
     })?;
     let mut violations = Vec::new();
+    let mut unread = Vec::new();
     for (path, source) in sources {
-        let file = repository::working_file(CHECK, root, &path)?;
-        let working = fs::read(&file).map_err(Error::path_io("read working copy", &file))?;
-        if working != source.as_bytes() {
-            violations.push(format!("{path}: working copy differs from staged blob"));
+        let working = repository::working_file(CHECK, root, &path)
+            .and_then(|file| fs::read(&file).map_err(Error::path_io("read working copy", &file)));
+        match working {
+            Ok(working) if working != source.as_bytes() => {
+                violations.push(format!("{path}: working copy differs from staged blob"));
+            }
+            Ok(_) => {}
+            Err(Error::Rules {
+                violations: refused,
+                ..
+            }) => violations.extend(refused),
+            Err(error) => unread.push(error.to_string()),
         }
         let lines = source.bytes().filter(|&byte| byte == b'\n').count();
         if let Err(reason) = check_note(&path, &source, lines) {
@@ -86,14 +101,7 @@ fn scan(root: &Path, scratch: &Path, files: &mut BTreeMap<String, usize>) -> Res
         }
         files.insert(path, lines);
     }
-    if violations.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::Rules {
-            check: CHECK,
-            violations,
-        })
-    }
+    Error::verdict(CHECK, &violations, &unread)
 }
 
 fn check_note(path: &str, source: &str, lines: usize) -> Result<(), String> {

@@ -150,6 +150,30 @@ impl Error {
         }
     }
 
+    /// What `check` verified when it found `violations` and could not read
+    /// `unread`: a violation is found even if another input was unread, so
+    /// the violations come first and what was unread follows them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Rules`] if there is a violation, or else
+    /// [`Error::Unverified`] if anything was unread.
+    fn verdict<V: fmt::Display, U: fmt::Display>(
+        check: &'static str,
+        violations: &[V],
+        unread: &[U],
+    ) -> Result<(), Self> {
+        if !violations.is_empty() {
+            let mut violations = finding_lines(violations);
+            violations.extend(finding_lines(unread));
+            return Err(Self::Rules { check, violations });
+        }
+        if !unread.is_empty() {
+            return Err(Self::unverified(check, unread));
+        }
+        Ok(())
+    }
+
     fn io(operation: &'static str) -> impl FnOnce(io::Error) -> Self {
         move |source| Self::Io { operation, source }
     }

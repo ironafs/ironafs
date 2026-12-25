@@ -301,19 +301,10 @@ fn scan(root: &Path) -> Result<Scan, Error> {
 fn check(root: &Path) -> Result<usize, Error> {
     let Scan {
         files,
-        mut violations,
+        violations,
         unread,
     } = scan(root)?;
-    if !violations.is_empty() {
-        violations.extend(unread);
-        return Err(Error::Rules {
-            check: CHECK,
-            violations,
-        });
-    }
-    if !unread.is_empty() {
-        return Err(Error::unverified(CHECK, &unread));
-    }
+    Error::verdict(CHECK, &violations, &unread)?;
     Ok(files)
 }
 

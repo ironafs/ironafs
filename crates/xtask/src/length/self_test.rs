@@ -96,46 +96,57 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     git(&root, &["init", "-q"])?;
     git(&root, &["add", "-f", "--", "other.txt"])?;
     let mut failures = Vec::new();
-    let mut probe = |case: &str, expected: &[(&str, usize)], violation: Option<&str>| {
-        let mut files = BTreeMap::new();
-        let found = refusals(CHECK, scan(&root, &scratch, &mut files))?;
-        let wanted: BTreeMap<_, _> = expected.iter().map(|&(p, n)| (p.to_owned(), n)).collect();
-        let reasons: Vec<_> = violation.into_iter().collect();
-        if files != wanted || found != reasons {
-            failures.push(format!(
-                "{case}: expected {wanted:?} and {reasons:?}, found {files:?} and {found:?}"
-            ));
-        } else {
-            match violation {
-                Some(reason) => writeln!(output, "caught: {case}: {reason}"),
-                None => writeln!(output, "passed: {case}"),
+    // A case that verifies nothing ends with its reasons, not violations.
+    let mut probe =
+        |case: &str, expected: &[(&str, usize)], violation: Option<&str>, verifies: bool| {
+            let mut files = BTreeMap::new();
+            let (verified, found) = match scan(&root, &scratch, &mut files) {
+                Err(Error::Unverified {
+                    check: CHECK,
+                    reasons,
+                }) => (false, reasons),
+                result => (true, refusals(CHECK, result)?),
+            };
+            let wanted: BTreeMap<_, _> = expected.iter().map(|&(p, n)| (p.to_owned(), n)).collect();
+            let reasons: Vec<_> = violation.into_iter().collect();
+            if files != wanted || found != reasons || verified != verifies {
+                failures.push(format!(
+                    "{case}: expected {wanted:?} and {reasons:?} (verified: {verifies}), found \
+                 {files:?} and {found:?} (verified: {verified})"
+                ));
+            } else {
+                match violation {
+                    Some(reason) => writeln!(output, "caught: {case}: {reason}"),
+                    None => writeln!(output, "passed: {case}"),
+                }
+                .map_err(Error::io("report check-length self-test"))?;
             }
-            .map_err(Error::io("report check-length self-test"))?;
-        }
-        Ok(())
-    };
+            Ok(())
+        };
     probe(
         "no tracked Rust files",
         &[],
         Some("no Rust files in the git index"),
+        false,
     )?;
 
     let test = root.join(TEST);
     for (case, text, lines, violation) in note_cases() {
         write_file(&test, &text)?;
         git(&root, &["add", "-f", "--", TEST])?;
-        probe(case, &[(TEST, lines)], violation)?;
+        probe(case, &[(TEST, lines)], violation, true)?;
     }
 
     write_file(&test, "fn a() {}\n")?;
     git(&root, &["add", "-f", "--", TEST])?;
     write_file(&root.join(FUZZ), &source("", 3001))?;
-    probe("untracked violation ignored", &[(TEST, 1)], None)?;
+    probe("untracked violation ignored", &[(TEST, 1)], None, true)?;
     git(&root, &["add", "-f", "--", FUZZ])?;
     probe(
         "staged fuzz file",
         &[(TEST, 1), (FUZZ, 3001)],
         Some("fuzz/fuzz_targets/sample.rs: 3001 lines, missing opening // Keep whole: <reason>"),
+        true,
     )?;
 
     // Git's stat cache cannot prove byte equality.
@@ -147,6 +158,7 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         "working copy differs",
         &[(TEST, 1), (FUZZ, 1)],
         Some("crates/sample/src/tests.rs: working copy differs from staged blob"),
+        true,
     )?;
 
     // Hash the working bytes without storing them. The index names a
@@ -158,6 +170,7 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         "unreadable staged blob",
         &[],
         Some("crates/sample/src/tests.rs: cannot read staged blob"),
+        false,
     )?;
 
     if !failures.is_empty() {
