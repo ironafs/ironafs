@@ -1947,26 +1947,17 @@ fn test_items_whose_end_is_not_established_keep_the_rest_in_linear_work() {
 }
 
 #[test]
-fn settle_verifies_nothing_on_an_empty_walk_alone() {
-    let empty = super::settle(vec![Violation::NothingScanned]).unwrap_err();
+fn a_workspace_with_no_source_verifies_nothing() {
+    let dir = crate::fixture::test_dir("seam-no-source").unwrap();
+    let mut workspace = census_fixture()
+        .load(&dir, super::CHECK, "no source")
+        .unwrap();
+    workspace.members.clear();
+    let error = super::run_workspace(&workspace, &mut Vec::new()).unwrap_err();
     assert!(
-        matches!(&empty, crate::Error::Unverified { reasons, .. }
+        matches!(&error, crate::Error::Unverified { reasons, .. }
             if *reasons == ["no source file was read"]),
-        "{empty:?}"
+        "{error:?}"
     );
-    assert_eq!(empty.exit_code(), 2);
-
-    let unreadable = Violation::Unreadable {
-        file: PathBuf::from("src/lib.rs"),
-        error: "line 1: unterminated block comment".to_owned(),
-    };
-    let shown = unreadable.to_string();
-    let found = super::settle(vec![Violation::NothingScanned, unreadable]).unwrap_err();
-    assert!(
-        matches!(&found, crate::Error::Rules { violations, .. }
-            if *violations == [shown.as_str(), "no source file was read"]),
-        "{found:?}"
-    );
-    assert_eq!(found.exit_code(), 1);
-    assert!(super::settle(Vec::new()).is_ok());
+    crate::fixture::remove_dir(&dir).unwrap();
 }

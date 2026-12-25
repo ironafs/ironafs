@@ -174,6 +174,24 @@ impl Error {
         Ok(())
     }
 
+    /// [`Error::verdict`] on `findings`, of which those that `unverified`
+    /// picks only say that an input was not read or run: they follow
+    /// `unread`, the reasons that came with no finding.
+    ///
+    /// # Errors
+    ///
+    /// As [`Error::verdict`].
+    fn settle<V: fmt::Display>(
+        check: &'static str,
+        findings: Vec<V>,
+        mut unread: Vec<String>,
+        unverified: impl FnMut(&V) -> bool,
+    ) -> Result<(), Self> {
+        let (more, violations): (Vec<_>, Vec<_>) = findings.into_iter().partition(unverified);
+        unread.extend(finding_lines(&more));
+        Self::verdict(check, &violations, &unread)
+    }
+
     fn io(operation: &'static str) -> impl FnOnce(io::Error) -> Self {
         move |source| Self::Io { operation, source }
     }

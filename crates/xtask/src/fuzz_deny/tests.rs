@@ -151,33 +151,3 @@ fn named_entries_scope_the_engine_licence_to_one_exact_crate() {
     );
     assert!(NAMED.iter().all(|named| !named.root.contains("NCSA")));
 }
-
-#[test]
-fn settle_verifies_nothing_on_an_unreadable_policy_alone() {
-    let unreadable = || Violation::Unreadable {
-        file: std::path::PathBuf::from("fuzz/deny.toml"),
-        error: "No such file or directory (os error 2)".to_owned(),
-    };
-    let error = super::settle(vec![unreadable()]).unwrap_err();
-    assert!(
-        matches!(&error, crate::Error::Unverified { reasons, .. }
-            if *reasons == [unreadable().to_string()]),
-        "{error:?}"
-    );
-    assert_eq!(error.exit_code(), 2);
-
-    let drift = Violation::Drift {
-        line: 1,
-        found: Some("a".to_owned()),
-        expected: Some("b".to_owned()),
-    };
-    let shown = drift.to_string();
-    let error = super::settle(vec![unreadable(), drift]).unwrap_err();
-    assert!(
-        matches!(&error, crate::Error::Rules { violations, .. }
-            if *violations == [shown.clone(), unreadable().to_string()]),
-        "{error:?}"
-    );
-    assert_eq!(error.exit_code(), 1);
-    assert!(super::settle(Vec::new()).is_ok());
-}

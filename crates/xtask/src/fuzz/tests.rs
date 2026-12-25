@@ -473,6 +473,9 @@ fn targets_refuses_a_key_with_an_escape() {
 
 #[test]
 fn settle_fails_on_a_violation_and_verifies_nothing_when_nothing_was_replayed() {
+    let settle = |violations, unread| {
+        crate::Error::settle(super::CHECK, violations, unread, super::replayed_nothing)
+    };
     let not_run = || Violation::NotExecuted {
         target: "t".to_owned(),
         seed: PathBuf::from("seeds/t/a"),
@@ -507,10 +510,10 @@ fn settle_fails_on_a_violation_and_verifies_nothing_when_nothing_was_replayed() 
         ),
     ] {
         let shown = format!("{violations:?} {unread:?}");
-        let error = super::settle(violations, unread).unwrap_err();
+        let error = settle(violations, unread).unwrap_err();
         assert_eq!(error.exit_code(), status, "{shown}: {error}");
     }
-    let found = super::settle(
+    let found = settle(
         vec![
             not_run(),
             Violation::Failed {
@@ -529,5 +532,5 @@ fn settle_fails_on_a_violation_and_verifies_nothing_when_nothing_was_replayed() 
                     && not_run.starts_with("t: the engine did not report running"))),
         "{found:?}"
     );
-    assert!(super::settle(Vec::new(), Vec::new()).is_ok());
+    assert!(settle(Vec::new(), Vec::new()).is_ok());
 }

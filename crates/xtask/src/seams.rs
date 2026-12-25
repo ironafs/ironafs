@@ -2127,19 +2127,6 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     run_workspace(&workspace, output)
 }
 
-/// The walk's verdict: every violation, after which comes that nothing was
-/// read, if so; with no violation, that alone verifies nothing.
-///
-/// # Errors
-///
-/// As [`Error::verdict`].
-fn settle(violations: Vec<Violation>) -> Result<(), Error> {
-    let (nothing, violations): (Vec<_>, Vec<_>) = violations
-        .into_iter()
-        .partition(|violation| matches!(violation, Violation::NothingScanned));
-    Error::verdict(CHECK, &violations, &nothing)
-}
-
 fn run_workspace(workspace: &Workspace, output: &mut impl Write) -> Result<(), Error> {
     let WorkspaceFiles {
         canonical_root,
@@ -2149,7 +2136,9 @@ fn run_workspace(workspace: &Workspace, output: &mut impl Write) -> Result<(), E
     } = workspace_files(workspace).map_err(Error::could_not_run(CHECK))?;
     violations.extend(renamed_dependencies(&workspace.members));
     violations.extend(check(&files, SAMPLING));
-    settle(violations)?;
+    Error::settle(CHECK, violations, Vec::new(), |violation| {
+        matches!(violation, Violation::NothingScanned)
+    })?;
     census::report(workspace, &canonical_root, &sources, output)
         .map_err(Error::could_not_run(CHECK))?;
     let pure = files.iter().filter(|file| file.pure).count();

@@ -637,7 +637,9 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         .map_err(Error::could_not_run(CHECK))?;
     let targets = match plan(&manifest) {
         Ok(targets) => targets,
-        Err(violation) => return settle(vec![violation], Vec::new()),
+        Err(violation) => {
+            return Error::settle(CHECK, vec![violation], Vec::new(), replayed_nothing);
+        }
     };
     let registry = read_registry(&workspace.root).map_err(Error::could_not_run(CHECK))?;
     // The lock file is used as committed: a stale one fails here, before
@@ -685,7 +687,8 @@ pub(crate) fn read_registry(root: &Path) -> Result<Registry, Error> {
 ///
 /// # Errors
 ///
-/// Returns the step's verdict, as [`settle`], or why it could not report.
+/// Returns the step's verdict, as [`Error::settle`] gives it, or why it
+/// could not report.
 fn replay_all(
     fuzz_dir: &Path,
     targets: &[String],
@@ -731,7 +734,7 @@ fn replay_all(
             Err(error) => unread.push(format!("{target}: {error}")),
         }
     }
-    settle(violations, unread)?;
+    Error::settle(CHECK, violations, unread, replayed_nothing)?;
     writeln!(
         output,
         "{CHECK}: {replayed} seeds of {} targets ran clean",
@@ -740,23 +743,8 @@ fn replay_all(
     .map_err(Error::io("report fuzz"))
 }
 
-/// The step's verdict on `violations` and on the targets it could not
-/// list or replay (`unread`). A violation fails it even if another target
-/// was not replayed; with none, an unread target, or a finding that only
-/// says nothing was replayed (no target, no seed, a seed the engine did
-/// not report running), verifies nothing.
-///
-/// # Errors
-///
-/// As [`Error::verdict`].
-fn settle(violations: Vec<Violation>, mut unread: Vec<String>) -> Result<(), Error> {
-    let (nothing, violations): (Vec<_>, Vec<_>) =
-        violations.into_iter().partition(replayed_nothing);
-    unread.extend(nothing.iter().map(ToString::to_string));
-    Error::verdict(CHECK, &violations, &unread)
-}
-
-/// Whether `violation` only says that nothing was replayed.
+/// Whether `violation` only says that nothing was replayed: no target, no
+/// seed, or a seed the engine did not report running.
 fn replayed_nothing(violation: &Violation) -> bool {
     matches!(
         violation,

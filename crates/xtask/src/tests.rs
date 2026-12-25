@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::Error::{self, Rules, SelfTest, Unverified};
 use super::refusals;
-use crate::fixture::{git, remove_dir, rerun_test, test_dir, write_file};
+use crate::fixture::{Fixture, git, remove_dir, rerun_test, test_dir, write_file};
 use crate::fuzz::REPOSITORY_ENV;
 
 #[test]
@@ -323,5 +323,46 @@ fn run_each_check_outside_a_repository_and_a_workspace_verifies_nothing() {
             ),
         );
     }
+    remove_dir(&dir).unwrap();
+}
+
+/// Each command starts in a workspace whose metadata cargo reads, so what
+/// stops it comes later.
+#[test]
+fn run_in_a_workspace_tells_a_violation_from_an_input_it_cannot_read() {
+    if dispatched() {
+        return;
+    }
+    let dir = test_dir("run-checks-in-workspace").unwrap();
+    let mut fixture = Fixture::default();
+    fixture.add_crate("ironafs-os", &[]);
+    // Loaded once here, which writes the lock file the commands need.
+    let workspace = fixture.load(&dir, "check-example", "loads").unwrap();
+    let root = workspace.root.as_path();
+    write_file(&root.join(".git"), "gitdir: missing\n").unwrap();
+    let expect = |arguments: &[&str], status, says: &str| {
+        expect_exit(
+            "tests::run_in_a_workspace_tells_a_violation_from_an_input_it_cannot_read",
+            root,
+            arguments,
+            status,
+            says,
+        );
+    };
+    expect(&["fuzz"], 2, "read fuzz manifest at ");
+    expect(&["check-fuzz-deny"], 2, "fuzz/deny.toml: cannot read: ");
+    expect(
+        &["check-fuzz-manifest"],
+        2,
+        "fuzz/decoders.tsv: cannot read: ",
+    );
+    // The registry has no row for the member, and git cannot list the
+    // decoder's source.
+    write_file(
+        &root.join("fuzz/decoders.tsv"),
+        "decoder\tironafs-os\tcrates/ironafs-os/src/lib.rs\tparse\tironafs-os_parse\n",
+    )
+    .unwrap();
+    expect(&["check-fuzz-manifest"], 1, "\n  git ls-files failed with ");
     remove_dir(&dir).unwrap();
 }

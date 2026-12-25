@@ -433,11 +433,12 @@ fn plain(path: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// Returns an error if git cannot run or a seed's size cannot be read.
+/// Returns why git could not run or a seed's size could not be read, with
+/// the violations found before that.
 pub(crate) fn check(
     root: &Path,
     members: &[String],
-) -> Result<Result<Census, Vec<Violation>>, Error> {
+) -> Result<Result<Census, Vec<Violation>>, (Vec<Violation>, String)> {
     let mut violations = Vec::new();
     let Some(text) = read(root, registry::FILE, &mut violations) else {
         return Ok(Err(violations));
@@ -449,12 +450,16 @@ pub(crate) fn check(
         }
     };
     check_crates(&registry, members, &mut violations);
-    check_decoders(root, &registry, &mut violations)?;
-    check_sites(root, &registry, &mut violations)?;
     check_pairs(&registry, &mut violations);
     let fuzz_dir = root.join(FUZZ_DIR);
-    check_bins(root, &fuzz_dir, &registry, &mut violations)?;
-    let targets = check_seeds(&fuzz_dir, &registry, &mut violations)?;
+    let targets = match check_decoders(root, &registry, &mut violations)
+        .and_then(|()| check_sites(root, &registry, &mut violations))
+        .and_then(|()| check_bins(root, &fuzz_dir, &registry, &mut violations))
+        .and_then(|()| check_seeds(&fuzz_dir, &registry, &mut violations))
+    {
+        Ok(targets) => targets,
+        Err(error) => return Err((violations, error.to_string())),
+    };
     if !violations.is_empty() {
         return Ok(Err(violations));
     }
@@ -878,23 +883,16 @@ pub(crate) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         .iter()
         .map(|member| member.name.clone())
         .collect();
-    match check(&workspace.root, &members).map_err(Error::could_not_run(CHECK))? {
-        Ok(census) => census
-            .write(output)
-            .map_err(Error::io("report check-fuzz-manifest")),
-        Err(violations) => settle(violations),
-    }
-}
-
-/// The check's verdict: every violation, after which come the files it
-/// could not read; with no violation, an unread file verifies nothing.
-///
-/// # Errors
-///
-/// As [`Error::verdict`].
-fn settle(violations: Vec<Violation>) -> Result<(), Error> {
-    let (unread, violations): (Vec<_>, Vec<_>) = violations
-        .into_iter()
-        .partition(|violation| matches!(violation, Violation::Unreadable { .. }));
-    Error::verdict(CHECK, &violations, &unread)
+    let (found, unread) = match check(&workspace.root, &members) {
+        Ok(Ok(census)) => {
+            return census
+                .write(output)
+                .map_err(Error::io("report check-fuzz-manifest"));
+        }
+        Ok(Err(found)) => (found, Vec::new()),
+        Err((found, error)) => (found, vec![error]),
+    };
+    Error::settle(CHECK, found, unread, |violation| {
+        matches!(violation, Violation::Unreadable { .. })
+    })
 }

@@ -1032,7 +1032,7 @@ fn judge(
         change(dir)?;
     }
     let members: Vec<String> = members.iter().map(|member| (*member).to_owned()).collect();
-    check(dir, &members)
+    check(dir, &members).map_err(|(_, error)| Error::unverified(CHECK, &[error]))
 }
 
 /// Runs the self-test, its planted repositories under `target_dir`.
