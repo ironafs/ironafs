@@ -624,16 +624,14 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// An approved base workflow: `source` without the two retries checks.
+/// An approved base workflow: `source` without the reuse-report self-test.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
     replace(
-        "approved base without the retries checks",
+        "approved base without the reuse-report self-test",
         source,
         concat!(
-            "      - name: Check that no test is retried\n",
-            "        run: cargo --locked xtask check-retries\n",
-            "      - name: Prove the retries check catches planted retries\n",
-            "        run: cargo --locked xtask check-retries --self-test\n",
+            "      - name: Prove the reuse report catches planted cases and historical pairs\n",
+            "        run: cargo --locked xtask reuse-report --self-test\n",
         ),
         "",
     )
@@ -652,12 +650,12 @@ fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(
     for (contents, positive, refusal) in [
         (
             base.as_str(),
-            "approved PR base without the retries checks",
+            "approved PR base without the reuse-report self-test",
             "approved PR base as a candidate",
         ),
         (
             base_without_ci_ok,
-            "approved PR base without the retries checks or ci-ok",
+            "approved PR base without the reuse-report self-test or ci-ok",
             "approved PR base without ci-ok as a candidate",
         ),
     ] {
