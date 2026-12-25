@@ -524,8 +524,7 @@ fn module_paths_follow_the_crate_s_file_layout() {
 }
 
 fn recorded_code(id: &str) -> super::Code {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = std::fs::read_to_string(root.join("crates/ironafs-os/sites.json")).unwrap();
+    let text = crate::fixture::repository_file("crates/ironafs-os/sites.json");
     super::super::inventory::parse(&text)
         .unwrap()
         .rows

@@ -7,13 +7,9 @@
 use std::path::Path;
 
 use super::{AdrRow, BlockKind, Inventory, Status, adr_rows, parse, problems, split_cells};
+use crate::fixture::{replace_once, repository_file};
 use crate::os::{self, Violation};
 use crate::{Error, fixture};
-
-fn repository_file(path: &str) -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    std::fs::read_to_string(root.join(path)).unwrap()
-}
 
 fn inventory_text() -> String {
     repository_file("crates/ironafs-os/sites.json")
@@ -444,12 +440,6 @@ fn table_body(adr: &str) -> &str {
     let (body, _) = table.split_once("\n\n").unwrap();
     assert_ne!(body, "");
     body
-}
-
-#[track_caller]
-pub(in crate::os) fn replace_once(text: &str, from: &str, to: &str) -> String {
-    let _ = split_unique(text, from);
-    os::tests::planted(text, from, to)
 }
 
 /// The one-based line where a unique marker starts, even if it spans lines.
