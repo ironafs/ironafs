@@ -1505,6 +1505,7 @@ unshare --net -- cargo test -p ironafs-os --lib --locked -- \
 |---|---|---|
 | Q5 | `q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind` | none |
 | Q7, Q9 | `q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case` | `IRONAFS_MEASURE_ROUNDS=1000`; `IRONAFS_MEASURE_CHURN` unset, for both modes; `IRONAFS_MEASURE_RECEIVE_BUFFER`, see below |
+| Q7, the stall | `q7_whether_a_drained_socket_is_told_of_changes_again_after_an_overflow` | `IRONAFS_MEASURE_SECONDS=60` |
 | Q8 | `q8_every_report_is_explained_by_its_receive_over_overflows_and_churn` | `IRONAFS_MEASURE_SECONDS=3600` |
 | Q10 | `q10_what_a_notification_of_another_process_s_change_carries` | none |
 
@@ -1515,6 +1516,19 @@ show that file in a network namespace of its own. There, set
 `IRONAFS_MEASURE_RECEIVE_BUFFER` to what the file holds outside, read
 before `unshare`; without either the test fails before it measures. Only
 the measurement reads the file, never the monitor.
+
+**A stall of the notify socket.** Under churn a round waits for the churn
+to fill the queue. If the queue stands still for a second, the test asks
+a second notify socket. If that one is told of no change either, the churn
+has stopped, and the test fails with the state of its process. Otherwise
+the test prints one line `measure q7-refill-stall`: what a wait reported,
+what one receive returned, and whether the queue then moved. An overflow
+that receive returned counts as one before the send. A socket still silent
+is replaced by the second one, as the monitor replaces its own after every
+overflow. The round's preparation still ends after 10 seconds. The stall's
+own test overflows and drains the socket again and again under churn, and
+prints one line `measure q7-stall`: how often the queue filled again with
+no receive, and what each stall showed.
 
 Times are from the awake clock; "max"
 is the longest of all rounds. EXECUTED 2026-11-24 unless marked pending.
@@ -1573,9 +1587,22 @@ bind succeeds, the link, address, route and rule changes are each seen,
 the no-op is acknowledged and nexthop objects are present, which settles
 Q5 there. Ubuntu 24.04 on Arm64, and 26.04: pending.
 
-**Q7. The deadline durations.** On `6.8.0-147-generic` nothing was
-measured: the run of 2026-12-24 at `4a6c1798` stopped at the receive
-buffer's size, which its namespace did not show (above). At the caps' worst case (1,024 links
+**Q7. The deadline durations.** On `6.8.0-147-generic` (x86-64, EXECUTED
+2026-12-24 at `3badc252`, receive buffer 212,992 bytes), without churn, no
+round of 1,000 failed and none overflowed:
+
+| Churn | Round trip | Failed | p50 | p99 | Max |
+|---|---|---|---|---|---|
+| none | link dump | 0 | 3.58 ms | 5.30 ms | 5.80 ms |
+| none | address dump | 0 | 1.18 ms | 1.55 ms | 1.90 ms |
+| none | barrier | 0 | 0.54 ms | 0.71 ms | 0.83 ms |
+
+Each is under a tenth of its deadline. Under churn that run gave no result:
+in the preparation of barrier round 123 the notify socket's queue was
+empty when the 10 seconds for filling it ended, and the test failed. Why is
+open: the stall's test is to tell, and both run again.
+
+At the caps' worst case (1,024 links
 and 4,096 addresses, counted in each dump), 1,000 rounds of each, on
 `7.1.4-200.fc44.aarch64` (the hosted runners: pending). The barrier's backlog: 24 address additions
 and removals before each no-op, queuing 161,280 of the receive buffer's
