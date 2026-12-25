@@ -14,11 +14,11 @@
 //! Each is an ignored test, run as root in a network namespace of its own
 //! (`unshare --net`), one at a time, with `--nocapture`: it prints one
 //! summary line per result, with key=value fields. Q7 also prints one line
-//! per barrier attempt, and one per stall of the notify socket's queue,
-//! which a test of its own tries to provoke. The tests fail only when the
-//! measurement could not be made. Counts and durations come from
+//! per barrier attempt. A test of its own looks whether a drained socket is
+//! told of changes again after an overflow. The tests fail only when the
+//! measurement could not be made, which includes a churn that ended. Counts and durations come from
 //! `IRONAFS_MEASURE_ROUNDS` (Q7 and Q9; 1–1,000, default 1,000) and
-//! `IRONAFS_MEASURE_SECONDS` (1–4,800; Q8, default 3,600, and Q7's stall,
+//! `IRONAFS_MEASURE_SECONDS` (1–4,800; Q8, default 3,600, and the drained socket,
 //! default 60). Q7 and Q9 run both churn modes by default.
 //! `IRONAFS_MEASURE_CHURN` selects only `none` or `routes`. Q7 takes the
 //! size of a new socket's receive buffer from
@@ -29,7 +29,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{Read as _, Write as _};
 use std::os::fd::AsRawFd;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,8 +67,8 @@ const PREP_DRAIN_LIMIT_NS: u64 = 100_000_000;
 /// The awake time allowed to refill the notify queue after draining it.
 const PREP_REFILL_LIMIT_NS: u64 = 10_000_000_000;
 
-/// How long an unread notify queue may stay as it is, while another process
-/// changes routes all the time, before it is a stall to be explained.
+/// How long an unread notify queue may stay as it is under churn: far longer
+/// than the pause between two of the churn's processes.
 const STALL_LIMIT: Duration = Duration::from_secs(1);
 
 /// The receive buffer, as the monitor's (spec 5.5, point 1).
@@ -216,144 +216,225 @@ fn worst_case() {
     batch(&lines);
 }
 
-/// A process that adds and removes routes in a loop until it is dropped:
-/// the route churn of Q7 to Q9.
+/// The passes over its lines one process of the churn makes. An `ip` that
+/// reads lines without end grows without end, so each is given an end.
+const CHURN_PASSES: usize = 10;
+
+/// The most memory a process of the churn may have used, in KiB.
+const CHURN_MEMORY_LIMIT: u64 = 512 * 1024;
+
+/// Processes that add and remove routes, one after another until this is
+/// dropped: the route churn of Q7 to Q9. No route changes while one process
+/// ends and the next starts.
 struct Churn {
     stop: Arc<AtomicBool>,
-    writer: Option<thread::JoinHandle<()>>,
-    reader: Option<thread::JoinHandle<()>>,
-    complaints: Arc<Mutex<Complaints>>,
-    child: Child,
+    driver: Option<thread::JoinHandle<()>>,
+    shared: Arc<Mutex<ChurnState>>,
 }
 
-/// What the churn's process wrote to its standard error: how many lines,
-/// and the last.
 #[derive(Default)]
-struct Complaints {
-    lines: u64,
-    last: String,
+struct ChurnState {
+    child: Option<Child>,
+    processes: u64,
+    /// The most memory a process had used once its lines were written, in
+    /// KiB.
+    memory: u64,
+    /// The longest time from the last line written to one process to the
+    /// start of the next, in nanoseconds.
+    pause: u64,
+    /// Why the churn ended by itself.
+    ended: Option<String>,
 }
 
 impl Churn {
     fn start() -> Self {
-        Self::of(Command::new("ip").args(["-force", "-batch", "-"]))
+        Self::of("ip", &["-batch", "-"], CHURN_MEMORY_LIMIT)
     }
 
-    /// The churn whose lines `command` reads.
-    fn of(command: &mut Command) -> Self {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let errors = BufReader::new(child.stderr.take().unwrap());
-        let complaints = Arc::new(Mutex::new(Complaints::default()));
-        let heard = Arc::clone(&complaints);
-        // Read all the time, so that a full pipe never blocks the process.
-        let reader = thread::spawn(move || {
-            for line in errors.split(b'\n').map_while(Result::ok) {
-                let mut heard = heard.lock().unwrap();
-                heard.lines += 1;
-                heard.last = String::from_utf8_lossy(&line).into_owned();
-            }
-        });
-        let mut input = child.stdin.take().unwrap();
+    /// The churn whose lines go to processes of `program`, none of which may
+    /// fail or use more memory than `limit`.
+    fn of(program: &'static str, arguments: &'static [&'static str], limit: u64) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let stopping = Arc::clone(&stop);
-        let writer = thread::spawn(move || {
+        let shared = Arc::new(Mutex::new(ChurnState::default()));
+        let (stopping, state) = (Arc::clone(&stop), Arc::clone(&shared));
+        let driver = thread::spawn(move || {
             let mut lines = String::new();
-            for index in 0..2000 {
-                writeln!(
-                    lines,
-                    "route add 198.18.{}.{}/32 dev lo",
-                    index / 250,
-                    index % 250
-                )
-                .unwrap();
+            for action in ["add", "del"] {
+                for index in 0..2000 {
+                    writeln!(
+                        lines,
+                        "route {action} 198.18.{}.{}/32 dev lo",
+                        index / 250,
+                        index % 250
+                    )
+                    .unwrap();
+                }
             }
-            for index in 0..2000 {
-                writeln!(
-                    lines,
-                    "route del 198.18.{}.{}/32 dev lo",
-                    index / 250,
-                    index % 250
-                )
-                .unwrap();
-            }
+            let mut written = None;
             while !stopping.load(Ordering::Relaxed) {
-                if input.write_all(lines.as_bytes()).is_err() {
+                let ended = churn_process(
+                    Command::new(program).args(arguments),
+                    &lines,
+                    &stopping,
+                    &state,
+                    &mut written,
+                    limit,
+                );
+                if let Err(reason) = ended {
+                    state.lock().unwrap().ended = Some(reason);
                     return;
                 }
             }
         });
         Self {
             stop,
-            writer: Some(writer),
-            reader: Some(reader),
-            complaints,
-            child,
+            driver: Some(driver),
+            shared,
         }
     }
 
-    /// Whether the process still runs, or its exit status, and what it wrote
-    /// to its standard error.
-    fn state(&mut self) -> String {
-        let state = match self.child.try_wait().unwrap() {
-            None => "running".to_owned(),
-            Some(status) => {
-                // All it wrote is read once its end of the pipe is closed.
-                if let Some(reader) = self.reader.take() {
-                    reader.join().unwrap();
-                }
-                format!("ended ({status})")
-            }
-        };
-        let complaints = self.complaints.lock().unwrap();
+    /// Why the churn ended by itself, if it did.
+    fn ended(&self) -> Option<String> {
+        self.shared.lock().unwrap().ended.clone()
+    }
+
+    /// The churn must still run: what was measured under one that ended was
+    /// not measured under churn.
+    fn check(&self) {
+        if let Some(reason) = self.ended() {
+            panic!("the churn ended: {reason}");
+        }
+    }
+
+    /// What its processes were, for a summary line.
+    fn report(&self) -> String {
+        let state = self.shared.lock().unwrap();
         format!(
-            "{state}, {} lines on its standard error, the last {:?}",
-            complaints.lines, complaints.last
+            "churn_processes={} churn_memory_max_kib={} churn_pause_max_ns={}",
+            state.processes, state.memory, state.pause
         )
     }
+}
+
+/// One process of the churn, from its start to its end: the reason if the
+/// churn ends with it. `written` is when the last line was written to the
+/// process before it, and then to this one.
+fn churn_process(
+    command: &mut Command,
+    lines: &str,
+    stopping: &AtomicBool,
+    state: &Mutex<ChurnState>,
+    written: &mut Option<u64>,
+    limit: u64,
+) -> Result<(), String> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut input = child.stdin.take().unwrap();
+    let mut errors = child.stderr.take().unwrap();
+    {
+        let mut state = state.lock().unwrap();
+        state.child = Some(child);
+        state.processes += 1;
+        if let Some(written) = *written {
+            state.pause = state.pause.max(now() - written);
+        }
+    }
+    for _ in 0..CHURN_PASSES {
+        // A process that ended early says why by its status.
+        if stopping.load(Ordering::Relaxed) || input.write_all(lines.as_bytes()).is_err() {
+            break;
+        }
+    }
+    // Still there, since its input is open; `None` if it ended early.
+    let memory = memory_used(pid).unwrap_or(0);
+    *written = Some(now());
+    drop(input);
+    let status = loop {
+        let mut state = state.lock().unwrap();
+        state.memory = state.memory.max(memory);
+        if let Some(status) = state.child.as_mut().unwrap().try_wait().unwrap() {
+            break status;
+        }
+        drop(state);
+        thread::sleep(Duration::from_millis(1));
+    };
+    // The first error ends an `ip -batch`, so this is short.
+    let mut said = String::new();
+    errors.read_to_string(&mut said).unwrap();
+    if !status.success() {
+        return Err(format!("{status}, saying {said:?}"));
+    }
+    if memory > limit {
+        return Err(format!("a process used {memory} KiB, more than {limit}"));
+    }
+    Ok(())
+}
+
+/// The most memory process `pid` has used, in KiB (`VmHWM`, proc(5)).
+fn memory_used(pid: u32) -> Option<u64> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?;
+    line.trim().strip_suffix("kB")?.trim().parse().ok()
 }
 
 impl Drop for Churn {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // A process that no longer reads would hold the writer, and a
-        // failed measurement with it.
-        if thread::panicking() {
-            let _ = self.child.kill();
+        let Some(driver) = self.driver.take() else {
+            return;
+        };
+        // The process reads what it was given, to leave no route behind; one
+        // that does not end is killed.
+        let started = now();
+        while !driver.is_finished() && u128::from(now() - started) < PATIENCE.as_nanos() {
+            thread::sleep(Duration::from_millis(1));
         }
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.join();
+        if !driver.is_finished()
+            && let Ok(mut state) = self.shared.lock()
+            && let Some(child) = state.child.as_mut()
+        {
+            let _ = child.kill();
         }
-        let _ = self.child.wait();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+        let _ = driver.join();
+    }
+}
+
+/// Waits until `churn` ends by itself: why.
+fn churn_end(churn: &Churn) -> String {
+    let started = now();
+    loop {
+        if let Some(reason) = churn.ended() {
+            return reason;
         }
+        assert!(u128::from(now() - started) < PATIENCE.as_nanos());
+        thread::sleep(Duration::from_millis(1));
     }
 }
 
 #[test]
-fn a_churn_tells_whether_it_runs_and_how_it_ended() {
-    let mut reading = Churn::of(Command::new("sh").args(["-c", "exec cat"]));
-    assert_eq!(
-        reading.state(),
-        "running, 0 lines on its standard error, the last \"\""
-    );
-    drop(reading);
-    let mut ended =
-        Churn::of(Command::new("sh").args(["-c", "echo one >&2; echo two >&2; exit 3"]));
+fn a_churn_goes_on_from_process_to_process_and_tells_how_it_ended() {
+    let churn = Churn::of("sh", &["-c", "exec cat"], CHURN_MEMORY_LIMIT);
     let started = now();
-    while ended.child.try_wait().unwrap().is_none() {
+    while churn.shared.lock().unwrap().processes < 3 {
+        churn.check();
         assert!(u128::from(now() - started) < PATIENCE.as_nanos());
         thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(
-        ended.state(),
-        "ended (exit status: 3), 2 lines on its standard error, the last \"two\""
-    );
+    churn.check();
+    assert!(churn.shared.lock().unwrap().memory > 0);
+    drop(churn);
+    let failed = Churn::of("sh", &["-c", "echo no >&2; exit 3"], CHURN_MEMORY_LIMIT);
+    assert_eq!(churn_end(&failed), "exit status: 3, saying \"no\\n\"");
+    let grown = Churn::of("sh", &["-c", "exec cat"], 1);
+    let reason = churn_end(&grown);
+    assert!(reason.ends_with("KiB, more than 1"), "{reason}");
 }
 
 /// The bytes queued on the socket whose descriptor is `descriptor`
@@ -391,100 +472,6 @@ fn queue_change(socket: &RouteSocket, from: u64, limit: Duration) -> Option<u64>
         }
     }
     None
-}
-
-/// The name of what a wait reported on the route socket.
-fn wait_name(waited: &Result<Waited, RouteError>) -> String {
-    match waited {
-        Ok(Waited::Ready(ready)) => [
-            (ready.readable, "readable"),
-            (ready.error, "error"),
-            (ready.hangup, "hangup"),
-        ]
-        .into_iter()
-        .filter_map(|(reported, name)| reported.then_some(name))
-        .collect::<Vec<_>>()
-        .join("+"),
-        Ok(Waited::TimedOut) => "timed_out".to_owned(),
-        Ok(Waited::Interrupted) => "interrupted".to_owned(),
-        Err(_) => "failed".to_owned(),
-    }
-}
-
-/// The name of a receive's outcome.
-const fn receive_name(received: &Result<Receipt, RouteError>) -> &'static str {
-    match received {
-        Ok(Receipt::Datagram(_)) => "datagram",
-        Ok(Receipt::NothingQueued) => "nothing",
-        Ok(Receipt::Interrupted) => "interrupted",
-        Err(RouteError::Overflow(_)) => "overflow",
-        Err(_) => "failed",
-    }
-}
-
-/// A notify socket whose unread queue stood still for [`STALL_LIMIT`] under
-/// churn, while a second notify socket was told of changes.
-struct Stall {
-    /// The queue's size.
-    fill: u64,
-    /// What a wait reported, before anything was received.
-    waited: String,
-    /// Whether the queue still stood there once the second socket had been
-    /// told of a change; if not, the churn had only paused.
-    silent: bool,
-    /// What the one receive made then returned.
-    received: &'static str,
-    /// Whether the queue moved again after that receive.
-    resumed: bool,
-}
-
-impl Stall {
-    /// Looks at `socket`, whose queue stands at `fill`. A socket that stays
-    /// silent after one receive is replaced by the second one, as the
-    /// monitor replaces its own after every overflow.
-    ///
-    /// Panics with the churn's state if the second socket is told of
-    /// nothing either: then the churn, not the socket, has stopped.
-    fn look(
-        socket: &mut RouteSocket,
-        wake: &Wake,
-        buffer: &mut [u8],
-        churn: &mut Churn,
-        fill: u64,
-    ) -> Self {
-        let waited = wait_name(&socket.wait(wake, Duration::from_millis(1)));
-        let second = RouteSocket::notify().unwrap();
-        assert!(
-            queue(&second) > 0 || queue_change(&second, 0, STALL_LIMIT).is_some(),
-            "the queue stands at {fill} bytes and a second socket is told of no change: \
-             the churn is {}",
-            churn.state()
-        );
-        let silent = queue(socket) == fill;
-        let received = receive_name(&socket.receive(buffer));
-        let left = queue(socket);
-        let resumed = queue_change(socket, left, STALL_LIMIT).is_some();
-        if !resumed {
-            *socket = second;
-        }
-        Self {
-            fill,
-            waited,
-            silent,
-            received,
-            resumed,
-        }
-    }
-}
-
-impl std::fmt::Display for Stall {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "fill:{},wait:{},silent:{},receive:{},resumed:{}",
-            self.fill, self.waited, self.silent, self.received, self.resumed
-        )
-    }
 }
 
 /// The notify socket's receive buffer: the size the kernel gives a new
@@ -770,56 +757,52 @@ fn drain_before_barrier(socket: &RouteSocket, buffer: &mut [u8], sequence: u32) 
     }
 }
 
-/// Refill the drained queue: the size observed at or above the target, and
-/// the overflows that stalls on the way showed.
+/// Refill the drained queue and return the size observed at or above the target.
 fn refill_before_barrier(
-    socket: &mut RouteSocket,
-    wake: &Wake,
-    buffer: &mut [u8],
-    mut churn: Option<&mut Churn>,
+    socket: &RouteSocket,
+    churn: Option<&Churn>,
     target: u64,
     sequence: u32,
-) -> (u64, u64) {
+) -> u64 {
     let waiting = now();
-    let mut overflows = 0;
     let mut fill = queue(socket);
     while fill < target {
         assert!(
             now() - waiting < PREP_REFILL_LIMIT_NS,
             "barrier sequence={sequence} preparation refill exhausted, fill={fill}, target={target}"
         );
-        if let Some(churn) = churn.as_deref_mut() {
-            if let Some(size) = queue_change(socket, fill, STALL_LIMIT) {
-                fill = size;
-                continue;
-            }
-            let stall = Stall::look(socket, wake, buffer, churn, fill);
-            // Printed at once: a later failure must not lose it.
-            println!("measure q7-refill-stall sequence={sequence} {stall}");
-            overflows += u64::from(stall.received == "overflow");
+        if let Some(churn) = churn {
+            let Some(size) = queue_change(socket, fill, STALL_LIMIT) else {
+                churn.check();
+                panic!(
+                    "barrier sequence={sequence}: the queue stands at {fill} bytes and the \
+                     churn runs: {}",
+                    churn.report()
+                );
+            };
+            fill = size;
         } else {
             batch(
                 "address add 2001:db8:ff::1/128 dev lo\n\
                  address del 2001:db8:ff::1/128 dev lo\n",
             );
+            fill = queue(socket);
         }
-        fill = queue(socket);
     }
-    (fill, overflows)
+    fill
 }
 
 /// One barrier round after verifying the notify queue's prepared backlog.
 fn barrier_round(
-    socket: &mut RouteSocket,
+    socket: &RouteSocket,
     wake: &Wake,
     buffer: &mut [u8],
-    churn: Option<&mut Churn>,
+    churn: Option<&Churn>,
     target: u64,
     sequence: u32,
 ) -> BarrierRound {
-    let drained = drain_before_barrier(socket, buffer, sequence);
-    let (fill, stalled) = refill_before_barrier(socket, wake, buffer, churn, target, sequence);
-    let pre_send_overflows = drained + stalled;
+    let pre_send_overflows = drain_before_barrier(socket, buffer, sequence);
+    let fill = refill_before_barrier(socket, churn, target, sequence);
     let started = now();
     let sent = socket.send(&request(NLMSG_NOOP, NLM_F_REQUEST | NLM_F_ACK, sequence));
     let send_time = now() - started;
@@ -865,7 +848,7 @@ fn q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case() {
     worst_case();
     let kernel = kernel();
     let request_socket = RouteSocket::request().unwrap();
-    let mut notify = RouteSocket::notify().unwrap();
+    let notify = RouteSocket::notify().unwrap();
     let wake = Wake::new().unwrap();
     let mut buffer = vec![0_u8; BUFFER];
 
@@ -885,7 +868,7 @@ fn q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case() {
         } else {
             1
         };
-        let mut active_churn = churn.then(Churn::start);
+        let active_churn = churn.then(Churn::start);
         let label = if churn { "routes" } else { "none" };
         let mut dump_summaries = String::new();
         for (name, kind) in [("links", RTM_GETLINK), ("addresses", RTM_GETADDR)] {
@@ -919,16 +902,22 @@ fn q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case() {
             records.push((
                 sequence,
                 barrier_round(
-                    &mut notify,
+                    &notify,
                     &wake,
                     &mut buffer,
-                    active_churn.as_mut(),
+                    active_churn.as_ref(),
                     target,
                     sequence,
                 ),
             ));
         }
-        drop(active_churn);
+        if let Some(churn) = active_churn {
+            churn.check();
+            println!(
+                "measure q7 kernel={kernel} churn={label} {}",
+                churn.report()
+            );
+        }
         print!("{dump_summaries}");
 
         report_barriers(&kernel, label, records);
@@ -989,32 +978,32 @@ fn report_barriers(kernel: &str, label: &str, records: Vec<(u32, BarrierRound)>)
 }
 
 #[test]
-#[ignore = "a measurement (spec Q7's stall): as root in a network namespace of its own, with iproute2"]
-fn q7_whether_a_drained_socket_is_told_of_changes_again_after_an_overflow() {
-    /// Enough stalls to describe; each costs seconds.
-    const STALLS: usize = 5;
+#[ignore = "a measurement (spec 13.1): as root in a network namespace of its own, with iproute2"]
+fn a_drained_socket_is_told_of_changes_again_after_an_overflow() {
     let seconds = setting("IRONAFS_MEASURE_SECONDS", 60, 4800);
     ip("link set lo up");
-    let mut socket = RouteSocket::notify().unwrap();
+    let socket = RouteSocket::notify().unwrap();
     let wake = Wake::new().unwrap();
     let mut buffer = vec![0_u8; BUFFER];
-    let mut churn = Churn::start();
+    let churn = Churn::start();
     let started = now();
     let (mut rounds, mut overflowed, mut resumed) = (0_u32, 0_u32, 0_u32);
     let mut least_unread = None;
     let mut after_overflow = false;
-    let mut stalls = Vec::new();
-    while now() - started < seconds * 1_000_000_000 && stalls.len() < STALLS {
+    let mut silent = "none".to_owned();
+    while now() - started < seconds * 1_000_000_000 {
         // The queue was drained: does it fill again with no receive?
         let left = queue(&socket);
         let Some(mut fill) = queue_change(&socket, left, STALL_LIMIT) else {
-            let stall = Stall::look(&mut socket, &wake, &mut buffer, &mut churn, left);
-            stalls.push(format!("after_overflow:{after_overflow},{stall}"));
-            after_overflow = false;
-            continue;
+            churn.check();
+            // What the monitor would see of it: a wait, then a receive.
+            let waited = socket.wait(&wake, Duration::from_millis(1));
+            let received = socket.receive(&mut buffer);
+            silent = format!("after_overflow={after_overflow},{waited:?},{received:?}");
+            break;
         };
         resumed += u32::from(after_overflow);
-        // Left unread until it takes no more.
+        // Left unread until it takes no more, or the churn pauses.
         while let Some(size) = queue_change(&socket, fill, Duration::from_millis(10)) {
             fill = size;
         }
@@ -1025,17 +1014,13 @@ fn q7_whether_a_drained_socket_is_told_of_changes_again_after_an_overflow() {
             least_unread = Some(least_unread.map_or(fill, |least: u64| least.min(fill)));
         }
     }
+    churn.check();
     println!(
         "measure q7-stall kernel={} rounds={rounds} overflowed={overflowed} \
-         least_unread_at_overflow={} resumed_without_receive={resumed} stalled={} stalls={}",
+         least_unread_at_overflow={} resumed_without_receive={resumed} silent={silent} {}",
         kernel(),
         least_unread.unwrap_or(0),
-        stalls.len(),
-        if stalls.is_empty() {
-            "none".to_owned()
-        } else {
-            stalls.join(";")
-        }
+        churn.report()
     );
 }
 
@@ -1048,7 +1033,7 @@ fn q8_every_report_is_explained_by_its_receive_over_overflows_and_churn() {
     let socket = RouteSocket::notify().unwrap();
     let wake = Wake::new().unwrap();
     let mut buffer = vec![0_u8; BUFFER];
-    let _churn = Churn::start();
+    let churn = Churn::start();
     let started = now();
     let mut next_burst = 0_u64;
     let (mut waits, mut errors, mut hangups, mut overflows, mut bursts) = (0, 0, 0, 0, 0);
@@ -1057,6 +1042,7 @@ fn q8_every_report_is_explained_by_its_receive_over_overflows_and_churn() {
         // Each minute, a burst the socket does not read: the overflow the
         // tests provoke.
         if now() - started >= next_burst {
+            churn.check();
             let mut lines = String::new();
             for index in 0..4000 {
                 writeln!(lines, "address add 2001:db8:9::{index:x}/128 dev lo").unwrap();
@@ -1084,10 +1070,12 @@ fn q8_every_report_is_explained_by_its_receive_over_overflows_and_churn() {
             unexplained_reports.push(format!("{reason}: {outcome}"));
         }
     }
+    churn.check();
     println!(
         "measure q8 kernel={kernel} seconds={seconds} bursts={bursts} waits={waits} \
-         pollerr={errors} pollhup={hangups} overflows={overflows} unexplained={}",
-        unexplained_reports.len()
+         pollerr={errors} pollhup={hangups} overflows={overflows} unexplained={} {}",
+        unexplained_reports.len(),
+        churn.report()
     );
     for report in unexplained_reports.iter().take(20) {
         println!("measure q8 unexplained {report}");

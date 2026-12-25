@@ -1505,7 +1505,7 @@ unshare --net -- cargo test -p ironafs-os --lib --locked -- \
 |---|---|---|
 | Q5 | `q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind` | none |
 | Q7, Q9 | `q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case` | `IRONAFS_MEASURE_ROUNDS=1000`; `IRONAFS_MEASURE_CHURN` unset, for both modes; `IRONAFS_MEASURE_RECEIVE_BUFFER`, see below |
-| Q7, the stall | `q7_whether_a_drained_socket_is_told_of_changes_again_after_an_overflow` | `IRONAFS_MEASURE_SECONDS=60` |
+| A drained socket, below | `a_drained_socket_is_told_of_changes_again_after_an_overflow` | `IRONAFS_MEASURE_SECONDS=60` |
 | Q8 | `q8_every_report_is_explained_by_its_receive_over_overflows_and_churn` | `IRONAFS_MEASURE_SECONDS=3600` |
 | Q10 | `q10_what_a_notification_of_another_process_s_change_carries` | none |
 
@@ -1517,18 +1517,20 @@ show that file in a network namespace of its own. There, set
 before `unshare`; without either the test fails before it measures. Only
 the measurement reads the file, never the monitor.
 
-**A stall of the notify socket.** Under churn a round waits for the churn
-to fill the queue. If the queue stands still for a second, the test asks
-a second notify socket. If that one is told of no change either, the churn
-has stopped, and the test fails with the state of its process. Otherwise
-the test prints one line `measure q7-refill-stall`: what a wait reported,
-what one receive returned, and whether the queue then moved. An overflow
-that receive returned counts as one before the send. A socket still silent
-is replaced by the second one, as the monitor replaces its own after every
-overflow. The round's preparation still ends after 10 seconds. The stall's
-own test overflows and drains the socket again and again under churn, and
-prints one line `measure q7-stall`: how often the queue filled again with
-no receive, and what each stall showed.
+**The churn** is a line of `ip -batch` processes, one after another, each
+adding and removing 2,000 routes ten times. One process that reads lines
+without end grew until the kernel killed it (Q7 below), so each has an end.
+No route changes while one process ends and the next starts: "under churn"
+means with these pauses. Each run under churn prints the number of
+processes, the most memory one had used, and the longest time from the last
+line written to one to the start of the next, which leaves out the start-up
+of `ip` itself. A process that fails, or used more than 512 MiB, ends the
+churn, and a measurement whose churn ended fails.
+
+**A drained socket.** Its test lets the notify socket overflow under churn,
+drains it, and looks whether the queue fills again with no further receive.
+If the queue stands still for a second although the churn runs, the test
+prints what a wait and a receive then return, and ends.
 
 Times are from the awake clock; "max"
 is the longest of all rounds. EXECUTED 2026-11-24 unless marked pending.
@@ -1572,7 +1574,7 @@ All six passed:
 They show that the bind with the nexthop bit succeeds there and that each
 kind of change arrives. The same six passed again on that kernel at
 `4a6c1798`, one run each, in a private network namespace. They are not the
-measurements of Q7, Q8 or Q10, which stay open. The code of the monitor's
+measurements of Q7, Q8 or Q10, which are reported below. The code of the monitor's
 workers has changed since that commit too, so the tests run again on
 Linux before the change lands.
 
@@ -1597,10 +1599,17 @@ round of 1,000 failed and none overflowed:
 | none | address dump | 0 | 1.18 ms | 1.55 ms | 1.90 ms |
 | none | barrier | 0 | 0.54 ms | 0.71 ms | 0.83 ms |
 
-Each is under a tenth of its deadline. Under churn that run gave no result:
-in the preparation of barrier round 123 the notify socket's queue was
-empty when the 10 seconds for filling it ended, and the test failed. Why is
-open: the stall's test is to tell, and both run again.
+Each is under a tenth of its deadline. Under churn nothing is measured on
+this kernel yet. Two runs, at `3badc252` and at `29847bc0`, failed while a
+barrier's backlog was prepared, because the churn had ended: it was then one
+`ip` process for the whole run, which grew to about 31.8 GB and was killed
+for lack of memory. The queue stood at 0 because no route changed any more.
+
+**A drained socket** (`6.8.0-147-generic`, x86-64, EXECUTED 2026-12-24 at
+`29847bc0`, 60 seconds): in 3,488 rounds the socket overflowed 3,323 times,
+with at least 212,160 bytes unread each time. After each of the 3,322
+overflows that another round followed, the drained queue filled again with
+no further receive. No socket fell silent. Other kernels: pending.
 
 At the caps' worst case (1,024 links
 and 4,096 addresses, counted in each dump), 1,000 rounds of each, on
@@ -1637,7 +1646,8 @@ an hour of route churn with an unread 8,000-change address burst each
 minute (60): 979,291,405 waits reported the socket, 261,325 with
 `POLLERR` and none with `POLLHUP`; 265,447 receives returned the
 overflow error. Every `POLLERR` was explained by the error return of
-the receive that followed: no unexplained flag.
+the receive that followed: no unexplained flag. That run did not check
+that its churn, one `ip` process, lasted the hour; the test now does.
 
 **Q9. A send that waits inside the kernel.** The same rounds as Q7, on
 `7.1.4-200.fc44.aarch64`; each send's own duration, 1,000 of each:
@@ -1653,6 +1663,30 @@ the receive that followed: no unexplained flag.
 
 The longest send, 337 µs, is the evidence 5.8, point 3, names for this
 kernel: no send waited for longer than that.
+
+On `6.8.0-147-generic` (x86-64, EXECUTED 2026-12-24 at `3badc252`), 1,000 of
+each; under churn, which is what the question asks for: pending, as for Q7.
+
+| Churn | Send | p50 | p99 | Max |
+|---|---|---|---|---|
+| none | link dump request | 71 µs | 162 µs | 252 µs |
+| none | address dump request | 17 µs | 80 µs | 130 µs |
+| none | barrier | 8 µs | 78 µs | 155 µs |
+
+**Q10. What a notification carries.** On `6.8.0-147-generic` (x86-64,
+EXECUTED 2026-12-24 at `3badc252`), each of the other process's four
+changes succeeded and was seen:
+
+| Change | Sequence carried | Port id carried |
+|---|---|---|
+| link | 0 | 0 |
+| address, route, rule | the request's | the other process's |
+
+So the chance match of 5.8, point 6, item 6, is real there. Among the 7
+messages received, no control reply was one to the other process, which
+settles the second point on that kernel: the port id need not be read. The
+acknowledgement of the socket's own barrier carried its own port id. Other
+kernels: pending.
 
 ## 14. Review
 
