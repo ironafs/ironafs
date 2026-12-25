@@ -426,37 +426,28 @@ pub(crate) fn dump_request(kind: Dump, sequence: u32) -> [u8; 20] {
         Dump::Links => RTM_GETLINK,
         Dump::Addresses => RTM_GETADDR,
     };
-    let mut request = [0_u8; 20];
-    let fields = [
-        &20_u32.to_ne_bytes()[..],
-        &message_type.to_ne_bytes(),
-        &DUMP_FLAGS.to_ne_bytes(),
-        &sequence.to_ne_bytes(),
-    ];
-    let mut at = request.iter_mut();
-    for byte in fields.into_iter().flatten() {
-        if let Some(slot) = at.next() {
-            *slot = *byte;
-        }
-    }
-    request
+    request_header(message_type, DUMP_FLAGS, sequence)
 }
 
 /// `NLMSG_NOOP` with `NLM_F_REQUEST | NLM_F_ACK` and `sequence`: a header
 /// alone, which the kernel acknowledges on the socket that sent it.
 pub(crate) fn acknowledged_noop(sequence: u32) -> [u8; 16] {
-    let mut request = [0_u8; 16];
+    request_header(NLMSG_NOOP, NOOP_FLAGS, sequence)
+}
+
+/// The length is the whole request (16 or 20 bytes). The port id and
+/// any padded body stay zero.
+fn request_header<const N: usize>(kind: u16, flags: u16, sequence: u32) -> [u8; N] {
+    let mut request = [0_u8; N];
+    let length = u32::try_from(N).unwrap_or_default();
     let fields = [
-        &16_u32.to_ne_bytes()[..],
-        &NLMSG_NOOP.to_ne_bytes(),
-        &NOOP_FLAGS.to_ne_bytes(),
+        &length.to_ne_bytes()[..],
+        &kind.to_ne_bytes(),
+        &flags.to_ne_bytes(),
         &sequence.to_ne_bytes(),
     ];
-    let mut at = request.iter_mut();
-    for byte in fields.into_iter().flatten() {
-        if let Some(slot) = at.next() {
-            *slot = *byte;
-        }
+    for (slot, byte) in request.iter_mut().zip(fields.into_iter().flatten()) {
+        *slot = *byte;
     }
     request
 }

@@ -228,8 +228,7 @@ impl Publisher {
         if self.stopped {
             return;
         }
-        self.stopped = true;
-        self.cell.store(UNAVAILABLE, Ordering::Release);
+        self.halt();
         self.consumers.tell(Move::Stopped);
     }
 }

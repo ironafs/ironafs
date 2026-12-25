@@ -11,18 +11,15 @@ use alloc::vec::Vec;
 use ironafs_time::{ClockError, ClockKind};
 
 use super::{
-    Drive, Monitor, ack, current, done, dump_to_barrier, fresh, now, refusal, renew, sample,
+    Drive, Monitor, START, ack, current, done, dump_to_barrier, fresh, now, refusal, renew, sample,
     started, up_link, v4_address,
 };
 use crate::attempt::{BARRIER_DEADLINE, DUMP_DEADLINE, Dispatch, Sample, Side};
-use crate::consumer::probe::{loss_code, probes};
+use crate::consumer::probe::{change_code, loss_code, probes};
 use crate::generation::Stopped;
 use crate::monitor::{Received, SNAPSHOT_ATTEMPTS};
 use crate::netlink::build;
-use crate::{Loss, Unavailable};
-
-/// `now`'s time, in milliseconds, and the deadlines after it.
-const START: u64 = 1_000;
+use crate::{Change, Loss, Unavailable};
 
 fn dump_deadline() -> u64 {
     START + u64::try_from(DUMP_DEADLINE.as_millis()).unwrap()
@@ -229,7 +226,7 @@ fn notifications_are_applied_whatever_became_of_the_barrier() {
     .unwrap();
     // The resume, the expiry, and the route.
     assert_eq!((seen[0].losses(), seen[0].moves()), (2, 4));
-    assert_eq!(seen[0].last_change(), 3);
+    assert_eq!(seen[0].last_change(), change_code(Change::Route));
     assert_eq!(seen[0].snapshots(), 1);
 }
 
@@ -262,6 +259,7 @@ fn any_other_control_reply_of_the_barrier_s_sequence_refuses_it_before_or_after_
             assert_eq!(seen[0].snapshots(), 1);
             assert_eq!(seen[0].last_loss(), loss_code(Loss::Refused));
             assert_eq!(monitor.failures, 1);
+            assert!(monitor.dump().unwrap().is_links());
         }
     }
 }
@@ -330,7 +328,7 @@ fn a_datagram_with_no_record_of_the_barrier_s_sequence_leaves_it_live() {
     let mut datagram = build::message(24, 0, barrier + 1, &[0; 12]);
     datagram.extend(ack(barrier + 1));
     monitor.notified(&datagram).unwrap();
-    assert_eq!(seen[0].last_change(), 3);
+    assert_eq!(seen[0].last_change(), change_code(Change::Route));
     assert_eq!(monitor.barrier(), Some(barrier));
     assert_eq!(monitor.failures, 0);
     assert_eq!(reader.current(), Err(Unavailable));
@@ -410,7 +408,7 @@ fn an_unresolved_flag_on_the_other_socket_holds_the_publication_off() {
         datagram.extend(ack(barrier));
         monitor.notified(&datagram).unwrap();
         // The route is applied, the acknowledgement is not.
-        assert_eq!(seen[0].last_change(), 3);
+        assert_eq!(seen[0].last_change(), change_code(Change::Route));
         assert_eq!(reader.current(), Err(Unavailable));
         assert_eq!(monitor.barrier(), Some(barrier));
         monitor.receive(Side::Request, received).unwrap();

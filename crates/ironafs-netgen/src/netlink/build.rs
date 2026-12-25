@@ -12,8 +12,8 @@ use alloc::vec::Vec;
 pub(crate) const AF_INET: u8 = 2;
 pub(crate) const AF_INET6: u8 = 10;
 
-/// One message: a 16-byte header of length `16 + body.len()` (unpadded),
-/// then `body`, then padding to 4 bytes.
+/// A 16-byte header followed by `body`, without padding.
+/// Use [`pad`] when another message follows.
 pub(crate) fn message(kind: u16, flags: u16, sequence: u32, body: &[u8]) -> Vec<u8> {
     let length = u32::try_from(16 + body.len()).unwrap();
     let mut bytes = Vec::new();
@@ -23,8 +23,6 @@ pub(crate) fn message(kind: u16, flags: u16, sequence: u32, body: &[u8]) -> Vec<
     bytes.extend(sequence.to_ne_bytes());
     bytes.extend(0_u32.to_ne_bytes());
     bytes.extend(body);
-    // Padding only between messages: a lone message keeps its length, and
-    // `pad` adds it where one follows.
     bytes
 }
 
