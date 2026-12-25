@@ -4,9 +4,10 @@
 //! The network generation's counter: one publisher, any number of readers
 //! (docs/specs/network-generation.md, 5.2 and 5.3).
 //!
-//! The value `u64::MAX` is "unavailable": before the first move and after
-//! the source stops. A move tells every consumer first and only then
-//! stores the new value (release), so a reader (acquire) never sees a
+//! The value `u64::MAX` marks the generation unavailable before the first
+//! snapshot completes, from a loss until a fresh snapshot completes, and
+//! after the source stops. The publisher tells every consumer before it
+//! stores a generation (release), so a reader (acquire) never sees a
 //! generation whose consumers have not been told of it.
 
 use alloc::sync::Arc;
@@ -33,8 +34,10 @@ impl NetworkGeneration {
     }
 }
 
-/// No generation is current: the source has not completed its first
-/// snapshot, or it stopped.
+/// No generation is current.
+///
+/// The source is waiting for its first snapshot to complete, is waiting
+/// for a fresh snapshot to complete after a loss, or has stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unavailable;
 
@@ -57,7 +60,8 @@ impl Reader {
     ///
     /// # Errors
     ///
-    /// [`Unavailable`] before the first move and after the source stops.
+    /// [`Unavailable`] before the first snapshot completes, from a loss
+    /// until a fresh snapshot completes, and after the source stops.
     pub fn current(&self) -> Result<NetworkGeneration, Unavailable> {
         match self.cell.load(Ordering::Acquire) {
             UNAVAILABLE => Err(Unavailable),

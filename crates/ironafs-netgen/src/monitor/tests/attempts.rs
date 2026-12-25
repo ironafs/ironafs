@@ -564,6 +564,7 @@ fn a_failed_wait_is_one_loss_and_one_count_whether_or_not_it_ends_an_attempt() {
         assert_eq!(seen[0].losses(), told + 1);
         assert_eq!(monitor.failures, 1, "{side:?} {live}");
         assert!(monitor.must_renew(side));
+        assert!(!monitor.must_pause(side), "{side:?} {live}");
         assert!(monitor.socket(side).attempt.is_none());
     }
 }
@@ -607,6 +608,27 @@ fn the_eighth_failed_wait_with_no_snapshot_completed_stops_the_source() {
         }
         assert_eq!(monitor.wait_failed(side), Err(Stopped));
     }
+}
+
+#[test]
+fn only_the_failed_wake_wait_counts_after_a_request_fault_with_no_dump_live() {
+    let (mut monitor, _reader, _) = started();
+    for failures in 0..SNAPSHOT_ATTEMPTS {
+        receive_at(&mut monitor, Side::Request, &failed(), Received::Failed).unwrap();
+        assert!(monitor.must_pause(Side::Request));
+        assert_eq!(monitor.failures, failures);
+        let wait = monitor.wait_failed(Side::Request);
+        if failures + 1 == SNAPSHOT_ATTEMPTS {
+            assert_eq!(wait, Err(Stopped));
+        } else {
+            assert_eq!(wait, Ok(()));
+            assert_eq!(monitor.failures, failures + 1);
+            assert!(monitor.must_renew(Side::Request));
+            assert!(!monitor.must_pause(Side::Request));
+            monitor.installed(Side::Request).unwrap();
+        }
+    }
+    assert!(monitor.is_stopped());
 }
 
 #[test]
@@ -703,6 +725,13 @@ fn a_request_socket_that_cannot_be_made_is_a_failed_snapshot_and_a_notify_socket
     // Still to be made, and nothing is sent on the old one.
     assert!(monitor.must_renew(Side::Request));
     assert_eq!(monitor.commit(Side::Request, &now()), Ok(None));
+    // A failed replacement after an uncounted pause is counted too.
+    monitor.installed(Side::Request).unwrap();
+    monitor.receive(Side::Request, Received::Failed).unwrap();
+    assert!(monitor.must_pause(Side::Request));
+    monitor.not_installed(Side::Request).unwrap();
+    assert_eq!(monitor.failures, 2);
+    assert!(!monitor.must_pause(Side::Request));
     assert_eq!(monitor.not_installed(Side::Notify), Err(Stopped));
     assert!(monitor.is_stopped());
 }

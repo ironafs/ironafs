@@ -106,14 +106,14 @@ Not covered, and where it is:
    any server (C23, point 2), so it moves on any change of `[OWN]`:
    - a link's existence, its usability (the `IFF_UP`, `IFF_RUNNING`,
      `IFF_LOWER_UP` and `IFF_DORMANT` flags and the operational state,
-     `IFLA_OPERSTATE`), or what routing can match on it: its group
-     (`IFLA_GROUP`, which a policy rule's `suppress_ifgroup` uses), its
-     master (`IFLA_MASTER`, a VRF among them) and its name
-     (`IFLA_IFNAME`, which a scoped DNS cell names). Other link changes
-     (statistics, the MTU, the link-layer address, wireless events) leave
-     addresses and routes as they were and do not move it;
-   - an address's existence, or its flags or scope; a deprecated address
-     carries `IFA_F_DEPRECATED`, so deprecation is a flag change;
+     `IFLA_OPERSTATE`), or its group (`IFLA_GROUP`), master
+     (`IFLA_MASTER`) and name (`IFLA_IFNAME`) `[E99 net_device_flags,
+     E97 link attribute enum: CONFIRMED]`. The monitor tracks these for
+     policy rules (`suppress_ifgroup`), VRFs and scoped DNS cells
+     respectively. Other link changes (statistics, the MTU, the link-layer
+     address, wireless events) do not move the generation.
+   - an address's existence, flags or scope, including deprecation
+     (`IFA_F_DEPRECATED`) `[E98 ifaddrmsg, IFA_F_DEPRECATED: CONFIRMED]`.
    - any route, policy rule or nexthop object, of either family, added,
      changed or removed.
 2. The monitor does not ask whether a route is toward a known server: any
@@ -122,18 +122,16 @@ Not covered, and where it is:
    whose routes change often (C23's "Revisit if").
 3. **Nexthop objects** `[OWN]`. ADR 0005's row 23 and sheet 23 are to hold
    the group set, by an amendment that comes with the driver (5.8, point 9);
-   this point gives the reason for its nexthop group. Routes can point at
-   a nexthop object (Linux 5.3 and later), and a change to that object
-   changes where those routes lead. Whether the
-   kernel also reports each route using the object is a run-time setting
-   (`net.ipv4.nexthop_compat_mode`, ip-sysctl in the kernel's
-   documentation) that routing daemons may turn off. So the notify socket
-   joins the nexthop group too (`RTNLGRP_NEXTHOP`, group 32, mask bit
-   `1 << 31`, which `nl_groups` can still carry; the ABI check proves the
-   number against the build's `<linux/rtnetlink.h>`, which must therefore
-   be from Linux 5.3 or later, or carry the backport). On a kernel without
-   the group the bit names no group. `netlink(7)` documents the mask, not
-   this case; on the one kernel before 5.3 measured, the bind succeeds
+   this point gives the reason for its nexthop group. A route can refer to
+   a nexthop object by id `[E96 RTA_NH_ID, E100 NHA_ID: CONFIRMED]`.
+   A change to that object can redirect the route. Disabling
+   `nexthop_compat_mode` suppresses the extra notifications for the
+   routes using it `[E101 nexthop_compat_mode: CONFIRMED]`. So the notify
+   socket joins `RTNLGRP_NEXTHOP` too, group 32, mask bit `1 << 31` in
+   `nl_groups` `[E96 rtnetlink_groups, E95 sockaddr_nl, E103 Address
+   formats: CONFIRMED]`. The driver's ABI check needs a build header
+   that defines the group. E103 leaves open what happens when the kernel
+   lacks the group. On the one kernel before 5.3 measured, the bind succeeds
    (section 13.1, Q5). Where it failed, the monitor would not start,
    which fails closed.
 4. Neighbour entries, multicast routes and the IPv6 prefix and
@@ -208,51 +206,77 @@ Not covered, and where it is:
 
 ### 5.4 Layout read
 
-All integers are in the host's byte order (`netlink(7)`). Fields and
-sizes are from the kernel's user-space headers `<linux/netlink.h>`,
-`<linux/rtnetlink.h>`, `<linux/if_link.h>` and `<linux/if_addr.h>`
-`[uapi: CONFIRMED]`.
+The monitor uses host byte order for the native integer fields in
+E95, E96 and E98, with 16-bit `short` and 32-bit `int`. Addresses are
+byte strings. Section 12 lists the editions.
 
 1. **Message header** (`struct nlmsghdr`, 16 bytes): length (u32,
    header included), type (u16), flags (u16), sequence (u32), port id
    (u32). Messages follow one another in a datagram, each starting at the
-   previous one's length rounded up to a multiple of 4 (`NLMSG_ALIGN`).
+   previous one's length rounded up to a multiple of 4 (`NLMSG_ALIGN`)
+   `[E95 nlmsghdr, NLMSG_HDRLEN, NLMSG_ALIGN, NLMSG_NEXT, E103 DESCRIPTION:
+   CONFIRMED]`.
 2. **Attribute** (`struct rtattr`, 4 bytes): length (u16, header
    included), type (u16), then the value; attributes follow one another,
-   each at the previous length rounded up to 4 (`RTA_ALIGN`).
+   each at the previous length rounded up to 4 (`RTA_ALIGN`)
+   `[E96 rtattr, RTA_LENGTH, RTA_ALIGN, RTA_NEXT, E104 Routing attributes:
+   CONFIRMED]`.
 3. **Link** (`RTM_NEWLINK` 16, `RTM_DELLINK` 17): `struct ifinfomsg`,
    16 bytes: family (u8), pad (u8), type (u16), index (i32), flags (u32),
-   change mask (u32); then attributes, of which these are read:
-   `IFLA_IFNAME` (3, the name, its terminating zero included, at most 16
-   bytes, `IFNAMSIZ`), `IFLA_MASTER` (10, u32), `IFLA_OPERSTATE` (16, one
-   byte) and `IFLA_GROUP` (27, u32). An attribute absent is recorded as
-   absent, which differs from any value: the kernel sends `IFLA_MASTER`
-   only for a link that has a master.
+   change mask (u32), then attributes `[E96 RTM_NEWLINK, RTM_DELLINK,
+   ifinfomsg, E97 IFLA_RTA: CONFIRMED]`. The monitor reads
+   `IFLA_IFNAME` (3, at most `IFNAMSIZ` = 16 bytes including the
+   terminating zero), `IFLA_MASTER` (10), `IFLA_OPERSTATE` (16) and
+   `IFLA_GROUP` (27) `[E97 link attribute enum, E99 IFNAMSIZ,
+   E104 Messages, RTM_NEWLINK: CONFIRMED]`. The decoder expects one
+   byte for `IFLA_OPERSTATE` and a u32 each for `IFLA_MASTER` and
+   `IFLA_GROUP` `[payload widths: UNVERIFIED]`. E97 gives their numbers
+   only. Absence differs from every value so
+   that losing an attribute also counts as a change `[OWN]`.
 4. **Address** (`RTM_NEWADDR` 20, `RTM_DELADDR` 21): `struct ifaddrmsg`,
    8 bytes: family (u8), prefix length (u8), flags (u8), scope (u8),
    index (u32); then attributes, of which `IFA_ADDRESS` (1), `IFA_LOCAL`
    (2) and `IFA_FLAGS` (8, u32, which replaces the one-byte flags when
-   present) are read. The address is `IFA_LOCAL` when present, else
+   present) are read `[E96 RTM_NEWADDR, RTM_DELADDR, E98 ifaddrmsg,
+   IFA_RTA, attribute enum and IFA_FLAGS note: CONFIRMED]`.
+   On a point-to-point link `IFA_ADDRESS` is the peer's address
+   `[E98 IFA_ADDRESS note: CONFIRMED]`. The monitor uses E98 for this
+   case because E104 (Messages, RTM_NEWADDR) gives only the general
+   description. The address is `IFA_LOCAL` when present, else
    `IFA_ADDRESS`; the peer is `IFA_ADDRESS` when present, else `IFA_LOCAL`
-   (`<linux/if_addr.h>`: on a point-to-point link `IFA_ADDRESS` is the
-   peer's). An address is identified by its link, family, prefix length,
+   `[OWN]`. An address is identified by its link, family, prefix length,
    address and peer: two addresses that share their own address but not
    their peer are two entries, and a peer that changes is a change.
 5. **Route** (24 to 26), **rule** (32 to 34) and **nexthop** (104 to 106)
-   messages are recognised by type alone; their bodies are not read.
-6. **Control messages:** `NLMSG_NOOP` (1), `NLMSG_ERROR` (2: a signed
-   32-bit error, then the request's 16-byte header; error 0 acknowledges
-   that request, any other value refuses it), `NLMSG_DONE` (3: a signed
-   32-bit status; a negative errno says the dump failed part-way, which
-   the kernel reports there and not as `NLMSG_ERROR`, from the kernel's
-   netlink documentation, `userspace-api/netlink/intro`, not EXECUTED),
-   `NLMSG_OVERRUN` (4). The flag `NLM_F_DUMP_INTR` (0x10) on a dump's
-   message says the dump was inconsistent.
+   messages are recognised by type alone `[E96 RTM_NEW, RTM_DEL and
+   RTM_GET entries for ROUTE, RULE and NEXTHOP: CONFIRMED]`. Their
+   bodies are not read because every such change moves the generation.
+6. **Control messages.** `NLMSG_NOOP` (1), `NLMSG_ERROR` (2),
+   `NLMSG_DONE` (3) and `NLMSG_OVERRUN` (4) `[E95 NLMSG control
+   types: CONFIRMED]`. An error begins with a signed 32-bit code
+   and the request's 16-byte header. Zero acknowledges the request
+   `[E95 nlmsgerr, E103 DESCRIPTION: CONFIRMED]`. The monitor treats
+   every other code as a refusal. A dump's `NLMSG_DONE` begins with
+   a signed `int` (32 bits) `[E102 Netlink message types: CONFIRMED]`.
+   The monitor treats a negative status as a failed dump (kernel
+   behaviour not EXECUTED). The flag `NLM_F_DUMP_INTR` (0x10) on
+   any dump message warns that the dump may be inconsistent
+   `[E95 NLM_F_DUMP_INTR, E102 Dump consistency: CONFIRMED]`.
 7. **Dump request** (encoded, 20 bytes): a header of length 20, type
    `RTM_GETLINK` (18) or `RTM_GETADDR` (22), flags `NLM_F_REQUEST |
-   NLM_F_DUMP` (0x301), the monitor's sequence number, port id 0; then a
-   `struct rtgenmsg` of family `AF_UNSPEC` (0), padded with three zero
-   bytes to 4.
+   NLM_F_DUMP` (0x301), the monitor's sequence number and port id 0
+   `[E96 RTM_GETLINK, RTM_GETADDR, E95 request and dump flags, E103
+   EXAMPLES: CONFIRMED]`. The monitor omits the optional `NLM_F_ACK`
+   recommended in E102 (Generic Netlink) because it waits for the dump
+   terminator `[OWN]`. It sends a one-byte `struct rtgenmsg`
+   `[E96 rtgenmsg: CONFIRMED]` with family `AF_UNSPEC` (0), padded
+   with three zero bytes to 4. E104 (Messages) and E102 (Request types)
+   describe full link and address headers. Acceptance of this shorter
+   form for dumps and the family numbers and address widths used here
+   and in 5.6 are UNVERIFIED. To check these and point 3's widths, dump
+   links and addresses with these requests in section 10's namespace
+   and compare the replies for known links, masters, groups, states
+   and addresses of both families.
 
 ### 5.5 Caps
 
@@ -959,9 +983,10 @@ text it applies.
      generation already unavailable and the socket already to be made
      again. After a failed send or a socket that could not be made, that
      failure was counted, and the failed wait adds nothing. After an
-     interrupted dump nothing was, so there it is told and counted as any
-     failed wait; otherwise a wake that ends each such wait at once would
-     have the source ask without end.
+     interrupted dump or a loss of the request socket with no dump live,
+     nothing was counted. The worker reports the failed wait in either
+     case and it counts once, so repeated failures cannot keep the
+     worker retrying without a pause or a stop.
    - **Error and hangup.** The worker applies sheet 23's rule as written:
      "A wait that reports `POLLERR` or `POLLHUP` on the route socket is
      followed by a receive. `POLLERR` is explained only by an error
@@ -1260,7 +1285,9 @@ text it applies.
         interruption is followed by a wait for the time left.
     40. Faults of a request socket with no dump live, one after another
         while the clock fails: each is followed by one wait on the wake
-        alone, and none is counted.
+        alone, and none of the faults is counted. If each of those
+        waits fails, each failed wait counts once and the eighth stops
+        the source.
     The Linux tests of section 10, point 4, stay, and gain: the
     handle's drop on an idle host returns.
 
@@ -1378,13 +1405,23 @@ Not applicable: the monitor talks only to the local kernel.
 
 ## 12. Sources
 
-- `netlink(7)`, `rtnetlink(7)` (manual pages);
-- the kernel's user-space headers `<linux/netlink.h>`,
-  `<linux/rtnetlink.h>`, `<linux/if_link.h>`, `<linux/if_addr.h>`,
-  `<linux/if.h>`, `<linux/nexthop.h>`;
-- the kernel's `ip-sysctl` documentation, `nexthop_compat_mode`;
-- the kernel's netlink documentation, `userspace-api/netlink/intro`
-  (the status of `NLMSG_DONE`).
+The E numbers refer to the [register of editions](README.md#register-of-editions).
+
+| Id | Kind | Source and passage | Used in |
+|---|---|---|---|
+| E95 | DOCUMENTATION | Linux v7.3 `<linux/netlink.h>`, message and socket headers, alignment, controls and flags | 5.1, 5.4, 5.6, 5.7 (barrier flags) |
+| E96 | DOCUMENTATION | Linux v7.3 `<linux/rtnetlink.h>`, message types, fixed headers, attributes and multicast groups | 5.1, 5.4, 5.6, 5.8 point 9 |
+| E97 | DOCUMENTATION | Linux v7.3 `<linux/if_link.h>`, link attribute numbers and `IFLA_RTA` | 5.1, 5.4 |
+| E98 | DOCUMENTATION | Linux v7.3 `<linux/if_addr.h>`, `ifaddrmsg`, address attributes, peer and flag rules | 5.1, 5.4 |
+| E99 | DOCUMENTATION | Linux v7.3 `<linux/if.h>`, `net_device_flags` and `IFNAMSIZ` | 5.1, 5.4, 5.6 |
+| E100 | DOCUMENTATION | Linux v7.3 `<linux/nexthop.h>`, `NHA_ID` | 5.1 point 3 |
+| E101 | DOCUMENTATION | Linux v7.3 `Documentation/networking/ip-sysctl.rst`, `nexthop_compat_mode` | 5.1 point 3 |
+| E102 | DOCUMENTATION | Linux v7.3 `Documentation/userspace-api/netlink/intro.rst`, request types and flags, control replies and dump consistency | 5.4, 5.8 point 6 |
+| E103 | DOCUMENTATION | netlink(7), Linux man-pages 6.20, DESCRIPTION and EXAMPLES on groups, acknowledgements, port ids and loss | 5.1, 5.4, 5.7, 7 |
+| E104 | DOCUMENTATION | rtnetlink(7), Linux man-pages 6.20, DESCRIPTION on attributes and link and address messages | 5.4, 5.6 |
+| ADR 0004 | DECISION | C4, C12, C23, C30, C32, C33 and C37 | 1, 2, 5 |
+| ADR 0005 | DECISION | Row and sheet 23 | 1, 5, 7 |
+| OWN | OWN | Monitor policy, bounds and recovery rules | 5 to 7 |
 
 ## 13. Open questions
 
