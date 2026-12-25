@@ -845,15 +845,16 @@ the checker itself found in the recorded page. No model read a
 recording. 5.1, point 15 says what this shows and what it does not.
 
 Its limits are the record's own. The record marks the release and the
-tools MISSING. The session's own logs, read afterwards by fixed patterns,
-hold most of it, the same in all three runs: both file servers ran
-1.8.16.1-1 (Debian package), the capture tool was tcpdump 4.99.6 with
-libpcap 1.10.6, and the client's kernel was 7.1.8+deb14-amd64. The
-version of the client's distribution is MISSING. The checker had not
-passed its last review, and the maintainer ruled that its result counts.
-One page, one server release, and names of at most 19 octets in the
-program's own tests. Neither the program nor the checker applies the
-rules for `.` and `..`.
+tools MISSING. The session's own logs, kept in the private campaign
+record, hold most of it; INSPECTED on 2026-12-24 by fixed patterns, and
+not shown by the record. It is the same in all three runs: both file
+servers ran OpenAFS 1.8.16.1-1 (Debian package), the capture tool was
+tcpdump 4.99.6 with libpcap 1.10.6, and the client's kernel was
+7.1.8+deb14-amd64. The version of the client's distribution is MISSING.
+The checker had not passed its last review, and the maintainer ruled
+that its result counts. One page, one server release, and names of at
+most 19 octets in the program's own tests. Neither the program nor the
+checker applies the rules for `.` and `..`.
 
 The capture-backed revision uses synthetic cell names, users, keys and
 data in the observation lab (#51). Read raw bytes first. Use a protocol
@@ -916,25 +917,25 @@ merge, and which waits for what; the others block the point they name.
 
   | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
   |---|---|---|---|---|---|
-  | 1 | The first page: a page of 2048 octets in records of 32; page 0's count and tag; the bucket heads; the slots of page 0 (5.1, points 2 and 4 to 6) | B2, for one page | waits | The decoder does not merge. Once condition 3 is met the row is narrowed, with this refusal. 5.1, point 5 is not shown: that slots 1 to 4 belong to the header, and that entries start at slot 13. The reader refuses an index into slots 1 to 12 of page 0 as 5.4, point 6 says (`IndexIntoHeader`), which fails closed if entries may start earlier. | To narrow it: condition 3 for B2. To open it: a page 0 whose entries fill it, listed by the stock client (stage B) |
+  | 1 | The first page: a page of 2048 octets in records of 32; page 0's count and tag; the bucket heads; the slots of page 0 (5.1, points 2 and 4 to 6, and point 15's record of what B2 shows) | B2, for one page | waits | The decoder does not merge. Once condition 3 is met the row is narrowed, with this refusal. 5.1, point 5 is not shown: that slots 1 to 4 belong to the header, and that entries start at slot 13. The reader refuses an index into slots 1 to 12 of page 0 as 5.4, point 6 says (`IndexIntoHeader`), which fails closed if entries may start earlier. | To narrow it: condition 3 for B2. To open it: a page 0 whose entries fill it, listed by the stock client (stage B) |
   | 2 | More than one page: record indexes across pages, the headers of later pages, the count against the length, and `dir.pages_max` (5.1, points 1, 3 and 7; 5.4, points 3 and 4 for later pages) | none | waits | `dir.pages_max` is 1: an object longer than one page is `BadLength` (5.4, point 2). | The stock client's listing of directories of 2, 3 and many pages, with the fetched bytes captured (Q4) |
   | 3 | An entry's first record: the two identifier words and the start of the name, each most significant octet first; `next` (5.1, points 8 and 11; 5.4, point 8) | B2, for the one entry looked up. Not shown: which identifier word is the vnode, and a `next` other than 0 | waits | The decoder does not merge. Once condition 3 is met the row is narrowed, with these refusals. The decoder hands on the two identifier words in the entry's order and no code names either the vnode or the uniquifier. An entry whose `next` is not 0 fails the decode with `IndexOutOfRange`: while no chain of two entries is observed, no record index is in range for it. | To narrow it: condition 3 for B2. To open it: a directory with two names on one chain, and an entry whose target's vnode and uniquifier are known and differ (stage B; Q2, Q9) |
   | 4 | A name of 16 octets or more: the rest of the first record, continuation records, spans, the 16 to 19 octet case where the leads disagree, and `dir.name_max` (5.1, points 9, 10, 13 and 14; 5.4, point 9; section 6, point 4) | none | waits | The search for a name's end stops after the 16th octet from the name's start, at offset 27 of its first record: a name with no zero octet by then is `NameUnterminated`. Both leads agree that a name of up to 15 octets and its terminator lie there. | Names of 15, 16, 19, 20, 21 and 40 octets, and the longest that fits, created and listed by the stock client (Q7) |
-  | 5 | The bucket of a name, and the check that an entry is on its name's chain (5.1, point 12; 5.4, point 11; section 6, point 5) | B2: the rule placed every name that one page's chains reach (program). Which of the rule's two branches those names took, and whether any had an octet of 128 or more, is not recorded | waits | None is stated: the decoder does not merge without this check, so the decoder as a whole waits on this row. | First, without a new run: for each name of that page, its length, whether it holds an octet of 128 or more and whether its 32-bit value is 2³¹ or more, and the bucket it is in, read from the recorded page by a program that shares nothing with the prototype. Then crafted names, `baacy` and names with high octets among them (Q5) |
+  | 5 | The bucket of a name, and the check that an entry is on its name's chain (5.1, point 12; 5.4, point 11; section 6, point 5) | B2: the rule placed every name that one page's chains reach (program). Which of the rule's two branches those names took, and whether any had an octet of 128 or more, is not recorded | waits | None is stated, so the row is never narrowed: the decoder does not merge without this check, and as a whole waits until the row is open. | All of Q5: both branches of the rule, and names with octets of 128 and more. First, without a new run and once condition 3 is met for B2: for each name of that page, its length, whether it holds an octet of 128 or more and whether its 32-bit value is 2³¹ or more, and the bucket it is in, read from the recorded page by a program that shares nothing with the prototype. Then crafted names for what that page does not show, `baacy` and names with high octets among them |
   | 6 | `.` and `..` (5.4, point 13) | B1, for `..` at three volume roots | waits | As 5.4, point 13 says: while the root's identity is MISSING, the caller passes false and a root whose `..` names itself is `SelfEntry`. | Condition 3 for B1; Q6, and the namespace specification's rule for a root's identity (#80) |
   | 7 | The legacy format (5.3) | none | waits | As 5.4, point 3 says: `LegacyFormat`. | Q3 |
-  | 8 | The reader's own checks, results and errors, which hold whatever the layout's values are (5.1, point 15's record; 5.2, points 1 to 5, with a waiting or narrowed constant at the value its row states; 5.4, points 1 and 2, points 3 and 4 for page 0, and points 5 to 7, 10, 12, 14 and 15; 5.5; 5.6; section 6, points 1 to 3, 6 and 7; section 7) | `[OWN]` points | open | none | — |
+  | 8 | The reader's own checks, results and errors, which hold whatever the layout's values are (5.2, points 1 to 5, with a waiting or narrowed constant at the value its row states; 5.4, points 1 and 2, points 3 and 4 for page 0, and points 5 to 7, 10, 12, 14 and 15; 5.5; 5.6; section 6, points 1 to 3, 6 and 7; section 7) | `[OWN]` points | open | none | — |
 
-  The decoder is one function. It merges when row 8 is open, rows 1, 3
-  and 5 are open or narrowed, rows 2, 4, 6 and 7 are open or under their
+  The decoder is one function. It merges when rows 5 and 8 are open, rows
+  1 and 3 are open or narrowed, rows 2, 4, 6 and 7 are open or under their
   refusals, and conditions 2, 3 and 5 are met. Today rows 1 to 7 wait:
   rows 1, 3 and 5 on B2, row 6 on B1, and rows 2, 4 and 7 on new
   observations. The parts that rest on B2 may be written and tested against this
   specification, and nothing of the decoder merges. When B2's provenance
-  is complete, its fixtures are in place, condition 5 is met and row 5's
-  first step shows a branch of the rule, the decoder may merge for
-  one-page directories whose names are at most 15 octets and lie one to
-  a chain; rows 1 to 4 then need one campaign of crafted directories.
+  is complete, its fixtures are in place, condition 5 is met and row 5 is
+  open, the decoder may merge for one-page directories whose names are at
+  most 15 octets and lie one to a chain. Rows 1 to 5 need crafted
+  directories, and one campaign can serve them all.
 
   **What stage B still owes.** Reduced black-box fixtures of:
   directories of one and of several pages, short and long names, names
