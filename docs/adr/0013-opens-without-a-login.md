@@ -368,17 +368,18 @@ Each finding was checked at its source. Dispositions of round 1:
 5. Citations (major): partly refuted. The error name and the case cited
    exist in the change that follows ADR 0012, not in this branch's base. The
    text now cites what the base has, and states the order of landing.
-6. Side effects and tests (finding 9, major): partly refuted. A
-   variant memo is never shared with another context (vl-fs-read.md, 5.6, point 2), and the AFS
-   identity is part of a context's key (C40, point 3), so it does not
-   follow a caller into a login. It also arises with no handle at all. The
-   tests are the items' now.
+6. Side effects and tests (finding 9, major): partly refuted. A variant memo
+   is never shared with another context (vl-fs-read.md, 5.6, point 2), and
+   the AFS identity is part of a context's key (C40, point 3), so it does
+   not follow a caller into a login. It also arises with no handle at all.
+   The tests are the items' now.
 7. Findings 6 to 8 and 10 to 12, confirmed and fixed: one site of several
    (major; point 12), cost (major; points 3 and 11), the summary (major),
    scope (major), wording and length (minor).
 
 **Round 2.** All eight findings were confirmed at their sources, and the
-controller settled the choices. Fix round 2 is not yet verified. In brackets, where the defect came from and its kind.
+controller settled the choices. Fix round 2 is not yet verified. In
+brackets, where the defect came from and its kind.
 
 1. A completed release is not seen by location replies, which the text
    promised (blocker; fix round 1; false claim): points 4 and 10 and every
