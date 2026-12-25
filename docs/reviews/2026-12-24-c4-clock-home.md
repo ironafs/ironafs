@@ -60,10 +60,14 @@ NOT RUN: the three checks with the new crate listed.
 
 **`xtask`, with the code:**
 
-- `deps.rs`: a driver row; its list, `ironafs-time` and `ironafs-os`; its
-  development edge to `ironafs-test-support`; an empty third-party row;
-- a crate row in `fuzz/decoders.tsv`, and the driver table of the test
-  strategy's coverage section.
+- `deps.rs`: a driver row in `CRATES`; its list in `DRIVER_MAY_USE`,
+  `ironafs-time` and `ironafs-os`; an empty row in `THIRD_PARTY`. The
+  development dependency on `ironafs-test-support` needs no row: these
+  rules follow normal and build dependencies only;
+- a crate row in `fuzz/decoders.tsv`;
+- nothing in the test strategy: its third coverage table (5.4, point 3)
+  takes the drivers as a group. `cargo xtask coverage` does not exist yet;
+  when it does, it needs the crate in that table.
 
 Changed already: the `Clock` row of `IMPLEMENTERS` in `seams.rs`. The
 table gives something only to pure crates, so the row is documentation:
@@ -92,8 +96,9 @@ Commits named below that are not on this branch are the bundle's.
 | 2 | `codex`, `gpt-6.2-sol`, xhigh, codex CLI, read-only | `9e772ada` | FAIL: 2, 6, 7 | findings 17 and 18 (majors), 19 (minor) |
 | 2, fixes | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS) | `acdb1f05` | FAIL: 0, 3, 2 | clean but for the pull request text (36) |
 | 3, fixes, and the whole change | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `307c1ca6` | FAIL: 0, 2, 2 | clean |
-| 4, the whole change | `codex`, `gpt-6.3-astra`, xhigh, codex CLI, read-only | `58997d83` | FAIL: 1, 7, 8 | **accept**; findings 17 to 19 fixed |
+| 4, the whole change | `codex`, `gpt-6.3-astra` (uncalibrated on IronAFS), xhigh, codex CLI, read-only | `58997d83` | FAIL: 1, 7, 8 | **accept**; findings 17 to 19 fixed |
 | 5, fixes, and the whole change | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS) | `b49752d3` | FAIL: 0, 5, 4 | **accept**: "No concrete design case produces a wrong result" |
+| After the split: this whole change, and its security review | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `2308270a`, base `96f9cf8a` | (this change alone) | FAIL: 0, 3, 2: accept with named changes, all in this record and the texts for the owner, the issue and the pull request |
 
 Counts are blockers, majors and minors. Round 2 was not on the strongest
 row, which the [ADR README](../adr/README.md) asks for an amendment to an
@@ -119,6 +124,17 @@ changed last in fix round 2 (`2ee26003`); rounds 3 to 5 changed none of
 them. This split changes only the link to this record and joins the three
 commits of the bundle (`d17e78a4`, `63482867`, `2ee26003`) in one.
 
+The read after the split found that the amendment contradicts no Firm
+decision and no specification, leaves no active text with the old home,
+stands without the other three, and widens neither `unsafe`, system calls
+nor who can steer the time.
+
+**Fix round 6** answers the five findings of that read, in this record and
+the three texts only. It has no permission yet and no verification: both
+MISSING. On this part alone, majors ran: Gemini 1, 0, 0, 0, 0, then 3;
+`codex` 2, then 0. The last three are not in the amendment: they are in
+this record and in the texts for the owner and the issue.
+
 ## Findings on this part
 
 | # | Severity | Amendment | Finding | Kind | Disposition |
@@ -131,23 +147,45 @@ commits of the bundle (`d17e78a4`, `63482867`, `2ee26003`) in one.
 
 The numbers and the "Amendment" column are the bundle's. Origin of all
 five: the first text of the amendment or of its record. The other findings
-on all amendments (31, 35 to 38, 40, 45, 48, 55 and 56, and the last
-read's 4, 6 and 7) were about the bundle's record and its texts for the
-owner, which this change replaces. Of these, 38 and the last read's 4, the
-missing permission, stay open above.
+on all amendments (31, 35 to 38, 40, 45, 48, 55 and 56, and 4, 6 and 7 of
+the bundle's last read) were about the bundle's record and its texts for
+the owner, which this change replaces. Of these, 38 and 4 of that read,
+the missing permission, stay open above.
 
-The last read also notes that `ironafs-clock` will need a named local
+The read after the split, at `2308270a`; all fixed in fix round 6. Origin
+of all five: the split.
+
+| # | Severity | Finding | Kind | Disposition |
+|---|---|---|---|---|
+| S1 | major | This record left "uncalibrated on IronAFS" off the verdicts of `gpt-6.3-astra`, and off both seats of the consistency pass | contract | Fixed: `docs/workflow.md` §2 asks for it until a calibration passes, and none is recorded for that pin |
+| S2 | major | The owner's text said that both families accept the change as it stands, and that the bundle failed only because of the other three parts | other | Fixed: they accepted the wording inside the bundle, which also failed on faults in its record |
+| S3 | major | The issue left out the ADR index, the consistency pass and the strongest review row, and labelled no claim | contract | Fixed, in the design form, with the labels of `docs/workflow.md` §3c |
+| S4 | minor | This record sent the later code to a table of development dependencies and a driver table, which do not exist | correctness | Fixed after reading `deps.rs` and the test strategy, 5.4, point 3 |
+| S5 | minor | The pull request text claimed the acceptances for this change, and labelled no claim | other | Fixed |
+
+The last read of the bundle also notes that `ironafs-clock` will need a named local
 exception for the wall clock read, which the root `clippy.toml` forbids.
 
-## Consistency of the code
+## Consistency pass
 
-`cargo xtask reuse-report` from the base: one changed definition,
-`IMPLEMENTERS` in `crates/xtask/src/seams.rs`, no candidate at the floor of
-40, and one manual row, `crates/ironafs-time/src/lib.rs`, where only a
-comment changes. For the bundle, `gemini:gemini-4-neon-high` wrote its
-line as "extends" at `acdb1f05`, and `codex:gpt-6.3-astra`, xhigh, confirmed
-it at `58997d83` by static inspection. The definition is the same here, but
-those commits are not on this branch, so the pass is MISSING.
+Commit: 2308270a1d0690e40a5dfbe1ea25dbbd76e48eba
+
+- [extends] crates/xtask/src/seams.rs:95 - IMPLEMENTERS	const	4727..4894 | Extends the existing IMPLEMENTERS table in crates/xtask/src/seams.rs by updating the Clock row from "ironafs-os" to "ironafs-clock" to match docs/specs/seams-and-scheduling.md 5.2 point 3; no candidates at floor=40 cap=5 cut=0; compared neighbouring table SEAMS in the same file.
+
+Written by `gemini`, `gemini-4-neon-high` (uncalibrated on IronAFS), from
+the report `96f9cf8a..2308270a`. Its verification by a second family that
+did not write the change is MISSING, so this pass is not final.
+
+The report has one more row, manual: `crates/ironafs-time/src/lib.rs`,
+where only the crate comment changes. The same seat compared it with
+`crates/ironafs-os/src/clock.rs` and `crates/ironafs-crypto/src/random.rs`:
+consistent, no change of logic.
+
+For the bundle, `gemini:gemini-4-neon-high` (uncalibrated on IronAFS) wrote
+its line for the same definition at `acdb1f05`, and `codex:gpt-6.3-astra`
+(uncalibrated on IronAFS), xhigh, confirmed it at `58997d83` by static
+inspection. Those commits are not on this branch, so that does not stand
+in for the verification.
 
 ## Checks
 
@@ -158,13 +196,20 @@ and its 4 doc-tests; the 76 tests of `xtask` whose names contain `seams`;
 --check` and `reuse lint`. All passed. NOT RUN: the other tests of `xtask`,
 and the full `cargo xtask check`.
 
+After fix round 6, which changes this record only: `check-length`,
+`cargo fmt --all --check` and `reuse lint` passed, and the reuse report of
+the round lists no definition.
+
 ## Still owed
 
 - an issue, and the owner's decision;
-- the owner's ruling on the bundle's fix rounds 3 to 5;
-- the security review that class S asks for: none is recorded;
-- a read of this whole change in a fresh session (workflow, §3, step 8),
-  and the consistency pass, writer and verifier;
+- the owner's ruling on the bundle's fix rounds 3 to 5, and a permission
+  for fix round 6;
+- the verification of fix round 6, by the seat that found S1 to S5;
+- the verification of the consistency pass by a second family;
+- a ruling by the controller whether the acceptance by `codex` inside the
+  bundle, on words that have not changed since, serves as the second
+  family's review of this change;
 - the full check on the final head;
 - at acceptance: the ADR's status line and the ADR index, and the word
   "Proposed" taken out of the Review entry.
