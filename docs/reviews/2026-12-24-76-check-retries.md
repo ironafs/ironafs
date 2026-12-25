@@ -8,10 +8,10 @@ Class P: contributors see a new command, its messages and a changed rule. [Issue
 - Base of rounds 1 to 8: `93150b39e2ae51599949e40b2acb39ce291c0f87`.
 - Reviewed head: `1aaa1e44c8b87d0cf63b3385b2a7d56e98a4f650`, tree `701c672f41316abc8818d9a091a7daef1b3e89e6`. This record was first added on top of it, in `f7051904`.
 - Both seats passed `1aaa1e44`. The last passing read of the whole change before the joins was on `98244573e1ad91f73ef626f067bc9e6386885779`. A fresh read on `708a2b0d` failed, 0/4/3, and led to the first join and fix round 9. The read of the joined change is on `76e19a52df06bb6c758da201864738f2ae4227e9`: PASS 0/0/3. See "Whole-change read".
-- After the reviewed head: two joins with `main`, fix rounds 9 and 10, and this record.
+- After the reviewed head: two joins with `main`, fix rounds 9 to 11, and this record.
   - `e17993af1326dc3324b3a57c5f1f93e3715e2264` joins `main` at `5d946ba84227f6d962fbcec62e95ddcb3fd88b75`. `args.rs` and `cell.rs` conflicted, on the usage line and on neighbouring declarations; both sides are kept.
   - `bf937f095ac63e7a1457d50f99347bbece0f2e13`, tree `573c7b7258ee730b3deefe708cd0416f88fa1186`, joins `main` at `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, the target base. The two sides have no file in common, and the change has the same `git patch-id` before and after.
-- The pull request head and squash tree are the second join, fix round 10 (`2f8b0d98`) and this record, and are named in the merge packet.
+- The pull request head and squash tree are the second join, fix rounds 10 (`2f8b0d98`) and 11 (`a5ae9b3c`), and this record, and are named in the merge packet.
 
 `claude-code:claude-opus-5-6` wrote the code, the tests, the changed documents and this record. Text by `claude-code:claude-opus-5-5` from the earlier draft remains: the four workflow step lines, the command's routing, parts of the entry function and of the self-test's frame, a test name, and most sentences of rule 15's flaky-test part and of the timeout comment in `.config/nextest.toml`. The draft's commits name no other model. Its own TOML reader and most of its 26 planted cases are not used. GPT and Gemini wrote no part of the change. Two short phrases of fix round 4 had stayed close to words that Sol proposed. `1aaa1e44` reworded both. In this record the two families wrote only verdict lines.
 
@@ -66,7 +66,7 @@ The check matches text and runs none of the commands it reads. The module commen
 - anything that runs nextest again after a failure, such as a loop or a workflow action;
 - a file that git ignores, a repository nested in this one, or settings outside the repository;
 - the nextest configuration of another workspace in this repository. `fuzz/` is one. It has no such file, and neither CI nor `cargo xtask check` runs nextest there;
-- a cargo configuration that only `CARGO_HOME` or cargo's `--config <file>` names: the check does not follow either to find more input. One among the files it reads still gets the ordinary text scan;
+- a cargo configuration that only `CARGO_HOME` or cargo's `--config <file>` names: the check does not follow either to find more input. A file they name still gets the ordinary text scan if it is one of the files selected for that scan;
 - a script elsewhere that a command runs, or Rust code from outside the `xtask` package that is built into it.
 
 It refuses some harmless spellings, such as `retries = +0`, `"--retries=0"` in quotes, and `.arg("--retries").arg("0")`. The message says what to write.
@@ -85,7 +85,9 @@ All on 2026-12-24, on macOS arm64, by the author's or the controller's runs. No 
 
 | Commit | EXECUTED |
 |---|---|
-| `76e19a52` | The full `cargo xtask check` FAILED, exit status 100: 2703 tests passed, 1 was skipped, and `reuse_report_plants_enforce_verdicts` alone reached its limit of 60 seconds. The steps after the tests did not run. By itself, on a loaded machine, it passed there in 51 and 59 seconds; on `main` at `6f362e30` it passed once in 53 seconds and reached the limit once. So the slowness is not from this change, which does not touch that test |
+| `a5ae9b3c` | After the full check below, for a change of comment and rule text only: 27 tests of the `retries` module passed; `check-retries`, 263 files read; its self-test, 12 planted cases; `check-length`; `check-deps`; `cargo fmt --all --check`; and `reuse-report --require` from `6f362e30` on the commit of this record, 122 verdicts |
+| `76e866a2` | The full `cargo xtask check` passed, exit status 0: 2704 tests passed, 1 skipped. `reuse_report_plants_enforce_verdicts` took 46 seconds. `reuse-report --require` from `6f362e30`: 122 verdicts, passed |
+| `76e19a52` | The full `cargo xtask check` FAILED, exit status 100: 2703 tests passed, 1 was skipped, and `reuse_report_plants_enforce_verdicts` alone reached its limit of 60 seconds. The steps after the tests did not run. By itself, on a loaded machine, it passed there in 51 and 59 seconds; on `main` at `6f362e30` it passed once in 53 seconds and reached the limit once |
 | `76e19a52` | `reuse-report --require` from `6f362e30`: 122 verdicts, passed |
 | `1aaa1e44` | The full `cargo xtask check` passed: 2532 tests passed, 1 skipped. `clippy` for macOS, Linux and Windows; 1368 `xtask` tests; the self-test, 12 planted cases |
 | `b47b6cc9` | The full `cargo xtask check` passed: 2532 tests passed, 1 skipped |
@@ -93,6 +95,8 @@ All on 2026-12-24, on macOS arm64, by the author's or the controller's runs. No 
 | `98244573` | By themselves: 1368 `xtask` tests passed, 0 skipped; format; `clippy` for macOS, Linux and Windows; `check-retries`, 256 files read; its self-test, 12 planted cases; `check-length`; both forms of the command give 2 outside a checkout |
 | `16023e1a` | `check-workflows` with its self-test, and with a manifest of the real commits. The workflows, their pins and the code of `check-workflows` have not changed since |
 | `a4ea391b` | the manifest of the real commits passed with the new base pin; without it, two violations, for `ci-main.yml` in the base and default roles |
+
+The last full check ran at `76e866a2`, before the comment change of fix round 11. The hosted checks run on the pull request's final head.
 
 The issue asks for a planted `retries = 1`. The self-test has it. On the first version, `retries = 1` planted in the repository's own `[profile.ci]` made the check exit 1 and name the line.
 
@@ -119,9 +123,9 @@ Claude wrote the change, so the first reviewer is GPT, and Gemini read it as a s
 | Whole-change read, fresh session | `708a2b0d` | not asked | FAIL 0/4/3 |
 | Whole-change read after the joins and fix round 9 | `76e19a52` | not asked | PASS 0/0/3 |
 | The changes since `1aaa1e44` | `76e19a52` | Sol FAIL 0/1/3 | see the row above |
-| Fix round 10, and the four verdict lines | `2f8b0d98` and this record | Sol: pending | pending |
+| 10, fix round 10 verified, with eight verdict lines checked directly in the source | `76e866a2` | Sol PASS 0/0/4 | not asked |
 
-Sol's rounds 1 to 4 were one session. Astra's whole-change read opened a second one, which Astra continued in round 5 and Sol in rounds 6 to 8 and for the rewordings, which Sol read at high effort.
+Sol's rounds 1 to 4 were one session. Astra's whole-change read opened a second one, which Astra continued in round 5 and Sol in rounds 6 to 8 and for the rewordings, which Sol read at high effort. Sol also ran at high effort on `76e866a2`.
 
 Quota headroom was not reported.
 
@@ -247,11 +251,20 @@ Neon read the whole change, PASS 0/0/3. Sol read what had changed since `1aaa1e4
 
 | Finding | Severity | Origin; kind | Disposition |
 |---|---|---|---|
-| The author wrote four verdict lines, and `main` changed candidates, with no check by a second family (S major, N minor) | major | the joins and fix round 9; consistency between parts | the departure is stated under "Consistency pass". Neon checked the four lines on `76e19a52`; Sol's check is a row under "Seats" |
+| The author wrote four verdict lines, and `main` changed candidates, with no check by a second family (S major, N minor) | major | the joins and fix round 9; consistency between parts | the departure is stated under "Consistency pass". Neon checked the four lines on `76e19a52`; Sol checked them, and the four lines with new candidates, on `76e866a2` |
 | The header, "Seats" and "Whole-change read" named `98244573` as the last read, and left out the failed one (S, N) | minor | fix round 9; consistency between parts | corrected |
 | "The last commit", and a present tense, no longer fitted (N) | minor | the joins; consistency between parts | corrected |
 | The limits said that a cargo configuration outside `.cargo` is not read; a listed one still gets the text scan (S) | minor | fix round 9; consistency between parts | reworded in the module comment, rule 15 and this record |
 | Two verdict lines left out a caller each, `Failure::Teardown` and `cell::probe` (S) | minor | the joins and fix round 9; consistency between parts | both named, with what stays the same |
+
+### Fix round 10, on `76e866a2`
+
+Sol verified the round: PASS 0/0/4. All four are minor; kind: consistency between parts. All are fixed in fix round 11.
+
+- The record said that a timeout was not from this change, though the test runs code that this change touches. Introduced by fix round 10. The times stay, and the conclusion is taken out.
+- The row for Sol's check named four verdict lines, and it covers eight. Introduced by fix round 10. Corrected.
+- The verdict line of `checked` listed other functions of that name and left out two. Introduced by the joins. The sentence is taken out.
+- The sentence on a file that `CARGO_HOME` or `--config` names did not fit `.config/nextest.toml`, whose keys alone are read. Introduced by fix round 10. All three passages now speak of the files selected for the text scan.
 
 ## Rulings
 
@@ -273,8 +286,9 @@ No finding of a review seat was refuted as false. The controller made two ruling
 - **The rewordings**, `b47b6cc9` and `1aaa1e44`: two sentences of the module comment, the line printed on success, and the self-test's expected text for it. EXECUTED: the full check on each.
 - **Fix round 9**, on the join, `95a9f260`, for the fresh read above: the stated limits, and the use of two helpers that `main` now has. The corrections of this record are in the commits after it. What the check reads, accepts and refuses is unchanged. EXECUTED on macOS arm64: format; `clippy` for macOS, Linux and Windows; 205 selected `xtask` tests (`retries`, `args`, `workflows`, `length`, the crate root, `cell::tests` and `cell::runtime`), 205 passed; `check-retries`, 263 files read, its self-test, 12 planted cases; `check-workflows`, so the pins hold after the join, and its self-test; `check-deps`; `check-length`. Each of the two changed parse tests failed on a defect planted in the parser: `check-retries` routed to `check-pure`, and an extra argument accepted. With the error list in `cell.rs` left out, no test of `cell` failed: no test covers that text, before or after this round. The new code is the call of `write_each`, whose loop is the one it replaces.
 - **Fix round 10**, `2f8b0d98` and the commit of this record after it, for the reads after the joins: wording of one limit in two places, and this record. No code changed. EXECUTED on macOS arm64: format; `check-retries` and its self-test; `check-deps`, which reads the module comment; `check-length`.
+- **Fix round 11**, `a5ae9b3c` and the commit of this record after it: the four minors above. No code changed. It has no verification round, because it only fixes the seat's own minor findings (ADR 0002). EXECUTED: the row of `a5ae9b3c` under "Evidence".
 
-The owner's permission of 2026-12-24 for rounds past the second is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Rounds 3 to 8 rest on it. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 114 is the pull request of the earlier draft of this change. Fix rounds 9 and 10 came later. They rest on the owner's standing permission for small fix rounds, of the same day: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...".
+The owner's permission of 2026-12-24 for rounds past the second is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Rounds 3 to 8 rest on it. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 114 is the pull request of the earlier draft of this change. Fix rounds 9 to 11 came later. They rest on the owner's standing permission for small fix rounds, of the same day: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...".
 
 **Convergence note, after round 8.** Eight fix rounds are many for this change, and the counts did not fall steadily. Blockers and majors:
 
@@ -290,23 +304,25 @@ There were two causes.
 
 The kind narrowed from settings that pass, to the status of a run that could not check, to a case that needs a second process. The last fix introduced none of the last round's findings. One minor correctness finding stays as a stated limit; no other correctness or contract finding is open. This note was brought up to date for rounds 5 to 8 with this record, after the last of them.
 
+**After round 10.** Blockers and majors: the fresh read on `708a2b0d`, Neon 4; the reads after fix round 9, GPT 1 and Neon 0; after fix round 10, GPT 0. Three of the four were limits that the text did not state, and one was the join with `main`. The major after round 9 was about this record. No finding of these rounds is a defect in the program. Fix round 10 introduced three of the last four, all wording. No correctness or contract finding is open but the stated limit above.
+
 ## Whole-change read
 
 Required, because more than two fix rounds are complete (workflow §3, step 8).
 
 - **First read**, by Astra in a fresh session: target base `93150b39e2ae51599949e40b2acb39ce291c0f87`, head `0439f1274c5cfa350b131d02bd0b556df5d346cb`, squash tree `083e23521c1548275b139cc5a77b2e1b8f350d8a`. FAIL 3/2/2; its findings are above. The change has changed much since, so this read does not cover the candidate.
 - **Last passing read before the joins**, by Neon in a new conversation: the same base, head `98244573e1ad91f73ef626f067bc9e6386885779`, tree `25affd68b754fca103f3bf2a5457ff276f953ef1`. PASS 0/0/0. Its brief asked for the last fixes to be verified. Its log shows that it read the full diff from the base, from the first line to the last. It also read `cargo_env.rs` and `repository.rs` in full, and parts of `bans.rs`, `cell.rs`, `cell/runtime.rs`, `cell/index.rs`, `lib.rs`, `fuzz.rs`, `deps/purpose/walk.rs`, `length.rs`, the coding standards and `testing.md`.
-- **Carried to**, `1aaa1e44c8b87d0cf63b3385b2a7d56e98a4f650`, tree `701c672f41316abc8818d9a091a7daef1b3e89e6`, same base. The difference is two comment sentences, one printed line and its expected text. Both seats read that whole difference and passed it, found no other place that expects the old line, and found no other change of behaviour. No check, file choice or exit status changed, so the read covered that head too. It does not cover the joins.
+- **Carried to** `1aaa1e44c8b87d0cf63b3385b2a7d56e98a4f650`, tree `701c672f41316abc8818d9a091a7daef1b3e89e6`, same base. The difference is two comment sentences, one printed line and its expected text. Both seats read that whole difference and passed it, found no other place that expects the old line, and found no other change of behaviour. No check, file choice or exit status changed, so the read covered that head too. It does not cover the joins.
 - **Fresh read**, by Neon in a new conversation, on `708a2b0d`, beside `main` at `5d946ba8`: FAIL 0/4/3. Its findings led to the first join and fix round 9.
-- **Read of the joined change**, by Neon in a new conversation: target base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, head `76e19a52df06bb6c758da201864738f2ae4227e9`, tree `5f43fef4fdcc96b90f6cdc74614c720009a01ada`. PASS 0/0/3. Fix round 10 follows it: one limit reworded in the module comment and rule 15, and this record.
+- **Read of the joined change**, by Neon in a new conversation: target base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, head `76e19a52df06bb6c758da201864738f2ae4227e9`, tree `5f43fef4fdcc96b90f6cdc74614c720009a01ada`. PASS 0/0/3. Fix rounds 10 and 11 follow it: one limit reworded in the module comment and rule 15, and this record. Sol read the first of them.
 
 ## Consistency pass
 
-Commit: 2f8b0d987b58ee68c523cd40f36928fdabda47e8
+Commit: a5ae9b3c2331495b5969c68ac58b336313376ea9
 
-The commit is fix round 10, after the second join with `main`. The seats below wrote and checked the lines on the commits they name. The report was then made again, and every line was set to it by file, name and kind. `main` also changed the candidates of `parse`, `scan`, `check_refuses_a_link_in_each_place_it_reads` and the closure `shown`; none of the new candidates scores above 53, and their lines are unchanged.
+The commit is fix round 11, after the second join with `main`. The seats below wrote and checked the lines on the commits they name. The report was then made again, and every line was set to it by file, name and kind. `main` also changed the candidates of `parse`, `scan`, `check_refuses_a_link_in_each_place_it_reads` and the closure `shown`; none of the new candidates scores above 53, and their lines are unchanged.
 
-- **Departure, the author as writer:** the workflow's step 5 excludes the controller's family from both seats. After the joins the author, `claude-code:claude-opus-5-6`, wrote four lines all the same: `checked`, which holds the call that was in `checked_output`; the `fmt` of the cell's `Failure`; and the two rule-check tests of `args`. Neon checked all four on `76e19a52` and found their labels and reasons right. Two of them have since gained a caller each. Sol's check of the four is a row under "Seats".
+- **Departure, the author as writer:** the workflow's step 5 excludes the controller's family from both seats. After the joins the author, `claude-code:claude-opus-5-6`, wrote four lines all the same: `checked`, which holds the call that was in `checked_output`; the `fmt` of the cell's `Failure`; and the two rule-check tests of `args`. Neon checked all four on `76e19a52` and found their labels and reasons right. Two of them have since gained a caller each. Sol checked these four and the four lines whose candidates `main` changed, directly in the source, on `76e866a2`. All eight hold, but for one sentence of `checked`, since taken out.
 - **Writer:** `codex:gpt-6.2-sol`, high effort, codex CLI, read-only. The workflow (§2, "Model routing") pins this seat at xhigh, so this is a departure. It wrote a first list on `0439f127`, a second on `63fa6712`, the lines of 28 definitions on `98244573`, and two at the reviewed head, these at xhigh. Lines of definitions that had not changed were kept.
 - **Verifier:** `gemini:gemini-4-neon-high`, Antigravity CLI, with the repository, in two parts, lines 1 to 61 and 62 to 121. Lines 1 to 61, all checked at the code: FAIL 0/4/3. It refused two labels and two reasons, called three reasons imprecise, and gave the corrected line for each of the seven. Lines 62 to 121, all checked at the code: FAIL 0/10/0, ten labels or reasons, each with its corrected line. The writer then checked the 17 corrected lines at xhigh. It accepted nine. For eight tests it kept the label `[departure]`, and now names the neighbouring test and the difference. The verifier then read these eight lines and the two new ones at the code: PASS 0/0/1. Its one minor point, a fuller reason for `exits`, is taken as it wrote it, after the controller checked the names in it.
 - **Report:** `cargo xtask reuse-report` from `6f362e30` to that commit, floor 40, cap 5: 92 added and 30 changed definitions. 40 have no candidate. The highest score is 120, for `run` of the self-test. The two `PROFILES` constants, `check_admission` and the `fmt` of `UsageError`, of `Error` and of the cell's `Failure` score 100.
@@ -333,7 +349,7 @@ The commit is fix round 10, after the second join with `main`. The seats below w
 - [reuses] crates/xtask/src/cell.rs:232 impl(fmt,::,Display,for,Failure) fmt	fn	8772..15842 | The `Definition` arm calls `cell::write_each`, as the `Teardown` and `CleanUp` arms do, in place of the same loop written out. The callee writes each entry on its own line, indented by two spaces, so the text of all three arms is the same as before.
 - [extends] crates/xtask/src/cell.rs:396 - write_each	fn	15903..16123 | Generalizes `cell::write_each` from cell failures to any `Display` value and makes it available to the xtask error formatter.
 - [reuses] crates/xtask/src/cell/index.rs:241 - release_entry	fn	8960..11129 | Changes only because the line helper’s signature changed. `release_entry` now passes the UTF-8 error’s valid-prefix offset to `line_at`.
-- [reuses] crates/xtask/src/cell/runtime.rs:549 - checked	fn	18835..19487 | Changes only because the line helper’s signature changed. `checked` now passes the UTF-8 error’s valid-prefix offset to `line_at`. Its callers, `checked_output` and `cell::probe` directly, get the same line number for output that is not UTF-8. The other functions of this name check a peer’s credentials, an OS contract and test inputs.
+- [reuses] crates/xtask/src/cell/runtime.rs:549 - checked	fn	18835..19487 | Changes only because the line helper’s signature changed. `checked` now passes the UTF-8 error’s valid-prefix offset to `line_at`. Its callers, `checked_output` and `cell::probe` directly, get the same line number for output that is not UTF-8.
 - [extends] crates/xtask/src/cell/runtime.rs:570 - line_at	fn	19549..19710 | Generalizes `cell::runtime::utf8_error_line` to accept any byte offset, serving both UTF-8 errors and retry command matches.
 - [extends] crates/xtask/src/check.rs:20 - run	fn	500..3340 | Adds `retries::run` to `check::run` inside the existing loop that runs each check in ordinary and self-test modes.
 - [reuses] crates/xtask/src/deps/purpose/walk.rs:419 - package_rules	fn	12910..17436 | Calls `fuzz::git_ls_files_text` to obtain the UTF-8 cached-path listing used to find manifests outside the package list.
@@ -350,29 +366,29 @@ The commit is fix round 10, after the second join with `main`. The seats below w
 - [extends] crates/xtask/src/repository.rs:72 - paths	fn	2479..2748 | Generalizes `reuse_report::tree::paths` with a check name and selection predicate while retaining `repository::records` and `repository::checked`.
 - [extends] crates/xtask/src/repository.rs:86 - working_paths	fn	2939..3518 | Generalizes `reuse_report::tree::worktree`’s path inventory with a caller-supplied filter and returns both the selected working paths and their untracked subset.
 - [reuses] crates/xtask/src/repository.rs:91 working_paths list	closure	3106..3249 | Calls `fuzz::git_ls_files_text` and `repository::paths` for each listing requested by `working_paths`.
-- [new] crates/xtask/src/retries.rs:59 - CHECK	const	2688..2724 | Names the retries check in its rule errors and self-test. The `CHECK` constants in `bans` and `fuzz` identify their own commands.
-- [departure] crates/xtask/src/retries.rs:63 - PROFILES	const	2834..2880 | `self_test::PROFILES` spells the same path independently so the planted tree can catch a wrong lookup path in the checker.
-- [new] crates/xtask/src/retries.rs:64 - GITHUB	const	2881..2912 | Names the recursive `.github` scan root. `workflows::inspect` uses that path to validate the parent of its narrower `DIRECTORY` inventory.
-- [new] crates/xtask/src/retries.rs:65 - XTASK	const	2913..2948 | Names the literal xtask subtree for `retries::below`. `seams::workspace_files` derives source roots from Cargo workspace members and targets.
-- [departure] crates/xtask/src/retries.rs:70 - OPTION	const	3121..3167 | `self_test::OPTION` spells the same retry option independently (split at a different point) so the self-test can catch a misspelling in the scanner, and `check::run` writes the literal argument directly before `"0"`; the scanner assembles `OPTION` from fragments so its own source does not present a bare retry option to the scan.
-- [new] crates/xtask/src/retries.rs:71 - REFUSED	const	3168..3348 | Lists retry and configuration spellings for the recursive text scan (`self_test::VARIABLE` and `self_test::CONFIG_OPTION` independently spell two entries for planted self-test cases); `pure::CLEARED_ENVIRONMENT` (also imported by `bans`) lists variables to remove from child processes, and `pure::CONFIG_WORDS` and `pure::FILE_MACROS` list different forbidden raw-text spellings.
-- [reuses] crates/xtask/src/retries.rs:82 - profile_violations	fn	3605..4532 | Uses `cargo_env::numbered` and `cargo_env::keys` for BOM handling, physical lines and decoded TOML keys, then checks the original text for the permitted assignment.
-- [new] crates/xtask/src/retries.rs:112 - zero_follows	fn	4783..5309 | Checks the exact zero suffixes in command text and list strings. `pure::word_at` checks identifier boundaries, and `fuzz::manifest::has_anchor` checks Rust declaration anchors.
-- [reuses] crates/xtask/src/retries.rs:129 - command_violations	fn	5520..6487 | Calls `zero_follows` to validate retry option suffixes and `cell::line_at` to locate both invalid options and prohibited names.
-- [reuses] crates/xtask/src/retries.rs:157 - include_violations	fn	6597..7194 | Calls `cargo_env::violations` and maps its include and unreadable variants to retries diagnostics.
-- [new] crates/xtask/src/retries.rs:176 - below	fn	7360..7574 | Checks strict descent in Git path strings with ASCII case folding and excludes a bare trailing slash. `reuse_report::tree::scoped` uses case-sensitive prefix exclusions.
-- [reuses] crates/xtask/src/retries.rs:184 - is_cargo_config	fn	7652..7900 | Uses `cargo_env::NAMES` for accepted basenames and `is_cargo_dir` for the parent check, with ASCII case folding for Git path spellings.
-- [new] crates/xtask/src/retries.rs:194 - is_cargo_dir	fn	7951..8092 | Checks the final component of a Git path for `.cargo` with ASCII case folding. `pure::config_files` compares an on-disk parent basename case-sensitively, and `cargo_env::candidates` constructs candidate paths.
-- [reuses] crates/xtask/src/retries.rs:201 - is_searched	fn	8144..8253 | Combines `below` for the `.github` and `crates/xtask` subtrees with `is_cargo_config` for Cargo configuration files.
-- [reuses] crates/xtask/src/retries.rs:208 - is_directory_name	fn	8444..8656 | Calls `is_cargo_dir` after trimming trailing slashes and uses the same trimmed path for the `.github` and `crates/xtask` directory comparisons.
-- [reuses] crates/xtask/src/retries.rs:224 - read	fn	9024..9560 | Calls `repository::working_file` for regular-file and containment checks and `pure::read` for bytes, then applies the retry scanner’s encoding rules.
-- [new] crates/xtask/src/retries.rs:240 - Scan	struct	9603..9830 | Carries a repository file count, policy violations and unread inputs. The `Scan` types in `deps::purpose::walk` and `os::scan` carry source analysis results.
-- [reuses] crates/xtask/src/retries.rs:255 - scan	fn	9994..11279 | Calls `repository::working_paths` for the inventory and `retries::read` for each input. Both Cargo checks use the same file text, and unread inputs are retained alongside policy findings.
-- [reuses] crates/xtask/src/retries.rs:300 - check	fn	11506..11918 | Calls `retries::scan` and returns the file count on success. It appends unread reasons after rule violations and uses `Error::unverified` when unread reasons are the only result.
-- [departure] crates/xtask/src/retries.rs:326 - run	fn	12182..12564 | Shares `repository::with_scratch` with `length::run` for the self-test. The ordinary retry check needs only `repository::root`, and the self-test preserves its result when scratch removal fails.
-- [departure] crates/xtask/src/retries.rs:346 - settle	fn	12881..13210 | Like `seams::census::self_test::run`, gives a completed check’s error precedence over cleanup. `settle` also handles setup failure before the self-test starts by returning `Unverified`.
-- [reuses] crates/xtask/src/retries.rs:360 - run_at	fn	13446..13668 | Calls `retries::check` and `could_not_run`, then prints the number of files that passed and maps write failures through `Error::io`.
-- [reuses] crates/xtask/src/retries.rs:367 - could_not_run	fn	13790..14000 | Calls `Error::unverified` for startup and execution errors, and passes through the existing `Rules`, `SelfTest` and `Unverified` diagnostics.
+- [new] crates/xtask/src/retries.rs:60 - CHECK	const	2734..2770 | Names the retries check in its rule errors and self-test. The `CHECK` constants in `bans` and `fuzz` identify their own commands.
+- [departure] crates/xtask/src/retries.rs:64 - PROFILES	const	2880..2926 | `self_test::PROFILES` spells the same path independently so the planted tree can catch a wrong lookup path in the checker.
+- [new] crates/xtask/src/retries.rs:65 - GITHUB	const	2927..2958 | Names the recursive `.github` scan root. `workflows::inspect` uses that path to validate the parent of its narrower `DIRECTORY` inventory.
+- [new] crates/xtask/src/retries.rs:66 - XTASK	const	2959..2994 | Names the literal xtask subtree for `retries::below`. `seams::workspace_files` derives source roots from Cargo workspace members and targets.
+- [departure] crates/xtask/src/retries.rs:71 - OPTION	const	3167..3213 | `self_test::OPTION` spells the same retry option independently (split at a different point) so the self-test can catch a misspelling in the scanner, and `check::run` writes the literal argument directly before `"0"`; the scanner assembles `OPTION` from fragments so its own source does not present a bare retry option to the scan.
+- [new] crates/xtask/src/retries.rs:72 - REFUSED	const	3214..3394 | Lists retry and configuration spellings for the recursive text scan (`self_test::VARIABLE` and `self_test::CONFIG_OPTION` independently spell two entries for planted self-test cases); `pure::CLEARED_ENVIRONMENT` (also imported by `bans`) lists variables to remove from child processes, and `pure::CONFIG_WORDS` and `pure::FILE_MACROS` list different forbidden raw-text spellings.
+- [reuses] crates/xtask/src/retries.rs:83 - profile_violations	fn	3651..4578 | Uses `cargo_env::numbered` and `cargo_env::keys` for BOM handling, physical lines and decoded TOML keys, then checks the original text for the permitted assignment.
+- [new] crates/xtask/src/retries.rs:113 - zero_follows	fn	4829..5355 | Checks the exact zero suffixes in command text and list strings. `pure::word_at` checks identifier boundaries, and `fuzz::manifest::has_anchor` checks Rust declaration anchors.
+- [reuses] crates/xtask/src/retries.rs:130 - command_violations	fn	5566..6533 | Calls `zero_follows` to validate retry option suffixes and `cell::line_at` to locate both invalid options and prohibited names.
+- [reuses] crates/xtask/src/retries.rs:158 - include_violations	fn	6643..7240 | Calls `cargo_env::violations` and maps its include and unreadable variants to retries diagnostics.
+- [new] crates/xtask/src/retries.rs:177 - below	fn	7406..7620 | Checks strict descent in Git path strings with ASCII case folding and excludes a bare trailing slash. `reuse_report::tree::scoped` uses case-sensitive prefix exclusions.
+- [reuses] crates/xtask/src/retries.rs:185 - is_cargo_config	fn	7698..7946 | Uses `cargo_env::NAMES` for accepted basenames and `is_cargo_dir` for the parent check, with ASCII case folding for Git path spellings.
+- [new] crates/xtask/src/retries.rs:195 - is_cargo_dir	fn	7997..8138 | Checks the final component of a Git path for `.cargo` with ASCII case folding. `pure::config_files` compares an on-disk parent basename case-sensitively, and `cargo_env::candidates` constructs candidate paths.
+- [reuses] crates/xtask/src/retries.rs:202 - is_searched	fn	8190..8299 | Combines `below` for the `.github` and `crates/xtask` subtrees with `is_cargo_config` for Cargo configuration files.
+- [reuses] crates/xtask/src/retries.rs:209 - is_directory_name	fn	8490..8702 | Calls `is_cargo_dir` after trimming trailing slashes and uses the same trimmed path for the `.github` and `crates/xtask` directory comparisons.
+- [reuses] crates/xtask/src/retries.rs:225 - read	fn	9070..9606 | Calls `repository::working_file` for regular-file and containment checks and `pure::read` for bytes, then applies the retry scanner’s encoding rules.
+- [new] crates/xtask/src/retries.rs:241 - Scan	struct	9649..9876 | Carries a repository file count, policy violations and unread inputs. The `Scan` types in `deps::purpose::walk` and `os::scan` carry source analysis results.
+- [reuses] crates/xtask/src/retries.rs:256 - scan	fn	10040..11325 | Calls `repository::working_paths` for the inventory and `retries::read` for each input. Both Cargo checks use the same file text, and unread inputs are retained alongside policy findings.
+- [reuses] crates/xtask/src/retries.rs:301 - check	fn	11552..11964 | Calls `retries::scan` and returns the file count on success. It appends unread reasons after rule violations and uses `Error::unverified` when unread reasons are the only result.
+- [departure] crates/xtask/src/retries.rs:327 - run	fn	12228..12610 | Shares `repository::with_scratch` with `length::run` for the self-test. The ordinary retry check needs only `repository::root`, and the self-test preserves its result when scratch removal fails.
+- [departure] crates/xtask/src/retries.rs:347 - settle	fn	12927..13256 | Like `seams::census::self_test::run`, gives a completed check’s error precedence over cleanup. `settle` also handles setup failure before the self-test starts by returning `Unverified`.
+- [reuses] crates/xtask/src/retries.rs:361 - run_at	fn	13492..13714 | Calls `retries::check` and `could_not_run`, then prints the number of files that passed and maps write failures through `Error::io`.
+- [reuses] crates/xtask/src/retries.rs:368 - could_not_run	fn	13836..14046 | Calls `Error::unverified` for startup and execution errors, and passes through the existing `Rules`, `SelfTest` and `Unverified` diagnostics.
 - [departure] crates/xtask/src/retries/self_test.rs:21 - OPTION	const	743..800 | The fixture splits its independent `OPTION` spelling at a different point from `retries::OPTION` so it can catch a misspelling in the scanner.
 - [departure] crates/xtask/src/retries/self_test.rs:22 - VARIABLE	const	801..866 | The fixture supplies its own retry environment variable spelling to check the matching entry in `retries::REFUSED` independently.
 - [departure] crates/xtask/src/retries/self_test.rs:23 - CONFIG_OPTION	const	867..935 | The fixture supplies its own alternate-configuration option spelling to check the matching entry in `retries::REFUSED` independently.
