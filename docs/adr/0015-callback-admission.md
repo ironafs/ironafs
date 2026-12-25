@@ -140,15 +140,17 @@ Letters name follow-up issues, not filed yet.
 | 2 | A closing always ends, within a stated bound. If its progress fails, nothing new is permitted or sent | D | any code that opens admission |
 | 3 | The work, packets and bytes that incoming peers can cause are bounded in total: strangers, peers that Rx has verified, known servers and local ones. Under a stated load from strangers, and beside one hostile known server, the breaks of other servers and the replies to our own calls still arrive in time. A sender that is not on the path cannot verify itself by guessing the number in Rx's reachability test, or what it can then draw towards a forged address is bounded and stated | C: rx.md, 5.10 (its point 7 names this residual), and its load test | reachable admission |
 | 4 | The first call to a fileserver completes when the server calls back first, at the start, after a rebind and after a reopening on the same endpoint, on every path the build can take. A path it cannot tell apart, such as NAT64, counts | B: [callbacks.md](../specs/callbacks.md), TC1, TC3 and TC5 (#47). D: what rx.md does with a packet whose connection is from before a closing. If B needs the host UUID sent to an address the client cannot match, the owner decides that first | reachable admission |
-| 5 | For each server release, mode and callback path: after a break that we dropped, and after one lost before Rx, the server gives the promise up, and the client's next completed call to it shows this (A14). By the time that call returns, a reset that has arrived has made what it covers suspect, also while the reset still waits for its answer, and an error that ADR 0006, decision 1, points 5 and 6, lets count has ended trust without a cap. No later keepalive brings that trust back for entries from before the loss. Tested with a live promise, a fresh entry, keepalives that succeed, and a read between that call and the answer to the reset | A: callbacks.md, TC2 (#47) | trust without a cap (C32, point 3) for that release, mode and path |
+| 5 | For each supported server release (O39), mode and callback path: after a break that we dropped, and after one lost before Rx, the server gives the promise up, and the client's next completed call to it shows this (A14). No later than that call completes (O45, point 3), a reset that has arrived has made what it covers suspect, also while the reset still waits for its answer, and an error that ADR 0006, decision 1, points 5 and 6, lets count has ended trust without a cap. No later keepalive brings that trust back for entries from before the loss. Tested with a live promise, a fresh entry and keepalives that succeed; in the simulator also with a read after that call completes and before the reset is answered | A: callbacks.md, its simulator tests and TC2 (#47) | trust without a cap (C32, point 3) for that release, mode and path |
 | 6a | A keepalive runs in a credential context, on a connection N7 permits. Its reply raises trust only while that permit still stands, and only for contexts that N5, C19 and O22 allow. Tested as row 1 | F: [keepalive-and-server-time.md](../specs/keepalive-and-server-time.md), 5.6 | any code that sends a keepalive |
-| 6b | A released fileserver answers keepalives in this mode: a security profile, or anonymous | F: its TK1 (#47; with keys, #353) | callback trust for that server release in that mode |
+| 6b | A supported fileserver release (O39) answers keepalives in this mode: a security profile, or anonymous | F: its TK1 (#47; with keys, #353) | callback trust for that server release in that mode |
 | 7 | How long another client's write waits for a silent client is known for each supported server, in every silent state and after an address change, and is accepted by the owner | E: two clients in the test cell (#47; with keys, #353) | release |
 
-**What the client cannot tell apart counts as one** in rows 5 and 6b: while one
-release, mode or path that it cannot distinguish from others is unproved, none
-of them is proved, and the client stays with bounded revalidation (C32, point
-2). A version that a server reports decides nothing (O23, rule 2).
+**What the client cannot tell apart counts as one** in rows 5 and 6b, among the
+supported releases (O39), the modes and the paths the build can take: while one
+that it cannot distinguish from others is unproved, none of them is proved, and
+the client stays with bounded revalidation (C32, point 2). A version that a
+server reports decides nothing (O23, rule 2), so a server of an unsupported
+release that looks the same gets the same trust without a proof of its own.
 
 A release needs every row for what it ships. If the callback specification or
 TC2 refutes A14, trust without a cap does not ship and C32 is reopened, as A14
@@ -195,10 +197,11 @@ for a user's token, and an incoming connection has none.
 
 ## Consequences
 
-- **`anonymous = "deny"` does not silence the callback port.** Once a
-  fileserver connection has been opened, even if no call is sent on it, the
-  client answers callbacks with rxnull until point 4 closes admission or the
-  daemon stops. The administrator's guide says so.
+- **The callback port answers without a login.** Once a fileserver connection
+  has been opened, even if no call is sent on it, the client answers callbacks
+  with rxnull until point 4 closes admission or the daemon stops. A user's
+  logout does not end that, nor does a refusal of anonymous access while a
+  connection with a login is still permitted. The administrator's guide says so.
 - **Any host that can reach the open port** can draw answers, force cached
   data to be checked again, and compete with our own traffic on the shared
   socket, which it can do before admission opens too. Today no total limits
@@ -207,10 +210,11 @@ for a user's token, and an incoming connection has none.
   answers on somebody else (rx.md, 5.10, point 7). A host that knows a file's
   id can break that file again and again, until a read gives up and fails.
 - **Whoever calls from an address that the client holds for a server** can get
-  the host UUID, which does not change, without a login. That is any address
-  that the location database lists for a server the client has called
-  (callbacks.md, sections 4 and 5.5), also one the client never called itself.
-  The address does not prove who calls, or that it is still the server's.
+  the host UUID, which does not change, without a login. That is any address, on
+  the family the call arrives on, that the client holds for a server while it
+  keeps a record of that server: those the location database lists, called or
+  not, and those the client itself used to reach it (callbacks.md, sections 4
+  and 5.5). The port does not count, and the address does not prove who calls.
 - **A hostile server that the client knows** can break again and again all that
   the client holds from it, and is held to fewer limits.
 - **Any local user who may use a permitted cell can open admission** for the
@@ -224,9 +228,9 @@ for a user's token, and an incoming connection has none.
 - **A policy that cannot be used for a moment** costs a new check of every
   cached fileserver entry.
 - **When this is accepted,** ADR 0004's status lines (overview and parts 1, 3
-  and 4), its index row and notes under C40, N1, N7 and O23 name this ADR. The
-  specifications in the table change before their gate opens; D lists the
-  places.
+  and 4), its index row and notes under C40, N1, N7, O23 and the simulator's
+  list in part 4 name this ADR. The specifications in the table change before
+  their gate opens; D lists the places.
 
 ## Alternatives considered
 
@@ -349,12 +353,12 @@ daemon-issued", "rxnull is reached", "rxnull packets leave", "every connection",
 "security index 0", "O23", "N1, point 3" and "C40, point", outside the review
 records and research notes. The places that state a changed rule in full:
 
-- ADR 0004: C40, points 1 and 7; N1, point 3; N7, points 1, 3 and 5; O23. Each
-  gets a note when this ADR is accepted.
+- ADR 0004: C40, points 1 and 7; N1, point 3; N7, points 1, 3 and 5; O23; and
+  the simulator's list in part 4 ("the predicate of N7, point 6"), which is
+  about connections the client opens. Each gets a note when this ADR is
+  accepted.
 - rx.md, section 1 (its quotation of N7, point 5), its row for that point and
-  its section 8; callbacks.md, 5.1.1, point 2; and the simulator's list in ADR
-  0004, part 4 ("the predicate of N7, point 6"), which is about connections the
-  client opens. Follow-up D says so in each.
+  its section 8; and callbacks.md, 5.1.1, point 2. Follow-up D says so in each.
 - ADR 0006 adds to O23 for other packets, and its decision 1, point 8, and
   decision 2, point 3, already treat incoming calls apart. It stays as it is.
 - The other places name the choke point or O23 for connections the client
@@ -393,15 +397,16 @@ stays closed until then. A redesign starts a new count of rounds
 | 10, the fixes of round 9, at `7fd4fbe1be77a6f9b33b79dc5ab77400609f5d06` | the same | FAIL 0/0/1 | the note on convergence gives the counts by seat |
 | 11, the whole text in a fresh session, at `350f481aaee8cc8e02b7f02c69141253cd10ad31` | `gemini:gemini-4-neon-high` | FAIL 0/7/1 | all confirmed; see "Round 11" |
 | 12, the fixes of round 11 and the whole text in a fresh session, at `e8130ebe57fae178ebd44933c70e1d5a9e307ee6` | `codex:gpt-6.3-astra` | FAIL 1/6/2 | all confirmed; see "Round 12" |
+| 13, the fixes of rounds 11 and 12, at `a668340c24498b05609be978b94ac36d30a98d67` | `gemini:gemini-4-neon-high`, for its own round 11 | FAIL 0/4/2 | all confirmed; see "Round 13" |
+| 13, the same | `codex:gpt-6.3-astra`, for its own round 12 | FAIL 1/5/2 | all confirmed; see "Round 13" |
 
 Rounds 1 to 6 read drafts that were not committed, so they have no commit.
 `codex:gpt-6.2-sol` ran through the codex CLI at effort xhigh. That is the pin
-for ordinary class S reviews; docs/workflow.md, section 2, names
-`gpt-6.3-astra` for the strongest tier. Round 12 is the first that used it, by
-the same route and effort.
-`gemini:gemini-4-neon-high` verdicts on fixes and on whole texts at the
-strongest tier are uncalibrated on IronAFS. That seat did not read the text
-between rounds 6 and 11.
+for ordinary class S reviews; docs/workflow.md, section 2, names `gpt-6.3-astra`
+for the strongest tier. Rounds 12 and 13 used it, by the same route and effort.
+Its verdicts, and those of `gemini:gemini-4-neon-high` on fixes and on whole
+texts at the strongest tier, are uncalibrated on IronAFS. The Gemini seat did
+not read the text between rounds 6 and 11.
 
 The findings of rounds 7 to 9. B, M and m are blocker, major and minor; a dash
 means that the finding was not open in that round. "Drafts" are the drafts of
@@ -476,12 +481,41 @@ this record), and:
 | It said that nothing in round 11 came from round 10's fix | minor | other | above |
 | The note for the owner gave a wrong reason, and too narrow a scope for the two proofs | minor | contract | the note |
 
-**The decision to go on, 2026-12-25.** The counts rose twice: when the second
-family first read this text (round 7) and when the whole text was read afresh
-(rounds 11 and 12). The owner's words above leave the choice to the session. It
-chose to go on. Correctness and contract findings of any severity were 0, 5 and
-7 in rounds 10 to 12, but the kind has changed: points 1, 2, 3 and 6 stand
-unchanged since the fixes of round 7, and point 5 has lost words only. What the last two
-rounds changed is the statement of what remains, the gates' evidence, and which
-refusals count in point 4. A further reading that finds a blocker or a major in
-points 1 to 6 stops the rounds, and the ADR is cut down instead.
+Three of these came from the fix of round 11: the list in point 4, the missing
+decision and the false sentence on round 10. The others in this file were
+there before it. The note for the owner has no commits, so the origin of its
+finding is not known.
+
+**Round 13.** Each seat checked the repairs of its own findings. Gemini found
+six of round 11's eight repaired; Astra, of round 12's nine, five repaired and
+four in part. Counted once each:
+
+| Finding | Seat; severity | Kind; origin | Repair |
+|---|---|---|---|
+| Row 5 let a reset or an error take effect after the next call completes | Codex; blocker | correctness; round 12 | row 5 names O45's limit |
+| Row 5 asked of a real server a read that some servers leave no time for | both; major | contract; round 12 | row 5: that read is the simulator's |
+| Rows 5 and 6b could never be met, because an unsupported release may look like a supported one | Gemini; major | contract; round 12 | both rows, and the paragraph after the table |
+| Draft D gave a wrong order of settings; the note and one consequence gave examples that do not always hold | both; major | correctness; round 12 and before | the draft names config-schema.md, 5.2.7; the examples are gone |
+| Who can get the host UUID left out addresses the client used itself | Codex; major | correctness; round 12 | the consequences, the note |
+| This record took an earlier permission for a new one | both; major | other; round 12 | below |
+| Gemini had not checked the repairs of its own round 11 | Codex; major | other; round 12 | it has, in this round |
+| This record said that point 5 had only lost words, gave no origins for round 12 and no calibration for Astra | both; minor for Codex, in a major for Gemini | other; round 12 | above and below |
+| The note under the simulator's list in ADR 0004, part 4, was left to a follow-up | Gemini; minor | contract; round 12 | the last consequence, the sweep |
+| The note said that an unreadable login record alone stops the answers | Gemini; minor | correctness; before | the note |
+
+**Convergence, after round 13.** Blockers and majors by seat:
+`gemini:gemini-4-neon-high` 6, 0, 1, 1, 0, 7 and 4 (rounds 1, 2, 4, 5, 6, 11 and
+13); `codex:gpt-6.2-sol` 5, 2, 8, 6, 4 and 0 (rounds 2, 3 and 7 to 10);
+`codex:gpt-6.3-astra` 7 and 6 (rounds 12 and 13). The counts rose when a seat
+first read this text and when it was read whole, and in round 13 most findings
+came from the fixes before it. So the counts do not converge. What they are
+about has moved: points 1, 2, 3 and 6 are unchanged since the fixes of round 7.
+Point 4 changed in rounds 11 and 12 (which refusals count), and so did point 5
+in round 11: its first bullet covers every connection no longer permitted, and
+its second also the shared pool. No finding of round 13 is on a point. They are
+on the evidence for gates 5 and 6b, on examples, and on this record.
+
+**Permission.** docs/workflow.md, section 3, step 7, asks for a new request when
+the counts stop falling. None was made for the fixes of rounds 11 to 13: the
+session went on under the owner's words quoted above. **Open:** the owner's
+answer to that, asked for with the merge.
