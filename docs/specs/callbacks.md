@@ -3,7 +3,7 @@
 
 # The callback service: procedures and the allowlist
 
-Status: draft (2026-11-21). Raised in issue #66. This is the first
+Status: draft (2026-12-25). Raised in issue #66. This is the first
 version, written from documents only. Two revisions follow: one that
 settles the allowlist entries marked "pending" against the test cell
 (#47), and one that adds the request and reply layouts observed in the
@@ -26,13 +26,13 @@ and so on) are in section 12.
 argument and result layouts of the callback procedures (section 12,
 "What was not used"). So every layout point in 5.1 is MISSING or
 UNVERIFIED, and no codec is written from it until the capture-backed
-revision (section 13, Q1). No service is registered before
-[rx.md](rx.md), Q28 is settled (5.1.1, point 2). What this version fixes
-is everything that does not depend on the byte layout: which procedures
-are answered, which are refused and with what, what each does to the
-cache's trust, the caps, the hostile-input rule for every field, the
-order of the service's steps against Rx's overload and pause, and the
-tests.
+revision (section 13, Q1). No production code of the service is written
+or merged, and no service is registered, before [rx.md](rx.md), Q28 is
+settled (5.1.1, point 2). What this version fixes is everything that
+does not depend on the byte layout: which procedures are answered, which
+are refused and with what, what each does to the cache's trust, the
+caps, the hostile-input rule for every field, the order of the service's
+steps against Rx's overload and pause, and the tests.
 
 ## 1. What this implements
 
@@ -512,13 +512,14 @@ is broken.
      any other index without a reply (`bad_security_index`);
    - request cap `cb.request_max` and reply cap `cb.reply_max` (5.2).
 
-   **Registration waits for [rx.md](rx.md), section 13, Q28.** Until that
-   is settled, this service is not registered, and this page does not
-   claim that ADR 0004, C31, point 2 holds across Rx. Rx can drop a start
-   while a call is live, and can end an incomplete request (row E1).
-   Either can be a break that never reaches the service and moves no
-   epoch. What this page says of breaks holds for the calls that reach
-   the service, for overload events and for pauses.
+   **The service waits for [rx.md](rx.md), Q28.** Until that is settled,
+   no production code that receives, handles or answers these calls is
+   written or merged, this service is not registered, and this page does
+   not claim that ADR 0004, C31, point 2 holds across Rx. Rx can drop a
+   start while a call is live, and can end an incomplete request (row
+   E1). Either can be a break that never reaches the service. How cached
+   data is fenced after a loss is open there, for the rest of this page
+   too.
 3. **What never reaches the service.** Rx drops, without a reply and
    counted under its own reasons ([rx.md](rx.md), 5.4 and 5.10, point 1):
    - a call for any service id the client does not register. Among them
@@ -1040,11 +1041,11 @@ point 7). The service never sends a datagram itself.
      3. only then is every waiting call answered (5.5), or, for a
         malformed one, discarded (5.7, point 3).
    So the suspect epoch of every affected server moves before any of its
-   held or waiting work is dropped or acknowledged, however late the
-   service took the event `[ADR 0004 C31: Working, the rate-limit row]`.
-   A call that ends while it waits (by an ABORT, ADR 0006 D1.8, or by
-   Rx's reply deadline) loses only its reply: its key's advance stays
-   pending and runs at the tick (point 9, row A1).
+   work is dropped or acknowledged, however late the service took the
+   event `[ADR 0004 C31: Working, the rate-limit row]`. A call that ends
+   while it waits (by an ABORT, ADR 0006 D1.8, or by Rx's reply deadline)
+   loses only its reply: its key's advance stays pending and runs at the
+   tick (point 9, row A1).
 8. **The rate limit** `[ADR 0004 C31.2: Working]`. Each break-class call
    from a known server costs its work units against its key's bucket and
    the total bucket (5.2). A call whose units are available is processed
@@ -1065,13 +1066,12 @@ point 7). The service never sends a datagram itself.
    epoch (point 6). That advance is C31's rate-limit row, which applies
    to whatever traffic reaches the cap, because Rx cannot tell a held
    probe from a held break.
-   A break from a known server that reaches the service is so never
-   discarded: it is either applied per file or covered by a server-wide
-   advance before its reply. For the others see 5.1.1, point 2. A call
-   from a source that matches no known server costs its units against
-   that source's entry in the unmatched table (an aggregate entry once
-   the table is full) and against the unmatched total; one whose units
-   are not available is discarded (point 9, row B4).
+   A break from a known server is so never discarded: it is either
+   applied per file or covered by a server-wide advance before its reply.
+   A call from a source that matches no known server costs its units
+   against that source's entry in the unmatched table (an aggregate entry
+   once the table is full) and against the unmatched total; one whose
+   units are not available is discarded (point 9, row B4).
 9. **C31's table, restated.** Each row says what is received, what it
    does, and what is sent. "Record first" means the change is made in
    the core before the reply is submitted and before any event is queued,
@@ -1300,11 +1300,10 @@ on A14 (C32, point 3; A14, "Settled by").
    relied on only until its expiry, cut to `cb.promise.lifetime_max`
    (5.1.4); a reset or any failed call to the server ends trust, and
    entries validated before it are not served under trust again until
-   revalidated (5.6, points 5 and 11); and the serve path's fence tuple
-   catches the drops that an overload event or a pause covers (5.6,
-   points 4 and 9; 5.1.1, point 2 for the others). None of these is the
-   revalidation cap C32, point 3, names for a refuted A14; that cap is a
-   project decision if TC2 refutes A14.
+   revalidated (5.6, points 5 and 11); and the serve path's fence tuple catches every drop Rx or
+   the kernel makes while the client is overloaded (5.6, points 4 and 9).
+   None of these is the revalidation cap C32, point 3, names for a
+   refuted A14; that cap is a project decision if TC2 refutes A14.
 3. **If TC2 refutes A14**, C32, point 3's uncapped branch does not ship
    (C32, point 3): 5.6, point 5's first branch is removed, and C32 is
    reopened by an ADR change, not by this specification.
@@ -1386,10 +1385,11 @@ Every value read from a request is untrusted (coding standards rule 2).
    fails a check ends that call's processing at that check (5.4).
 3. **Fail towards suspicion.** Every failure the service cannot attribute
    to a call that changes nothing (U1, I2, B4, M2, O2) changes only
-   counters. Every failure the service sees that could hide a break from
-   a known server (M1, B3, O1, O3, and the end of a hold) advances a
-   suspect epoch, or leaves it pending for the tick, before the work is
-   dropped or acknowledged.
+   counters. Every failure that could hide a break from a known server
+   (M1, B3, O1, O3, and the end of a hold) advances a suspect epoch, or
+   leaves it pending for the tick, before the work is dropped or
+   acknowledged. A break that Rx drops before the service sees it is not
+   covered (5.1.1, point 2; [rx.md](rx.md), Q28).
 4. **State left behind.** A call's record is freed when its call ends;
    its key's pending advance is not, until the tick runs it (5.6, point
    7).
@@ -1413,7 +1413,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 |---|---|
 | Making stale data look fresh with a forged probe, reply or identity call | nothing the service receives raises trust (5.6, point 9, row I1, and point 11; C24, point 7) |
 | Destroying cached data or pending writes with forged breaks | a break only suspends, revokes grants and marks entries suspect; nothing is evicted, no handle or journal record is retired (5.6, point 9; C24, points 3 and 6) |
-| Hiding a genuine break by flooding | a known server's break that reaches the service is applied or covered by a server-wide advance before its reply (5.6, points 7 and 8; not yet stopped for the others: 5.1.1, point 2); an overload moves the epoch before Rx drops (row O1); a pause moves every key of the socket before the kernel can drop (row P1; 5.6, point 4) |
+| Hiding a genuine break by flooding | a known server's break is applied or covered by a server-wide advance before its reply (5.6, points 7 and 8); an overload moves the epoch before Rx drops (row O1); a pause moves every key of the socket before the kernel can drop (row P1; 5.6, point 4). Not covered: a start that Rx drops ([rx.md](rx.md) 5.7, point 14) and an incomplete request that ends (row E1) raise no event; they wait for rx.md, Q28 |
 | Forcing repeated revalidation by a sustained flood that names one known server | not stopped; bounded: that server's epoch moves at most once per `cb.advance_interval`, and only if a call recorded the current epoch (5.6, points 6 and 7), so a validation fails its fence only when a tick falls inside its round trip; C16, point 2's retries are bounded (10.5, C8). Other servers are unaffected |
 | Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id. A forged break can cost refetches, and here a failed read of that file; it never serves stale data and never destroys anything (section 13, Q10) |
 | The same, from the attacker's own address | no epoch moves: its address matches no known server (row O2); its breaks name only files (row B2) at its own rate |
@@ -1891,8 +1891,8 @@ evidence label EXECUTED.
   campaign with the VL and FS read specification's (#65, Q1), varying
   one input at a time: a break of one file, of many, on a read-only
   volume during a release, after a server restart. Blocks: every codec
-  of this specification. Registration also waits for [rx.md](rx.md), Q28
-  (5.1.1, point 2).
+  of this specification. All production code of the service, and its
+  registration, also wait for [rx.md](rx.md), Q28 (5.1.1, point 2).
 - **Q2. The pending entries and the test cell** (#47). TC1 to TC5. Until
   then ProbeUuid's row is pending, and every "listed" row rests on leads.
   Recommendation: run TC1 first, since it settles whether the allowlist
@@ -1922,14 +1922,15 @@ evidence label EXECUTED.
 - **Q6. An incomplete break that expires.** Rx drops an incomplete
   request at its receive deadline without an event (row E1;
   [rx.md](rx.md), 5.10, point 9). If it was a genuine break from a known
-  server, the client never suspects that server for it. This is open
-  under [rx.md](rx.md), Q28 and blocks registration (5.1.1, point 2).
-  A14, an assumption, says that the server tells the client at its next
-  call; it does not close this. Recommendation: an rx.md amendment
-  (class S) that hands the service a notice, with the source, for each
-  expired incomplete request on a service that asks for it, so the
-  service advances the key afterwards. It cannot be "before", since the
-  bytes never arrived; it narrows A14's dependence.
+  server, the client never suspects that server for it. How cached data
+  is fenced then is open and blocks the service: [rx.md](rx.md), Q28
+  (5.1.1, point 2). A14 only assumes that the client learns of the loss
+  no later than its next call to that server, through a reset of its
+  callback state or an error; it does not close this. Recommendation: an
+  rx.md amendment (class S) that hands the service a notice, with the
+  source, for each expired incomplete request on a service that asks for
+  it, so the service advances the key afterwards. It cannot be "before",
+  since the bytes never arrived; it narrows A14's dependence.
 - **Q7. Which failures end trust.** 5.6, point 11, counts every failed
   call outcome and every abort code (except ADR 0006's ineligible
   ABORT) as a loss of callback continuity. That is the conservative
@@ -1978,3 +1979,5 @@ evidence label EXECUTED.
 
 Reviewed by DeepSeek and GLM in three rounds on 2026-11-21; the record
 is [2026-11-21-m2a-66-callbacks](../reviews/2026-11-21-m2a-66-callbacks.md).
+What waits for rx.md, Q28, has
+[its own record](../reviews/2026-12-24-55-rx-facts.md).

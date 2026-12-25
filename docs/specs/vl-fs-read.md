@@ -1503,7 +1503,7 @@ independent source or capture that would confirm the fact, and its state.
 
 | Item | Fact | Source and register | Corroboration | Label |
 |---|---|---|---|---|
-| Framing | procedure number, then XDR arguments | X1 "RPC Layer", E5; B2 and B3, 12.1 | stage C capture of any call (Q1) | OBSERVED in one lab: four numbers answered, and the argument bytes that 12.1 lists. The rest of the framing: UNVERIFIED. MISSING: the client's distribution version for all four, the server's release for the two of the VL service |
+| Framing | procedure number, then XDR arguments | X1 "RPC Layer", E5; B2 and B3, 12.1 | stage C capture of any call (Q1) | OBSERVED in one lab: four numbers answered, and the argument bytes that the recordings show (12.1). The 8-byte name's form rests on the program alone. It and the rest of the framing: UNVERIFIED, under Q1. MISSING: the client's distribution version for all four, the server's release for the two of the VL service |
 | Framing | XDR results | X1 "RPC Layer", E5 | stage C capture of any call (Q1) | UNVERIFIED |
 | Framing | server errors positive, Rx errors negative | V1 errors.html, E7; `[DES-055]` | stage C error scenarios (Q10) | UNVERIFIED |
 | Services | file service 1 at 7000, VL service 52 at 7003 | V1 rxservice.txt, E7; `[DES-011]`; B2 and B3, 12.1 | stage C capture (Q1) | OBSERVED in one lab (the file service's id: program). MISSING: the client's distribution version, and the VL server's release |

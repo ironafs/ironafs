@@ -16,14 +16,14 @@ so on) are in section 12.
 
 **The observations in 12.1 cover `..` at three volume roots (B1) and
 one page that a lab prototype fetched and searched (B2).**
-No published source found so far settles the layout (section 12). Every
-layout fact in 5.1 is UNVERIFIED, and nothing is coded from it (ADR
-0004, C6, point 4; N31, point 3). The reader's checks in 5.4 are
-IronAFS's own and hold whatever values the layout is confirmed to have.
-A revision backed by black-box captures from the observation lab (#51)
-confirms or corrects each layout fact; code written from this
-specification merges only after that revision is reviewed (section 13,
-Q1). What B2 shows of one page is in 5.1, point 15, and opens nothing.
+No published source found so far settles the layout (section 12). Points 1 to
+14 of 5.1 are UNVERIFIED, and nothing is coded from 5.1 (ADR 0004, C6, point 4;
+N31, point 3). The reader's checks in 5.4 are IronAFS's own and hold whatever
+values the layout is confirmed to have. A revision backed by black-box captures
+from the observation lab (#51) confirms or corrects each layout fact; code
+written from this specification merges only after that revision is reviewed
+(section 13, Q1). What B2 shows of one page is in 5.1, point 15, and opens
+nothing.
 
 ## 1. What this implements
 
@@ -150,8 +150,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
    points to chains of entries by a hash of their names. An entry is one
    record, followed by more records when its name is long
    `[I1 §§1, 4 to 9: UNVERIFIED]`.
-2. Every layout fact above and in 5.1 comes from one expired Internet-Draft
-   that no independent source corroborates yet, and that disagrees with
+2. Every layout fact above and in 5.1, points 1 to 14, comes from one expired
+   Internet-Draft that no independent source corroborates yet, and that disagrees with
    another lead on one point (5.1, point 14). So the layout is a set of
    named constants and offsets, each UNVERIFIED, which the capture-backed
    revision confirms.
@@ -200,11 +200,11 @@ Section 9 shows where each is kept and which test fails if it is broken.
 
 ### 5.1 Layout
 
-Every point in this section is a lead from I1, in IronAFS's own words. It
-is UNVERIFIED: nothing is coded from it until the capture-backed
-revision confirms it (section 13, Q1). Point 15 records what one page
-showed; it lifts no label of points 1 to 14. The constant names are
-IronAFS's own.
+Points 1 to 14 of this section are leads from I1, in IronAFS's own
+words. They are UNVERIFIED: nothing is coded from this section until the
+capture-backed revision confirms them (section 13, Q1). Point 15 records
+what one page showed; it lifts no label of points 1 to 14. The constant
+names are IronAFS's own.
 
 1. A directory object is between 1 and `dir.pages_max` = 1023 pages
    `[I1 §4: UNVERIFIED]`.
@@ -628,7 +628,7 @@ refused.
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2, 5.4, 6, 7; the compile-time assertions of 5.2, point 4 | the fuzz target (10.4); `decode_rejects_*` cases of 10.3 |
 | C4, point 1: `ironafs-proto` is pure, has no I/O and no `unsafe`, and is fuzzed | the decoder is a function of bytes, the own identifier and `is_volume_root` (5.4) | the pure-crate check of `cargo xtask check` (#46); the fuzz target (10.4) |
 | C6, points 1 and 3: no code before this specification is reviewed | Status line; README "Status" | review: no decoder merges while the status is `draft` |
-| C6, point 4, and N31, points 1 to 3: nothing coded from an unconfirmed fact | 5.1, every point UNVERIFIED; section 13, Q1 | review of the capture-backed revision: each constant in 5.1 cites a fixture or an allowlisted passage before code uses it |
+| C6, point 4, and N31, points 1 to 3: nothing coded from an unconfirmed fact | 5.1, points 1 to 14 UNVERIFIED, point 15 not to be coded from (12.1); section 13, Q1 | review of the capture-backed revision: each constant in 5.1 cites a fixture or an allowlisted passage before code uses it |
 | L1, point 2, and L25, point 2: no empty or short listing in place of an error | 5.4, points 13 to 15; 5.6, point 4; 7, point 4 | `decode_rejects_whole_object_on_one_bad_entry` (10.3, R23) |
 | L1, point 5, and L29, point 1: raw octets, never normalised | 5.4, point 10; 5.6, point 3 | `decode_keeps_name_octets_exactly` (10.1, G6) |
 
@@ -786,6 +786,8 @@ This specification's own choices:
 
 ## 12. Sources
 
+The ids are this page's own. B2 here is B3 of [vl-fs-read.md](vl-fs-read.md).
+
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
 | I1 | SPECIFICATION | T. Keiser, "AFS-3 Directory Object Type Definition", Internet-Draft draft-keiser-afs3-directory-object-00, 2012-04-23, expired, register of editions row E3 ([README](README.md)), <https://datatracker.ietf.org/doc/draft-keiser-afs3-directory-object/>. A lead only: no passage is allowlisted (register row E3), so every fact taken from it is UNVERIFIED. Its Appendix B is excluded by name. | 3, 5.1, 5.3, 5.4, 7 |
@@ -859,16 +861,15 @@ Each question below is answered by observation in the lab (#51) unless it
 says otherwise. Q1 blocks all code written from this specification; the
 others block the point they name.
 
-- **Q1. Corroborate the layout.** Every point of 5.1 is UNVERIFIED. The
-  capture-backed revision confirms or corrects each, from reduced
+- **Q1. Corroborate the layout.** Points 1 to 14 of 5.1 are UNVERIFIED.
+  The capture-backed revision confirms or corrects each, from reduced
   black-box fixtures: directories of one and of several pages, short and
   long names, names on one chain, names with octets of 0x80 and more, an
-  empty directory, a volume's root directory. Until then nothing is coded
-  from 5.1, and the decoder does not merge.
-  B1 and B2 (12.1) open nothing here. No code of
-  `ironafs-proto` is written before the table of wire time fields
-  ([wire-time.md](wire-time.md)) is reviewed (ADR 0004, C6, point 3:
-  Firm).
+  empty directory, a volume's root directory. Until then nothing is
+  coded from 5.1, and the decoder does not merge. B1 and B2 (12.1) open
+  nothing here. No code of `ironafs-proto` is written before the table
+  of wire time fields ([wire-time.md](wire-time.md)) is reviewed (ADR
+  0004, C6, point 3: Firm).
 - **Q2. Byte order** of `next`, the vnode, the uniquifier and the bucket
   heads (5.1, point 11). Settled by directories whose entries have known
   vnode numbers above 255.
