@@ -4,50 +4,52 @@
 //! `cargo xtask plant`: applies each recorded defect to the guard it
 //! breaks and checks that the named test turns red (testing.md 5.2.8, N2).
 //!
-//! [`record`] reads the plants from `tests/planted-defects.txt`. They are
-//! applied only to a private copy of the working files below the build
-//! directory. The probe itself does not write the working files. The copy is
-//! no sandbox: a build or a test in it runs with your rights, and one that
-//! puts a link in the place of a copied file redirects the next write.
+//! [`record`] reads the plants from `tests/planted-defects.txt`. The probe
+//! aims all it writes at one directory, `xtask-self-test/plant-<process id>`
+//! beside the xtask executable, as a rule in `target/debug`. It holds a copy
+//! of the working files, with nextest settings of the probe's own, and what
+//! is built from it. It is no sandbox: a build or a test there runs with your
+//! rights. A link at the parent directory, or one that a test puts in the
+//! place of a copied file, redirects the probe's own writes or its clean-up.
 //!
-//! The copy, with nextest settings of the probe's own, and what is built from
-//! it lie in one directory, `xtask-self-test/plant-<process id>` beside the
-//! xtask executable, as a rule in `target/debug`. The command removes it when it
-//! ends, but a run that is killed leaves it behind, `build` with all its
-//! compiled files included. If only xtask is killed, nextest and its test may
-//! run on. Do not count on a later run to clear the directory: delete it by
+//! The command removes the directory when it ends. An interruption can leave
+//! it behind, `build` with all its compiled files included, and nextest and
+//! its test running. Do not count on a later run to clear it: delete it by
 //! hand once those processes are gone, or use `cargo clean`.
 //!
-//! The named tests first run unplanted, together. Then each plant whose test
-//! was green goes in alone, its one test runs, and the original text goes
-//! back. Those green tests run unplanted once more at the end. Every run
-//! builds the same packages with the same options. A plant is caught only
-//! if its test was green before and after, and failed with the plant in, as
-//! [`nextest`] judges it. Everything else fails the command: a plant whose
-//! test still passes survived, and an ending that proves neither is no
-//! result.
+//! The named tests first run unplanted, together. Each that passes counts as
+//! green, also if another fails and nextest ends with 100. Then each plant
+//! whose test was green goes in alone, its one test runs, and the original
+//! text goes back. At the end those green tests run unplanted once more: all
+//! must pass and nextest must end with 0. Every run builds the same packages
+//! with the same options. A plant is caught only if its test was green before
+//! and after, and failed with the plant in, as [`nextest`] judges it. If the
+//! test still passed, the plant survived. Any other ending is no result.
 //!
-//! The exit status is 0 if every plant was caught. It is 1 if the record is
-//! malformed or no longer fits the files, or if a plant was not caught
-//! although at least one was seen caught or surviving. It is 2 if no plant
-//! got either verdict: the probe could not run, every plant ended with no
-//! result, or the tests were not green again at the end. If every plant was
-//! caught, but the report could not be written or the directory not removed,
-//! it is 1. The directory is removed last, so that error follows the line
-//! that says all were caught. Where the probe itself failed, neither changes
-//! the status or the error shown, and a directory that stays is not mentioned.
+//! The exit status is
+//! - 0 if every plant was caught, the report written and the directory
+//!   removed;
+//! - 2 if the arguments are wrong, the probe could not run (a missing record
+//!   included), every plant ended with no result, or the last unplanted run
+//!   was not green, whatever the plants did before it;
+//! - 1 otherwise: the record is refused or a plant does not fit its file; a
+//!   plant survived; some were caught and others gave no result; or all were
+//!   caught, but the report or the removal failed. The removal comes last,
+//!   so its error follows the line that says all were caught.
+//!
+//! If the probe itself failed, an error of the report or the removal is not
+//! mentioned.
 //!
 //! So a caught plant shows that the named test fails with the change and
-//! passes without it. Why it failed is not shown. The record is reviewed
-//! text, and an entry or a test written to mislead is not detected: one
-//! that changes test code inside a source file or which binary holds the
-//! test, a test that reads the source when it runs or prints the harness's
-//! own lines, or an ignored test of the same name in another binary.
-//!
-//! Two more things are trusted. Your own cargo settings apply: an alias
-//! named `nextest` or a target runner that forges a report is believed. And
-//! each named test must pass alone: the unplanted runs hold all of them, so
-//! one that needs what another leaves behind can look caught.
+//! passes without it, but not why it failed. The probe relies on tests that
+//! are repeatable and independent, start from the same state and stay in the
+//! same binary, and does not check that: a test that needs what another
+//! leaves behind passes beside it, fails alone and looks caught. It believes
+//! the cargo, nextest and target runner of your own settings. The record is
+//! reviewed text, and an entry or a test written to mislead is not detected:
+//! one that changes test code inside a source file, a test that reads the
+//! source when it runs or prints the harness's own lines, or an ignored test
+//! of the same name in another binary.
 
 mod nextest;
 mod record;
