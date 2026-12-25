@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for which mode bits and which sizes cross the contract.
+//! Tests for which mode bits, sizes and promises cross the contract.
 
-use super::{FileSize, Mode};
+use super::{FileSize, Mode, Promise, PromiseKind, PromiseScope};
 use crate::VfsError;
 
 #[test]
@@ -33,5 +33,19 @@ fn file_size_is_at_most_the_last_offset() {
     }
     for bytes in [most + 1, u64::MAX] {
         assert_eq!(FileSize::new(bytes), Err(VfsError::Protocol), "{bytes}");
+    }
+}
+
+#[test]
+fn promise_has_a_scope_unless_there_is_none() {
+    let none = Promise::none();
+    assert_eq!((none.kind(), none.scope()), (PromiseKind::None, None));
+    for scope in [PromiseScope::Status, PromiseScope::Data] {
+        for (promise, kind) in [
+            (Promise::callback(scope), PromiseKind::Callback),
+            (Promise::lease(scope), PromiseKind::Lease),
+        ] {
+            assert_eq!((promise.kind(), promise.scope()), (kind, Some(scope)));
+        }
     }
 }

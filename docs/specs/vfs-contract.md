@@ -236,7 +236,13 @@ submit replies and push events [ADR 0004 C7.1: Working].
    `RequestId`, plus, for an out-of-process binding, the fence epoch of
    C16, point 6. It holds the outcome, a `Result<Reply, VfsError>`, and
    the tags of the request's extensions that the core ignored (5.6, point
-   5), for a success and an error alike [ADR 0004 N41.9: Firm]. No outcome
+   5), for a success and an error alike [ADR 0004 N41.9: Firm]: at most
+   16, each once, as in the request's own list (5.2, point 5). There are
+   none if the core ignored none, if the operation carries no extensions
+   (point 1), or if the request was refused before its list was walked. On
+   the adapter endpoint the decoder names them (the local IPC
+   specification, 5.4, point 12); its cap of 64 also covers lists nested
+   in a request [OWN]. No outcome
    is both a reply and an error; no `Reply` carries an error code [ADR
    0004 C46.4: Working]. `Answered` is a success on its way to the fence
    check: the `Reply` and the same tags (5.9, point 2).
@@ -672,12 +678,16 @@ C13.2, C13.3: Firm].
 
 ### 5.8 The request table, deadlines and the completion owner
 
+Whether the steps of this section are enough is open (section 13, Q10).
+Until that is settled, nothing is built on them.
+
 1. **One table per binding.** The core keeps, per binding, a table of
    contract requests, bounded at 1,024 entries [OWN: twice a generous
    executor queue, so the table is never what refuses a request the
    executor would take; a figure measured at M2a load tests replaces it].
    An entry holds: the `RequestId`; the arrival `Stamp`; the `Deadline`
-   (point 2); the cancel token; whether a mutation RPC has been sent for it
+   (point 2); the cancel token; the tags of the extensions that the core
+   ignored (5.6, point 5); whether a mutation RPC has been sent for it
    (point 7); whether a store is in progress for it (point 4); and its
    state: **open**, then **claimed** (with the claimant: worker, deadline,
    cancel or shutdown, and the completion it chose), then gone. The id map
@@ -998,7 +1008,8 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    C15.6: Firm; C17.5, C17.6: Working]. The core offers the failing binding
    the purge again, as a new delivery widened to every effect, and the
    node's stale state ends when that binding acknowledges it or is torn
-   down [OWN].
+   down [OWN]. How these steps are ordered against an open is open
+   (section 13, Q10). Until that is settled, nothing is built on them.
 6. **Reports are untrusted, and one rule covers both kinds.** A report is
    **valid** only if it answers an open delivery to this binding:
    - `Ack::Node` and `PurgeFailed::Node`: the revision equals the node's
@@ -1632,9 +1643,26 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
     no event;
   - a handle is opened on a node after a failed purge made it stale.
 
-  Blocks: the trait `Binding`, and the core's request table, submission
-  and teardown. It does not block the operations and values of
-  `ironafs-vfs`, which state none of these steps.
+  The settlement must also cover these cases:
+  - a cancel, a deadline or teardown after a change was sent to a server:
+    the error never invites a repeat, and is `NotYetStored` while any
+    store of the request is in progress;
+  - an open that changes a file at the server: it cannot lose the share
+    access it needs once the change is sent;
+  - a release: it completes only when the handle's share access,
+    byte-range locks and subscription have ended;
+  - teardown: it admits nothing after it begins, and leaves nothing held
+    or charged;
+  - a pin, a byte-range lock and a subscription: like a reference, none
+    shows before its request wins its claim, or stays if it does not;
+  - `reclaim`, `volume_sync`, `pin`, `unpin` and the releases: no fence
+    check and no open overflow holds them back.
+
+  Blocks: the trait `Binding`; the core's request table, submission and
+  teardown; the publication of changes (5.9, point 3) and `purge_failed`
+  (5.10, point 5); the core's operation handlers; and a layer's locking
+  around its calls and its completions. Only the types and the trait
+  `Core` of `ironafs-vfs` are free.
 
 ## 14. Review
 

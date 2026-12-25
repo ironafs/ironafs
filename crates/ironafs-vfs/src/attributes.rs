@@ -168,14 +168,65 @@ pub enum PromiseScope {
 }
 
 /// The coherency state of a node: the promise's kind and its scope, as
-/// separate fields (N47, point 2).
+/// separate fields (N47, point 2). It has a scope unless its kind is
+/// [`PromiseKind::None`] (the contract specification, 5.7, point 1).
+///
+/// ```
+/// use ironafs_vfs::{Promise, PromiseKind, PromiseScope};
+/// let promise = Promise::callback(PromiseScope::Status);
+/// assert_eq!(promise.kind(), PromiseKind::Callback);
+/// ```
+///
+/// ```compile_fail,E0451
+/// // No literal, so no scope where there is no promise.
+/// use ironafs_vfs::{Promise, PromiseKind, PromiseScope};
+/// let _ = Promise { kind: PromiseKind::None, scope: Some(PromiseScope::Status) };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Promise {
+    kind: PromiseKind,
+    scope: Option<PromiseScope>,
+}
+
+impl Promise {
+    /// No promise, which covers nothing.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            kind: PromiseKind::None,
+            scope: None,
+        }
+    }
+
+    /// A callback promise that covers `scope`.
+    #[must_use]
+    pub const fn callback(scope: PromiseScope) -> Self {
+        Self {
+            kind: PromiseKind::Callback,
+            scope: Some(scope),
+        }
+    }
+
+    /// A lease that covers `scope`.
+    #[must_use]
+    pub const fn lease(scope: PromiseScope) -> Self {
+        Self {
+            kind: PromiseKind::Lease,
+            scope: Some(scope),
+        }
+    }
+
     /// The promise's kind.
-    pub kind: PromiseKind,
-    /// What it covers, or `None` where the kind is [`PromiseKind::None`]:
-    /// no promise covers nothing.
-    pub scope: Option<PromiseScope>,
+    #[must_use]
+    pub const fn kind(self) -> PromiseKind {
+        self.kind
+    }
+
+    /// What it covers, or `None` where the kind is [`PromiseKind::None`].
+    #[must_use]
+    pub const fn scope(self) -> Option<PromiseScope> {
+        self.scope
+    }
 }
 
 /// The contract's status value for one node (the contract specification,
