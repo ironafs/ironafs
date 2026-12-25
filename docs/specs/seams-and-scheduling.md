@@ -634,23 +634,23 @@ encoding is the simulator's specification's.
    - **The latch (by construction).** `verdict_after` takes no `from`:
      it counts from `now` on the awake clock and latches `now`'s awake
      count (5.4, point 9). For `boot_after` and `awake_after` the latch
-     is the lower of `now`'s and `from`'s counts, and a clock's counts only grow, so the latch
-     is never above the clock's count when the deadline was built. A
-     failed read or a regression after either stamp was taken has moved
-     the count above the latch, so the deadline is failed at its first
-     evaluation (point 4), and while samples still fail the evaluation
-     finds the clock unreadable anyway. `from` gives two things: the
-     instant counted from (C39, point 3, "a deadline counted from
-     arrival"), and its count to the latch. The count is needed: after a
-     boot-clock regression of R between the arrival and `now`, `from`'s
-     instant is on the timeline before the regression, so a deadline
-     counted from it, read on the clock after it, would end up to R
-     later than `d` after the arrival; the regression has moved the
-     count past `from`'s, so the deadline is failed instead (C37, point
-     4, treats every boot-clock deadline as possibly expired on a
-     regression, and a callback lifetime counted from `first_sent` must
-     never lengthen, 5.4, point 4). A stale stamp therefore cannot hide
-     a failure or a regression.
+     is the lower of `now`'s and `from`'s counts, and a clock's counts
+     only grow, so the latch is never above the clock's count when the
+     deadline was built. A failed read or a regression after either
+     stamp was taken has moved the count above the latch, so the
+     deadline is failed at its first evaluation (point 4), and while
+     samples still fail the evaluation finds the clock unreadable
+     anyway. `from` gives two things: the instant counted from (C39,
+     point 3, "a deadline counted from arrival"), and its count to the
+     latch. The count is needed: after a boot-clock regression of R
+     between the arrival and `now`, `from`'s instant is on the timeline
+     before the regression, so a deadline counted from it, read on the
+     clock after it, would end up to R later than `d` after the arrival;
+     the regression has moved the count past `from`'s, so the deadline
+     is failed instead (C37, point 4, treats every boot-clock deadline
+     as possibly expired on a regression, and a callback lifetime
+     counted from `first_sent` must never lengthen, 5.4, point 4). A
+     stale stamp therefore cannot hide a failure or a regression.
    - **The value check (pure, in `boot_after` and `awake_after`).** A
      `from` newer than `now` on the deadline's clock, by a higher doubt
      count or a later instant, is refused with
@@ -722,24 +722,25 @@ encoding is the simulator's specification's.
      - **`now` is that function's own fresh sample.** In both kinds, the
        body binds the result of one `.sample()` call on its `Clock`
        parameter (a parameter whose type, after its first `:`, contains
-       the identifier `Clock`, so `&dyn Clock` and `&impl Clock` pass and
-       a generic `clock: C` bounded elsewhere is refused; a type naming a
-       different trait called `Clock` is not told apart) with `let`,
-       returns `Err(DeadlineError::Clock)` if it fails, and passes that
-       binding, never reassigned, as the constructor's `now`, with no
-       other expression flowing into it. Written as
-       `let now = clock.sample().map_err(DeadlineError::Clock)?;`, with
-       each origin constructor called after it as
-       `Deadline::boot_after(&now, from, ...)` or
-       `Deadline::awake_after(&now, from, ...)` (with `from` the origin
-       function's own `from` parameter) and the verdict constructor
-       called after it as `Deadline::verdict_after(&now, ...)`. The binding's name (and `from`, in an origin
-       sampling function) appears nowhere else in the body (no parameter,
-       pattern, shadowing, use or assignment of either), the `Clock`
-       parameter's name appears in it only as the sample's receiver (so
-       no binding can stand in for the parameter), and the body holds no
-       `|` (no closure, and so no bitwise or either), no nested function
-       and no constructor inside a macro call.
+       the identifier `Clock`, so `&dyn Clock` and `&impl Clock` pass
+       and a generic `clock: C` bounded elsewhere is refused; a type
+       naming a different trait called `Clock` is not told apart) with
+       `let`, returns `Err(DeadlineError::Clock)` if it fails, and
+       passes that binding, never reassigned, as the constructor's
+       `now`, with no other expression flowing into it. Written as `let
+       now = clock.sample().map_err(DeadlineError::Clock)?;`, with each
+       origin constructor called after it as `Deadline::boot_after(&now,
+       from, ...)` or `Deadline::awake_after(&now, from, ...)` (with
+       `from` the origin function's own `from` parameter) and the
+       verdict constructor called after it as
+       `Deadline::verdict_after(&now, ...)`. The binding's name (and
+       `from`, in an origin sampling function) appears nowhere else in
+       the body (no parameter, pattern, shadowing, use or assignment of
+       either), the `Clock` parameter's name appears in it only as the
+       sample's receiver (so no binding can stand in for the parameter),
+       and the body holds no `|` (no closure, and so no bitwise or
+       either), no nested function and no constructor inside a macro
+       call.
      - **`from` is the recorded arrival or `first_sent`; verdict helpers
        stay in their module.** At every call of an origin sampling
        function, the `from` argument is a field access ending in
@@ -1534,19 +1535,12 @@ encoding is the simulator's specification's.
      contention on the guard or the send lock, and a verdict published at
      or after the horizon (5.3, point 4) can each exceed it, and then the
      caller returns `NoReply` and the event is logged, as point 4 says.
-     If the post-wake sample fails, W + M overflows 64-bit nanoseconds
-     (`DeadlineError::Overflow`), or the verdict wait ends `ClockFailed`,
-     the caller takes the same fenced `NoReply` fallback at once (never
-     `NotSent`, even when the caller suspects the call was queued; only
-     the owner can prove `NotSent`, C28, point 4, and C46, point 4) and
-     records the clock failure. `Deadline::verdict_after` is banned in
-     the root `clippy.toml` (and every other crate `clippy.toml` except
-     `ironafs-time`'s), confined by `check-seams` to an authorised
-     verdict sampling helper, and never used for ordinary deadlines; the
-     call owner's helper path is pinned in `check-seams` only once #239
-     chooses the call owner's crate (section 13, Q2), with simulation in
-     #79, conformance tests in #156, the production `rx` loop in planned
-     M2a-16, and measuring W left to #263 (Q19).
+     If the post-wake sample fails, the instant W + M after it does not
+     fit in 64-bit nanoseconds (`DeadlineError::Overflow`), or the wait
+     ends `ClockFailed`, the caller takes point 4's fenced `NoReply` at
+     once and records the clock failure. 5.3, point 2, confines the
+     constructor to that helper, whose path waits for #239 (section 13,
+     Q2).
 
 ### 5.5 The `Disk` interface
 
@@ -2492,7 +2486,7 @@ listed with its crate.
 | C28, point 6; C29, point 9; N32, point 6 | 5.5, points 4, 6 and 7 | `ironafs-sim`: `disk::durable_replace_crash_at_every_cut`, `disk::one_ack_after_record_and_boundary`, `disk::restart_never_trusts_failed_sync`, `disk::marked_log_keeps_covered_suffix`, `disk::failed_sync_never_marks_covered`, `disk::no_ack_in_a_directory_not_made_this_incarnation`, `disk::root_parent_synced_at_construction` |
 | C32, points 1 and 4 | 5.4, point 1; 5.3, point 2 | `ironafs-sim`: `clock::keepalive_across_suspend_earns_no_trust`, `clock::keepalive_across_wall_jump_earns_no_trust`, `clock::trust_lapses_at_e_after_received` |
 | C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
-| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.4, point 9; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock), `verdict_after_counts_from_now_on_the_awake_clock_and_latches_its_doubt`, `verdict_after_latches_post_recovery_doubt_unlike_origin_construction`, `overflow_is_refused_never_clamped` and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `ironafs-test-support`: `verdict_wait_origin_construction_immediately_expires_after_recovery`, `verdict_wait_after_recovery_lasts_w_plus_m_including_for_a_background_call`, `verdict_wait_fails_on_a_second_clock_failure_and_refuses_overflow`; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; the verdict helper planted under the origin rule, `verdict_after` outside an authorised verdict helper or inside an origin function or in `ironafs-time` outside its definition, `boot_after`/`awake_after` inside a verdict helper, the verdict helper called outside its module, renamed or used as a value, and its body/allowance plants; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (all three constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
+| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.4, point 9; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock), `verdict_after_counts_from_now_on_the_awake_clock_and_latches_its_doubt`, `verdict_after_latches_post_recovery_doubt_unlike_origin_construction`, `overflow_is_refused_never_clamped` and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `ironafs-test-support`: `verdict_wait_origin_construction_immediately_expires_after_recovery`, `verdict_wait_after_recovery_lasts_w_plus_m_including_for_a_background_call`, `verdict_wait_fails_on_a_second_clock_failure_and_refuses_overflow`; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; the verdict constructor's and helper's plants, listed in 5.3, point 2; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, a constant named `from` beside the sampling function, read as its binding, and an ordinary wait in the verdict helper's module file); `check-bans` (all three constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
 | C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-os`: `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
 | C39, point 4 | 5.3, point 6; 5.6, point 9 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails` |
 | C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |
@@ -2638,8 +2632,9 @@ Mutations listed with a case are each run and must be caught.
      - **second failure, post-wake failure or overflow:** a second clock
        failure moving awake doubt from 1 to 2 during the verdict wait
        (even if cleared before evaluation), a failing post-wake sample,
-       or a W + M overflow each ends in the same fenced `NoReply`
-       fallback (never `NotSent`) and records the clock failure.
+       or a horizon past 64-bit nanoseconds each ends in the same fenced
+       `NoReply` fallback (never `NotSent`) and records the clock
+       failure.
      Mutations: reusing the arrival's pre-failure doubt count (0) in the
      verdict deadline (immediately fails the queued-call recovery case);
      returning `NotSent` when the owner is stuck or the verdict wait
