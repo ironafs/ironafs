@@ -610,31 +610,28 @@ invariant.
    receiving any authentication attempt (Windows credentials included, not
    only IronAFS or AFS ones) fails the row. After an uninstall, no IronAFS
    or AFS credential is sent under the name. L41, point 4, is its gate.
-8. **S8.** The specification for packaging (O37) settles, per platform,
-   the setup command that makes the state directory, the daemon's unit,
-   and how a test shows each of these. It must keep O22, points 1, 3 and
-   6, C28, point 6, and O41, point 2:
-   - the command runs only while the daemon is stopped, and keeps it
-     stopped until it has succeeded;
-   - it walks from `/` through held handles that follow no link, and checks
-     each directory above the state directory as the driver does. The
-     parent may be there already, such as the top of a mounted volume. An
-     entry that has the state directory's name is refused;
-   - it makes, changes and syncs through held handles, each opened before
-     the change that it syncs. It syncs a directory above the state
-     directory only if it made an entry there;
-   - the state directory is never open to another account but root, and
-     becomes the daemon's only after its entry is durable;
-   - if a sync fails, it reports a failure and, if it can, leaves nothing
-     that the daemon's account owns;
-   - where the site says that the parent is a mounted volume, it refuses
-     while none is mounted there;
-   - the package makes an account for the daemon alone, and does not remove
-     it while the directory is there. Nothing else in the package makes,
-     repairs or changes the owner of the state directory or its parent;
-   - the package's path has no link, and the package sets up no automount
-     on it and no user namespace. The service manager puts no time limit on
-     the daemon's wait.
+8. **S8.** The packaging specification (O37) sets each platform's path,
+   setup command and daemon unit, and how to test each rule. It must
+   keep O22, points 1, 3 and 6, C28, point 6, and O41, point 2.
+   - Choose a parent that exists on a standard system or that the
+     administrator makes durable before setup.
+   - Setup requires a stopped daemon and keeps it stopped until success.
+     It uses held handles opened before the changes they sync.
+   - Setup walks from `/` without following links. It checks each directory
+     down to the parent as the driver does. If any is missing, setup names
+     it and refuses. It also refuses if the site requires a mount at the
+     parent and none is there.
+   - Setup refuses any entry with the state directory's name, even on a
+     second run. It makes only the state directory, private to root.
+   - Above it, setup only syncs the parent. Once that sync makes the
+     entry durable, setup gives the directory to the daemon alone.
+   - If that sync fails, setup reports failure and removes its entry if
+     it can. Root retains ownership of any directory a failed run leaves.
+   - The package creates and keeps a dedicated daemon account for the
+     life of the state directory. No other package step creates, repairs
+     or changes ownership of the state directory or its parent.
+   - The path has no links. The package sets up no automount on it and no
+     user namespace. The service manager never times out the daemon's wait.
 
    **It is the gate of the first package on each platform,** and of the
    first external build that supports upgrade (O38, point 6). Until then
