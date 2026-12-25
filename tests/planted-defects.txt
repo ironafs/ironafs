@@ -78,8 +78,8 @@ test: decode::tests::decode_rejects_input_over_message_cap_before_reading
 
 guard: an array count the input cannot hold reserves nothing
 file: crates/ironafs-xdr/src/decode.rs
-anchor: self.check_item_end(start, Some(at_least))?;
-change: let _ = at_least;
+anchor: let end = self.check_item_limit(start, Some(at_least))?;
+change: let end = self.check_item_limit(start, Some(at_least))?.map(|_| 0);
 package: ironafs-xdr
 test: decode::tests::array_count_not_backed_by_input_reserves_nothing
 
