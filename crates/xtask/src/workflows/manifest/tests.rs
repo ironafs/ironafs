@@ -4,6 +4,7 @@
 //! Manifest validation before workflow evaluation.
 
 use super::{MAIN, Role, ZERO, parse};
+use crate::workflows::CHECK;
 use crate::workflows::policy::MEASUREMENT_REF;
 
 const MINIMAL: &str = r#"{
@@ -38,10 +39,8 @@ fn prior_manifest(prior: &str, workflows: &str) -> String {
 
 #[track_caller]
 fn assert_refused(source: &str, expected: &str) {
-    match parse(source) {
-        Err(crate::Error::Rules { violations, .. }) => assert_eq!(violations, [expected]),
-        _ => panic!("expected manifest refusal for {source}: {expected}"),
-    }
+    let refused = crate::refusals(CHECK, parse(source).map(drop)).expect(source);
+    assert_eq!(refused, [expected], "{source}");
 }
 
 #[test]
