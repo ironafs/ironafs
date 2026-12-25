@@ -151,8 +151,9 @@ The invariants this page must keep, word for word:
 6. **The fence check ends in the claim.** For a binding in the daemon's
    process, submission registers a sequence number, takes the object locks
    of every node the reply depends on in one order, compares the reply's
-   ticket with the core's counters and gates, claims the request's entry,
-   releases the locks, then writes to the kernel. A break recorded after
+   ticket with the core's counters and gates, claims the request's entry
+   while nothing it compared can change, releases the locks, then writes
+   to the kernel. A break recorded after
    the claim finds the reply delivered; the notifier drains every
    registered submission before it purges.
 7. **Invalidations are coalesced per node and acknowledged by revision**
@@ -752,8 +753,12 @@ C13.2, C13.3: Firm].
    completion another party claimed is written before the binding closes;
    that wait is bounded by the kernel's acceptance of a reply, and a write
    that fails empties its place (point 5) [the seams specification, 5.7,
-   point 4; OWN: the writing set]. Teardown also revokes the binding's
-   handles [ADR 0004 C14.3: Working].
+   point 4; OWN: the writing set]. For a binding in its own process that
+   write is the hand-over to the ordered stream, which waits no longer
+   than the request's deadline (C16, point 6, "Back-pressure"); teardown
+   never waits for a front end to say what it did with a reply (5.9,
+   point 7), so a stalled front end cannot hold it up [OWN]. Teardown
+   also revokes the binding's handles [ADR 0004 C14.3: Working].
 10. **Suspend.** A suspend that crosses an open request's boot-clock
     deadline completes the request at the first instant the host runs
     after it, with the deadline's error [the seams specification, 5.6,
@@ -793,22 +798,23 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
       `u64::MAX` (6, point 4). The advance itself puts the number in
       flight: every number below the counter is in flight until step 7
       marks it done, with no separate step that could be missed;
-   2. take the lock set (point 1);
+   2. take the lock set (point 1), then the fence table's lock (point 3);
    3. **check:** run the fence check of the callback specification, 5.6,
-      point 2, on each recorded tuple of the ticket, under the fence
-      table's lock (point 3): it compares the clocks first (C32, point 5),
-      then every value of the tuple (for a reply that is never cached,
-      every value but the local volume epoch, its point 3), looked up
-      with the request's current context and credential generation, so a
-      credential change finds no record and fails it; then compare the
-      ticket's credential and rights generations with the current ones;
-      check that the handle or caller
+      point 2, on each recorded tuple of the ticket: it compares the
+      clocks first (C32, point 5), then every value of the tuple (for a
+      reply that is never cached, every value but the local volume epoch,
+      its point 3), looked up with the request's current context and
+      credential generation, so a credential change finds no record and
+      fails it; then compare the ticket's credential and rights
+      generations with the current ones; check that the handle or caller
       is still live, that no node of the lock set has a gate in this
       binding for the state the reply needs (point 5), and that the
       binding has no overflow pending;
    4. **claim:** attempt the claim of 5.8, point 4, with the reply if the
-      check passed, or attempt nothing if it failed;
-   5. release the lock set;
+      check passed, or attempt nothing if it failed. The fence table's
+      lock is still held; the request's entry was found before step 2, so
+      the claim takes no lock;
+   5. release the fence table's lock, then the lock set;
    6. if the claim was won with the reply, write the reply to the kernel,
       with no core lock held; if it was won with the deadline's error,
       write that error instead and discard the reply;
@@ -826,38 +832,45 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
    the same step, under the locks it records under, it sets the gate of
    each affected binding's slot (or the binding's overflow) **before** it
    queues the event. The sequence counter's compare-and-swap and load are
-   sequentially consistent atomic operations. Every write of a counter,
-   generation, gate or overflow flag that step 3 reads is either made
-   under a lock that step 3 holds while it reads the value, or is a
-   sequentially consistent atomic store that step 3 reads with a
-   sequentially consistent load [OWN]. The fence table's values (the
-   break counters, the local volume epoch copies, the resume generation)
-   and the suspect epoch are of the first kind, written and read under the
-   fence table's lock; the pause generation is of the second, stored by
-   Rx's driver with no lock and loaded by the fence check (the callback
-   specification, 5.6, points 1 and 2; the Rx specification, 5.12, point 5).
-   **The fence table's lock is a leaf** in C39, point 4's order: step 3
-   takes it after the lock set, holds it for the fence check and no
-   longer, and takes no lock while it holds it [OWN, within ADR 0004
-   C39.4: Working; the callback specification, 5.6, point 2]. The check
-   needs the table held exclusively, so no submission can check without
-   it. Then, for any submission and any recorded change:
+   sequentially consistent atomic operations.
+   **Check and claim are one step** [ADR 0004 C16.3: Firm; OWN: the lock
+   that makes them one]. Every write that can turn a passing check into a
+   failing one is made with the fence table's lock held: a break counter,
+   a suspect epoch, a local volume epoch copy, the resume generation, an
+   eviction, a credential or rights generation, the end of a handle or
+   caller, a gate, an overflow. A writer that needs other locks takes them
+   first. Submission holds that lock from before its check until after its
+   claim, so each such change comes wholly before the check, which then
+   fails, or wholly after the claim. The object locks alone do not give
+   this: a break that names another file of the volume takes none of them.
+   **The one exception is the pause generation,** which Rx's driver stores
+   with no lock and the fence check loads, both sequentially consistent
+   (the callback specification, 5.6, points 1 and 2; the Rx
+   specification, 5.12, point 5). A raise between that load and the claim
+   needs no failure: it records no break, and says only that from then on
+   datagrams may be lost, so nothing had been lost at the load, and the
+   submission counts as made at the load.
+   **The fence table's lock is a leaf** in C39, point 4's order: it is
+   taken after the lock set, and no lock is taken while it is held [OWN,
+   within ADR 0004 C39.4: Working; the callback specification, 5.6, point
+   2]. The check needs the table held exclusively, so no submission can
+   check without it. Then, for any submission and any recorded change:
    - if the submission's registration comes before the notifier's read of
      the sequence counter for that change's event (point 4), the drain
      waits for it;
    - otherwise its registration comes after that read, which comes after
      the change was recorded, so its check (step 3) reads the change and
-     fails: for a value written under a lock, step 3 takes that lock after
-     the recorder released it (had it taken it first, its registration
-     would come before the change, and so before the notifier's read); for
-     an atomic value, its load follows the store in the single order of
-     sequentially consistent operations.
+     fails: for a value written under the fence table's lock, step 2 takes
+     that lock after the recorder released it (had it taken it first, its
+     registration would come before the change, and so before the
+     notifier's read); for the pause generation, its load follows the
+     store in the single order of sequentially consistent operations.
 
    A change recorded under a node's object lock is also ordered by that
    lock against every submission whose lock set holds the node. A change
-   recorded after step 5 finds the reply submitted, which counts as
-   delivered (C16, point 3). Steps 2 to 5 hold the lock set, and step 3
-   the fence table's lock within it, never across a wait or a write.
+   recorded after the claim finds the reply submitted, which counts as
+   delivered (C16, point 3). Steps 2 to 5 hold the lock set and the fence
+   table's lock, never across a wait or a write.
 4. **The drain.** When the notifier takes an event for a binding, it reads
    the binding's sequence counter, then waits with `Clock::wait`, bounded
    by the event's deadline (5.10, point 8), until every sequence number
@@ -916,7 +929,10 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
    mark [OWN]: until the daemon has learned it, or the binding is torn
    down, the mark of a call without a credential stays (the callback
    specification, 5.6, point 3), so a break of the volume still advances
-   the epoch.
+   the epoch. No deadline is set for this: a front end that stalls keeps
+   the mark, which costs refetches only, and nothing waits for it (the
+   same point). So that teardown can end the mark, a front end whose
+   stream has ended starts no further write [OWN].
 
    These are duties, not mechanisms: which task observes each change and
    pushes the advance, how the daemon knows which bindings hold data from
@@ -1301,7 +1317,7 @@ act for the users it currently serves on its own bindings (ADR 0004 C8,
 | C9, point 5 | 5.8, point 4; 5.12, point 6 | `ironafs-client`: `commit::not_yet_stored_at_deadline`, `commit::deadline_claim_by_worker_is_not_yet_stored` (M3) |
 | C13, point 2 | 5.3, point 3; 5.5 | `ironafs-client`: `handle::lost_right_refused_kept_right_works` |
 | C16, point 2 | 5.9, points 2 and 6 | `ironafs-client`: `read::break_before_submission_is_fenced` (the seams specification's) |
-| C16, point 3 | 5.9, points 1 to 3 | `ironafs-client`: `submit::break_after_claim_is_delivered`, `submit::parent_break_fences_lookup`, `submit::generation_change_between_register_and_check` |
+| C16, point 3 | 5.9, points 1 to 3 | `ironafs-client`: `submit::break_after_claim_is_delivered`, `submit::parent_break_fences_lookup`, `submit::generation_change_between_register_and_check`, `submit::other_files_break_waits_for_claim` |
 | C16, point 5 | 5.9, points 3 and 5 | `ironafs-client`: `binding::gate_set_when_recorded` |
 | C17, point 2 | 5.9, point 4; 5.10, points 2 and 4 | `ironafs-client`: `binding::drain_before_purge`, `binding::drain_timeout_is_purge_failure`, `binding::ack_only_after_purge` |
 | C39, point 2 | 5.8, point 8 | `ironafs-client`: `ingress::executor_full_is_busy_and_counted` |
@@ -1388,6 +1404,17 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
    break on the parent, and for a credential generation change recorded
    between the submission's registration and its check: in each order the
    reply is fenced or drained, never written after the purge.
+   **Another file's break, on real threads.** Under the simulator the step
+   is never divided, so this case runs outside it, on the production lock.
+   Start: a read of file B of a read-only volume, stopped by a test hook
+   between its check and its claim. Events: another thread records a break
+   that names file A of the volume; then the hook lets go. Result: the
+   break is recorded only after the claim, the reply is delivered and the
+   drain waits for it. With the break first, the reply is fenced. Each
+   order is repeated for a credential generation change and a suspect
+   epoch advance. Mutation: release the fence table's lock before the
+   claim; the break is then recorded while the hook holds, and the test
+   must fail.
 8. **A second event during a purge.** Start: a rights event and an entry
    event on one node, merged. Events: the binding begins the purge; a data
    event arrives; the binding acknowledges the first revision. Result: the
@@ -1418,7 +1445,11 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
 15. **Teardown waits for claimed writes.** Start: a request whose worker
     has claimed and not yet written. Events: teardown. Result: the
     binding closes only after that write; every other open request gets
-    `Interrupted` once.
+    `Interrupted` once. For a binding in its own process whose front end
+    holds a reply and reports nothing, teardown still ends, the call's
+    count behind the volume's mark is lowered once (the callback
+    specification, 5.6, point 3), and the front end, let go, writes
+    nothing.
 16. **An id reused at once.** Start: a request claimed and being written.
     Events: the kernel sends a new request with the same id before the
     write returns. Result: the new request enters the table (the id was
@@ -1572,7 +1603,8 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   push must follow the record (C16, point 1) and must never let a reply
   produced before the change be written after the binding applied the
   advance. Also open, for S1: how the daemon learns whether each reply
-  was written (5.9, point 7), by a report for each or otherwise.
+  was written (5.9, point 7), by a report for each or otherwise, and how
+  a front end finds that its stream has ended before it starts a write.
   **Recommendation:** settle it with S1 (the adapter endpoint),
   before the first out-of-process binding is built. Blocks: every
   out-of-process binding; nothing in the daemon's process.
@@ -1581,6 +1613,8 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
 
 The review record is [2026-11-21-m2a-67-contract](../reviews/2026-11-21-m2a-67-contract.md).
 
-Changed on 2026-12-24: 5.9, point 7, and Q9 name the front end's report
-that a reply was written or discarded. The record is
+Changed on 2026-12-24: 5.9, points 2 and 3, make the check and the claim
+one step against every recorded change; 5.8, point 9, 5.9, point 7, and
+Q9 say what the daemon learns of a reply's end, and that teardown does not
+wait for it. The record is
 [2026-12-24-66-volume-break](../reviews/2026-12-24-66-volume-break.md).

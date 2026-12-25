@@ -89,7 +89,7 @@ ADR 0004, C30, points 1 and 2 (**Working**):
 
 ADR 0004, C31 (**Working**), the table row and point that bind Rx:
 
-> | More than the rate limit can process | the suspect epoch of the affected servers (of every server, if the source is unknown) advances **before** work is dropped or acknowledged; drops are counted |
+> | More than the rate limit can process | from a known server's address: the suspect epoch of the affected servers advances **before** work is dropped or acknowledged; from a source whose address the client could not keep: that of every server does; from an address matching no known server: no epoch moves, and the work is dropped. Drops are counted |
 >
 > 2. **A break from a known server is never discarded.** Over that server's
 >    rate limit, it marks the server's callbacks suspect instead.
