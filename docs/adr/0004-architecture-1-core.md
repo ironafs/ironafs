@@ -156,7 +156,9 @@ For `ironafs-disk` (point 3), also revisit if: a second production
 driver needs fault or crash-point entry points (then a fault-provider
 crate shared by the drivers is reconsidered), the `Disk` driver needs an
 edge point 3 does not list, or #99 closes with the crate still in its
-gate-only phase. The gate-only phase does not fire the "no content of its
+gate-only phase. For `ironafs-netgen` (point 1), also revisit if it needs a
+dependency beyond `ironafs-time`, or a monitor on another system shares
+none of it. The gate-only phase does not fire the "no content of its
 own" trigger: it is the first phase of a crate whose content the seams
 specification fixes (5.2, point 4).
 
@@ -177,6 +179,7 @@ specification fixes (5.2, point 4).
    | `ironafs-events` | the event catalogue, redaction, rate limiting, metrics and health (O1 to O8, O11) |
    | `ironafs-crypto` | the cryptography interface (C5) |
    | `ironafs-time` | the `Clock` and `Rng` interfaces of C3, the boot, monotonic and wall instant and deadline types (C37), and the 64-bit time types (C38); it has no dependencies |
+   | `ironafs-netgen` | the network generation (C23): its counter and hooks, the decoder of the kernel's change messages and the monitor's state machine; its one dependency is `ironafs-time` |
 
    Every pure crate is `#![no_std]` with `extern crate alloc`,
    unconditionally: it has no `std` feature, no Cargo features, no build
@@ -207,7 +210,7 @@ specification fixes (5.2, point 4).
 
    | Crate | Holds |
    |---|---|
-   | `ironafs-net` | the UDP driver and the `rx` thread |
+   | `ironafs-net` | the UDP driver and the `rx` thread; the workers of the network monitor, over `ironafs-netgen` |
    | `ironafs-fuse` | the FUSE codec (pure) and the `/dev/fuse` driver |
    | `ironafs-smb` | the SMB 3.1.1 front end, a separate process (L18, L19) |
    | `ironafs-cloudfiles` | the Windows replica, later and optional (L27) |

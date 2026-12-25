@@ -161,3 +161,825 @@ anchor: if bytes.contains(&b'/') {
 change: if bytes.starts_with(b"/") {
 package: ironafs-vfs
 test: name::tests::name_refuses_a_slash_anywhere
+
+# ironafs-netgen: the network generation, socket attempts, route-netlink
+# records and snapshot publication (network-generation.md, sections 5 and 7).
+
+guard: unavailable cannot be read as a generation
+file: crates/ironafs-netgen/src/generation.rs
+anchor: UNAVAILABLE => Err(Unavailable),
+change: UNAVAILABLE => Ok(NetworkGeneration(UNAVAILABLE)),
+package: ironafs-netgen
+test: generation::tests::reader_is_unavailable_before_the_first_move
+
+guard: the counter stops before reaching the reserved marker
+file: crates/ironafs-netgen/src/generation.rs
+anchor: Some(next) if next != UNAVAILABLE => next,
+change: Some(next) => next,
+package: ironafs-netgen
+test: generation::tests::advance_at_the_last_value_stops_instead_of_publishing_the_marker
+
+guard: a stopped publisher cannot advance
+file: crates/ironafs-netgen/src/generation.rs
+anchor: fn advance(&mut self, cause: Cause) -> Result<NetworkGeneration, Stopped> {
+change: fn advance(&mut self, cause: Cause) -> Result<NetworkGeneration, Stopped> { self.stopped = false;
+package: ironafs-netgen
+test: generation::tests::halt_makes_reads_fail_and_tells_no_consumer
+
+guard: no move reaches consumers ahead of an already requested stop
+file: crates/ironafs-netgen/src/generation.rs
+anchor: fn advance(&mut self, cause: Cause) -> Result<NetworkGeneration, Stopped> {
+change: fn advance(&mut self, cause: Cause) -> Result<NetworkGeneration, Stopped> { if !self.stopped && self.stop_request.is_asked() { self.consumers.tell(Move::To(NetworkGeneration(self.value + 1), cause)); }
+package: ironafs-netgen
+test: generation::tests::a_stop_already_asked_for_prevents_even_the_first_hook_of_a_move
+
+guard: a stop asked for by a hook prevents publication of that move
+file: crates/ironafs-netgen/src/generation.rs
+anchor: telling.disarm();
+change: telling.disarm(); self.stop_request.asked.store(false, Ordering::Release);
+package: ironafs-netgen
+test: generation::tests::a_move_during_which_a_stop_is_asked_is_never_stored
+
+guard: a withheld generation stays unreadable across moves
+file: crates/ironafs-netgen/src/generation.rs
+anchor: if !self.withheld {
+change: if true {
+package: ironafs-netgen
+test: generation::tests::a_withheld_publisher_tells_every_move_but_publishes_none_until_released
+
+guard: stopping again cannot call the hooks again
+file: crates/ironafs-netgen/src/generation.rs
+anchor: fn stop(&mut self) {
+change: fn stop(&mut self) { self.stopped = false;
+package: ironafs-netgen
+test: generation::tests::stop_tells_every_consumer_once_and_reads_fail
+
+guard: unwinding from a hook leaves the publisher stopped
+file: crates/ironafs-netgen/src/generation.rs
+anchor: *self.stopped = true;
+change: *self.stopped = false;
+package: ironafs-netgen
+test: monitor::a_hook_unwinding_from_a_move_halts_the_source_and_the_drop_tells_no_one
+
+guard: unwinding from a hook withdraws the readable generation
+file: crates/ironafs-netgen/src/generation.rs
+anchor: *self.stopped = true;
+change: *self.stopped = true; if *self.stopped { return; }
+package: ironafs-netgen
+test: monitor::a_hook_unwinding_from_a_move_halts_the_source_and_the_drop_tells_no_one
+
+guard: halting the source withdraws the readable generation
+file: crates/ironafs-netgen/src/generation.rs
+anchor: pub(crate) fn halt(&mut self) {
+change: pub(crate) fn halt(&mut self) { self.stopped = true; if self.stopped { return; }
+package: ironafs-netgen
+test: generation::tests::halt_makes_reads_fail_and_tells_no_consumer
+
+guard: a move reaches every hook before it becomes readable
+file: crates/ironafs-netgen/src/generation.rs
+anchor: self.consumers.tell(Move::To(generation, cause));
+change: self.cell.store(next, Ordering::Release); self.consumers.tell(Move::To(generation, cause));
+package: ironafs-netgen
+test: generation::tests::every_hook_reads_the_old_generation_during_its_call
+
+guard: a dump cannot remain live beyond ten awake seconds
+file: crates/ironafs-netgen/src/attempt.rs
+anchor: DUMP_DEADLINE: Duration = Duration::from_secs(10)
+change: DUMP_DEADLINE: Duration = Duration::from_secs(60)
+package: ironafs-netgen
+test: monitor::tests::attempts::a_dump_never_answered_ends_at_its_deadline_and_the_eighth_in_a_row_stops_the_source
+
+guard: a barrier cannot wait more than ten awake seconds
+file: crates/ironafs-netgen/src/attempt.rs
+anchor: BARRIER_DEADLINE: Duration = Duration::from_secs(10)
+change: BARRIER_DEADLINE: Duration = Duration::from_secs(60)
+package: ironafs-netgen
+test: monitor::tests::attempts::an_acknowledgement_just_before_the_deadline_publishes
+
+guard: a deadline beyond the clock cannot register an attempt
+file: crates/ironafs-netgen/src/attempt.rs
+anchor: AwakeDeadline::after(now.awake, duration)?
+change: AwakeDeadline::after(now.awake, duration).unwrap_or(AwakeDeadline::at(now.awake))
+package: ironafs-netgen
+test: monitor::tests::attempts::a_deadline_past_the_clock_s_last_value_registers_nothing
+
+guard: an attempt expires at its awake deadline
+file: crates/ironafs-netgen/src/attempt.rs
+anchor: self.at.has_passed(now.awake) || now.doubt.awake > self.latch
+change: now.doubt.awake > self.latch
+package: ironafs-netgen
+test: monitor::tests::attempts::a_late_acknowledgement_never_publishes_whether_the_expiry_or_it_comes_first
+
+guard: a clock failure since registration ends an attempt even after a good sample
+file: crates/ironafs-netgen/src/attempt.rs
+anchor: || now.doubt.awake > self.latch
+change: || now.doubt.boot > self.latch
+package: ironafs-netgen
+test: monitor::tests::attempts::a_clock_failure_since_the_registration_ends_the_attempt_even_at_a_good_sample
+
+guard: a failed sample cannot keep an attempt live
+file: crates/ironafs-netgen/src/attempt.rs
+anchor: sample.is_err()
+change: false
+package: ironafs-netgen
+test: monitor::tests::attempts::notifications_are_applied_whatever_became_of_the_barrier
+
+guard: an exhausted socket cannot reuse its sequences
+file: crates/ironafs-netgen/src/attempt.rs
+anchor: sequence.checked_add(1)
+change: Some(sequence.wrapping_add(1))
+package: ironafs-netgen
+test: monitor::tests::attempts::a_socket_instance_issues_each_sequence_once_and_none_after_the_last
+
+guard: the decoder reports an overrun instead of skipping it
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: NLMSG_OVERRUN => Ok(Event::Overrun),
+change: NLMSG_OVERRUN => Ok(Event::Skipped),
+package: ironafs-netgen
+test: netlink::tests::removed_link_and_address_route_rule_nexthop_and_control_types_are_told_apart
+
+guard: a short trailing header cannot be silently ignored
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: let result = split_message(self.rest);
+change: if self.rest.len() < HEADER { return None; } let result = split_message(self.rest);
+package: ironafs-netgen
+test: netlink::tests::fewer_than_sixteen_bytes_left_is_a_short_header
+
+guard: a message cannot claim less than its header
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: if length < HEADER || length > bytes.len() {
+change: let length = length.max(HEADER); if length > bytes.len() {
+package: ironafs-netgen
+test: netlink::tests::a_length_below_the_header_is_refused
+
+guard: a message cannot extend past its datagram
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: if length < HEADER || length > bytes.len() {
+change: let length = length.min(bytes.len()); if length < HEADER {
+package: ironafs-netgen
+test: netlink::tests::a_length_past_the_datagram_is_refused
+
+guard: a framing error ends the walk
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: Err(_) => self.rest = &[],
+change: Err(_) => self.rest = self.rest.get(HEADER..).unwrap_or_default(),
+package: ironafs-netgen
+test: netlink::tests::messages_stop_after_the_first_error
+
+guard: the next record begins after alignment padding
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: .checked_next_multiple_of(ALIGN)
+change: .checked_add(0)
+package: ironafs-netgen
+test: netlink::tests::the_next_message_starts_after_the_padding
+
+guard: a partial attribute header cannot end the walk successfully
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: let Some(header) = bytes.get(..ATTRIBUTE_HEADER) else {
+change: let Some(header) = bytes.get(..ATTRIBUTE_HEADER) else { return None;
+package: ironafs-netgen
+test: netlink::tests::an_attribute_shorter_than_its_header_or_past_the_body_is_refused
+
+guard: an attribute length must include its own header
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: if length < ATTRIBUTE_HEADER || length > bytes.len() {
+change: if length < ATTRIBUTE_HEADER { return None; } if length > bytes.len() {
+package: ironafs-netgen
+test: netlink::tests::an_attribute_shorter_than_its_header_or_past_the_body_is_refused
+
+guard: an attribute cannot extend past its enclosing body
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: if length < ATTRIBUTE_HEADER || length > bytes.len() {
+change: if length > bytes.len() { return None; } if length < ATTRIBUTE_HEADER {
+package: ironafs-netgen
+test: netlink::tests::an_attribute_shorter_than_its_header_or_past_the_body_is_refused
+
+guard: a link requires all sixteen fixed bytes
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: body.get(..LINK_BODY).ok_or(Malformed::ShortBody)?
+change: body.get(..LINK_BODY).unwrap_or(&[0; LINK_BODY])
+package: ironafs-netgen
+test: netlink::tests::a_short_link_or_address_body_is_refused
+
+guard: an address requires all eight fixed bytes
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: body.get(..ADDRESS_BODY).ok_or(Malformed::ShortBody)?
+change: body.get(..ADDRESS_BODY).unwrap_or(&[0; ADDRESS_BODY])
+package: ironafs-netgen
+test: netlink::tests::a_short_link_or_address_body_is_refused
+
+guard: an acknowledgement needs the full echoed header
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: const ERROR_BODY: usize = 4 + HEADER;
+change: const ERROR_BODY: usize = 4 + 6;
+package: ironafs-netgen
+test: netlink::tests::a_short_link_or_address_body_is_refused
+
+guard: a terminator cannot omit any byte of its status
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: message.body.get(..DONE_BODY).ok_or(Malformed::ShortBody)?
+change: message.body.get(..DONE_BODY).unwrap_or(&[0; DONE_BODY])
+package: ironafs-netgen
+test: netlink::tests::a_short_link_or_address_body_is_refused
+
+guard: a negative terminator status cannot complete a dump
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: status if status < 0 => Ok(Event::Error(status)),
+change: status if status < 0 => Ok(Event::Done),
+package: ironafs-netgen
+test: netlink::tests::a_done_with_a_negative_status_is_the_dump_s_error
+
+guard: a positive error cannot acknowledge the echoed request
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: if error == 0 {
+change: if error >= 0 {
+package: ironafs-netgen
+test: netlink::tests::removed_link_and_address_route_rule_nexthop_and_control_types_are_told_apart
+
+guard: a negative error cannot acknowledge the echoed request
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: if error == 0 {
+change: if error <= 0 {
+package: ironafs-netgen
+test: netlink::tests::removed_link_and_address_route_rule_nexthop_and_control_types_are_told_apart
+
+guard: the link usability flags participate in change detection
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: usability: flags & USABILITY,
+change: usability: flags & 1,
+package: ironafs-netgen
+test: monitor::tests::rules::each_usability_flag_of_a_link_is_a_change_and_no_other_flag_is
+
+guard: the link operational state is exactly one byte
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: <[u8; 1]>::try_from(value).map_err(|_| Malformed::BadValue)?
+change: [value.first().copied().unwrap_or_default()]
+package: ironafs-netgen
+test: netlink::tests::a_value_of_the_wrong_size_is_refused
+
+guard: group, master and extended flags require four bytes
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: <[u8; 4]>::try_from(value).map_err(|_| Malformed::BadValue)?
+change: <[u8; 4]>::try_from(value).unwrap_or_default()
+package: ironafs-netgen
+test: netlink::tests::a_value_of_the_wrong_size_is_refused
+
+guard: an interface name cannot be empty
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: if value.is_empty() {
+change: if false {
+package: ironafs-netgen
+test: netlink::tests::a_link_s_group_master_and_name_are_read_and_their_sizes_checked
+
+guard: an oversized interface name cannot be skipped as if absent
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: let mut name = [0; 16];
+change: if value.len() > 16 { continue; } let mut name = [0; 16];
+package: ironafs-netgen
+test: netlink::tests::a_link_s_group_master_and_name_are_read_and_their_sizes_checked
+
+guard: address bytes must fit their family exactly
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: if value.len() != size {
+change: let size = value.len(); if size > 16 {
+package: ironafs-netgen
+test: netlink::tests::a_value_of_the_wrong_size_is_refused
+
+guard: an unknown address family still requires sound attributes
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: let size = match family {
+change: let size = match family { other if !matches!(other, AF_INET | AF_INET6) => return Ok(None),
+package: ironafs-netgen
+test: netlink::tests::an_address_of_another_family_is_skipped_and_one_with_none_is_refused
+
+guard: an IP record needs a local or prefix address
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: local.or(prefix).ok_or(Malformed::NoAddress)?
+change: local.or(prefix).unwrap_or_default()
+package: ironafs-netgen
+test: netlink::tests::an_address_of_another_family_is_skipped_and_one_with_none_is_refused
+
+guard: a different peer cannot be treated as the same address
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: let peer = prefix.unwrap_or(address);
+change: let peer = address;
+package: ironafs-netgen
+test: netlink::tests::a_point_to_point_address_is_told_apart_by_its_peer
+
+guard: the local address takes precedence over the peer
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: local.or(prefix)
+change: prefix.or(local)
+package: ironafs-netgen
+test: netlink::tests::ifa_flags_replaces_the_one_byte_flags_and_ifa_local_wins
+
+guard: extended flags override the short flags
+file: crates/ironafs-netgen/src/netlink.rs
+anchor: IFA_FLAGS => flags = u32_value(value)?,
+change: IFA_FLAGS => flags |= u32_value(value)?,
+package: ironafs-netgen
+test: netlink::tests::ifa_flags_replaces_the_one_byte_flags_and_ifa_local_wins
+
+guard: a full table discards its entries instead of growing
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.entries.len() >= self.cap
+change: false
+package: ironafs-netgen
+test: monitor::tests::a_table_over_its_cap_treats_every_message_of_its_kind_as_a_change
+
+guard: an overfull table must count even repeated records as changes
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if self.over {
+change: if false {
+package: ironafs-netgen
+test: monitor::tests::rules::the_address_table_tells_a_refresh_up_to_its_cap_and_again_after_a_snapshot_that_fits
+
+guard: only identical state may suppress a move
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: Some(held) if *held == value => false,
+change: Some(_) => false,
+package: ironafs-netgen
+test: monitor::tests::an_address_lifetime_refresh_moves_nothing_and_deprecation_moves
+
+guard: a recreated link cannot refresh a deleted link
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.links.entries.remove(&index);
+change: self.links.entries.get(&index);
+package: ironafs-netgen
+test: monitor::tests::a_removed_link_takes_its_addresses_out_of_the_table
+
+guard: a deleted link cannot leave matching addresses trusted
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: key.index != index
+change: key.index == index
+package: ironafs-netgen
+test: monitor::tests::a_removed_link_takes_its_addresses_out_of_the_table
+
+guard: a deleted address must be new on return
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.addresses.entries.remove(&address.key);
+change: self.addresses.entries.get(&address.key);
+package: ironafs-netgen
+test: monitor::tests::a_new_address_and_a_removed_one_each_move
+
+guard: a socket instance cannot wrap into an earlier lifetime
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.last_instance.checked_add(1)
+change: Some(self.last_instance.wrapping_add(1))
+package: ironafs-netgen
+test: monitor::tests::rules::the_last_socket_instance_and_the_last_attempt_stop_the_source
+
+guard: an attempt identifier cannot wrap into an earlier lifetime
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.last_attempt.checked_add(1)
+change: Some(self.last_attempt.wrapping_add(1))
+package: ironafs-netgen
+test: monitor::tests::rules::the_last_socket_instance_and_the_last_attempt_stop_the_source
+
+guard: failure to subscribe stops the source
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: pub fn not_installed(&mut self, side: Side) -> Result<(), Stopped> {
+change: pub fn not_installed(&mut self, side: Side) -> Result<(), Stopped> { if side == Side::Notify { return Ok(()); }
+package: ironafs-netgen
+test: monitor::tests::attempts::a_request_socket_that_cannot_be_made_is_a_failed_snapshot_and_a_notify_socket_a_stop
+
+guard: a stopped source cannot request socket replacement
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.socket(side).renew && !self.is_stopped()
+change: self.socket(side).renew
+package: ironafs-netgen
+test: monitor::tests::rules::a_stopped_source_has_no_socket_to_make_and_no_wait_before_it
+
+guard: a stopped source cannot require a pause before renewal
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.socket(side).pause && !self.is_stopped()
+change: self.socket(side).pause
+package: ironafs-netgen
+test: monitor::tests::rules::a_stopped_source_has_no_socket_to_make_and_no_wait_before_it
+
+guard: a stopped source cannot expose pending poll flags
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.socket(side).pending.is_some() && !self.is_stopped()
+change: self.socket(side).pending.is_some()
+package: ironafs-netgen
+test: monitor::tests::rules::a_stopped_source_has_no_attempt_no_flag_and_no_work
+
+guard: a stopped source exposes no live deadline
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.socket(side).attempt.filter(|_| !self.is_stopped())
+change: self.socket(side).attempt
+package: ironafs-netgen
+test: monitor::tests::rules::a_stopped_source_has_no_attempt_no_flag_and_no_work
+
+guard: a halt during a loss cannot leave a new dump wanted
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: || self.notify.renew
+change: && false || self.notify.renew
+package: ironafs-netgen
+test: monitor::a_hook_unwinding_from_a_loss_or_a_snapshot_s_move_halts_the_source_too
+
+guard: no dump may start before subscription
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: || self.notify.renew
+change: || false
+package: ironafs-netgen
+test: monitor::tests::attempts::a_change_the_other_worker_must_act_on_changes_its_work
+
+guard: a socket awaiting replacement cannot dispatch
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: || self.socket(side).renew
+change: || false
+package: ironafs-netgen
+test: monitor::tests::attempts::a_fault_of_the_idle_request_socket_withholds_the_generation_uncounted
+
+guard: a live attempt excludes another on the same socket
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: || self.socket(side).attempt.is_some()
+change: || false
+package: ironafs-netgen
+test: monitor::tests::a_new_monitor_asks_for_links_first_and_publishes_nothing
+
+guard: a barrier cannot be sent on the request socket
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: .filter(|kind| kind.side() == side)
+change: .filter(|kind| kind.side() == side || *kind == Kind::Barrier)
+package: ironafs-netgen
+test: monitor::tests::a_snapshot_publishes_only_when_its_barrier_comes_back_on_the_notify_socket
+
+guard: exhausting notify sequences invalidates the pending snapshot
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if side == Side::Notify && self.notify.renew {
+change: if false {
+package: ironafs-netgen
+test: monitor::tests::attempts::a_socket_instance_issues_each_sequence_once_and_none_after_the_last
+
+guard: an interrupted send cannot be recommitted after expiry
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: Some(attempt) if attempt.due.has_ended(sample) => {
+change: Some(attempt) if sample.is_err() => {
+package: ironafs-netgen
+test: monitor::tests::attempts::an_interrupted_send_is_committed_again_only_while_its_attempt_is_in_time
+
+guard: a late send outcome cannot end a different attempt
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: .find(|attempt| attempt.id == id)
+change: .next()
+package: ironafs-netgen
+test: monitor::tests::attempts::a_send_failure_and_an_expiry_of_one_attempt_count_once_and_spare_the_next
+
+guard: an unfinished dump retires its socket even on abandonment
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: && outcome != Outcome::Completed
+change: && matches!(outcome, Outcome::Failed(_))
+package: ironafs-netgen
+test: monitor::tests::attempts::an_attempt_abandoned_before_its_send_counts_nothing_and_its_outcome_is_discarded
+
+guard: only a failed dump has already counted against the retry limit
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.request.counted = matches!(outcome, Outcome::Failed(_));
+change: self.request.counted = true;
+package: ironafs-netgen
+test: monitor::tests::attempts::a_failed_wait_counts_after_a_loss_that_ended_the_dump_uncounted
+
+guard: an interrupted dump waits before retry
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: Outcome::Interrupted => {
+change: Outcome::Interrupted => { return self.recover(Loss::Interrupted);
+package: ironafs-netgen
+test: monitor::tests::an_interrupted_dump_is_a_loss_and_starts_again_uncounted_on_a_fresh_socket_after_a_wait
+
+guard: either poll flag holds back the datagram
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if error || hangup {
+change: if error && hangup {
+package: ironafs-netgen
+test: monitor::tests::rules::a_fault_flagged_on_the_notify_socket_holds_off_the_acknowledgement_it_came_with
+
+guard: a later error cannot clear an unresolved hangup
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: hangup || pending.is_some_and(|flags| flags.hangup)
+change: hangup
+package: ironafs-netgen
+test: monitor::tests::rules::a_hangup_once_reported_stays_until_a_receive
+
+guard: a failed wait counts even on an idle request socket
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if side == Side::Request && self.request.attempt.is_none() {
+change: if false {
+package: ironafs-netgen
+test: monitor::tests::attempts::a_failed_wait_is_one_loss_and_one_count_whether_or_not_it_ends_an_attempt
+
+guard: a failed wake wait cannot count a request fault twice
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if self.request.counted {
+change: if false {
+package: ironafs-netgen
+test: monitor::tests::attempts::a_failed_wake_wait_adds_nothing_to_a_failure_already_counted
+
+guard: an old socket cannot answer for its replacement
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if self.socket(side).instance != Some(instance) {
+change: if self.socket(side).instance.is_none() {
+package: ironafs-netgen
+test: monitor::tests::attempts::a_failed_dump_is_retried_only_on_a_fresh_socket_and_its_late_reply_is_ignored
+
+guard: overflow cannot explain a hangup
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: Some(Flags { hangup: false }) | None
+change: Some(_) | None
+package: ironafs-netgen
+test: monitor::tests::attempts::an_error_is_explained_only_by_an_overflow_and_a_hangup_by_nothing
+
+guard: a receive overflow is a loss even without a poll error
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: (Some(Flags { hangup: false }) | None, Received::Overflow)
+change: (Some(Flags { hangup: false }), Received::Overflow)
+package: ironafs-netgen
+test: monitor::tests::a_planted_overflow_invalidates_every_consumer_then_takes_a_fresh_snapshot
+
+guard: a failed receive without a poll flag invalidates the generation
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: (Some(_), _) | (None, Received::Failed) => Some(Loss::Failed),
+change: (Some(_), _) => Some(Loss::Failed),
+package: ironafs-netgen
+test: monitor::tests::attempts::a_failed_receive_on_the_notify_socket_counts_and_its_other_losses_do_not
+
+guard: an unresolved poll fault prevents acting on the datagram
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: (Some(_), _) | (None, Received::Failed) => Some(Loss::Failed),
+change: (Some(_), _) => None, (None, Received::Failed) => Some(Loss::Failed),
+package: ironafs-netgen
+test: monitor::tests::rules::a_fault_flagged_on_the_notify_socket_holds_off_the_acknowledgement_it_came_with
+
+guard: truncated data invalidates the generation
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: (None, Received::Truncated) => Some(Loss::Truncated),
+change: (None, Received::Truncated) => None,
+package: ironafs-netgen
+test: monitor::tests::a_planted_truncation_invalidates_every_consumer_then_takes_a_fresh_snapshot
+
+guard: a failed notify receive and a late barrier count only once
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: (Side::Notify, Some(Loss::Failed)) | (Side::Request, Some(_))
+change: (Side::Request, Some(_))
+package: ironafs-netgen
+test: monitor::tests::attempts::a_late_barrier_and_a_fault_of_its_socket_count_once
+
+guard: a failed receive and a late dump count only once
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: (Side::Notify, Some(Loss::Failed)) | (Side::Request, Some(_))
+change: (Side::Notify, Some(Loss::Failed))
+package: ironafs-netgen
+test: monitor::tests::attempts::a_late_dump_and_a_fault_of_its_socket_are_one_loss_and_one_count
+
+guard: a notify failure counts even without a barrier
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if loss == Loss::Failed {
+change: if loss == Loss::Failed && self.notify.attempt.is_some() {
+package: ironafs-netgen
+test: monitor::tests::attempts::a_failed_receive_on_the_notify_socket_counts_and_its_other_losses_do_not
+
+guard: an idle request fault cannot leave the generation readable
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: (Side::Request, None) => {
+change: (Side::Request, None) => { if !self.request.renew { return Ok(()); }
+package: ironafs-netgen
+test: monitor::tests::attempts::a_fault_of_the_idle_request_socket_withholds_the_generation_uncounted
+
+guard: a suspended machine cannot keep its old generation on resume
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.recover(Loss::Resumed)
+change: Ok(())
+package: ironafs-netgen
+test: monitor::tests::a_resume_invalidates_every_consumer_then_takes_a_fresh_snapshot
+
+guard: a pending request fault blocks the barrier
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: Answer::Accepted if self.is_flagged(Side::Request) => Answer::None,
+change: Answer::Accepted => Answer::Accepted,
+package: ironafs-netgen
+test: monitor::tests::attempts::an_unresolved_flag_on_the_other_socket_holds_the_publication_off
+
+guard: malformed notifications end the datagram as a loss
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: return self.lost(Loss::Malformed);
+change: continue;
+package: ironafs-netgen
+test: monitor::tests::messages_after_a_malformed_one_are_not_applied
+
+guard: an overrun invalidates the notification stream
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: Event::Overrun => return self.lost(Loss::Malformed),
+change: Event::Overrun => None,
+package: ironafs-netgen
+test: monitor::tests::an_overrun_message_is_a_loss
+
+guard: a stale acknowledgement cannot install tables before the real one
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: && barrier.sequence == sequence
+change: && true
+package: ironafs-netgen
+test: monitor::tests::attempts::an_earlier_control_reply_of_another_sequence_cannot_install_the_tables
+
+guard: the whole datagram must accept the barrier before its acknowledgement applies
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if answer == Answer::Accepted
+change: if answer != Answer::None
+package: ironafs-netgen
+test: monitor::tests::attempts::any_other_control_reply_of_the_barrier_s_sequence_refuses_it_before_or_after_its_acknowledgement
+
+guard: a refused barrier cannot stay live
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if answer == Answer::Refused
+change: if false
+package: ironafs-netgen
+test: monitor::tests::a_barrier_refused_or_acknowledged_for_another_request_fails_the_snapshot
+
+guard: the snapshot stays withheld through records following its acknowledgement
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: release = self.barrier_back();
+change: if self.barrier_back() { self.release()?; }
+package: ironafs-netgen
+test: monitor::tests::records_after_the_barrier_s_acknowledgement_are_applied_before_it_publishes
+
+guard: a dump cannot ignore an overrun on another sequence
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: let mut ended = false;
+change: let mut ended = false; let event = |m: &crate::netlink::Message<'_>| match event(m) { Ok(Event::Overrun) if m.sequence != current.sequence => Ok(Event::Skipped), other => other };
+package: ironafs-netgen
+test: monitor::tests::an_overrun_in_a_dump_reply_of_any_sequence_starts_the_snapshot_again
+
+guard: a dump terminator cannot hide malformed trailing bytes
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: Event::Done => ended = true,
+change: Event::Done => break,
+package: ironafs-netgen
+test: monitor::tests::a_done_followed_by_malformed_bytes_completes_nothing
+
+guard: dump validation ignores stale terminators and errors
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if sequence == current.sequence {
+change: if true {
+package: ironafs-netgen
+test: monitor::tests::nothing_after_the_link_dump_s_terminator_is_applied_under_the_next_sequence
+
+guard: a dump error after the terminator still refuses the dump
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if sequence == current.sequence {
+change: if sequence == current.sequence && !matches!(found, Event::Error(_)) {
+package: ironafs-netgen
+test: monitor::tests::an_error_or_any_message_after_the_terminator_of_the_dump_refuses_it
+
+guard: an acknowledgement on the dump sequence refuses even a terminated dump
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if sequence == current.sequence {
+change: if sequence == current.sequence && !matches!(found, Event::Acknowledged(_)) {
+package: ironafs-netgen
+test: monitor::tests::an_acknowledgement_refuses_a_dump_even_after_its_terminator
+
+guard: a matching record after the terminator invalidates the dump
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: _ if ended => return self.end(current.id, Outcome::Failed(Loss::Malformed)),
+change: _ if ended => continue,
+package: ironafs-netgen
+test: monitor::tests::an_error_or_any_message_after_the_terminator_of_the_dump_refuses_it
+
+guard: only a matching sequence can populate or finish a dump
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if message.sequence != current.sequence {
+change: if false {
+package: ironafs-netgen
+test: monitor::tests::a_dump_reply_with_another_sequence_is_ignored
+
+guard: an interrupted dump cannot complete
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if message.interrupted() {
+change: if false {
+package: ironafs-netgen
+test: monitor::tests::an_interrupted_dump_is_a_loss_and_starts_again_uncounted_on_a_fresh_socket_after_a_wait
+
+guard: an address dump cannot populate the link table
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if current.kind == Kind::Dump(Dump::Links)
+change: if true
+package: ironafs-netgen
+test: monitor::tests::rules::a_dump_s_tables_take_only_the_records_it_asked_for
+
+guard: a link dump cannot populate the address table
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if current.kind == Kind::Dump(Dump::Addresses)
+change: if true
+package: ironafs-netgen
+test: monitor::tests::rules::a_dump_s_tables_take_only_the_records_it_asked_for
+
+guard: a failed dump cannot be treated as an uncounted interruption
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: Outcome::Failed(loss) => self.snapshot_failed(loss),
+change: Outcome::Failed(loss) => self.recover(loss),
+package: ironafs-netgen
+test: monitor::tests::attempts::a_late_dump_and_a_fault_of_its_socket_are_one_loss_and_one_count
+
+guard: a notify loss requires a new subscription
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: self.notify.renew = true;
+change: self.notify.renew = false;
+package: ironafs-netgen
+test: monitor::tests::a_planted_overflow_invalidates_every_consumer_then_takes_a_fresh_snapshot
+
+guard: the eighth consecutive failure stops the source
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if self.failures >= SNAPSHOT_ATTEMPTS {
+change: if self.failures > SNAPSHOT_ATTEMPTS {
+package: ironafs-netgen
+test: monitor::tests::eight_failed_snapshots_in_a_row_stop_the_source
+
+guard: loss withdraws the old value before any consumer runs
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if self.started {
+change: if false {
+package: ironafs-netgen
+test: monitor::tests::a_resume_invalidates_every_consumer_then_takes_a_fresh_snapshot
+
+guard: an applied stop cannot still appear pending
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: !self.is_stopped() && self.publisher.stop_request().is_asked()
+change: self.publisher.stop_request().is_asked()
+package: ironafs-netgen
+test: monitor::a_stop_only_asked_for_is_not_a_stop_until_the_lock_hold_s_end_applies_it
+
+guard: a pending stop is applied before the next step
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if self.stop_asked() {
+change: if false {
+package: ironafs-netgen
+test: monitor::a_stop_only_asked_for_is_not_a_stop_until_the_lock_hold_s_end_applies_it
+
+guard: a stopped monitor refuses further operations
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if self.is_stopped() {
+change: if false {
+package: ironafs-netgen
+test: monitor::tests::attempts::every_step_of_a_stopped_source_says_so
+
+guard: nothing moves before the first snapshot
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if !self.started {
+change: if false {
+package: ironafs-netgen
+test: monitor::tests::changes_before_the_first_snapshot_publish_nothing_until_it_completes
+
+guard: a failed advance ends processing at once
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if self.publisher.advance(cause).is_err() {
+change: if self.publisher.advance(cause).is_err() && !self.is_stopped() {
+package: ironafs-netgen
+test: monitor::a_stop_asked_by_a_hook_happens_after_its_move_is_told_and_before_it_is_published
+
+guard: a dirty snapshot cannot replace the live tables
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: Some(snapshot) if !snapshot.dirty => {
+change: Some(snapshot) => {
+package: ironafs-netgen
+test: monitor::tests::rules::a_link_or_address_record_before_the_acknowledgement_in_its_datagram_has_the_snapshot_retaken
+
+guard: a stop during snapshot publication fails the release
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if self.publisher.release(Cause::Snapshot).is_err() {
+change: if self.publisher.release(Cause::Snapshot).is_err() && !self.is_stopped() {
+package: ironafs-netgen
+test: monitor::a_stop_asked_by_a_hook_told_of_a_snapshot_publishes_nothing_of_it
+
+guard: a malformed tail prevents installing a snapshot
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: (Answer::None, Event::Acknowledged(NLMSG_NOOP)) => Answer::Accepted,
+change: (Answer::None, Event::Acknowledged(NLMSG_NOOP)) => return Answer::Accepted,
+package: ironafs-netgen
+test: monitor::tests::attempts::a_bad_tail_keeps_the_acknowledgement_from_installing_even_empty_tables
+
+guard: only control replies answer a barrier
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if control && sequence == pinned {
+change: if sequence == pinned {
+package: ironafs-netgen
+test: monitor::tests::attempts::a_change_whose_notification_carries_the_barrier_s_sequence_answers_nothing
+
+guard: only the pinned sequence answers a barrier
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: if control && sequence == pinned {
+change: if control {
+package: ironafs-netgen
+test: monitor::tests::attempts::a_datagram_with_no_record_of_the_barrier_s_sequence_leaves_it_live
+
+guard: a barrier requires an acknowledgement of the no-op request
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: (Answer::None, Event::Acknowledged(NLMSG_NOOP)) => Answer::Accepted,
+change: (Answer::None, Event::Acknowledged(_)) => Answer::Accepted,
+package: ironafs-netgen
+test: monitor::tests::a_barrier_refused_or_acknowledged_for_another_request_fails_the_snapshot
+
+guard: a second control reply cannot override a refusal
+file: crates/ironafs-netgen/src/monitor.rs
+anchor: (Answer::None, Event::Acknowledged(NLMSG_NOOP)) => Answer::Accepted,
+change: (_, Event::Acknowledged(NLMSG_NOOP)) => Answer::Accepted,
+package: ironafs-netgen
+test: monitor::tests::attempts::any_other_control_reply_of_the_barrier_s_sequence_refuses_it_before_or_after_its_acknowledgement

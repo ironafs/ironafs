@@ -713,8 +713,8 @@ Everything in 5.2.1, plus:
    - The report has four tables. The first is the hand-written code of the
      pure decoder and state-machine crates: `ironafs-xdr`, `ironafs-rx`,
      `ironafs-rxkad`, `ironafs-rxgk`, `ironafs-proto`, `ironafs-vfs`,
-     `ironafs-cache`, `ironafs-auth`, `ironafs-ipc`, `ironafs-config` and
-     `ironafs-events`. The second is generated codec files. The third is
+     `ironafs-cache`, `ironafs-auth`, `ironafs-ipc`, `ironafs-config`,
+     `ironafs-events` and `ironafs-netgen`. The second is generated codec files. The third is
      `ironafs-client`, the drivers, `ironafs-os`, `ironafs-gss` and the
      operating-system layers, per target. The fourth is everything else:
      the pure crates that neither decode nor hold a state machine
@@ -1311,7 +1311,7 @@ The status of each part is listed below.
 | Part | Implemented | Remaining |
 |---|---|---|
 | Inventory ratchet | — | Ratchet and its acceptance tests (#72). |
-| Mutation testing and planted-defect probe | The probe, [`xtask plant`](../../crates/xtask/src/plant.rs), and its [record](../../tests/planted-defects.txt), with plants for some guards of `ironafs-time`, `ironafs-xdr`, `ironafs-crypto`, `ironafs-config` and `ironafs-vfs`. It is run by hand. | Mutation testing, plants for the other guards, a scheduled run of the probe and a CI step for its `--self-test` (#73). |
+| Mutation testing and planted-defect probe | The probe, [`xtask plant`](../../crates/xtask/src/plant.rs), and its [record](../../tests/planted-defects.txt), with plants for some guards of `ironafs-time`, `ironafs-xdr`, `ironafs-crypto`, `ironafs-config`, `ironafs-netgen` and `ironafs-vfs`. It is run by hand. | Mutation testing, plants for the other guards, a scheduled run of the probe and a CI step for its `--self-test` (#73). |
 | Coverage | — | Coverage checks and reports (#74). |
 | Scheduled testing | — | Scheduled workflows (including scheduled fuzzing), freshness check, runner and reporter (#75). #75 also adds the scheduled-run manifest check and its missing-run-line and timeout-budget tests. |
 | Flaky-test rule and retries check | [Coding standards rule 15](../coding-standards.md) states the rule and the [Nextest profiles](../../.config/nextest.toml) set retries to zero. [`check-retries`](../../crates/xtask/src/retries.rs) opens `.config/nextest.toml` by its name and takes the other files from git's list: those under `.github/`, the cargo configurations and the xtask package. It fails on a retry count that is not a plain 0. Rule 15 names the accepted spellings and what the check cannot see. Its [self-test](../../crates/xtask/src/retries/self_test.rs) puts one retry into each kind of file and expects it to be caught. | — |

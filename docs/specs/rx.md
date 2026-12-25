@@ -52,7 +52,7 @@ driver row:
 
 > | `ironafs-rx` | the Rx state machine, the security-class interface, the null class |
 >
-> | `ironafs-net` | the UDP driver and the `rx` thread |
+> | `ironafs-net` | the UDP driver and the `rx` thread; the workers of the network monitor, over `ironafs-netgen` |
 
 ADR 0004, C4, point 4, the items that apply (**Working**):
 
