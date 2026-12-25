@@ -894,9 +894,9 @@ specification's proposal.
    so no server gets more than three UDP tries for one query (point 1);
    RFC 6891 lets a requestor keep that knowledge for a short time
    `[S13 §6.2.2: CONFIRMED]`. It is not kept beyond the query `[OWN]`.
-6. **Unmatched replies and forgery.** An `Unmatched` reply (5.4,
-   point 2) is counted and dropped, and the try keeps waiting. If a try
-   sees a `CaseMismatch`, or more than 4 other unmatched replies, the
+6. **Unmatched replies and forgery.** On UDP, an `Unmatched` reply
+   (5.4, point 2) is counted and dropped, and the try keeps waiting (TCP:
+   point 9). If a UDP try sees a `CaseMismatch`, or more than 4 other unmatched replies, the
    UDP try is abandoned and the query is sent to the same server over
    TCP `[S9 §9.3: CONFIRMED]` `[S19 §5.5: CONFIRMED]`; the threshold of 4
    is `[OWN]`. This is also how a server that does not keep the random
@@ -1439,9 +1439,9 @@ offset. Each is G3 or G5 changed as stated.
 | R1 | a UDP datagram of 11 bytes; a TCP length prefix of 11 | `Unmatched` (short), the try waits on; `Truncated` | 5.4, point 1 |
 | R2 | G3 padded to 4,097 bytes as a UDP datagram; the same with ID 0x1235 | `MessageTooLarge`; `Unmatched` (id), the try waits on | 5.4, points 2.2 and 2.6 |
 | R2a | on a try without OPT, a matched UDP reply of 513 bytes | `MessageTooLarge` | 5.4, point 2.6 |
-| R2b | G3 cut inside its question name | `Unmatched` (question), the try waits on | 5.4, point 2.5 |
+| R2b | G3 cut inside its question name, as a UDP datagram | `Unmatched` (question), the try waits on | 5.4, point 2.5 |
 | R3 | a TCP length prefix of 16,385 | `MessageTooLarge`, no buffer reserved | 5.6.5, point 9 |
-| R4 | ID 0x1235, as a UDP datagram and framed on TCP; R5 to R8 framed on TCP too | `Unmatched` with its reason; on UDP the try waits on, on TCP the connection is closed and the try ends; the negative cache stays empty | 5.4, points 2.2 to 2.5; 5.6.5, point 9 |
+| R4 | ID 0x1235, as a UDP datagram and framed on TCP; R2b and R5 to R8 framed on TCP too | `Unmatched` with its reason; on UDP the try waits on, on TCP the connection is closed and the try ends; the negative cache stays empty | 5.4, points 2.2 to 2.5; 5.6.5, point 9 |
 | R5 | QR 0 | `Unmatched` (not a response) | 5.4, point 2.3 |
 | R6 | opcode 2 | `Unmatched` (opcode) | 5.4, point 2.3 |
 | R7 | QDCOUNT 0, and QDCOUNT 2 | `Unmatched` (question count) | 5.4, point 2.4 |
@@ -1500,12 +1500,13 @@ not an address, and a line with two values, make it unusable; a line of
 1,025 bytes and a file of 65,537 bytes make it unusable; no `nameserver`
 line gives none; a missing file gives none; a non-ASCII byte in a
 `nameserver` line makes it unusable. V13: `2001:db8::53`,
-`2001:0db8:0:0:0:0:0:53` and `192.0.2.53` give a flat list of two, equal to
-the confirmed list `2001:db8::53, 192.0.2.53`. V14: `127.0.0.53` twice
+`192.0.2.53` and `2001:0db8:0:0:0:0:0:53`, in that order, give a flat list
+of two, equal to the confirmed list `2001:db8::53, 192.0.2.53`. V14: `127.0.0.53` twice
 gives a local resolver with one server. V15: `192.0.2.53` twice, then
 `192.0.2.54`, then `192.0.2.55` gives `192.0.2.53, 192.0.2.54` and counts
-one ignored line. `ironafs-config`'s tests refuse a confirmed list with a
-repeat, in one spelling or two (configuration schema, 5.3, point 3).
+one ignored line. `ironafs-config`'s tests refuse a confirmed list that
+repeats an address in another spelling (configuration schema, 5.3,
+point 3).
 
 ### 10.4 Fuzz targets
 
@@ -1592,12 +1593,19 @@ Each: start state, events in order, result.
   moving while the resolver addresses stay the same:
   - after SRV answered G5 and before the AFSDB query: SRV is asked again,
     and answers G3; Servers, and the negative cache stays empty;
-  - between two address queries: SRV is asked again;
+  - after SRV answered G5 and while the AFSDB try is in flight, whose
+    reply G6 then arrives: G6 is discarded, and the rest is as in the run
+    before;
+  - after one address query was answered and while another is in flight,
+    whose reply then arrives: both answers are discarded, and SRV is asked
+    again;
   - after the last reply and before publication: nothing is published or
     cached from it, and a second caller that had joined the lookup gets
-    the new outcome too;
-  - with a flat list whose confirmation is withdrawn between two tries: no
-    datagram is sent after it.
+    the new outcome too.
+
+  One run more, with a confirmed flat list and no explicit servers: the
+  confirmation is withdrawn between two tries, which moves the view
+  generation. No datagram is sent after it; Failed (`NoServer`).
 - **T18.** `cell.test` is in the negative cache; configuration then adds
   it. The next lookup of `cell.test` uses the configuration; no query.
 - **T19.** Servers with lifetime 60 from T1. At boot-clock 59 s the
@@ -1653,13 +1661,21 @@ Each: start state, events in order, result.
   the try without OPT times out; the second round sends one try without
   OPT, which times out. Three UDP tries in all, the last two without
   OPT; Failed (`Timeout`).
-- **T35.** As T17, with the lookup deadline passing at the move: Failed
-  (`NetworkChanged`); no hold-down is set, and the next lookup sends
-  queries. Again with moves at 8 s and at 16 s and a server that never
-  answers: the lookup, joined callers included, ends at 20 s, not later,
-  `Failed` (`NetworkChanged`), with no hold-down. Again with one move at
-  12 s, one target resolved after it and one not: Servers at 20 s, the
-  second target unresolved.
+- **T35.** As T17, with the lookup deadline passing at the move (a
+  suspend: the boot clock goes to 20 s, the awake clock stands still):
+  Failed (`NetworkChanged`); no hold-down is set, and the next lookup
+  sends queries.
+
+  Again with three explicit servers that never answer, and moves at 7 s
+  and at 15 s. Tries last 2 s, so the checks before the tries due at 8 s
+  and at 16 s find the moves and the lookup starts again there. It ends,
+  joined callers included, at 20 s, not later, Failed (`NetworkChanged`),
+  with no hold-down.
+
+  Again with the same servers and moves, but every SRV query is answered
+  at once, with two targets, and after 16 s so are the address queries of
+  the first target. No other address query is answered: Servers at 20 s,
+  the second target unresolved.
 - **T36.** Servers cached from T1. The resolver configuration is
   rewritten (new inode) to list `127.0.0.54` only. The next lookup reads
   the view again before the caches, the view generation moves, the
@@ -1683,16 +1699,23 @@ Each: start state, events in order, result.
   succeeds. After each, all four are expired, also at the first valid
   sample, and the next lookup sends queries. Control: with no fault each
   lasts until its expiry and is gone at it. A lookup in progress over each
-  fault, between two address queries and just before publication, ends
+  fault, with an address query in flight and just before publication, ends
   `Failed` (`ClockFailed`), with nothing cached and no hold-down.
-- **T41.** The boot clock is so near its end that an expiry overflows
-  while the deadlines do not: the caller gets the outcome, and no positive
-  entry, negative entry, ranking or hold-down is kept. Where the lookup
+- **T41.** A lookup starts 22 s before the end of the boot clock's range,
+  so its deadline, at 20 s, does not overflow. Answered at once as in T1
+  (with lifetime 60) and as in T2, the caller gets the outcome, and no
+  positive entry, ranking or negative entry is kept. With three explicit
+  servers, SRV answered G5 at 9 s and AFSDB never answered, the AFSDB
+  query ends at 19 s, Failed (`Timeout`); the hold-down would end at 24 s,
+  so none is kept. Where the lookup
   deadline, a query deadline or a try timer overflows, the lookup ends
   `Failed` (`ClockFailed`).
 - **T42.** Explicit servers `192.0.2.60:53` and `192.0.2.60:5353`; every
   UDP reply has TC set and every TCP reply has RCODE 2. `192.0.2.60` gets
-  three tries over UDP and three over TCP, no more.
+  three tries over UDP and three over TCP, no more. Again with every OPT
+  query answered with RCODE 1 and no OPT, and no query without OPT
+  answered: port 53 gets one try with OPT and one without, port 5353 one
+  with OPT, and nothing more is sent, the fallback to port 5353 included.
 
 ### 10.6 Gaps
 
