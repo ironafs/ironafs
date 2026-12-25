@@ -71,7 +71,8 @@ fn each_failed_call_names_its_step() {
     let whole = || read(ReadRange::Whole { max: 9 });
     let part = || read(ReadRange::Part { offset: 0, len: 2 });
     let create = |entry| driver.create(&file("d", entry), b"x");
-    let cases: [(&str, DiskOp, Run<'_>); 11] = [
+    let list = || driver.list(Some(&dir("d")), None, 9).map(|_| ());
+    let cases: [(&str, DiskOp, Run<'_>); 12] = [
         ("open-file", DiskOp::Read, &whole),
         ("file-status", DiskOp::Read, &whole),
         ("read", DiskOp::Read, &whole),
@@ -88,9 +89,8 @@ fn each_failed_call_names_its_step() {
         ("remove-dir", DiskOp::RemoveDir, &|| {
             driver.remove_dir(&dir("d/e"))
         }),
-        ("entries", DiskOp::List, &|| {
-            driver.list(Some(&dir("d")), None, 9).map(|_| ())
-        }),
+        ("entries", DiskOp::List, &list),
+        ("list-entry", DiskOp::List, &list),
     ];
     for (call, op, run) in cases {
         recorder.fail(call, ErrorKind::Other);

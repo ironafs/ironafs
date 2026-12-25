@@ -463,10 +463,13 @@ impl Host for Recorder {
         dir: &Named,
     ) -> io::Result<impl Iterator<Item = io::Result<(OsString, Kind)>>> {
         self.note("entries", &dir.name)?;
-        let extra = self.script.lock().unwrap().extra_name.take();
-        Ok(StdHost
-            .entries(&dir.dir)?
-            .chain(extra.map(|name| Ok((name, Kind::File)))))
+        let entries = StdHost.entries(&dir.dir)?;
+        let mut script = self.script.lock().unwrap();
+        let extra = script.extra_name.take();
+        let failure = take_at(&mut script.fail, "list-entry", &dir.name);
+        Ok(entries
+            .chain(extra.map(|name| Ok((name, Kind::File))))
+            .chain(failure.map(|kind| Err(kind.into()))))
     }
 
     fn available(&self, dir: &Named) -> io::Result<u64> {

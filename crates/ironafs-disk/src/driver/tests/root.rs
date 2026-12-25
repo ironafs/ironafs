@@ -268,6 +268,7 @@ fn no_space_in_the_root_is_told_apart_and_a_sync_never_is() {
             ("create-file", DiskError::NoSpace, None),
             ("write", DiskError::NoSpace, Some(b"ab".to_vec())),
             ("sync-file", io(DiskOp::Sync), Some(b"abcd".to_vec())),
+            ("rename", io(DiskOp::Rename), Some(b"abcd".to_vec())),
         ] {
             let mut root = Root::new();
             root.recorder.fail(call, kind);
@@ -280,6 +281,9 @@ fn no_space_in_the_root_is_told_apart_and_a_sync_never_is() {
         root.recorder.fail("sync-dir", kind);
         let replaced = root.writer.replace_root(replace(), b"abcd");
         assert_eq!(replaced, Err(io(DiskOp::SyncDir)));
+        fs::write(&root.temp, b"x").unwrap();
+        root.recorder.fail("remove-file", kind);
+        assert_eq!(root.writer.remove_root(temp()), Err(io(DiskOp::Remove)));
     }
 }
 
@@ -405,11 +409,13 @@ fn make_clean_refuses_a_directory_that_is_not_the_daemons_alone() {
 #[test]
 fn a_failed_listing_of_the_root_is_an_error() {
     let root = Root::new();
-    root.recorder.fail("entries", ErrorKind::Other);
-    let listed = root
-        .driver
-        .list_root(RootPage::First(RootFamily::Generation), 9);
-    assert_eq!(listed, Err(io(DiskOp::List)));
+    fs::write(&root.temp, b"x").unwrap();
+    let first = RootPage::First(RootFamily::Generation);
+    for call in ["entries", "list-entry"] {
+        root.recorder.fail(call, ErrorKind::Other);
+        let listed = root.driver.list_root(first, 9);
+        assert_eq!(listed, Err(io(DiskOp::List)), "{call}");
+    }
 }
 
 #[test]
