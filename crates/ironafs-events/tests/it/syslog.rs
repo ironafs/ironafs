@@ -146,9 +146,9 @@ fn the_largest_one_range_gap_fits_the_fallback_cap() {
         .unwrap()
         .with_audit(worst_case_gap_envelope())
         .unwrap()
-        .with("first", u64::MAX)
+        .with("first", u64::MAX - 1)
         .unwrap()
-        .with("last", u64::MAX)
+        .with("last", u64::MAX - 1)
         .unwrap()
         .with("kind", "known-loss")
         .unwrap()
@@ -216,21 +216,11 @@ fn every_encoding_is_printable_ascii_within_its_cap() {
                     }
                 }
                 Err(EncodeError::OverSizeLimit { stream, id }) => {
-                    assert_eq!((stream, id), (event.def().stream(), event.def().id()));
-                    assert_ne!(id, catalogue::AUDIT_GAP.id());
-                    // The replacement goes through the same encoder.
-                    let dropped = match stream {
-                        Stream::Diagnostic => Dropped::Diagnostic { id },
-                        Stream::Audit => Dropped::Audit { id, sequence: 1 },
-                    };
-                    let delivery = if event.is_direct() {
-                        Delivery::Direct
-                    } else {
-                        Delivery::Ordinary
-                    };
-                    let replacement = Event::over_size(dropped, Role::Daemon, delivery).unwrap();
-                    assert_eq!(replacement.is_direct(), event.is_direct());
-                    assert!(sink.encode(&replacement).is_ok());
+                    // A qualified cap carries every current catalogue event,
+                    // fitted where necessary, so a refusal is a defect here
+                    // (refusal and replacement are exercised below
+                    // qualification in `syslog::tests`).
+                    panic!("a qualified cap refused {stream:?} event {id}");
                 }
             }
         },

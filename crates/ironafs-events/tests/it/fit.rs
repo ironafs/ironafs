@@ -47,9 +47,9 @@ fn loss_records() -> Vec<Event> {
             .unwrap()
             .with_audit(worst_case_gap_envelope())
             .unwrap()
-            .with("first", u64::MAX)
+            .with("first", u64::MAX - 1)
             .unwrap()
-            .with("last", u64::MAX)
+            .with("last", u64::MAX - 1)
             .unwrap()
             .with("kind", kind)
             .unwrap()
@@ -149,9 +149,9 @@ fn complete_gap(kind: &'static str) -> Event {
         builder.build().unwrap()
     } else {
         builder
-            .with("first", u64::MAX)
+            .with("first", u64::MAX - 1)
             .unwrap()
-            .with("last", u64::MAX)
+            .with("last", u64::MAX - 1)
             .unwrap()
             .build()
             .unwrap()
@@ -172,6 +172,7 @@ fn assert_syslog_complete_gap(
 
     let raw_host = "\"".repeat(HOSTNAME_MAX);
     let max_u64 = u64::MAX.to_string();
+    let max_end = (u64::MAX - 1).to_string();
     let max_corr = "ff".repeat(16);
     let text = String::from_utf8(output.into_bytes()).unwrap();
     let (header, pairs) = parse_syslog(&text).unwrap();
@@ -192,8 +193,8 @@ fn assert_syslog_complete_gap(
         assert_eq!(pair("f_first"), None, "{kind}");
         assert_eq!(pair("f_last"), None, "{kind}");
     } else {
-        assert_eq!(pair("f_first"), Some(max_u64.as_str()), "{kind}");
-        assert_eq!(pair("f_last"), Some(max_u64.as_str()), "{kind}");
+        assert_eq!(pair("f_first"), Some(max_end.as_str()), "{kind}");
+        assert_eq!(pair("f_last"), Some(max_end.as_str()), "{kind}");
     }
 }
 
@@ -211,6 +212,7 @@ fn assert_journald_complete_gap(
 
     let escaped_host = r#"\""#.repeat(HOSTNAME_MAX);
     let max_u64 = u64::MAX.to_string();
+    let max_end = (u64::MAX - 1).to_string();
     let max_corr = "ff".repeat(16);
     let fields = parse_journald(output.bytes()).unwrap();
     assert_eq!(
@@ -240,8 +242,8 @@ fn assert_journald_complete_gap(
         assert_eq!(field(&fields, "IRONAFS_F_FIRST"), None);
         assert_eq!(field(&fields, "IRONAFS_F_LAST"), None);
     } else {
-        assert_eq!(field(&fields, "IRONAFS_F_FIRST"), Some(max_u64.as_bytes()));
-        assert_eq!(field(&fields, "IRONAFS_F_LAST"), Some(max_u64.as_bytes()));
+        assert_eq!(field(&fields, "IRONAFS_F_FIRST"), Some(max_end.as_bytes()));
+        assert_eq!(field(&fields, "IRONAFS_F_LAST"), Some(max_end.as_bytes()));
     }
 }
 
@@ -298,7 +300,7 @@ fn complete_gap_fit() {
 }
 
 #[test]
-fn the_replacement_fits_wherever_the_original_was_refused() {
+fn a_direct_replacement_fits_the_least_qualified_cap() {
     for sink in Sink::all() {
         let Err(CapError::Unusable { needed }) = sink.with_cap(0) else {
             panic!("a zero cap was qualified");

@@ -10,9 +10,10 @@ use alloc::string::String;
 use super::{
     APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, OriginError, SYSLOG_FALLBACK_MAX, SyslogEncoder,
 };
-use crate::catalogue::{self, Role};
-use crate::event::Event;
+use crate::catalogue::{self, Role, Stream};
+use crate::event::{Delivery, Dropped, Event};
 use crate::field::{Reference, SERVER_TEXT_MAX, ServerText, TRUNCATION_MARKER};
+use crate::fit::EncodeError;
 use crate::redaction::Policy;
 use crate::tests::volume::volume_offline;
 
@@ -106,12 +107,35 @@ fn an_event_whose_required_fields_do_not_fit_is_refused_below_qualification() {
         .bytes()
         .len();
     assert!(unqualified(exact).encode(&event).is_ok());
+    let refused = unqualified(exact - 1).encode(&event);
     assert_eq!(
-        unqualified(exact - 1).encode(&event),
-        Err(crate::fit::EncodeError::OverSizeLimit {
-            stream: catalogue::Stream::Diagnostic,
+        refused,
+        Err(EncodeError::OverSizeLimit {
+            stream: Stream::Diagnostic,
             id: 100
         })
+    );
+    let Err(EncodeError::OverSizeLimit { id, .. }) = refused else {
+        panic!("expected OverSizeLimit below the required-fields size");
+    };
+
+    // Encode the replacement for that refusal with a qualified encoder of the
+    // same origin, keeping the refused event's direct delivery.
+    let origin = Origin::new("client1", AppName::new("ironafsd").unwrap(), Some(4242));
+    let qualified = SyslogEncoder::new(origin, Policy::Routine)
+        .with_cap(431)
+        .unwrap();
+    let replacement =
+        Event::over_size(Dropped::Diagnostic { id }, Role::Daemon, Delivery::Direct).unwrap();
+    assert_eq!(replacement.is_direct(), event.is_direct());
+    let encoded = qualified.encode(&replacement).unwrap();
+    assert!(!encoded.truncated());
+    assert!(encoded.bytes().len() <= 431);
+    let text = String::from_utf8(encoded.into_bytes()).unwrap();
+    assert!(text.contains(" audience=operational direct=1 "), "{text}");
+    assert!(
+        text.contains("event dropped: over the size limit (diagnostic event 100)"),
+        "{text}"
     );
 }
 

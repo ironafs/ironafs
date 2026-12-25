@@ -32,19 +32,18 @@ pub const TRUNCATION_MARKER: &str = "[truncated]";
 /// point 1).
 pub const SERVER_TEXT_MAX: usize = 256;
 
-/// The longest canonical Windows security identifier accepted in an audit
-/// envelope: `S-1-`, a 48-bit identifier authority, and up to 15 32-bit
+/// The longest Windows security identifier accepted in an audit envelope:
+/// `S-1-`, a decimal identifier authority below 2^32, and up to 15 32-bit
 /// sub-authorities (`docs/specs/events.md` §5.2, point 7).
-pub const AUDIT_SID_MAX: usize = 184;
+pub const AUDIT_SID_MAX: usize = 179;
 
-/// The longest AFS principal name accepted in an audit envelope
-/// (`docs/specs/events.md` §5.2, point 7).
-pub const AUDIT_PRINCIPAL_MAX: usize = 64;
+/// The longest AFS principal name accepted in an audit envelope: up to
+/// 130 bytes for a local name or `name/instance`, `@`, and the 253-byte
+/// longest cell name (`docs/specs/events.md` §5.2, point 7).
+pub const AUDIT_PRINCIPAL_MAX: usize = 384;
 
-/// The largest 48-bit Windows security identifier authority.
-const SID_AUTHORITY_MAX: u64 = (1_u64 << 48) - 1;
-
-/// The most sub-authorities in a canonical Windows security identifier.
+/// The most sub-authorities in a Windows security identifier accepted in
+/// an audit envelope.
 const SID_SUB_AUTHORITIES_MAX: usize = 15;
 
 /// Writes [`REDACTION_MARKER`]: the whole of a secret type's `Debug` and
@@ -342,16 +341,20 @@ impl Reference {
 pub enum AuditFieldError {
     /// The host name is empty.
     EmptyHost,
+    /// The host name is the reserved nil value `-`.
+    ReservedHost,
     /// The host name is longer than [`HOSTNAME_MAX`] bytes.
     HostTooLong,
     /// The host name holds a byte outside printable US-ASCII (`0x21` to
     /// `0x7E`).
     HostNotPrintable,
-    /// The security identifier is not canonical
-    /// `S-1-<authority>(-<subauthority>){1..=15}`.
+    /// The security identifier is not a revision-1 decimal SID
+    /// `S-1-<u32>(-<u32>){1..=15}` within [`AUDIT_SID_MAX`] bytes.
     InvalidSid,
     /// The principal name is empty.
     EmptyPrincipal,
+    /// The principal name is the reserved absence marker `-`.
+    ReservedPrincipal,
     /// The principal name is longer than [`AUDIT_PRINCIPAL_MAX`] bytes.
     PrincipalTooLong,
     /// The principal name holds a byte outside printable US-ASCII (`0x21`
@@ -363,11 +366,13 @@ impl fmt::Display for AuditFieldError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::EmptyHost => "the audit host name is empty",
+            Self::ReservedHost => "the audit host name is the reserved nil value",
             Self::HostTooLong => "the audit host name is longer than 64 bytes",
             Self::HostNotPrintable => "the audit host name is not printable US-ASCII",
-            Self::InvalidSid => "the audit security identifier is not canonical",
+            Self::InvalidSid => "the audit security identifier is not in the accepted form",
             Self::EmptyPrincipal => "the audit principal name is empty",
-            Self::PrincipalTooLong => "the audit principal name is longer than 64 bytes",
+            Self::ReservedPrincipal => "the audit principal name is the reserved absence marker",
+            Self::PrincipalTooLong => "the audit principal name is longer than 384 bytes",
             Self::PrincipalNotPrintable => "the audit principal name is not printable US-ASCII",
         })
     }
@@ -399,13 +404,14 @@ impl CorrelationId {
 }
 
 /// The host name carried in an audit envelope: 1 to [`HOSTNAME_MAX`] bytes
-/// of RFC 5424 `PRINTUSASCII` (`0x21` to `0x7E`) (`docs/specs/events.md`
-/// §5.2, point 7; ADR 0004, O9, point 3).
+/// of RFC 5424 `PRINTUSASCII` (`0x21` to `0x7E`), never `-`
+/// (`docs/specs/events.md` §5.2, point 7; ADR 0004, O9, point 3).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AuditHost(String);
 
 impl AuditHost {
-    /// Checks `host` against the length and printable US-ASCII bounds.
+    /// Checks `host` against the length, reserved-value and printable
+    /// US-ASCII bounds.
     ///
     /// # Errors
     ///
@@ -413,6 +419,8 @@ impl AuditHost {
     pub fn new(host: &str) -> Result<Self, AuditFieldError> {
         if host.is_empty() {
             Err(AuditFieldError::EmptyHost)
+        } else if host == "-" {
+            Err(AuditFieldError::ReservedHost)
         } else if host.len() > HOSTNAME_MAX {
             Err(AuditFieldError::HostTooLong)
         } else if !host.bytes().all(is_print_us_ascii) {
@@ -422,6 +430,25 @@ impl AuditHost {
         }
     }
 
+    /// Returns `bytes` as an [`AuditHost`] when it meets [`Self::new`]'s
+    /// rules, or the fixed derived stand-in `[unusable-host:len=<N>]`
+    /// otherwise, so audit records such as `audit.gap` can always be built
+    /// (`docs/specs/events.md` §5.2, point 7; ADR 0004, O9, point 4).
+    #[must_use]
+    pub fn from_os(bytes: &[u8]) -> Self {
+        if let Ok(text) = core::str::from_utf8(bytes)
+            && let Ok(host) = Self::new(text)
+        {
+            return host;
+        }
+        let mut out = String::from("[unusable-host:len=");
+        // A `usize` length always fits in 64 bits on the targets IronAFS
+        // builds for.
+        push_decimal(&mut out, u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        out.push(']');
+        Self(out)
+    }
+
     /// The host name.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -429,32 +456,33 @@ impl AuditHost {
     }
 }
 
-/// Parses a canonical base-10 unsigned integer (digits only, no leading
-/// zero on multi-digit numbers).
-fn parse_canonical_u64(part: &str) -> Option<u64> {
+/// Parses a canonical base-10 32-bit unsigned integer (digits only, no
+/// leading zero on multi-digit numbers).
+fn parse_canonical_u32(part: &str) -> Option<u32> {
     if part.is_empty() || (part.len() > 1 && part.starts_with('0')) {
         return None;
     }
     if !part.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    part.parse::<u64>().ok()
+    part.parse::<u32>().ok()
 }
 
-/// A canonical Windows security identifier carried in an audit envelope:
-/// `S-1-<authority>(-<subauthority>){1..=15}`, at most [`AUDIT_SID_MAX`]
-/// ASCII bytes (`docs/specs/events.md` §5.2, point 7; ADR 0004, O9, point
-/// 3).
+/// A Windows security identifier carried in an audit envelope:
+/// `S-1-<u32-authority>(-<u32-subauthority>){1..=15}`, decimal
+/// authorities below 2^32, at most [`AUDIT_SID_MAX`] ASCII bytes
+/// (`docs/specs/events.md` §5.2, point 7; ADR 0004, O9, point 3).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AuditSid(String);
 
 impl AuditSid {
-    /// Validates `sid` as a canonical revision-1 security identifier.
+    /// Validates `sid` as a revision-1 decimal security identifier with an
+    /// authority below 2^32.
     ///
     /// # Errors
     ///
-    /// [`AuditFieldError::InvalidSid`] if `sid` is not canonical or exceeds
-    /// [`AUDIT_SID_MAX`] bytes.
+    /// [`AuditFieldError::InvalidSid`] if `sid` does not match the
+    /// accepted form or exceeds [`AUDIT_SID_MAX`] bytes.
     pub fn new(sid: &str) -> Result<Self, AuditFieldError> {
         if sid.len() > AUDIT_SID_MAX {
             return Err(AuditFieldError::InvalidSid);
@@ -463,10 +491,7 @@ impl AuditSid {
             return Err(AuditFieldError::InvalidSid);
         };
         let mut parts = rest.split('-');
-        let Some(authority) = parts.next().and_then(parse_canonical_u64) else {
-            return Err(AuditFieldError::InvalidSid);
-        };
-        if authority > SID_AUTHORITY_MAX {
+        if parts.next().and_then(parse_canonical_u32).is_none() {
             return Err(AuditFieldError::InvalidSid);
         }
         let mut sub_count = 0_usize;
@@ -475,10 +500,7 @@ impl AuditSid {
             if sub_count > SID_SUB_AUTHORITIES_MAX {
                 return Err(AuditFieldError::InvalidSid);
             }
-            let Some(sub) = parse_canonical_u64(part) else {
-                return Err(AuditFieldError::InvalidSid);
-            };
-            if u32::try_from(sub).is_err() {
+            if parse_canonical_u32(part).is_none() {
                 return Err(AuditFieldError::InvalidSid);
             }
         }
@@ -488,7 +510,7 @@ impl AuditSid {
         Ok(Self(String::from(sid)))
     }
 
-    /// The canonical security identifier string.
+    /// The security identifier string.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -526,12 +548,14 @@ impl AuditActor {
 
 /// A named AFS principal carried in an audit envelope: 1 to
 /// [`AUDIT_PRINCIPAL_MAX`] bytes of RFC 5424 `PRINTUSASCII` (`0x21` to
-/// `0x7E`) (`docs/specs/events.md` §5.2, point 7; ADR 0004, O9, point 3).
+/// `0x7E`), never `-` (`docs/specs/events.md` §5.2, point 7; ADR 0004,
+/// O9, point 3).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AuditPrincipalName(String);
 
 impl AuditPrincipalName {
-    /// Checks `name` against the length and printable US-ASCII bounds.
+    /// Checks `name` against the length, reserved-value and printable
+    /// US-ASCII bounds.
     ///
     /// # Errors
     ///
@@ -539,6 +563,8 @@ impl AuditPrincipalName {
     pub fn new(name: &str) -> Result<Self, AuditFieldError> {
         if name.is_empty() {
             Err(AuditFieldError::EmptyPrincipal)
+        } else if name == "-" {
+            Err(AuditFieldError::ReservedPrincipal)
         } else if name.len() > AUDIT_PRINCIPAL_MAX {
             Err(AuditFieldError::PrincipalTooLong)
         } else if !name.bytes().all(is_print_us_ascii) {

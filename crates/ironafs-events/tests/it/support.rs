@@ -179,6 +179,9 @@ pub(crate) fn arbitrary_event_and_fields(source: &mut Source) -> (Event, Vec<&'s
     };
     let mut range = [source.u64(), source.u64()];
     range.sort_unstable();
+    if def.name() == "audit.gap" && unset.is_empty() && range == [0, u64::MAX] {
+        range[1] = u64::MAX - 1;
+    }
     let mut builder = Event::builder(def, Role::Daemon).unwrap();
     for (index, spec) in def.fields().iter().enumerate() {
         if unset.contains(&spec.name()) || (!spec.required() && source.bool()) {
@@ -216,13 +219,28 @@ pub(crate) fn arbitrary_event_and_fields(source: &mut Source) -> (Event, Vec<&'s
         let host_bytes = source.vec_of(1..=HOSTNAME_MAX, |source| {
             u8::try_from(source.u64_in(0x21..=0x7e)).unwrap()
         });
-        let host = String::from_utf8(host_bytes).unwrap();
+        let mut host = String::from_utf8(host_bytes).unwrap();
+        if host == "-" {
+            host = String::from("h");
+        }
         let outcome = *source.pick(&AuditOutcome::ALL);
+        let mut sequence = source.u64();
+        if def.name() == "audit.gap"
+            && unset.is_empty()
+            && (range[0]..=range[1]).contains(&sequence)
+        {
+            sequence = if let Some(after) = range[1].checked_add(1) {
+                source.u64_in(after..=u64::MAX)
+            } else {
+                let before = range[0] - 1;
+                source.u64_in(0..=before)
+            };
+        }
         let envelope = AuditEnvelope::daemon_only(
             CorrelationId::from_bytes(corr),
             AuditHost::new(&host).unwrap(),
             outcome,
-            source.u64(),
+            sequence,
         );
         builder = builder.with_audit(envelope).unwrap();
     } else if source.bool() {

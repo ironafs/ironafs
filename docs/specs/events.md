@@ -145,7 +145,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
 ## 2. Scope
 
 1. **Covered:** the catalogue's types and its first entries (5.1); field
-   values, data classes and the refusal of secret types (5.2);
+   values, data classes, the refusal of secret types, and the bounded
+   typed audit envelope (5.2);
    server-supplied text reduced to a derived value (5.3); redaction
    (5.4); building an event, the producer-role and direct-write checks,
    and a direct write's fallback omissions (5.5); rate limiting and
@@ -159,6 +160,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
      `crates/ironafs-events/src/catalogue/entries.rs` until the
      generator exists (issue #94, part (a)). The generator then writes
      that file and checks it in (coding standards rule 20);
+   - the Windows Event Log / ETW template mapping and the macOS unified
+     logging mapping of the six audit envelope fields (O8, points 2 and
+     3; O2, point 2 freezes the Windows mapping at first release): owed
+     in issue #94 (parts (a) and (d));
    - the sinks' transport (the datagram writes, the journal socket's
      absence, stalls): `ironafs-os` (ADR 0005, point 1.7; issue #94,
      part (d));
@@ -255,18 +260,20 @@ Section 9 shows where each is kept and which test fails if it is broken.
      routing, rate limiting, redaction, direct-write refusal, journald
      `MESSAGE_ID` stream tags and syslog facility/`MSGID` selection all
      key on `Stream`, never on numeric id range.
-   - **Direct Windows mapping and `unique_provider_keys` (issue #94, part
-     (a)):** Windows identifies a manifest-based event's fields by
+   - **Direct Windows id mapping and `unique_provider_keys` (issue #94,
+     part (a)):** Windows identifies a manifest-based event's fields by
      `(provider, id, version)` under the one ETW provider GUID (Context
      2; O8, point 3; O38, point 4). Because ids are globally disjoint in
      `catalogue::ALL`, the manifest generator in `cargo xtask events`
      maps each entry's `(id, version)` directly without any sink-only id
-     offset or translation. Its `unique_provider_keys` check asserts
-     that every generated `<event>` under the provider has a distinct
-     `(value, version)` matching `catalogue::ALL`, and `--self-test`
-     plants a duplicate `(id, version)` across streams and proves the
-     generator refuses it. `[ADR 0004 Context 2, O1.2, O1.4, O2.6, O8.3,
-     O38.4: Working, Firm]`
+     offset or translation; how the six audit envelope fields enter a
+     Windows event's template (and the macOS sink mapping) is owed in
+     issue #94 (2, point 2; 10.6). Its `unique_provider_keys` check
+     asserts that every generated `<event>` under the provider has a
+     distinct `(value, version)` matching `catalogue::ALL`, and
+     `--self-test` plants a duplicate `(id, version)` across streams and
+     proves the generator refuses it. `[ADR 0004 Context 2, O1.2, O1.4,
+     O2.6, O8.3, O38.4: Working, Firm]`
 2. Severities are the eight of RFC 5424, section 6.2.1, with the same
    numbers: emergency 0 to debug 7 `[R1 §6.2.1: CONFIRMED]`. journald's
    `PRIORITY` uses the same numbers `[J2: CONFIRMED]`.
@@ -343,8 +350,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
    envelope of 5.2, point 7, with the daemon-only actor
    (`AuditActor::Daemon` and `AuditPrincipal::Absent`); its envelope
    `sequence` is the gap event's own audit sequence number, distinct from
-   the lost range `first` to `last`. No entry is published yet, so none
-   is frozen (O2, point 2). `[OWN]`
+   the lost range `first` to `last` (for a ranged gap, `build` refuses a
+   `sequence` inside `first..=last` with `SequenceInLostRange`). No entry
+   is published yet, so none is frozen (O2, point 2). `[OWN]`
 
 9. Only the catalogue builds an `EventDef` or a `FieldSpec`: their fields
    are private to this crate, and other crates read them through methods.
@@ -411,21 +419,42 @@ Section 9 shows where each is kept and which test fails if it is broken.
    point 3's six fields:
    - `CorrelationId`: 16 bytes, rendered as 32 lower-case hex digits;
    - `AuditHost`: 1 to `HOSTNAME_MAX` (64) bytes of RFC 5424
-     `PRINTUSASCII` (`0x21` to `0x7E`);
+     `PRINTUSASCII` (`0x21` to `0x7E`), never `-` (`ReservedHost`, so
+     RFC 5424's `HOSTNAME` is never the nil value, 5.9, point 3). When
+     the machine's host name cannot satisfy those rules (empty, `-`,
+     over 64 bytes, or holding a non-`PRINTUSASCII` byte), the daemon
+     uses `AuditHost::from_os`, which returns the host name unchanged
+     when valid or the fixed, bounded, visibly derived stand-in
+     `[unusable-host:len=<N>]` (at most 40 bytes of `PRINTUSASCII`,
+     never `-`), so audit records — `audit.gap` included — can always be
+     built (O9, point 4);
    - `AuditActor`: `Daemon` (rendered as `daemon`, distinct from
      `Uid(0)`), `Uid(u32)` (`uid:<decimal>`), or `Sid(AuditSid)`
-     (canonical revision-1 `S-1-<48-bit-authority>(-<u32>){1..=15}`, at
-     most `AUDIT_SID_MAX` = 184 ASCII bytes);
+     (revision-1 decimal `S-1-<u32-authority>(-<u32-subauthority>){1..=15}`,
+     accepting decimal authorities below 2^32 only, at most
+     `AUDIT_SID_MAX` = 179 ASCII bytes: `S-1-` 4 bytes + 10-digit
+     authority + 15 times 11-byte sub-authority; authorities of 2^32 or
+     more use a hexadecimal form in Windows and are refused until a
+     source for that syntax is registered);
    - `AuditPrincipal`: `Absent` (explicit absence, rendered as `-`, per
      `docs/specs/state-directory.md` G24) or `Named(AuditPrincipalName)`
-     (1 to `AUDIT_PRINCIPAL_MAX` = 64 bytes of `PRINTUSASCII`, escaped up
-     to 128 bytes);
+     (1 to `AUDIT_PRINCIPAL_MAX` = 384 bytes of `PRINTUSASCII`, never
+     `-` (`ReservedPrincipal`, so a named principal cannot imitate
+     `Absent`), escaped up to 768 bytes). The 384-byte bound holds a
+     local name or `name/instance` of up to 130 bytes, `@`, and the
+     253-byte maximum canonical `CellName`
+     (`docs/specs/config-syntax.md` §5.7). A principal outside these
+     rules is refused by `AuditPrincipalName::new`, and an audited
+     operation with an unrepresentable principal fails closed before
+     admission (O10, point 10); `audit.gap` uses `AuditPrincipal::Absent`
+     and is unaffected;
    - `AuditOutcome`: closed static enum (`Success` -> `success`,
      `Failure` -> `failure`, `Uncertain` -> `uncertain`, `Recorded` ->
      `recorded`), never raw run-time text;
-   - `sequence`: `u64`, this audit event's own sequence number. On
-     `audit.gap`, `sequence` is the gap record's own audit sequence,
-     distinct from the lost range `first`..`last`.
+   - `sequence`: `u64`, this audit event's own sequence number. On a
+     ranged `audit.gap`, `sequence` must lie outside `first..=last`
+     (`SequenceInLostRange` otherwise), so no gap record reports its own
+     sequence as lost.
 
    `AuditEnvelope::daemon_only` builds the explicit daemon-only envelope
    (`AuditActor::Daemon` and `AuditPrincipal::Absent`), required by
@@ -533,7 +562,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
    `last`; condition fields set by a role the condition does not allow
    (`RoleNotAllowed`) (5.1, point 10); an audit event without an audit
    envelope (`MissingAuditEnvelope`); a daemon-only audit event with a
-   user actor or named principal (`DaemonActorRequired`); and an
+   user actor or named principal (`DaemonActorRequired`); a ranged
+   `audit.gap` whose envelope `sequence` lies within `first..=last`
+   (`SequenceInLostRange`); and an
    `events.over_size` `event` id outside its named stream's reserved
    range (`ValueNotAllowed`, 5.1, point 4). `with` refuses an unsigned
    value above its field's maximum (`ValueNotAllowed`, 5.1, point 4).
@@ -631,7 +662,7 @@ Section 9 shows where each is kept and which test fails if it is broken.
      point 7), in order: `IRONAFS_AUDIT_SEQUENCE` (decimal),
      `IRONAFS_AUDIT_CORRELATION` (32 lower-case hex digits),
      `IRONAFS_AUDIT_HOST` (escaped, 5.3, point 5), `IRONAFS_AUDIT_USER`
-     (`daemon`, `uid:<u32>`, or canonical SID),
+     (`daemon`, `uid:<u32>`, or decimal SID),
      `IRONAFS_AUDIT_PRINCIPAL` (`-` or escaped), and
      `IRONAFS_AUDIT_OUTCOME` (`success`, `failure`, `uncertain`, or
      `recorded`);
@@ -742,7 +773,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
    daemon-only audit envelope (64 bytes of `"` as host, which doubles to
    128 bytes escaped in journald, 16 `0xff` correlation bytes,
    `Uncertain` outcome, sequence 2^64 - 1) and `first` = `last` =
-   2^64 - 1 where the kind has a range. If the largest exceeds the cap,
+   2^64 - 2 where the kind has a range (same 20 decimal digits, keeping
+   the gap's own sequence outside its lost range). If the largest exceeds the cap,
    `with_cap` refuses the cap with `CapError::Unusable { needed }` and
    the sink is not to be used. So a qualified encoder carries every
    replacement the builder can make and every complete daemon-only
@@ -758,7 +790,7 @@ Section 9 shows where each is kept and which test fails if it is broken.
    with the largest syslog header (10.5). A qualified cap promises only
    these mandatory records. Every current catalogue entry fits at those
    qualified caps; future larger events (for example a non-daemon audit
-   event carrying a 184-byte SID and 64-byte principal) may be cut or
+   event carrying a 179-byte SID and 384-byte principal) may be cut or
    refused at a cap near the least qualified one, and shortening server
    text, dropping optional fields, and `OverSizeLimit` refusal are
    exercised below qualification in each encoder's unit tests.
@@ -785,9 +817,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
    (a static value outside its choices, an unsigned value above its
    field's maximum, or an `events.over_size` `event` id outside its
    named stream's reserved range), `MissingField`, `FieldNotAllowed`,
-   `ReversedRange`, `MissingAuditEnvelope`, `AuditOnDiagnostic`,
-   `DaemonActorRequired`, each naming the event and, where it applies,
-   the field. No error carries a field or envelope value.
+   `ReversedRange`, `SequenceInLostRange`, `MissingAuditEnvelope`,
+   `AuditOnDiagnostic`, `DaemonActorRequired`, each naming the event
+   and, where it applies, the field. No error carries a field or
+   envelope value.
 2. `EncodeError::OverSizeLimit { stream, id }`.
 3. `OriginError`: an application name that is empty, longer than 48
    bytes, or not printable US-ASCII.
@@ -797,9 +830,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
 5. Nothing in this crate panics; every failure is one of these values.
 6. `CapError::Unusable { needed }`: a cap too small for the records of
    5.10, point 6, with the bytes the largest of them takes.
-7. `AuditFieldError`: `EmptyHost`, `HostTooLong`, `HostNotPrintable`,
-   `InvalidSid`, `EmptyPrincipal`, `PrincipalTooLong`,
-   `PrincipalNotPrintable`. No variant carries the refused value.
+7. `AuditFieldError`: `EmptyHost`, `ReservedHost`, `HostTooLong`,
+   `HostNotPrintable`, `InvalidSid`, `EmptyPrincipal`,
+   `ReservedPrincipal`, `PrincipalTooLong`, `PrincipalNotPrintable`. No
+   variant carries the refused value.
 
 ## 8. Security
 
@@ -863,8 +897,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
 | O7.2: per-subsystem limit | 5.6 | `limit::tests::subsystems_have_separate_buckets`, `it::limit::a_flood_admits_the_burst_and_counts_the_rest` |
 | ADR 0005 1.7: caps, marking, over-size | 5.10 | `it::fit::*`, `journald::tests::optional_fields_are_dropped_when_cutting_text_is_not_enough`, `syslog::tests::server_text_is_left_out_whole_to_fit_and_marked`, `syslog::tests::an_event_whose_required_fields_do_not_fit_is_refused_below_qualification`, `syslog::tests::largest_origin_volume_offline_shortens_below_qualification`, `it::syslog::the_largest_over_size_event_fits_the_fallback_cap`, `it::syslog::the_largest_one_range_gap_fits_the_fallback_cap`, the cap properties in `it::journald` and `it::syslog` |
 | ADR 0005 1.7, O9.1: the replacement names each lost audit occurrence, and only the daemon names one | 5.1, points 8 and 10; 5.10, point 5 | `it::fit::each_audit_replacement_names_its_sequence`, `event::tests::only_the_daemon_names_a_lost_audit_sequence`, `event::tests::with_refuses_an_event_id_above_16_bits`, `event::tests::over_size_refuses_event_id_outside_its_streams_range`, `event::tests::over_size_of_an_audit_event_requires_its_sequence`, `event::tests::over_size_of_a_diagnostic_event_refuses_a_sequence` |
-| ADR 0005 1.7: every replacement and every complete `audit.gap` fit each sink used; no substitution for a required gap; caps below the qualified minimum refused | 5.10, point 6; 10.5, point 1 | `it::fit::complete_gap_fit`, `it::fit::a_cap_is_qualified_against_the_largest_loss_records`, `it::fit::the_largest_accepted_loss_record_fits_the_least_qualified_cap`, `it::fit::the_replacement_fits_wherever_the_original_was_refused`, `it::fit::a_qualified_cap_refuses_caps_below_the_complete_gap_size`, the `OverSizeLimit` branch of the cap property in `it::syslog` (asserting `audit.gap` is never refused), and the no-refusal assertion of the cap property in `it::journald` |
-| O4.2: a direct write's replacement carries the direct flag | 5.10, point 5 | `event::tests::over_size_carries_the_delivery_of_the_refused_event`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (`IRONAFS_DIRECT=1` and `direct=1`), the `OverSizeLimit` branch of the cap property in `it::syslog` |
+| ADR 0005 1.7: every replacement and every complete `audit.gap` fit each sink used; no substitution for a required gap; caps below the qualified minimum refused | 5.10, point 6; 10.5, point 1 | `it::fit::complete_gap_fit`, `it::fit::a_cap_is_qualified_against_the_largest_loss_records`, `it::fit::the_largest_accepted_loss_record_fits_the_least_qualified_cap`, `it::fit::a_direct_replacement_fits_the_least_qualified_cap`, `it::fit::a_qualified_cap_refuses_caps_below_the_complete_gap_size`, `syslog::tests::an_event_whose_required_fields_do_not_fit_is_refused_below_qualification`, and the no-refusal assertions of the cap properties in `it::journald` and `it::syslog` |
+| O4.2: a direct write's replacement carries the direct flag | 5.10, point 5 | `event::tests::over_size_carries_the_delivery_of_the_refused_event`, `it::fit::a_direct_replacement_fits_the_least_qualified_cap` (`IRONAFS_DIRECT=1` and `direct=1`), `syslog::tests::an_event_whose_required_fields_do_not_fit_is_refused_below_qualification` |
 | O10.9: a possible-loss gap says its count is unknown | 5.1, points 8 and 10 | `event::tests::the_message_template_follows_the_condition`, `catalogue::tests::a_condition_template_names_only_fields_it_leaves_set`, `it::journald::a_possible_loss_gap_writes_no_range`, `it::syslog::a_possible_loss_gap_writes_no_range` |
 
 ## 10. Tests
@@ -902,9 +936,9 @@ encoding parses as 5.8, point 1, describes; every name meets 5.8, point
 truncated output is marked; which fields are written follows from the
 fields the generator set, the data classes and the policy, not from
 another encoding; a cap is refused only when it is below the qualifying
-size; a journald encoding of a qualified cap is never refused; and a
-syslog event's refusal has a replacement, delivered as the event was,
-that the same encoder accepts. The generator follows 5.1, points 4 and 10.
+size; and a qualified cap never refuses any current catalogue event on
+either sink (refusal below qualification and same-origin replacement are
+tested in `syslog::tests`). The generator follows 5.1, points 4 and 10.
 
 ### 10.3 Reject corpus
 
@@ -926,7 +960,8 @@ property tests over arbitrary bytes cover it.
    valid RFC 5424 `PRINTUSASCII` and doubles to 128 bytes escaped in
    journald; 16 `0xff` correlation bytes; `AuditActor::Daemon`;
    `AuditPrincipal::Absent`; `AuditOutcome::Uncertain`; `sequence` =
-   `u64::MAX`), `first` = `last` = `u64::MAX` where ranged, and full
+   `u64::MAX`), `first` = `last` = `u64::MAX - 1` where ranged (20
+   digits, outside the gap's own sequence), and full
    headers and framing, fits both `SYSLOG_FALLBACK_MAX` (480 octets) and
    `JOURNALD_MAX_DATAGRAM` (16,384 bytes) untruncated and without
    substitution. `events.over_size` cannot substitute for a required
@@ -958,12 +993,14 @@ property tests over arbitrary bytes cover it.
        2^64 - 1, largest origin): 150 header + 136 pairs + 92 `msg` =
        **378 octets** (usual origin: **275 octets**).
      - Counterfactual (why `audit.gap` requires the daemon-only actor):
-       a non-daemon audit event carrying a 184-byte `AuditSid` (+178
-       over `"daemon"`) and a 64-byte `"` `AuditPrincipalName` escaped
-       to 128 bytes (+127 over `"-"`) adds **+305 octets** -> **782
-       octets** on the largest syslog origin (exceeds 480 octets), and
-       duplicating a 64-byte host inside `MSG` would add 74–138 octets
-       (551–615 octets > 480).
+       a non-daemon audit event carrying a 179-byte `AuditSid` (+173
+       over `"daemon"`) and a 384-byte `"` `AuditPrincipalName` escaped
+       to 768 bytes (+767 over `"-"`) adds **+940 octets** -> **1,417
+       octets** on the largest syslog origin (and even a Unix uid with a
+       318-byte unescaped `user@<253-byte-cell>` principal adds +325
+       octets -> 802 octets, exceeding 480 octets), and duplicating a
+       64-byte host inside `MSG` would add 74–138 octets (551–615 octets
+       > 480).
    - **journald native-protocol byte sums against 16,384 bytes (16 KiB)**
      (48-byte `SYSLOG_IDENTIFIER`, 64 `"` host escaped to 128 bytes):
      - Fixed fields (`MESSAGE_ID` 44 + `PRIORITY` 11 +
@@ -982,8 +1019,8 @@ property tests over arbitrary bytes cover it.
        **734 bytes**).
      - `possible-loss`: 75 + 264 + 335 + 29 = **703 bytes** (`ironafsd`:
        **663 bytes**).
-     - Counterfactual with 184-byte SID + 64-byte escaped principal
-       (+305 bytes): **1,081 bytes** (<< 16,384).
+     - Counterfactual with 179-byte SID + 384-byte escaped principal
+       (+940 bytes): **1,716 bytes** (<< 16,384).
    - **Qualified minima:** 477 octets (largest syslog origin), 431
      octets (usual syslog origin), 776 bytes (48-byte journald
      identifier), 736 bytes (`ironafsd` journald identifier). `with_cap`
@@ -1006,6 +1043,9 @@ property tests over arbitrary bytes cover it.
 
 - The generator, its `unique_provider_keys` check, and its `--self-test`
   (issue #94, part (a)).
+- The Windows Event Log / ETW template mapping and the macOS unified
+  logging mapping of the six audit envelope fields (issue #94, parts (a)
+  and (d); O2, point 2 freezes the Windows mapping at first release).
 - Read-back of `complete_gap_fit` through journald and a syslog receiver,
   and the stalled sink: the transport (issue #94, part (d)) and the
   audit checkpoint (M2a-75).
@@ -1044,7 +1084,7 @@ property tests over arbitrary bytes cover it.
 | J1 | DOCUMENTATION | systemd project, "Native Journal Protocol", register row E75, <https://systemd.io/JOURNAL_NATIVE_PROTOCOL/>, read 2026-11-21 (claim record `[DES-043]`) | 5.8 |
 | J2 | DOCUMENTATION | systemd project, systemd.journal-fields(7), register row E76, <https://www.freedesktop.org/software/systemd/man/latest/systemd.journal-fields.html>, read 2026-11-21 (claim record `[ADR-037]`) | 5.1, 5.8 |
 | R1 | SPECIFICATION | RFC 5424, "The Syslog Protocol", R. Gerhards, March 2009, register row E77, <https://www.rfc-editor.org/rfc/rfc5424.txt>, sections 6, 6.1, 6.2.1, 6.4 | 5.1, 5.9 |
-| D1 | DECISION | ADR 0004, parts 1 and 3 (C4, O1 to O11); ADR 0005, point 1.7 | throughout |
+| D1 | DECISION | ADR 0004, parts 1 and 3 (Context 2, C4, O1 to O11, O38 point 4); ADR 0005, point 1.7; `docs/specs/state-directory.md` G24; `docs/specs/config-syntax.md` §5.7 | throughout |
 | O1 | OWN | Choices marked `[OWN]`, each with its reason | throughout |
 
 J1, J2 and R1 are rows E75, E76 and E77 of the register of editions

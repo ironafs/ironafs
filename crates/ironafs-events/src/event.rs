@@ -79,6 +79,13 @@ pub enum EventError {
         /// The event's name.
         event: &'static str,
     },
+    /// An `audit.gap` event whose own audit sequence lies inside its lost
+    /// range `first`..=`last` (`docs/specs/events.md` §5.1, point 8, and
+    /// §5.2, point 7).
+    SequenceInLostRange {
+        /// The event's name.
+        event: &'static str,
+    },
     /// An audit event built without an audit envelope (ADR 0004, O9, point
     /// 3).
     MissingAuditEnvelope {
@@ -135,6 +142,12 @@ impl fmt::Display for EventError {
             }
             Self::ReversedRange { event } => {
                 write!(formatter, "the range of event {event} is reversed")
+            }
+            Self::SequenceInLostRange { event } => {
+                write!(
+                    formatter,
+                    "the sequence of event {event} lies in its lost range"
+                )
             }
             Self::MissingAuditEnvelope { event } => {
                 write!(
@@ -559,7 +572,9 @@ impl EventBuilder {
     /// set them (`docs/specs/events.md` §5.1, point 10);
     /// [`EventError::MissingAuditEnvelope`] if an audit event has no audit
     /// envelope; [`EventError::DaemonActorRequired`] if a daemon-only audit
-    /// event carries a user actor or named principal; or
+    /// event carries a user actor or named principal;
+    /// [`EventError::SequenceInLostRange`] if a ranged `audit.gap` event's
+    /// own audit sequence lies within `first`..=`last`; or
     /// [`EventError::ValueNotAllowed`] if `events.over_size` names an event
     /// id outside its chosen stream's reserved range.
     pub fn build(self) -> Result<Event, EventError> {
@@ -607,6 +622,13 @@ impl EventBuilder {
             };
             if def.daemon_only_actor && !audit.is_daemon_only() {
                 return Err(EventError::DaemonActorRequired { event: def.name });
+            }
+            if def.name == catalogue::AUDIT_GAP.name
+                && let Some(Value::Unsigned(first)) = event.value_of("first")
+                && let Some(Value::Unsigned(last)) = event.value_of("last")
+                && (*first..=*last).contains(&audit.sequence())
+            {
+                return Err(EventError::SequenceInLostRange { event: def.name });
             }
         }
         if def.name == catalogue::EVENTS_OVER_SIZE.name

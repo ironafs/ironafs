@@ -148,8 +148,8 @@ fn mandatory_records() -> Option<[Result<Event, EventError>; 7]> {
     let gap = |kind: &'static str| {
         Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)?
             .with_audit(envelope())?
-            .with("first", u64::MAX)?
-            .with("last", u64::MAX)?
+            .with("first", u64::MAX - 1)?
+            .with("last", u64::MAX - 1)?
             .with("kind", kind)?
             .build()
     };

@@ -143,6 +143,7 @@ fn correlation_id_renders_as_32_lower_case_hex_digits() {
 #[test]
 fn audit_host_enforces_bounds_and_printable_ascii() {
     assert_eq!(AuditHost::new(""), Err(AuditFieldError::EmptyHost));
+    assert_eq!(AuditHost::new("-"), Err(AuditFieldError::ReservedHost));
     assert_eq!(
         AuditHost::new(&"a".repeat(HOSTNAME_MAX + 1)),
         Err(AuditFieldError::HostTooLong)
@@ -159,12 +160,35 @@ fn audit_host_enforces_bounds_and_printable_ascii() {
 }
 
 #[test]
+fn audit_host_from_os_keeps_valid_and_derives_stand_in_for_unusable() {
+    assert_eq!(AuditHost::from_os(b"client1").as_str(), "client1");
+    let longest = "\"".repeat(HOSTNAME_MAX);
+    assert_eq!(AuditHost::from_os(longest.as_bytes()).as_str(), longest);
+
+    let too_long = [b'a'; HOSTNAME_MAX + 1];
+    for bad in [
+        &b""[..],
+        b"-",
+        &too_long,
+        b"bad host",
+        b"host\n",
+        b"host\xc3\xa9",
+        b"\xff\xfe",
+    ] {
+        let derived = AuditHost::from_os(bad);
+        let expected = format!("[unusable-host:len={}]", bad.len());
+        assert_eq!(derived.as_str(), expected);
+        assert_eq!(AuditHost::new(derived.as_str()), Ok(derived));
+    }
+}
+
+#[test]
 fn audit_sid_validates_canonical_form_and_max_length() {
     for good in ["S-1-0-0", "S-1-5-18", "S-1-5-21-1-2-3-1001"] {
         assert_eq!(AuditSid::new(good).unwrap().as_str(), good);
     }
-    // 48-bit max authority (281474976710655) + 15 u32::MAX sub-authorities = 184 bytes.
-    let mut max_sid = String::from("S-1-281474976710655");
+    // 32-bit max authority (4294967295) + 15 u32::MAX sub-authorities = 179 bytes.
+    let mut max_sid = String::from("S-1-4294967295");
     for _ in 0..15 {
         max_sid.push_str("-4294967295");
     }
@@ -182,7 +206,10 @@ fn audit_sid_validates_canonical_form_and_max_length() {
         "S-2-5-18",
         "S-1-05-18",
         "S-1-5-018",
+        "S-1-4294967296-0",
+        "S-1-281474976710655-0",
         "S-1-281474976710656-0",
+        "S-1-0x000000010000-0",
         "S-1-5-4294967296",
         "S-1-5-18\n",
         "S-1-5-1a",
@@ -203,6 +230,10 @@ fn audit_principal_name_enforces_bounds_and_printable_ascii() {
         Err(AuditFieldError::EmptyPrincipal)
     );
     assert_eq!(
+        AuditPrincipalName::new("-"),
+        Err(AuditFieldError::ReservedPrincipal)
+    );
+    assert_eq!(
         AuditPrincipalName::new(&"a".repeat(AUDIT_PRINCIPAL_MAX + 1)),
         Err(AuditFieldError::PrincipalTooLong)
     );
@@ -218,6 +249,21 @@ fn audit_principal_name_enforces_bounds_and_printable_ascii() {
             .unwrap()
             .as_str(),
         "alice/admin@EXAMPLE.COM"
+    );
+    let longest_cell = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(61)
+    );
+    assert_eq!(longest_cell.len(), 253);
+    let with_longest_cell = format!("alice/admin@{longest_cell}");
+    assert_eq!(
+        AuditPrincipalName::new(&with_longest_cell)
+            .unwrap()
+            .as_str(),
+        with_longest_cell
     );
     let max = "p".repeat(AUDIT_PRINCIPAL_MAX);
     assert_eq!(AuditPrincipalName::new(&max).unwrap().as_str(), max);
@@ -284,10 +330,12 @@ fn audit_envelope_debug_hides_raw_values_and_daemon_only_predicate() {
 fn audit_field_errors_display_in_lower_case() {
     for error in [
         AuditFieldError::EmptyHost,
+        AuditFieldError::ReservedHost,
         AuditFieldError::HostTooLong,
         AuditFieldError::HostNotPrintable,
         AuditFieldError::InvalidSid,
         AuditFieldError::EmptyPrincipal,
+        AuditFieldError::ReservedPrincipal,
         AuditFieldError::PrincipalTooLong,
         AuditFieldError::PrincipalNotPrintable,
     ] {

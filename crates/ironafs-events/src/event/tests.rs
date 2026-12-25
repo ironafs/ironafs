@@ -389,6 +389,41 @@ fn audit_gap_sequence_is_distinct_from_lost_range() {
     assert!(!shown.contains("abab"), "{shown}");
     assert!(!shown.contains("99"), "{shown}");
     assert!(shown.contains("audit.gap"), "{shown}");
+
+    for kind in ["known-loss", "uncertain"] {
+        for sequence in [10_u64, 11, 12] {
+            let result = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+                .unwrap()
+                .with_audit(daemon_envelope(sequence))
+                .unwrap()
+                .with("first", 10_u64)
+                .unwrap()
+                .with("last", 12_u64)
+                .unwrap()
+                .with("kind", kind)
+                .unwrap()
+                .build();
+            assert_eq!(
+                result.err(),
+                Some(EventError::SequenceInLostRange { event: "audit.gap" }),
+                "{kind} {sequence}"
+            );
+        }
+        for sequence in [9_u64, 13] {
+            let result = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+                .unwrap()
+                .with_audit(daemon_envelope(sequence))
+                .unwrap()
+                .with("first", 10_u64)
+                .unwrap()
+                .with("last", 12_u64)
+                .unwrap()
+                .with("kind", kind)
+                .unwrap()
+                .build();
+            assert!(result.is_ok(), "{kind} {sequence}");
+        }
+    }
 }
 
 #[test]
@@ -405,7 +440,30 @@ fn audit_gap_refuses_a_reversed_range() {
 #[test]
 fn audit_gap_accepts_a_range_of_one_and_of_many() {
     assert!(gap(Some(5), Some(5), "known-loss").is_ok());
-    assert!(gap(Some(5), Some(u64::MAX), "uncertain").is_ok());
+    let many_before = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+        .unwrap()
+        .with_audit(daemon_envelope(4))
+        .unwrap()
+        .with("first", 5_u64)
+        .unwrap()
+        .with("last", u64::MAX)
+        .unwrap()
+        .with("kind", "uncertain")
+        .unwrap()
+        .build();
+    assert!(many_before.is_ok());
+    let many_after = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+        .unwrap()
+        .with_audit(daemon_envelope(u64::MAX))
+        .unwrap()
+        .with("first", 5_u64)
+        .unwrap()
+        .with("last", u64::MAX - 1)
+        .unwrap()
+        .with("kind", "uncertain")
+        .unwrap()
+        .build();
+    assert!(many_after.is_ok());
 }
 
 #[test]

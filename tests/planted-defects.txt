@@ -161,3 +161,119 @@ anchor: if bytes.contains(&b'/') {
 change: if bytes.starts_with(b"/") {
 package: ironafs-vfs
 test: name::tests::name_refuses_a_slash_anywhere
+
+# ironafs-events: disjoint stream id ranges, required audit envelope and
+# daemon-only actor, distinct gap sequence, and bounded audit fields
+# (docs/specs/events.md, 5.1, 5.2 and 5.5).
+
+guard: an audit event without an audit envelope is refused
+file: crates/ironafs-events/src/event.rs
+anchor: return Err(EventError::MissingAuditEnvelope { event: def.name });
+change: return Ok(event);
+package: ironafs-events
+test: event::tests::audit_event_requires_audit_envelope_and_diagnostic_refuses_it
+
+guard: a daemon-only audit event refuses a user actor or named principal
+file: crates/ironafs-events/src/event.rs
+anchor: if def.daemon_only_actor && !audit.is_daemon_only() {
+change: if false {
+package: ironafs-events
+test: event::tests::audit_gap_requires_daemon_only_actor
+
+guard: a diagnostic event refuses an audit envelope
+file: crates/ironafs-events/src/event.rs
+anchor: return Err(EventError::AuditOnDiagnostic { event: def.name });
+change: let _ = def;
+package: ironafs-events
+test: event::tests::audit_event_requires_audit_envelope_and_diagnostic_refuses_it
+
+guard: a ranged audit gap refuses its own sequence inside its lost range
+file: crates/ironafs-events/src/event.rs
+anchor: && (*first..=*last).contains(&audit.sequence())
+change: && false
+package: ironafs-events
+test: event::tests::audit_gap_sequence_is_distinct_from_lost_range
+
+guard: events.over_size refuses an event id outside its stream range
+file: crates/ironafs-events/src/event.rs
+anchor: let valid = u16::try_from(*id).is_ok_and(|id| target.contains_id(id));
+change: let valid = u16::try_from(*id).is_ok();
+package: ironafs-events
+test: event::tests::over_size_refuses_event_id_outside_its_streams_range
+
+guard: audit stream refuses ids below AUDIT_ID_MIN
+file: crates/ironafs-events/src/catalogue.rs
+anchor: Self::Audit => id >= AUDIT_ID_MIN,
+change: Self::Audit => id >= DIAGNOSTIC_ID_MIN,
+package: ironafs-events
+test: event::tests::over_size_refuses_event_id_outside_its_streams_range
+
+guard: diagnostic stream refuses ids above DIAGNOSTIC_ID_MAX
+file: crates/ironafs-events/src/catalogue.rs
+anchor: Self::Diagnostic => id >= DIAGNOSTIC_ID_MIN && id <= DIAGNOSTIC_ID_MAX,
+change: Self::Diagnostic => id >= DIAGNOSTIC_ID_MIN,
+package: ironafs-events
+test: catalogue::tests::ids_stay_within_their_streams_reserved_range
+
+guard: audit host refuses the reserved nil value
+file: crates/ironafs-events/src/field.rs
+anchor: else if host == "-" {
+change: else if false {
+package: ironafs-events
+test: field::tests::audit_host_enforces_bounds_and_printable_ascii
+
+guard: audit host refuses names over HOSTNAME_MAX
+file: crates/ironafs-events/src/field.rs
+anchor: else if host.len() > HOSTNAME_MAX {
+change: else if host.len() > HOSTNAME_MAX + 1 {
+package: ironafs-events
+test: field::tests::audit_host_enforces_bounds_and_printable_ascii
+
+guard: audit host refuses non-printable bytes
+file: crates/ironafs-events/src/field.rs
+anchor: else if !host.bytes().all(is_print_us_ascii) {
+change: else if false {
+package: ironafs-events
+test: field::tests::audit_host_enforces_bounds_and_printable_ascii
+
+guard: audit SID refuses an invalid or out-of-range authority
+file: crates/ironafs-events/src/field.rs
+anchor: if parts.next().and_then(parse_canonical_u32).is_none() {
+change: if parts.next().is_none() {
+package: ironafs-events
+test: field::tests::audit_sid_validates_canonical_form_and_max_length
+
+guard: audit SID refuses more than 15 sub-authorities
+file: crates/ironafs-events/src/field.rs
+anchor: if sub_count > SID_SUB_AUTHORITIES_MAX {
+change: if sub_count > SID_SUB_AUTHORITIES_MAX + 1 {
+package: ironafs-events
+test: field::tests::audit_sid_validates_canonical_form_and_max_length
+
+guard: audit SID refuses a malformed sub-authority
+file: crates/ironafs-events/src/field.rs
+anchor: if parse_canonical_u32(part).is_none() {
+change: if part.is_empty() {
+package: ironafs-events
+test: field::tests::audit_sid_validates_canonical_form_and_max_length
+
+guard: audit principal refuses the reserved absence marker
+file: crates/ironafs-events/src/field.rs
+anchor: else if name == "-" {
+change: else if false {
+package: ironafs-events
+test: field::tests::audit_principal_name_enforces_bounds_and_printable_ascii
+
+guard: audit principal refuses names over AUDIT_PRINCIPAL_MAX
+file: crates/ironafs-events/src/field.rs
+anchor: else if name.len() > AUDIT_PRINCIPAL_MAX {
+change: else if name.len() > AUDIT_PRINCIPAL_MAX + 1 {
+package: ironafs-events
+test: field::tests::audit_principal_name_enforces_bounds_and_printable_ascii
+
+guard: audit principal refuses non-printable bytes
+file: crates/ironafs-events/src/field.rs
+anchor: else if !name.bytes().all(is_print_us_ascii) {
+change: else if false {
+package: ironafs-events
+test: field::tests::audit_principal_name_enforces_bounds_and_printable_ascii
