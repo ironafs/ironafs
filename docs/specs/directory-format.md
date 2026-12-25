@@ -473,7 +473,9 @@ every implementation. No octet is read before the checks that guard it.
     that a client looking it up by hash would not find, so a listing and a
     lookup would disagree. A computed bucket outside 0 to
     `dir.buckets` − 1 is `WrongBucket` too. This check rests on the hash
-    of 5.1, point 12, which section 13, Q5 must settle first.
+    of 5.1, point 12, which section 13, Q5 must settle first, except for
+    the observed branch if section 13, Q1, row 5 is narrowed (every other
+    name is refused with `WrongBucket`).
 12. **Names are unique.** A name, compared as raw octets, that appears in
     two entries is `DuplicateName` `[OWN]`: lookup could not choose, and
     the exact-match rules of ADR 0004, L25, point 4 and L29, point 4 rest
@@ -866,16 +868,18 @@ merge, and which waits for what; the others block the point they name.
 - **Q1. The gate, claim by claim.** Section 12.1 holds B1 and the
   prototype's reads by name, B2. The table below says what the decoder
   may hold for each group of claims. A row is in one of three states:
-  - **open:** every layout fact its code reads is OBSERVED in 12.1, or
-    the row is IronAFS's own choice and needs no fact about a peer.
-    Its code may be written and merged.
-  - **narrowed:** part of it is OBSERVED. That part is open. The rest
-    is kept out by the refusal in the row, which is a rule of this
-    specification for as long as the row is narrowed `[OWN]`: each
-    refusal fails closed with an error of section 7, and none reads a
-    field that rests on an UNVERIFIED claim.
-  - **waits:** no observation covers it. None of it is coded, and the
-    refusal in the row holds meanwhile `[OWN]`.
+  - **open:** every layout fact its code reads is OBSERVED in 12.1
+    under the conditions below, or the row is IronAFS's own choice and
+    needs no fact about a peer. Its code may be written, and merges
+    only as [README](README.md), "Status", allows.
+  - **narrowed:** part of it is OBSERVED under the conditions below.
+    That part is open. The rest is kept out by the refusal in the row,
+    which is a rule of this specification for as long as the row is
+    narrowed `[OWN]`: each refusal fails closed with an error of
+    section 7, and none reads a field that rests on an UNVERIFIED claim.
+  - **waits:** no observation that satisfies the conditions below
+    covers it. None of it is coded, and the refusal in the row holds
+    meanwhile `[OWN]`.
 
   A row changes state only by a revision of this specification, at
   class S, that records the new observation in 12.1 and relabels the
@@ -893,13 +897,21 @@ merge, and which waits for what; the others block the point they name.
      person before it is added, with its fixture provenance (README,
      rules 4 and 14; ADR 0001, "Test tools and test data"). Nothing
      merges from a fact that has no such fixture.
-  3. A fact that rests on B2 also needs what 12.1 marks MISSING for
-     it: the server release read from that session's own log, the
-     client's operating system and version, and the capture tool and
-     its version (README, rule 4). A fact that rests on B1 needs the
-     same for B1, and the difference between the written rule on raw
-     captures and the permission B1 was read under resolved by the
-     owner.
+  3. Under ADR 0004, N31, point 1 (Firm), a wire fact requires an
+     allowlisted specification passage or an independently generated
+     black-box fixture recorded with its fixture provenance (README,
+     rules 4 and 14). While 12.1 marks the server release read from
+     that session's own log, the client's operating system and version,
+     and the capture tool and its version MISSING for B2, a row does
+     not change state on B2 evidence (neither opens nor narrows, and no
+     code is written or merged from a fact that rests on B2) until that
+     MISSING provenance, or an owner ruling on N31, point 1, is
+     recorded. The same holds for B1, which also needs the difference
+     between the written rule on raw captures and the permission B1 was
+     read under resolved by the owner. The `[B1: OBSERVED]` and
+     `[B2: OBSERVED (12.1)]` labels record what the lab reports state
+     and do not open or narrow a row on their own while that provenance
+     is MISSING.
   4. This gate stands beside README, "Status", and lifts no part of
      it.
   5. ADR 0004, C6, point 3 (Firm) stands beside this gate: the table
@@ -910,23 +922,31 @@ merge, and which waits for what; the others block the point they name.
 
   | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
   |---|---|---|---|---|---|
-  | 1 | The first page: a page of 2048 octets in records of 32; page 0's count and tag; the bucket heads; the slots of page 0 (5.1, points 2 and 4 to 6) | B2, for one page | narrowed | 5.1, point 5 is not shown: that slots 1 to 4 belong to the header, and that entries start at slot 13. The reader refuses an index into slots 1 to 12 of page 0 as 5.4, point 6 says (`IndexIntoHeader`), which fails closed if entries may start earlier. | A page 0 whose entries fill it, listed by the stock client (stage B) |
+  | 1 | The first page: a page of 2048 octets in records of 32; page 0's count and tag; the bucket heads; the slots of page 0 (5.1, points 2 and 4 to 6) | B2, for one page | waits | While B2's provenance is MISSING (condition 3), nothing of row 1 is coded from B2. Once condition 3 is met, a class S revision narrows this row under this refusal: 5.1, point 5 is not shown (that slots 1 to 4 belong to the header, and that entries start at slot 13), so the reader refuses an index into slots 1 to 12 of page 0 as 5.4, point 6 says (`IndexIntoHeader`), which fails closed if entries may start earlier. | Condition 3 for B2 to narrow this row; then a page 0 whose entries fill it, listed by the stock client (stage B) |
   | 2 | More than one page: record indexes across pages, the headers of later pages, the count against the length, and `dir.pages_max` (5.1, points 1, 3 and 7; 5.4, points 3 and 4 for later pages) | none | waits | `dir.pages_max` is 1: an object longer than one page is `BadLength` (5.4, point 2). | The stock client's listing of directories of 2, 3 and many pages, with the fetched bytes captured (Q4) |
-  | 3 | An entry's first record: the two identifier words and the start of the name, each most significant octet first; `next` (5.1, points 8 and 11; 5.4, point 8) | B2, for the one entry looked up. Not shown: which identifier word is the vnode, and a `next` other than 0 | narrowed | The decoder hands on the two identifier words in the entry's order and no code names either the vnode or the uniquifier. An entry whose `next` is not 0 fails the decode with `IndexOutOfRange`: while no chain of two entries is observed, no record index is in range for it. | A directory with two names on one chain, and an entry whose target's vnode and uniquifier are known and differ (stage B; Q2, Q9) |
+  | 3 | An entry's first record: the two identifier words and the start of the name, each most significant octet first; `next` (5.1, points 8 and 11; 5.4, point 8) | B2, for the one entry looked up. Not shown: which identifier word is the vnode, and a `next` other than 0 | waits | While B2's provenance is MISSING (condition 3), nothing of row 3 is coded from B2. Once condition 3 is met, a class S revision narrows this row under this refusal: the decoder hands on the two identifier words in the entry's order and no code names either the vnode or the uniquifier, and an entry whose `next` is not 0 fails the decode with `IndexOutOfRange` (while no chain of two entries is observed, no record index is in range for it). | Condition 3 for B2 to narrow this row; then a directory with two names on one chain, and an entry whose target's vnode and uniquifier are known and differ (stage B; Q2, Q9) |
   | 4 | A name of 16 octets or more: the rest of the first record, continuation records, spans, the 16 to 19 octet case where the leads disagree, and `dir.name_max` (5.1, points 9, 10, 13 and 14; 5.4, point 9; section 6, point 4) | none | waits | The search for a name's end stops after the 16th octet from the name's start, at offset 27 of its first record: a name with no zero octet by then is `NameUnterminated`. Both leads agree that a name of up to 15 octets and its terminator lie there. | Names of 15, 16, 19, 20, 21 and 40 octets, and the longest that fits, created and listed by the stock client (Q7) |
-  | 5 | The bucket of a name, and the check that an entry is on its name's chain (5.1, point 12; 5.4, point 11; section 6, point 5) | B2: the rule placed every name that one page's chains reach (program). Which of the rule's two branches those names took, and whether any had an octet of 128 or more, is not recorded | waits | None is stated: the decoder does not merge without this check, so the decoder as a whole waits on this row. | First, without a new run: for each name of that page, its length, whether it holds an octet of 128 or more and whether its 32-bit value is 2³¹ or more, read from that session's material. Then crafted names, `baacy` and names with high octets among them (Q5) |
-  | 6 | `.` and `..` (5.4, point 13) | B1, for `..` at three volume roots | narrowed | As 5.4, point 13 says: while the root's identity is MISSING, the caller passes false and a root whose `..` names itself is `SelfEntry`. | Q6, and the namespace specification's rule for a root's identity (#80) |
+  | 5 | The bucket of a name, and the check that an entry is on its name's chain (5.1, point 12; 5.4, point 11; section 6, point 5) | B2: the rule placed every name that one page's chains reach (program). Which of the rule's two branches those names took, and whether any had an octet of 128 or more, is not recorded | waits | None is stated: the decoder does not merge without this check, so the decoder as a whole waits on this row. | First, with condition 3 met for B2 and without a new run: for each name of that page, its length, whether it holds an octet of 128 or more and whether its 32-bit value is 2³¹ or more, read from that session's material. Then crafted names, `baacy` and names with high octets among them (Q5) |
+  | 6 | `.` and `..` (5.4, point 13) | B1, for `..` at three volume roots | waits | While B1's provenance and the raw-capture rule difference are unresolved (condition 3), B1 does not narrow this row; meanwhile, as 5.4, point 13 says, while the root's identity is MISSING, the caller passes false and a root whose `..` names itself is `SelfEntry`. | Condition 3 for B1; Q6, and the namespace specification's rule for a root's identity (#80) |
   | 7 | The legacy format (5.3) | none | waits | As 5.4, point 3 says: `LegacyFormat`. | Q3 |
   | 8 | The reader's own checks, results and errors, which hold whatever the layout's values are (5.1, point 15's record; 5.2, points 1 to 5, with a waiting or narrowed constant at the value its row states; 5.4, points 1 and 2, points 3 and 4 for page 0, and points 5 to 7, 10, 12, 14 and 15; 5.5; 5.6; section 6, points 1 to 3, 6 and 7; section 7) | `[OWN]` points | open | none | — |
 
-  The decoder is one function. It merges when row 8 is open, rows 1
-  to 4, 6 and 7 are open or under their refusals, row 5 is open or
-  narrowed, and condition 5 is met. Today row 5 waits: the decoder may
-  be written and tested against this specification, and does not
-  merge. When row 5's first step shows a branch of the rule, the
-  decoder may merge for one-page directories whose names are at most
-  15 octets and lie one to a chain; rows 1 to 4 then need one campaign
-  of crafted directories.
+  The decoder is one function. It merges only when conditions 1 to 5
+  are met, row 8 is open, rows 1 to 4, 6 and 7 are open or under
+  their refusals, and row 5 is open or narrowed. Today rows 1 to 7
+  wait (rows 1 and 3 on condition 3 for B2, row 6 on condition 3 for
+  B1 and Q6, and row 5 on both condition 3 and Q5): only row 8's
+  `[OWN]` checks are open to write, and the decoder does not merge.
+  Once condition 3 is met for B2 and row 5's first step records a
+  branch of the rule from the session material, a class S revision
+  may narrow rows 1, 3 and 5 so that (subject to conditions 2, 4 and
+  5) the decoder merges only for one-page directories whose names are
+  at most 15 octets, lie one to a chain, hold no octet of 128 or
+  more, and have a computed 32-bit value in a branch the session
+  material shows (and, in the 2³¹-or-more branch, not a multiple of
+  128, so `baacy` and any other name yielding bucket 128 are
+  refused), refusing every other name with `WrongBucket`; rows 1 to 5
+  then need one campaign of crafted directories (stage B, Q5).
 
   **What stage B still owes.** Reduced black-box fixtures of:
   directories of one and of several pages, short and long names, names
@@ -948,7 +968,10 @@ merge, and which waits for what; the others block the point they name.
   `baacy` gives bucket 128, outside the table. So I1's rule cannot be
   complete as written. Settled by fixtures with crafted names, including
   `baacy` and names with high octets. Until then 5.4, point 11 cannot be
-  coded.
+  coded for any unobserved case: while Q1, row 5 waits, none of it
+  merges, and if row 5 is narrowed on an observed branch, every name
+  with an octet of 128 or more, on an unobserved branch, or yielding
+  bucket 128 is refused with `WrongBucket`.
 - **Q6. `.` and `..`.** Must either be present? On which chains and
   in which slots? Compare entries and targets with known directory and
   parent identifiers at volume roots and below them, including on

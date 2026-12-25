@@ -3014,15 +3014,18 @@ test 14 or #236, and neither qualifies a sender.
   what the `ironafs-rx` crate may hold for each group of claims. A row
   is in one of three states:
   - **open:** every wire fact its code reads or writes is OBSERVED in
-    12.1, or the row is IronAFS's own choice or an ADR's decision and
-    needs no fact about a peer. Its code may be written and merged.
-  - **narrowed:** part of it is OBSERVED. That part is open. The rest
-    is kept out by the refusal in the row, which is a rule of this
-    specification for as long as the row is narrowed `[OWN]`: each
-    refusal fails closed, and none reads a field or sends a value
-    that rests on an UNVERIFIED claim.
-  - **waits:** no observation covers it. None of it is coded, and the
-    refusal in the row holds meanwhile `[OWN]`.
+    12.1 under the conditions below, or the row is IronAFS's own choice
+    or an ADR's decision and needs no fact about a peer. Its code may
+    be written, and merges only as [README](README.md), "Status",
+    allows.
+  - **narrowed:** part of it is OBSERVED under the conditions below.
+    That part is open. The rest is kept out by the refusal in the row,
+    which is a rule of this specification for as long as the row is
+    narrowed `[OWN]`: each refusal fails closed, and none reads a field
+    or sends a value that rests on an UNVERIFIED claim.
+  - **waits:** no observation that satisfies the conditions below
+    covers it. None of it is coded, and the refusal in the row holds
+    meanwhile `[OWN]`.
 
   A row changes state only by a revision of this specification, at
   class S, that records the new observation in 12.1 and relabels the
@@ -3040,10 +3043,19 @@ test 14 or #236, and neither qualifies a sender.
      it is added, with its fixture provenance (README, rules 4 and 14;
      ADR 0001, "Test tools and test data"). Nothing merges from a
      fact that has no such fixture.
-  3. A fact that rests on SB observations alone also needs what 12.1
-     marks MISSING for them: the server release read from that
-     session's own log, the client's operating system and version,
-     and the capture tool and its version (README, rule 4).
+  3. Under ADR 0004, N31, point 1 (Firm), a wire fact requires an
+     allowlisted specification passage or an independently generated
+     black-box fixture recorded with its fixture provenance (README,
+     rules 4 and 14). While 12.1 marks the server release read from
+     those sessions' own logs, the client's operating system and
+     version, and the capture tool and its version MISSING for SB1 to
+     SB7, a row does not change state on SB evidence (neither opens nor
+     narrows, and no code is written or merged from a wire fact that
+     rests on SB observations alone) until that MISSING provenance, or
+     an owner ruling on N31, point 1, is recorded. The
+     `[SB...: OBSERVED]` labels in section 5 record what the lab
+     reports state and do not open or narrow a row on their own while
+     that provenance is MISSING.
   4. This gate stands beside README, "Status", and lifts no part of
      it. A fired "Revisit if" of ADR 0006 keeps the rows it affects
      waiting until the triggered decision is resolved.
@@ -3054,7 +3066,7 @@ test 14 or #236, and neither qualifies a sender.
   | 2 | The types DATA (1) and ACK (2); the drop of every other type value; the drop of a DATA or ACK with call number 0 (5.1, point 2 for these two types; 5.4, point 4, and point 5 for these two types) | SA4, SA8, SA27; SB5 | open | none; types 3 to 7 follow row 3 | — |
   | 3 | BUSY, ABORT, ACKALL, CHALLENGE and RESPONSE: their type values, payloads and contexts, and everything done on receiving or sending one (5.1, point 2 for these types, and point 4; 5.4, point 5 for these types, and points 13 and 14; 5.5, points 5 and 7; 5.7, points 10 and 15, point 12's clause on other control packets, and point 14's BUSY; 5.8, points 8 and 9; 5.9, points 1 to 3, the last paragraph of point 4, and points 5 to 8 and 10; section 7's `Aborted`) | none: SA8's inventory and the SB runs hold no such packet | waits | A received packet of type 3 to 7 is dropped before lookup and counted `unused_type`, as 5.4, point 4 drops types 8 to 13. None is sent: a cancelled or refused call ends locally, and a higher start that 5.7, point 14 would answer with BUSY is dropped and counted `unmatched`. No call ends `Aborted`: a peer's abort costs the call its timeout (5.4, point 13's reason). While this row waits for ABORT, row 7's refusal of a keepalive start is not lifted, so no server's callback trust is raised while its aborts go unheard (ADR 0006 D1.6 and D2.5). | For an ABORT with a call number: reads that a server refuses to a stock client (a volume that does not exist, a file another client removed, a refused permission), captured on both sides and each repeated, giving the type, flags, call number, payload length, code and source endpoint. For BUSY, a call-0 ABORT and the answer to an unknown procedure: #236's crafted requests. For CHALLENGE and RESPONSE: a campaign under a class other than null. ACKALL is recorded if a campaign shows one. Test 14 repeats these at the test cell (Q22). |
   | 4 | The flags on DATA and ACK: direction, request-ack and last-packet. Every other bit is ignored on receipt, but for bit 3 on an ACK (row 9); a jumbo DATA is dropped; IronAFS sets no other bit on DATA (5.1, point 3; 5.4, points 6 and 11; 5.5, points 2 and 6) | SA9 to SA14 | open | none | Q10 and Q20 for the meanings, which no open code depends on |
-  | 5 | The wire identity: the whole epoch word and the connection word, the common lookup and the call lookup as row 6 narrows them, the unmatched drop and the mismatch diagnostic, the draw and the reservation of ADR 0006 D2.1, and bit 31 clear on outgoing connections (5.4, points 7 and 8; the epoch word in 5.5, point 1; 5.6, points 1, 2 and 5 to 7) | SA2, SA3; SB1, SB2 | open | none. Bit 31 clear is ADR 0006 D1.1's decision, and a reply that changed the word fails the whole-word match, so a peer that does not take it costs the call and no more. | Triggers, not a gate: a by-name read with bit 31 clear toward the volume location service; test 14's random identities at the test cell; Q4's endpoint trial |
+  | 5 | The wire identity: the whole epoch word and the connection word, the common lookup and the call lookup as row 6 narrows them, the unmatched drop and the mismatch diagnostic, the draw and the reservation of ADR 0006 D2.1, and bit 31 clear on outgoing connections (5.4, points 7 and 8; the epoch word in 5.5, point 1; 5.6, points 1, 2 and 5 to 7) | SA2, SA3 (for the words); ADR 0006 D1.1, D2.1 (for the draw and bit 31 clear). SB1 and SB2 are recorded in 12.1 and wait on condition 3 as N31, point 1 provenance | open | none. Bit 31 clear is ADR 0006 D1.1's decision, and a reply that changed the word fails the whole-word match, so a peer that does not take it costs the call and no more. | Triggers, not a gate: a by-name read with bit 31 clear toward the volume location service; test 14's random identities at the test cell; Q4's endpoint trial |
   | 6 | The division of the connection word into a 30-bit id and a 2-bit channel, four channels, and one call at a time on each (that clause of 5.1, point 1; the channel clauses of 5.6, point 3; the choice of a channel in 5.7, point 1) | only words whose low two bits are clear: SA3 | narrowed | IronAFS sends only connection words whose low two bits are clear, and runs one call at a time on an outgoing connection; a further call waits inside its deadline or takes another connection. Where 5.6, points 6 and 7 compare the connection id and the channel, the whole connection word is compared instead. A word that differs only in its low two bits is another connection: unmatched on the outgoing side, and on the incoming side a connection record of its own under the same caps. This is right whether or not X1's division holds. | Overlapping calls from a stock client to one file server, and from a file server to one client, with the connection words compared on both sides (Q17) |
   | 7 | Call numbers: an ordinary call starts at 1 and each later one adds 1 (the call-number clauses of 5.6, point 3; section 6, point 5) | SA4; SB3 | narrowed | The first call number is 1 (Q2). A keepalive start, whose call number would be drawn above 1, is refused with `StartRefused`. That refusal is lifted only when test 14's keepalive case is recorded and row 3 is open for ABORT. | Test 14's keepalive case, whose receipt #81 owes, and its trial of a random first call number |
   | 8 | Serials: IronAFS's own counter, and no acceptance rule on a received serial (5.5, point 3; 5.6, point 4; 5.4, point 10; section 6, point 4) | SA7; SB4 | open | none | Q18 for a peer's allocation, which no open code depends on |

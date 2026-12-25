@@ -116,9 +116,12 @@ now in row 4 alone.
 Less than the first draft said. Rx may hold its header and plain-ACK
 decoder, connections, one call at a time, receiving, and sending one
 packet, but sends no ACK, so it is not shown to work against a server.
-`ironafs-proto` may hold its own rules and request framing, and encodes
-no file id and no UUID. The directory decoder may be written and does
-not merge.
+`ironafs-proto` may hold only its own rules (row 1 of `vl-fs-read.md`
+and row 8 of `directory-format.md`) until condition 3's MISSING
+provenance is recorded for B2 and B3 (or an owner ruling on ADR 0004,
+N31, point 1); request framing, the four procedure numbers and
+`vl.get_entry_by_name` arguments wait on condition 3, and it encodes no
+file id and no UUID. The directory decoder does not merge.
 
 ### Rows that later evidence must revisit
 
@@ -140,10 +143,14 @@ table is right on this branch's evidence only. They must revisit:
 
 - **Each Q1** is now "The gate, claim by claim", with three states. *Open:*
   every wire fact the code reads or writes is OBSERVED in the
-  specification's 12.1, or the row needs no fact about a peer. *Narrowed:*
-  part is OBSERVED, and a stated refusal keeps the rest out. *Waits:* nothing
-  is coded, and a stated refusal holds. A row changes state only by a class S
-  revision that records the new observation.
+  specification's 12.1 under the gate's conditions, or the row needs no
+  fact about a peer; its code may be written, and merges only as README,
+  "Status", allows. *Narrowed:* part is OBSERVED under those conditions,
+  and a stated refusal keeps the rest out. *Waits:* nothing is coded,
+  and a stated refusal holds. Under ADR 0004, N31, point 1 (Firm), each
+  condition 3 blocks a row-state change on B1/B2/B3/SB evidence until
+  the MISSING provenance (or an owner ruling) is recorded. A row changes
+  state only by a class S revision that records the new observation.
 - **Each 12.1** gains the prototype's runs as observations, with the two
   records' own limits: `rx.md` SB1 to SB7, `vl-fs-read.md` B2 and B3,
   `directory-format.md` B2. Only what a server accepted or sent is recorded
@@ -264,13 +271,13 @@ and subject to the owner's ruling on README, "Status" below.
 | `ironafs-rx`: class interface and null class (#90 part e) | Yes | Yes | Challenge paths: a class other than null |
 | `ironafs-rx`: keepalive start with a drawn call number | No | No | Test 14's keepalive case (#81), and row 3 open for ABORT |
 | `ironafs-proto`: grant evaluator with an empty table, rights report, error set, request refusals, checks over decoded values | Yes | Not before the wire time table is reviewed (C6, point 3) | Known bits: Q7 |
-| `ironafs-proto`: request framing, the four numbers, the arguments of `vl.get_entry_by_name` | Yes | As above | — |
+| `ironafs-proto`: request framing, the four numbers, the arguments of `vl.get_entry_by_name` | No | No | Condition 3: B2 and B3's MISSING provenance (or an owner ruling on ADR 0004, N31, point 1); then C6, point 3 and README, "Status", to merge |
 | `ironafs-proto`: any request that carries a file id; the UUID; `vl.get_addrs` | No | No | A capture with a known, distinct vnode and uniquifier; a UUID fixture |
 | `ironafs-proto`: every reply decoder (status, fetch, VL entry, addresses) | No | No | The layouts written into 5.1 from the stock client's recordings, no new run; then stage C |
 | `ironafs-proto`: the five procedures not yet observed | No | No | A stock capture of each |
-| `ironafs-proto`: site selection | Yes (it refuses every site) | As above | Q8's campaign, before any lookup can succeed |
+| `ironafs-proto`: site selection | Yes (it refuses every site) | Not before the wire time table is reviewed (C6, point 3) | Q8's campaign, before any lookup can succeed |
 | `ironafs-proto`: abort classification, variant memo, fallback on abort | No | No | `rx.md` row 3, then Q10 |
-| `ironafs-proto`: directory decoder | Yes | No | The bucket rule's branch, from the second session's material; then one-page directories with names of at most 15 octets, one to a chain. Stage B for the rest |
+| `ironafs-proto`: directory decoder | Row 8's own checks only (rows 1, 3, 5 and 6 wait on condition 3) | No | Condition 3 (B2's MISSING provenance, or an owner ruling on N31, point 1) and the bucket rule's branch from the second session's material; then only one-page directories whose names are at most 15 octets, lie one to a chain, hold no octet of 128 or more, and take an observed branch without yielding bucket 128 (every other name refused with `WrongBucket`), plus C6, point 3 and README, "Status". Stage B (Q5) for the rest |
 
 ## Contradictions and limits found
 
@@ -290,9 +297,10 @@ and subject to the owner's ruling on README, "Status" below.
 3. **Provenance of the prototype's runs and of B1.** Both records mark
    the server release MISSING, and neither gives the client's operating
    system and version or the capture tool and its version. B1 lacks all
-   three and was read under the permission of point 2. Each gate's
-   condition 3 makes these a merge condition for any fact that rests on
-   them.
+   three and was read under the permission of point 2. Under ADR 0004,
+   N31, point 1 (Firm), each gate's condition 3 blocks any row-state
+   change (and writing or merging code) on B1/B2/B3/SB evidence until
+   that provenance (or an owner ruling on N31, point 1) is recorded.
 4. **Other gates stand.** `wire-time.md`, `callbacks.md` and
    `keepalive-and-server-time.md` each still hold their code back. ADR
    0004 C6, point 3 puts the wire time table before `ironafs-proto`.

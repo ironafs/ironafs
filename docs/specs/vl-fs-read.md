@@ -1541,17 +1541,19 @@ merge, and which waits for what.
   from this specification may hold for each group of claims. A row is
   in one of three states:
   - **open:** every wire fact its code reads or writes is OBSERVED in
-    12.1 and stated in section 5, or the row is IronAFS's own choice
-    or an ADR's decision and needs no fact about a peer. Its code may
-    be written and merged.
-  - **narrowed:** part of it is OBSERVED and stated. That part is
-    open. The rest is kept out by the refusal in the row, which is a
-    rule of this specification for as long as the row is narrowed
-    `[OWN]`: each refusal fails closed, and none reads a field or
-    sends a value that rests on a MISSING or UNVERIFIED claim.
-  - **waits:** no observation covers it, or this specification does
-    not state it. None of it is coded, and the refusal in the row
-    holds meanwhile `[OWN]`.
+    12.1 under the conditions below and stated in section 5, or the row
+    is IronAFS's own choice or an ADR's decision and needs no fact
+    about a peer. Its code may be written, and merges only as
+    [README](README.md), "Status", allows.
+  - **narrowed:** part of it is OBSERVED under the conditions below and
+    stated. That part is open. The rest is kept out by the refusal in
+    the row, which is a rule of this specification for as long as the
+    row is narrowed `[OWN]`: each refusal fails closed, and none reads
+    a field or sends a value that rests on a MISSING or UNVERIFIED
+    claim.
+  - **waits:** no observation that satisfies the conditions below
+    covers it, or this specification does not state it. None of it is
+    coded, and the refusal in the row holds meanwhile `[OWN]`.
 
   A row changes state only by a revision of this specification, at
   class S, that records the new observation in 12.1, states the
@@ -1570,13 +1572,21 @@ merge, and which waits for what.
      before it is added, with its fixture provenance (README, rules 4
      and 14; ADR 0001, "Test tools and test data"). Nothing merges
      from a fact that has no such fixture.
-  3. A fact that rests on B2 or B3 also needs what 12.1 marks MISSING
-     for them: the server release read from that session's own log,
-     the client's operating system and version, and the capture tool
-     and its version (README, rule 4). A fact that rests on B1 needs
-     the same for B1, and the difference between the written rule on
-     raw captures and the permission B1 was read under resolved by
-     the owner.
+  3. Under ADR 0004, N31, point 1 (Firm), a wire fact requires an
+     allowlisted specification passage or an independently generated
+     black-box fixture recorded with its fixture provenance (README,
+     rules 4 and 14). While 12.1 marks the server release read from
+     those sessions' own logs, the client's operating system and
+     version, and the capture tool and its version MISSING for B2 and
+     B3, a row does not change state on B2 or B3 evidence (neither
+     opens nor narrows, and no code is written or merged from a fact
+     that rests on B2 or B3) until that MISSING provenance, or an owner
+     ruling on N31, point 1, is recorded. The same holds for B1, which
+     also needs the difference between the written rule on raw captures
+     and the permission B1 was read under resolved by the owner. The
+     `[B1: OBSERVED]`, `[B2: OBSERVED (12.1)]` and `[B3: OBSERVED
+     (12.1)]` labels record what the lab reports state and do not open
+     or narrow a row on their own while that provenance is MISSING.
   4. That a program decoded a reply is no statement of its layout. A
      codec merges for a field only once 5.1.3 or 5.1.4 states the
      field's position, width and order with an OBSERVED label (ADR
@@ -1591,21 +1601,23 @@ merge, and which waits for what.
   | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
   |---|---|---|---|---|---|
   | 1 | IronAFS's own rules, which read no layout: the caps and limits (5.2) and the absence of versions (5.3); the canonical encoding and the encoder's refusals (5.5, point 1 but for its UUID clause, and point 2); the checks of 5.4, points 1 to 9 and 12, as rules over decoded values; the order of a read and the location cache (5.6, points 1 and 3); the evaluator and the rights report with an empty table of known bits (5.7, but for points 1, 2 and 5 and the letters point 4 needs, which row 9 holds); section 6, A2 to A7; the error set (section 7, but for its `Aborted` row) | decisions and `[OWN]` points | open | none | — |
-  | 2 | Framing of a request: a procedure number, then XDR arguments; the two services and their ports (5.1.1, points 1 and 5) | B2, B3; [rx.md](rx.md), 12.1, SA18 for the two service ids from a stock client | open | none. The framing of a reply (5.1.1, point 2) waits with row 6, and how a failure arrives (5.1.1, point 3) with row 10 | — |
-  | 3 | The numbers 132, 65537, 527 and 533 (their rows of 5.1.2) | B2, B3 | open | none | — |
+  | 2 | Framing of a request: a procedure number, then XDR arguments; the two services and their ports (5.1.1, points 1 and 5) | B2, B3; [rx.md](rx.md), 12.1, SA18 for the two service ids from a stock client | waits | While B2 and B3's provenance is MISSING (condition 3), no request framing is coded from them; once condition 3 is met, a class S revision opens this row. The framing of a reply (5.1.1, point 2) waits with row 6, and how a failure arrives (5.1.1, point 3) with row 10 | Condition 3 for B2 and B3 |
+  | 3 | The numbers 132, 65537, 527 and 533 (their rows of 5.1.2) | B2, B3 | waits | While B2 and B3's provenance is MISSING (condition 3), none of these four numbers is coded; once condition 3 is met, a class S revision opens this row | Condition 3 for B2 and B3 (or Q2 allowlisting the registry) |
   | 4 | The numbers 526, 155, 65536, 130 and 149, and everything of those five procedures (their rows of 5.1.2; 5.1.4, points 2, 5 and 7, and point 6 for `fs.fetch_data`; 5.4, points 10 and 14; section 6, A10) | none: the registry alone, a lead (Q2) | waits | None of the five is sent. A lookup by id fails with `not supported`. A listing asks for each file's status with `fs.fetch_status`, F3's base case. Where a server refuses the 64-bit fetch there is no fallback and the read fails. A statistics answer fails with the generic failure (Q11). | A stock client's capture of each: a lookup by volume id, the listing of a directory of many entries, the quota command, and a 32-bit fetch if a supported release still sends one (Q3, Q5, Q9) |
-  | 5 | The layouts this specification states with an observation: a server address as one word, most significant octet first; a volume name as a length and then its bytes; a `fs.fetch_data64` reply as a zero word, a count, that many data bytes and further bytes; a file id as three 32-bit words with the volume id first (5.1.1, point 4; 5.1.3, points 1 and 7; the arguments of 5.1.4, points 1 and 4) | B2, B3 | narrowed | A volume name whose length is not a multiple of four is refused before sending (`NameInvalid`): only an 8-byte name was sent, so padding is not shown. A fetch reply whose first word is not zero, or whose count is not a multiple of four, is `ReplyInvalid`: the length's width and the data's padding are MISSING (Q3). No file id is encoded or decoded: which of its last two words is the vnode and which the uniquifier rests on a lead alone, and N38, point 2's three types cannot be put on the wire without that order. So no request that carries a file id is sent. | For the file id: a status or fetch of a file whose vnode and uniquifier are known and differ, and ids of 2³¹ and above (Q6). For padding: fetches of files of 1, 2 and 3 bytes more than a multiple of four, and a lookup of a volume whose name is not a multiple of four long (Q3) |
+  | 5 | The layouts this specification states with an observation: a server address as one word, most significant octet first; a volume name as a length and then its bytes; a `fs.fetch_data64` reply as a zero word, a count, that many data bytes and further bytes; a file id as three 32-bit words with the volume id first (5.1.1, point 4; 5.1.3, points 1 and 7; the arguments of 5.1.4, points 1 and 4) | B2, B3 | waits | While B2 and B3's provenance is MISSING (condition 3), none of these layouts is encoded or decoded, and no request that uses them is sent. Once condition 3 is met, a class S revision narrows this row under these refusals: a volume name whose length is not a multiple of four is refused before sending (`NameInvalid`: only an 8-byte name was sent, so padding is not shown); a fetch reply whose first word is not zero, or whose count is not a multiple of four, is `ReplyInvalid` (the length's width and the data's padding are MISSING, Q3); and no file id is encoded or decoded (which of its last two words is the vnode and which the uniquifier rests on a lead alone, and N38, point 2's three types cannot be put on the wire without that order, so no request that carries a file id is sent). | Condition 3 for B2 and B3 to narrow this row. For the file id: a status or fetch of a file whose vnode and uniquifier are known and differ, and ids of 2³¹ and above (Q6). For padding: fetches of files of 1, 2 and 3 bytes more than a multiple of four, and a lookup of a volume whose name is not a multiple of four long (Q3) |
   | 6 | The layouts this specification does not state: the framing of a reply; the status record, the callback promise, the volume sync record, the VL entry, the arguments and results of `vl.get_addrs`, the offset and length of a fetch request, what follows the data in a fetch reply, and any reserved field (5.1.1, point 2; 5.1.3, points 2 to 4, and point 5 but for the meaning of its flags; the results of 5.1.4, points 1 and 4; 5.1.4, point 3, and point 6 for `fs.fetch_data64`; 5.5, point 3; section 6, A1 and A8) | B2 and B3 show that one layout was accepted and decoded for one file, one directory and one volume. No record states the positions. | waits | No decoder for a reply that carries one of these merges, which is every reply of 5.1.2. No request whose arguments carry one is sent. | First, without a new run: the two agreeing readings of the stock client's recorded lookup, status and fetch calls, written into 12.1 and into 5.1.3 and 5.1.4 with their fixtures. Then stage C for what those recordings do not hold, as listed below |
   | 7 | The meaning of each site flag, and so which site holds which version in which release state (the flags of 5.1.3, point 5; 5.4, point 11) | B1 and B3 for presence only | waits | As 5.4, point 11 says: no site qualifies, and a lookup that reaches site selection fails with `offline`. | One site's version or release state changed at a time, with the VL entries compared (Q8) |
   | 8 | The UUID: its eleven words and the form of its octets in a request and in a reply (5.1.3, point 6; 5.4, point 13; the UUID clause of 5.5, point 1; section 6, A11) | B1 for the two directions; B3 for one answered request. The eleven-word layout is V4's alone, a lead, and no record shows an octet of 128 or more | waits | No UUID is encoded or decoded. `vl.get_addrs` is not sent, and a site that names its server by identity is unusable and counted (5.4, point 11). | A reduced fixture, with its provenance, of a `vl.get_addrs` request and reply for a server whose UUID has octets of 128 and more, which states the layout in 5.1.3, point 6; then Q8's paired requests |
   | 9 | The bit and the meaning of each rights letter, and the mode rule (5.7, points 1, 2 and 5, and the letters point 4 needs) | none: V6 and V8, leads | waits | As 5.7, point 2 says: the table of known bits is empty, every mask operation is undecided, and the server decides on a fresh call. | One ACL right at a time, then each mode bit, as one user, on a file, a directory and a link (Q7) |
   | 10 | Abort codes, how a failure arrives, the variant memo and the choice of a fallback on an abort (5.1.1, point 3; 5.9; 5.6, point 2; 5.8, F1 to F3 and V1; section 6, A9; section 7's `Aborted` row) | none: the registry alone | waits | Rx reports no `Aborted` while rx.md's row 3 waits: a refused call ends as `Timeout`. Once Rx does report one, and for as long as this row waits, every `Aborted` outcome is classified as 5.9's row R23, whatever its code: the generic failure, counted, with no memo, no fallback and no retry. | The refused reads of rx.md's row 3 give the codes for a missing volume, a missing file and a refused permission. #236's crafted request gives the answer to an unknown procedure (Q10) |
 
-  So today the open code is the rules of row 1, the request framing
-  of rows 2 and 3, and the arguments of `vl.get_entry_by_name` for a
-  name that row 5 allows. Every reply decoder waits on row 6, whose
-  first step needs no lab run, and every request that carries a file
-  id waits on row 5. None of it merges before condition 6 is met.
+  Today only row 1 is open; rows 2, 3 and 5 wait under condition 3
+  until B2 and B3's MISSING provenance (or an owner ruling on ADR 0004,
+  N31, point 1) is recorded, at which point a class S revision may open
+  rows 2 and 3 and narrow row 5 for a `vl.get_entry_by_name` argument
+  that row 5 allows. Every reply decoder waits on row 6, whose first
+  step needs no lab run, and every request that carries a file id waits
+  on row 5. None of it merges before conditions 2, 3, 5 and 6 are met.
 
   **What stage C still owes.** Derive each remaining layout from raw
   bytes of the capture matrix's baseline (#51), varying one input at
