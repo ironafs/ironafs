@@ -1483,12 +1483,12 @@ fn wholly_approved_fdpass_supplies_no_selection_or_qualified_probe() {
         &mut output,
     )
     .unwrap_err();
-    let crate::Error::Rules { check, violations } = error else {
-        panic!("expected an empty selection refusal");
+    let crate::Error::Unverified { check, reasons } = error else {
+        panic!("expected that an empty selection proves nothing");
     };
     assert_eq!(check, super::CHECK);
     assert_eq!(
-        violations,
+        reasons,
         [format!(
             "no row with a foreign item is implemented on {target}, so this run proves nothing"
         )]
