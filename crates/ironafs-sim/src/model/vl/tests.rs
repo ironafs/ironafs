@@ -6,34 +6,17 @@
 
 use super::VlDb;
 use crate::model::codes::{SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY};
-use crate::model::fixtures::lookup;
+use crate::model::fixtures::{self, FS1, FS2, lookup, site};
 use crate::model::types::{
-    Addr, Answer, Busy, Fid, ProcName, Procedure, Release, Results, ServerUuid, Site, SiteServer,
-    VlEntry, VolumeId, VolumeIds, VolumeKind,
+    Addr, Answer, Busy, Fid, ProcName, Procedure, Results, ServerUuid, VlEntry, VolumeId,
+    VolumeKind,
 };
 
-fn site(last: u8, holds: VolumeKind) -> Site {
-    Site {
-        server: SiteServer::Addr(Addr([10, 0, 0, last])),
-        partition: 0,
-        holds,
-        release: Release::Released,
-    }
-}
-
 fn entry() -> VlEntry {
-    VlEntry {
-        name: b"user.a".to_vec(),
-        ids: VolumeIds {
-            read_write: Some(VolumeId(100)),
-            read_only: Some(VolumeId(101)),
-            backup: None,
-        },
-        sites: vec![
-            site(1, VolumeKind::ReadWrite),
-            site(2, VolumeKind::ReadOnly),
-        ],
-    }
+    fixtures::entry(vec![
+        site(FS1, VolumeKind::ReadWrite),
+        site(FS2, VolumeKind::ReadOnly),
+    ])
 }
 
 fn db() -> VlDb {
@@ -101,12 +84,13 @@ fn get_addrs_resolves_a_known_identity_only() {
 #[test]
 fn a_move_is_seen_by_the_next_lookup() {
     let mut db = db();
-    assert!(db.set_sites(b"user.a", vec![site(7, VolumeKind::ReadWrite)]));
+    let sites = vec![site(Addr([10, 0, 0, 7]), VolumeKind::ReadWrite)];
+    assert!(db.set_sites(b"user.a", sites.clone()));
     assert!(!db.set_sites(b"user.b", Vec::new()));
     let Answer::Result(Results::VlEntry(moved)) = db.serve(&lookup()) else {
         panic!("no entry");
     };
-    assert_eq!(moved.sites, vec![site(7, VolumeKind::ReadWrite)]);
+    assert_eq!(moved.sites, sites);
 }
 
 #[test]
