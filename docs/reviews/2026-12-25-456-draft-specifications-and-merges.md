@@ -15,7 +15,7 @@ Base: `7098942a10568b6e2d29c7bf0ba99f879f8171b1`.
 
 ## Why
 
-- At the base, 23 of the 24 specifications with a status are `draft`, `test-cell.md` being the other. Two attempts to write the rule by which one leaves `draft` failed their reviews and are parked (#456).
+- At the base, 22 of the 23 specifications are `draft`, `test-cell.md` being the other. Two attempts to write the rule by which one leaves `draft` failed their reviews and are parked (#456).
 - So the old rule stopped all code of the platform layers and the contract, also where the specification has a review record and no fact is missing.
 - ADR 0004, C6, asks for a specification before protocol code, and for a reviewed one before the parts it lists. It does not ask that of the FUSE codec or of the contract crate.
 - There is no release. Code on `main` reaches no user.
