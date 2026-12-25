@@ -389,4 +389,3 @@ and 5.1.3, point 1, which now points to row 5 for the values sent.
 them. None of the 18 files was changed.
 
 The completeness pass after the round: the counts of the join, exit 0.
-
