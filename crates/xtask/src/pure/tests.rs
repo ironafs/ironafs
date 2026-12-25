@@ -10,6 +10,7 @@ use super::{
     Violation, closure_violations, config_files, config_words, extern_lines, file_macro_words,
     first_error, library_names, root_alloc, root_cfg_lines, root_no_std, toolchain_targets,
 };
+use crate::Error;
 use crate::metadata::{Member, Package, Workspace};
 use crate::rust_source;
 
@@ -26,8 +27,13 @@ fn toolchain_targets_reads_the_targets_array() {
         toolchain_targets("targets = [\"a\", \"b\"]\n").unwrap(),
         ["a", "b"]
     );
-    assert!(toolchain_targets("[toolchain]\nchannel = \"1\"\n").is_err());
-    assert!(toolchain_targets("targets = []\n").is_err());
+    for bad in ["[toolchain]\nchannel = \"1\"\n", "targets = []\n"] {
+        let result = toolchain_targets(bad);
+        assert!(
+            matches!(result, Err(Error::UnexpectedOutput("rust-toolchain.toml"))),
+            "{bad:?}: {result:?}"
+        );
+    }
 }
 
 #[test]

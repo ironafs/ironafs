@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -389,13 +390,18 @@ fn fake_run_replays_scripted_results_in_order() {
 }
 
 #[test]
-#[should_panic(expected = "unscripted step pull")]
 fn strict_fake_run_refuses_an_unscripted_step() {
     let mut run = FakeRun::strict();
+    let step = Step::new("pull", ["pull"]);
     run.script("pull", ok(b""));
-    let _ = run.run(&Step::new("pull", ["pull"]));
+    assert_eq!(run.run(&step), Ok(ok(b"")));
 
-    let _ = run.run(&Step::new("pull", ["pull"]));
+    let payload = panic::catch_unwind(AssertUnwindSafe(|| run.run(&step)))
+        .expect_err("the unscripted second step succeeded");
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some("unscripted step pull: [\"pull\"]")
+    );
 }
 
 #[test]

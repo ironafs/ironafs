@@ -96,7 +96,11 @@ fn a_missing_family_and_an_address_in_use_are_told_apart_through_the_calls() {
 
 #[test]
 fn a_scoped_address_makes_no_call() {
+    let address: Ipv6Addr = "fe80::1".parse().unwrap();
     let _ = calls();
-    assert!(udp6_socket("fe80::1".parse().unwrap(), 0).is_err());
+    assert!(matches!(
+        udp6_socket(address, 0),
+        Err(Udp6Error::Scoped(refused)) if refused == address
+    ));
     assert_eq!(calls(), []);
 }
