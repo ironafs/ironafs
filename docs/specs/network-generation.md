@@ -1045,11 +1045,13 @@ the measurements required before use (point 8) and the group set (point
    Row 23's `implemented` in `sites.json` means only that the calls
    exist and are checked.
 
-   The driver change must keep the monitor's `spawn` private to
-   `ironafs-net`. Only that crate's own tests may start the monitor
-   until section 13.1 records Q5 and Q7 to Q10 on the merged code for
-   all four kernels in ADR 0004, L37, point 1. The change that makes
-   `spawn` public must show that evidence. Reviewers must verify it.
+   Until section 13.1 records Q5 and Q7 to Q10 on the merged code for
+   all four kernels in ADR 0004, L37, point 1, only tests inside
+   `ironafs-net` may start the monitor. No other code, in any crate,
+   may call its `spawn` or open the socket of row 23 itself. `spawn`
+   stays private to `ironafs-net`. The change that first lets other
+   code do either must show that evidence. No automated check enforces
+   this, so reviewers must.
 
    Q7 determines whether these two constants in `ironafs-netgen` stand.
    - `DUMP_DEADLINE`, 10 seconds, for each link and address dump: from

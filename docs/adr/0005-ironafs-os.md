@@ -3804,7 +3804,10 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
     Q4).
   - **Split proposal.** Class S review of this revision is pending.
     It requires families on the strongest row that wrote neither
-    the decision nor this amendment.
+    the decision nor this amendment. Round 1 read `661c7d8f`, round 2
+    `1e3a03f0`, round 3 `b6795d90`. [The review
+    record](../reviews/2026-12-25-97-monitor-socket.md) states each
+    finding with its severity.
     - **Round 1, Gemini, FAIL (0 blockers, 5 major, 3 minor).**
       1. Fixed. Check the sender before truncation or size.
       2. Accepted. The start rule in 5.8, point 8 addresses premature use.
@@ -3815,17 +3818,23 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
       7. Fixed. Section 13.1 marks unrecorded deliveries unknown.
       8. Fixed. Open proposals hold 0012 and 0013. Number 0014 awaits merge.
     - **Round 1, GLM, FAIL (0 blockers, 2 major, 1 minor).**
-      1. Refuted. Debian 12 headers give `RTMGRP_IPV4_RULE` as 0x80 (group 8). 0x200 selects IPv6 multicast routes.
+      1. Refuted. E96 gives `RTMGRP_IPV4_RULE` as 0x80 (group 8). 0x200 is `RTMGRP_IPV6_MROUTE`.
       2. Fixed. The sweep separates fixture changes from future site tests.
       3. Fixed. The owner note lists test changes and pending reviews.
     - **Round 2, Gemini, FAIL (0 blockers, 2 major, 3 minor).**
       1. Fixed. Dropped the driver-wide restriction that conflicted with C4.
       2. Fixed. The owner note explains each measurement and failure cost.
-      3. Fixed. The start rule needs no list of shipped programs.
+      3. Fixed. Dropped the list of shipped programs with the restriction.
       4. Fixed. Removed the broad rule and its incomplete test cases.
-      5. Fixed. Both ADRs record each finding and its disposition.
+      5. Fixed. The ADRs give each disposition, the record each finding.
     - **Round 2, GLM, PASS (0 blockers, 0 major, 1 minor).** Upheld the mask refutation.
       1. Fixed. Dropped the extra restriction on development use under C4.
+    - **Round 3, Gemini, FAIL (0 blockers, 3 major, 2 minor).**
+      1. Fixed. Point 8 bars every other start, by `spawn` or by the socket itself.
+      2. Fixed. The actors carry the start rule, which CI does not check.
+      3. Fixed. The owner note names the other stops, the lost caches, the idle cost and the unmeasured senders.
+      4. Fixed. The mask refutation cites E96.
+      5. Fixed. The record names the commits, the files and each finding.
   - **Supersession sweep.** Searched the tracked tree for `0005`,
     row and sheet 23, `linux-rtnetlink`, the group set and pending
     clause, `RTNLGRP_NEXTHOP`, the wake and finite wait wording,
@@ -3872,7 +3881,9 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
         that the pending clause still bars it with matching headers.
     - **Actors.** The maintainer's session must pin acceptance and
       verify the later change. Contributors and their agents must use
-      the accepted row and both validators. CI checks the inventory and
-      exclusion of approved-only code. `check-abi` proves implemented
-      rows only.
-      Dependabot has no role.
+      the accepted row and both validators, and start the monitor only
+      in tests until the measurements are in (network generation 5.8,
+      point 8). Reviewers must verify those measurements before any
+      other code starts it. CI checks the inventory and exclusion of
+      approved-only code, not that rule. `check-abi` proves implemented
+      rows only. Dependabot has no role.

@@ -112,27 +112,11 @@ targets stay dormant.
 
 **Split proposal**
 
-- **Round 1, Gemini, FAIL (0 blockers, 5 major, 3 minor).**
-  1. Fixed. Check the sender before truncation or size.
-  2. Accepted. The start rule in 5.8, point 8 addresses premature use.
-  3. Fixed. All four kernels still need measurements on merged code.
-  4. Fixed. The sweep names five files and the cases they preserve.
-  5. Fixed. The owner note covers costs, tests and outstanding work.
-  6. Partly accepted. Documented local disruption. Another sender after `POLLERR` still fails the receive.
-  7. Fixed. Section 13.1 marks unrecorded deliveries unknown.
-  8. Fixed. Open proposals hold 0012 and 0013. Number 0014 awaits merge.
-- **Round 1, GLM, FAIL (0 blockers, 2 major, 1 minor).**
-  1. Refuted. Debian 12 headers give `RTMGRP_IPV4_RULE` as 0x80 (group 8). 0x200 selects IPv6 multicast routes.
-  2. Fixed. The sweep separates fixture changes from future site tests.
-  3. Fixed. The owner note lists test changes and pending reviews.
-- **Round 2, Gemini, FAIL (0 blockers, 2 major, 3 minor).**
-  1. Fixed. Dropped the driver-wide restriction that conflicted with C4.
-  2. Fixed. The owner note explains each measurement and failure cost.
-  3. Fixed. The start rule needs no list of shipped programs.
-  4. Fixed. Removed the broad rule and its incomplete test cases.
-  5. Fixed. Both ADRs record each finding and its disposition.
-- **Round 2, GLM, PASS (0 blockers, 0 major, 1 minor).** Upheld the mask refutation.
-  1. Fixed. Dropped the extra restriction on development use under C4.
+This ADR is reviewed together with the amendment of ADR 0005, row 23.
+Three rounds by two families are listed with every disposition in that
+ADR's Review section, and with every finding in [the review
+record](../reviews/2026-12-25-97-monitor-socket.md). Review of the last
+fixes is MISSING.
 
 - **Sweep.** Searched the tracked files for ADRs 0008 and 0010,
   "appendix", "one site row" and the two target names. ADR 0008's
