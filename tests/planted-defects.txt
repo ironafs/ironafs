@@ -167,21 +167,21 @@ test: name::tests::name_refuses_a_slash_anywhere
 
 guard: a time before 1970 is refused in an attribute reply (atime)
 file: crates/ironafs-fuse/src/reply.rs
-anchor: u64::try_from(attr.atime.seconds).ok()?,
-change: attr.atime.seconds.cast_unsigned(),
+anchor: u64::try_from(attr.atime.seconds()).ok()?,
+change: attr.atime.seconds().cast_unsigned(),
 package: ironafs-fuse
 test: reply::tests::entry_and_attr_refuse_times_before_1970
 
 guard: a time before 1970 is refused in an attribute reply (mtime)
 file: crates/ironafs-fuse/src/reply.rs
-anchor: u64::try_from(attr.mtime.seconds).ok()?,
-change: attr.mtime.seconds.cast_unsigned(),
+anchor: u64::try_from(attr.mtime.seconds()).ok()?,
+change: attr.mtime.seconds().cast_unsigned(),
 package: ironafs-fuse
 test: reply::tests::entry_and_attr_refuse_times_before_1970
 
 guard: a time before 1970 is refused in an attribute reply (ctime)
 file: crates/ironafs-fuse/src/reply.rs
-anchor: u64::try_from(attr.ctime.seconds).ok()?,
-change: attr.ctime.seconds.cast_unsigned(),
+anchor: u64::try_from(attr.ctime.seconds()).ok()?,
+change: attr.ctime.seconds().cast_unsigned(),
 package: ironafs-fuse
 test: reply::tests::entry_and_attr_refuse_times_before_1970

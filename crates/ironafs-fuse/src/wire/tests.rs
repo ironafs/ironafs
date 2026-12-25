@@ -3,7 +3,7 @@
 
 //! Tests for the little-endian reader and writer.
 
-use super::{Reader, put_u16, put_u32, put_u64};
+use super::{Reader, put_i64, put_u16, put_u32, put_u64};
 
 #[test]
 fn reader_reads_little_endian() {
@@ -34,5 +34,7 @@ fn writer_writes_little_endian() {
     put_u16(&mut out, 0x0201);
     put_u32(&mut out, 0x0605_0403);
     put_u64(&mut out, 0x0e0d_0c0b_0a09_0807);
-    assert_eq!(out, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    put_i64(&mut out, -0x0102_0304_0506_0709);
+    assert_eq!(out[..14], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    assert_eq!(out[14..], [0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe]);
 }

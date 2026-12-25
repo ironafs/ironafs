@@ -21,8 +21,14 @@ fn from_unix_keeps_seconds_and_nanos() {
 
 #[test]
 fn from_unix_rejects_a_whole_second_of_nanos() {
-    assert_eq!(WallTime::from_unix(0, 1_000_000_000), None);
-    assert_eq!(WallTime::from_unix(0, u32::MAX), None);
+    for seconds in [i64::MIN, -1, 0, i64::MAX] {
+        let last = wall(seconds, 999_999_999);
+        assert_eq!(last.seconds(), seconds);
+        assert_eq!(last.subsec_nanos(), 999_999_999);
+        assert_eq!(WallTime::from_unix(seconds, 1_000_000_000), None);
+        assert_eq!(WallTime::from_unix(seconds, 1_000_000_001), None);
+        assert_eq!(WallTime::from_unix(seconds, u32::MAX), None);
+    }
 }
 
 #[test]

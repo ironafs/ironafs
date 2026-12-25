@@ -15,6 +15,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+ironafs-time.workspace = true
 ironafs-vfs.workspace = true
 
 [dev-dependencies]

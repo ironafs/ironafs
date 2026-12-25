@@ -128,6 +128,8 @@
 use core::fmt;
 use core::marker::PhantomData;
 
+use ironafs_time::WallTime;
+
 use crate::Errno;
 use crate::init::{
     InitConfig, InitOutcome, InitRefused, InitRequest, MAJOR, Negotiated, negotiate,
@@ -182,32 +184,6 @@ impl Kind {
     }
 }
 
-/// A time: seconds since the epoch, negative before it, and nanoseconds
-/// below one second (5.5, point 8). STATX carries every one; LOOKUP and
-/// GETATTR refuse one before the epoch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Timestamp {
-    seconds: i64,
-    nanos: u32,
-}
-
-impl Timestamp {
-    /// Zero seconds: what an absent time's field holds.
-    const EPOCH: Self = Self {
-        seconds: 0,
-        nanos: 0,
-    };
-
-    /// The time, or `None` if `nanos` is a second or more.
-    #[must_use]
-    pub const fn new(seconds: i64, nanos: u32) -> Option<Self> {
-        if nanos >= 1_000_000_000 {
-            return None;
-        }
-        Some(Self { seconds, nanos })
-    }
-}
-
 /// A node's attributes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attr {
@@ -218,11 +194,11 @@ pub struct Attr {
     /// The size in 512-byte blocks.
     pub blocks: u64,
     /// The last access.
-    pub atime: Timestamp,
+    pub atime: WallTime,
     /// The last change of data.
-    pub mtime: Timestamp,
+    pub mtime: WallTime,
     /// The last change of status.
-    pub ctime: Timestamp,
+    pub ctime: WallTime,
     /// The node's type.
     pub kind: Kind,
     /// The permission bits. Only the low nine and the sticky bit are
@@ -472,9 +448,9 @@ fn encode(
 /// them, or `None` if one is before 1970 (fuse-codec.md 5.5, point 8).
 fn attr_seconds(attr: &Attr) -> Option<[u64; 3]> {
     Some([
-        u64::try_from(attr.atime.seconds).ok()?,
-        u64::try_from(attr.mtime.seconds).ok()?,
-        u64::try_from(attr.ctime.seconds).ok()?,
+        u64::try_from(attr.atime.seconds()).ok()?,
+        u64::try_from(attr.mtime.seconds()).ok()?,
+        u64::try_from(attr.ctime.seconds()).ok()?,
     ])
 }
 
@@ -486,9 +462,9 @@ fn put_attr(out: &mut Vec<u8>, attr: &Attr, [atime, mtime, ctime]: [u64; 3]) {
     put_u64(out, atime);
     put_u64(out, mtime);
     put_u64(out, ctime);
-    put_u32(out, attr.atime.nanos);
-    put_u32(out, attr.mtime.nanos);
-    put_u32(out, attr.ctime.nanos);
+    put_u32(out, attr.atime.subsec_nanos());
+    put_u32(out, attr.mtime.subsec_nanos());
+    put_u32(out, attr.ctime.subsec_nanos());
     put_u32(out, u32::from(attr.mode()));
     put_u32(out, attr.nlink);
     put_u32(out, attr.uid);
@@ -564,7 +540,7 @@ impl ReplyTo<shape::Statx> {
     /// the birth time when there is one (ADR 0004, N47, point 6), with the
     /// timeout zero.
     #[must_use]
-    pub fn statx(self, attr: &Attr, birth: Option<Timestamp>) -> Reply {
+    pub fn statx(self, attr: &Attr, birth: Option<WallTime>) -> Reply {
         let mask = match birth {
             Some(_) => STATX_BASIC_STATS | STATX_BTIME,
             None => STATX_BASIC_STATS,
@@ -587,7 +563,7 @@ impl ReplyTo<shape::Statx> {
             put_u64(out, attr.blocks);
             put_u64(out, 0); // attributes_mask
             put_sx_time(out, attr.atime);
-            put_sx_time(out, birth.unwrap_or(Timestamp::EPOCH));
+            put_sx_time(out, birth.unwrap_or(WallTime::UNIX_EPOCH));
             put_sx_time(out, attr.ctime);
             put_sx_time(out, attr.mtime);
             out.extend_from_slice(&[0; 16]); // rdev and dev: never a device
@@ -598,9 +574,9 @@ impl ReplyTo<shape::Statx> {
 
 /// Appends `struct fuse_sx_time` (16 bytes): signed seconds, nanoseconds
 /// and a reserved word.
-fn put_sx_time(out: &mut Vec<u8>, time: Timestamp) {
-    put_i64(out, time.seconds);
-    put_u32(out, time.nanos);
+fn put_sx_time(out: &mut Vec<u8>, time: WallTime) {
+    put_i64(out, time.seconds());
+    put_u32(out, time.subsec_nanos());
     put_u32(out, 0);
 }
 
