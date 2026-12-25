@@ -502,7 +502,11 @@ encoding is the simulator's specification's.
    - `ironafs-net`, `ironafs-disk` and `ironafs-sim` do not depend on one
      another, in any direction: none declares a dependency of any kind on
      another, development included, and none reaches another through
-     normal or build dependencies [ADR 0004 C4.4: Working].
+     normal or build dependencies [ADR 0004 C4.4: Working];
+   - neither `ironafs-sim` nor `ironafs-test-support` declares a
+     dependency of any kind on `ironafs-clock`, or reaches it through
+     normal or build dependencies, and `ironafs-clock` declares none of
+     any kind on `ironafs-sim` [ADR 0004 C4.4: Working].
 
    What a lint cannot see (an address, or a hashed order reaching a
    decision by arithmetic) is caught at run time by strict replay (5.6,

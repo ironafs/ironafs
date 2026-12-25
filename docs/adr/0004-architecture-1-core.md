@@ -357,12 +357,17 @@ specification fixes (5.2, point 4).
      of them would let a simulated run reach real I/O, or a driver's
      tests reach the simulator other than through a seam. Nothing needs
      one: the conformance bodies reach both sides through
-     `ironafs-test-support` (seams specification, 5.9, point 1).
+     `ironafs-test-support` (seams specification, 5.9, point 1);
+   - `ironafs-clock` stays out of a simulated run: neither `ironafs-sim`
+     nor `ironafs-test-support` declares a dependency of any kind on it,
+     or reaches it through normal or build dependencies, and it declares
+     none of any kind on `ironafs-sim`.
 
    `check-deps` refuses each declaration and graph path these rules
    forbid; for the rules on `ironafs-disk` and `ironafs-sim`, from the
-   checker change that comes with them (#213). What a crate's own source
-   holds, such as `ironafs-rx` knowing nothing of AFS beyond its
+   checker change that comes with them (#213), and for the rule on
+   `ironafs-clock`, from the change that creates it. What a crate's own
+   source holds, such as `ironafs-rx` knowing nothing of AFS beyond its
    dependencies, is kept by review.
 5. The macOS extension is written in Swift, uses codecs generated from the
    IPC definition (C44) and contains no Rust.
