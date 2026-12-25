@@ -144,17 +144,24 @@ declaration. The class S review of `ironafs-disk` holds that (S4).
      `CARGO_PROFILE_` or `CARGO_TARGET_` (on Windows, in any letter case);
    - the toolchain that runs the test: `RUSTUP_TOOLCHAIN`, in which rustup
      passes it on to `cargo nextest run` and `cargo test`, is kept `[O8]`.
-6. Four planted tests give the judgement of point 4 a small package. The
+6. Five planted tests give the judgement of point 4 a small package. The
    first package is in the form of 5.1, and must pass: without that, a
    fault in the package or in how it is built could pass for a refusal.
-   Each of the others is the first with one change to one file. Its control
-   must succeed, and it must be refused for the reason asserted `[O3]`:
+   Each of the others is the first with one change to one file, and must
+   be refused for the reason asserted `[O3]`. The control of each but the
+   last must succeed `[OWN: the last was not among the packages of O3]`:
 
    | File | Change | Reason asserted |
    |---|---|---|
    | `entry.rs` | the guard is missing | the build with `fault` succeeded |
    | `Cargo.toml` | `[profile.release]` sets `debug-assertions = true` | the build with `fault` succeeded |
    | `entry.rs` | another `::core::compile_error!`, under `#[cfg(feature = "fault")]`, stands in the guard's place | it failed otherwise than with the guard's error alone |
+   | `Cargo.toml` | `[features]` sets `default = ["fault"]` | the control failed |
+
+   The other refusals of point 4 are tested on recorded messages, with no
+   build: a control's artifact outside `<host>/release`, a line that is not
+   JSON, and a last record that is missing or does not agree with the exit
+   status.
 
 7. A planted package has no dependency and a `[workspace]` table of its own.
    It has no lock file, so its builds use `--offline` in place of `--locked`
@@ -176,7 +183,8 @@ target directory is `[O12]`. It refuses:
 
 1. a manifest whose library is not `src/lib.rs`; a missing file of 5.1; any
    other file or directory below `src/gate/`, such as `gate/mod.rs`,
-   `gate/entry/mod.rs` or a further child module; and a link below `src`;
+   `gate/entry/mod.rs` or a further child module; and a link
+   at `src` or below it;
 2. the tokens `feature` and `=` in any file, except in the gate's files in
    these two attributes, each exactly as written here:
 
@@ -199,8 +207,9 @@ target directory is `[O12]`. It refuses:
    not show it]`;
 5. a build script `[OWN: it could set a predicate that no rule here reads]`,
    and a dependency of any kind that Cargo exposes to Rust as `core`, by its
-   package's name, a rename or its library's name: its macro could take the
-   guard's place `[O11; Q3]`;
+   package's name, a rename or its library's name; and the tokens `extern`
+   and `crate` together in any file, which can bind that name too. The
+   macro of such a crate could take the guard's place `[O11; Q3]`;
 6. `#[path]` and the name `include` in any file, so also an import that
    renames the macro. `check-seams` refuses both today, but not in test
    code or in the files that it skips; here its check runs on all of it.

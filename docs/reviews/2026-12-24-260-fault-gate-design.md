@@ -40,10 +40,11 @@ of the first text remains, and wrote the later fixes and this record.
 | 13, after fix round 11 | `c3f6f68ed0d338e09ed92a1262701fedd915a04d` | The first seat, in a new session | PASS 0/0/0 (uncalibrated on IronAFS) |
 | 13 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/0/1; K2 and L1 fixed, K5 in part |
 | 13, whole change and security, in a new session | the same, base `ab44cd8c56b802df59b2e5ef066583a983d2022c` | Third family, `glm:glm-5.3`, max | PASS 0/0/3 (uncalibrated on IronAFS) |
+| 14, whole change and security, in a new session | `71b964270a38ad2f9d96459ec62901674e37dbcc`, base `ab44cd8c56b802df59b2e5ef066583a983d2022c` | The first seat | FAIL 0/1/2 (uncalibrated on IronAFS) |
 
 The pin is calibrated for the design review of a class S change
 ([workflow](../workflow.md) §2, "Model routing"), and not for the
-verification of fixes, rounds 2 to 13. The seat read the repository and ran
+verification of fixes, rounds 2 to 14. The seat read the repository and ran
 no build. Its lane reports no quota headroom.
 
 ## Round 1
@@ -255,6 +256,22 @@ repeat O1 to O14.
 Fix round 12 changes headings and one statement of a version, and no rule.
 So the whole-change read is carried forward to it.
 
+## Round 14
+
+The first seat read the whole change once more in a new session, with no
+build run. All three findings hold.
+
+| Id | Severity | Origin | Kind | Finding | Disposition |
+|---|---|---|---|---|---|
+| N1 | Major | Pre-existing | Contract | 5.3, point 5, refuses the dependencies that Cargo names `core`, but not a plain `extern crate ... as core` in the source, which O11 shows to do the same. Behind another system's `cfg`, no build on the host shows it | Fixed: point 5 refuses `extern crate` in any file; the self-test plants it, as it plants every refusal |
+| N2 | Minor | Pre-existing | Contract | No planted case shows that a failing control is refused, so a judgement that ignores the control passes every test | Fixed: a fifth planted package, and tests on recorded messages for the other refusals |
+| N3 | Minor | Pre-existing | Correctness | The rule names a link below `src`, not `src` itself as a link | Fixed |
+
+The text of #260 names four planted packages and a link below `src`; it
+follows this page once the owner approves the change of its text.
+
+MISSING: a check of these three fixes.
+
 ## Evidence of the fix rounds
 
 EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain,
@@ -301,19 +318,21 @@ MISSING: what Cargo's messages show when a compiler flag sets the predicate
 5.2, which need code, and any run of O1 to O14 on
 Linux or Windows.
 
-## Convergence note, after round 13
+## Convergence note, after round 14
 
 - **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3, 2, 1, 0,
-  0, 0, and 0 in round 13; it did not read round 12's revision. The second
+  0, 0, 0 in round 13 and 1 in round 14; it did not read round 12's
+  revision. The second
   family: 5, 4, 3, 3, 2, 1, 2, 1, 0. The third family: 0. No confirmed finding of
   correctness or contract is open.
 - **Introduced by the last fix:** M1, a statement of the review's state.
 - **Kinds:** one wording in 5.4. No finding in the gate, the tests or the
-  source rule since round 9.
+  source rule in rounds 10 to 13; round 14 found one gap in the source
+  rule and one in the tests, both older than the last fixes.
 
 ## Permission for the fix rounds
 
-Fix rounds 3 to 12 are past the second ([workflow](../workflow.md) §3, step
+Fix rounds 3 to 13 are past the second ([workflow](../workflow.md) §3, step
 7). The owner, 2026-12-24, for rounds 3 to 6: "All fix rounds so far on the
 client branches are approved, plus one more each for ADR 0013, callbacks,
 outgoing Rx, operations and the fault gate." Then, the same day, for round 7
@@ -323,8 +342,8 @@ day, for round 9: "Fault gate: fix round 9 approved", and for round 10:
 "Approved: fault gate round 10, ...". Round 11 rests on the owner's words of
 2026-12-24 on rounds past the second: "if we need more then 2, you can decide
 if you think a few more rounds might get us there or we need to do something
-else". The controller decided for it, since it is one wording, and for round
-12 for the same reason.
+else". The controller decided for it, since it is one wording, and for rounds
+12 and 13: round 13 closes three gaps with a few words each.
 
 The wording of J2 rests on the owner's standing words of 2026-12-24: "if it's
 wording and other stuff like that, you have my permission to do it".
