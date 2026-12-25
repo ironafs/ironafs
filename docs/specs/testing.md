@@ -807,8 +807,9 @@ Everything in 5.2.1, plus:
      venue, and a new mark cites its issue. The job prints
      removed and newly quarantined names first, then per-crate counts and
      the change against `main`.
-     If the base revision lacks a crate's list, the check cannot detect
-     removals or lifted quarantines for that crate, even if it existed then.
+     The check takes the base revision's lists as complete. It cannot detect
+     that a test which they lack was removed, or its quarantine lifted, be it
+     one test or all tests of a crate without a list.
    - Table rows, corpus entries, simulator cases, seeds, fuzz targets and
      shards are reconciled the same way, by id from each harness's report.
    - Completeness is by identity, never by count (workflow §3b). A test
