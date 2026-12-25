@@ -855,35 +855,35 @@ struct Change {
     wanted: Event,
 }
 
-impl Change {
-    fn new(
-        name: &'static str,
-        sequence: u32,
-        (kind, flags): (u16, u16),
-        fixed: &[u8],
-        attributes: &[(u16, &[u8])],
-        wanted: Event,
-    ) -> Self {
-        let mut body = fixed.to_vec();
-        for (tag, value) in attributes {
-            body.extend(u16::try_from(4 + value.len()).unwrap().to_ne_bytes());
-            body.extend(tag.to_ne_bytes());
-            body.extend(*value);
-        }
-        // Every value here is a multiple of four bytes: nothing is padded.
-        let length = u32::try_from(HEADER + body.len()).unwrap();
-        let mut request = length.to_ne_bytes().to_vec();
-        request.extend(kind.to_ne_bytes());
-        request.extend(flags.to_ne_bytes());
-        request.extend(sequence.to_ne_bytes());
-        request.extend(0_u32.to_ne_bytes());
-        request.extend(body);
-        Self {
-            name,
-            sequence,
-            request,
-            wanted,
-        }
+/// The change `name`: its request is one message of `kind` and `flags`, the
+/// fixed part, then the attributes.
+fn change(
+    name: &'static str,
+    sequence: u32,
+    (kind, flags): (u16, u16),
+    fixed: &[u8],
+    attributes: &[(u16, &[u8])],
+    wanted: Event,
+) -> Change {
+    let mut body = fixed.to_vec();
+    for (tag, value) in attributes {
+        body.extend(u16::try_from(4 + value.len()).unwrap().to_ne_bytes());
+        body.extend(tag.to_ne_bytes());
+        body.extend(*value);
+    }
+    // Every value here is a multiple of four bytes: nothing is padded.
+    let length = u32::try_from(HEADER + body.len()).unwrap();
+    let mut request = length.to_ne_bytes().to_vec();
+    request.extend(kind.to_ne_bytes());
+    request.extend(flags.to_ne_bytes());
+    request.extend(sequence.to_ne_bytes());
+    request.extend(0_u32.to_ne_bytes());
+    request.extend(body);
+    Change {
+        name,
+        sequence,
+        request,
+        wanted,
     }
 }
 
@@ -905,7 +905,7 @@ fn q10_changes() -> [Change; 4] {
     let rule = [AF_INET, 0, 24, 0, 100, 0, 0, 1, 0, 0, 0, 0];
     let destination = object(RTM_NEWROUTE, AF_INET6, "2001:db8:2::", 64);
     [
-        Change::new(
+        change(
             "links",
             0x5100_0001,
             (RTM_NEWLINK, CHANGE),
@@ -913,7 +913,7 @@ fn q10_changes() -> [Change; 4] {
             &[(IFLA_MTU, &1500_u32.to_ne_bytes())],
             link_mtu(1500),
         ),
-        Change::new(
+        change(
             "addresses",
             0x5100_0002,
             (RTM_NEWADDR, CREATE),
@@ -921,7 +921,7 @@ fn q10_changes() -> [Change; 4] {
             &[(IFA_LOCAL, &[192, 0, 2, 1]), (IFA_ADDRESS, &[192, 0, 2, 1])],
             object(RTM_NEWADDR, AF_INET, "192.0.2.1", 24),
         ),
-        Change::new(
+        change(
             "routes",
             0x5100_0003,
             (RTM_NEWROUTE, CREATE),
@@ -929,7 +929,7 @@ fn q10_changes() -> [Change; 4] {
             &[(RTA_DST, &destination.address), (RTA_OIF, &index)],
             object(RTM_NEWROUTE, AF_INET6, "2001:db8:2::", 64),
         ),
-        Change::new(
+        change(
             "rules",
             0x5100_0004,
             (RTM_NEWRULE, CREATE),
