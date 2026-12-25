@@ -659,8 +659,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
    records. Any other event may be cut or refused at a cap near the
    least qualified one: at 378 octets with the largest syslog header, a
    direct `server.unreachable` (385 octets) and a direct
-   `server.reachable` (381) are refused, while the ordinary ones (376 and
-   372) fit; the largest `volume.offline` (a direct write revealing
+   `server.reachable` (381) are refused, as is
+   `config.unknown_policy_delivery` at its maximum values (422 ordinary,
+   431 direct), while the ordinary `server.*` events (376 and 372) fit;
+   the largest `volume.offline` (a direct write revealing
    identifiers, volume 2^64 - 1, more than 256 bytes of server text: 394
    octets whole) is cut to 344, its derived value left out. At 275
    octets with the usual syslog header, the direct `server.unreachable`
@@ -808,8 +810,10 @@ truncated output is marked; which fields are written follows from the
 fields the generator set, the data classes and the policy, not from
 another encoding; a cap is refused only when it is below the qualifying
 size; and a refusal by either encoder at a qualified cap has a
-replacement, delivered as the event was, that the same encoder accepts.
-The generator follows 5.1, points 4 and 10.
+replacement, delivered as the event was, that the same encoder accepts
+(for journald with the application name `ironafsd`, only
+`config.unknown_policy_delivery` is refused at a qualified cap). The
+generator follows 5.1, points 4 and 10.
 
 ### 10.3 Reject corpus
 

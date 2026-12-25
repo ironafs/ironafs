@@ -254,6 +254,11 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                     }
                     Err(EncodeError::OverSizeLimit { stream, id }) => {
                         assert_eq!((stream, id), (event.def().stream(), event.def().id()));
+                        assert_eq!(
+                            (stream, id),
+                            (Stream::Diagnostic, 300),
+                            "a qualified cap refused another event"
+                        );
                         // The replacement goes through the same encoder.
                         let dropped = match stream {
                             Stream::Diagnostic => Dropped::Diagnostic { id },

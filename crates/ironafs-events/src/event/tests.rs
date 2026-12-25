@@ -565,4 +565,22 @@ fn unknown_policy_delivery_enforces_role_and_bounds() {
             field: "omitted"
         })
     );
+    let missing_overflow = Event::builder(def, Role::Daemon)
+        .unwrap()
+        .with("result", "valid")
+        .unwrap()
+        .with("total", 0_u64)
+        .unwrap()
+        .with("named", 0_u64)
+        .unwrap()
+        .with("omitted", 0_u64)
+        .unwrap()
+        .build();
+    assert_eq!(
+        missing_overflow.err(),
+        Some(EventError::MissingField {
+            event: "config.unknown_policy_delivery",
+            field: "overflow"
+        })
+    );
 }

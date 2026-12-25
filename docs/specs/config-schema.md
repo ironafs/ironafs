@@ -1081,9 +1081,9 @@ decision. Parts (d) to (f) define their own mechanisms.
      `afs status`, `afs config show`, `afs support-bundle` or any
      dedicated query. Ordinary (non-administrator) callers receive
      neither the entries nor the counts (and any direct query is refused
-     as unauthorised), filtered before export and before redaction so a
-     non-administrator learns neither whether policy files exist nor
-     what paths they contain. User support bundles exclude this report;
+     as unauthorised), filtered before export and before redaction so
+     this report tells a non-administrator nothing: not its entries, its
+     counts or that it exists. User support bundles exclude this report;
      authorised administrator support bundles include it without ignored
      values.
    - **Aggregation, ordering, overflow and escaping:** for the report
@@ -1123,8 +1123,8 @@ decision. Parts (d) to (f) define their own mechanisms.
      | Absence, unmanaged history | `unmanaged-absent` | 0 | 0 | 0 | `false` | empty (0 entries) |
      | Absence, managed or inconsistent history | `unreadable-degraded` or `unreadable-failed` | 0 | 0 | 0 | `false` | empty (0 entries) |
      | Zero occurrences (valid policy or unmanaged directive) | `valid` or `unmanaged-directive` | 0 | 0 | 0 | `false` | empty (0 entries) |
-     | 64 occurrences across 1 to 64 parsed files (including repeated paths in separate files) | `valid` | 64 | 64 | 0 | `false` | all 64 ordered, escaped entries with source, position and kind |
-     | 65 occurrences across 1 to 64 parsed files (per-file excess or displaced by the global 64-entry cap) | `valid` | 65 | 64 | 1 | `false` | first 64 ordered entries; the 65th counted once in `omitted` |
+     | 64 occurrences across 1 to 64 parsed files (including repeated paths in separate files) | `valid`, or `unmanaged-directive` when the directive is delivered with only ignored paths beside it (5.2.8, point 3) | 64 | 64 | 0 | `false` | all 64 ordered, escaped entries with source, position and kind |
+     | 65 occurrences across 1 to 64 parsed files (per-file excess or displaced by the global 64-entry cap) | `valid`, or `unmanaged-directive` when the directive is delivered with only ignored paths beside it (5.2.8, point 3) | 65 | 64 | 1 | `false` | first 64 ordered entries; the 65th counted once in `omitted` |
      | Refusal, failed parse or byte-less outcomes only | `incompatible` or `unreadable-degraded` / `unreadable-failed` | 0 | 0 | 0 | `false` | empty (failed parses and byte-less sources contribute nothing) |
      | Refusal with 64 occurrences in parsed files (before/after schema failure, or with untrusted/unreadable sibling, conflict or bad envelope) | `incompatible` or `unreadable-degraded` / `unreadable-failed` | 64 | 64 | 0 | `false` | all 64 ordered, escaped entries from parsed files in the bounded prefix |
      | Refusal with 65 occurrences in parsed files | `incompatible` or `unreadable-degraded` / `unreadable-failed` | 65 | 64 | 1 | `false` | first 64 ordered entries; the 65th counted once in `omitted` |
@@ -1511,12 +1511,13 @@ in `crates/ironafs-config/tests/it/`.
 13. **Diagnostics.** Exercise every row of 5.9, point 3's delivery
     table: absence under unmanaged and managed/inconsistent history,
     zero occurrences (valid and unmanaged directive), 64 occurrences and
-    65 occurrences, each across valid deliveries, refusals and
-    overflows. Assert exactly one `config.unknown_policy_delivery`
-    summary event per delivery (never zero and never per-key), with the
-    exact `result`, `total`, `named`, `omitted` and `overflow` fields
-    and with no paths, source identities, positions or ignored values in
-    the event. With absence assert `total = 0`, `named = 0`,
+    65 occurrences, each across valid deliveries, the unmanaged
+    directive with only ignored paths beside it (5.2.8, point 3),
+    refusals and overflows. Assert exactly one
+    `config.unknown_policy_delivery` summary event per delivery (never
+    zero and never per-key), with the exact `result`, `total`, `named`,
+    `omitted` and `overflow` fields and with no paths, source
+    identities, positions or ignored values in the event. With absence assert `total = 0`, `named = 0`,
     `omitted = 0` and `overflow = false`. Contrast listing overflow
     (`TooMany`, no reads: `total = 0`, `named = 0`, `omitted = 0`,
     `overflow = true`) and a supplied list of `config.sources_max + 1`
