@@ -8,7 +8,6 @@
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use super::record::Plant;
@@ -324,19 +323,17 @@ fn exit_status(root: &Path, case: &Exit) -> Result<(), Error> {
         fs::remove_file(&record).map_err(Error::path_io("remove fixture record", &record))?;
     }
     let mut command = xtask_command(root, &["plant"])?;
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(other) = case.nextest {
         // Cargo takes an alias before an installed subcommand.
         command.env("CARGO_ALIAS_NEXTEST", other);
     }
-    let mut child = command.spawn().map_err(Error::io("run xtask plant"))?;
     if !case.read {
-        // With its reader gone, a write to the pipe fails.
-        drop(child.stdout.take());
+        // With its reader gone before the command starts, every write fails.
+        let (reader, writer) = std::io::pipe().map_err(Error::io("make a pipe"))?;
+        drop(reader);
+        command.stdout(writer);
     }
-    let output = child
-        .wait_with_output()
-        .map_err(Error::io("run xtask plant"))?;
+    let output = command.output().map_err(Error::io("run xtask plant"))?;
     expect_exit(CHECK, case.name, &output, case.status, case.says)
 }
 
