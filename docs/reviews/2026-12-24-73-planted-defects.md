@@ -62,7 +62,7 @@ The comments also state these:
 
 Limits stated here only:
 
-- If the probe comes to write a plant or the original text and the copied file cannot be written, as when it is read-only, it stops with an error that names the file.
+- If the probe comes to write a plant or the original text and the copied file cannot be written, as when it is read-only, it stops with an error. The error names the file, unless the run of the tests failed too: then that error is shown, and not the one of the restoration.
 - nextest still reads the user's own configuration file, which its help describes as preferences such as display settings. nextest 0.9.143 has an option that turns it off, but that could not be shown for the version CI pins. Codex looked for a setting that turns a verdict wrong and found none.
 
 ## Left open for the maintainer
@@ -154,8 +154,9 @@ Every verdict here is uncalibrated on IronAFS: no calibration covers the Codex p
 | 21, whole-change read | 2026-12-24 | Codex | `6d9e73f1` | FAIL 1/5/2; uncalibrated on IronAFS |
 | 22, fix round 18 and the join verified | 2026-12-24 | Codex | `b7d01001` | FAIL 0/1/3; uncalibrated on IronAFS |
 | 23, fix round 19 and 44 verdict lines verified | 2026-12-25 | Codex | `7bc9d760` | FAIL 0/2/7; uncalibrated on IronAFS |
+| 24, fix round 20 and four verdict lines verified | 2026-12-25 | Codex | `c84ba742` | FAIL 0/4/4; uncalibrated on IronAFS |
 
-MISSING: the verification of fix round 20.
+MISSING: the whole-change read of the last head.
 
 The seats of the consistency pass are in its section.
 
@@ -339,13 +340,26 @@ While fixing point 12 the author found two more errors that hid another one, and
 
   EXECUTED: the checks at `f3efa118` under "Evidence". `cargo xtask reuse-report --worktree HEAD` listed no added or changed definition, only the file itself.
 
+  The two majors of round 23 came from one seat alone. The workflow sends such a tail to the judgement seat. None was asked: the maintainer's session found both right, the texts were changed as the seat asked, and round 24 found both fixed. Nothing depends on the disputed text any more, so the judgement is recorded as moot.
+
+  Round 24 verified this round.
+- **Fix round 21**, this record and the text of the pull request only: the findings of round 24. Codex found twelve of its thirteen earlier points fixed, one fixed in part, and the four verdict lines right. It found no fault in the code. Its eight points, each checked first:
+  1. **Major; pre-existing; contract (this record): the permission for fix rounds 19 and 20.** Right: the owner's words name no change, and the record did not say so. Fixed below, with the number of introduced findings.
+  2. **Major; introduced by fix round 20; contract (this record): no judgement on the two majors of round 23.** Fixed: see the end of fix round 20.
+  3. **Major; pre-existing; contract: no whole-change read after the join.** Right. The read is recorded under "Whole-change read".
+  4. **Major; introduced by the join; contract: 116 verdict lines were not checked against the final report.** Right. The check is recorded under "Consistency pass".
+  5. **Minor; introduced by fix round 20; correctness (this record): the error of a failed restoration can be hidden.** Fixed under "Limits".
+  6. **Minor; introduced by fix round 20; other (this record): four findings on verdict lines without origin and kind, and a session without its verdict.** Fixed in the section on the consistency pass.
+  7. **Minor; introduced by fix round 20; other (this record): the order of the commits.** Fixed.
+  8. **Minor; pre-existing; other (text of the pull request): two entries without a date.** Fixed: each entry has one.
+
 In fix rounds 6 to 11 the new tests were run on code with their guard broken. Each of these rounds also ran `clippy` on three systems, the self-test and all 19 plants; 19 were caught each time.
 
 The owner allowed fix rounds past the second on 2026-12-24: "you can run fixes more then twice, you can do it as many times as you think it's needed, or if you think there is a better way, you can also do that". The maintainer's session read these words as covering this change. Fix rounds 3 to 11, and `566c035a`, rest on them. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 124 is the pull request of the earlier draft of this change.
 
-Fix round 12 rests on the owner's standing permission for small fix rounds, of 2026-12-24: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...". Fix rounds 13 and 14 rest on the same words. For the later ones the owner said on the same day: "482: fix rounds 15 and 16 approved, plus one more if small." Fix round 17 is that one. For fix round 18 the owner said on the same day: "482: closing fix round approved." Fix rounds 19 and 20 rest on other words of that day, on rounds past the second: "if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else". The maintainer's session decided for both, because only wording was left.
+Fix round 12 rests on the owner's standing permission for small fix rounds, of 2026-12-24: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...". Fix rounds 13 and 14 rest on the same words. For the later ones the owner said on the same day: "482: fix rounds 15 and 16 approved, plus one more if small." Fix round 17 is that one. For fix round 18 the owner said on the same day: "482: closing fix round approved." Fix rounds 19 and 20 rest on other words of that day, on rounds past the second: "if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else". These words name no change. The maintainer's session read them as covering this one, decided on both rounds itself, and put no request for them to the owner. Before fix round 19 the last two reads by Codex had given 1/5/2 and 0/1/3, before fix round 20 it was 0/2/7, and every open point was about text. Fix round 21 rests on the same words: 0/4/4, all about this record and the text of the pull request.
 
-**Convergence note.** There were twenty-three review rounds and twenty fix rounds, and one commit from the consistency pass. The workflow expects two fix rounds. These things made them so many:
+**Convergence note.** There were twenty-four review rounds and twenty-one fix rounds before the last whole-change read, and two commits that change only verdict lines, `7bc9d760` and `c84ba742`. The workflow expects two fix rounds. These things made them so many:
 
 - Rounds 1 to 4 dealt with what counts as caught. The first design was wrong there, and the last blocker, about file times, took three attempts.
 - The first whole-change read, round 6, found three majors that the earlier rounds had not, the exit status among them.
@@ -357,7 +371,8 @@ Fix round 12 rests on the owner's standing permission for small fix rounds, of 2
 - Round 19 passed with one minor, about a refutation in fix round 16. Round 20 passed with none.
 - Round 21, the first whole read by Codex after the joins, failed with one blocker and five majors. They are about what the probe trusts: the contributor's settings, the recorded tests and the copy. They were not in the code by mistake of a later round, but for one gap in the self-test. Fix round 18 states them as limits or follow-ups and changes no logic.
 - Round 22 found that text not exact enough: one major and three minors, all in wording. Fix round 19 answers them.
-- Round 23 found two majors and seven minors: four in verdict lines, five in the wording of the comment and this record, and none in the logic. Fix round 20 answers the five.
+- Round 23 found two majors and seven minors: four in verdict lines, five in the wording of the comment and this record, and none in the logic. Fix round 20 answers the five. Of the nine, two came from fix round 19, one from fix round 18, four from the rewriting of the verdict lines, and two were older.
+- Round 24 found four majors and four minors, none in the code: what this record did not show, two checks that were still to be made on the last head, and two dates. Four came from fix round 20, one from the join, and three were older.
 
 Up to round 13, Codex's blockers went 3, 3, 1, 1, and none from round 5 on. Its majors went 4, 3, 1, 0, 0, then 3 in the first whole-change read, then 1, 2, 2, 2, 2 in the second, and none in rounds 12 and 13. Their number did not fall before the cause was removed, but their weight did. Codex's majors of rounds 7 to 11 are about which failing status is shown, which error is named first, missing tests, and settings that the repository does not have. None of those shows a plant wrongly called caught, or a run that passes without verifying.
 
@@ -398,17 +413,19 @@ That was the state before the joins with `main`. Three reads by Neon followed, e
 - **Round 21:** Codex, the same base, head and squash tree. FAIL 1/5/2, the points of fix round 18. It reports that it read all 39 changed files, that all 19 anchors occur once and every replacement changes its source, and that it found all 19 named tests. It ran nothing. It could not check the recorded counts of runs, the earlier refutations or who wrote what.
 - **Round 22** verified fix round 18 and the join, at `b7d01001`, and was no read of the whole. FAIL 0/1/3, the points of fix round 19. It ran nothing.
 - **Round 23** verified fix round 19 and the 44 rewritten verdict lines, at `7bc9d760`, and was no read of the whole. FAIL 0/2/7. It ran nothing, and did not look at the other 116 lines again.
+- **Round 24** verified fix round 20 and the last four verdict lines, at `c84ba742`, and was no read of the whole. FAIL 0/4/4. It ran nothing.
 
 ## Consistency pass
 
 Commit: f3efa118c175651a1e47ec3a37bfe3e632ab5bed
 
-The commit is fix round 20. After it only this record changes. Most lines were written on `82ab4dd8` and `6d9e73f1`, and 44 anew on `6203c308`. Since then only a comment of `plant.rs` and what `main` brought changed, so the definitions are the same. The positions of the definitions in `plant.rs` below are those of the commit above. Between `82ab4dd8` and `6d9e73f1`, five definitions differ, all in `plant/self_test.rs`. The lines of `EXITS` and `OUTSIDE` are still true and stand; those of `Exit`, `exit_status` and `run` were written anew on `6d9e73f1`.
+The commit is fix round 20. After it only this record changes. Most lines were written on `82ab4dd8` and `6d9e73f1`, and 44 anew on `6203c308`. `6203c308` already holds the join with `main`. The only change of source after it is the comment of `plant.rs` in `f3efa118`, so the definitions are the same. The positions of the definitions in `plant.rs` below are those of the commit above. Between `82ab4dd8` and `6d9e73f1`, five definitions differ, all in `plant/self_test.rs`. The lines of `EXITS` and `OUTSIDE` are still true and stand; those of `Exit`, `exit_status` and `run` were written anew on `6d9e73f1`.
 
 - **Writer:** `gemini:gemini-4-neon-high`, through the Antigravity CLI, with the repository. Five new sessions wrote 160 lines at `82ab4dd8` from the code, the diff and the report, and found no reuse or consistency defect: PASS 0/0/0 in each. A sixth wrote the three lines named above. The author copied the lines. In the other 157 the author changed only positions: those of definitions, and line numbers in reasons that name a moved line of `plant/self_test.rs`.
 - **Verifier:** `codex:gpt-6.2-sol` at xhigh, through the codex CLI, read-only, in two sessions of 80 lines each, at `6d9e73f1`. Both gave FAIL (major): 43 lines need a repair, most of them a wrong or thin reason, some another label, one a finding.
-- **Rewritten lines.** `gemini:gemini-4-neon-high` rewrote those 43 lines in one new session, PASS, and also the line of `refusals` in `lib.rs`, which compared a function that `main` no longer has. Codex, at the same pin, checked the 44 at `7bc9d760` in round 23. It confirmed 40 and found four wrong, one major and three minors: `repository_file` leaves out a second reader that the change replaces; `refusals` extends logic that existed in the self-test of `check-length`, so its label is wrong; `run` of `plant/self_test.rs` leaves out two helpers that it uses; and the closure `line` in `plant/tests.rs` is described wrongly for a build that failed.
-- **The four lines** stand below as `gemini:gemini-4-neon-high` wrote them anew in one more session. MISSING: Codex's check of them.
+- **Rewritten lines.** `gemini:gemini-4-neon-high` rewrote those 43 lines in one new session, PASS 0/0/0, uncalibrated on IronAFS, and also the line of `refusals` in `lib.rs`, which compared a function that `main` no longer has. Codex, at the same pin, checked the 44 at `7bc9d760` in round 23. It confirmed 40 and found four wrong, one major and three minors, all introduced by the rewriting, kind other (a verdict line), and all fixed: `repository_file` leaves out a second reader that the change replaces; `refusals` extends logic that existed in the self-test of `check-length`, so its label is wrong; `run` of `plant/self_test.rs` leaves out two helpers that it uses; and the closure `line` in `plant/tests.rs` is described wrongly for a build that failed.
+- **The four lines** stand below as `gemini:gemini-4-neon-high` wrote them anew at `a1da89ed` in one more session, at the same pin: PASS 0/0/0, uncalibrated on IronAFS. A session before it was given an old copy of the code, wrote no line and does not count. Codex checked the four at `c84ba742` in round 24 and found them right.
+- MISSING: the check of the other 116 lines against the last report and code.
 - **What the list replaces.** Codex wrote most of the first list, Neon checked it, and the author wrote 18 lines of it. None of those lines stands. Four sessions of Neon wrote a second list at `d3569f80`, and each gave FAIL: 0/2/1, 1/0/0, 0/0/1 and 0/1/0. Their findings are in fix round 16, which changed the code, so that list was not used.
 - **Report:** `cargo xtask reuse-report ab44cd8c..f3efa118`, floor 40, cap 5: 135 added and 25 changed definitions. 51 have no candidate. The highest score is 120, for functions named `run`.
 - **Cut by the cap:** 128 for `impl(fmt,::,Display,for,UsageError) fmt`, `impl(fmt,::,Display,for,Plant) fmt`; 94 for `run`; 91 for `run`; 86 for `run`; 73 for `run`; 70 for `run`; 66 for `run`, `run`; 65 for `run`; 62 for `parse`; 57 for `guarded_source`, `rust`; 46 for `probed`; 42 for `repository_file`; 39 for `probe`; 33 for `after_printed`; 27 for `NO_TESTS_RUN`; 23 for `run_at`; 22 for `parse`; 19 for `the_real_adr_s_pending_group_set_refuses_the_same_source`; 18 for `copy_holds_the_working_text_and_leaves_ignored_and_deleted_files_out read`; 14 for `CHECK`, `CHECK`; 11 for `report`; 9 for `Case`; 8 for `names`, `CASES`, `plant`; 7 for `plant`; 6 for `untrusted_main_file_is_refused_beside_a_healthy_directory`; 5 for `plant`, `entry`, `plant`, `impl(Case) plant`; 4 for `edit`, `FILE`, `FILE`; 3 for `command`, `probe_dates_each_written_text_past_every_earlier_build`, `refusal`; 2 for `impl(Ended) failure`, `planted_repository`; 1 for `xtask_command`, `impl(Ended) judge`; none for the rest.
