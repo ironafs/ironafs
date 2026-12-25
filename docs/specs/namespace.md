@@ -648,7 +648,10 @@ MISSING for the target: no admissible document states one.
    published, and no release needs room:
    - node records, presentations, the layer's references and pins, and a
      worker's holds, per account and in all: the node table (5.8, row
-     N1);
+     N1). Pins and a worker's holds are bounded there by their number,
+     since each takes at most a small fixed size: a request on a node that
+     is there must not fail because a layer has filled its account's
+     bytes;
    - caller records, and the entries a request lists for its reply, per
      account and in all: the contract (5.8, rows V1 and V3);
    - cell names the table holds, listed or not (5.6.3, point 5), for the
