@@ -49,7 +49,7 @@ the merge, with the time the new step takes.
 
 ## Consistency pass
 
-Commit: 1e7445fc4aa2d72600bdef2f2469c76eb1e39275
+Commit: 8bcceb6fe75fed90aa2335f2c2a4fd0e71c4bcba
 
 The report cannot match YAML. Compared by hand: the new step in
 `.github/workflows/ci.yml` and in `.github/workflows/ci-main.yml` is the same
