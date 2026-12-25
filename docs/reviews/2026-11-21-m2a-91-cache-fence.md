@@ -374,6 +374,45 @@ prediction covers, and that later checks cover the rest.
 - DeepSeek's questions about the advance tick's atomicity, and about the
   window before a tick, are the callback specification's (#66).
 
+## Fix rounds after the namespace pages changed
+
+The pages the fence follows changed with the namespace work (#80), so the
+parts above that speak of adopting an epoch no longer describe the code. All
+of this was written by `claude-code:claude-opus-5-6`; the reviews were made
+by `gemini:gemini-4-neon-high`, read-only, without running cargo.
+
+- **Fix round 1** (`2f035632`) took the adoption of an epoch away, gave a
+  keepalive a tuple of its own, and rewrote the model from the rule. Of the
+  review's 8 findings 7 were fixed; one is a departure: the five-line clock
+  double exists on both sides of the border between unit and integration
+  tests, where sharing it would need a public interface for tests alone.
+- **The check of that round** at `5393550b`: FAIL 0/1/1. **Fix round 2**
+  answers it. No reviewer has read fix round 2 yet.
+
+| # | Severity | Kind | Finding | Origin | Disposition |
+|---|---|---|---|---|---|
+| 1 | major | contradiction | the incarnation specification had the reply that shows T7 or T8 installed with a changed tuple, which this table never allows | that specification | fixed there: the reply is discarded and the read tried again. No code changes a recorded tuple |
+| 2 | minor | tests | the last counter value, the least context key, and a keepalive's checks could be broken unseen; the model relied on an order the table did not state | the first version and fix round 1 | fixed: three new tests and a longer one, and the order is stated in `table.rs` |
+
+**The specification followed** is volume-incarnation.md, 5.6, point 1, "The
+record rule", at `2f9c47ed` on the namespace branch (#80), which is not merged
+here: this branch's own copy of the pages still has the older text until that
+branch lands. The rule asks two things of the table, both new in this round:
+
+- `remove_volume`: the volume's record, counter and epoch, goes in the step
+  that removes the evidence record;
+- `check_uncached` compares the epoch too: a tuple without one passes only
+  while the context still has none. Before, it ignored the epoch.
+
+The rest of the rule (who makes a record, the order of VL replies, the
+reservation) belongs to the incarnation code, which does not exist yet.
+
+**Planted faults (EXECUTED, macOS).** Each was put in alone and made at least
+one test fail: `values_left` one short; the least context id and the least
+generation at 1; `remove_volume` keeping the record, or clearing its epoch
+alone; `check_uncached` ignoring the epoch; the pause generation loaded before
+the clocks are compared; and a lost resume generation that still matches.
+
 ## Open questions
 
 - Spec amendments, owed in their own pull requests:

@@ -47,19 +47,23 @@
 //!   3), taking this table's lock inside the volume's. A copy, rather than
 //!   an atomic per volume read outside the lock, keeps the six values one
 //!   locked read, inside the table's fixed memory. A volume record evicted
-//!   loses the copy: tuples recorded under it fail.
-//! - **A tuple recorded with no epoch** never passes [`FenceTable::check`],
-//!   and nothing gives a recorded tuple an epoch: whatever observation
-//!   writes one after the call was sent, the reply may be older than what
-//!   that observation saw (C16, point 2; C25, point 3). Such a reply is
-//!   discarded; its own observation's write stands, and the retry, within
-//!   C16, point 2's bound, records it. A caller that holds the evidence
-//!   record while the table has no copy writes the copy back before it
-//!   records a tuple, and saves the refetch.
-//! - **A reply that is never cached** has a check of its own,
-//!   [`FenceTable::check_uncached`], which a change of the local volume epoch
-//!   alone does not fail. The caller, who knows whether the reply is kept,
-//!   chooses between the two.
+//!   loses the copy: tuples recorded under it fail. A caller that holds the
+//!   evidence record while the table has no copy writes the copy back before
+//!   it records a tuple.
+//! - **The volume record goes with the evidence record** (incarnation
+//!   specification, 5.6, point 1, "The record rule"). The step that removes
+//!   an evidence record calls [`FenceTable::remove_volume`]. A record made
+//!   later has another counter value, so every tuple recorded before the
+//!   removal fails from then on, one with no epoch included.
+//! - **A recorded tuple never changes,** also for a reply whose own check
+//!   changed the epoch: the caller writes the new epoch and discards the
+//!   reply, and the next fetch records it.
+//! - **"No epoch" equals only "no epoch".** A call sent while the context
+//!   has no evidence record for the volume records none. Its reply is never
+//!   cached, so [`FenceTable::check`], for a reply that is kept and for every
+//!   serve, never passes it. [`FenceTable::check_uncached`], for a reply that
+//!   is only handed over, passes it while the context still has none. The
+//!   caller, who knows whether the reply is kept, chooses between the two.
 //! - **A keepalive** names no object, so it records and checks only the
 //!   server's three values ([`FenceTable::record_server`],
 //!   [`FenceTable::check_server`]; callback specification, 5.6, points 2 and
@@ -73,7 +77,10 @@
 //!   [`FenceTable::bytes`], at most the budget, whatever its contents. A
 //!   record made in a full table evicts the record with the smallest
 //!   value, of either kind, the one made or raised longest ago `[OWN]`,
-//!   never one the operation itself uses. Eviction is always safe: it only
+//!   never one the operation itself uses. A recording makes the object's
+//!   record before the volume's, and a break raises the records it reaches
+//!   in the order of their contexts' keys, so which goes first is fixed
+//!   `[OWN]`. Eviction is always safe: it only
 //!   makes the tuples recorded under the evicted record fail their fence
 //!   (a revalidation, never a stale serve). The indexes are sorted arrays:
 //!   a lookup is a binary search, and making or evicting a record moves at
@@ -413,6 +420,25 @@ impl<W: ClockWatch> FenceTable<W> {
         self.make(Slot::Volume(key), Some(epoch)).map(|_| ())
     }
 
+    /// Removes `context`'s volume record of `volume` in `cell`, the break
+    /// counter and the epoch's copy both. The incarnation code calls it in
+    /// the step that removes the evidence record, by eviction, reclaim or
+    /// retirement (incarnation specification, 5.6, point 1). Every tuple
+    /// recorded under the record fails from then on. Returns whether there
+    /// was one.
+    pub fn remove_volume(
+        &mut self,
+        context: ContextKey,
+        cell: CellIndex,
+        volume: VolumeId,
+    ) -> bool {
+        let slot = self.find_volume((cell, volume, context));
+        if let Some(slot) = slot {
+            self.evict(slot);
+        }
+        slot.is_some()
+    }
+
     /// The fence check (callback specification, 5.6, point 2), the one
     /// function used where a reply is installed and where an entry is
     /// served. It consults the clock watch and, on a move, raises the
@@ -449,12 +475,12 @@ impl<W: ClockWatch> FenceTable<W> {
         })
     }
 
-    /// Whether the fence holds for a reply that is never cached: the fence
-    /// check, but a change of the local volume epoch alone does not fail it.
-    /// Such a reply (data from an unauthenticated call, or from a volume
-    /// left unrecorded) is handed only to the request that sent it, and its
-    /// context may hold no epoch (callback specification, 5.6, point 3). A
-    /// reply that is kept, and every serve of an entry, takes
+    /// Whether the fence holds for a reply that is never cached: every value
+    /// is compared as [`FenceTable::check`] does, but a tuple recorded with
+    /// no epoch passes while the context still holds none. Such a reply (data
+    /// from an unauthenticated call, or from a volume left unrecorded) is
+    /// handed only to the request that sent it (callback specification, 5.6,
+    /// point 3). A reply that is kept, and every serve of an entry, takes
     /// [`FenceTable::check`].
     #[must_use]
     pub fn check_uncached(
@@ -464,9 +490,13 @@ impl<W: ClockWatch> FenceTable<W> {
         server: Server<'_>,
         recorded: &FenceTuple,
     ) -> bool {
+        let suspicion = self.check(context, file, server, recorded);
+        let current = self
+            .find_volume((file.cell, file.volume, context))
+            .and_then(|slot| self.record_at(slot)?.epoch);
         Suspicion {
-            volume_epoch: false,
-            ..self.check(context, file, server, recorded)
+            volume_epoch: current != recorded.volume_epoch,
+            ..suspicion
         }
         .is_clear()
     }

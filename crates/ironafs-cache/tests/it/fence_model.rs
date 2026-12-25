@@ -23,7 +23,10 @@
 //! context has set or changed its epoch since. A reply passes only if its
 //! context held an epoch then and no observation has changed it, whoever
 //! made the observation, the reply's own included; and it passes if nothing
-//! else changed either.
+//! else changed either. A reply that is only handed over passes also if its
+//! context held no epoch then, and has observed none since. When the
+//! context's evidence record goes, so does the volume's record in the table,
+//! and every reply recorded before it is refused from then on.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -108,6 +111,11 @@ enum Op {
     Check {
         pick: usize,
     },
+    /// The context's evidence record of the volume is evicted.
+    Forget {
+        context: u64,
+        volume: u32,
+    },
     /// The reply of the last keepalive to the server is handled, and the
     /// next one is sent.
     Keepalive {
@@ -115,7 +123,7 @@ enum Op {
     },
 }
 
-const KINDS: usize = 9;
+const KINDS: usize = 10;
 
 impl Op {
     fn index(self) -> usize {
@@ -129,6 +137,7 @@ impl Op {
             Self::SetEpoch { .. } => 6,
             Self::Check { .. } => 7,
             Self::Keepalive { .. } => 8,
+            Self::Forget { .. } => 9,
         }
     }
 }
@@ -180,6 +189,10 @@ fn op(source: &mut Source, domain: Domain) -> Op {
         },
         7 => Op::Keepalive {
             server: source.usize_in(0..=SERVERS - 1),
+        },
+        8 => Op::Forget {
+            context: source.u64_in(1..=domain.contexts),
+            volume: volume(source),
         },
         _ => Op::Check {
             pick: source.usize_in(0..=domain.picks),
@@ -385,15 +398,31 @@ impl World {
                     |ticket| (ticket.context, ticket.volume, ticket.vnode) == (ctx, volume, vnode),
                     |changed| changed.object = true,
                 ),
-                Key::Volume(ctx, volume) => {
-                    self.mark(
-                        |ticket| (ticket.context, ticket.volume) == (ctx, volume),
-                        |changed| changed.volume = true,
-                    );
-                    self.copies.remove(&(ctx, volume));
-                }
+                Key::Volume(ctx, volume) => self.lose_volume(ctx, volume),
             }
         }
+    }
+
+    /// The table no longer has the volume's record.
+    fn lose_volume(&mut self, ctx: u64, volume: u32) {
+        self.mark(
+            |ticket| (ticket.context, ticket.volume) == (ctx, volume),
+            |changed| changed.volume = true,
+        );
+        self.copies.remove(&(ctx, volume));
+    }
+
+    /// The evidence record of `ctx` for `volume` goes, and with it the
+    /// table's record.
+    fn forget(&mut self, ctx: u64, volume: u32) -> Result<(), String> {
+        let (cell, id) = volume_key(volume);
+        let had = self.store.raised.remove(&Key::Volume(ctx, volume));
+        if self.table.remove_volume(context_key(ctx), cell, id) != had.is_some() {
+            return Err(format!("removed a record, or none, for {had:?}"));
+        }
+        self.observed.remove(&(ctx, volume));
+        self.lose_volume(ctx, volume);
+        Ok(())
     }
 
     /// Asserts that the table holds exactly the model's records.
@@ -514,11 +543,12 @@ impl World {
         let uncached = self
             .table
             .check_uncached(key, target, server, &ticket.tuple);
-        if uncached != (ticket.changed == Suspicion::default()) {
+        let unchanged = ticket.changed == Suspicion::default();
+        if uncached != (unchanged && !ticket.observed) {
             return Err(format!("{ticket:?}: the uncached check gave {uncached}"));
         }
         coverage.verdicts[usize::from(!got.is_clear())] += 1;
-        if uncached && !got.is_clear() {
+        if unchanged && !got.is_clear() {
             coverage.epochs[usize::from(ticket.sent_under.is_some())] += 1;
         }
         Ok(())
@@ -603,6 +633,7 @@ impl World {
                 }
             }
             Op::Keepalive { server } => self.keepalive(server, coverage)?,
+            Op::Forget { context, volume } => self.forget(context, volume)?,
         }
         Ok(())
     }
@@ -673,7 +704,7 @@ const DOMAIN: Domain = Domain {
 fn fence_refuses_every_reply_recorded_before_a_change() {
     let mut coverage = Coverage::default();
     Property::new("fence refuses every reply recorded before a change")
-        .cases(512)
+        .cases(16_384)
         .check(
             |source| Case {
                 bytes: 64 * MIN_FENCE_BYTES,
@@ -688,7 +719,7 @@ fn fence_refuses_every_reply_recorded_before_a_change() {
 fn fence_refuses_every_reply_recorded_before_a_change_under_eviction() {
     let mut coverage = Coverage::default();
     Property::new("fence refuses every reply recorded before a change, under eviction")
-        .cases(4_096)
+        .cases(32_768)
         .check(
             |source| Case {
                 bytes: (2 + source.usize_in(0..=3)) * SLOT_BYTES,
@@ -713,7 +744,7 @@ fn fence_matches_its_reference_model_on_every_short_sequence() {
         picks: 2,
     };
     let mut coverage = Coverage::default();
-    Exhaustive::new("fence, every four-operation sequence", 700_000).check(
+    Exhaustive::new("fence, every four-operation sequence", 900_000).check(
         |source| Case {
             bytes: 3 * SLOT_BYTES,
             ops: (0..4).map(|_| op(source, small)).collect(),

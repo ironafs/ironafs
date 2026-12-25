@@ -5,7 +5,7 @@ use alloc::rc::Rc;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use ironafs_vfs::CredentialGeneration;
+use ironafs_vfs::{ContextId, CredentialGeneration};
 
 use super::{FenceError, FenceLimits, FenceTable, MAX_FENCE_BYTES, MIN_FENCE_BYTES, SLOT_BYTES};
 use crate::fence::{
@@ -476,7 +476,7 @@ fn a_copy_written_back_is_recorded_and_fails_no_other_tuple() {
 }
 
 #[test]
-fn a_never_cached_reply_is_fenced_on_every_value_but_the_volume_epoch() {
+fn a_never_cached_reply_is_fenced_on_every_value() {
     let (mut table, moves) = table(ROOMY);
     let target = file(V1, 1);
     let uncached = |table: &mut FenceTable<Watch>, server, recorded| {
@@ -486,11 +486,16 @@ fn a_never_cached_reply_is_fenced_on_every_value_but_the_volume_epoch() {
     let bare = record_bare(&mut table, 1, target);
     assert!(!check(&mut table, 1, target, &bare).is_clear());
     assert!(uncached(&mut table, SERVER, &bare));
-    // An evicted record's last copy may remain, and be replaced.
-    let ticket = record(&mut table, 1, target);
-    write(&mut table, 1, V1, 77);
+    // A first epoch fails it, and so does another one.
+    write(&mut table, 1, V1, 76);
+    assert!(!uncached(&mut table, SERVER, &bare));
+    let ticket = record_bare(&mut table, 1, target);
     assert!(uncached(&mut table, SERVER, &ticket));
-    // Each of the other five values fails it.
+    write(&mut table, 1, V1, 77);
+    assert!(!uncached(&mut table, SERVER, &ticket));
+    // So does each of the other five values.
+    let ticket = record_bare(&mut table, 1, target);
+    assert!(uncached(&mut table, SERVER, &ticket));
     assert!(!uncached(&mut table, ADVANCED, &ticket));
     assert!(!uncached(&mut table, PAUSED_SERVER, &ticket));
     table.break_file(&target);
@@ -501,6 +506,101 @@ fn a_never_cached_reply_is_fenced_on_every_value_but_the_volume_epoch() {
     let ticket = record_bare(&mut table, 1, target);
     moves.set(1);
     assert!(!uncached(&mut table, SERVER, &ticket));
+}
+
+#[test]
+fn a_volume_record_removed_fails_every_tuple_recorded_under_it_for_good() {
+    let (mut table, _) = table(ROOMY);
+    let target = file(V1, 1);
+    let bare = record_bare(&mut table, 1, target);
+    write(&mut table, 1, V1, 10);
+    let ticket = record_bare(&mut table, 1, target);
+    write(&mut table, 2, V1, 20);
+    let others = record_bare(&mut table, 2, target);
+    assert!(table.remove_volume(context(1), CELL, V1));
+    assert!(!table.holds_volume(context(1), CELL, V1));
+    assert!(!table.remove_volume(context(1), CELL, V1));
+    // Now, with a record made again without an epoch, and with the same
+    // epoch written back: neither comes to pass, kept or not.
+    for step in 0..3 {
+        match step {
+            0 => {}
+            1 => assert_eq!(record_bare(&mut table, 1, target).volume_epoch(), None),
+            _ => write(&mut table, 1, V1, 10),
+        }
+        for old in [&bare, &ticket] {
+            assert!(check(&mut table, 1, target, old).volume, "step {step}");
+            assert!(!table.check_uncached(context(1), target, SERVER, old));
+        }
+    }
+    // Another context's record of the volume is its own.
+    assert!(check(&mut table, 2, target, &others).is_clear());
+}
+
+#[test]
+fn the_last_counter_value_is_given_out() {
+    // One record is needed, then an epoch's, then two.
+    for (needed, next) in [(1, u64::MAX), (0, u64::MAX), (2, u64::MAX - 1)] {
+        let (mut table, _) = table(ROOMY);
+        if needed == 1 {
+            record_bare(&mut table, 1, file(V1, 1));
+        }
+        table.next = Some(next);
+        let ticket = if needed == 0 {
+            write(&mut table, 1, V1, 10);
+            None
+        } else {
+            Some(record_bare(&mut table, 1, file(V1, 2)))
+        };
+        assert_eq!(table.next, None);
+        assert!(!table.is_exhausted());
+        if let Some(ticket) = ticket {
+            assert!(table.check_uncached(context(1), file(V1, 2), SERVER, &ticket));
+        }
+        // One value fewer is not enough.
+        let refused = table.record(context(3), file(V2, 1), SERVER);
+        assert_eq!(refused, Err(FenceError::Exhausted));
+    }
+    let (mut table, _) = table(ROOMY);
+    table.next = Some(u64::MAX);
+    let refused = table.record(context(1), file(V1, 1), SERVER);
+    assert_eq!(refused, Err(FenceError::Exhausted));
+}
+
+#[test]
+fn a_break_reaches_the_least_context_key() {
+    let (mut table, _) = table(ROOMY);
+    let least = ContextKey {
+        id: ContextId(0),
+        generation: CredentialGeneration(0),
+    };
+    let record = |table: &mut FenceTable<Watch>| table.record(least, file(V1, 1), SERVER).unwrap();
+    table
+        .set_volume_epoch(least, CELL, V1, VolumeEpoch(10))
+        .unwrap();
+    let ticket = record(&mut table);
+    assert_eq!(table.break_file(&file(V1, 1)), 1);
+    let broken = table.check(least, file(V1, 1), SERVER, &ticket);
+    assert_eq!(broken, only(|s| s.object = true));
+    let ticket = record(&mut table);
+    assert_eq!(table.break_volume(CELL, V1), 1);
+    let broken = table.check(least, file(V1, 1), SERVER, &ticket);
+    assert_eq!(broken, only(|s| s.volume = true));
+}
+
+#[test]
+fn a_keepalive_without_a_resume_generation_or_a_suspect_epoch_fails() {
+    let (mut table, _) = table(ROOMY);
+    let ticket = table.record_server(SERVER).unwrap();
+    let exhausted = Server {
+        suspect_epoch: Stamp::NONE,
+        ..SERVER
+    };
+    assert!(!table.check_server(exhausted, &ticket));
+    assert!(table.check_server(SERVER, &ticket));
+    table.resume = None;
+    assert!(!table.check_server(SERVER, &ticket));
+    assert_eq!(table.record_server(SERVER), Err(FenceError::Exhausted));
 }
 
 #[test]
@@ -670,4 +770,11 @@ fn record_and_check_load_the_pause_generation_after_the_clocks() {
     // And a recording made during a raise records the raised value.
     let raced = table.record(context(1), file(V1, 2), server).unwrap();
     assert_eq!(raced.server.pause, PauseGeneration(2));
+    // The same for a keepalive.
+    let raced = table.record_server(server).unwrap();
+    assert_eq!(raced.pause, PauseGeneration(3));
+    assert!(!table.check_server(server, &raced));
+    armed.set(false);
+    let steady = table.record_server(server).unwrap();
+    assert!(table.check_server(server, &steady));
 }
