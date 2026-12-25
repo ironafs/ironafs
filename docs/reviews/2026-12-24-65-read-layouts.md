@@ -114,20 +114,20 @@ null class, an anonymous caller, IPv4.
 |---|---|---|---|
 | Lookup request: number, length, name, zero fill | 17 calls, 5 names | lengths 8 and 9 | names of 10 and 11 octets |
 | VL entry: name words, site count, identity rows, ids | 17 replies, 4 volumes | names; 1, 2 and 3 sites; two servers; four pairs of ids | a name with a high octet |
-| VL entry: flag bits for the read/write and a read-only site; the entry flag for a read-only version | 15 site rows; 1 volume without a read-only version against 3 with | the site's kind in the lab's listing | one volume before a read-only site is added, after, and after release; a backup version |
-| VL entry: the tables at w209 and w222, bit 0x10, w64, w251 | 17 replies | nothing | the same, and a site on a second partition |
+| VL entry: the flag word's two values for the read/write and a read-only site; the entry flag word's two values | 15 site rows; 1 volume without a read-only version against 3 with | the site's kind in the lab's listing; that volume also had one site and was never released | one volume before a read-only site is added, after, and after release; a backup version |
+| VL entry: the words w209 to w234, the 0x10 in every flag word, w9 to w64, w251 | 17 replies | nothing | the same, and a site on a second partition |
 | `vl.get_addrs` request and reply | 8 calls, 4 identities | the identity; two servers' addresses | a server with two addresses; a sign-extended request |
 | File id as three words | 229 single requests, 23 bulk items | 4 volumes, 39 objects | values of 2³¹ and above (Q6) |
 | Records of 21, 3 and 6 words | 252 copies | bulk calls of 3 and of 20 | — |
 | Status w1 (kind) | 39 objects | 27 files, 7 directories, 5 mount objects | one ordinary symbolic link |
 | Status w3 (length) | 39 objects | 12 lengths | an object past 2³² octets |
-| Status w9 (mode) | 39 objects | 0o600 on 27 files, by the client's listing | each mode bit set in turn (Q7) |
-| Status w4 | 39 objects | 6 directory states | one file rewritten once |
+| Status w9 (mode) | 39 objects | 0o600 on 27 files, by the client's listing; one value for each kind | each mode bit set in turn (Q7) |
+| Status w4 | 39 objects | 5 values over 7 directories | one file rewritten once |
 | Status w0, w2, w5 to w8, w10 to w20 | 252 copies | nothing separates them | a second link, another owner and group, set times, a directory below a root; one ACL right at a time; another caller |
 | Promise and volume record words | 252 copies | read-only against read/write volume; seconds elapsed | #66's and #78's own experiments |
 | Fetch request: offset and length words | 191 calls | 16 offsets; 2 lengths | an offset past 2³² |
 | Fetch reply: zero word, count, octets, 120 octets | 191 calls | 11 counts; digests of 25 files | a count of 4*k* + 1; an object past 2³² |
-| Inline bulk request and reply | 2 calls, 23 items | 3 and 20 items | an item that fails; a list over two volumes; the server's limit (Q5) |
+| Inline bulk request and reply (stated; not sent after fix round 1) | 2 calls, 23 items | 3 and 20 items | an item that fails; a list over two volumes; the server's limit (Q5) |
 | Directory page: sizes, count, tag, heads, `next`, two words, name | 7 pages, 48 entries | 30 names; 3 chains of two | several pages; values of 256 and more |
 | Bucket rule | 30 names | both branches | high octets; a result of 128 |
 | `.` and `..` | 7 pages, 4 roots | nothing below a root | a directory below a root |
@@ -207,4 +207,38 @@ controller's.
 
 ## Seats
 
-None yet.
+| Seat | Agent, served model | Read | Verdict |
+|---|---|---|---|
+| Design, first read | `agy`:`gemini-4-neon-high` | 2cbde2da, with the reduced tables | FAIL: 2 blockers, 7 majors, 3 minors |
+
+The second design seat, the security seat and the verification of fix
+round 1 are open.
+
+## Fix round 1
+
+Each finding was checked at the specification's text and against the
+reduced tables. All twelve hold. Origin: all introduced by this change.
+
+| # | Severity, kind | Finding | Disposition |
+|---|---|---|---|
+| 1 | blocker, missing mechanism | The count of site rows in a VL entry had no bound, so a hostile count could index past the tables | Fixed. 5.4, point 11 bounds the count at 13, the rows the recorded entry has room for, before any row is read; Q1, row 6 refuses a nonzero word in a row at or past the count; 5.2's sites row is the fixed table. Recorded counts: 1, 2 and 3 in 17 replies |
+| 2 | blocker, contract | The inline bulk call was opened although how an item reports a failure is MISSING, so a reply hiding one would pass 5.4, point 10 | Fixed. Q1, row 6 keeps `fs.inline_bulk_status` unsent; the number stays in row 3 and the recorded layout stays stated. 23 items recorded, none failing |
+| 3 | major, missing mechanism | Taking the counted octets out of the XDR opaque dropped its length checks | Fixed. 5.4's first paragraph and section 6, A12: the count is at most the length asked (the existing rule of 5.4, point 9, cited) and the reply is exactly 8 + *n* + 120 bytes, by checked arithmetic, before anything is sliced or sized. 5.2 no longer speaks of padding. 191 of 191 recorded replies had that length |
+| 4 | major, missing mechanism | The UUID in a `vl.get_addrs` reply was not compared with the one asked for | Fixed. 5.4, point 13, by 5.1.3, point 6's comparison. 11 of 11 recorded replies carried the UUID asked for |
+| 5 | major, correctness | "64 or 65 name words" excluded shorter readings; name words were not bounded | Fixed. 5.1.3, point 5 says at most 65 words (w9 to w64 were zero); Q1, row 6 refuses a name word above 127 and a nonzero word after a zero one; 5.2's name row gives 64 bytes in 260 on the wire. The no-NUL and cap rule is 5.4, point 11's own and is not restated |
+| 6 | major, correctness | Thirteen rows, and a table at w222, were stated as layout | Fixed. "Room for at most 13 rows", capacity UNVERIFIED; w209 to w211 and w212 to w234 are listed as seen, with no boundary claimed; `site.partition` fits either |
+| 7 | major, contract | A fetch up to 2³² was allowed while the offset's signedness is MISSING | Fixed, more narrowly than asked: Q1, row 6 sends a fetch only at offset 0 for at most `fs.fetch.chunk_max` bytes (see 8), so the offset word is zero and the length word below 2³¹. Section 7 and 5.5, point 2 follow. A4 is the 32-bit fetch's and is unchanged |
+| 8 | major, missing mechanism | No error named for a refused multi-fetch read; the summary promised objects below 2³²; reads at two offsets could mix versions | Fixed. With no word for a file's data version, row 6 refuses every fetch but one at offset 0, with `RangeNotSupported`; the summary says one fetch of at most `fs.fetch.chunk_max` |
+| 9 | major, correctness | The promise's second word was said to fall within a client's lifetime; the tables show it standing higher again after longer gaps | Fixed in 5.1.3, point 3 and 12.1, L8, with the three pairs of values the finding names, checked in the tables |
+| 10 | minor, correctness | The mode word was tied to w9 without saying that only one value for each kind was seen | Fixed in 5.1.3, point 2 and 12.2 |
+| 11 | minor, correctness | Flag words were split into single bits | Fixed. 5.1.3, point 5, 12.2 and Q1, row 7 give the whole values 0x14, 0x12, 0x3000 and 0x1000; single bits are UNVERIFIED, and the one volume without a read-only version also had one site and no release |
+| 12 | minor, consistency | Five slips: a count in this record, missing locators in L2, a stale sentence in `directory-format.md` 5.4, point 11, "six numbers" against "five procedures", and section 7's `ReplyInvalid` row | Fixed, each where named |
+
+The reviewer's own limits stand: the lab's logs were not among the
+tables it read, so the claims that compare with them were checked for
+consistency on the wire only; the second campaign has one reading; the
+three counts that are not a multiple of four were all mount objects.
+
+After this round the open code of `vl-fs-read.md` is smaller than this
+record's first version said: four procedures, not five, and one fetch at
+offset 0 for an object of at most `fs.fetch.chunk_max` bytes.
