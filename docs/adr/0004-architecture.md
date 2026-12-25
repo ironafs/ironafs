@@ -624,8 +624,24 @@ invariant.
     means to the crate's callers, while the seams specification (5.3,
     point 2) has the `Clock` implementation count it.
   - ADR 0005 is unchanged.
-  - The sweep, the alternatives, what `xtask` must change with the code
-    and the review rounds are in the
+  - Sweep. Searched the whole repository, but for dated records and
+    research, for "production clock", "clock is in", "clocks are in" and
+    "clock lives in", `ironafs-os` near "clock" or `Waker`, `Waker`,
+    `ironafs-clock`, C37, "C4, point 7", "operating-system bindings",
+    "condition variable", "wall clock", "monotonic clock" and
+    `SystemTime`. Five files stated the old home. Each was changed and
+    then read in full for a paraphrase, and none is left: part 1 of this
+    ADR, the seams specification, the HMAC specification, the crate
+    comment of `ironafs-time`, and the seams table of `xtask`. ADR 0005
+    was read only where a term matched; it names the reads, which stay.
+  - Actors. The maintainer's session, contributors and their agents: who
+    writes the production `Clock` now does it in `ironafs-clock`.
+    `AGENTS.md`, `CONTRIBUTING.md`, `AI.md`, the workflow, the coding
+    standards and the skills do not say where it lives, so none changes.
+    Bots: `check-deps` refuses the new crate until its rules come with
+    its code; the CI jobs for clock reads and bans keep their scope.
+  - The alternatives, what `xtask` must change with the code and the
+    review rounds are in the
     [record](../reviews/2026-12-24-c4-clock-home.md).
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
   2026-11-21 decision that SHA-256 uses IronAFS's own vectors with
