@@ -271,11 +271,6 @@ pub struct Attributes {
     pub status_change: StatusChange,
     /// The coherency promise the core holds for the node.
     pub promise: Promise,
-    /// Whether these are the client's own attributes for one of its own
-    /// nodes, and not a server's: the dynamic root, a cell's entry in it,
-    /// or a mount point not yet resolved. The mark keeps a layer from
-    /// presenting them as a server's.
-    pub synthesised: bool,
     /// Room to grow (N41, point 1).
     pub extensions: Extensions,
 }

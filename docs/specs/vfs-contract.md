@@ -433,7 +433,7 @@ value (5.7, point 1).
 | `get_attributes` | node | `Attributes` |
 | `access` | node, a mask of read, write, execute | nothing (success) or `Access` |
 | `rights` | node | the caller's effective AFS rights on the node, as bits |
-| `open` | parent node, name, disposition (open, create, create new, open or create, overwrite, overwrite or create), access mode (read, write, both, attributes only), share access (read, write, delete), flags (truncate, append, write-through, directory, non-directory), mode for a create, a named-stream selector (absent, or a name: reserved, 5.6, point 8) | `HandleCap`, entry, whether it created the file |
+| `open` | parent node and name, or a node (point 6); disposition (open, create, create new, open or create, overwrite, overwrite or create), access mode (read, write, both, attributes only), share access (read, write, delete), flags (truncate, append, write-through, directory, non-directory), mode for a create, a named-stream selector (absent, or a name: reserved, 5.6, point 8) | `HandleCap`, entry, whether it created the file |
 | `open_directory` | node | `HandleCap` |
 | `create` | parent node, name, mode, flags as `open` | `HandleCap`, entry |
 | `make_directory` | parent node, name, mode | entry |
@@ -476,6 +476,14 @@ value (5.7, point 1).
    too-small error from the names [OWN]. A list whose names, counted as
    each name's bytes plus one, pass 65,536 bytes fails with `Protocol`
    (5.2).
+6. **`open` by node** is for a layer whose system opens what it has looked
+   up: a FUSE open names a node and no name ([fuse-codec.md](fuse-codec.md),
+   5.1). The binding must hold a reference to the node when the request is
+   admitted; otherwise the open is refused with `Stale`. The id gives no
+   right by itself: the caller is checked as for an open by name. Such an
+   open takes only the disposition "open" and no truncate flag, else it is
+   refused with `OutOfRange`. It gives the binding no further reference
+   [OWN].
 
 ### 5.5 Handle operations
 
@@ -487,7 +495,7 @@ C13.2, C13.3: Firm].
 |---|---|---|
 | `read` | offset, length | exactly `length` bytes, or fewer only at end of file, and the read result's `Extensions` (N41, point 10) |
 | `write` | offset, bytes | the count written, always the whole payload |
-| `read_directory` | a cookie (`u64`, 0 at the start), budget in bytes | entries (name, node, kind, the next cookie), and whether the listing ended |
+| `read_directory` | a cookie (`u64`, 0 at the start), budget in bytes | entries (point 9), and whether the listing ended |
 | `commit` | `CommitReason`, durability (data, or data and attributes), boundary (all dirty data up to now) | nothing |
 | `lock_handle` | `LockRequest` | as `lock` |
 | `subscribe` | a change-notification filter (point 7), and whether the subtree is watched (a directory handle only) | nothing; events then arrive on the stream (5.10) |
@@ -550,6 +558,13 @@ C13.2, C13.3: Firm].
    point 3 and the authority rules of C13, points 2 and 3, and completes
    as 5.8 says. Removing a subscription the handle does not have succeeds
    and changes nothing [OWN].
+9. **A listing entry** has a name, a display number, a kind and the next
+   cookie. The name is a `Name`, `.` or `..`; the last two are not the
+   invalid names of 5.6, point 7, and 5.12, point 5. The display number
+   (`u64`) is for the layer to show as a file number: nothing is looked up
+   by it, and two objects may share one. The kind is absent where the
+   directory does not give it. An entry carries no node id: a listing makes
+   no node, and the binding gets no reference to forget [OWN].
 
 ### 5.6 Binding operations, and the rules every operation keeps
 
@@ -1469,6 +1484,11 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     the completion names the tag. The same with an unknown critical
     extension beside it is `NotSupported`, and one that reaches its
     deadline is `TimedOut`; both name the tag.
+19. **An open by node.** Start: two bindings, one with a reference to a
+    file. Events: an open by its node on each, by a caller with the right
+    to read it; on the first, one by a caller without that right.
+    Result: a handle on the first and no further reference; `Stale` on the
+    second; `Access` for the caller without the right.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`

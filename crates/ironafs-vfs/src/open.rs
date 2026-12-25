@@ -55,11 +55,11 @@ pub enum OpenTarget {
         /// The entry's name in it.
         name: Name,
     },
-    /// By a node the binding already holds, for a layer whose operating
-    /// system opens what it has looked up: a FUSE open names a node and
-    /// no name. Such an open never creates, replaces or truncates
-    /// ([`Open::refusal`]), and gives the binding no further reference to
-    /// the node.
+    /// By a node the binding holds a reference to, for a layer whose
+    /// operating system opens what it has looked up: a FUSE open names a
+    /// node and no name. The id gives no right by itself. Such an open
+    /// never creates, replaces or truncates ([`Open::refusal`]), and gives
+    /// the binding no further reference to the node (5.4, point 6).
     Node(NodeId),
 }
 
