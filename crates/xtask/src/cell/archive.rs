@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The pinned archive as the only apt source of a builder container: the
-//! sources text is generated, never configured; the image's apt
-//! configuration is checked for the settings [`check_apt_config`] reads
-//! that would weaken TLS or the signature check, which are not all the
-//! settings apt reads; APT reaches the snapshot's host through the run-local
-//! CA bundle; and the signed index is verified in code, with `sqv` and the
-//! image's archive keyring, before any package is looked up in it.
+//! Generates the builder's only apt source from the pinned archive.
+//! [`check_apt_config`] checks a subset of apt settings for changes that
+//! weaken TLS or signature checks. APT uses the run-local CA bundle.
+//! Before any package lookup, `sqv` checks the release signature with the
+//! image's archive keyring. The signed release fixes which index bytes
+//! arrive. We read them as untrusted input.
 
 use super::Failure;
 use super::ca;
@@ -957,7 +956,7 @@ const NONINTERACTIVE: &str = "DEBIAN_FRONTEND=noninteractive";
 
 /// Starts a builder that `owned` lists, from the pinned platform image,
 /// pulled if the engine does not hold it, and returns the builder's id and
-/// the snapshot's signed index ([`trusted_index`]). The base image is
+/// the index checked against the pinned release. The base image is
 /// never the run's to remove: it is pinned by digest, so a copy left
 /// behind is the same bytes (test cell specification, section 6).
 ///
@@ -979,8 +978,8 @@ pub(super) fn prepare_owned(
 }
 
 /// Starts a builder container from the pinned platform image, with the
-/// snapshot as its only apt source, and returns the snapshot's signed
-/// `Packages` index for `arch`, verified in code ([`trusted_index`]).
+/// snapshot as its only apt source. Returns the `Packages` index for
+/// `arch` after checking it against the pinned release.
 ///
 /// The run owns the base image only if the engine said it had no such
 /// image: then the image is recorded as pulled before the pull, so
@@ -1037,13 +1036,13 @@ pub(crate) fn prepare(
 /// ([`machine::check_builder`]), before any package is fetched in it. By
 /// then the builder runs from the pinned base image, which was pulled only
 /// if the engine did not hold it.
-/// Then every apt source but the cell's is removed and the image's apt
-/// configuration is checked; the run-local CA bundle is built
-/// ([`ca::build`]); apt updates through it, for the snapshot's host only;
-/// the release file is verified and must be the pinned one, the index is
-/// checked against it; and the index must list the pinned CA package
-/// ([`ca::check_index`]). The bundle stays in the container until the
-/// install removes it.
+/// We remove every other apt source and check the image's apt settings.
+/// APT updates through the run-local CA bundle ([`ca::build`]) for the
+/// snapshot's host only. The release file must match its pin and pass
+/// signature verification.
+/// We check the index against that file and read it as untrusted input.
+/// It must list the pinned CA package ([`ca::check_index`]). The bundle
+/// stays in the container until the install removes it.
 ///
 /// # Errors
 ///

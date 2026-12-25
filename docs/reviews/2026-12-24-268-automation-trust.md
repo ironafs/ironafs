@@ -3,21 +3,22 @@
 
 # What repository automation trusts, and what its readers owe
 
-Class P. The change settles coding standards rules 1, 9 and 15 for `xtask`, which [#268](https://github.com/ironafs/ironafs/issues/268), #270, #271 and #288 wait for. It touches [the coding standards](../coding-standards.md), the `rust-review` and `wire-format` skills, and one reason in `fuzz/decoders.tsv`. It is a shorter text for the subject of draft #267. Its base is `93150b39e2ae51599949e40b2acb39ce291c0f87`.
+Class P. The change settles coding standards rules 1, 9 and 15 for `xtask`, which [#268](https://github.com/ironafs/ironafs/issues/268), #270, #271 and #288 wait for. It touches [the coding standards](../coding-standards.md), the `rust-review` and `wire-format` skills, one reason in `fuzz/decoders.tsv` and comments in `xtask`. It is a shorter text for the subject of draft #267. The branch forked at `93150b39e2ae51599949e40b2acb39ce291c0f87`.
 
-`claude-code:claude-opus-5-6` wrote the change and this record.
+`claude-code:claude-opus-5-6` wrote the change and this record through fix round 3. `codex:gpt-6.3-astra` wrote fix round 4 and updated the record.
 
 ## Rounds
 
-Both rounds ran on 2026-12-24. Gemini read a clone of the repository and ran nothing. The lane did not report its quota headroom.
+Gemini ran three rounds on 2026-12-24. GLM read the whole change on 2026-12-25. Neither seat ran tests or reported quota headroom.
 
 | Round | Head | Seat | Served model | Verdict (blocker/major/minor) |
 |---|---|---|---|---|
 | 1, contract review | `bb5a30bd` | First review, Gemini | `gemini:gemini-4-neon-high` | FAIL 2/6/1 (uncalibrated on IronAFS) |
 | 2, fix round 1 verified, and the whole change read | `e3e162f3` | The same | `gemini:gemini-4-neon-high` | FAIL 0/1/2 (uncalibrated on IronAFS) |
 | 3, fix round 2 verified, and the whole change read | `e1f925ca` | The same, a new conversation | `gemini:gemini-4-neon-high` | PASS 0/0/5 (uncalibrated on IronAFS) |
+| 4, whole read after the join with main | `84bbee30` | GLM, max | `glm:glm-5.3` | FAIL 0/4/4 (uncalibrated on IronAFS) |
 
-Fix round 2 is `d2d78cf1c23cd286813b3d0d6fe1b0fe4ccccc77`; round 3 verified it. Fix round 3 is `d293a96d76bbdce032cc78fe5b13d9853dbd1986` and this record, for the five minors of round 3. No seat has read it yet.
+Round 3 verified fix round 2 at `d2d78cf1c23cd286813b3d0d6fe1b0fe4ccccc77`. GLM checked the five round 3 dispositions against fix round 3 (`d293a96d76bbdce032cc78fe5b13d9853dbd1986` and `1802f8a2`). It read the diff from `ab44cd8c` to `84bbee30` covering the standards, both skills, the registry and this record. It also checked the relevant `xtask` readers and registry checks. It could not check the external issues. No candidate squash tree was reported.
 
 ## Findings of round 1
 
@@ -26,12 +27,12 @@ All are pre-existing: they were in the first draft.
 | No. | Severity | Kind | Finding | Disposition |
 |---|---|---|---|---|
 | 1 | Blocker | Contract | Rule 15 let one target cover several readers; the registry pairs each target with one row | Fixed: the item is gone |
-| 2 | Blocker | Contract | Rule 15 asked for `xtask` targets that the registry cannot hold | Fixed: the duty stays, and rule 15 says that it waits for #268 |
+| 2 | Blocker | Contract | Rule 15 required decoder rows that the registry cannot hold for `xtask` | Fixed in part in fix round 1. Fix round 4 limits the registration gap (#268) to decoder rows |
 | 3 | Major | Contract | The seed rule disagreed with the test strategy's D9 | Fixed in part in round 1, then in fix round 2 |
 | 4 | Major | Contract | Duties of parsers outside rule 1's list were lost | Fixed: the sentence of `main` on every parser and decoder is back |
 | 5 | Major | Contract | Other commits, CI event values and publisher manifests had two readings | Fixed: rule 1 names other commits and event values, and all input it does not trust is untrusted |
 | 6 | Major | Contract | `cargo metadata` had two readings, and local reports were untrusted | Fixed in part, refuted in part, below |
-| 7 | Major | Contract | Rule 9's other demands were lost for automation formats | Fixed: rule 9 drops the spec and the golden vectors and leaves the fuzz target to rule 15, which drops it where all input is trusted; the rest of rule 9 stays |
+| 7 | Major | Contract | Rule 9's other demands were lost for automation formats | Fixed. Rule 9 drops golden vectors, keeps the spec if later versions must read the format and leaves fuzz targets to rule 15. The rest of rule 9 stays |
 | 8 | Major | Consistency between parts | The `rust-review` skill did not name rule 15's duties | Fixed: item 12 |
 | 9 | Minor | Consistency between parts | The `wire-format` skill disagreed with rules 9 and 15 | Fixed in part in round 1, then in fix round 2 |
 
@@ -57,22 +58,60 @@ All five are minor. All are fixed in fix round 3.
 | 4 | Pre-existing | Other | The disposition of finding 7 of round 1 left out the fuzz target | Corrected in the table |
 | 5 | Pre-existing | Other | The list of what is open left out the consistency pass and the check of the fuzz registry | Added below |
 
-Fix round 3 is past the second. It is wording in three sentences of rule 15 and this record. The owner allowed such rounds in general on 2026-12-24: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones..." The approval of the merge confirms it.
+## Findings of round 4
 
-INSPECTED: #288 covers both kinds of reader. Its first point asks for a bound where a format has no cap, and calls it open whether a reader's own size limit, such as 4 MiB or 256 MiB, counts as a cap. Its second criterion asks for the bound and the seeds of each kind.
+| No. | Severity | Origin | Kind | Finding | Disposition in fix round 4 |
+|---|---|---|---|---|---|
+| 1 | Major | Pre-existing | Consistency between parts | The publisher and index comments suggested that verification made input trusted | Fixed. `workflows.rs`, `workflows/manifest.rs` and `cell/archive.rs` say which bytes the seal or signature fixes and that the readers treat them as untrusted |
+| 2 | Major | Introduced by fix round 1 | Contract | Rule 15 ruled out every target for `xtask` | Fixed. The `tooling` row allows a property row. A decoder row requires a `decoders` crate and a `pub fn` anchor (`fuzz/manifest.rs`). The readers are crate-private |
+| 3 | Major | Pre-existing | Missing mechanism | `metadata.rs` captures the report through `lib.rs` without a byte cap. `json.rs` caps nesting at 64 | Accepted. Rule 15 names the missing cap beside the target (#271). The cap remains owed and needs its own issue. The controller will put it on the owner's list |
+| 4 | Major | Introduced by fix round 3 | Other | The record lacked the convergence note and the basis for continuing | The note below records the general permission and the session's decisions. No separate approval for this change was supplied |
+| 5 | Minor | Pre-existing | Contract | Rule 9 appeared to require a checksum even where the format has none | Fixed. Rule 9 requires checksums over the bytes received where the format carries one |
+| 6 | Minor | Pre-existing | Consistency between parts | The spec exception covered formats later versions must read | Fixed. Rule 9 and item 1 of the `wire-format` checklist keep the spec for those formats |
+| 7 | Minor | Introduced by fix round 1 | Other | Rule 1 gave no reference for the registry fields in `cargo metadata` | Fixed. Rule 1 cites #271 |
+| 8 | Minor | Introduced by fix round 3 | Other | The rounds paragraph counted only two reviews | Fixed. It dates all three Gemini rounds and the GLM read |
+
+## Convergence
+
+Through round 3, Gemini's blocker/major counts fell from 2/6 to 0/1 to
+0/0. The confirmed contract findings open at each verdict numbered 7
+(including the upheld part of finding 6), 1 and 2. There were no
+correctness findings. Fix round 1 introduced one of round 2's three
+findings. Fix round 2 introduced one of round 3's five. The findings
+stayed with the contract and consistency, with two record omissions in
+round 3. The session chose a third fix round for the five minors.
+
+GLM's first read found 0 blockers and 4 majors. Two of its eight
+findings came from fix round 3, both in the record. Two contract
+findings and no correctness findings were open at the verdict. The
+scope widened to a missing byte cap. Major counts rose across the
+change of seat. The session chose one batch of wording and comment
+fixes and left the cap for a separate issue. GLM has yet to check them.
+
+On 2026-12-24 the owner gave general permission to the session to decide
+how to proceed after two rounds.
+
+> if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else
+
+The session decided on fix rounds 3 and 4 under that permission. No
+separate request, recommendation or prior check of the note is recorded.
 
 ## Evidence
 
-- EXECUTED: the full `cargo xtask check` on macOS at `bb5a30bd` and at `e3e162f3`, exit 0 each. The run on the last head is in the pull request, with its system.
+INSPECTED: #288 covers both kinds of reader. Its first point asks for a bound where a format has no cap, and calls it open whether a reader's own size limit, such as 4 MiB or 256 MiB, counts as a cap. Its second criterion asks for the bound and the seeds of each kind.
+
+- EXECUTED: the full `cargo xtask check` on macOS at `bb5a30bd` and at `e3e162f3`, exit 0 each.
 - EXECUTED on Linux, x86_64, on the text of fix round 2: `cargo xtask check-fuzz-manifest`, its self-test, and the `xtask` tests with `fuzz` in their names: pass (43 tests run: 43 passed).
-- `cargo xtask reuse-report --worktree HEAD` ranked no definition before any of the commits. The runs of fix round 2 and of this record were on Linux, the earlier ones on macOS. The one manual row is the reason field in `fuzz/decoders.tsv`. It was compared with the other `tooling` rows, whose form it follows. No non-author family has run or verified the consistency pass on it yet.
+- Through fix round 3, `cargo xtask reuse-report --worktree HEAD` ranked no definition before any of the commits. The runs of fix round 2 and of this record were on Linux, the earlier ones on macOS. The one manual row was the reason field in `fuzz/decoders.tsv`. It was compared with the other `tooling` rows, whose form it follows. No non-author family has run or verified the consistency pass on it yet.
+- In fix round 4 the same command against `84bbee30` listed only the three Rust files in finding 1 for manual review. Every changed Rust line was a doc comment. The registry and length checks passed. Nextest ran 1,472 `xtask` tests, all passed, with one skipped.
 
-## Still open before the merge
+## MISSING
 
-- The verification of fix round 3.
+- GLM's check of fix round 4.
+- Hosted CI.
 - The consistency pass on `fuzz/decoders.tsv` by two families that did not write the change, and the test strategy's own comparison of the registry with the rules that govern it (section 9).
-- The join with the newest `main`, and the full check there.
+- The full check on the final change against the latest `main`.
 - A review of the refutation in finding 6 by a family that neither wrote the change nor raised the finding.
-- A whole-change read in a fresh session (`docs/workflow.md` §3, step 8), after that join.
+- A passing whole-change read on the final candidate (`docs/workflow.md` §3, step 8).
 
-Written by claude-code:claude-opus-5-6 for the maintainer.
+Written by claude-code:claude-opus-5-6 and codex:gpt-6.3-astra for the maintainer.

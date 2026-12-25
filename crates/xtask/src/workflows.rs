@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Inspects and lints the workflow inventory and evaluates the publisher's destination.
+//! Inspects and lints workflows and checks their destination. The publisher's
+//! seal fixes which manifest bytes arrive. We read them as untrusted input.
 
 pub(crate) mod lint;
 mod manifest;
@@ -219,7 +220,7 @@ fn evaluate(destination: Option<&Destination>, inventories: &[Inventory]) -> Rep
     report
 }
 
-/// Runs inspection, the planted self-test, or admission against sealed input.
+/// Runs inspection, the planted self-test, or admission against the manifest.
 ///
 /// # Errors
 ///

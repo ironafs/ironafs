@@ -33,8 +33,8 @@ number and is marked retired; new rules are appended.
      description or a commit id;
    - a file that an earlier run left behind;
    - anything downloaded, and any report that can repeat a field of it.
-     `cargo metadata` is such a report: it repeats what registry packages
-     say in their own manifests.
+     `cargo metadata` repeats fields from registry packages' own
+     manifests (#271).
 
    A pin, a signature or a lock file fixes which bytes arrive. It does not
    make them trusted. A reader is judged by what its callers outside tests
@@ -95,14 +95,17 @@ number and is marked retired; new rules are appended.
    The limits of the crates used for this are written down where they are
    used.
 
-9. **Wire and on-disk formats** follow the `wire-format` skill: caps before
-   allocation, an encoder that refuses what the decoder rejects, checksums
-   over the bytes received, and for every format a spec, a fuzz target, golden
-   vectors, and round-trip tests where an encoder exists (independent fixtures
-   and invariant checks otherwise). A format that, among this repository's
-   programs, only repository automation reads needs no spec and no golden
-   vectors, and rule 15 says when it needs a fuzz target. The rest of this
-   rule holds for it.
+9. **Wire and on-disk formats** follow the `wire-format` skill. It requires
+   caps before allocation, an encoder that refuses what the decoder rejects,
+   and checksums over the bytes received, where the format carries one.
+   Each format needs a spec, a fuzz target and golden vectors. Test round
+   trips where an encoder exists. Otherwise use independent fixtures and
+   check invariants.
+
+   A format that, among this repository's programs, only repository
+   automation reads needs no golden vectors. It needs a spec only if a
+   later version must read it. Rule 15 says when it needs a fuzz target.
+   The rest of this rule holds for it.
 
 10. **Structure follows ownership, not size.**
     - A module holds one subject. An item belongs to the subject whose
@@ -241,11 +244,16 @@ number and is marked retired; new rules are appended.
         The target's seeds are built from those fixtures, within the
         length that the [test strategy](specs/testing.md)'s D9 allows,
         and include the seeds that D9 asks for.
-      - `fuzz/decoders.tsv` cannot register a target for `xtask` yet
-        (#268). For a reader with no input cap, or a very large one, the
-        target also waits for a bound that D9 allows (#288). While a
-        reader's target waits for either, the pull request that adds or
-        changes the reader names the open issue that owes its target.
+      - `fuzz/decoders.tsv` accepts a `property` row for `xtask`. It cannot
+        register a `decoder` row yet (#268). The crate is classified as
+        `tooling` and its readers are crate-private. A decoder row needs
+        a `decoders` crate and a `pub fn` anchor.
+      - For a reader with no input cap or a very large one, the target
+        also waits for an input-length bound that D9 allows (#288).
+        While a target waits for registration or a bound, the pull request
+        that adds or changes the reader names the open issue that owes
+        the target. The `cargo metadata` reader limits nesting depth but
+        still needs a byte cap and a fuzz target (#271).
       - One whose input is all trusted needs no fuzz target. It gets
         property tests or accepted and rejected fixtures; for an on-disk
         format, rule 9 says which tests it needs. A new or changed one says
