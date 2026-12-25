@@ -444,8 +444,11 @@ fn table_body(adr: &str) -> &str {
 
 #[track_caller]
 pub(in crate::os) fn replace_once(text: &str, from: &str, to: &str) -> String {
-    let _ = split_unique(text, from);
-    os::tests::planted(text, from, to)
+    assert_ne!(from, to, "the plant changes nothing");
+    match fixture::replace_one(text, from, to) {
+        Ok(changed) => changed,
+        Err(count) => panic!("{from:?} occurs {count} times, not once"),
+    }
 }
 
 /// The one-based line where a unique marker starts, even if it spans lines.
