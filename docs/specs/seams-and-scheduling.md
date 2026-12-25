@@ -533,8 +533,8 @@ encoding is the simulator's specification's.
    /// an edited count.
    pub struct Deadline { /* private: which clock, the instant, the latch */ }
    /// `Clock` is a failed sample, which the sampling function of point 2
-   /// reports; the constructors themselves return only `FromAfterNow`
-   /// and `Overflow`.
+   /// reports; `boot_after` and `awake_after` return only `FromAfterNow`
+   /// and `Overflow`, and `verdict_after` only `Overflow`.
    pub enum DeadlineError { Clock(ClockError), FromAfterNow, Overflow }
    impl Deadline {
        /// Pure: calls no seam. `now` is the sample the caller has just
@@ -607,7 +607,7 @@ encoding is the simulator's specification's.
      episode is counted if none is open (an episode of failed reads lasts
      until a valid sample returns, so one event is logged for it, C37,
      point 5); `sample` returns the error, so no new `Stamp` exists, and
-     the sampling function that builds every deadline (below) returns
+     the sampling function that builds a deadline (below) returns
      that error before it reaches a constructor, so nothing is built
      until a valid sample returns (C37, point 5);
    - **a regression** of either monotonic clock against the last valid
@@ -631,8 +631,10 @@ encoding is the simulator's specification's.
    sample as `now` rather than taking it themselves. C37, point 5's
    rule, and C37, point 4's for a regression, rest on three things, and
    only these:
-   - **The latch (by construction).** The latch is the lower of `now`'s
-     and `from`'s counts, and a clock's counts only grow, so the latch
+   - **The latch (by construction).** `verdict_after` takes no `from`:
+     it counts from `now` on the awake clock and latches `now`'s awake
+     count (5.4, point 9). For `boot_after` and `awake_after` the latch
+     is the lower of `now`'s and `from`'s counts, and a clock's counts only grow, so the latch
      is never above the clock's count when the deadline was built. A
      failed read or a regression after either stamp was taken has moved
      the count above the latch, so the deadline is failed at its first
@@ -649,24 +651,25 @@ encoding is the simulator's specification's.
      regression, and a callback lifetime counted from `first_sent` must
      never lengthen, 5.4, point 4). A stale stamp therefore cannot hide
      a failure or a regression.
-   - **The value check (pure, in the constructors).** A `from` newer
-     than `now` on the deadline's clock, by a higher doubt count or a
-     later instant, is refused with `Err(DeadlineError::FromAfterNow)`.
-     Without a regression, no true arrival or `first_sent` is newer than
-     a sample taken after it; across a regression a true one can be (its
-     instant is on the earlier timeline), and refusal is then the safe
-     outcome. Either way the sampling function's caller treats
-     `FromAfterNow` as `ClockFailed` and never retries with another
-     `from`. So a forged or fresh `from` with a higher count than `now`
-     cannot raise the latch, and a regression larger than the time since
-     the arrival cannot stretch the deadline either. What a value check
-     cannot see is a `from` whose count is equal to `now`'s and whose
-     instant is not later, but which is not the true arrival or send (a
-     sample taken after a failure or regression that followed the true
-     arrival, or a forged stamp with those values). It is not refused,
-     its latch equals the current count, and it hides that failure or
-     regression; only the call-site check below, which pins where `from`
-     comes from, bounds it.
+   - **The value check (pure, in `boot_after` and `awake_after`).** A
+     `from` newer than `now` on the deadline's clock, by a higher doubt
+     count or a later instant, is refused with
+     `Err(DeadlineError::FromAfterNow)`. Without a regression, no true
+     arrival or `first_sent` is newer than a sample taken after it;
+     across a regression a true one can be (its instant is on the
+     earlier timeline), and refusal is then the safe outcome. Either way
+     the sampling function's caller treats `FromAfterNow` as
+     `ClockFailed` and never retries with another `from`. So a forged or
+     fresh `from` with a higher count than `now` cannot raise the latch,
+     and a regression larger than the time since the arrival cannot
+     stretch the deadline either. What a value check cannot see is a
+     `from` whose count is equal to `now`'s and whose instant is not
+     later, but which is not the true arrival or send (a sample taken
+     after a failure or regression that followed the true arrival, or a
+     forged stamp with those values). It is not refused, its latch
+     equals the current count, and it hides that failure or regression;
+     only the call-site check below, which pins where `from` comes from,
+     bounds it.
    - **The call-site check (`xtask`'s
      `seams::deadline_built_from_a_fresh_sample`).** It reads the source
      of every workspace crate as tokens (each non-test module;
@@ -872,7 +875,7 @@ encoding is the simulator's specification's.
        function pointer.
      - **Limits, which review covers** (the `rust-review` consistency
        pass): the check reads source as written and expands no macro, so
-       a macro invocation whose tokens name either constructor fails it
+       a macro invocation whose tokens name any constructor fails it
        (a token scan), but a macro that assembles the path from
        fragments is not seen; and it checks `from` by field name, not by
        type flow, so it trusts that only the ingress writes a request's
@@ -919,8 +922,10 @@ encoding is the simulator's specification's.
    which the value check refuses; or from a forged or wrong `from` with
    a count equal to `now`'s and an instant not later, which nothing in
    the type or the value check catches, so that deadline can hide a
-   failure or a regression after the true arrival. That last case is the
-   residual the call-site check and review exist for [OWN].
+   failure or a regression after the true arrival. That last case, and
+   an ordinary deadline built through the verdict helper in its own
+   module file, are the residual the call-site check and review exist
+   for [OWN].
 
    A compile-fail doc-test in `ironafs-time` shows that a literal, a
    destructuring and a field write of a `Deadline` do not compile
