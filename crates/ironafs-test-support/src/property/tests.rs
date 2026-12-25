@@ -88,7 +88,8 @@ fn property_uses_its_configured_seed_unless_overridden() {
 #[ignore = "child of the property seed test, which controls the seed variable"]
 fn child_prints_resolved_seed() {
     let seed = Property::new("name").seed(5).resolved_seed();
-    println!("resolved seed {seed}");
+    // Uncaptured, libtest leaves its own line open before this one.
+    println!("\nresolved seed {seed}");
 }
 
 #[test]
