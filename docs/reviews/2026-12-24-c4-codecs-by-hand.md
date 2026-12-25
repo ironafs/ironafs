@@ -128,7 +128,7 @@ count of five.
 | 6 | in `fdb541e6` and `492d95a0` | 57 and 58 |
 | 7 | `4cb2616e` | S1 to S6 |
 | 8 | `40e42569`, `af53a34f` | the judgement on 57; V1 to V3 |
-| 9 | `77a42802`, `e406776c` (rule text and comments) and the commit after them (this record) | T1 to T5; not yet verified |
+| 9 | `77a42802`, `e406776c` (rule text and comments) and the later commits (this record) | T1 to T5; not yet verified |
 
 **Permission.** MISSING for fix rounds 3 to 9. For none of them was the
 owner asked first, with the convergence note and a recommendation. Rounds
