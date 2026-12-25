@@ -189,9 +189,11 @@ ADR 0004, O45 (**Working**), point 5:
 >    drivers, and the core never spawns or sleeps (C3, C39).
 
 [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1 (**Firm**),
-its first sentence, and from points 5, 6 and 9 what the user of the seam
+its first sentence, and from points 5 and 9 what the user of the seam
 keeps. [rx.md](rx.md), 5.9, keeps the matching (point 1) and Rx's part
-of the others:
+of the others. What an ABORT may lower (point 6) is kept by
+[callbacks.md](callbacks.md), 5.6, point 11 (callback trust), and
+[vl-fs-read.md](vl-fs-read.md), 5.9 (a server's health):
 
 > The client treats every ABORT, BUSY and CHALLENGE it receives as
 > unprotected, at every security class.
@@ -204,10 +206,6 @@ of the others:
 >   never resends it and reports the outcome as unknown to the service
 >   that made it, which settles it under ADR 0004 and its own
 >   specification.
-
-> 6. **It may lower trust, and only so,** and only for an ABORT on a
->    connection that meets point 9's condition; on any other connection a
->    matching ABORT, call-level or call 0, changes only counters:
 
 > Point 5 ends a call only on a connection
 > whose wire identity is unpredictable:
@@ -1172,9 +1170,9 @@ encoding is the simulator's specification's.
        neither [ADR 0006 D1.5: Firm; ADR 0004 N20.5: Working].
 
      A call still queued has sent nothing, so it never settles as
-     `Aborted`: point 4 settles it as `NotSent`. The cause that reports a
-     matching ABORT which reaches Rx before the first packet is accepted
-     is open (section 13, Q20).
+     `Aborted`: when a matching ABORT ends it in Rx, the owner settles it
+     as `NotSent` (point 4). The cause that reports this is open (section
+     13, Q20).
 
 3. **Deadlines.** `call` and `accept` take a `Deadline`. Operation code
    passes its request's deadline, counted from arrival (C39, point 3).
@@ -1193,7 +1191,7 @@ encoding is the simulator's specification's.
 
    | State | Entered when | Settled by the owner as |
    |---|---|---|
-   | queued | the submission is admitted (point 8) | `NotSent(cause)`, if the arbitration below ends it here, or on close; nothing is ever sent later |
+   | queued | the submission is admitted (point 8) | `NotSent(cause)`, if the arbitration below ends it here, or on close, or when a matching ABORT ends it in Rx (point 2); nothing is ever sent later |
    | handed | the transport has **accepted** the first packet; a hand-off whose `post` sample is past the deadline is **handed late** | a complete reply, an abort, or `NoReply(cause)`; a late hand-off only `NoReply(Deadline)` |
    | settled | the owner records an outcome and puts it in the call's slot | final; a later event changes nothing |
 
@@ -2468,7 +2466,7 @@ listed with its crate.
 | C46, point 4 | 5.4, point 4; 5.5, point 1; 7, point 3 | `ironafs-client`: `rpc::verdict_wait_failure_is_no_reply`; the `Disk` conformance body's `part_inside_is_exact`, `part_past_end` and `whole_over_max` |
 | N5, point 2; O22, point 3 (a lost write is never reported as saved) | 5.4, point 2; 7, point 3 | `ironafs-client`: `errors::sent_abort_is_ambiguous` |
 | N7, point 2; point 5 read as the transport's acceptance (5.4, point 4, the close fence) | 5.4, points 4 and 5 | `ironafs-client`: `rpc::close_fences_queued_sends` (both orders of `close` and the owner's arbitration; `close` against a hold of the send lock; no datagram of the connection accepted by the transport after `close` returns) |
-| ADR 0006, decision 1, its first sentence and points 5, 6 and 9 | 5.4, point 2; 7, point 3 | `ironafs-client`: `errors::sent_abort_is_ambiguous`; Rx's part: [rx.md](rx.md), 10.5, A1 to A5 |
+| ADR 0006, decision 1, its first sentence and points 5 and 9 | 5.4, point 2; 7, point 3 | `ironafs-client`: `errors::sent_abort_is_ambiguous`; Rx's part: [rx.md](rx.md), 10.5, A1 to A5 |
 | Coding standards rule 7 | 5.2, point 5; 5.6, point 9 | `xtask`: the disallowed-methods self-test; `ironafs-sim`: `planted_host_read_breaks_replay` |
 
 ## 10. Tests
@@ -2581,13 +2579,14 @@ Mutations listed with a case are each run and must be caught.
    - the caller's verdict wait planted to fail while the call is queued:
      the caller returns `NoReply`, and no packet of the call is ever sent;
    - **an abort of a sent call** (`errors::sent_abort_is_ambiguous`). The
-     matrix: rxnull; rxkad; and rxgk at each level, with a user's token
-     and with the daemon's combined token. A scripted `SecurityObject`
-     stands for a class not yet built. In each cell the abort carries, in
-     turn, a code whose procedure table says "returned only before any
-     change" and a code that selects a read fallback. It matches a handed
-     call on an eligible connection, once after the simulated server
-     applied the change and once before:
+     matrix: rxnull; rxkad at each level; and rxgk at each level, with a
+     user's token and with the daemon's combined token. A scripted
+     `SecurityObject` stands for a class until that class is built; then
+     the real one replaces it. In each cell the abort carries, in turn, a
+     code whose procedure table says "returned only before any change"
+     and a code that selects a read fallback. It matches a handed call on
+     an eligible connection, once after the simulated server applied the
+     change and once before:
      - in M2a, a test procedure marked state-changing: the client reports
        an unknown outcome, never "not applied" and never success, and
        issues no second call;
@@ -2596,26 +2595,27 @@ Mutations listed with a case are each run and must be caught.
        quarantined whatever the read-back shows; and after all retry and
        connection work has run, the client has issued exactly one store
        call across all its connections;
-     - with the lock service, a server lock renewal: the service is told
-       the outcome is unknown and no second copy is sent. The confirmed
-       coverage of the sponsor and of a second holder in another context
-       is unchanged, neither extended nor lost, until L33, point 7's
-       events or point 12's check settle it.
+     - with the lock service, a server lock renewal: the transport sends
+       no second copy of that call, and the service is told the outcome
+       is unknown. The confirmed coverage of the sponsor and of a second
+       holder in another context is unchanged, neither extended nor lost,
+       until L33, point 7's events or point 12's check settle it.
 
-     Controls, each with the same codes: the call still queued when its
-     deadline passes settles `NotSent`, with no quarantine and no unknown
-     outcome; on an ineligible fixture connection the abort alone changes
-     only counters, and the call then completes on a valid reply or, with
-     none, ends at its deadline as any handed call does; a sent read gets
-     its classified error, and takes the retry or the fallback its code
-     selects. On an eligible connection the abort moves callback trust as
-     [callbacks.md](callbacks.md), 5.6, point 11, says, and advances no
-     suspect epoch.
-     Mutations: an rxgk abort believed when the procedure table says "not
-     applied"; a fallback code that settles a sent change; a second call
-     issued after the abort; a quarantine released by a read-back that
-     shows the old state; a lock marked lost, or its lease extended, by
-     the abort; an ineligible connection's abort that ends the call;
+     Controls, each with the same codes: a matching abort that ends the
+     call in Rx while it is still queued settles it `NotSent` (Q20) at
+     once, with no quarantine and no unknown outcome, and no packet of it
+     is ever sent; on an ineligible fixture connection the abort alone
+     changes only counters, and the call then completes on a valid reply
+     or, with none, ends at its deadline as any handed call does; a sent
+     read gets its classified error, and takes the retry or the fallback
+     its code selects.
+     Mutations: a queued call's abort reported as `Aborted`; an rxgk abort
+     believed when the procedure table says "not applied"; a fallback code
+     that settles a sent change; a second copy of the call, or a second
+     store call, sent after the abort; a quarantine released by a
+     read-back that shows the old state; a lock marked lost, or its lease
+     extended, by the abort; an ineligible connection's abort that ends
+     the call;
    - **the decision guard,** through a test hook in the production `rx`
      loop: the owner held after its arbitration and before the transport
      accepts the packet, while the caller's deadline passes and it tries
@@ -2969,7 +2969,7 @@ This page's own triggers:
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
 | S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
-| S8 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md) (accepted 2026-11-21): Terms; decision 1, points 1, 5, 6 and 9; test 4 | 1, 5.4, 7, 9, 10.5 |
+| S8 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md) (accepted 2026-11-21): Terms; decision 1, points 1, 5 and 9; test 4 | 1, 5.4, 7, 9, 10.5 |
 | S9 | DECISION | ADR 0004, [part 2](../adr/0004-architecture-2-os-layers.md): L33 | 1, 5.4, 10.5, 11 |
 
 No outside document is cited for a fact this page relies on. Platform
@@ -3154,14 +3154,13 @@ real platforms.
   unserved when a measurement ends. Blocks: the conformance body's wake
   bound case (5.9, point 4), which is #156's, so #156 waits on #263.
   Tracked in issue #263.
-- **Q20. An ABORT for a call still queued.** A first packet that the
-  transport has not accepted leaves the call live in Rx, so an ABORT that
-  matches it ends it as Rx's `Aborted` with `sent_any` clear
-  ([rx.md](rx.md), 5.9, point 1). The seam settles a queued call only as
-  `NotSent` (5.4, point 4), and `NotSentCause` has no cause for this one.
-  Decision needed: the cause. Blocks: the `rx` loop's mapping of Rx
-  outcomes. Issue #536 adds the other missing causes to the same enum,
-  and is the place to decide it.
+- **Q20. An ABORT for a call still queued.** The call can be live in Rx
+  before the transport accepts its first packet, so an ABORT that matches
+  it on an eligible connection ends it there ([rx.md](rx.md), 5.9, point
+  1). The seam settles it as `NotSent` (5.4, points 2 and 4), and
+  `NotSentCause` has no cause for this one. Decision needed: the cause.
+  Blocks: the `rx` loop's mapping of Rx outcomes. Issue #536 adds the
+  other missing causes to the same enum, and is the place to decide it.
 
 ## 14. Review
 
