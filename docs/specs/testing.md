@@ -50,6 +50,12 @@ sentence:
 > The simulator is a test-only workspace crate, `ironafs-sim`, which is
 > never shipped.
 
+The same, point 3, on the codecs of `ironafs-proto`:
+
+> The author also writes, in the crate's integration tests, the tests
+> that the [test strategy](../specs/testing.md), 5.3, point 2, has a
+> generator emit.
+
 ADR 0004, O22 (**Firm**), its opening:
 
 > These hold in every phase, on every OS and at every setting. No acceptance
@@ -595,24 +601,25 @@ Everything in 5.2.1, plus:
 2. **Generated per-message tests.** The `xtask` generator that emits the
    codecs of `ironafs-ipc` and `ironafs-events` also emits, for every
    message it generates a decoder for: D3 both ways when it also generates
-   that message's encoder (a decode-only message has no round trip); D4 for
-   every variable-length field at its cap and the cap plus one; D5 over its
-   prefixes; D6 over every padding and reserved byte and every
-   discriminant; the memory budget check; and D10. For a message it
-   generates only an encoder for (an event carried to a log sink, for
-   example), it emits D4 on the encoder (a field at its cap encodes, the
-   cap plus one is refused) and, for a secret-bearing message, D8. The
-   generated files are checked in, and CI regenerates them and fails
-   on any difference. The generator's own tests plant codec defects (a
-   padding byte not checked, a cap off by one) and show the generated tests
-   turn red. A census check, with its own walker
+   that message's encoder (a decode-only message has no round trip); D4
+   for every variable-length field at its cap and the cap plus one; D5
+   over its prefixes; D6 over every padding and reserved byte and every
+   discriminant; the memory budget check; D10; and D8 for a secret-bearing
+   message. For a message it generates only an encoder for (an event
+   carried to a log sink, for example), it emits D4 on the encoder (a
+   field at its cap encodes, the cap plus one is refused) and, for a
+   secret-bearing message, D8. The generated files are checked in, and CI
+   regenerates them and fails on any difference. The generator's own tests
+   plant codec defects (a padding byte not checked, a cap off by one) and
+   show the generated tests turn red. A census check, with its own walker
    of the codec definitions rather than the generator's code, lists every
    obligation above by id (message, field, check) and reconciles it with
    the generated tests that ran; a missing one fails, shown by a planted
    omission in the generator. The census takes from the definitions
    whether each message has a decoder, an encoder or both, so an
-   encode-only message is not counted as missing its decoder tests. Golden vectors are never generated: their
-   bytes must be independent of the code.
+   encode-only message is not counted as missing its decoder tests. Golden
+   vectors are never generated: their bytes must be independent of the
+   code.
    The codecs of `ironafs-proto` are written by hand (ADR 0004, C4,
    point 3), and so are these tests for them, by direction:
    - a message with a decoder: D4, D5, D6 for each padding or reserved
@@ -633,9 +640,10 @@ Everything in 5.2.1, plus:
    that it can have, and shows its tests red.
 
    No census reads handwritten tests, and CI has nothing to regenerate. So
-   a message that never calls the helper, or a field without its D4 case,
-   is found by review only, which compares the tests with the cap table,
-   message by message and field by field.
+   a message that never calls the helper, a field without its D4 case, a
+   secret-bearing message without D8, or a padding byte, reserved byte or
+   discriminant left out of D6 is found by review only, which compares
+   the tests with the cap table, message by message and field by field.
 3. **The simulator matrix.** A run is a scenario, a topology, a profile
    and a seed.
    - Scenario families cover reads, callback breaks, forged callbacks,
@@ -1219,6 +1227,7 @@ arithmetic, which D7 tests.
 | Constraint 4 | 5.2.1, D2, D4, D5, D9; 5.3, point 2; `check-fuzz-manifest` | The reject corpus and the fuzz target's assertions fail on violations. `check-fuzz-manifest` lists the declared decoders and targets and fails on a declared decoder without its pair. |
 | C3, point 2 | 5.2.2, M1 to M4 | a planted divergence in a cache type, caught by M1 or M3; the transition-coverage check on an uncovered pair |
 | C3, point 6; O45, point 3 | 5.3, point 3; 5.4, points 1 and 8 | an uncaught invariant mutation switch; a case-manifest entry at count zero; the two-process replay test |
+| C4, point 3, the tests of `ironafs-proto` | 5.3, point 2 | the planted defects of the pull request that adds a codec; a missing test is found by review only |
 | C4, point 4 | `check-deps` | a shipped crate reaching `ironafs-sim` or `ironafs-test-support` through normal or build dependencies, directly or through other crates (a development dependency is outside this rule) |
 | C4, point 7 | `check-deps`, by C4, point 4's rule on test-only crates; separately, 8, point 2's check over each shipped binary's release build, which proves its test-only switches absent and says nothing of the simulator's other code | a shipped crate reaching `ironafs-sim` through normal or build dependencies; a test-only switch in a shipped binary's release build |
 | O22; O46, points 1 and 3 | 5.2.8, N1 to N3 | the refusal-coverage check; an unmapped point, or a missing or failed gate result, keeps the mode out |

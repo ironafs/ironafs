@@ -223,14 +223,16 @@ specification fixes (5.2, point 4).
 
    The codecs of `ironafs-proto` are written by hand, each from its
    specification in `docs/specs/` (C6, points 1 and 4), on the reader and
-   writer of `ironafs-xdr`. Each carries in its own source what the
-   [XDR profile](../specs/xdr.md) asks of a generated codec, by direction
-   (its section 2). Every type has its caps and a compile-time limit on
-   its inline size. A type the client decodes also states its memory
-   budget, its depth and the static proof. A type it only encodes states
-   none of these, and review counts its depth. The author also writes, in
-   the crate's integration tests, the tests that the
-   [test strategy](../specs/testing.md), 5.3, point 2, has a generator
+   writer of `ironafs-xdr`. Each carries in its own source what the [XDR
+   profile](../specs/xdr.md) asks of a generated codec, by direction (its
+   section 2). Every type has its caps and a compile-time limit on its
+   inline size. A type the client decodes also states its depth and the
+   constants of the static proof, and a whole message it decodes its
+   memory budget and that proof. A type it only encodes states none of
+   these, and review counts its depth. The crate is created with the
+   allocation bans of `ironafs-xdr`, and review checks what they miss. The
+   author also writes, in the crate's integration tests, the tests that
+   the [test strategy](../specs/testing.md), 5.3, point 2, has a generator
    emit. The IPC codecs stay generated (C44, point 1). Revisit if: a
    merged codec of `ironafs-proto` is found without a cap, an assertion or
    a test that a generator would have written, or the generator for

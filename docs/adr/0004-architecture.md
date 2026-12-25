@@ -630,7 +630,14 @@ invariant.
     specification asks for.
   - Unchanged: C44, point 1 (Firm), which has `xtask` generate the IPC
     codecs; C6 and N31 (Firm), which decide where a wire fact comes from.
-  - The comparison, the sweep and the review rounds are in the
+  - Sweep. Searched the whole repository for `ironafs-proto`, "generated
+    codec", "codec generator", "C4, point 1" and "C4, point 3". Checked
+    for each actor: the maintainer's session, and contributors and their
+    agents, write or review a codec by the amended point, and none of
+    their rules said how codecs are made; for bots, no CI job or `xtask`
+    command generates or checks these codecs, so nothing changes. The
+    files changed are listed in the record.
+  - The comparison and the review rounds are in the
     [record](../reviews/2026-12-24-c4-codecs-by-hand.md).
 
 - **Proposed amendment, 2026-12-14 (#394): C5, point 5.** Adds the
