@@ -7,7 +7,7 @@ use ironafs_vfs::Name;
 
 use super::{FinishError, Session};
 use crate::init::InitConfig;
-use crate::reply::{DirEntry, EncodeError, InitAnswer, Kind, ReplyTo, shape};
+use crate::reply::{DirEntry, EncodeError, InitAnswer, Kind, Listing, ReplyTo, shape};
 use crate::request::{DecodeError, Malformed, Request};
 
 /// A request with this opcode, unique and body.
@@ -112,7 +112,8 @@ const NOTIFY_REPLY: [u8; 80] = {
 fn a_notify_reply_takes_no_reply_and_no_id() {
     let mut session = ready(39);
     for _ in 0..2 {
-        assert!(session.decode(&NOTIFY_REPLY).is_ok());
+        let (_, request) = session.decode(&NOTIFY_REPLY).unwrap();
+        assert_eq!(request, Request::NotifyReply);
         assert_eq!(session.pending(), 0);
     }
     // Refused before INIT, it is still owed nothing.
@@ -391,15 +392,15 @@ fn a_recorded_readdir_is_answered_with_the_recorded_records() {
     let mut session = ready(39);
     let (offset, reply) = readdir(&mut session, &recorded_readdir(8, 13, 0));
     assert_eq!(offset, 0);
-    let entries = (2..).zip(names.iter().zip(kinds));
-    let reply = reply
-        .directory(entries.map(|(next, (name, kind))| DirEntry {
+    let entries = (2..)
+        .zip(names.iter().zip(kinds))
+        .map(|(next, (name, kind))| DirEntry {
             ino: next + 13,
             next,
             kind,
             name,
-        }))
-        .unwrap();
+        });
+    let reply = reply.directory(entries, Listing::Ended).unwrap();
     let head = [112, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0];
     assert_eq!(
         session.finish(reply).unwrap(),
@@ -410,38 +411,44 @@ fn a_recorded_readdir_is_answered_with_the_recorded_records() {
 
 #[test]
 fn a_cookie_comes_back_as_a_later_offset() {
-    // FM2: any entry's cookie, one over `i64::MAX` too.
+    // The cookie of an entry that is not the reply's last, over `i64::MAX`,
+    // taken from the reply's bytes. That a kernel does send one back is FM2,
+    // seen on a mount.
     let name = Name::new(b"top-1").unwrap();
-    let next = 0x8000_0000_0000_0010;
+    let cookies = [0x8000_0000_0000_0010, 0x20];
     let mut session = ready(39);
     let (_, reply) = readdir(&mut session, &recorded_readdir(82, 5, 0));
-    let entry = DirEntry {
+    let entries = cookies.map(|next| DirEntry {
         ino: 31,
         next,
         kind: Kind::File,
         name: &name,
-    };
-    let bytes = session.finish(reply.directory([entry]).unwrap()).unwrap();
+    });
+    let reply = reply.directory(entries, Listing::Ended).unwrap();
+    let bytes = session.finish(reply).unwrap();
     assert_eq!(bytes[24..32], [0x10, 0, 0, 0, 0, 0, 0, 0x80]);
-    let (offset, _) = readdir(&mut session, &recorded_readdir(84, 5, next));
-    assert_eq!(offset, next);
+    let cookie = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
+    let (offset, _) = readdir(&mut session, &recorded_readdir(84, 5, cookie));
+    assert_eq!(offset, cookies[0]);
 }
 
 #[test]
 fn the_end_of_a_listing_is_the_recorded_empty_reply() {
-    // FM3: the kernel asks again for each further call, so the end is
-    // answered as often.
+    // The requests are supplied here; that a kernel sends one for each
+    // further call is FM3. Each is answered with the same empty reply.
     let mut session = ready(39);
     for unique in [0x5e, 0x60, 0x62] {
         let (_, reply) = readdir(&mut session, &recorded_readdir(unique, 6, 0));
-        let bytes = session.finish(reply.directory([]).unwrap()).unwrap();
+        let bytes = session
+            .finish(reply.directory([], Listing::Ended).unwrap())
+            .unwrap();
         let low = u8::try_from(unique).unwrap();
         assert_eq!(bytes, [16, 0, 0, 0, 0, 0, 0, 0, low, 0, 0, 0, 0, 0, 0, 0]);
     }
 }
 
 #[test]
-fn a_first_entry_over_the_size_asked_for_is_the_recorded_einval() {
+fn a_refused_listing_can_be_answered_with_the_recorded_einval() {
     let name = Name::new(&[b'a'; 255]).unwrap();
     let entry = DirEntry {
         ino: 40,
@@ -450,12 +457,14 @@ fn a_first_entry_over_the_size_asked_for_is_the_recorded_einval() {
         name: &name,
     };
     let mut bytes = recorded_readdir(0xb4, 8, 0);
-    bytes[56..60].copy_from_slice(&279u32.to_le_bytes()); // size
+    // A made-up size, one byte too small: the run's requests asked for 4,096.
+    bytes[56..60].copy_from_slice(&279u32.to_le_bytes());
     let mut session = ready(39);
     let (_, reply) = readdir(&mut session, &bytes);
-    let refused = reply.directory([entry]).unwrap_err();
+    let refused = reply.directory([entry], Listing::Ended).unwrap_err();
     assert_eq!(refused.error, EncodeError::DirectoryTooSmall);
-    // FM5: this reply reached the program as an error, not as an end.
+    // The test names the error, as the layer will. FM5: these bytes, to a
+    // listing's first READDIR, reached the program as an error, not an end.
     let reply = refused.reply.error(crate::Errno::EINVAL);
     assert_eq!(
         session.finish(reply).unwrap(),

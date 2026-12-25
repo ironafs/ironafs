@@ -283,10 +283,21 @@ pub struct DirEntry<'a> {
     /// offset, not only the last one's of a reply (fuse-codec.md 5.5,
     /// point 12).
     pub next: u64,
-    /// The node's type. Programs skip a LOOKUP on the strength of it.
+    /// The node's type. A program may skip a LOOKUP on the strength of it.
     pub kind: Kind,
     /// The name.
     pub name: &'a Name,
+}
+
+/// Whether a directory listing is over after the entries at hand, as the
+/// core's `read_directory` reports it (vfs-contract 5.5, point 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// Nothing follows the entries.
+    Ended,
+    /// More follows. With no entry at all, the next one did not fit the
+    /// core's budget.
+    Continues,
 }
 
 /// Why an encoder refused a value (fuse-codec.md 7, point 4).
@@ -296,7 +307,8 @@ pub enum EncodeError {
     DataTooLong,
     /// A link target empty, over 4,095 bytes, or holding a NUL.
     LinkTarget,
-    /// A listing whose first entry does not fit the size asked for.
+    /// A listing that has not ended, with no entry that fits the size asked
+    /// for.
     DirectoryTooSmall,
 }
 
@@ -305,7 +317,7 @@ impl core::fmt::Display for EncodeError {
         formatter.write_str(match self {
             Self::DataTooLong => "reply data over the 1 MiB cap",
             Self::LinkTarget => "link target empty, over 4,095 bytes or holding a nul",
-            Self::DirectoryTooSmall => "the first directory entry does not fit the size asked for",
+            Self::DirectoryTooSmall => "the next directory entry does not fit the size asked for",
         })
     }
 }
@@ -655,28 +667,34 @@ impl ReplyTo<shape::Data> {
 impl ReplyTo<shape::Readdir> {
     /// READDIR's reply: a record for each entry, in order, up to the first
     /// that does not fit the size asked for (fuse-codec.md 5.5, point 12).
-    /// No entries make an empty reply, which ends the listing.
+    /// `listing` is the core's word on whether more follows. Only a listing
+    /// that has ended, with no entries, makes an empty reply, which a program
+    /// reads as the end.
     ///
     /// # Errors
     ///
-    /// [`EncodeError::DirectoryTooSmall`] if the first entry does not fit:
-    /// an empty reply would end the listing there. The layer answers
+    /// [`EncodeError::DirectoryTooSmall`] if the reply would be empty though
+    /// the listing goes on: the first entry does not fit, or there is none
+    /// and `listing` is [`Listing::Continues`]. The layer answers
     /// [`Errno::EINVAL`].
     pub fn directory<'a>(
         self,
         entries: impl IntoIterator<Item = DirEntry<'a>>,
+        listing: Listing,
     ) -> Result<Reply, Refused<shape::Readdir>> {
         let mut records = Vec::new();
+        let mut rest = listing;
         for entry in entries {
             if !put_dirent(&mut records, &entry, self.limit) {
-                if records.is_empty() {
-                    return Err(Refused {
-                        error: EncodeError::DirectoryTooSmall,
-                        reply: self,
-                    });
-                }
+                rest = Listing::Continues;
                 break;
             }
+        }
+        if records.is_empty() && rest == Listing::Continues {
+            return Err(Refused {
+                error: EncodeError::DirectoryTooSmall,
+                reply: self,
+            });
         }
         Ok(encode(self.session, self.unique, 0, records.len(), |out| {
             out.extend_from_slice(&records);

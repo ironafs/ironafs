@@ -7,8 +7,8 @@
 use ironafs_vfs::Name;
 
 use super::{
-    Attr, DirEntry, EncodeError, InitAnswer, InitReply, Kind, Refused, Reply, ReplyTo, StatFs,
-    Timestamp, shape,
+    Attr, DirEntry, EncodeError, InitAnswer, InitReply, Kind, Listing, Refused, Reply, ReplyTo,
+    StatFs, Timestamp, shape,
 };
 use crate::Errno;
 use crate::init::{InitConfig, InitFlags, InitRequest};
@@ -295,7 +295,7 @@ fn two_entries(size: u32) -> Result<Reply, Refused<shape::Readdir>> {
         Name::new(b"eight...").unwrap(),
     ];
     let [first, second] = &names;
-    ReplyTo::new(0, 7, size).directory([
+    let entries = [
         DirEntry {
             ino: 0x0102,
             next: 0x8000_0000_0000_0011,
@@ -308,7 +308,8 @@ fn two_entries(size: u32) -> Result<Reply, Refused<shape::Readdir>> {
             kind: Kind::Symlink,
             name: second,
         },
-    ])
+    ];
+    ReplyTo::new(0, 7, size).directory(entries, Listing::Ended)
 }
 
 #[test]
@@ -347,10 +348,15 @@ fn a_first_entry_that_does_not_fit_is_not_an_end() {
 }
 
 #[test]
-fn no_entries_make_an_empty_directory_reply() {
+fn no_entries_are_an_end_only_when_the_listing_ended() {
     for size in [0, 4096] {
-        let reply = ReplyTo::<shape::Readdir>::new(0, 7, size).directory([]);
-        assert_eq!(reply.unwrap().as_bytes(), head(16, 0, 7), "{size}");
+        let to = || ReplyTo::<shape::Readdir>::new(0, 7, size);
+        let end = to().directory([], Listing::Ended).unwrap();
+        assert_eq!(end.as_bytes(), head(16, 0, 7), "{size}");
+        // The core's budget kept the next entry out.
+        let refused = to().directory([], Listing::Continues).unwrap_err();
+        assert_eq!(refused.error, EncodeError::DirectoryTooSmall, "{size}");
+        assert_eq!(refused.reply, to());
     }
 }
 
@@ -364,12 +370,13 @@ fn name_of(len: usize) -> Name {
 /// entry at index n being a file with inode number n + 1 and cookie n + 101.
 fn named_entries(size: u32, lengths: &[usize]) -> Result<Reply, Refused<shape::Readdir>> {
     let names: Vec<Name> = lengths.iter().map(|&len| name_of(len)).collect();
-    ReplyTo::new(0, 7, size).directory((1..).zip(&names).map(|(ino, name)| DirEntry {
+    let entries = (1..).zip(&names).map(|(ino, name)| DirEntry {
         ino,
         next: ino + 100,
         kind: Kind::File,
         name,
-    }))
+    });
+    ReplyTo::new(0, 7, size).directory(entries, Listing::Continues)
 }
 
 /// The record of [`named_entries`]' entry `ino` with a name of `len` bytes
