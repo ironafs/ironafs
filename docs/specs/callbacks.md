@@ -1126,22 +1126,9 @@ point 7). The service never sends a datagram itself.
       suspect against the new tuple, which is stronger;
     - a call outcome that shows a loss of callback continuity `[ADR 0004
       C32.3: Working]`: in this version, every call to the server on K
-      that was handed to the transport and ended without a valid reply
-      (`Timeout`; `DeadlineExceeded` and `KeyExhausted` with `sent_any`
-      set; `Aborted`; `ReplyTooLarge`; [rx.md](rx.md), section 7; in the
-      seams specification's terms, #71, its 5.4, point 2, `Aborted` and
-      `NoReply` with the causes `Deadline`, `PeerLost`, `ReplyTooLarge`
-      and `Security`), a keepalive's reply that fails to decode, and
-      every abort code the server returns. Use the driver's settled
-      outcome (#71, 5.4, point 4) even if the machine returned
-      `Completed`. A local outcome, where the server was not asked
-      or the client itself ended the call (every
-      `NotSent` cause; `NoReply` with `Cancelled`, `Closed`,
-      `NetworkChanged` or `ClockFailed`; `Fenced`, `Cancelled`,
-      `StartRefused`, `IdentityExhausted`, `DeadlineInvalid`,
-      `ProtocolViolation`; `DeadlineExceeded` and `KeyExhausted` with
-      `sent_any` clear), is not one: the keepalive specification's split
-      (#81, its 5.6, point 8), applied to every call. A network change
+     that failed by the keepalive specification's split (#81, its 5.6,
+     point 8), applied to every call: the driver's settled outcome
+     decides, and a local outcome is not one. A network change
       and a clock failure end trust through the last bullet below. The
       one other exception is an ABORT that ADR 0006 excludes: a matching ABORT, call-level or call 0, on a
       connection that fails decision 1, point 9's condition changes only

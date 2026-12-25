@@ -857,23 +857,20 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    end above (its 5.6, point 11).
 8. **A failed keepalive, and a local outcome** `[ADR 0004 C32.4:
    Working; OWN for the split]`. The outcomes of a keepalive fall in two
-   sets, by whether the server could have been asked. The driver's
-   settled outcome decides (#71, its 5.4, point 4), also where the
-   machine returned another one, `Completed` included:
+   sets, by whether the server could have been asked. Only the driver's
+   settled outcome decides (#71, its 5.4, points 2 and 4), never the
+   machine's:
    - **A failed keepalive:** a call that was handed to the transport and
-     ended without a valid reply: `Completed` with a reply that fails to
-     decode (5.4, point 2); `Aborted`; `Timeout`; `DeadlineExceeded` and
-     `KeyExhausted` with `sent_any` set; `ReplyTooLarge` ([rx.md](rx.md),
-     section 7). In the seams specification's terms (#71, its 5.4, point
-     2): `Aborted`, and `NoReply` with the causes `Deadline`, `PeerLost`,
-     `ReplyTooLarge` and `Security`.
+     ended without a valid reply: a reply that fails to decode (5.4,
+     point 2); `Aborted`; and `NoReply` with the causes `Deadline`,
+     `PeerLost`, `ReplyTooLarge` and `Security`.
    - **A local outcome:** the server was not asked, or the client itself
-     ended the call: `StartRefused`, `IdentityExhausted`,
-     `DeadlineInvalid` and `ProtocolViolation`; `DeadlineExceeded` and
-     `KeyExhausted` with `sent_any` clear; `Fenced` and `Cancelled`, which
-     only the client causes; and, in the seams specification's terms,
-     every `NotSent` cause, and `NoReply` with the causes `Cancelled`,
-     `Closed`, `NetworkChanged` and `ClockFailed`. A network change and a
+     ended the call: every `NotSent` cause; `NoReply` with the causes
+     `Cancelled`, `Closed`, `NetworkChanged` and `ClockFailed`; and what
+     Rx refuses to open, start or encode, for which the seams
+     specification names no cause (`IdentityExhausted`, `StartRefused`,
+     `DeadlineInvalid` and `ProtocolViolation`, [rx.md](rx.md), section
+     7). A network change and a
      clock failure each end trust by themselves (point 7, "End"); the
      others say nothing about the server.
    For a failed keepalive:
@@ -1343,9 +1340,9 @@ bounded revalidation.
   scripted `Rpc` returns a `Reply` whose receive stamp is E + 1 second
   after its send stamp: no raise, counted under condition 7. Through
   Rx: a keepalive whose reply the simulated network holds past
-  `ka.deadline` ends `DeadlineExceeded` with `sent_any` set, a failed
-  keepalive. And a reply received 10 seconds after its send but handled
-  115 seconds after receipt raises trust that ends 5 seconds later.
+  `ka.deadline` settles `NoReply(Deadline)`, a failed keepalive.
+  And a reply received 10 seconds after its send but handled 115 seconds
+  after receipt raises trust that ends 5 seconds later.
 - **KA9 Coverage across a lowering.** K trusted; entry A validated.
   A status call to the server ends with an ABORT on an eligible
   connection: trust none, `lowerings` rises, no suspect epoch moves.

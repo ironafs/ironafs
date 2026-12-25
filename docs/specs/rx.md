@@ -1887,7 +1887,7 @@ ABORT's, or any key material.
 | `Overload` | event id, source or "unknown", count of overloads under it | 5.10, point 4 |
 | `Pause`, `Resume` | address family, the latest local endpoint generation, the latest of the two, the number of each since the user last took the slot | 5.10, point 6 |
 | `IdentityExhausted` | the reason: redraws or bound; repeat count | 5.6, point 1 |
-| `Diagnostic` | connection, `service_mismatch` or `security_index_mismatch`, repeat count | 5.4, point 8 |
+| `Diagnostic` | connection, `service_mismatch` or `security_index_mismatch`, repeat count | 5.4, point 8: every mismatch is counted, and an event is made at most once per connection and reason per `rx.drop_report_interval` |
 
 A repeat count is the number of events merged into the first, 0 when
 none was.
@@ -2079,7 +2079,10 @@ call, so an event the queue does not hold never loses an outcome.
    Acceptance of request DATA 1 sets `sent_any` before settlement.
    For an on-time hand-off the driver supplies the awake instant of
    `post` as the acceptance time `[OWN]`. Neither the return nor
-   settlement is a machine input (point 3).
+   settlement is a machine input (point 3). When a settlement ends a
+   live call, a timer step is due at once, and only there does a waiting
+   start take the freed channel. Other calls whose clock the driver's
+   sample found failed or in doubt end at the next input `[OWN]`.
    A permanent error on the call's first packet settles it as
    `NotSent(Unreachable)`. Other failed or blocked first sends keep
    their place for retry with the same checks (seams 5.4, point 2).
@@ -2817,7 +2820,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | A short ACK with invalid first packet on a matched live call. Repeat with a wrong call number | `ack_short` on the live call and `unmatched` on the mismatched call below the rate limit. Neither reaches ACK range classification. |
   | `A = 3, S = 6`. Send header serial 29 with `F = 3, N = 3`, entries `01 01 01` for 3–5. Then send serial 28 with `F = 3, N = 2`, entries `01 01` for 3–4. Finally send serial 27 with `F = 4, N = 0` | All three pass. No drop. The first two leave `A = 3` and free no cumulative buffers. The last advances `A` to 4 and releases sequence 3. The test asserts no Q26-dependent SACK-history result. |
   | Incoming call, `A = S = 1`. Send a matching ACK of reason ping with request-ack, `F = 0, N = 0`, and a differing service id. Repeat separately with a differing security index | `ack_invalid` only, due to `F = 0`. No mismatch count or diagnostic event, PING-RESPONSE or peer-heard update. |
-  | Same incoming call and discrepancy, reason ping with request-ack and `F = 1, N = 0`. The send budget and PING reply interval permit a response | No drop. Accept the ACK, count the corresponding mismatch once, emit its diagnostic, refresh peer-heard time and send one PING-RESPONSE. |
+  | Same incoming call and discrepancy, reason ping with request-ack and `F = 1, N = 0`. The send budget and PING reply interval permit a response, and this is the first mismatch of its kind in the interval | No drop. Accept the ACK, count the corresponding mismatch once, emit its diagnostic, refresh peer-heard time and send one PING-RESPONSE. |
   | On an unverified incoming connection with an outstanding reachability PING and `A = S = 2`, receive reason ping response with its correct body echo, `F = 1, N = 0`. Separately use the same echo with `F = 2, N = 0` | `ack_backwards` only for the first input. It neither verifies the peer nor updates liveness. The second input passes with no drop and verifies the peer. |
   | On a fresh outgoing call with DATA 1 sent, first send an invalid ACK, then a valid BUSY. In a separate run use a valid `F = 1, N = 0` ACK before BUSY | In the first run, `ack_invalid` leaves BUSY eligible. In the second run the ACK adds no drop and closes BUSY eligibility, and BUSY takes `unmatched` below the rate limit. |
   | `A = 3, S = 6` with DATA 6 queued. Receive an empty matching ACKALL, then independently test ACKALL with one payload byte | The empty ACKALL adds no drop and releases sequences 3–5, leaving DATA 6 unsent and unacknowledged. The nonempty ACKALL takes `ackall_length` only. |
@@ -2857,6 +2860,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Margin met, request DATA 1 accepted with DATA 2 queued. `post` is past deadline. Repeat with `post` unreadable and separately with doubt latched | At hand-off `Cancelled`, `sent_any` true. Caller gets `NoReply(Deadline)`. Driver records one late-hand-off event and increments its counter once. No DATA 2 or ABORT. |
   | Completing DATA read before the deadline. A read on the other socket and a start follow after the deadline, all before delivery | Machine takes the completing DATA first. `Completed` and the last ACK. Caller gets `NoReply(Deadline)`. |
   | T = 60 s, request acknowledged 5 s ago, then silence. Suspend 300 s with 120 s left on a boot deadline. Repeat with 600 s left | `DeadlineExceeded` on waking. Repeat sends nothing on waking, first PING after 5 s awake, `Timeout` after 55 s awake. |
+  | Four calls hold the channels, the fourth with request DATA 1 queued. Two starts wait, one with its deadline 1 ms away. The driver settles the fourth call on a local refusal, and the next clock sample is 2 ms later | A timer step follows with no wait. The first start ends `DeadlineExceeded` without a channel, call number or serial. The other takes the freed channel. |
   | One sent call, one waiting for a channel, request DATA 1 queued for a third. Datagram stamp fails | All three end `DeadlineExceeded`. Only the first has `sent_any` true. No send. Discard the datagram. |
   | As above, then an unstamped start and unstamped close. Start on another connection with a fresh stamp and deadline | The unstamped start ends `DeadlineExceeded` unsent. The close acts. The last start sends DATA 1. |
   | Sent calls with boot and awake deadlines. Next stamp raises boot doubt only. Repeat with both counts raised | `DeadlineExceeded` on boot alone, then on both in the repeat. The unaffected awake call continues. |
