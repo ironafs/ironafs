@@ -432,6 +432,20 @@ pub(crate) fn git_ls_files(
     Ok(output.stdout)
 }
 
+/// What [`git_ls_files`] prints, as text.
+///
+/// # Errors
+///
+/// As [`git_ls_files`], or if the listing is not UTF-8.
+pub(crate) fn git_ls_files_text(
+    fuzz_dir: &Path,
+    options: &[&str],
+    dir: &Path,
+) -> Result<String, Error> {
+    String::from_utf8(git_ls_files(fuzz_dir, options, dir)?)
+        .map_err(|_| Error::UnexpectedOutput("git ls-files"))
+}
+
 /// The path and object id of a regular stage-zero index entry, or the
 /// offending path (the whole record if it lacks the path separator).
 pub(crate) fn staged_file(row: &str) -> Result<(&str, &str), &str> {

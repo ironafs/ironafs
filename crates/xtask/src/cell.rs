@@ -22,7 +22,7 @@ mod pin;
 mod probe;
 mod record;
 mod runtime;
-pub(crate) use runtime::read_capped;
+pub(crate) use runtime::{line_at, read_capped};
 mod services;
 mod state;
 
@@ -237,9 +237,7 @@ impl fmt::Display for Failure {
                     "the cell pins cannot be used, {} errors:",
                     errors.len()
                 )?;
-                errors
-                    .iter()
-                    .try_for_each(|error| write!(formatter, "\n  {error}"))
+                write_each(formatter, errors)
             }
             Self::EngineNotFound(wanted) => {
                 write!(formatter, "no container engine: wanted {wanted}")
@@ -395,7 +393,10 @@ impl fmt::Display for Failure {
 }
 
 /// Writes each of `failures` on its own line, indented.
-fn write_each(formatter: &mut fmt::Formatter<'_>, failures: &[Failure]) -> fmt::Result {
+pub(crate) fn write_each<T: fmt::Display>(
+    formatter: &mut fmt::Formatter<'_>,
+    failures: &[T],
+) -> fmt::Result {
     failures
         .iter()
         .try_for_each(|failure| write!(formatter, "\n  {failure}"))
