@@ -398,8 +398,10 @@ In this order; the first failure is the result.
 9. **Opcodes.** An opcode of E70's table that this specification does not
    decode yet is returned as "known, not decoded" with its name; an opcode
    not in the table is returned as unknown with its number. Neither is an
-   error of the codec. The layer answers an unknown one with `EOPNOTSUPP`
-   and a known one as point 12 says, never
+   error of the codec. NOTIFY_REPLY is known too, and its body is not read;
+   it takes no reply, so it is returned as itself and not answered (5.6,
+   point 3). The layer answers an unknown opcode with `EOPNOTSUPP`
+   and a "known, not decoded" one as point 12 says, never
    with `ENOSYS` (N43; L2, point 4) [OWN: neither E72 nor E73 says how to answer
    an opcode a daemon does not know; `ENOSYS` is permanent for some kinds
    (ADR 0004 part 2, context point 4), and N43 asks for a per-operation
@@ -922,13 +924,14 @@ less than the bytes read; a GETATTR before INIT; a second INIT; a
 `total_extlen` of 1 at minor 38 (and accepted at 37); each fixed body one
 byte short and one long; LOOKUP without its NUL, with a byte after it,
 with a `/`, with 256 bytes, of `.` and `..`; unknown bits in each flags
-field; a READ and a READDIR of 1,048,577 bytes (and accepted at
+field, for a READDIR beside the defined one; a READ and a READDIR of 1,048,577 bytes (and accepted at
 1,048,576); a READ at offset `i64::MAX`, and with `offset +
 size` over `i64::MAX`; a BATCH_FORGET whose count does not match, and one
 whose count is `u32::MAX`; a STATX body one byte short and one long; an
 OPEN or OPENDIR with a bit in its second word at 7.33 (and ignored at
 7.32). In `src/session/tests.rs`: a frame decoded twice, and a refused one
-decoded twice; a FORGET and an INTERRUPT with a pending id; a NOTIFY_REPLY before INIT; a second
+decoded twice; a FORGET and an INTERRUPT with a pending id; a NOTIFY_REPLY before INIT, and one
+with a `total_extlen` of 1; a second
 INIT while the first is unanswered, and while a refused first INIT is
 owed its error reply; the 4,097th pending request; a reply
 finished on another session; STATX at 7.38. In `src/init/tests.rs`: a major-7 INIT of 15 or 17 bytes without
@@ -1110,7 +1113,11 @@ matter. Section 13, Q11, lists the kernels still to be measured.
 
   Parts 2 to 5 block shipping the Linux layer (M2a-30): the contract asks
   for each of them on a read-only mount too, and `EOPNOTSUPP` is not its
-  answer. Part 6 does not block it.
+  answer. Part 6 does not block it, with one exception: if a target kernel
+  sends a RENAME2 that carries no flags, the layer does not ship before
+  RENAME2 is decoded or the amendment of vfs-contract section 13, Q10, is
+  accepted (5.4, point 12). That holds on a read-only mount, and does not
+  wait for M3.
 - **Q2. Export below 7.40.** On a kernel that does not offer
   `FUSE_NO_EXPORT_SUPPORT`, a process allowed to call `open_by_handle_at`
   may reach a node without a LOOKUP. Whether the kernel offers export on a

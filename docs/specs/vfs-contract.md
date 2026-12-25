@@ -1600,8 +1600,10 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   **Recommendation:** allow it, since no flag could make the rename succeed
   there and the mount is the true cause. An amendment of the two Working
   points, by its own issue, settles it; until then this contract and
-  fuse-codec.md 5.4, point 12, keep today's answer. Blocks: nothing but
-  freezing that part of the two specifications.
+  fuse-codec.md 5.4, point 12, keep today's answer. Blocks: freezing that
+  part of the two specifications; and shipping the Linux layer, if a target
+  kernel sends a RENAME2 that carries no flags and the codec does not
+  decode RENAME2 by then (fuse-codec.md 5.4, point 12).
 
 ## 14. Review
 
