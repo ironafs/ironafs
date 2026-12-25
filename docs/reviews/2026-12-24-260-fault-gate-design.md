@@ -24,10 +24,12 @@ of the first text remains, and wrote the later fixes and this record.
 | 4, after fix round 3 | `f8cb9ac8c5e5ddc96d4f20545f094e864a4d063e` | The same, in a new session | FAIL 0/2/1 (uncalibrated on IronAFS) |
 | 5, after fix round 4 | `34fd1e4ffec9213febea79e729470e1539890f82` | The same, in a new session | PASS 0/0/0 (uncalibrated on IronAFS) |
 | 5 | the same | Second family, and refutation of A5: `codex:gpt-6.2-sol`, xhigh | FAIL 1/4/0; the refutation holds |
+| 6, after fix round 5 | `72d53264352b0ef61628d2dc5d7c4de358e179f6` | The first seat, in a new session | FAIL 1/2/0 (uncalibrated on IronAFS) |
+| 6 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 1/3/2 |
 
 The pin is calibrated for the design review of a class S change
 ([workflow](../workflow.md) §2, "Model routing"), and not for the
-verification of fixes, rounds 2 to 5. The seat read the repository and ran
+verification of fixes, rounds 2 to 6. The seat read the repository and ran
 no build. Its lane reports no quota headroom.
 
 ## Round 1
@@ -46,7 +48,7 @@ author's, against the present text. Every origin is pre-existing.
 | A2 | Blocker | Contract | The design contradicts the text of #260 | The design stands. A new text for #260 is drafted and not posted |
 | A3 | Major | Other | The reasons against the smaller option do not hold | Fixed: the smaller option is the design |
 | A4 | Major | Correctness | The source rule can pass with no file read, and the token reader it names drops strings | Fixed in fix round 2: 5.3, point 6, and the two needs at its end (B1) |
-| A5 | Major | Correctness | Cargo configuration outside the repository stays an open question, and variables are missing from the list | Fixed: the list is in 5.2, point 5. The question is closed as a stated limit, with its reason (5.5, point 2). Refuted for `RUSTUP_TOOLCHAIN`, which is kept: with it removed, `cargo` run in `/` was not the pinned version (O8, measured in fix round 3). The refutation seat of round 5 agrees |
+| A5 | Major | Correctness | Cargo configuration outside the repository stays an open question, and variables are missing from the list | Fixed: the list is in 5.2, point 5. The question is closed as a stated limit, with its reason (5.5). Refuted for `RUSTUP_TOOLCHAIN`, which is kept: with it removed, `cargo` run in `/` was not the pinned version (O8, measured in fix round 3). The refutation seat of round 5 agrees |
 | A6 | Major | Consistency between parts | Exit status 2 does not fit the helpers it reuses | Moot: there is no command and no new exit status |
 | A7 | Major | Correctness | One plant fails for two reasons, and a fallback shares build directories | Moot: that plant and the fallback are gone. Each build has a fresh directory |
 | A8 | Major | Correctness | The JSON output is not read in full, and `cargo test` has no time limit | Fixed: 5.2, points 3 and 4 |
@@ -62,7 +64,7 @@ Origin is fix round 1, except B2, whose first part is A1's.
 | B1 | Major | Correctness | `check-seams` drops strings, cannot tell a raw string from a plain one, and gets files but not the workspace's members, so a package with no scanned file passes | Fixed: 5.3, points 2 and 6, and the two needs at its end. Confirmed in `workspace_tokens`, `source_file`, `starts_item` and `check` of `seams.rs` |
 | B2 | Major | Correctness | Two honest mistakes pass every check: a guard narrowed to one system, and an unconditional `mod entry;` with the feature moved to the guard. Macros, further submodules and build scripts are unchecked | Fixed: 5.1, points 2 and 3, fix both texts; 5.3, points 3 to 5, refuse the rest; 5.5 lists what remains. Both mistakes were reproduced (O7). The build script is refused by `check-seams`, not `check-deps`, so that one check holds the rule |
 | B3 | Major | Correctness | The planted packages cannot build as described: `--locked` with no lock file, no `[workspace]` table, the third plant fails its control; build directory, workspace wrapper and typed reasons are missing | Fixed: 5.2, points 4 to 7. Measured: the plants and their controls (O3), the lock file and the `[workspace]` table (O5), the wrappers and, since fix round 4, the build directory (O6). Not measured: the reasons as types, which need code, and the letter case on Windows. Not taken: a copy of `rust-toolchain.toml`, which the inherited `RUSTUP_TOOLCHAIN` makes unnecessary (O8) |
-| B4 | Minor | Correctness | A developer's profile settings can fail the second plant; 5.5 says that such files can only hide a defect | Fixed: 5.2, point 7, and 5.5, point 2. The proposed repair, a Cargo home of its own, was not enough when measured: Cargo also reads `.cargo` in every directory above the one it runs in. So the planted builds also run in the root directory (O4) |
+| B4 | Minor | Correctness | A developer's profile settings can fail the second plant; 5.5 says that such files can only hide a defect | Fixed: 5.2, point 7, and 5.5. The proposed repair, a Cargo home of its own, was not enough when measured: Cargo also reads `.cargo` in every directory above the one it runs in. So the planted builds also run in the root directory (O4) |
 | B5 | Minor | Consistency between parts | The step's command omits `--profile ci` and names one workflow of two | Fixed: 5.2, point 3 |
 | B6 | Minor | Contract | The draft text of #260 carries a line of an agent's brief, says that the driver has a dependency today, and omits one test | Fixed in the draft |
 
@@ -110,6 +112,32 @@ repository's pin, so the evidence of a run names its toolchain. The draft of
 | E4 | Major | Fix round 1 | Correctness | A profile override can turn debug assertions on for `ironafs-disk` alone, in a release whose binary has them off | Fixed: reproduced (O14). The condition of 5.4 names the compilation of the package, and #238 must verify it for the file shipped. 5.5 and the draft of #260 claim no more |
 | E5 | Major | Fix round 1 | Correctness | A configured `build.target` sends both builds of the refusal test to another target, and the test still passes | Fixed: reproduced (O13). Both builds name the host, and the control's artifact must be in its directory (5.2, point 4) |
 
+## Round 6
+
+Two seats read the same revision, and neither ran a build. An earlier run
+of the second family at it ended without an answer and does not count.
+
+**The controller's ruling on the direction**, now in the specification's
+section 3: the gate and its source checks guard against a mistake, an
+ordinary edit or configuration that lets `fault` into a release. They do
+not guard against someone who writes code or a manifest to defeat them; the
+class S review of `ironafs-disk` holds that. F2 and F3 are answered by this
+limit. They are not refuted: the cases work as the finding describes, as far
+as reading shows. For the same reason fix round 6 takes back two refusals
+that served only against evasion: `extern crate` (E1) and a macro definition
+in the gate's files (B2).
+
+| Id | Severity | Seat | Origin | Kind | Finding | Disposition |
+|---|---|---|---|---|---|---|
+| F1 | Blocker | Both | Fix round 5 | Correctness | The rule on dependencies does not cover a package named `core`, nor clearly a library of that name | Fixed: 5.3, point 5, has one rule, by the name that Cargo exposes to Rust. Not taken: a case with the macro in the parent, since 5.3, point 3, refuses every guard but the exact one, which O11 shows holds there |
+| F2 | Blocker | First | Fix round 5 | Correctness | A macro can assemble `extern crate self as core`, which the token rule does not see | Answered by the limit: nobody writes this by mistake. The token rule is dropped, since a plain `extern crate ... as core` with such a macro is no mistake either |
+| F3 | Major | First | Fix round 1 | Correctness | A library root beside `benches/`, or a test module declared a second time for other builds, keeps production source from the rules | Answered by the limit: each needs several edits that serve only to hide the module |
+| F4 | Major | Second | Fix round 1 | Correctness | An integration test of the same name satisfies a step of 5.2, point 3 | Fixed: both steps have `--lib`. Reproduced, and refused with it (O2) |
+| F5 | Major | Both | Fix round 5 | Consistency between parts | 5.4, 5.5, 9 and the draft of #260 name different evidence for #238, and reading the binary cannot show how the package was compiled | Fixed: 5.4 alone states it, and the others point there. The second seat's doubt about compiler flags is in 5.4: the messages do not replace the check of the binary, and what they show of a flag is UNVERIFIED |
+| F6 | Major | Second | Fix round 1 | Correctness | The checkout's two builds are credited with more than they show | Fixed: 4 has debug assertions in the definition, and 5.5 and 9 credit the pair with the checkout on the host, under the configuration in effect |
+| F7 | Minor | Both | Fix round 5 | Consistency between parts | The page and the draft differ on where test code is left out | Fixed: points 1 to 4 leave it out, point 7 reads it, points 5 and 6 read no source. The draft says the same |
+| F8 | Minor | Second | Fix round 5 | Correctness | O9 names O3's package, which by then had the new guard | Fixed in O9 and in the text before O1 |
+
 ## Evidence of the fix rounds
 
 EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain,
@@ -126,37 +154,44 @@ gives the commands and results.
 - **Fix round 4** (`34fd1e4ffec9213febea79e729470e1539890f82`): all of O1
   to O9 again, on packages made anew from that text, and O10. The results that
   O1 to O9 stated before were seen again, except the sentence of D1.
-- **Fix round 5** (the commit that adds this line): O2 and O3 again with the
+- **Fix round 5** (`72d53264352b0ef61628d2dc5d7c4de358e179f6`): O2 and O3 again with the
   new guard, steps and target, and O11 to O14. O1 and O4 to O10 are carried
   forward from fix round 4, with the guard as it was written then.
+- **Fix round 6** (the commit that adds this line): O2 again, with `--lib`
+  and the integration test. The rest is carried forward; O6, O10, O11, O13
+  and O14 are worded more shortly.
 
-MISSING: a run of the rule of 5.3 in `check-seams` and of the judgement of
+MISSING: what Cargo's messages show when a compiler flag sets the predicate
+(5.4); how `cargo metadata` names a dependency on a package named `core`; a
+run of the rule of 5.3 in `check-seams` and of the judgement of
 5.2, which need code (O10 ran a trial form of point 7 only), and any run on
 Linux or Windows.
 
-## Convergence note, after round 5
+## Convergence note, after round 6
 
-- **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0. The second
-  family, in its first round: 5. Open confirmed findings of correctness or
-  contract at the end of round 5: five, all fixed in fix round 5 and not
-  yet verified.
-- **Introduced by the last fix:** none of the five. E1 is as old as the
-  first design; the others came with fix round 1, and the first seat did
-  not see them in four rounds.
-- **Kinds:** no drift: correctness. The subjects are wider than in round 4,
-  as a new reader's are: the guard's spelling, the walk of the source rule,
-  one test's step, one test's target, and the condition on a release.
-- **Against convergence:** the total did not fall in round 5, since a second
-  seat began. Fix round 5 adds three refusals to 5.3 (`extern crate`, a
-  renamed dependency, the target directory's place) and one step to CI. The
-  next verification should read those first.
+- **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3. The second
+  family: 5, 4. Open confirmed findings of correctness or contract at the
+  end of round 6: six (F1 to F6), four fixed and two answered by the limit;
+  neither the fixes nor the limit have been verified.
+- **Introduced by the last fix:** five of the eight (F1, F2, F5, F7, F8).
+- **Kinds:** the findings drifted from mistakes to deliberate evasion (F2,
+  F3), which no rule on source text ends. The limit answers that drift. The
+  others are one name rule, one option and the wording of evidence.
+- **Against convergence:** the counts rose for the first seat, and fix round
+  5 brought in most of the findings. Fix round 6 adds no refusal and takes
+  two back.
+
+## Permission for the fix rounds
+
+Fix rounds 3 to 6 are past the second ([workflow](../workflow.md) §3, step
+7). The owner, 2026-12-24: "All fix rounds so far on the client branches are
+approved, plus one more each for ADR 0013, callbacks, outgoing Rx,
+operations and the fault gate." The one more is fix round 6, the last.
 
 ## What is still open
 
-- The verification of fix round 5 by the second family, and by the first
-  seat for the text that changed since its PASS.
-- The permission for fix rounds 3, 4 and 5, all past the second
-  ([workflow](../workflow.md) §3, step 7), which the controller records
-  here.
+- The verification of fix round 6 by both seats.
+- The judgement of the limit. For F2 and F3 the second family is the seat:
+  it neither wrote the text nor raised them.
 - The approval of the new text of #260 (A2).
-- For #238: its text must take over the condition of 5.4 (E4).
+- For #238: its text must take over the evidence of 5.4 (E4, F5).
