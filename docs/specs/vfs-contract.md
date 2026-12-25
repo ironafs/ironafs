@@ -299,7 +299,7 @@ named, and nothing else happens.
 | `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
 | Open handles per binding | the context's budget (C27, point 4) | `Busy` | [ADR 0004 C11.10: Working] |
-| Pinned nodes | the pinning context's budget | `Busy` | [ADR 0004 C11.10: Working] |
+| Pinned nodes | one for each node and binding, within the budget of the account that pays for the binding's hold, and the node table's | `Busy` | [ADR 0004 C11.10: Working]; [OWN] what counts and who pays, point 10 |
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
 1. **Ids from a layer.** A `RequestId` is unique among the binding's open
@@ -377,6 +377,16 @@ named, and nothing else happens.
    request is refused with `Busy` [OWN: both are core memory a layer could
    otherwise grow without limit; the figures are generous for one desktop
    and are revisited with C27's budgets].
+10. **What a pin costs.** A node is charged for one pin per binding,
+    whatever the number of pins, to the account that pays for that
+    binding's hold on the node. The charge ends with the binding's last
+    pin on it. Further pins on the same binding only raise a counter and
+    cost nothing; only a counter at its maximum refuses one, with `Busy`.
+    An `unpin` where the binding has no pin on the node is refused: it
+    changes nothing and is counted as a layer fault. The error it
+    completes with is settled with the node table (issue #91). A pin on
+    the dynamic root, held like any other node, succeeds and is never
+    charged: that node stays without pins [OWN].
 
 ### 5.3 Capabilities
 
@@ -848,9 +858,10 @@ C13.2, C13.3: Firm].
    the binding has ended, has no effect and gets no completion, and is no
    layer fault: its operating system's request ends with the binding [OWN].
    So a release that arrives after teardown began gets no completion, and
-   the teardown ends its handle. The teardown then attempts the claim on every open entry with `Interrupted` (point 4 still
-   turns a passed deadline into the deadline's error), so each open request
-   is completed once, never with a success. Then they wait until the
+   the teardown ends its handle. The teardown then attempts the claim on
+   every open entry with `Interrupted` (point 4 still turns a passed
+   deadline into the deadline's error), so each open request is completed
+   once, never with a success. Then it waits until the
    binding's writing set is empty, so a completion another party claimed is
    written before the binding closes; that wait is bounded by the kernel's
    acceptance of a reply, and a write that fails empties its place (point
@@ -1545,8 +1556,8 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
 20. **A pin that is late.** Start: a `pin` that took effect and has not
     been submitted. Events: its deadline passes; separately, a cancel.
     Result: it completes once, with `TimedOut` or `Interrupted`; once its
-    entry has gone, the binding holds no pin from it and the context's
-    budget is what it was.
+    entry has gone, the binding holds no pin from it and the paying
+    account's budget is what it was.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
