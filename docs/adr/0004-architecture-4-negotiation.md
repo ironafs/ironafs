@@ -1685,7 +1685,8 @@ wrong.
   - floors compare componentwise: (`rxgk`, `auth`) does not meet
     (`rxkad`, `crypt`) and the reverse; the effective floor is the
     componentwise maximum; ranking orders only candidates that pass;
-  - the predicate of N7, point 6: no connection below the configured
+  - the predicate of N7, point 6, for connections the client opens (ADR
+    0015 decides on incoming ones): no connection below the configured
     floor; below a pin only for an N12-attested fileserver with the
     companion credential; rxnull only with `anonymous = "allow"` and
     neither token nor marker; raising a pin closes lower connections and

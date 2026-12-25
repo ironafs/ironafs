@@ -235,10 +235,8 @@ incoming connection.
   for it: prerequisite 7.
 - **A policy that cannot be used for a moment** costs a new check of every
   cached fileserver entry.
-- **When this is accepted,** ADR 0004's status lines (overview and parts 1, 3
-  and 4), its index row and notes under C40, N1, N7, O23 and the simulator's
-  list in part 4 name this ADR. The specifications in the table change before
-  their gate opens; D lists the places.
+- **The specifications** in the table change before their gate opens; D lists
+  the places. The sweep in the Review section lists the notes made at acceptance.
 
 ## Alternatives considered
 
@@ -363,10 +361,11 @@ records and research notes. The places that state a changed rule in full:
 
 - ADR 0004: C40, points 1 and 7; N1, point 3; N7, points 1, 3 and 5; O23; and
   the simulator's list in part 4 ("the predicate of N7, point 6"), which is
-  about connections the client opens. Each gets a note when this ADR is
+  about connections the client opens. Each has a note since this ADR was
   accepted.
-- rx.md, section 1 (its quotation of N7, point 5), its row for that point and
-  its section 8; and callbacks.md, 5.1.1, point 2. Follow-up D says so in each.
+- rx.md, section 1 (its quotation of N7, point 5), 5.12, point 4, its row for
+  N7, point 5, and its section 8; and callbacks.md, 5.1.1, point 2, and
+  section 8. Each has a note too. Follow-up D makes the full changes.
 - ADR 0006 adds to O23 for other packets, and its decision 1, point 8, and
   decision 2, point 3, already treat incoming calls apart. It stays as it is.
 - The other places name the choke point or O23 for connections the client
@@ -417,13 +416,20 @@ stays closed until then. A redesign starts a new count of rounds
 | 17, the same | `codex:gpt-6.3-astra` | FAIL 0/1/2 | all confirmed; see "Round 17" |
 | 18, the fixes of round 17, at `15f7130c67a4bc1b2acd22504ba4397591491dbb` | the same | FAIL 0/1/3 | the points and gates hold. The major is on the draft of a follow-up, the minors on the note for the owner and this record; all corrected as the seat proposed |
 | 18, the same | `gemini:gemini-4-neon-high` | FAIL 0/0/4 | the points and gates hold. The minors are on the note for the owner and this record; corrected |
+| 19, the acceptance and the whole text in a fresh session, at `4307d90443c7a320c84981521fabe368387b2e21`, base `5ee18e2f5639ee641488412b3938c17492aa3bde` | the same | FAIL 0/1/2 | no fault in the points or gates. The note at the simulator's list in part 4 of ADR 0004 was missing, one sentence still spoke of the acceptance as to come, and the paragraph below named too few rounds; all corrected |
+| 19, the acceptance and those three repairs | `glm:glm-5.3` at max | FAIL 0/0/2 | the repairs hold. The places in rx.md and callbacks.md had no note yet, and a repaired sentence claimed a note in every part of ADR 0004; both corrected |
+| 19, the acceptance and the repairs of both rows above | `gemini:gemini-4-neon-high` | FAIL 0/0/1 | the repairs hold. The sweep left out section 8 of callbacks.md, which states O23 for incoming callback connections; named above, with a note there |
+| 19, the repairs of the row above and all others since the acceptance | the same | FAIL 0/0/2 | section 8 of rx.md still had no note, the note at 5.12, point 4, was not in the sweep, and the paragraph below left out that GLM's verdicts are uncalibrated; all corrected |
+| 19, the same text | `glm:glm-5.3` at max | FAIL 0/1/0 | the note missing in section 8 of rx.md, as in the row above; its own search of the tree found no other place |
+| 19, that repair, the sweep and the rows above | the same | PASS 0/0/0 | the note says only what this ADR decides, and its search of the tree found no place left without a note |
 
 Rounds 1 to 6 read drafts that were not committed, so they have no commit.
 `codex:gpt-6.2-sol` ran through the codex CLI at effort xhigh. That is the pin
 for ordinary class S reviews; docs/workflow.md, section 2, names `gpt-6.3-astra`
-for the strongest tier. Rounds 12 and 13 used it, by the same route and effort.
-Its verdicts, and those of `gemini:gemini-4-neon-high` on fixes and on whole
-texts at the strongest tier, are uncalibrated on IronAFS. The Gemini seat did
+for the strongest tier. Rounds 12, 13 and 15 to 18 used it, by the same route and effort.
+Its verdicts, those of `glm:glm-5.3` at max, and those of
+`gemini:gemini-4-neon-high` on fixes and on whole texts at the strongest tier,
+are uncalibrated on IronAFS. The Gemini seat did
 not read the text between rounds 6 and 11.
 
 The findings of rounds 7 to 9. B, M and m are blocker, major and minor; a dash
