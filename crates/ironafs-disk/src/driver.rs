@@ -10,6 +10,9 @@
 //! - **One handle per directory.** The walk opens a directory before the
 //!   first call in it and keeps that handle, so a sync goes through a
 //!   handle that was open when each change was made (5.5, point 3).
+//! - **One volume.** A directory on another volume than the root's is not
+//!   used, so the free space of the root's is that of every write (5.5,
+//!   point 10).
 //! - **A failure is reported, never retried.** After a failed sync the
 //!   caller writes a new file (5.5, point 4).
 
@@ -76,7 +79,7 @@ enum Miss {
     NotFound,
     Link,
     /// Not a directory where one was needed, not the object the look saw,
-    /// or a failed look.
+    /// on another volume, or a failed look.
     Unusable,
 }
 
@@ -179,6 +182,11 @@ impl<H: Host> Driver<H> {
                 Kind::Dir => {}
                 Kind::Link => return Err(Miss::Link),
                 Kind::File | Kind::Special => return Err(Miss::Unusable),
+            }
+            // Everything the driver writes is on the volume `space`
+            // measures.
+            if entry.identity.device != self.root.identity.device {
+                return Err(Miss::Unusable);
             }
             walked.push(name.clone());
             current = self.hold(&walked, &current, name, entry.identity)?;
@@ -442,10 +450,10 @@ impl<H: Host> Disk for Driver<H> {
         Ok(page.into_iter().collect())
     }
 
-    /// Always fails: which volume is measured, and by what, is open
-    /// (TODO(#99)). A failed query suspends the admission of clean chunks,
-    /// so nothing is filled on a guess.
     fn space(&self) -> Result<Space, DiskError> {
-        Err(DiskError::Io { op: DiskOp::Space })
+        self.host
+            .available(&self.root.dir)
+            .map(|available| Space { available })
+            .map_err(failed(DiskOp::Space))
     }
 }

@@ -60,13 +60,12 @@ pub enum EntryKind {
     Other,
 }
 
-/// The space of the volume that holds the state directory.
+/// The space of the one volume that holds the state directory and
+/// everything in it (5.5, point 10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Space {
-    /// Bytes the daemon's account can still write.
+    /// Bytes an unprivileged account can still write.
     pub available: u64,
-    /// The volume's size in bytes.
-    pub total: u64,
 }
 
 /// The state directory as the core sees it (5.5, point 1). Every call may
@@ -151,7 +150,7 @@ pub trait Disk: Send + Sync {
         max: u32,
     ) -> Result<Vec<(StoreName, EntryKind)>, DiskError>;
 
-    /// The space of the volume that holds the state directory.
+    /// The space of the state directory's volume (5.5, point 10).
     ///
     /// # Errors
     ///

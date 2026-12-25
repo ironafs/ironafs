@@ -6,7 +6,7 @@
 
 use std::io::ErrorKind;
 
-use ironafs_cache::{Disk, DiskError, DiskOp, Durability, ReadRange};
+use ironafs_cache::{Disk, DiskError, DiskOp, Durability, ReadRange, Space};
 
 use super::{Recorder, Scratch, dir, file, name, put};
 use crate::driver::Driver;
@@ -144,4 +144,15 @@ fn a_file_that_changes_during_a_read_gives_no_short_or_long_result() {
         driver.read(&path, ReadRange::Whole { max: 4 }),
         Err(DiskError::TooLarge)
     );
+}
+
+#[test]
+fn a_failed_space_query_is_an_error_and_never_a_number() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    recorder.fail("available", ErrorKind::Other);
+    assert_eq!(driver.space(), Err(io(DiskOp::Space)));
+    // The root's own handle is asked, each time.
+    assert_eq!(driver.space(), Ok(Space { available: 1000 }));
+    assert_eq!(recorder.take(), ["available 0", "available 0"]);
 }

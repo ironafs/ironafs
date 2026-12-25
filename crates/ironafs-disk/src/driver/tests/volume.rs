@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A real volume with nothing left (seams and scheduling specification,
-//! 10.5, point 1), on Linux. Ignored where no such volume is mounted.
+//! The state directory's one real volume (seams and
+//! scheduling specification, 5.5, point 10, and 10.5, point 1), on Linux.
+//! What needs a small volume is ignored where none is mounted.
 
 use std::path::Path;
 
-use ironafs_cache::{Disk, DiskError, Durability, ReadRange};
+use ironafs_cache::{Disk, DiskError, DiskOp, Durability, ReadRange};
 
-use super::{Scratch, dir, file, put};
+use super::{Scratch, StdHost, dir, file, put};
+use crate::driver::Driver;
 
 /// The path of an empty tmpfs of one mebibyte that nothing else writes to.
 const TMPFS: &str = "IRONAFS_DISK_TEST_TMPFS";
@@ -33,4 +35,19 @@ fn a_full_volume_is_no_space_and_leaves_a_prefix() {
     assert_eq!(driver.read(&file("d", "kept"), whole), Ok(b"kept".to_vec()));
     driver.remove(&file("d", "big")).unwrap();
     put(&driver, &file("d", "again"), b"x");
+}
+
+#[test]
+#[ignore = "needs an empty tmpfs of one mebibyte at IRONAFS_DISK_TEST_TMPFS: run on a configured Linux machine"]
+fn a_volume_mounted_in_the_state_directory_is_not_used() {
+    let mounted = std::env::var(TMPFS).unwrap();
+    let mounted = Path::new(&mounted);
+    let driver = Driver::open(StdHost, mounted.parent().unwrap()).unwrap();
+    let name = mounted.file_name().unwrap().to_str().unwrap();
+    let op = DiskOp::Create;
+    assert_eq!(
+        driver.create(&file(name, "a"), b"x", Durability::Unsynced),
+        Err(DiskError::Io { op })
+    );
+    assert!(!mounted.join("a").exists());
 }

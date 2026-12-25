@@ -111,6 +111,8 @@ struct Script {
     log: Vec<String>,
     fail: BTreeMap<&'static str, ErrorKind>,
     before: BTreeMap<&'static str, Before>,
+    /// The entry shown as on another volume.
+    elsewhere: Option<&'static str>,
 }
 
 /// [`StdHost`] with its calls written down. A handle on a directory is
@@ -136,6 +138,11 @@ impl Recorder {
     /// Makes the next `call` fail with `kind`.
     fn fail(&self, call: &'static str, kind: ErrorKind) {
         self.script.lock().unwrap().fail.insert(call, kind);
+    }
+
+    /// Shows the entries named `name` as on another volume from now on.
+    fn elsewhere(&self, name: &'static str) {
+        self.script.lock().unwrap().elsewhere = Some(name);
     }
 
     /// Runs `action` just before the next `call`.
@@ -189,7 +196,11 @@ impl Host for Recorder {
 
     fn entry(&self, dir: &Numbered, name: &str) -> io::Result<Status> {
         self.note("entry", &format!("{} {name}", dir.number))?;
-        StdHost.entry(&dir.dir, name)
+        let mut status = StdHost.entry(&dir.dir, name)?;
+        if self.script.lock().unwrap().elsewhere == Some(name) {
+            status.identity.device += 1;
+        }
+        Ok(status)
     }
 
     fn open_file(&self, dir: &Numbered, name: &str) -> io::Result<File> {
@@ -257,5 +268,10 @@ impl Host for Recorder {
     ) -> io::Result<impl Iterator<Item = io::Result<(OsString, Kind)>>> {
         self.note("entries", &dir.number.to_string())?;
         StdHost.entries(&dir.dir)
+    }
+
+    fn available(&self, dir: &Numbered) -> io::Result<u64> {
+        self.note("available", &dir.number.to_string())?;
+        Ok(1000 + u64::from(dir.number))
     }
 }

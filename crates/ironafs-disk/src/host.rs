@@ -104,4 +104,7 @@ pub(crate) trait Host: Send + Sync {
         &self,
         dir: &Self::Dir,
     ) -> io::Result<impl Iterator<Item = io::Result<(OsString, Kind)>>>;
+    /// The bytes an unprivileged user can still write on the filesystem
+    /// that holds the directory.
+    fn available(&self, dir: &Self::Dir) -> io::Result<u64>;
 }

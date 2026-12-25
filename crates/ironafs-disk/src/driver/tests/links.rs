@@ -3,7 +3,8 @@
 
 //! A path never leaves the state directory (seams and scheduling
 //! specification, 5.5, point 2): a link is refused at every component by
-//! every call, and an entry exchanged during a call is not used.
+//! every call, and an entry exchanged during a call or on another volume is
+//! not used.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -143,4 +144,24 @@ fn a_directory_exchanged_for_a_link_before_the_open_is_not_held() {
         Err(DiskError::IsLink)
     );
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn a_directory_on_another_volume_is_not_opened() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = scratch.recorded();
+    driver.create_dir(&dir("d")).unwrap();
+    driver.create_dir(&dir("d/mounted")).unwrap();
+    recorder.elsewhere("mounted");
+    recorder.take();
+    assert_eq!(
+        driver.create(&file("d/mounted", "a"), b"x", Durability::Unsynced),
+        Err(DiskError::Io { op: DiskOp::Create })
+    );
+    assert_eq!(recorder.take(), ["entry 0 d", "entry 2 mounted"]);
+    let op = DiskOp::SyncDir;
+    assert_eq!(
+        driver.sync_dir(&dir("d/mounted")),
+        Err(DiskError::Io { op })
+    );
 }

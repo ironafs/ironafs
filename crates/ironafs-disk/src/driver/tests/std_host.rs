@@ -127,4 +127,8 @@ impl Host for StdHost {
             Ok((entry.file_name(), entry.file_type()?.into()))
         }))
     }
+
+    fn available(&self, _dir: &HeldDir) -> io::Result<u64> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }

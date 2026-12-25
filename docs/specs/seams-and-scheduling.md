@@ -15,8 +15,8 @@ point 2 (the call-site check now covering
 function found by its full path, the exact fresh-sample form and its
 `Clock` parameter test, the second net's two configuration files, and
 which plants are judged by line), and section 9's plants. Amended with
-the logic of the `Disk` driver (issue #99): 5.5, point 3, section 12's
-sources, and section 13, Q16.
+the logic of the `Disk` driver (issue #99): 5.5, points 1, 3 and 10,
+10.5, point 1, section 12's sources, and section 13, Q16.
 
 Kind: behaviour (interface shapes and orderings, no byte layout). Class:
 S. Every operation, the cache's durable writes and the simulator's gate
@@ -1496,6 +1496,9 @@ encoding is the simulator's specification's.
        fn space(&self) -> Result<Space, DiskError>;
    }
 
+   /// The bytes an unprivileged account can still write (point 10).
+   pub struct Space { pub available: u64 }
+
    pub enum DiskError {
        NotFound, Exists, NoSpace, TooLarge, IsLink, IsDir, NotEmpty, Io { op: DiskOp },
    }
@@ -1801,6 +1804,25 @@ encoding is the simulator's specification's.
    the clean tree (C27, point 7) are untouched. The exact layout
    is the cache format specification's; this page requires only the
    exclusion.
+
+10. **One volume, and its free space.** The state directory and
+    everything in it, the chunk store included, are on one volume: the one
+    that holds the root [ADR 0004 O41.1: Working, "a qualified, local,
+    writable, non-removable data volume"].
+    - The driver enforces it: a directory whose device is not the root's
+      is not opened, and a call through it fails with that call's `Io`.
+      So no write lands on a volume `space` does not measure.
+    - **`space`** gives the bytes an unprivileged account can still write
+      on that volume, from the root's held handle; on Linux through the
+      free-space site (ADR 0005, row 22), unchanged. Since the chunk
+      store is on the same volume, that is the chunk store's filesystem,
+      which row 22 measures.
+    - It gives no total: the free-space floor (C27, point 3) compares
+      bytes available, and no approved site supplies a volume's size
+      [OWN]. A floor stated as a share of the volume would need one, by an
+      amendment of row 22.
+    - A failed query is `Io { op: Space }`, never a number. Clean-cache
+      admission is suspended until a query succeeds (ADR 0005, sheet 22).
 
 ### 5.6 The scheduling model under the simulator
 
@@ -2464,7 +2486,9 @@ Mutations listed with a case are each run and must be caught.
    - `list`: an empty directory gives no entries; byte order, paging to
      the end, and each entry's kind (`File`, `Dir`, and `Other` for a
      planted link, never followed);
-   - `space` returns a value on the store's own volume;
+   - `space` returns a value on the store's own volume, none available
+     on a full one, and an error when the query fails; a directory on
+     another volume is refused by every call through it;
    - the paged sweep of 5.5, point 9, over a tree with files, an emptied
      directory and a planted link: every file, and every directory that
      holds no link, removed; the link and its directory left in place,
