@@ -160,3 +160,43 @@ check is the controller's.
 ## Seats
 
 None yet.
+
+## Join with the gate change's later head
+
+The gate change for `callbacks.md` and `wire-time.md` moved to d05380c3
+while this one was written. It was merged in as a merge commit and the
+rows were settled once on its text: each row keeps the gate change's
+claims column, with its citations of 5.1.1, point 1, and takes this
+change's evidence, state, refusal and "settled by" for rows 2, 4, 5, 7,
+10 and 12. Row 9 is the gate change's: it opens only by a captured
+extended break and its reply. Its paragraph on rows 9 and 11 stands.
+
+**Completeness pass.** The gate change's own script was copied unchanged
+and run on the joined specifications. It checks that every numbered
+point of the sections Q1 covers is in exactly one row or split into
+named clauses, and compares the points each row cites with its map,
+both ways. Result at the join: PASS, exit 0.
+
+| Specification | Units | Whole | Split | Clauses | Rows | Missing | Extra | Rows whose citations differ from the map |
+|---|---|---|---|---|---|---|---|---|
+| `callbacks.md` | 65 | 57 | 8 | 33 | 13 | 0 | 0 | 0 |
+| `wire-time.md` | 31 | 28 | 3 | 11 | 8 | 0 | 0 | 0 |
+
+**Would rows 7 and 10 split by procedure?** The gate change's record
+notes that they could, and left it to this evidence. The counts: 213
+came 16 times, 214 once, and 205, 206, 211 and 212 never, in 42 calls
+of one release.
+
+- *Row 7.* A split is supported. 213 has its number, its argument and
+  its empty answer recorded at every first contact and after two client
+  restarts, and would stand alone as a row that lacks only a restart of
+  a file server. 205 and 211 have nothing, and a release that never
+  sends them could never open their row; kept together, they hold 213's
+  row at narrowed for a reason that is not 213's.
+- *Row 10.* A split is supported in form and changes less. 214 has one
+  call and the stock answer for the client's own UUID; alone it would
+  still wait, for TC4's other half. 206 and 212 have nothing, and 212's
+  answer also waits on rows 5 and 6.
+
+Neither split is made here.
+
