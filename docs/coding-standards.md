@@ -241,8 +241,10 @@ number and is marked retired; new rules are appended.
         The target's seeds are those fixtures and the seeds that the
         [test strategy](specs/testing.md)'s D9 asks for.
       - `fuzz/decoders.tsv` cannot register a target for `xtask` yet
-        (#268). Until it can, the pull request that adds or changes such a
-        reader names the open issue that owes its target.
+        (#268). For a reader with no input cap, or a very large one, the
+        target also waits for a bound that D9 allows (#288). Until then,
+        the pull request that adds or changes such a reader names the open
+        issue that owes its target.
       - One whose input is all trusted needs no fuzz target. It gets
         property tests or accepted and rejected fixtures. A new or changed
         one says in its doc comment why rule 1 trusts each input.

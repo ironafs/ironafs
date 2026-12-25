@@ -8,8 +8,8 @@ description: Use whenever creating or changing any wire message or on-disk forma
 IronAFS reads bytes from fileservers it does not control, and may one day
 keep caches it promises to read in later versions. Every format change
 follows this skill. Coding standards rules 1–3 and 9 apply too. For a format
-that only repository automation reads, rule 9 drops items 1 and 5 of the
-list below, and rule 15 decides item 3.
+that, among this repository's programs, only repository automation reads,
+rule 9 drops items 1 and 5 of the list below, and rule 15 decides item 3.
 
 ## Decoding
 
