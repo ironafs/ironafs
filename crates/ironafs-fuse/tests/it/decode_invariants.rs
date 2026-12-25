@@ -6,7 +6,7 @@
 
 use ironafs_fuse::errno::for_read_only_mount;
 use ironafs_fuse::init::InitConfig;
-use ironafs_fuse::request::{DecodeError, Header, Read, Request};
+use ironafs_fuse::request::{DecodeError, Header, Malformed, Read, Request};
 use ironafs_fuse::session::Session;
 use ironafs_fuse::{Errno, NotDecodedOpcode};
 
@@ -193,38 +193,56 @@ pub(super) fn assert_wire_values(input: &[u8], request: &Request<'_>) {
     }
 }
 
-/// Checks a decoded READDIR against its 40-byte body (fuse-codec.md 5.1,
-/// point 4) and its size cap (5.2).
+/// Why a READDIR with this body is refused, if it is, in the order of
+/// fuse-codec.md 5.4: 40 bytes, no `read_flags` but bit 1, and a size of at
+/// most 1 MiB.
+pub(super) fn readdir_refusal(body: &[u8]) -> Option<Malformed> {
+    let found = body.len();
+    if found != 40 {
+        let expected = 40;
+        return Some(Malformed::BodyLength { expected, found });
+    }
+    if !matches!(wire_u32(body, 20), Some(0 | 2)) {
+        return Some(Malformed::UnknownFlags);
+    }
+    if wire_u32(body, 16) > Some(1_048_576) {
+        return Some(Malformed::OutOfRange);
+    }
+    None
+}
+
+/// Checks a decoded READDIR against its body (fuse-codec.md 5.1, point 4).
 ///
 /// # Panics
 ///
-/// Panics if a field differs from the wire bytes or the size is over the
-/// cap.
+/// Panics if the body is one to refuse or a field differs from the wire
+/// bytes.
 #[track_caller]
 fn assert_readdir(input: &[u8], read: &Read) {
-    assert_eq!(input.len(), HEADER_SIZE + 40);
+    let body = input.get(HEADER_SIZE..).unwrap_or_default();
+    assert_eq!(readdir_refusal(body), None);
     assert_eq!(wire_u64(input, 40), Some(read.fh));
     assert_eq!(wire_u64(input, 48), Some(read.offset));
     assert_eq!(wire_u32(input, 56), Some(read.size));
-    assert!(read.size <= 1_048_576, "{} bytes", read.size);
-    // `read_flags` holds at most bit 1, which says `lock_owner` is set.
-    let read_flags = wire_u32(input, 60);
-    assert!(matches!(read_flags, Some(0 | 2)), "{read_flags:?}");
-    let lock_owner = wire_u64(input, 64).filter(|_| read_flags == Some(2));
+    // Bit 1 of `read_flags` says `lock_owner` is set.
+    let lock_owner = wire_u64(input, 64).filter(|_| wire_u32(input, 60) == Some(2));
     assert_eq!(read.lock_owner, lock_owner);
     assert_eq!(wire_u32(input, 72), Some(read.flags));
 }
 
+/// The `N` bytes at `offset`, if the input holds them.
+fn wire<const N: usize>(input: &[u8], offset: usize) -> Option<[u8; N]> {
+    input.get(offset..)?.first_chunk().copied()
+}
+
 /// The little-endian u32 at `offset`, if the input holds it.
-pub(super) fn wire_u32(input: &[u8], offset: usize) -> Option<u32> {
-    let bytes = input.get(offset..)?.first_chunk()?;
-    Some(u32::from_le_bytes(*bytes))
+fn wire_u32(input: &[u8], offset: usize) -> Option<u32> {
+    wire(input, offset).map(u32::from_le_bytes)
 }
 
 /// The little-endian u64 at `offset`, if the input holds it.
 fn wire_u64(input: &[u8], offset: usize) -> Option<u64> {
-    let bytes = input.get(offset..)?.first_chunk()?;
-    Some(u64::from_le_bytes(*bytes))
+    wire(input, offset).map(u64::from_le_bytes)
 }
 
 /// Checks that the decoded LOOKUP name is the wire body before its NUL.

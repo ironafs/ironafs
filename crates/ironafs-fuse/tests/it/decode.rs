@@ -9,7 +9,7 @@ use ironafs_fuse::request::{DecodeError, Header, Malformed, Request};
 use ironafs_fuse::session::Session;
 use ironafs_test_support::{Property, Source};
 
-use super::decode_invariants::{assert_wire_values, settle, wire_u32};
+use super::decode_invariants::{assert_wire_values, readdir_refusal, settle};
 
 #[test]
 fn decode_never_panics_on_any_bytes() {
@@ -73,25 +73,35 @@ enum Expected {
     Unjudged,
 }
 
-/// A READDIR body (fuse-codec.md 5.1, point 4) around the size cap, with
-/// known or unknown `read_flags`.
-fn readdir_body(source: &mut Source) -> Vec<u8> {
+/// A READDIR body with these fields (fuse-codec.md 5.1, point 4).
+pub(super) fn readdir_body(
+    [fh, offset, lock_owner]: [u64; 3],
+    [size, read_flags, flags, padding]: [u32; 4],
+) -> Vec<u8> {
+    [
+        &fh.to_le_bytes()[..],
+        &offset.to_le_bytes(),
+        &size.to_le_bytes(),
+        &read_flags.to_le_bytes(),
+        &lock_owner.to_le_bytes(),
+        &flags.to_le_bytes(),
+        &padding.to_le_bytes(),
+    ]
+    .concat()
+}
+
+/// A READDIR body around the size cap, with known or unknown `read_flags`.
+fn any_readdir_body(source: &mut Source) -> Vec<u8> {
     let size = if source.bool() {
         u32::try_from(source.u64_in(0..=1_048_576)).unwrap()
     } else {
         u32::try_from(source.u64_in(1_048_575..=1_048_578)).unwrap()
     };
-    let read_flags: u32 = *source.pick(&[0, 2, 1]);
-    [
-        &source.u64().to_le_bytes()[..], // fh
-        &source.u64().to_le_bytes(),     // offset
-        &size.to_le_bytes(),
-        &read_flags.to_le_bytes(),
-        &source.u64().to_le_bytes(), // lock_owner
-        &source.u32().to_le_bytes(), // flags
-        &source.u32().to_le_bytes(), // padding
-    ]
-    .concat()
+    let read_flags = *source.pick(&[0, 2, 1]);
+    readdir_body(
+        [source.u64(), source.u64(), source.u64()],
+        [size, read_flags, source.u32(), source.u32()],
+    )
 }
 
 impl Framed {
@@ -115,7 +125,7 @@ impl Framed {
             },
             extlen: if source.bool() { 0 } else { source.u16() },
             body: if readdir {
-                readdir_body(source)
+                any_readdir_body(source)
             } else {
                 source.bytes(0..=300)
             },
@@ -146,7 +156,7 @@ impl Framed {
             return Expected::Refused(Malformed::Extensions);
         }
         match opcode {
-            28 => self.expected_readdir(),
+            28 => readdir_refusal(&self.body).map_or(Expected::Readdir, Expected::Refused),
             41 => Expected::NotifyReply,
             0 | 7 | 19 | 54.. => Expected::Unknown,
             // The 32 opcodes of 5.4, point 12, by their numbers.
@@ -155,23 +165,6 @@ impl Framed {
             }
             _ => Expected::Unjudged,
         }
-    }
-
-    /// The same for a READDIR after INIT, in 5.4's order: 40 bytes, no
-    /// `read_flags` but bit 1, and a size of at most 1 MiB.
-    fn expected_readdir(&self) -> Expected {
-        let found = self.body.len();
-        if found != 40 {
-            let expected = 40;
-            return Expected::Refused(Malformed::BodyLength { expected, found });
-        }
-        if !matches!(wire_u32(&self.body, 20), Some(0 | 2)) {
-            return Expected::Refused(Malformed::UnknownFlags);
-        }
-        if wire_u32(&self.body, 16).unwrap() > 1_048_576 {
-            return Expected::Refused(Malformed::OutOfRange);
-        }
-        Expected::Readdir
     }
 
     /// Decodes the framed bytes in a session at its minor.

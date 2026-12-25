@@ -10,7 +10,7 @@ use ironafs_fuse::session::Session;
 use ironafs_test_support::{Property, Source};
 use ironafs_vfs::Name;
 
-use super::decode::frame;
+use super::decode::{frame, readdir_body};
 use super::decode_invariants::settle;
 
 /// The most bytes a READDIR may ask for (fuse-codec.md 5.2).
@@ -126,13 +126,8 @@ fn readdir(size: usize) -> Vec<u8> {
         gid: 0,
         pid: 0,
     };
-    let body = [
-        &[0; 16][..], // fh, offset
-        &u32::try_from(size).unwrap().to_le_bytes(),
-        &[0; 20], // read_flags to padding
-    ]
-    .concat();
-    frame(&header, 0, &body)
+    let size = u32::try_from(size).unwrap();
+    frame(&header, 0, &readdir_body([0; 3], [size, 0, 0, 0]))
 }
 
 /// Takes `N` bytes off the front of `bytes`.

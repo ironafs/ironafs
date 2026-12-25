@@ -591,6 +591,11 @@ fn unknown_flag_bits_are_refused() {
         malformed(&request(15, &read_body(0, 1, 1)), READY),
         Malformed::UnknownFlags
     );
+    // A defined bit does not excuse an undefined one beside it.
+    assert_eq!(
+        malformed(&request(28, &read_body(0, 1, 3)), READY),
+        Malformed::UnknownFlags
+    );
     let release = le(&[
         &5u64.to_le_bytes(),
         &0u32.to_le_bytes(),

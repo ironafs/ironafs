@@ -10,15 +10,22 @@ use crate::init::InitConfig;
 use crate::reply::{DirEntry, EncodeError, InitAnswer, Kind, Listing, ReplyTo, shape};
 use crate::request::{DecodeError, Malformed, Request};
 
-/// A request with this opcode, unique and body.
+/// A request with this opcode, unique and body, on node 1 from process 0.
 fn frame(opcode: u32, unique: u64, body: &[u8]) -> Vec<u8> {
+    frame_from(opcode, unique, 1, 0, body)
+}
+
+/// A request for this node from this process.
+fn frame_from(opcode: u32, unique: u64, nodeid: u64, pid: u32, body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(40 + body.len()).unwrap();
     [
         &len.to_le_bytes()[..],
         &opcode.to_le_bytes(),
         &unique.to_le_bytes(),
-        &1u64.to_le_bytes(),
-        &[0; 16],
+        &nodeid.to_le_bytes(),
+        &[0; 8], // uid, gid
+        &pid.to_le_bytes(),
+        &[0; 4], // total_extlen, padding
         body,
     ]
     .concat()
@@ -116,6 +123,17 @@ fn a_notify_reply_takes_no_reply_and_no_id() {
         assert_eq!(request, Request::NotifyReply);
         assert_eq!(session.pending(), 0);
     }
+    // Refused for its extensions, it is owed nothing either.
+    let mut extended = NOTIFY_REPLY;
+    extended[36] = 1; // total_extlen
+    match session.decode(&extended) {
+        Err(DecodeError::Request(error)) => {
+            assert_eq!(error.malformed, Malformed::Extensions);
+            assert_eq!(error.into_reply(), None);
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!(session.pending(), 0);
     // Refused before INIT, it is still owed nothing.
     let mut session = Session::new();
     match session.decode(&NOTIFY_REPLY) {
@@ -347,21 +365,15 @@ fn a_malformed_init_owed_a_reply_holds_the_init_guard() {
 /// handle, offset and calling process differ from one to the next. The
 /// process is always 8 here.
 fn recorded_readdir(unique: u64, nodeid: u64, offset: u64) -> Vec<u8> {
-    [
-        &80u32.to_le_bytes()[..],
-        &28u32.to_le_bytes(),
-        &unique.to_le_bytes(),
-        &nodeid.to_le_bytes(),
-        &[0; 8],                            // uid, gid
-        &[8, 0, 0, 0],                      // pid
-        &[0; 4],                            // total_extlen, padding
-        &(nodeid + 1000).to_le_bytes(),     // fh
+    let body = [
+        &(nodeid + 1000).to_le_bytes()[..], // fh
         &offset.to_le_bytes(),              // offset
         &[0, 0x10, 0, 0],                   // size
         &[0; 12],                           // read_flags, lock_owner
         &[0x00, 0x80, 0x01, 0, 0, 0, 0, 0], // flags, padding
     ]
-    .concat()
+    .concat();
+    frame_from(28, unique, nodeid, 8, &body)
 }
 
 /// Decodes a READDIR, returning the offset it asks from and its reply.
@@ -426,6 +438,9 @@ fn a_cookie_comes_back_as_a_later_offset() {
     });
     let reply = reply.directory(entries, Listing::Ended).unwrap();
     let bytes = session.finish(reply).unwrap();
+    // Two records of 32 bytes, so the first cookie is not the last.
+    assert_eq!(bytes.len(), 16 + 2 * 32);
+    assert_eq!(bytes[56..64], [0x20, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(bytes[24..32], [0x10, 0, 0, 0, 0, 0, 0, 0x80]);
     let cookie = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
     let (offset, _) = readdir(&mut session, &recorded_readdir(84, 5, cookie));
