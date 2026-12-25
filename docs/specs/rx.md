@@ -2622,7 +2622,8 @@ From the working decisions this rests on:
   limits measured throughput."
 - ADR 0004, C31: "a fileserver offers rxgk-protected callbacks to
   clients (then a protected break is authoritative evidence under C24),
-  or the test cell shows a callback procedure this table lacks."
+  the test cell shows a callback procedure this table lacks, or a capture
+  shows servers granting promises for single files of read-only volumes."
 - ADR 0004, C32: "M2 measurements against the test cell and through NAT
   show the intervals below serve stale data or cost too many
   revalidations."

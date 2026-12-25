@@ -127,7 +127,7 @@ restates its table against this specification:
 > | Received | Effect |
 > |---|---|
 > | A break naming files, from a known server's address | those files' promises are suspended and their entries marked suspect in every context (C24, point 2); each reader revalidates on its next use. Nothing is evicted |
-> | A break naming files, from an address matching no known server | the same, for the named files only |
+> | A break naming files, from an address matching no known server | the same, for what it names only: the named files, and a whole volume where the callback service's specification reads a file id as naming its volume. No server's suspect epoch moves |
 > | A break or reset naming no files | every promise from the servers that source could be moves to a new suspect epoch; affected entries are suspect until their reader revalidates them |
 > | More than the rate limit can process | the suspect epoch of the affected servers (of every server, if the source is unknown) advances **before** work is dropped or acknowledged; drops are counted |
 > | A probe | answered per the allowlist (point 4); never raises callback trust (C24, point 7) and is never authority over any data |
@@ -388,7 +388,8 @@ is broken.
    procedure number, the diagnostic ones included, is refused with one
    abort code, within a refusal budget, and changes nothing.
 3. Breaks only lower trust. A break naming files suspends those files'
-   promises in every context; a reset, a break naming no file, a
+   promises in every context, and on a read-only or backup volume the
+   whole volume's (5.4, point 6); a reset, a break naming no file, a
    malformed break from a known server, and break work over the rate
    limit move the server to a new suspect epoch. Probes never do. The effect is recorded in the core before the reply leaves, and
    stands whatever happens to the reply.
@@ -618,8 +619,8 @@ bytes, varying one input at a time (section 13, Q1).
      its 5.1.3, point 1): a volume id, a vnode number and a uniquifier,
      each in its own type `[ADR 0004 N38.2: Firm]`. How a break names a
      whole volume rather than one file is MISSING (Q1); 5.4, point 6,
-     says how IronAFS reads a break on a volume it holds a whole-volume
-     promise for.
+     says how IronAFS reads a break that names a file of a read-only or
+     backup volume.
    - **Promise records in a break:** decoded for their bounds only; no
      value is used `[OWN]`. A break can only suspend (C24, point 2; C31's
      table), so nothing a break carries can grant, extend or shorten a
@@ -685,11 +686,11 @@ Other limits `[OWN]`:
 |---|---|---|---|
 | `cb.request_max` | 65 536 bytes | the request cap the service registers with Rx | `rx.in.request_ceiling` ([rx.md](rx.md), 5.2): the largest break a server sends is MISSING (Q1), and a break above the cap costs the whole server's suspect epoch, so the cap is as high as Rx allows; Rx's per-peer and total caps bound the memory |
 | `cb.reply_max` | 1 024 bytes | the reply cap the service registers with Rx | the largest reply is `cb.identity.reply`; a small reply cap leaves Rx's per-peer budget to requests |
-| `cb.rate.key_units` | 4 096 work units per second | the rate at which one server key's break-class calls are processed at once; identity-class calls are not charged (5.6, point 8) | a work unit is one file id applied in one cell: one indexed lookup of that file id in the node table, and one counter change per context that holds it, so its work is bounded by the cache's count of contexts (#91); the genuine rate of a server's breaks is MISSING (Q4) |
+| `cb.rate.key_units` | 4 096 work units per second | the rate at which one server key's break-class calls are processed at once; identity-class calls are not charged (5.6, point 8) | a work unit is one file id applied in one cell: one indexed lookup of that file id in the node table and of its volume in the fence table, and at most two counter changes (the object's and the volume's) per context that holds a record of either, so its work is bounded by the cache's count of contexts (#91); the genuine rate of a server's breaks is MISSING (Q4) |
 | `cb.rate.key_burst` | 8 192 work units | the bucket size for one server key | holds one break at `cb.callback.request`'s largest from a source whose servers are in one cell (2 731 units if a file id is 12 bytes) with room for more; a largest break looked up in four or more cells (1 + 2 730 × 4 = 10 921 units; three cells is 8 191, within the burst), rare, passes the burst and goes to the over-limit path (row B3), which covers it with a server-wide advance and never discards it |
 | `cb.rate.total_units` | 32 768 work units per second, burst 65 536 | all break-class calls from known servers together | bounds the callback thread's time per second, so breaks from one server cannot starve the others or the service's other work |
 | `cb.unmatched.table_entries` | 256 sources | the per-source table for sources that match no known server | a fixed table, as Rx's drop table ([rx.md](rx.md), 5.9, point 4); one aggregate entry beyond it |
-| `cb.unmatched.units` | 1 024 work units per second per source, burst 4 096; 4 096 per second in total, burst 8 192 | break-class calls from sources that match no known server | such a break only suspends the files it names (5.6, point 9, row B2), so a low rate costs little; beyond it, the call is discarded (row B4) |
+| `cb.unmatched.units` | 1 024 work units per second per source, burst 4 096; 4 096 per second in total, burst 8 192 | break-class calls from sources that match no known server | such a break only suspends the files it names, or their read-only or backup volume (5.6, point 9, row B2), and moves no suspect epoch, so a low rate is enough; beyond it, the call is discarded (row B4) |
 | `cb.refuse.table_entries` | 256 sources | the per-source table for refusals | a fixed table; one aggregate entry beyond it |
 | `cb.refuse.rate` | 10 aborts per second per source, burst 20; 100 per second in total, burst 200 | the unsupported-operation aborts the service sends (5.7, point 1) | a refusal is 32 bytes, no larger than the smallest request that can carry a procedure number, so it is no amplifier; the rate makes the client a negligible reflector even then |
 | `cb.fair_batch` | 16 calls | break-class calls the callback thread takes before it takes one waiting identity-class call (5.6, point 14) | a break flood cannot starve identity replies, while breaks keep almost all of the thread |
@@ -748,16 +749,23 @@ and nothing from the request is used beyond what the outcome names
    and M2). Trailing bytes are a failure (xdr.md, 5.4, point 10).
 6. **File ids in a break.** Each named file id costs one work unit per
    cell it is looked up in (5.2). Each is looked up in the
-   cache's node table of every context, in the cell of each server the
-   source could be; for a source that matches no known server, in every
-   cell `[OWN]`, since such a break can only suspend (C31's table, row
-   2) and a file id names no cell. A file id whose volume the client
-   holds a whole-volume promise for (5.1.3, point 3) breaks that volume
-   `[OWN]`. A file id whose vnode number is 0 breaks its volume `[OWN]`:
+   cache's node table, and its volume in the fence table, of every
+   context, in the cell of each server the source could be; for a source
+   that matches no known server, in every cell `[OWN]`, since such a
+   break can only suspend (C31's table, row 2) and a file id names no
+   cell. In a cell it is looked up in, a file id breaks its whole volume
+   in each context that holds a whole-volume promise for that volume
+   (5.1.3, point 3), or whose volume record is marked read-only or backup
+   (5.6, point 3) `[OWN]`: that context's break counter for the volume
+   rises, also where no node matches the file id. So a fetch in flight fails its fence whether or not a promise
+   is held yet, or still. This holds for both kinds of source (C31's
+   table, rows 1 and 2). One context's promise or mark breaks nothing in
+   another context, nor in another cell, where the same number is another
+   volume. A file id whose vnode number is 0 breaks its volume `[OWN]`:
    it can name no file the client holds, and reading it as the widest
    scope can only lower trust; whether servers send such ids is MISSING
-   (Q1). A file id that matches no node and no volume changes nothing
-   and is counted (`break_unknown_fid`); nothing is created for it.
+   (Q1). A file id that matches no node and breaks no volume changes
+   nothing and is counted (`break_unknown_fid`); nothing is created for it.
 7. **No allocation for a refused or discarded call** beyond the record
    Rx's call already has `[OWN]`: points 1 to 4 read the request in
    place.
@@ -835,7 +843,9 @@ point 7). The service never sends a datagram itself.
    the context's local volume epoch for the object's volume) `[ADR 0004
    C16.2: Firm; C25.3: Working]`. The object's and volume's break
    counters are the cache's (#91), held per context and raised by rows
-   B1 and B2 in every context that holds them; the suspect epoch is this
+   B1 and B2 in every context that holds them (the volume's, as 5.4,
+   point 6, says). A volume's record is of one context, one cell and one
+   volume id; the suspect epoch is this
    record's; the pause generation is the driver's ([rx.md](rx.md), 5.12,
    point 5); the resume generation is the fence check's (below); the
    local volume epoch is the incarnation specification's (#78), which
@@ -916,6 +926,28 @@ point 7). The service never sends a datagram itself.
    keeps the recorded tuple, and installing it never clears a break: the
    break's raised counter is already in the recorded tuple of any later
    fetch, and an earlier one fails.
+   **The volume's mark** `[OWN]`. When a call records the tuple of an
+   object, its context's volume record is marked read-only or backup if
+   the VL entry the call is routed by gives the volume id as its
+   read-only or its backup id ([vl-fs-read.md](vl-fs-read.md), 5.1.3,
+   point 5). The mark is written in the same step as the recording, so no
+   such call is in flight without it. That the wire entry carries the ids
+   is still open there (its section 13, Q1), and until its Q8 names the
+   version bits no fetch is sent at all (its 5.4, point 11).
+   - **In a context with a credential** the mark lasts as long as the
+     record, and no later entry clears it: entries stay cached after
+     their promise ends (point 5), and a break must still reach them. If
+     the record is evicted, every tuple recorded under it fails (point
+     2).
+   - **In a context without a credential** the mark lasts only as long as
+     a call that needs it: from the call's recording until its request is
+     answered or fails, the check at submission included. The record
+     counts such calls, and is marked while the count is above 0. A call
+     that ends lowers only the count of the record it raised, never that
+     of a record made after an eviction. So a forged VL entry widens no
+     break after the requests that used it have ended.
+   The mark is not a value of the tuple and no evidence of anything: it
+   can only make a break wider, in its own context.
    **The local volume epoch** `[OWN, under ADR 0004 C25.3: Working]`.
    - **Write path.** The incarnation specification (#78) writes a
      context's copy into the fence table in the same step, under the
@@ -1072,7 +1104,7 @@ point 7). The service never sends a datagram itself.
    |---|---|---|---|
    | B1 | CallBack from a known server, within the rate limit | record first: for each named file, the object's break counter rises in every context that holds it, its promise is suspended and its entry is suspect (C24, point 2); a volume read as 5.4, point 6, says: that volume's break counter rises the same way | empty result (5.5, point 1) |
    | B0 | CallBack from a known server naming no file, within the rate limit | as R1: every key of each server the source could be waits for the tick and advances there, before the reply `[ADR 0004 C31, row 3: Working]` | empty result, after the advance |
-   | B2 | CallBack from a source that matches no known server, within its rate | as B1, for the named files only, in every cell (5.4, point 6) `[ADR 0004 C31, row 2; C34.6: Working]` | empty result |
+   | B2 | CallBack from a source that matches no known server, within its rate | as B1, for what it names only (the named files, and a volume read as 5.4, point 6, says), in every cell; no suspect epoch moves `[ADR 0004 C31, row 2; C34.6: Working]` | empty result |
    | B3 | CallBack from a known server, over the rate limit | waits for the tick: every key of the servers the source could be advances, then the reply (point 7) | empty result, after the advance |
    | B4 | CallBack from a source that matches no known server, over its rate | discarded (5.7, point 3), counted | none |
    | B5 | CallBack naming no file, from a source that matches no known server | counted; nothing else changes, as R2 | empty result |
@@ -1108,7 +1140,7 @@ point 7). The service never sends a datagram itself.
       (Q1, TC2); until then no reply is read as one, which is safe only
       because no reply grants a promise yet (5.1.3, point 2);
     - a break (rows B1 and B3) ends trust for no key: it suspends the
-      files it names, and C32, point 3's "a break ... ends that" is that
+      files it names, or their volume (5.4, point 6), and C32, point 3's "a break ... ends that" is that
       suspension, not a server-wide change `[OWN]`;
     - a reset (rows R1 and B0), and an advance from rows B3, X1, M1, O1 and O3, do
       not change `trust` either: every entry of the key is already
@@ -1401,8 +1433,10 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | Destroying cached data or pending writes with forged breaks | a break only suspends, revokes grants and marks entries suspect; nothing is evicted, no handle or journal record is retired (5.6, point 9; C24, points 3 and 6) |
 | Hiding a genuine break by flooding | a known server's break is applied or covered by a server-wide advance before its reply (5.6, points 7 and 8); an overload moves the epoch before Rx drops (row O1); a pause moves every key of the socket before the kernel can drop (row P1; 5.6, point 4) |
 | Forcing repeated revalidation by a sustained flood that names one known server | not stopped; bounded: that server's epoch moves at most once per `cb.advance_interval`, and only if a call recorded the current epoch (5.6, points 6 and 7), so a validation fails its fence only when a tick falls inside its round trip; C16, point 2's retries are bounded (10.5, C8). Other servers are unaffected |
-| Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id. A forged break can cost refetches, and here a failed read of that file; it never serves stale data and never destroys anything (section 13, Q10) |
-| The same, from the attacker's own address | no epoch moves: its address matches no known server (row O2); its breaks name only files (row B2) at its own rate |
+| Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id; for a read-only or backup volume, any file id with that volume's id will do, and every fetch of the volume in flight fails (5.4, point 6). A forged break can cost refetches, and here a failed read of that file or volume; it never serves stale data and never destroys anything (section 13, Q10) |
+| The same, from the attacker's own address | no epoch moves: its address matches no known server (row O2); its breaks suspend only the files they name, or their read-only or backup volume (row B2), within `cb.unmatched.units`. So it needs no server's address to keep such a volume's fetches failing (section 13, Q10) |
+| Widening breaks with a forged VL entry that shows a read/write volume as read-only | bounded to the context the entry reached: a mark acts in its own context and cell only (5.4, point 6), and without a credential it ends with the requests that used it (5.6, point 3). A context with a credential is routed by no unauthenticated entry (C19, point 1); what is left is a forged reply under rxkad (O23, rule 4; A13), which costs that context refetches |
+| Hiding a break with a forged VL entry that shows a read-only volume as read/write | not stopped in the context the entry reached: it holds no mark, so only a break naming the file itself, or vnode 0, is seen. Without a credential the forger can forge the data too (O23), and nothing is cached (C20); with one, the residual is rxkad's, as above (O23, rule 4; A13) |
 | Forcing global revalidation through Rx's unknown-source events and pauses | bounded: confirmations, and so resumes, happen only at ticks, so a family's pause generation rises at most twice per `cb.advance_interval` whatever the flood's bandwidth (5.6, point 7) |
 | Using the client as a reflector or amplifier | every reply goes through Rx's unverified-source budget (5.5); a refusal is 32 bytes and rate-limited per source and in total (5.7, point 1); identity calls from sources that match no known server get nothing (row I2) |
 | Forcing revalidation with forged probes | the service moves no epoch for a probe (5.6, point 8). A probe flood that fills Rx's caps is an overload like any other, and moves the affected keys at most once per `cb.advance_interval`, only if a call recorded the current epoch (rows O1 to O3; 5.6, points 6 and 7): the same bound as section 8's other floods |
@@ -1416,7 +1450,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | Forged extended callbacks or extension calls | an extended callback is only a plain break, its extension part never used (row X1; N22, point 7), and from a known server's address costs at most a server-wide advance per tick, the same as a forged reset; other extension calls are refused before any argument is read; nothing advertised invites them (5.1.2, notes 2 and 4; N22) |
 | An ABORT on the client's reply undoing a break | effects are recorded before the reply and stand (row A1; ADR 0006 D1.8) |
 | A forged ABORT lowering trust through an outgoing call | only on an eligible connection, and only to bounded revalidation, never an epoch advance (5.6, point 11; ADR 0006 D1.5, D1.6) |
-| A reset or break from a NAT64 translator's unmatched address | not stopped: C34, point 6's stated residual. A break still suspends the files it names; a reset from such an address moves nothing (row R2). Trust still lapses without keepalive replies (C32, point 1) |
+| A reset or break from a NAT64 translator's unmatched address | not stopped: C34, point 6's stated residual. A break still suspends the files it names, or their read-only or backup volume (row B2); a reset from such an address moves nothing (row R2). Trust still lapses without keepalive replies (C32, point 1) |
 | A keepalive reply putting an entry back under trust after a failed call or an ABORT showed a possible loss | an entry is served under trust only if its recorded lowering count is K's current one, so it is revalidated first (5.6, points 5 and 11); no suspect epoch moves for an ABORT (ADR 0006 D1.5) |
 | A server that drops the client's callbacks without telling it | A14's residual (5.8); bounded meanwhile by the promise's cut expiry and 5.6, point 11 |
 | Crashing the daemon | no panic, checked arithmetic (sections 6 and 7); fuzz targets (10.4) |
@@ -1428,7 +1462,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 2 | fuzz targets (10.4); reject corpus (10.3) |
 | C6, points 1 and 4; N31, points 1 and 2 | every point labelled; layouts MISSING; nothing coded from an UNVERIFIED wire fact | review of this specification; the capture-backed revision (Q1) |
 | C16, point 1: record first | 5.6, points 9 and 13 | C2 |
-| C16, point 2: fence on the object's, volume's and server's break counters | 5.6, points 2 and 3 | C2, C7, C13, C23 |
+| C16, point 2: fence on the object's, volume's and server's break counters | 5.4, point 6; 5.6, points 2 and 3 | C2, C7, C13, C17, C23 |
 | C16, point 3: the credential and rights generations are the ticket's, checked at submission | 5.6, point 2 ("What is not in the tuple") | the contract specification's (#67) |
 | C25, point 3: fetches in flight fenced by a new local epoch | 5.6, points 2 and 3 (the local volume epoch) | C25 |
 | C39, point 4: lock order; no lock across a wait | 5.6, point 2 (the fence table's lock, a leaf; the check needs the table held exclusively, which the compiler enforces) | none yet: no test exercises the lock order (10.6) |
@@ -1436,7 +1470,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | C24, point 7, and C31, row 5: nothing received raises trust; a probe is never authority over any data | 5.6, point 8 and point 9 (rows I1, I2, I4) and point 11 | C11 |
 | C26, points 2 and 3: expiry from send; no persistence | 5.1.4; 5.6, point 1 | C16 |
 | C30, point 1, and C34, point 2: both families, port 7001 | 5.1.1, point 2 | C1 |
-| C31, rows 1 to 3 | 5.6, point 9 (B0 to B2, B5, R1, R2, X1, X2) | C2, C3, C4, C21 |
+| C31, rows 1 to 3 | 5.4, point 6; 5.6, point 9 (B0 to B2, B5, R1, R2, X1, X2) | C2, C3, C4, C17, C21 |
 | C31, rate-limit row, and point 2 | 5.6, points 7 and 8 (R1, B0, B3, X1, M1, O1, O3) | C4, C5, C6, C15, C21 |
 | C31, point 1: counters before reply, never waiting on a layer | 5.6, point 13 | C2 |
 | C31, point 3: source matched by address | 5.4, point 3 | C3 |
@@ -1446,7 +1480,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | C32, point 3, and ADR 0006 D1.5 and D1.6: a known loss ends serving under trust until revalidation, with no epoch advanced for an ABORT | 5.6, points 3, 5 and 11 (the lowering count) | C26 |
 | ADR 0006 D2.5: the hold and its exit | 5.6, point 12 | C13 |
 | ADR 0006 D1.8 and D2.3: ABORT and BUSY on an incoming call | 5.6, point 9 (A1, A2) | C12 |
-| C34, point 6: unattributable sources | 5.6, point 9 (B2, R2, O2) | C3, C9 |
+| C34, point 6: unattributable sources | 5.4, point 6; 5.6, point 9 (B2, R2, O2) | C3, C9, C17 |
 | C39, point 3: queues bounded in bytes | 5.2; 5.6, point 14 | C18, C24 |
 | C46, point 3: codes classified by procedure and server | 5.6, point 11 (loss signals per server); 5.7, point 1 (the service's one code) | C14 |
 | O15, points 1, 3, 4 and 5 | 5.1.1, point 3; 5.7 | C1, C10, C19, C20 |
@@ -1463,7 +1497,7 @@ scope (C23, point 3), in every context, whatever the data version:
 | Kind | Scope | From |
 |---|---|---|
 | file break | the named objects | rows B1, B2 |
-| volume break | every object of the volume | 5.4, point 6 |
+| volume break | every object of the volume, in each context 5.4, point 6, breaks it in | 5.4, point 6; rows B1, B2 |
 | server advance | every object whose entry recorded the server's key | rows R1, B0, B3, X1, M1, O1, O3; the hold's exit |
 | fence change | every object of every server on one family | row P1 |
 
@@ -1658,11 +1692,40 @@ with a callback state record on the family named.
   signed, Q1), 3 600 s, 7 201 s and the field's maximum: none, none,
   3 600 s, 7 200 s and 7 200 s, counted from the send instant on the boot
   clock; across a simulated restart, no promise survives.
-- **C17 Volume scope** (5.4, point 6). A break naming a file of a
-  read-only volume the client holds a whole-volume promise for, and one
-  naming vnode 0 of a read/write volume: every entry of that volume is
-  suspect, in every context; a break naming an unknown file id creates
-  nothing.
+- **C17 Volume scope** (5.4, point 6; 5.6, point 3). Each case runs with
+  the break from a known server and from a source that matches none; no
+  suspect epoch moves in any. The cases with no promise held must fail
+  under a rule that widens a break only where a promise is held.
+  - *Held.* Two contexts hold entries and promises on one read-only
+    volume. A break naming one file of it makes every entry of the volume
+    suspect in both. So does one naming vnode 0 of a read/write volume.
+  - *In flight.* No promise is held and no node matches file A. A fetch
+    of file B of a read-only volume is in flight and a break names A: the
+    reply fails its fence, is not handed to its request, and a retry is
+    served. The same on a backup volume, after the last promise on the
+    volume has ended; and for a call without a credential, also with the
+    break between the reply's check and its submission.
+  - *Cached, nothing in flight.* A context with a credential holds an
+    entry of file B whose promise has ended, validated within the last T
+    seconds (bounded revalidation). A break names file A of the same
+    read-only volume: B's entry is suspect at its next serve.
+  - *Read/write.* A fetch of file B of a read/write volume is in flight
+    and a break names file A of it: B is served.
+  - *One context's mark.* A forged VL entry shows read/write volume V as
+    read-only to one context. A break names file A of V: file B of V
+    stays unsuspected in a second context whose entry shows V as
+    read/write.
+  - *One cell's mark.* The same number is a read-only volume in one cell
+    and a read/write volume in another. A break names file A of it from
+    each cell's server in turn, then from a source that matches none:
+    file B in the read/write cell is never suspect.
+  - *The mark's end.* Two calls without a credential use the forged entry
+    and overlap; one ends: a break naming A still fails the other. Both
+    end; a later call without a credential, routed by a true entry,
+    fetches B, and a break naming A does not fail it. A call whose record
+    was evicted and made again ends: the new record's count is unchanged.
+  - *Unknown.* A break naming a file id of a volume no context holds a
+    record for creates nothing and counts `break_unknown_fid`.
 - **C18 Bounds.** Requests from more sources than
   `cb.unmatched.table_entries` and `cb.refuse.table_entries`: the tables
   stay fixed and the aggregate entries count the rest; the service's
@@ -1778,7 +1841,8 @@ From the working decisions this rests on:
   limits measured throughput."
 - ADR 0004, C31: "a fileserver offers rxgk-protected callbacks to
   clients (then a protected break is authoritative evidence under C24),
-  or the test cell shows a callback procedure this table lacks."
+  the test cell shows a callback procedure this table lacks, or a capture
+  shows servers granting promises for single files of read-only volumes."
 - ADR 0004, C32: "M2 measurements against the test cell and through NAT
   show the intervals below serve stale data or cost too many
   revalidations."
@@ -1830,7 +1894,7 @@ This specification's own choices:
 | K3 | SPECIFICATION | M. Benjamin, "AFS Callback Extensions", draft-benjamin-extendedcallbackinfo-02, register of editions row E54: §1, §2, §3 (3.1 and 3.2), §4.1, §4.2.1, §4.5's prose before §4.5.1, and §5 to §7. Excluded by name: §4.2.2 to §4.4, §4.5.1, §4.5.2 and Appendix A (the draft's type definitions and constants). A lead only | 5.1, 5.8 |
 | X1 | SPECIFICATION | "Rx protocol specification draft", N. Zeldovich, updated by J. Altman, 24 July 2026, register of editions row E5. Cited by heading: "RPC Layer"; also read: "Introduction". Read only as the mechanically excerpted copy; its section "Historical Implementation Notes" was not read and is not cited (README, "Sources and provenance", rule 12). A lead only | 5.1.1, 5.8 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]` and `[DES-058]`, re-read against their sources' rows on 2026-11-21 (the service list, and the VL database's addresses) | 5.1, 5.4 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A11, A14; C4, C6, C16, C17, C23, C24, C25, C26, C30, C31, C32, C34, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O15, O23, O42 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N21, N22, N23, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A11, A13, A14; C4, C6, C16, C17, C19, C20, C23, C24, C25, C26, C30, C31, C32, C34, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O15, O23, O42 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N21, N22, N23, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md): decision 1, points 5, 6, 8 and 9; decision 2, points 3 and 5; tests 3 and 10 | 1, 5.6, 8, 9, 10 |
 | D3 | DECISION | [rx.md](rx.md): 5.2, 5.4, 5.6, 5.7, 5.9 to 5.12 and section 7; [xdr.md](xdr.md): 5.1, 5.2 and 5.4 | 2, 5, 6, 10 |
 | D4 | DECISION | the VL and FS read specification (#65): its 5.1.3, points 1, 3 and 6 (the file id, the promise words handed here, the UUID's encoding) | 5.1.3, 5.5 |
@@ -1936,7 +2000,9 @@ evidence label EXECUTED.
 - **Q10. Forged breaks on one file.** Within a server's bucket, forged
   breaks naming one file raise its break counter at packet rate, so its
   fetches can fail their fence until C16, point 2's retries end in
-  `Stale` (section 8). Coalescing repeated breaks on one object to the
+  `Stale` (section 8). On a read-only or backup volume any file id of the
+  volume does it for every fetch of the volume, from any source within its
+  rate (5.4, point 6). Coalescing repeated breaks on one object to the
   tick would leave a break the client has received unapplied for up to
   `cb.advance_interval`, which C31, point 1, does not allow.
   Recommendation: keep this specification's rule, and let the cache's
@@ -1960,3 +2026,8 @@ evidence label EXECUTED.
 
 Reviewed by DeepSeek and GLM in three rounds on 2026-11-21; the record
 is [2026-11-21-m2a-66-callbacks](../reviews/2026-11-21-m2a-66-callbacks.md).
+
+Changed on 2026-12-24: a break that names a file of a read-only or backup
+volume (5.4, point 6; 5.6, point 3; 10.5, C17), with an amendment of ADR
+0004, C31. The record is
+[2026-12-24-66-volume-break](../reviews/2026-12-24-66-volume-break.md).

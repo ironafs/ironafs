@@ -2826,8 +2826,9 @@ From the working decisions this page rests on:
   port differently from the calling port, or one `rx` thread limits
   measured throughput."
 - **C31:** "a fileserver offers rxgk-protected callbacks to clients (then
-  a protected break is authoritative evidence under C24), or the test
-  cell shows a callback procedure this table lacks."
+  a protected break is authoritative evidence under C24), the test cell
+  shows a callback procedure this table lacks, or a capture shows servers
+  granting promises for single files of read-only volumes."
 - **C32:** "M2 measurements against the test cell and through NAT show
   the intervals below serve stale data or cost too many revalidations."
 - **C37:** "the M2 sleep, hibernation, Modern Standby and VM-pause tests

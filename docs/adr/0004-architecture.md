@@ -11,6 +11,7 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
+Amended 2026-12-24 (#66): C31, the table's row 2.
 
 ## Context
 
@@ -1158,3 +1159,48 @@ The full record, with every finding and its disposition, is
   read. The correction changes no decision of this ADR. Separately, ADR
   0007, decision 3, partly supersedes N31, point 2 (part 4); this ADR's
   status line and part 4's say so.
+- **Amendment, 2026-12-24 (#66): C31, the table's row 2, and its "Revisit
+  if".** C31 is Working and stays Working; no firm decision changes.
+  - What changed. Row 2 said that a break from an address matching no
+    known server acts "for the named files only". It now acts for what it
+    names only: the named files, and a whole volume where the callback
+    service's specification reads a file id as naming its volume. It
+    still moves no server's suspect epoch. The trigger gains: a capture
+    shows servers granting promises for single files of read-only
+    volumes.
+  - Evidence. The texts disagreed: the
+    [callback specification](../specs/callbacks.md), 5.4, point 6,
+    already read some file ids as naming their volume, for either kind of
+    source, while row 2 and the specification's row B2 excluded it. The
+    reading matters because a server's promise on a read-only volume
+    covers the volume and its break may name another file than the one in
+    flight (callbacks.md, 5.1.3, point 3: UNVERIFIED, its Q1 captures
+    it). Under row 2 as it stood, such a break through a NAT64 translator
+    (C34, point 6) would leave the old bytes to pass their fence, which
+    C16, point 2 (Firm), forbids.
+  - Firm decisions it rests on, unchanged: C16, point 2; C18, point 2;
+    C19, point 1; C24, points 2, 3, 6 and 7. A break still only suspends.
+  - Sweep on 2026-12-24: the repository, review records and research notes
+    apart, was searched for "C31", "whole-volume", "whole volume", "named
+    files", "names a file", "suspends the files", "matches no known
+    server", "row B2", "vnode 0", "volume break" and for "break" near
+    "volume".
+    - Rewritten: callbacks.md, its quotation of C31 and of the trigger,
+      section 3, 5.1.3, 5.2, 5.4, 5.6 (points 2, 3, 9 and 11), sections 8
+      and 9, C17 and Q10; volume-incarnation.md, section 8's row on
+      forged breaks; and the quoted trigger in rx.md and
+      seams-and-scheduling.md.
+    - Agree, unchanged: C31, row 1 (the specification reads its named
+      files the same way) and points 1 to 4; C34, point 6, whose "a break
+      still suspends the files it names" stays true and which takes the
+      rest from C31; C16, C17, C23, C24 and C32; part 3's O23; part 4's
+      N22, point 7; ADR 0006, which adds to C31 and restates no row;
+      the quotation of C31's rate-limit row in rx.md; vfs-contract.md,
+      5.10 (a raise of a volume's counter already reaches the bindings);
+      keepalive-and-server-time.md; and `ironafs-sim`, whose cell model
+      sends breaks and implements no client rule.
+    - No crate implements the callback service yet, so no code changes.
+    - The rule binds whoever writes that service: the maintainer's
+      session, contributors and their agents alike. No bot acts on it.
+  - Review rounds: in the record,
+    [2026-12-24-66-volume-break](../reviews/2026-12-24-66-volume-break.md).

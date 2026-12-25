@@ -1590,8 +1590,9 @@ is ever shared across contexts (C18).
 ### C31. What the callback service does with what it receives
 
 **Working.** Revisit if: a fileserver offers rxgk-protected callbacks to
-clients (then a protected break is authoritative evidence under C24), or
-the test cell shows a callback procedure this table lacks.
+clients (then a protected break is authoritative evidence under C24), the
+test cell shows a callback procedure this table lacks, or a capture shows
+servers granting promises for single files of read-only volumes.
 
 (Partly superseded by ADR 0006: its decision 2, point 3, adds what an
 ABORT or BUSY on an incoming call does. The table and points 1 to 4
@@ -1603,7 +1604,7 @@ table governs all of it:
 | Received | Effect |
 |---|---|
 | A break naming files, from a known server's address | those files' promises are suspended and their entries marked suspect in every context (C24, point 2); each reader revalidates on its next use. Nothing is evicted |
-| A break naming files, from an address matching no known server | the same, for the named files only |
+| A break naming files, from an address matching no known server | the same, for what it names only: the named files, and a whole volume where the callback service's specification reads a file id as naming its volume. No server's suspect epoch moves |
 | A break or reset naming no files | every promise from the servers that source could be moves to a new suspect epoch; affected entries are suspect until their reader revalidates them |
 | More than the rate limit can process | the suspect epoch of the affected servers (of every server, if the source is unknown) advances **before** work is dropped or acknowledged; drops are counted |
 | A probe | answered per the allowlist (point 4); never raises callback trust (C24, point 7) and is never authority over any data |
