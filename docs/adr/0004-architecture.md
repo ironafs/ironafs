@@ -639,9 +639,9 @@ invariant.
     for each actor: the maintainer's session, and contributors and their
     agents, write or review a codec by the amended point, and none of
     their rules said how codecs are made; for bots, no CI job or `xtask`
-    command generates or checks these codecs, and `check-bans` gains the
-    new crate's allocation bans with that crate. The record lists the
-    files changed and the search for paraphrases.
+    command generates or checks these codecs, and the change that
+    creates the crate extends `check-bans` to its allocation bans. The
+    record lists the files changed and the search for paraphrases.
   - Read in full for a paraphrase, as each stated the old rule: part 1 of
     this ADR; the XDR, test strategy, volume location and file service,
     directory format and DNS client specifications; and `lib.rs`,

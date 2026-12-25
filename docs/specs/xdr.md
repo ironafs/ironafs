@@ -145,6 +145,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
      asks no crate for them today. The change that creates the crate
      extends it to check the configuration that Clippy in fact reads for
      the crate, for every one of these bans, those on macros included.
+     Its self-test then plants four cases that must each be refused: no
+     configuration of the crate's own; a method ban left out; a macro ban
+     left out (`vec!` or `format!`); and a `.clippy.toml` without the bans
+     beside a complete `clippy.toml`.
 3. **Not part of the profile:** the types in 5.1, point 3.
 
 ## 3. The design in short
@@ -1299,7 +1303,7 @@ integrity, anyone on the network path (ADR 0004, A13). They can try:
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 3 | fuzz target `ironafs-xdr_decode` (10.4); reject corpus (10.3), cases R2 to R4, R5, R5b and R12; the workspace lints (coding standards rule 1) |
 | C3, point 1: pure, no socket, clock or randomness | the crate has no I/O and declares no normal or build dependencies (section 3, point 6) | `cargo xtask check-pure` checks the standard library restriction. `cargo xtask check-deps` rejects normal and build dependency declarations, including target-specific, optional and renamed ones. |
 | C4, point 1: no I/O, no `unsafe`, fuzzed, size caps | as C3; `unsafe_code = "forbid"`; 5.2 | the compiler (workspace lint); fuzz target (10.4); reject corpus (10.3), cases R2 to R4 |
-| C4, point 3: what a handwritten codec carries, by direction | section 2; 5.2, points 9.3, 9.5 and 10; the codec's review for what 10.6 says no check covers | the build, where a constant the codec asserts breaks a limit; Clippy, for the allocation bans; the codec's per-message tests ([testing.md](testing.md), 5.3, point 2) |
+| C4, point 3: what a handwritten codec carries, by direction | section 2; 5.2, points 9.3, 9.5 and 10; the codec's review for what 10.6 says no check covers | the build, where a constant the codec asserts breaks a limit; Clippy, for the allocation bans, once the crate is created with them (section 2); the codec's per-message tests ([testing.md](testing.md), 5.3, point 2) |
 | C4, point 4: no pure crate depends on a driver or the client | no normal or build dependency path from XDR reaches a driver or `ironafs-client`. Development-only edges are outside this graph rule. | the graph rules in `cargo xtask check-deps` |
 | C6, points 1, 2 and 4: written from a specification with named sources; nothing coded from an unverified fact | this document; every point labelled; section 12 | review of this specification (section 14); a point without a label is a review finding |
 | N31, points 1 and 2: wire facts only from an allowlisted specification passage or an independent fixture | every wire fact here cites a section of X1 that register row E1 allowlists; golden vectors use IronAFS's own test types and values, derived by hand (10.1); no capture is used (12.1) | review; each vector's derivation comment |
