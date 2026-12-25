@@ -17,7 +17,9 @@ use super::Rig;
 use super::script::{Reply, SentRequest, ack, interrupted, refusal, route};
 use crate::monitor::startup::Running;
 use crate::monitor::state::Pair;
-use crate::monitor::worker::{Checked, Dispatched, Look, RECEIVE_BATCH, ROUTE_WAIT_HORIZON};
+use crate::monitor::worker::{
+    Checked, Counted, Dispatched, Look, RECEIVE_BATCH, ROUTE_WAIT_HORIZON,
+};
 
 const SIDES: [Side; 2] = [Side::Notify, Side::Request];
 
@@ -152,9 +154,10 @@ fn a_late_attempt_ends_before_the_datagram_that_answers_it_is_read() {
     rig.advance(10);
     let receives = rig.script.receives(Side::Notify);
     assert_eq!(rig.notify.act(&Ok(Waited::Ready(BOTH))), Ok(true));
-    assert!(!rig.is_live(Side::Notify));
     assert_eq!(rig.script.receives(Side::Notify), receives);
+    // Its receive ends it, before what it brought is looked at.
     rig.notify.receive(&look).unwrap();
+    assert!(!rig.is_live(Side::Notify));
     assert!(rig.reader.current().is_err());
     // A late dump's socket is not read at all: it is made again.
     let mut rig = Rig::new();
@@ -748,6 +751,221 @@ fn a_failed_barrier_send_waits_on_the_notify_socket_too_and_still_reads_it() {
         Some(&Cause::Changed(Change::Route))
     );
     assert_eq!(rig.script.made(Side::Notify), 1);
+    rig.advance(1);
+    rig.recover();
+}
+
+#[test]
+fn barriers_that_cannot_be_sent_are_a_horizon_apart_however_fast_the_dumps_are() {
+    let mut rig = Rig::started();
+    rig.resumed();
+    let start = rig.now();
+    let mut failed_at = Vec::new();
+    // The request worker answers the restarted snapshot, and asks for its
+    // barrier, before each turn of the notify worker.
+    for _ in 0..1_000 {
+        while !rig.wants_barrier() {
+            rig.request.turn().unwrap();
+        }
+        rig.script
+            .send_returns(Side::Notify, Err(RouteError::WouldBlock));
+        let (sends, waits) = (rig.sent(Side::Notify), rig.script.timeouts(Side::Notify));
+        let ended = rig.notify.turn();
+        if rig.sent(Side::Notify) > sends {
+            failed_at.push(rig.now().checked_duration_since(start).unwrap());
+        } else {
+            rig.script.unqueue_send(Side::Notify);
+        }
+        if ended.is_err() {
+            break;
+        }
+        // Signalled by the request worker or not, no time passes but this.
+        let waited = rig.script.timeouts(Side::Notify);
+        assert_eq!(waited.len(), waits.len() + 1);
+        assert!(!waited[waits.len()].is_zero());
+        rig.clock.advance(Duration::from_millis(100)).unwrap();
+    }
+    let horizons: Vec<Duration> = (0..8).map(|n| ROUTE_WAIT_HORIZON * n).collect();
+    assert_eq!(failed_at, horizons);
+    assert_eq!(rig.told.stops(), 1);
+}
+
+#[test]
+fn notifications_are_received_while_a_barrier_is_held_off() {
+    let mut rig = Rig::started();
+    rig.resumed();
+    rig.dumps();
+    rig.script
+        .send_returns(Side::Notify, Err(RouteError::WouldBlock));
+    rig.notify.turn().unwrap();
+    let sends = rig.sent(Side::Notify);
+    rig.dumps();
+    rig.clock.advance(Duration::from_millis(400)).unwrap();
+    rig.script.reply(Side::Notify, Reply::Datagram(route()));
+    rig.notify.turn().unwrap();
+    assert_eq!(rig.sent(Side::Notify), sends);
+    assert_eq!(
+        rig.told.causes().last(),
+        Some(&Cause::Changed(Change::Route))
+    );
+    // No longer than until the barrier may go out.
+    assert_eq!(
+        rig.script.timeouts(Side::Notify).last(),
+        Some(&Duration::from_millis(600))
+    );
+    rig.clock.advance(Duration::from_millis(600)).unwrap();
+    rig.notify.turn().unwrap();
+    assert_eq!(rig.sent(Side::Notify), sends + 1);
+    assert!(rig.reader.current().is_ok());
+    // A hold that is over shortens no later wait.
+    rig.notify.turn().unwrap();
+    assert_eq!(
+        rig.script.timeouts(Side::Notify).last(),
+        Some(&ROUTE_WAIT_HORIZON)
+    );
+}
+
+#[test]
+fn a_barrier_late_when_its_socket_fails_is_counted_once() {
+    for ready in [BOTH, ERROR, HANGUP] {
+        let (mut rig, look) = outstanding(Side::Notify);
+        rig.script.reply(
+            Side::Notify,
+            Reply::Error(RouteError::Receive(io::Error::other("scripted"))),
+        );
+        rig.advance(10);
+        assert_eq!(rig.notify.act(&Ok(Waited::Ready(ready))), Ok(true));
+        rig.notify.receive(&look).unwrap();
+        assert_eq!(
+            rig.told.losses(),
+            [Loss::Resumed, Loss::Failed],
+            "{ready:?}"
+        );
+    }
+}
+
+#[test]
+fn a_flag_reported_with_a_late_dump_is_resolved_by_one_receive() {
+    for ready in [ERROR, HANGUP] {
+        let (mut rig, look) = outstanding(Side::Request);
+        rig.advance(10);
+        let receives = rig.script.receives(Side::Request);
+        assert_eq!(rig.request.act(&Ok(Waited::Ready(ready))), Ok(true));
+        assert!(!rig.is_live(Side::Request));
+        rig.request.receive(&look).unwrap();
+        assert_eq!(rig.script.receives(Side::Request), receives + 1);
+        let flagged = rig.shared.hold(Some(Side::Request), |state| {
+            Ok(state.monitor.is_flagged(Side::Request))
+        });
+        assert_eq!(flagged, Ok(false));
+        rig.recover();
+    }
+}
+
+#[test]
+fn a_signal_made_before_a_wait_on_the_wake_alone_does_not_shorten_it() {
+    let mut rig = Rig::new();
+    rig.script
+        .send_returns(Side::Request, Err(RouteError::WouldBlock));
+    // After the turn's clear, and before the wait.
+    let shared = Arc::clone(&rig.shared);
+    rig.script.at_send(Side::Request, move || {
+        let signal = shared.signals.request.get().unwrap();
+        signal.signal(&shared.site).unwrap();
+    });
+    let signalled = rig.script.clone();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&seen);
+    rig.script.at_pause(Side::Request, move || {
+        assert!(!signalled.is_signalled(Side::Request));
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    rig.request.turn().unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_stop_before_a_wait_on_the_wake_alone_ends_the_worker_without_it() {
+    let mut rig = Rig::new();
+    let shared = Arc::clone(&rig.shared);
+    rig.script.at_send(Side::Request, move || shared.stop(None));
+    rig.script
+        .send_returns(Side::Request, Err(RouteError::WouldBlock));
+    assert_eq!(rig.request.turn(), Err(Stopped));
+    let rig = Rig::new();
+    rig.shared.stop(None);
+    assert_eq!(rig.request.pause(Counted::Yes), Err(Stopped));
+    assert_eq!(rig.script.pauses(Side::Request), []);
+}
+
+#[test]
+fn an_interrupted_wait_on_the_wake_alone_is_made_again_for_the_time_then_left() {
+    for clock_fails in [false, true] {
+        let rig = Rig::new();
+        let clock = Arc::clone(&rig.clock);
+        rig.script.at_pause(Side::Request, move || {
+            clock.advance(Duration::from_millis(400)).unwrap();
+        });
+        for _ in 0..3 {
+            rig.script
+                .pause_returns(Side::Request, Ok(Waited::Interrupted));
+        }
+        rig.clock.set_failing(ClockKind::Awake, clock_fails);
+        rig.request.pause(Counted::No).unwrap();
+        let expected = if clock_fails {
+            vec![1_000]
+        } else {
+            vec![1_000, 600, 200]
+        };
+        let expected: Vec<Duration> = expected.into_iter().map(Duration::from_millis).collect();
+        assert_eq!(rig.script.pauses(Side::Request), expected, "{clock_fails}");
+    }
+}
+
+#[test]
+fn a_move_told_by_neither_worker_signals_only_the_side_whose_work_changed() {
+    let rig = Rig::started();
+    let before = SIDES.map(|side| rig.script.signals(side));
+    rig.resumed();
+    // A dump is wanted; the notify worker has nothing new to do.
+    assert_eq!(rig.script.signals(Side::Notify), before[0]);
+    assert_eq!(rig.script.signals(Side::Request), before[1] + 1);
+    // Neither has, while the same dump is still to be asked for.
+    rig.resumed();
+    assert_eq!(rig.script.signals(Side::Notify), before[0]);
+    assert_eq!(rig.script.signals(Side::Request), before[1] + 1);
+}
+
+#[test]
+fn a_failed_send_of_an_attempt_already_ended_is_followed_by_no_wait() {
+    let mut rig = Rig::started();
+    rig.resumed();
+    let shared = Arc::clone(&rig.shared);
+    rig.script.at_send(Side::Request, move || {
+        shared.hold(None, |state| state.monitor.resumed()).unwrap();
+    });
+    rig.script
+        .send_returns(Side::Request, Err(RouteError::WouldBlock));
+    rig.request.turn().unwrap();
+    assert_eq!(rig.script.pauses(Side::Request), []);
+    assert_eq!(rig.script.made(Side::Request), 2);
+}
+
+#[test]
+fn faults_of_an_idle_request_socket_are_a_wait_apart_while_the_clock_fails() {
+    let mut rig = Rig::started();
+    rig.clock.set_failing(ClockKind::Awake, true);
+    for round in 1..=10 {
+        rig.script.reply(Side::Request, Reply::Error(overflow()));
+        rig.request.turn().unwrap();
+        assert_eq!(
+            rig.script.pauses(Side::Request),
+            vec![ROUTE_WAIT_HORIZON; round]
+        );
+        rig.request.turn().unwrap();
+    }
+    assert_eq!(rig.told.stops(), 0);
+    rig.clock.set_failing(ClockKind::Awake, false);
     rig.recover();
 }
 
@@ -842,6 +1060,19 @@ fn a_wait_on_the_wake_alone_that_fails_adds_nothing_to_the_failure_before_it() {
         assert_eq!(ended.is_ok(), round < 8, "{round}");
     }
     assert_eq!(rig.told.stops(), 1);
+    // The same after sends that fail.
+    let mut rig = Rig::new();
+    for round in 1..=8 {
+        rig.script
+            .send_returns(Side::Request, Err(RouteError::WouldBlock));
+        rig.script.pause_returns(Side::Request, broken());
+        let ended = rig.request.turn();
+        assert_eq!(ended.is_ok(), round < 8, "{round}");
+        if round < 8 {
+            rig.request.turn().unwrap();
+        }
+    }
+    assert_eq!(rig.told.stops(), 1);
 }
 
 #[test]
@@ -900,9 +1131,11 @@ fn an_interrupted_dump_whose_wait_fails_is_counted_and_the_eighth_stops_the_sour
 #[test]
 fn a_hook_that_panics_on_the_stop_of_a_failed_signal_leaves_no_worker_unsignalled() {
     for from_clear in [true, false] {
-        let rig = Rig::with(|change| {
+        let mut rig = Rig::with(|change| {
             assert_ne!(change, Move::Stopped, "a planted panic");
         });
+        // A resume then changes the work of both workers.
+        rig.dumps();
         rig.notify.clear().unwrap();
         let before = rig.script.signals(Side::Notify);
         rig.script.fail(|faults| {

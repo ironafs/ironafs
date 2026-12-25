@@ -138,11 +138,11 @@ fn a_send_failure_and_an_expiry_of_one_attempt_count_once_and_spare_the_next() {
         let first = commit(&mut monitor, Side::Request).unwrap();
         let late = Ok(sample(dump_deadline(), 0));
         if send_first {
-            monitor.send_failed(first.id()).unwrap();
+            assert_eq!(monitor.send_failed(first.id()), Ok(true));
             monitor.expire(Side::Request, &late).unwrap();
         } else {
             monitor.expire(Side::Request, &late).unwrap();
-            monitor.send_failed(first.id()).unwrap();
+            assert_eq!(monitor.send_failed(first.id()), Ok(false));
         }
         assert_eq!(monitor.failures, 1, "{send_first}");
         let second = commit(&mut monitor, Side::Request).unwrap();
@@ -151,7 +151,7 @@ fn a_send_failure_and_an_expiry_of_one_attempt_count_once_and_spare_the_next() {
         // apart.
         assert_eq!(second.bytes(), first.bytes());
         assert_ne!(second.instance(), first.instance());
-        monitor.send_failed(first.id()).unwrap();
+        assert_eq!(monitor.send_failed(first.id()), Ok(false));
         assert_eq!(monitor.failures, 1);
         assert_eq!(monitor.live_attempt(second.id()).unwrap().id, second.id());
     }
@@ -384,6 +384,61 @@ fn a_fault_of_the_idle_request_socket_withholds_the_generation_uncounted() {
         monitor.installed(Side::Request).unwrap();
         assert!(monitor.commit(Side::Request, &now()).unwrap().is_some());
     }
+}
+
+#[test]
+fn a_late_barrier_and_a_failure_of_its_socket_are_one_loss_and_one_count() {
+    let flags = [None, Some((true, false)), Some((false, true))];
+    for late in [Ok(sample(barrier_deadline(), 0)), failed()] {
+        for flag in flags {
+            let (mut monitor, _reader, seen) = recovering!();
+            dump_to_barrier(&mut monitor);
+            if let Some((error, hangup)) = flag {
+                monitor.flagged(Side::Notify, error, hangup);
+            }
+            receive_at(&mut monitor, Side::Notify, &late, Received::Failed).unwrap();
+            assert!(monitor.notify.attempt.is_none());
+            assert!(monitor.must_renew(Side::Notify));
+            assert_eq!(monitor.failures, 1, "{flag:?}");
+            // The resume's, and this one.
+            assert_eq!(seen[0].losses(), 2, "{flag:?}");
+        }
+    }
+}
+
+#[test]
+fn a_fault_of_the_request_socket_with_no_dump_live_is_followed_by_a_wait() {
+    for received in [Received::Overflow, Received::Truncated, Received::Failed] {
+        let (mut monitor, _reader, _) = started();
+        assert!(!monitor.must_pause(Side::Request));
+        monitor.receive(Side::Request, received).unwrap();
+        assert!(monitor.must_pause(Side::Request));
+        monitor.installed(Side::Request).unwrap();
+        assert!(!monitor.must_pause(Side::Request));
+        // One that ends a dump is counted instead.
+        commit(&mut monitor, Side::Request).unwrap();
+        monitor.receive(Side::Request, received).unwrap();
+        assert!(!monitor.must_pause(Side::Request));
+        assert_eq!(monitor.failures, 1);
+    }
+}
+
+#[test]
+fn every_step_of_a_stopped_source_says_so() {
+    let (mut monitor, _reader, _) = recovering!();
+    let sent = commit(&mut monitor, Side::Request).unwrap();
+    monitor.stop();
+    let sample = Ok(now());
+    for side in [Side::Notify, Side::Request] {
+        assert_eq!(monitor.installed(side), Err(Stopped));
+        assert_eq!(monitor.not_installed(side), Err(Stopped));
+        assert_eq!(monitor.expire(side, &sample), Err(Stopped));
+        assert_eq!(monitor.commit(side, &now()), Err(Stopped));
+        assert_eq!(monitor.wait_failed(side), Err(Stopped));
+        assert_eq!(monitor.receive(side, Received::Nothing), Err(Stopped));
+    }
+    assert_eq!(monitor.recommit(sent.id(), &sample), Err(Stopped));
+    assert_eq!(monitor.send_failed(sent.id()), Err(Stopped));
 }
 
 #[test]

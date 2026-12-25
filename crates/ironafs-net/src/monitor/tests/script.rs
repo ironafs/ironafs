@@ -108,6 +108,7 @@ struct Script {
     at_clear: Pair<Option<Event>>,
     at_send: Pair<Option<Event>>,
     at_wait: Pair<Option<Event>>,
+    at_pause: Pair<Option<Event>>,
     at_receive: Pair<Option<Event>>,
     faults: Faults,
     /// Whether a wait blocks until something is reported.
@@ -262,6 +263,11 @@ impl Scripted {
         self.script().send_results.of_mut(side).push_back(sent);
     }
 
+    /// Takes back what `side`'s next send would have returned.
+    pub(super) fn unqueue_send(&self, side: Side) {
+        self.script().send_results.of_mut(side).pop_front();
+    }
+
     pub(super) fn at_clear(&self, side: Side, event: impl FnMut() + Send + 'static) {
         *self.script().at_clear.of_mut(side) = Some(Box::new(event));
     }
@@ -272,6 +278,10 @@ impl Scripted {
 
     pub(super) fn at_wait(&self, side: Side, event: impl FnMut() + Send + 'static) {
         *self.script().at_wait.of_mut(side) = Some(Box::new(event));
+    }
+
+    pub(super) fn at_pause(&self, side: Side, event: impl FnMut() + Send + 'static) {
+        *self.script().at_pause.of_mut(side) = Some(Box::new(event));
     }
 
     pub(super) fn at_receive(&self, side: Side, event: impl FnMut() + Send + 'static) {
@@ -463,10 +473,7 @@ impl Site for Scripted {
 
     fn pause(&self, wake: &Wake, timeout: Duration) -> Result<Waited, RouteError> {
         assert_eq!(wake.maker, thread::current().id());
-        assert!(
-            !self.state.is_held_here(),
-            "a wait made under the state lock"
-        );
+        self.happen(|script| script.at_pause.of_mut(wake.side));
         let mut script = self.script();
         script.pauses.of_mut(wake.side).push(timeout);
         if let Some(result) = script.pause_results.of_mut(wake.side).pop_front() {

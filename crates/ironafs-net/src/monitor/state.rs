@@ -187,9 +187,8 @@ impl<S: Site> Shared<S> {
 
     /// One hold of the lock by `from`'s worker, or by a caller that is
     /// neither. Any request to stop still pending is applied before the
-    /// lock is released. Then each worker whose work changed is signalled,
-    /// and by a caller that is neither, both; that happens even if a hook
-    /// unwinds.
+    /// lock is released. Then each other worker whose work changed is
+    /// signalled; if a hook unwinds, both are.
     fn locked<T>(
         &self,
         from: Option<Side>,
@@ -316,10 +315,7 @@ impl<S: Site> Signals<'_, S> {
         self.sent = true;
         let mut failed = false;
         for side in [Side::Notify, Side::Request] {
-            let concerned = match self.from {
-                Some(from) => from != side && before.of(side) != after.of(side),
-                None => true,
-            };
+            let concerned = self.from != Some(side) && before.of(side) != after.of(side);
             failed |= concerned && self.shared.signal(side).is_err();
         }
         if failed {

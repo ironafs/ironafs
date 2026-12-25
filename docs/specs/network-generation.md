@@ -629,7 +629,8 @@ fills a gap in these points or differs from them.
         and go to step 3.
       - Read whether a dump (request worker) or a barrier (notify
         worker) is wanted with no attempt of its own live for it, and,
-        with a valid sample, register it (point 6, item 2) and commit
+        with a valid sample, and for a barrier once step 4's hold is
+        over, register it (point 6, item 2) and commit
         it to dispatch (point 6, item 3). Read the deadlines of its live
         attempts. Release.
    3. If its socket must be made again: make it with the lock released.
@@ -655,7 +656,13 @@ fills a gap in these points or differs from them.
       space, would stop the source. The request worker, whose socket must
       be made again, goes to step 9. The notify worker, whose socket
       stays, skips step 5 and goes to step 6 with the horizon as its
-      timeout, so it still reads notifications.
+      timeout, so it still reads notifications. It also **holds its next
+      barrier off** until a horizon after the failed one's registration,
+      on the awake clock: the request worker can answer the restarted
+      snapshot's dumps and ask for a barrier within milliseconds, and its
+      signal ends that wait. A failure whose attempt had already ended
+      (point 6, item 3) is no failure of this step: go on as after an
+      expiry, with step 5's hold.
    5. Take a fresh sample, without the lock, and check it against the
       deadlines and latches copied in step 2: if the sample failed, a
       deadline has passed, or the awake doubt count is above a latch,
@@ -666,9 +673,11 @@ fills a gap in these points or differs from them.
       the source (the eighth failure, or a hook's deferred drop) or mark
       the socket to be made again; release. If the source stopped, end
       (signalling the peer, point 3). If the socket must be made again,
-      go to step 3. Then, with a valid sample, if that hold left work
-      wanted of this worker, start the turn again; otherwise compute the
-      timeout from the sample (point 5). With a failed sample, register nothing and
+      go to step 3. Otherwise wait: work the hold left wanted of this
+      worker is another worker's change, whose signal is still in the
+      counter and ends that wait at once. The timeout is the horizon
+      after such a hold, and else comes from the sample (point 5). With a
+      failed sample, register nothing and
       wait with the horizon: a failed sample never restarts the turn, so
       a clock that keeps failing leaves each worker waiting one horizon
       per turn, still receiving and handling notifications, not
@@ -680,12 +689,16 @@ fills a gap in these points or differs from them.
       - an error of the wait itself: point 7, then start the turn
         again;
       - the socket ready (readable, error or hangup), with or without
-        the wake: take the lock; if stopped, release and end; end each
-        attempt due as in step 2; record any error and hangup flags as
+        the wake: take the lock; if stopped, release and end; end a dump
+        that is due as in step 2 (a barrier that is due is left to step
+        8's first receive, which ends it in its own hold, so that a
+        failure of that receive and the expiry count once: point 6, item
+        7); record any error and hangup flags as
         **pending** on that socket instance, in the locked state, which
         holds off the barrier's publication until they are resolved
         (point 7); read the stop again; release; then receive (step
-        8). So the stop and every deadline change are handled
+        8). A request socket that is to be made again is read only to
+        resolve a flag. So the stop and every deadline change are handled
         before the socket is read (sheet 23: "the worker handles the
         stop and any deadline change before it receives from the
         socket").
@@ -697,8 +710,9 @@ fills a gap in these points or differs from them.
       whatever it is ("interrupted" included), resolves them in its own
       hold (point 7), so no flag outlives the turn that recorded it and
       no retry loop follows it. If what was received ended a dump as
-      interrupted (`NLM_F_DUMP_INTR`), go to step 9 in place of starting
-      the turn again.
+      interrupted (`NLM_F_DUMP_INTR`), or was a loss of the request
+      socket with no dump live, go to step 9 in place of starting the
+      turn again: neither is counted, so only that wait bounds the tries.
       `RECEIVE_BATCH` is a named constant of `ironafs-net`, 16
       datagrams `[OWN]`: large enough that one turn drains an ordinary
       burst, small enough that a notify socket that never empties still
@@ -706,15 +720,22 @@ fills a gap in these points or differs from them.
       is registered and sent and due attempts are ended. So a stream of
       notifications cannot hold off a barrier or a retry.
 
-   9. **Wait on the wake alone,** on no socket, with the horizon as the
-      timeout; then start the turn again, whatever the wait returned. Only
+   9. **Wait on the wake alone,** on no socket, for a horizon; then
+      start the turn again. First clear the wake, and take the lock to
+      read the stop: a signal still in the counter would end the wait at
+      once, and this worker's socket is to be made again whatever that
+      signal announced. An interrupted wait is made again with the time
+      left to a horizon from its start, on the awake clock; if the clock
+      cannot tell that time, it is not made again. Only
       the request worker comes here, from steps 3, 4 and 8, with its
       socket to be made again and the generation unavailable. The old
       socket has nothing more to say: the rest of an unfinished dump, or
       an error or a hangup it keeps reporting, would end a wait on it at
       once, and the tries would again follow each other in one instant.
-      A signal ends this wait early, as it ends every other, and each
-      signal follows a change of what this worker must act on. If the
+      A signal made during this wait ends it early, as it ends every
+      other, and each signal follows a change of what this worker must
+      act on, whoever made that change: a resume signals only the workers
+      whose work it changed. If the
       wait itself fails, point 7 says what that counts.
 
    **Every change another worker must see is followed by its signal.**
@@ -738,8 +759,9 @@ fills a gap in these points or differs from them.
    "never more than a named horizon constant, `ROUTE_WAIT_HORIZON` (1
    second ...)"). The timeout passed to the wait is the time left, on
    the awake clock, from the sample of step 5 to the earliest deadline
-   among the worker's own live attempts, capped at
-   `ROUTE_WAIT_HORIZON`; with no attempt live, it is the horizon, and so
+   among the worker's own live attempts and, for the notify worker, the
+   end of step 4's hold while it lasts, capped at
+   `ROUTE_WAIT_HORIZON`; with neither, it is the horizon, and so
    it is in step 9. With
    a failed sample, step 5 ends the live attempts and the wait takes the
    horizon, turn after turn, while samples fail (sheet 23: "Meanwhile
@@ -849,7 +871,10 @@ fills a gap in these points or differs from them.
       send failure is charged to the attempt whose id it carries").
       Failed, send failed ("would block", a short send and any other
       error), receive failed and expired each count once as a failed
-      snapshot (5.5, point 4, and section 7). Interrupted is not counted
+      snapshot (5.5, point 4, and section 7). A receive on the notify
+      socket that fails, or that resolves a flag as a failure (point 7),
+      ends a live barrier as receive failed before its deadline is
+      looked at, so the two are one count and one loss, never two. Interrupted is not counted
       (section 7's row for it). Abandoned, the end of an
       attempt whose snapshot a loss restarted (5.7, point 6), is not
       counted; whether the loss that abandoned it is counted, section 7's
@@ -938,7 +963,7 @@ fills a gap in these points or differs from them.
      |---|---|---|
      | notify | a loss, overflow (section 7), not counted | a loss, failed (section 7), counted |
      | request, a dump attempt live | that attempt ends as failed, overflow (counted, section 7's dump row) | that attempt ends as receive failed (counted, section 7's request-socket row) |
-     | request, no dump attempt live | the request socket's loss, not counted | the request socket's loss, not counted |
+     | request, no dump attempt live | the request socket's loss, not counted, then step 9 | the request socket's loss, not counted, then step 9 |
 
      On the notify socket a loss tells every consumer at once and makes
      the socket again before any snapshot. On the request socket, an
@@ -949,7 +974,10 @@ fills a gap in these points or differs from them.
      flags and outcome: under the lock the generation is withheld and
      every consumer told at once (as for any loss, 5.7, point 6), the
      snapshot in progress, if any, is abandoned (a live barrier with
-     it), and the socket is marked to be made again; the fresh
+     it), and the socket is marked to be made again, after step 9's
+     wait: while the clock fails no dump is registered, so no failure is
+     ever counted, and a socket that failed each time it was made would
+     otherwise be renewed without end or pause. The fresh
      snapshot's first dump waits for that renewal (step 2's order).
      So every resolution of a flag withholds the generation and
      abandons the snapshot in progress (sheet 23: "consumers are
@@ -1067,7 +1095,8 @@ fills a gap in these points or differs from them.
     4. The wake and the socket ready at once with a stop decided: the
        worker ends without receiving.
     5. The wake and the socket ready at once with an earlier deadline:
-       the expiry is taken before the datagram is read.
+       the expiry is taken before the datagram is applied, and a dump's
+       before its socket is read at all.
     6. The wait, a send and a receive each interrupted repeatedly, the
        clock advanced between returns: each next timeout comes from a
        fresh sample and is never the earlier one; the interrupted send
@@ -1222,6 +1251,18 @@ fills a gap in these points or differs from them.
         old socket is neither waited on nor read. If the waits on the
         wake fail too, the eighth failure stops the source, not the
         fourth.
+    37. Barriers that cannot be sent, with the request worker answering
+        each restarted snapshot at once: the sends are a horizon apart,
+        notifications are still received between them, and a hold that is
+        over shortens no later wait.
+    38. A barrier past its deadline when a receive on its socket fails,
+        with and without a flag: one loss and one count.
+    39. The wait on the wake alone: a signal made before it does not
+        shorten it, a stop made before it ends the worker, and an
+        interruption is followed by a wait for the time left.
+    40. Faults of a request socket with no dump live, one after another
+        while the clock fails: each is followed by one wait on the wake
+        alone, and none is counted.
     The Linux tests of section 10, point 4, stay, and gain: the
     handle's drop on an idle host returns. The rebuild also moves the
     burst in `ironafs-os`'s kernel test
@@ -1283,8 +1324,8 @@ source (5.5, point 4).
 | the barrier answered, in one datagram, with an `NLMSG_ERROR` other than error 0 echoing `NLMSG_NOOP`, or with any other or further record of the barrier's sequence, whatever its type and the order (5.8, point 6, item 6); a datagram with no record of that sequence takes the notification path | move (refused), after the datagram's records are applied; the snapshot restarts; counted as a failed snapshot |
 | request socket receive failure, with a dump outstanding | as a failed dump: counted |
 | a dump that cannot be sent | as a failed dump: counted; the next try follows a wait of at most a horizon on the wake alone (5.8, point 4, steps 4 and 9) |
-| a barrier that cannot be sent | move (failed); the snapshot restarts, on the same notify socket, after a wait of at most a horizon on that socket and its wake (5.8, point 4, step 4); counted |
-| request socket receive failure, with none outstanding | move (the cause), not counted; the socket is made again, then a fresh snapshot (5.8, point 7) |
+| a barrier that cannot be sent | move (failed); the snapshot restarts at once, on the same notify socket, which is still read; its barrier is sent no sooner than a horizon after the failed one was registered (5.8, point 4, step 4); counted |
+| request socket receive failure, with none outstanding | move (the cause), not counted; the socket is made again after a wait of at most a horizon on the wake alone (5.8, point 4, step 9, and point 7), then a fresh snapshot |
 | a dump or a barrier not answered within its deadline, or a clock that fails meanwhile | as a failed dump: counted (5.8, point 6) |
 | a failed wait | move (failed); that socket is made again, then a fresh snapshot; counted, once (5.8, point 7, which also says when a failed wait on the wake alone adds nothing) |
 | `POLLERR` or `POLLHUP` that the next receive does not explain | as a failed receive on that socket, and counted as one: on the notify socket always, on the request socket with a dump outstanding (5.8, point 7) |

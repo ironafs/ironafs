@@ -225,8 +225,8 @@ impl Monitor {
     }
 
     /// Whether the driver waits before it makes `side`'s socket again: its
-    /// dump was interrupted, which is not counted, so only that wait keeps
-    /// a host that changes without end from being asked without end.
+    /// dump was interrupted, or it failed with none live. Neither is counted,
+    /// so only that wait bounds the tries.
     #[must_use]
     pub fn must_pause(&self, side: Side) -> bool {
         self.socket(side).pause && !self.is_stopped()
@@ -356,15 +356,17 @@ impl Monitor {
         Ok(self.live_attempt(id).map(|attempt| attempt.dispatch()))
     }
 
-    /// The send the attempt `id` was committed to failed. Nothing happens
-    /// if the attempt has already ended.
+    /// The send the attempt `id` was committed to failed: whether that ended
+    /// the attempt. Nothing happens if it had already ended.
     ///
     /// # Errors
     ///
     /// [`Stopped`] once the source has stopped, including by this call.
-    pub fn send_failed(&mut self, id: AttemptId) -> Result<(), Stopped> {
+    pub fn send_failed(&mut self, id: AttemptId) -> Result<bool, Stopped> {
         self.live()?;
-        self.end(id, Outcome::Failed(Loss::Failed))
+        let was_live = self.live_attempt(id).is_some();
+        self.end(id, Outcome::Failed(Loss::Failed))?;
+        Ok(was_live)
     }
 
     fn live_attempt(&self, id: AttemptId) -> Option<Attempt> {
@@ -433,8 +435,10 @@ impl Monitor {
     }
 
     /// A receive on `side`'s socket returned `received`. `sample` was taken
-    /// in this lock hold: a late attempt ends before the datagram is read.
-    /// Nothing is read of a socket instance since replaced.
+    /// in this lock hold: a late attempt ends before the datagram is read,
+    /// but a failed receive on the notify socket ends the barrier itself, late
+    /// or not, and is the one count. Nothing is read of a socket instance
+    /// since replaced.
     ///
     /// # Errors
     ///
@@ -450,28 +454,24 @@ impl Monitor {
         if self.socket(side).instance != Some(instance) {
             return Ok(());
         }
-        self.expire(side, sample)?;
-        if let Some(flags) = self.socket_mut(side).pending.take() {
+        let fault = match (self.socket_mut(side).pending.take(), received) {
             // Only an overflow explains an error, and nothing explains a
             // hangup: any datagram is dropped unread.
-            return self.faulted(
-                side,
-                if received == Received::Overflow && !flags.hangup {
-                    Loss::Overflow
-                } else {
-                    Loss::Failed
-                },
-            );
+            (Some(Flags { hangup: false }) | None, Received::Overflow) => Some(Loss::Overflow),
+            (Some(_), _) | (None, Received::Failed) => Some(Loss::Failed),
+            (None, Received::Truncated) => Some(Loss::Truncated),
+            (None, _) => None,
+        };
+        if (side, fault) != (Side::Notify, Some(Loss::Failed)) {
+            self.expire(side, sample)?;
         }
-        match received {
-            Received::Datagram(datagram) => match side {
+        match (fault, received) {
+            (Some(loss), _) => self.faulted(side, loss),
+            (None, Received::Datagram(datagram)) => match side {
                 Side::Notify => self.notification(datagram),
                 Side::Request => self.reply(datagram),
             },
-            Received::Nothing | Received::Interrupted | Received::Foreign => Ok(()),
-            Received::Overflow => self.faulted(side, Loss::Overflow),
-            Received::Truncated => self.faulted(side, Loss::Truncated),
-            Received::Failed => self.faulted(side, Loss::Failed),
+            (None, _) => Ok(()),
         }
     }
 
@@ -479,7 +479,7 @@ impl Monitor {
     /// may be lost, and a failed receive is counted, so a socket that opens
     /// and never receives stops the source. On the request socket the live
     /// dump fails; with none live, the generation is withheld all the same,
-    /// uncounted.
+    /// uncounted, and the driver waits before it makes the socket again.
     fn faulted(&mut self, side: Side, loss: Loss) -> Result<(), Stopped> {
         match (side, self.socket(side).attempt) {
             (Side::Notify, _) => {
@@ -491,6 +491,7 @@ impl Monitor {
             (Side::Request, Some(attempt)) => self.end(attempt.id, Outcome::Failed(loss)),
             (Side::Request, None) => {
                 self.request.renew = true;
+                self.request.pause = true;
                 self.recover(loss)
             }
         }
@@ -523,19 +524,16 @@ impl Monitor {
         // datagram answers it. Every record is applied in order, the fresh
         // tables taking the live ones' place at the acknowledgement, and
         // the snapshot is published once, after the last record. A fault
-        // still unresolved on either socket holds the answer off: resolving
-        // it abandons the snapshot.
+        // still unresolved on the request socket holds the answer off:
+        // resolving it abandons the snapshot. One on this socket was resolved
+        // by the receive that brought the datagram.
         let barrier = self.notify.attempt;
         let answer = match answer(datagram, barrier.map(|barrier| barrier.sequence)) {
-            Answer::Accepted if self.is_flagged(Side::Notify) || self.is_flagged(Side::Request) => {
-                Answer::None
-            }
+            Answer::Accepted if self.is_flagged(Side::Request) => Answer::None,
             answer => answer,
         };
         let mut release = false;
         for message in messages(datagram) {
-            // A hook that asked the source to stop ends the datagram.
-            self.live()?;
             let Ok((sequence, found)) =
                 message.and_then(|message| Ok((message.sequence, event(&message)?)))
             else {
@@ -591,6 +589,7 @@ impl Monitor {
                 Event::Done | Event::Skipped => None,
             };
             if let Some(change) = change {
+                // Ends the datagram if a hook asked the source to stop.
                 self.advance(Cause::Changed(change))?;
             }
         }

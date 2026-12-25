@@ -202,6 +202,16 @@ impl Rig {
         }
     }
 
+    fn now(&self) -> ironafs_time::AwakeInstant {
+        ironafs_time::Clock::sample(&*self.clock).unwrap().awake
+    }
+
+    /// How many requests `side` has sent.
+    fn sent(&self, side: Side) -> usize {
+        let sends = self.script.sends();
+        sends.iter().filter(|sent| sent.side == side).count()
+    }
+
     fn advance(&self, seconds: u64) {
         self.clock.advance(Duration::from_secs(seconds)).unwrap();
     }
