@@ -461,6 +461,13 @@ impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
     }
+
+    /// Records `failure` and returns the run's first one.
+    fn fail(&self, failure: Failure) -> Option<Failure> {
+        let mut state = self.lock();
+        state.fail(failure);
+        state.failure.clone()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -875,11 +882,7 @@ impl Run {
                     self.last = Some(id);
                     match self.grant(state, id) {
                         Ok(state) => state,
-                        Err(failure) => {
-                            let mut state = shared.lock();
-                            state.fail(failure);
-                            return state.failure.clone();
-                        }
+                        Err(failure) => return shared.fail(failure),
                     }
                 }
                 Entry::Event { kind, creation } => {
@@ -891,14 +894,10 @@ impl Run {
             let decision = state.decision;
             drop(state);
             if self.shared.clock.advance(self.config.step_cost).is_err() {
-                let mut state = self.shared.lock();
-                state.fail(Failure::Host(VIRTUAL_TIME_OVERFLOW));
-                return state.failure.clone();
+                return self.shared.fail(Failure::Host(VIRTUAL_TIME_OVERFLOW));
             }
             if let Some(name) = each_step.iter_mut().find_map(|check| check().err()) {
-                let mut state = self.shared.lock();
-                state.fail(Failure::Invariant(name));
-                return state.failure.clone();
+                return self.shared.fail(Failure::Invariant(name));
             }
             self.shared.lock().decision = decision.saturating_add(1);
         }
