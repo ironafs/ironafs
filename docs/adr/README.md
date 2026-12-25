@@ -13,7 +13,7 @@ decides anything that is hard to change later.
 | [0001](0001-licence-and-dont-copy.md) | Licence and the don't-copy rule: GPL-3.0-or-later, no code from other AFS implementations | accepted; partly superseded by 0007 (2026-11-30) |
 | [0002](0002-ai-use-and-attribution.md) | AI use, commit attribution and working in the open | accepted; partly superseded by 0003 |
 | [0003](0003-branch-work-and-ai-disclosure.md) | Branch work and AI disclosure | accepted 2026-11-19 (#10) |
-| [0004](0004-architecture.md) | The architecture: core, OS layers, operations, negotiation and formats | accepted 2026-11-20; amended 2026-11-20 (#32), 2026-11-21 (#101, #53) and 2026-11-27 (#213); partly superseded by 0006 (2026-11-21) and by 0007 (N31, point 2) (2026-11-30); amended 2026-12-15 (#394); partly superseded by 0012 and amended 2026-12-24 (#80) |
+| [0004](0004-architecture.md) | The architecture: core, OS layers, operations, negotiation and formats | accepted 2026-11-20; amended 2026-11-20 (#32), 2026-11-21 (#101, #53) and 2026-11-27 (#213); partly superseded by 0006 (2026-11-21) and by 0007 (N31, point 2) (2026-11-30); amended 2026-12-15 (#394); partly superseded by 0012 and amended 2026-12-24 (#80); partly superseded by [0013](0013-opens-without-a-login.md) and amended 2026-12-25 (#80) |
 | [0005](0005-ironafs-os.md) | `ironafs-os`, the crate for the operating-system calls that need `unsafe` | accepted 2026-11-21 (#101); amended 2026-11-22 (#152; #153); amended 2026-11-24 (#146) and 2026-11-25 (#187); amended 2026-12-05 (#246); partly superseded by 0008 (2026-12-05); partly superseded by [0010](0010-linux-role-id-and-capability-validators.md) (2026-12-14, point 6.5's validator list only); partly superseded by [0011](0011-linux-abi-headers-before-implementation.md) (2026-12-14, #401); amended 2026-12-15 (#394); amended 2026-12-15 (#343) |
 | [0006](0006-rx-unprotected-packets.md) | Rx: what an unprotected packet may change | accepted 2026-11-21 (#102) |
 | [0007](0007-fuse-sources-not-read.md) | The don't-copy rule for FUSE: the kernel's implementation is not read | accepted 2026-11-30 (#279) |
@@ -21,8 +21,8 @@ decides anything that is hard to change later.
 | [0009](0009-bind-macos-cell-host-guard-to-directory-descriptors.md) | Bind the macOS cell host guard to directory descriptors | accepted 2026-12-08 by the owner (#356) |
 | [0010](0010-linux-role-id-and-capability-validators.md) | Fuzz the Linux role ID and capability read-back validators | accepted 2026-12-14 by the owner (#403) |
 | [0011](0011-linux-abi-headers-before-implementation.md) | Mirror approved Linux ABI headers before implementation | accepted 2026-12-14 by the owner (#401); partly supersedes [0005](0005-ironafs-os.md), points 2 and 6.7 |
-| [0012](0012-authority-on-a-path-under-afs.md) | Whose authority a path under `/afs` uses | accepted 2026-12-24 (#80); partly supersedes [0004](0004-architecture.md) |
-| [0013](0013-opens-without-a-login.md) | Opening files and directories without a login | proposed 2026-12-24 (#80); if accepted, partly supersedes [0004](0004-architecture.md) and [0012](0012-authority-on-a-path-under-afs.md), and amends seven working points of 0004 (point 5 of C9, points 1 to 3 of C14, point 1 of C20, point 5 of C25, point 6 of O41) |
+| [0012](0012-authority-on-a-path-under-afs.md) | Whose authority a path under `/afs` uses | accepted 2026-12-24 (#80); partly supersedes [0004](0004-architecture.md); partly superseded by [0013](0013-opens-without-a-login.md) (decision 2, point 3, last sentence only), 2026-12-25 |
+| [0013](0013-opens-without-a-login.md) | Opening files and directories without a login | accepted 2026-12-25 by the owner (#80); partly supersedes [0004](0004-architecture.md) and [0012](0012-authority-on-a-path-under-afs.md), and amends seven working points of 0004 (point 5 of C9, points 1 to 3 of C14, point 1 of C20, point 5 of C25, point 6 of O41) |
 
 ## How an ADR is made
 

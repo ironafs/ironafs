@@ -60,6 +60,12 @@ ADR 0004, C22, points 1 to 3 (**Firm**):
 [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md), decision 4: the fetch
 never decides the right to the object being opened. 5.7, point 7 is to follow.)
 
+For opens and handles without a login [ADR 0013](../adr/0013-opens-without-a-login.md)
+governs private state and file reads. Its H1 and H2 changes to the
+call rules below remain due. These opens stay `not supported` pending
+the applicable specifications and tests. Decision 1.5 separately
+restricts released builds. Real cells await Q7 and Q8.
+
 ADR 0004, C46, points 3 and 4 (**Working**):
 
 > 3. **An AFS abort code is classified by the RPC and the server that
@@ -480,6 +486,7 @@ order within each message is MISSING (Q1). Caps are in 5.2.
      reads of cached data). The answer is a hint over the null class
      (N5, point 2).
    - Mints nothing. The entry feeds the location cache (C33, point 7).
+     A handle without a login keeps no location cache entry (5.6).
    - Errors: 5.9, rows VL.
 2. **`vl.get_entry_by_id`.**
    - Arguments: a volume id, and which version it names (read/write,
@@ -537,6 +544,8 @@ order within each message is MISSING (Q1). Caps are in 5.2.
      can be minted and the fetch itself decides (5.7, point 7). Directories
      and symbolic links are fetched the same way: a read-directory grant
      for a directory, a read-link grant for a link.
+     For a file read through a handle without a login see the
+     exception in 5.6, point 1 (ADR 0013 H2).
    - Mints: the grants of 5.7 from the status record in the reply, and
      the data, bound to that record's data version (5.4, point 9).
    - Its Rx reply limit is set per call to the bytes asked plus 2 048,
@@ -648,7 +657,8 @@ The first failure ends the decode and nothing from the reply is used
    is compared for equality only. A data version lower than the one
    cached is never rejected here: it is C25, point 4's ambiguity, handed
    on `[ADR 0004 N29.2: Working]` (the client does not assume that a
-   change moves the data version upward).
+   change moves the data version upward). The private comparison for a handle
+   without a login is separate (ADR 0013 H1).
 6. **Access masks and mode.** Kept raw. They are interpreted only by the
    grant evaluator (5.7). Mode bits above 0o7777 are ignored and counted
    (`mode_high_bits`), and never shown `[OWN]`: no source gives them a
@@ -820,6 +830,11 @@ The first failure ends the decode and nothing from the reply is used
    the same data version (C22, point 4), except under 5.7, point 7, where
    the server's own answer to this caller is delivered once and nothing
    is cached.
+
+   For a file read through a handle without a login the range is
+   fetched without prior status or grant. Only the reply's own status
+   supplies the current right, size and length. The right must also fit
+   the open mode and opening rights (ADR 0013, decision 2 and H2).
 2. **Variant memo** `[OWN]`, for 5.8's entries F1 and F2:
    - it belongs to the connection that received the refusal, and ends with
      that connection, or before it on evidence or a hint that the server
@@ -850,6 +865,10 @@ The first failure ends the decode and nothing from the reply is used
    asks for a fresh location (5.9) makes the client ask the VL service
    again; it never removes the cached entry by itself `[OWN]`, from ADR
    0006, decision 1, point 5: an unprotected abort evicts nothing.
+   A handle without a login uses only its private location, for at
+   most ten seconds from sending the location request on the C37 boot
+   clock, subject to H1's earlier ends. It stays at the opening site
+   (ADR 0013, decisions 5 and 6).
 
 ### 5.7 Operation grants
 
@@ -937,7 +956,10 @@ function, the rights report (point 4), which reads only `caller_access`.
 7. **Undecided operations** `[ADR 0004 C22.2: Firm]`. (ADR 0012, decision
    4 leaves this for a lookup, a target read and a step of a path only;
    `read` and `read_directory` below are to follow: row L2 of
-   [namespace.md](namespace.md), 5.8.) No grant is
+   [namespace.md](namespace.md), 5.8. For handles without a login
+   the one-request delivery below never applies to a read or listing.
+   Denial or an undecided right fails the operation requiring it and
+   alone ends no handle, ADR 0013, decisions 2 and 3.) No grant is
    minted for an undecided operation, and the reader's own fresh call
    decides `[OWN]`:
    - `read` and `read_link`: the reader's own data fetch (5.1.4,
@@ -973,8 +995,9 @@ function, the rights report (point 4), which reads only `caller_access`.
    This specification supplies the operations, the file id and the data
    version; the other parts come from those specifications.
 9. **M2a and the null class.** Over the null class every reply is a hint
-   (N5, point 2) and nothing unauthenticated is cached (C20). So on a
-   real cell in M2a a grant is minted for one request and used once.
+   (N5, point 2). On a real cell in M2a a grant is minted for one
+   request and used once. A handle without a login keeps only C20,
+   point 1's private state. It keeps no grant or callback promise.
    The rule above is exercised as written in the simulator's
    authenticated test profile (O50, point 1; #96).
 
@@ -1016,6 +1039,11 @@ that received it, in the context that owns the connection, within ADR
 contexts, never touches a token, never changes a profile, floor or pin,
 and never removes a cached entry. An abort on a connection that is not
 eligible changes only counters (ADR 0006, decision 1, point 6).
+
+For a handle without a login an abort alone proves neither absence
+nor a change of incarnation. Even a `stale` result on that call does
+not by itself end the handle. The actions below remain subject to
+ADR 0013 H1 and H2, including the opening-site rule.
 
 Values are from the registry's error tables `[V1 errors.html: UNVERIFIED]`;
 which of them each procedure returns, and when, is UNVERIFIED until the
@@ -1145,8 +1173,8 @@ ADR 0006). They can try:
 | A VL reply naming another volume, or steering to loopback, link-local, multicast or reserved addresses | 5.4, points 11 and 12 |
 | A forged "unknown procedure" abort forcing the 32-bit fetch | the fallback keeps the same guarantees inside its range (5.8, F1); the effect is one connection, fetches whose `offset + len` is 2³¹ or more, for at most `fs.variant_memo_ttl` |
 | A forged abort code used to make the client drop state or mark a server down | 5.9's preamble and ADR 0006, decision 1, point 5 |
-| A forged VL entry or status over the null class steering a read to a hostile server, or changing data | not stopped in M2a: that is the null class's residual (N5; O23; A13). Nothing from it is cached (C20) or reaches an authenticated path (C19) |
-| A data version that goes backwards to replay old bytes | never assumed monotonic; equality only; C25, point 4 handles a lower version (5.4, point 5) |
+| A forged VL entry or status over the null class steering a read to a hostile server, or changing data | not stopped in M2a: that is the null class's residual (N5; O23; A13). A forged choice at open can last for the handle's life (ADR 0013, O23 risk 1). Only the handle's private state can persist under C20. None reaches an authenticated path (C19) |
+| A data version that goes backwards to replay old bytes | for cached data, equality only. C25, point 4 handles a version below the cached one (5.4, point 5). For a handle without a login see ADR 0013 H1 and O23 risk 5 |
 | Crashing the daemon | no panics, checked arithmetic (section 6); the fuzz targets (10.4) |
 
 ## 9. How the invariants are kept
@@ -1288,6 +1316,10 @@ decoder and site selection, and the others in the simulator (#96).
   what the server returned to that caller once, and cache nothing; an
   `X_OK` answer is "not permitted". (C22, point 2; for the read and the
   listing, see the note in 5.7, point 7.)
+  The read and listing here do not apply to a handle without a login.
+  ADR 0013 H2 to H4 require refusal on an undecided opening right and,
+  if a required right becomes undecided later, failure of the read
+  or listing. That alone leaves the handle live.
 - **C1 64-bit default.** A server that answers `fs.fetch_data64` is
   never sent `fs.fetch_data`. (O40, point 1.)
 - **C2 32-bit fallback.** A server that answers `fs.fetch_data64` with
@@ -1349,7 +1381,8 @@ From the working decisions this rests on:
   whose effect cannot be stated as grant revocation plus scope.
 - **C25:** the specification gate (C6) shows no reply field tells a
   restored volume from the original, or shows one that makes point 3
-  unnecessarily broad.
+  unnecessarily broad. Revisit also if the next location reply to a
+  handle without a login misses a change another handle on the volume saw.
 - **C33:** (point 7, the location cache) the M2 tests show an
   out-of-scope query on any supported configuration.
 - **A8:** the capture of a listing shows a different order of use.

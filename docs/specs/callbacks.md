@@ -78,8 +78,9 @@ ADR 0004, C16, points 1 to 3 (**Firm**):
 
 (Partly superseded by [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md),
 decisions 2 and 4: what the last check compares for a reply that used nothing
-of a cell, and for a right that is still undecided. 5.6, point 2, which has every
-ticket add the grant, is to follow it.)
+of a cell, and for a right that is still undecided. See 5.6, point 2. [ADR 0013](../adr/0013-opens-without-a-login.md)
+also partly supersedes point 3 for opens and handles without a login.
+C16's note gives the exceptions for the object's grant.)
 
 ADR 0004, C25, point 3 (**Working**):
 
@@ -470,8 +471,8 @@ is broken.
   volume break counters and local volume epoch copies, with the resume
   generation, behind one lock (5.6, point 2).
 - **Ticket:** what a request carries to submission: the recorded tuple,
-  the credential and rights generations, and the grant (C16, point 3;
-  the contract specification, #67).
+  the credential and rights generations, and the grant where required
+  (C16, point 3 as partly superseded, and the contract specification, #67).
 - **Recorded tuple:** the fence tuple a validating or fetching call
   recorded for its object when it was sent, kept with the entry it
   validates.
@@ -767,6 +768,11 @@ and nothing from the request is used beyond what the outcome names
    scope can only lower trust; whether servers send such ids is MISSING
    (Q1). A file id that matches no node and no volume changes nothing
    and is counted (`break_unknown_fid`); nothing is created for it.
+
+   ADR 0013 H5 requires a further case here and in 5.6, for callers
+   with and without logins. On a known read-only or backup volume an
+   accepted break naming any file raises the volume counter even
+   without a promise. Its specification and tests remain due.
 7. **No allocation for a refused or discarded call** beyond the record
    Rx's call already has `[OWN]`: points 1 to 4 read the request in
    place.
@@ -853,9 +859,10 @@ point 7). The service never sends a datagram itself.
    starts with no trust and no promise ([rx.md](rx.md), 5.12, point 7)
    `[OWN]`.
    **What is not in the tuple** `[OWN]`. The tuple is the cache's part
-   of a request's ticket; the ticket adds the credential and rights
-   generations and the grant, which submission checks (C16, point 3; the
-   contract specification, #67). The fence table is keyed by context and
+   of a request's ticket. The ticket adds the credential and rights
+   generations and, where required, the grant checked at submission
+   (C16, point 3 as partly superseded, and the contract specification,
+   #67). The fence table is keyed by context and
    credential generation, so a check made with the request's current
    ones after a credential change finds no record and fails, but the
    generations are not values of the tuple. There is no overload
@@ -965,11 +972,15 @@ point 7). The service never sends a datagram itself.
    - **A reply that is never cached** `[ADR 0004 C16.2: Firm; C20.1:
      Working]`: data from an unauthenticated call, or from a volume the
      incarnation specification leaves unrecorded, is handed only to the
-     request that sent it, and its context may hold no copy. Its install
-     is fenced on the other five values: the check names each value that
-     changed, and a change of the local volume epoch alone does not fail
-     it. No entry keeps its tuple, so no serve compares it again, and
-     no later reader can reach it under any epoch.
+     request that sent it, apart from the state C20, point 1 allows a
+     handle without a login to keep privately. Its context may hold
+     no epoch copy. No cache entry keeps its tuple. The reply is
+     fenced on the other five values. The check names
+     each value that changed, and a change of the local volume epoch
+     alone does not fail it. Each uncached reply, including each snapshot
+     fetch, needs its fence through submission. A break alone after
+     publication leaves the snapshot usable with a fresh grant on the
+     live directory (ADR 0013 H5).
 4. **What the serve path compares** `[ADR 0004 C32.5: Working]`
    ([rx.md](rx.md), 5.12, point 5). On every serve of an entry from K,
    before the answer is given, the cache runs the fence check (point 2)
@@ -1739,9 +1750,10 @@ with a callback state record on the family named.
   same after the table has evicted a record holding a copy, or after the
   volume's counter rose meanwhile, refuses the adoption and the fetch is
   retried. A copy evicted while its evidence record lives is written
-  again by the next "confirmed" outcome. An anonymous read, and a read
-  of an unrecorded volume, succeed with no copy, and fail on a break of
-  the object. Another observation writing an epoch with no break between
+  again by the next "confirmed" outcome. An anonymous read in the
+  isolated simulator (ADR 0013, decision 1.5), and a read of an
+  unrecorded volume, succeed with no copy and fail on a break of the
+  object in flight. Another observation writing an epoch with no break between
   a fetch's send and its install is open (section 13, Q11).
 - **C20 Rx's own drops.** Rx debug and version packets, and a call for an
   unregistered service id, from a known server's address: no packet in

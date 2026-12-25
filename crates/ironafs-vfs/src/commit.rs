@@ -6,7 +6,9 @@
 //! A write reaches the server through one operation, commit, and each
 //! layer maps its own events to one of these reasons (C9, point 2). A
 //! commit reports success only when the server has accepted the store
-//! (C9, point 5); release never fails (C9, point 4).
+//! (C9, point 5); release never fails (C9, point 4). On a live handle
+//! without a login, an empty commit succeeds locally if the other checks
+//! pass (ADR 0013, decision 2).
 
 /// The reason a commit carries (C9, point 1; the contract specification,
 /// 5.7, point 6). Which of its events a layer maps to which reason is in L6,

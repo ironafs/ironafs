@@ -84,7 +84,10 @@ ADR 0004, C16 (**Firm**), points 2 and 3, the parts this page carries:
 > it to the kernel or to the SMB connection.
 
 (Partly superseded by [ADR 0012](../adr/0012-authority-on-a-path-under-afs.md),
-decisions 2 and 4, as to what that check compares in two cases.)
+decisions 2 and 4, as to what that check compares in two cases. For
+opens and handles without a login [ADR 0013](../adr/0013-opens-without-a-login.md)
+also partly supersedes point 3. Only the object's grant check changes,
+as C16's note states. The read in 5.8 still needs a current grant.)
 
 ADR 0004, C24 (**Firm**), point 1, its first sentence:
 
@@ -2830,7 +2833,8 @@ From the working decisions this page rests on:
   opener from the end of a context."
 - **C9:** "a layer's gate shows a commit point that the reasons below
   cannot express, or that the deadline rule makes an application lose
-  data it was told was saved."
+  data it was told was saved. Revisit also if a handle without a login
+  can need a store."
 - **C26:** "the specification gate of C25 shows a restore discriminator.
   Then clean chunks persist under point 4."
 - **C27:** "M2a measurements show the filesystem-as-index layout or the
@@ -2852,7 +2856,8 @@ From the working decisions this page rests on:
 - **C46:** "a layer's error mapping cannot express a contract error
   without losing what the user needs to act on it."
 - **O41:** "crash and power-loss tests fail on a file system the matrix
-  supports, or a platform's qualified flush sequence changes."
+  supports, or a platform's qualified flush sequence changes.
+  Revisit also if C9, point 5 changes."
 - **O47:** "the fuzzing engine's platform limits change, or A12 is
   settled differently when the first fuzz target lands."
 - **O48:** "the test cell cannot be run in containers on hosted runners,

@@ -16,6 +16,10 @@ Amended 2026-12-20 (#77): C5, point 1.
 and N28, as its "What it supersedes" states), and amended: C11, points 1, 3, 9 and 10;
 C39, point 4; C41, points 1, 2, 4 and 5; L31, point 4; L32, point 4;
 O45, point 3.
+2026-12-25 (#80): partly superseded by [ADR 0013](0013-opens-without-a-login.md)
+(C13, point 4, C16, point 3 and O23) and amended (C9, point 5, C14,
+points 1 to 3, C20, point 1, C25, point 5 and O41, point 6), for opens
+and handles without a login only.
 
 ## Context
 
@@ -389,7 +393,7 @@ Each decision's mark is in its part.
 - C17: The invalidation stream
 - C18: Cache state is private to each credential context
 - C19: Nothing unauthenticated feeds an authenticated path
-- C20: Unauthenticated data is not cached at all
+- C20: What may outlive an unauthenticated request
 - C21: The shared pool admits only data no local user could have forged
 - C22: Grants: per file, from the reader's own status reply
 - C23: How long a grant lasts
@@ -615,6 +619,14 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Amendment, 2026-12-25 (#80), with ADR 0013.** Namespace Q15 found
+  that C20 left a handle without a login nothing to bind under C13.
+  C20.1 now allows only that handle's private state. C14.1–3 and C25.5
+  distinguish a local rename from a change observed by the handle itself.
+  C9.5 and O41.6 allow an empty commit to succeed locally on a live
+  handle under ADR 0013, decision 2. All seven points stay Working.
+  ADR 0013 records the review rounds and sweep.
 
 - **Amendment, 2026-12-24 (#80), with ADR 0012: C11, points 1, 3, 9 and
   10; C39, point 4; C41, points 1, 2, 4 and 5; L31, point 4; L32, point 4; O45,

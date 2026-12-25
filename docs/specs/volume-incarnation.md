@@ -54,7 +54,11 @@ section 11):
 >    authoritative evidence.
 > 5. An incarnation change invalidates the volume's handles, directory
 >    snapshots and Windows identities, and quarantines its pending journal
->    records for explicit recovery (C28, point 3; C29).
+>    records for explicit recovery (C28, point 3; C29). A handle without a
+>    login ends for an incarnation change only on a difference in its own
+>    reply (ADR 0013, decision 3 and H1). That observation ends only that
+>    handle and its snapshot. It neither invalidates Windows identities nor
+>    quarantines journal records. C15, point 6 and C24, point 6 still apply.
 > 6. Read-only sites marked as an old release, or not yet released, are
 >    excluded before replicas are ranked.
 
@@ -110,8 +114,11 @@ ADR 0004, C16, point 1 (**Firm**):
 
 ADR 0004, C20, point 1 (**Working**):
 
-> 1. Data from an unauthenticated call lives only in that request's buffers:
->    no cache entry, no shared fetch, no reuse.
+> 1. Data from an unauthenticated call lives only in that request's buffers
+>    except for the limits, compared values, location and listing private
+>    to a handle without a login (ADR 0013, decision 4, point 3). Nothing
+>    kept by the handle serves a lookup, another handle or an authenticated
+>    request. No shared fetch, no other cache entry and no file bytes kept.
 
 ADR 0004, N38, point 8 (**Firm**), its second part, on the incarnation
 component of the stable object key:
@@ -203,6 +210,12 @@ Section 9 shows where each is kept and which test fails if it is broken.
    section 13, Q8.
 
 ## 3. The design in short
+
+The records, holders, epochs and events below concern the cache.
+A handle without a login uses its own evidence and pins no cache
+record. Its comparison is separate (5.4, point 1). The specifications
+and tests required by [ADR 0013](../adr/0013-opens-without-a-login.md),
+including H1 and, for SMB, H7, remain due before such opens.
 
 1. Data version identifies bytes only within one incarnation of a volume
    (C25, point 1). The documentation read gives no value in the replies
@@ -470,9 +483,9 @@ Eviction and the full table `[OWN]`:
    is at its own cap, every record it holds is pinned (it holds a holder on each
    volume it has a record for), and no idle context's shared-part record can be
    reclaimed. The observation's values are compared with nothing, no `epoch` is
-   taken, and nothing the request fetches is cached, as C20, point 1, treats
-   unauthenticated data; its replies are fenced on the fence tuple's other five
-   values (5.6, point 1, "A reply that is never cached"). A request that would
+   taken, and nothing the request fetches is cached. Its replies are fenced
+   on the fence tuple's other five values (5.6, point 1, "A reply that is
+   never cached"). A request that would
    make a holder on an unrecorded volume (an open, a directory snapshot, a
    journal record) is refused with the retryable busy error, as a new node
    record over budget is (C11, point 10), because a holder needs a record to
@@ -516,10 +529,10 @@ in this order `[OWN]`:
 1. **Admission.** Only an observation is compared (section 4): a reply on
    the observing context's own connection that passed every check of
    vl-fs-read.md, 5.4. An unauthenticated call is not an observation for
-   cached data, because its data is never cached (C20, point 1); its
-   values are compared with nothing and kept nowhere, and its replies are
-   fenced on the fence tuple's other five values (5.6, point 1, "A reply
-   that is never cached").
+   cached data. Its replies are fenced on the fence tuple's other five
+   values (5.6, point 1, "A reply that is never cached"). Only a handle
+   without a login may keep and compare its own evidence across requests
+   under C20, point 1 and ADR 0013 H1. It uses no cached volume record.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
@@ -643,9 +656,10 @@ Not applicable: nothing is encoded or sent.
      retry records the epoch the observation wrote.
    - **A reply that is never cached.** A reply on a volume left
      unrecorded (5.2, point 5), or to an unauthenticated call (5.4,
-     point 1), is never cached and is handed only to the request that
-     sent it. Because it is never cached, its install is fenced on the
-     fence tuple's other five values, and a change of the local volume
+     point 1), supplies no cache entry. Only the sending request uses
+     the reply, apart from the state private to a handle without a login
+     (C20, point 1). Its install is fenced on the fence tuple's other
+     five values, and a change of the local volume
      epoch alone does not fail it (the callback specification, 5.6,
      point 3, "A reply that is never cached"). That holds whether or not
      the context holds a copy: an evicted record's last copy may remain
@@ -705,6 +719,10 @@ Not applicable: nothing is encoded or sent.
       handles, directory snapshots and Windows identities, and to its
       journal records for the volume, whose owners apply C25, point 5
       `[ADR 0004 C25.5: Working]`. It names nothing in another context.
+      This event alone ends no handle opened without a login. For such
+      a handle an H1 difference in its own reply ends only that handle
+      and its snapshot. It neither invalidates Windows identities nor
+      quarantines journal records (ADR 0013, decisions 3 and 4).
 4. **Another context's ambiguity** is weak input for every other context
    `[ADR 0004 C25.4: Working; C24.2: Firm]`. It reaches them through the
    one counter the cache already compares on every serve: the volume's
@@ -946,11 +964,12 @@ are fetched again before they are served (5.6, points 6 and 12).
 
 ## 7. Errors and failure
 
-1. **No outcome is an error to the caller** `[OWN]`. Ambiguity itself
-   fails no read: after an incarnation change the read goes on under the
+1. **Cache outcomes** `[OWN]`. Ambiguity in the cache itself fails no
+   read. After an incarnation change the cache read goes on under the
    new epoch. The fetches it causes can fail, as any fetch can (point 3).
    The one refusal is 5.2, points 5 and 6's busy error for a holder on an
-   unrecorded volume.
+   unrecorded volume. A handle without a login cannot continue across
+   its own H1 difference (5.6, point 3).
 2. **Exhausted epoch counter** (A1): the generic failure, counted and
    reported; nothing is served under an old epoch.
 3. **A failed verify by refetch** (a timeout, an abort, a reply that
@@ -973,14 +992,14 @@ Who can change what this specification reads: the cell's VL servers and
 fileservers; under the null class, anyone on the path (vl-fs-read.md,
 section 8); anyone who can send to the callback service (the callback
 specification, section 8); and local users through their own contexts.
-In M2a no unauthenticated data is cached (C20), so this logic protects
-authenticated contexts first (M2b), whose replies are hints protected by
-the user's own key (N5, point 2).
+The cache rules protect authenticated contexts first (M2b), whose
+replies are hints protected by the user's own key (N5, point 2). For
+handles without a login see also ADR 0013, O23 risks.
 
 | Threat | What stops it, or what it costs |
 |---|---|
-| A forged VL entry or volume sync record that makes a new incarnation look like the old one | under the null class, not stopped: such a forger can forge the data too (vl-fs-read.md, section 8), and nothing it sends is cached (C20). Under rxkad the forger needs the user's session key. No outcome of 5.4 is better for the forger than serving its own bytes |
-| A forged or changed value that makes the same incarnation look new | costs the observing context an incarnation change (5.6, point 3): a refetch of the volume, its handles, directory snapshots and Windows identities on the volume invalidated, and its pending journal records for the volume quarantined, recovered only by explicit recovery (C25, point 5; C28, point 3). That is a denial of service to that context by whoever can forge its replies: under the null class nothing is cached (C20), and under rxkad the forger needs the user's session key. It reaches no other context except as a suspicion (5.6, point 4) and never another context's epoch, handles or journal records (C24, points 3 and 6) |
+| A forged VL entry or volume sync record that makes a new incarnation look like the old one | under the null class, not stopped: such a forger can forge the data too (vl-fs-read.md, section 8), and a forged choice at open can last until the handle ends (C20, ADR 0013). Under rxkad the forger needs the user's session key. No outcome of 5.4 is better for the forger than serving its own bytes |
+| A forged or changed value that makes the same incarnation look new | for a handle without a login, a difference in its own reply ends only that handle and snapshot (ADR 0013 H1). For cached evidence it costs the observing context an incarnation change (5.6, point 3): a refetch of the volume, its handles, directory snapshots and Windows identities on the volume invalidated, and its pending journal records for the volume quarantined, recovered only by explicit recovery (C25, point 5; C28, point 3). That is a denial of service to that context by whoever can forge its replies: under rxkad the forger needs the user's session key. It reaches no other context except as a suspicion (5.6, point 4) and never another context's epoch, handles or journal records (C24, points 3 and 6) |
 | Using one context's observation to move another's state | 5.6, points 4 and 5: weak input only marks suspect; every epoch change is the context's own observation |
 | Forged callback resets, breaks naming a volume, or overloads, to force refetches | each wide suspicion costs at most one refetch per cached chunk, on its next use. How often suspicion can be renewed is the callback specification's: a server's suspect epoch moves at most once per `cb.advance_interval` (its 5.6, point 7), but a break naming a volume from a source that is a known server raises that volume's break counter at once, within that server's rate bucket (its 5.6, points 8 and 9, row B1). So a forger who keeps renewing it can make every read of that volume a refetch: the cache gives no bandwidth saving for that data while it lasts, and at most doubles the bytes read (a refetch per use instead of a fetch per use); integrity is unaffected |
 | A forged abort to retire a volume's handles or journal records | 5.6, point 7; ADR 0006, decision 1, point 5 |
@@ -1000,14 +1019,14 @@ the user's own key (N5, point 2).
 | C25, point 2 | 5.4; 5.6, point 1 | AC2, AC3 |
 | C25, point 3 | 5.6, points 2, 3 and 12 (the server reset, with its departure in Q10) | AC3 to AC6, AC8, AC9, AC16 |
 | C25, point 4 | 5.6, point 8 (the cache applies it) | AC11 |
-| C25, point 5 | 5.6, point 3, step 4 (the event and its scope) | AC4 (the event names only the observing context) |
+| C25, point 5 | 5.6, point 3, step 4 (the event and its scope) | AC4 (the event names only the observing context), ADR 0013 H1 (one of two handles sees a change) |
 | C25, point 6 | 5.6, point 10 (vl-fs-read.md, 5.4, point 11) | vl-fs-read.md's acceptance cases |
 | C26, point 3 | 5.8, point 6 (the callback specification) | the callback specification's restart case |
 | C26, point 4 | 5.7; 5.8 | AC1 |
 | C28, point 3 | 5.8, point 3 | AC17 |
 | C24, points 2 to 6 | 5.6, points 4 to 6 and 12 | AC7, AC8, AC10 |
 | C16, point 1 | 5.6, point 3, steps 1 to 3, before step 4 | AC9 |
-| C20, point 1 | 5.4, point 1 | AC13 |
+| C20, point 1 | 5.4, point 1 | AC13, ADR 0013 H1 and H3 |
 | N38, point 8 | 5.6, points 1 and 3; 5.8, point 2; A1 | AC1, AC3; the counter's own tests (S5) |
 | O13, point 1 | 5.6, point 11 | AC14 |
 | ADR 0006, decision 1, point 5 | 5.6, point 7 | AC10 |
@@ -1137,8 +1156,12 @@ able to restore a volume from a dump it holds:
 - **AC12. Provenance.** After each of AC2 to AC5, A's record shows for
   each value the procedure, the security profile, the instant and the
   suspect epoch of the reply that set it.
-- **AC13. Unauthenticated reads.** An anonymous context reads F twice.
-  Result: no record is made; both reads fetch.
+- **AC13. Unauthenticated reads.** In the simulator under ADR 0013,
+  decision 1.5, read F twice through a handle without a login. Both
+  reads fetch. The handle keeps its comparison values privately. No
+  cached evidence record is made or pinned. A difference in its own
+  location reply ends it alone. A second handle on the volume stays
+  live (H1).
 - **AC14. Showing the evidence.** `afs cache show` for F as A shows A's
   record (5.6, point 11); as user B, it shows only B's.
 - **AC15. Table full of other contexts.** Floors are free. The shared part is at
@@ -1195,7 +1218,9 @@ From the working decisions this rests on:
 
 - **C25:** the specification gate (C6) shows no reply field tells a
   restored volume from the original, or shows one that makes point 3
-  unnecessarily broad. **This version shows the first:** no field is
+  unnecessarily broad. Revisit also if the next location reply to a
+  handle without a login misses a change another handle on the volume saw.
+  **This version shows the first:** no field is
   known to tell (5.7). The trigger is raised as section 13, Q5, for the
   owner's design review of C25.
 - **C26:** the specification gate of C25 shows a restore discriminator.
@@ -1207,7 +1232,9 @@ From the working decisions this rests on:
   or the status of RHEL's local resolver changes (this specification
   uses only point 7's refresh after "moved" or "offline").
 - **C20:** measurements of anonymous reads of public cells show the
-  refetch cost matters to users, and a design is shown that keeps C19.
+  refetch cost matters to users, and a design is shown that keeps C19
+  and decisions 2 to 4 of ADR 0013. Keeping file bytes requires a
+  superseding ADR.
 - **O13:** stale-data reports are not settled by what the command shows.
 - **O42** (cited by N38, point 8): a platform offers reliable detection
   of a restored or cloned machine.

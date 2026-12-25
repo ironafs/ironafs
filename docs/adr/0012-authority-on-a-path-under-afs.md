@@ -6,7 +6,9 @@
 Status: accepted 2026-12-24 by the owner (#80). Class S. Partly
 supersedes the firm points of ADR 0004 named under "What it supersedes".
 The working points that change with them are amended in place in the same
-change (ADR 0004, Review).
+change (ADR 0004, Review). Partly superseded by
+[ADR 0013](0013-opens-without-a-login.md) (decision 2, point 3, last
+sentence only), 2026-12-25.
 
 ## Context
 
@@ -113,6 +115,14 @@ order of the checks) is for the
    (C16), except that it has no context, generation or grant to compare. A
    reply that used anything of a cell has no exception.
 
+(Partly superseded by ADR 0013, last sentence of point 3 only.
+For opens and handles without a login, at submission the request's
+fenced status stands for the object's grant on an attributes-only open,
+`fstat` and `seek`. An empty `commit` and `unsubscribe` have no object
+grant to check. All other checks stand, including the path's, liveness,
+binding, context, generations and node state. Reads, listings and opens
+for either always require a current grant.)
+
 ### 3. The client answers for its own directories
 
 1. For the dynamic root and for a cell's entry in it, the client itself
@@ -181,11 +191,10 @@ order of the checks) is for the
 
 ### Not decided here
 
-**Opening files and directories without a login.** What a handle is bound to
-when there is no kept grant and no kept incarnation (Q15 of the namespace
-specification) gets an ADR of its own. Until that is accepted, such an open is
-refused, as the namespace specification's gate has it. Looking up a name,
-reading attributes and following a path do not need it.
+**Opening files and directories without a login.** ADR 0013 answers Q15
+of the namespace specification. These opens remain refused as `not supported`
+pending the required specifications and tests. Looking up a name, reading
+attributes by name and following a path do not need such an open.
 
 **Who is told why a request without a credential context failed.** O16, points 1 and 3 tie
 what a user is shown to a credential context, and O35, point 1 records the cause
@@ -294,7 +303,10 @@ limited to one context.
 - An object whose right the client cannot work out can be found but not
   opened. That is every object until the rights table of
   [vl-fs-read.md](../specs/vl-fs-read.md), Q7, is filled, and few after.
-- Public cells cannot be read without a login until the ADR on such opens.
+- In released builds, file opens without a login that count as reading
+  remain refused until ADR 0013, decision 1.5 is satisfied. This includes
+  an attributes-only file open unless the operating system is shown to
+  refuse mapping it on that kernel or build.
 - A user whose request has no credential context and fails gets the error code,
   and `afs status` does not tell them the cause, until Q22 of the namespace
   specification is settled. Such are the opening of `/afs` and a request to a

@@ -50,9 +50,17 @@ an ADR decides, and restates no decision as its own.
 decisions this page implements, C8, C13, C16 and C45, and comes with amendments
 of C11, C39 and O45, point 3. Below, that touches C13, point 2 and C16, point 3,
 for a handle on the dynamic root, a reply that used nothing of a cell and a
-right that stays undecided; for everything else their words stand. This page
+right that stays undecided. This page
 follows it in a change of its own: the V rows of [namespace.md](namespace.md),
 5.8.
+
+[ADR 0013](../adr/0013-opens-without-a-login.md) partly supersedes
+C13, point 4 and C16, point 3 for opens and handles without a login.
+It amends C9, point 5 and C14, points 1 to 3. Such opens remain
+`not supported` pending the specifications and tests it requires.
+In released builds decision 1.5 still bars file opens that count as
+reading, including attributes-only modes until proved unmappable on
+that kernel or build, unless one of its two conditions is met.
 
 The invariants this page must keep, word for word:
 
@@ -64,7 +72,10 @@ The invariants this page must keep, word for word:
   a handle capability, and cannot use one minted for another binding."
 - **C9, point 4** (Working): "`release` never fails."
 - **C9, point 5** (Working): "A commit reports success only when the
-  server has accepted the store (point 1)."
+  server has accepted the store (point 1). On a live handle without a
+  login, an empty commit succeeds locally, even offline, if the other checks
+  pass (ADR 0013, decision 2); this decides nothing for other handles. Any
+  required store still needs server acceptance."
 - **C13, point 2** (Firm): "Where the front end can identify the open,
   every handle operation of C7, point 3, checks that the handle is live
   and takes the intersection of the rights at open with the current
@@ -73,6 +84,7 @@ The invariants this page must keep, word for word:
 - **C16, point 3** (Firm): "The last check is at **submission**: the
   binding checks the reply's context, generation, grant and node state in
   the same step that writes it to the kernel or to the SMB connection."
+  (For the object grant exceptions see 5.9 and ADR 0013.)
 - **C16, point 5** (Firm): "**While a purge is pending** in a binding, the
   node serves nothing in that binding that needs the purged state."
 - **C17, point 2** (Working): "Events are **acknowledged per binding,** in
@@ -194,8 +206,8 @@ The invariants this page must keep, word for word:
   issue #66, section 4 and 5.6, points 2 and 3: the object's and the
   volume's break counters, the server's suspect epoch, the pause
   generation, the resume generation and the context's local volume
-  epoch), the credential and rights generations, and the grant (C16,
-  point 3).
+  epoch), the credential and rights generations, and the grant where
+  required (C16, point 3 as partly superseded, 5.9).
 - **Fence table:** the cache's table that holds each context's break
   counters and local volume epoch copies and the resume generation, behind
   one lock (the callback specification, 5.6, point 2).
@@ -475,6 +487,17 @@ Each takes `&HandleCap` and acts with the handle's authority, checked as
 5.3, point 3, then C13, points 2 and 3, say [ADR 0004 C7.3: Working;
 C13.2, C13.3: Firm].
 
+For a handle without a login, including one passed on, the opening
+rights limit each operation. The handle keeps no grant. Each required
+right needs a fresh grant within that limit and the open mode.
+`get_information` (ADR 0013's `fstat`)
+and `seek` require fresh status but no right. After the usual
+checks `subscribe` fails with `not supported`. Like an empty commit,
+`unsubscribe` needs no right or call and succeeds offline if the other
+checks pass. Revocation stops both, even after a reload. File and
+directory release still succeed locally without waiting (ADR 0013,
+decisions 2, 3 and 7).
+
 | Operation | Request payload | Completion payload |
 |---|---|---|
 | `read` | offset, length | exactly `length` bytes, or fewer only at end of file, and the read result's `Extensions` (N41, point 10) |
@@ -505,6 +528,10 @@ C13.2, C13.3: Firm].
    entries were returned in earlier replies fails its next call; a cookie
    the core did not issue for this handle, or one from before the
    directory changed, fails with `Stale` [OWN; ADR 0004 C46.4: Working].
+   For a handle without a login a change of the live version alone
+   leaves the snapshot and cookies valid. Each page needs a fresh grant
+   on the live directory. Rewind replaces the snapshot and retires its
+   cookies (ADR 0013, decision 4 and H3).
 4. **Rename and delete through a handle** also need the delete right on
    the source directory; a rename needs fresh authority on the target
    directory [ADR 0004 C7.3: Working].
@@ -780,6 +807,15 @@ This is how a binding in the daemon's process makes C16, point 3's check
 and the write one serialised step without holding a core lock across the
 write [ADR 0004 C16.3: Firm; C39.4: Working]. A binding in its own process
 makes it with the fence epoch of C16, point 6, under S1 (point 7).
+
+For opens and handles without a login, at submission the request's
+fenced status stands for the object's grant on an attributes-only open,
+`get_information` (ADR 0013's `fstat`)
+and `seek`. An empty `commit` and `unsubscribe` have no object
+grant to check. All other checks stand, including the path's, liveness,
+binding, context, generations and node state. Reads, listings and opens
+for either always require a current grant.
+See C16, point 3 as partly superseded by ADR 0013 and its H4 and H5.
 
 Points 1 and 2 are to follow C39, point 4 as amended: after the object locks
 comes the one lock under which a reply is last compared and claimed (rows V3 to
@@ -1206,11 +1242,14 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    because the server, not the caller, sent the value]. `OutOfRange` stays
    for a value the caller supplied that the protocol cannot carry (C38,
    point 3).
-6. **`commit` and its errors.** `commit` (and `volume_sync`, for the
-   commits it makes) returns success only when the server accepted the
-   store; a claim at its deadline while the store is still making progress
-   completes it with `NotYetStored`, whoever makes the claim (5.8, point
-   4), never `TimedOut` and never success; otherwise the store's own error
+6. **`commit` and its errors.** An empty commit on a live handle without
+   a login succeeds locally if the other checks pass (5.5). A flush
+   after loss of lock coverage still fails (L33, points 7 and 12).
+   `commit` (and `volume_sync`, for the commits it makes) returns success
+   only when the server accepted the store. A claim at its deadline while
+   the store is still making progress completes it with `NotYetStored`,
+   whoever makes the claim (5.8, point 4), never `TimedOut` and never
+   success. A failed store returns its error
    [ADR 0004 C9.3, C9.5: Working]. The Linux layer maps FLUSH and FSYNC to
    it as L6 says, and RELEASE never fails [ADR 0004 L6: Working; C9.4:
    Working].
@@ -1306,10 +1345,10 @@ act for the users it currently serves on its own bindings (ADR 0004 C8,
 | C7, point 4 | 5.6, points 1 to 3 | `ironafs-vfs`: compile-fail `binding_op_takes_no_caller`; `ironafs-client`: `binding::volume_sync_flushes_only_held` |
 | C8, point 2 | 5.3; 5.11 | `ironafs-vfs`: the compile-fail doctests of `capability.rs`; `ironafs-client`: `capability::other_binding_refused`, `capability::foreign_mint_refused`; `xtask`: `mint_check_fires_on_canary` |
 | C9, point 4 | 5.6, point 2 | `ironafs-client`: `binding::release_never_fails` (including a stale cap) |
-| C9, point 5 | 5.8, point 4; 5.12, point 6 | `ironafs-client`: `commit::not_yet_stored_at_deadline`, `commit::deadline_claim_by_worker_is_not_yet_stored` (M3) |
+| C9, point 5 | 5.8, point 4; 5.12, point 6 | `ironafs-client`: `commit::not_yet_stored_at_deadline`, `commit::deadline_claim_by_worker_is_not_yet_stored` (M3). ADR 0013 H4 requires offline success for a live handle without a login with nothing to store and all checks met, refusal on lost admission, failed flush on lost lock coverage and server acceptance for a planted required store |
 | C13, point 2 | 5.3, point 3; 5.5 | `ironafs-client`: `handle::lost_right_refused_kept_right_works` |
 | C16, point 2 | 5.9, points 2 and 6 | `ironafs-client`: `read::break_before_submission_is_fenced` (the seams specification's) |
-| C16, point 3 | 5.9, points 1 to 3 | `ironafs-client`: `submit::break_after_claim_is_delivered`, `submit::parent_break_fences_lookup`, `submit::generation_change_between_register_and_check` |
+| C16, point 3 | 5.9, points 1 to 3 | `ironafs-client`: `submit::break_after_claim_is_delivered`, `submit::parent_break_fences_lookup`, `submit::generation_change_between_register_and_check`. ADR 0013 H4 requires both orders of revocation and submission |
 | C16, point 5 | 5.9, points 3 and 5 | `ironafs-client`: `binding::gate_set_when_recorded` |
 | C17, point 2 | 5.9, point 4; 5.10, points 2 and 4 | `ironafs-client`: `binding::drain_before_purge`, `binding::drain_timeout_is_purge_failure`, `binding::ack_only_after_purge` |
 | C39, point 2 | 5.8, point 8 | `ironafs-client`: `ingress::executor_full_is_busy_and_counted` |
@@ -1445,10 +1484,12 @@ Copied from the working decisions this page rests on:
   none of the three kinds, or needs a caller the kind does not carry."
 - **C9:** "a layer's gate shows a commit point that the reasons below
   cannot express, or that the deadline rule makes an application lose data
-  it was told was saved."
+  it was told was saved. Revisit also if a handle without a login can
+  need a store."
 - **C14:** "the M2b tests show that renewing a token interrupts I/O in
   progress, or the ten-minute bound in point 5 proves too long or too
-  costly against the test cell."
+  costly against the test cell. Revisit also if handles without a login
+  retain grants, and revisit point 3 with C25, point 5."
 - **C17:** "measurements in M2a show coalescing per node loses an event a
   layer needs, or a layer's operating system offers a purge that cannot
   fail."

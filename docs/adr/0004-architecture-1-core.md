@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C16, C18, C19, C22, C40, C45), 2026-12-24. Amended 2026-12-24 (#80): C11, C39 and C41.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (C8, C13, C16, C18, C19, C22, C40, C45), 2026-12-24. Amended 2026-12-24 (#80): C11, C39 and C41. Partly superseded by [ADR 0013](0013-opens-without-a-login.md) (C13, point 4 and C16, point 3), 2026-12-25. Amended 2026-12-25 (#80) with ADR 0013 (C9, point 5, C14, points 1 to 3, C20, point 1 and C25, point 5).
 
 ## Context
 
@@ -613,7 +613,8 @@ point 4, states that boundary.
 
 **Working.** Revisit if: a layer's gate shows a commit point that the
 reasons below cannot express, or that the deadline rule makes an
-application lose data it was told was saved.
+application lose data it was told was saved. Revisit also if a handle
+without a login can need a store.
 
 1. A write reaches the server through one operation, `commit(handle,
    reason, durability)`. The reasons are flush, fsync, close, interval,
@@ -628,7 +629,10 @@ application lose data it was told was saved.
    (C28, point 3).
 4. `release` never fails.
 5. A commit reports success only when the server has accepted the store
-   (point 1). Data held in the journal or in a recovery record is never
+   (point 1). On a live handle without a login, an empty commit succeeds
+   locally, even offline, if the other checks pass (ADR 0013, decision 2);
+   this decides nothing for other handles. Any required store still needs
+   server acceptance. Data held in the journal or in a recovery record is never
    reported to the application as stored. This binds the commit
    operation; what `close()` shows where it cannot carry an error is in
    L6, point 5, and L12, point 4.
@@ -790,6 +794,10 @@ on. Point 3 is our own addition.
 its decision 2 says what that handle is bound to and what a passed descriptor of
 it keeps, where points 1, 2 and 4 apply to every handle.)
 
+(Partly superseded by ADR 0013, point 4 only. A passed descriptor opened
+without a login keeps the opening rights as a limit in place of a live
+grant. It still acts for the opener as decision 2 of that ADR says.)
+
 1. A handle is bound to its credential context (C40) and that context's
    credential generation, the node, the open mode, the binding, the rights
    at open, and the volume's incarnation (C25).
@@ -814,11 +822,15 @@ already means.
 
 **Working.** Revisit if: the M2b tests show that renewing a token
 interrupts I/O in progress, or the ten-minute bound in point 5 proves too
-long or too costly against the test cell.
+long or too costly against the test cell. Revisit also if handles without
+a login retain grants, and revisit point 3 with C25, point 5.
 
 1. **Suspended** means the handle's operations wait, within their
-   deadlines. A handle is suspended when what its authority rests on
-   becomes uncertain:
+   deadlines. For a handle without a login only a local rename by
+   another context over the file suspends it. The renaming context's
+   handles on the replaced file end (C10, point 5). Breaks and network
+   changes still fence replies. For other handles suspension begins when
+   what their authority rests on becomes uncertain:
    - a token for the same context, cell and AFS identity, whose
      restriction class the daemon has itself verified to be unchanged
      (C18, point 7), replaces the old one (what `aklog`, renewal and login
@@ -837,12 +849,20 @@ long or too costly against the test cell.
      fail with `Stale` there and are never suspended); or
    - the network generation changes (C23, point 2); or
    - the ten-minute bound of point 5 passes for a node with open handles.
-2. The core then fetches the file's rights under the current credential.
-   If they still cover what the handle needs, it resumes with the same id
-   and stores in flight authenticate again. A handle suspended by a local
-   rename resumes only if, in addition, its context's revalidation of the
-   entry shows the file is neither gone nor replaced (C10, point 5); a
-   rights fetch on the old file id alone does not resume it. If not, or if the rights
+2. For a suspended handle without a login, revalidate the entry in the
+   opener's context without a credential. Proven absence or replacement
+   ends the handle. An abort never proves absence. Unless ADR 0013,
+   decision 3 ends the handle, it resumes on confirmation of the same
+   object. Until then operations wait within their deadlines. Check
+   rights per operation (decision 2).
+
+   For other suspended handles the core fetches the file's rights under
+   the current credential. If they still cover what the handle needs,
+   it resumes with the same id and stores in flight authenticate again.
+   A handle suspended by a local rename resumes only if, in addition,
+   its context's revalidation of the entry shows the file is neither
+   gone nor replaced (C10, point 5). A rights fetch on the old file id
+   alone does not resume it. If not, or if the rights
    cannot be fetched before the deadline, C13 applies, and the operating
    system's caches for the node are purged as for a revocation (C15,
    point 2; C17).
@@ -855,6 +875,10 @@ long or too costly against the test cell.
    public grant of its own. A handle opened without a token is revoked
    when its context installs a token for that cell, so no anonymous
    authority survives into the authenticated identity (C19; N4, point 2).
+   For a handle without a login, only an H1 difference in its own reply
+   counts as an incarnation change (ADR 0013, decision 3, points 1 and 2,
+   and C25, point 5). Every other cause stands. Release still succeeds
+   (ADR 0013, decision 2, point 4).
 4. After write access is revoked, writes stop. Data not yet committed goes
    to a recovery record owned by the writer's durable owner (C40, point 6;
    C29, point 5) and is never stored automatically (C28). From then on the
@@ -944,6 +968,14 @@ and L13.
 **Firm.** (Partly superseded by ADR 0012, as to what point 3's last check
 compares: its decision 2, for a reply that used nothing of a cell, and its
 decision 4, where a right stays undecided after the fetch.)
+
+(Partly superseded by ADR 0013, point 3 only.
+For opens and handles without a login, at submission the request's
+fenced status stands for the object's grant on an attributes-only open,
+`fstat` and `seek`. An empty `commit` and `unsubscribe` have no object
+grant to check. All other checks stand, including the path's, liveness,
+binding, context, generations and node state. Reads, listings and opens
+for either always require a current grant.)
 
 1. **Record first, notify after.** Break counters, staleness and
    credential generations change in the core before any event is queued.
@@ -1188,14 +1220,18 @@ security class protects an abort packet (context, point 3). Mixing either
 into authenticated state would let the weakest path decide what an
 authenticated user sees.
 
-### C20. Unauthenticated data is not cached at all
+### C20. What may outlive an unauthenticated request
 
 **Working.** Revisit if: measurements of anonymous reads of public cells
 show the refetch cost matters to users, and a design is shown that keeps
-C19.
+C19 and decisions 2 to 4 of ADR 0013. Keeping file bytes requires a
+superseding ADR.
 
-1. Data from an unauthenticated call lives only in that request's buffers:
-   no cache entry, no shared fetch, no reuse.
+1. Data from an unauthenticated call lives only in that request's buffers
+   except for the limits, compared values, location and listing private
+   to a handle without a login (ADR 0013, decision 4, point 3). Nothing
+   kept by the handle serves a lookup, another handle or an authenticated
+   request. No shared fetch, no other cache entry and no file bytes kept.
 2. Anonymous reads therefore fetch every time.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on
@@ -1360,7 +1396,8 @@ look fresh.
 
 **Working.** Revisit if: the specification gate (C6) shows no reply field
 tells a restored volume from the original, or shows one that makes point 3
-unnecessarily broad.
+unnecessarily broad. Revisit also if the next location reply to a handle
+without a login misses a change another handle on the volume saw.
 
 1. We assume a restored or recreated volume can repeat a data version
    with different bytes. So the client keeps, per cell, server and volume, the
@@ -1380,7 +1417,11 @@ unnecessarily broad.
    authoritative evidence.
 5. An incarnation change invalidates the volume's handles, directory
    snapshots and Windows identities, and quarantines its pending journal
-   records for explicit recovery (C28, point 3; C29).
+   records for explicit recovery (C28, point 3; C29). A handle without a
+   login ends for an incarnation change only on a difference in its own
+   reply (ADR 0013, decision 3 and H1). That observation ends only that
+   handle and its snapshot. It neither invalidates Windows identities nor
+   quarantines journal records. C15, point 6 and C24, point 6 still apply.
 6. Read-only sites marked as an old release, or not yet released, are
    excluded before replicas are ranked.
 
@@ -2361,7 +2402,10 @@ applied to the error path.
      blocking without limit (C9).
    - The cache starts cold after a daemon restart, until C26's gate is
      met.
-   - Anonymous access is not cached (C20).
+   - Anonymous reads fetch every time. Only the handle itself can reuse
+     the state C20, point 1 allows. ADR 0013, decision 1.5 still bars
+     file opens without a login that count as reading in released
+     builds until that decision is satisfied.
    - A removed file that is still open stays visible under a reserved
      name until it is closed; it counts against quota and can block the
      removal of its directory (C10).

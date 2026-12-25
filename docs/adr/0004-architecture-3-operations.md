@@ -3,7 +3,7 @@
 
 # 0004, part 3: Operations, security and lifecycle
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O22, O23), 2026-12-24. Amended 2026-12-24 (#80): O45, point 3.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by [ADR 0012](0012-authority-on-a-path-under-afs.md) (O22, O23), 2026-12-24. Amended 2026-12-24 (#80): O45, point 3. Partly superseded by [ADR 0013](0013-opens-without-a-login.md) (O23), 2026-12-25. Amended 2026-12-25 (#80) with ADR 0013 (O41, point 6).
 
 This part decides how IronAFS is observed, managed, secured, upgraded,
 tested and phased. The core is in part 1, the OS layers and the
@@ -840,7 +840,9 @@ scope needs a superseding ADR.
 every security class, from unprotected Rx control packets, is stated
 there. Partly superseded by ADR 0012: the residuals of a path that leads from
 a cell with a login into one without, and of a link that leads out of a cell
-without a login, are stated there.)
+without a login, are stated there. Partly superseded by ADR 0013 for
+opens without a login. Its [O23 risks](0013-opens-without-a-login.md#o23-risks)
+give the six additional residuals to state under rule 3.)
 
 | Adversary | Defences | What remains |
 |---|---|---|
@@ -1484,6 +1486,7 @@ corrupt a large file.
 
 **Working.** Revisit if: crash and power-loss tests fail on a file system
 the matrix supports, or a platform's qualified flush sequence changes.
+Revisit also if C9, point 5 changes.
 
 1. The journal, the recovery store and the persistent cache live on a
    qualified, local, writable, non-removable data volume that is available
@@ -1501,8 +1504,10 @@ the matrix supports, or a platform's qualified flush sequence changes.
 6. Journal headroom is reserved. A write is acknowledged to the
    application only after its journal record is durable on local storage
    (C28, point 6). That is local durability only. A commit reports
-   success only when the server's store commits (C9, point 5), never
-   because the data is in the journal. Where `close()` can carry an error
+   success only when the server commits the store (C9, point 5), never
+   because the data is in the journal. On a live handle without a login,
+   an empty commit succeeds locally, even offline, if the other checks
+   pass (ADR 0013, decision 2). Where `close()` can carry an error
    (FLUSH on Linux, CLOSE on SMB) it reports that commit's result. Where
    it cannot (FSKit's close, L12, point 4; a Linux RELEASE with no FLUSH,
    L6, point 5) `close()` may report success for a write whose store then
@@ -1906,6 +1911,10 @@ and the reasons. It is a plan, and it promises no dates.
      real cell is fresh anonymous reads. The cache and callbacks are
      exercised in the simulator under an authenticated test profile with
      several credential contexts, and on a real cell in the next phase.
+     (Read with ADR 0013 and C20, point 1, as amended: such reads through
+     a handle await that ADR's specifications and tests and
+     [vl-fs-read.md](../specs/vl-fs-read.md), Q7 and Q8, and released
+     builds stay bound by its decision 1.5.)
 2. **A Windows SMB identity spike, in parallel and small.** A prototype
    SMB 3.1.1 listener on disposable Windows VMs settles A3 and A4 early:
    the caller's identity, dialect and signing through the loopback route;

@@ -3,19 +3,20 @@
 
 # 0013: Opening files and directories without a login
 
-Status: proposed (2026-12-24). Class S. Issue #80,
-[namespace](../specs/namespace.md) Q15. Acceptance partly supersedes
-four Firm points and amends seven Working points, which belong to five
-decisions.
+Status: accepted (2026-12-25) by the owner. Class S. Issue #80,
+[namespace](../specs/namespace.md) Q15. Partly supersedes
+[ADR 0004](0004-architecture.md) (C13.4, C16.3 and O23) and
+[ADR 0012](0012-authority-on-a-path-under-afs.md) (decision 2.3, last
+sentence only). Amends seven Working points of ADR 0004 (C9.5, C14.1–3,
+C20.1, C25.5 and O41.6).
 
 ## Context
 
 The evidence is the project's own text (INSPECTED). Nothing is measured.
 
 1. C13.1 binds a handle to opening rights and volume incarnation.
-   Without a login C20.1 lets neither outlive the request.
-   [ADR 0012](0012-authority-on-a-path-under-afs.md) refuses these opens
-   pending this decision.
+   Before this decision, without a login C20.1 let neither outlive
+   the request. ADR 0012 refused these opens pending this decision.
 2. Every unauthenticated reply is a hint (N5.2). Someone on the path or
    at a false DNS destination can forge every value we compare.
 3. Only a location reply carries the volume's compared values. Even that
@@ -380,6 +381,9 @@ IronAFS for this kind of seat.
 | 8 | `gemini:gemini-4-neon-high`, a second session | PASS 0/0/0 | the same text |
 | 9, the whole text in a new session, at `a8ea0c99` | `glm:glm-5.3` at max | FAIL 0/1/2 | C14.3 was not among the amendments; the sweep list; which opens a released build refuses. All fixed |
 | 10, the three repairs of round 9, at `79f2dc6b` | the same seat | PASS 0/0/0 | Its first answer misquoted the check code and was void. The same session, resumed, gave the same verdict with the right code |
+| 11, the acceptance and its sweep, before their commit: the ADR texts, the specifications, and a sweep of its own | `gemini:gemini-4-neon-high`, three new sessions | FAIL 0/2/1, 0/2/3 and 0/2/1 | the two majors are the same in all three: two summaries left out that an attributes-only open of a file counts as reading until shown unmappable, and O48, point 4, had gained a test for every OS. Both removed. The minors: O50, point 1, rewritten where a note suffices; "the sole exception" in C9.5, which decided more than this ADR; "the mapping gate", the name of another gate; `fstat` for the contract's `get_information`; one sentence on a snapshot. All fixed |
+| 12, those repairs and the whole acceptance, before their commit | `gemini:gemini-4-neon-high` | PASS 0/0/1 | O41, point 6, and the comment in `commit.rs` had come to ask for the server's acceptance only of a commit that stores something, also on a handle with a login. The former sentence is back in both, with the exception after it |
+| 12, the same | `glm:glm-5.3` at max | PASS 0/0/1 | Every changed sentence says what this ADR decides, for handles without a login only, and no gate is loosened. The paragraph below named another decision that this tree does not hold; reworded |
 
 **What changed the design.** Rounds 5 and 6 found no rule for mapped pages
 that holds on every system. So this ADR decides none. Released builds refuse
@@ -391,10 +395,27 @@ system refuses every mapping, or until a later ADR decides what may be reused
 the end of a listing, and both rules are gone. The two of round 8 are the
 default for an attributes-only open and the sweep list below. Both are fixed.
 
-**The sweep** is run when the status changes. It covers `docs/` for O23, C13.4,
-C16.3, C9.5, O41.6, C14.1, C14.2, C14.3, C20.1, C25.5 and ADR 0012 decision 2.3, for
-the triggers of the Working ones, for Q15 and for "until the ADR on such
-opens". Earlier searches found old rules or quotations in ADR 0004 (O41.6,
-L6.5 and L13), vfs-contract.md (C9), seams-and-scheduling.md (C9 and O41),
-volume-incarnation.md (C25 and C20.1), vl-fs-read.md (C25), callbacks.md and
-namespace.md (C20.1). The list is a start, not the sweep.
+**Acceptance.** On 2026-12-25 the owner was asked to accept this ADR
+together with another decision. The note on this decision described the four Firm
+exceptions, the seven Working amendments and why released builds still
+refuse file opens that count as reading without a login. The owner
+answered "lets go with them".
+
+**Sweep, 2026-12-25.** Searched `docs/` and comments in `crates/` for
+each point in the status above, the Working triggers, Q15, "until the ADR
+on such opens" and the rules in words.
+
+- ADR 0004, parts 1 and 3, and ADR 0012 now mark the Firm exceptions.
+  The seven Working points and their triggers follow this decision. O50,
+  point 1, has a note. L6.5 concerns dirty data and L13 a failed store on macOS.
+  Neither needs the empty commit exception.
+- The contract and scheduling specifications carry the C16.3 exception
+  and the revised triggers. The contract and `ironafs-vfs`'s comment on
+  commit give the C9.5 exception.
+- The namespace specification records Q15's answer, the risks at open
+  and the remaining gates. The volume, file-service and callback
+  specifications distinguish the handle's private state from the cache.
+  The affected test cases and quotations follow the exceptions.
+- Other references still hold or concern other questions. Dated evidence
+  and prior review records stand. The specification changes and tests
+  required above remain prerequisites.
