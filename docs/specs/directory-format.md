@@ -470,8 +470,10 @@ every implementation. No octet is read before the checks that guard it.
     of 5.1, point 12, which section 13, Q5 must settle first.
 12. **Names are unique.** A name, compared as raw octets, that appears in
     two entries is `DuplicateName` `[OWN]`: lookup could not choose, and
-    the exact-match rules of ADR 0004, L25, point 4 and L29, point 4 rest
-    on an exact name naming one entry.
+    the exact-match rules of ADR 0004, L25, point 4 and L29, point 4 (with
+    proposed
+    [ADR 0012](../adr/0012-macos-normalisation-collision-forms.md) for
+    macOS collision forms) rest on an exact name naming one entry.
 13. **`.` and `..`** `[OWN]`:
     - more than one entry named `.`, or more than one named `..`:
       `DuplicateName` (point 12);
@@ -495,7 +497,8 @@ every implementation. No octet is read before the checks that guard it.
     one a fileserver could issue (section 13, Q9), and whether a name can
     be presented and reversed on an operating system: the name codec
     decides that, and an entry it cannot present makes the listing fail
-    explicitly (ADR 0004, L1, point 5; L25, point 2), never vanish.
+    explicitly (ADR 0004, L1, point 5; L25, point 2; proposed ADR 0012),
+    never vanish.
 
 ### 5.5 Encoding
 

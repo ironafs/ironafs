@@ -111,10 +111,13 @@ The invariants this page must keep, word for word:
      deadline completions: the [seams specification](seams-and-scheduling.md)
      (5.3, 5.6, 5.7);
    - each layer's own protocol: the FUSE codec (issue #92), the macOS layer
-     (with S3, the lookup fallback of L29, points 3 to 6), and the SMB front
-     end (with S2, its framed units);
-   - the macOS and Windows name codecs (L24, L25, L29, points 3 to 6): with
-     their layers. Only the Linux codec is in `ironafs-vfs` today;
+     (with S3, the lookup fallback and reversible collision forms of L29,
+     points 3 to 6, and proposed
+     [ADR 0012](../adr/0012-macos-normalisation-collision-forms.md)), and
+     the SMB front end (with S2, its framed units);
+   - the macOS and Windows name codecs (L24, L25, L29, points 3 to 6, and
+     proposed ADR 0012): with their layers. Only the Linux codec is in
+     `ironafs-vfs` today;
    - the attribute, ACL (N37), lock (L33) and status-change token (N47,
      point 1) values in full: this page fixes their caps and their place
      in the contract; their fields come with the file service's
@@ -292,7 +295,12 @@ named, and nothing else happens.
    255 bytes [UNVERIFIED: no registered source yet, section 13, Q6]. A
    longer name could reach a POSIX application only by truncation, which
    L29, point 1, forbids. A name the server returns that is not a valid
-   `Name` fails the operation that met it (5.12, point 5). The Windows name
+   `Name` fails the operation that met it (5.12, point 5). On macOS,
+   proposed [ADR 0012](../adr/0012-macos-normalisation-collision-forms.md)
+   keeps presented collision forms and escaped alias lookalikes within 255
+   bytes via a short alias form, or fails the listing explicitly
+   (`Protocol`) where safe reversible presentation is impossible. The
+   Windows name
    table (L24, L25) maps names of up to 255 UTF-16 code units; whether every
    such name fits 255 bytes after L25's mapping is that table's question
    (section 13, Q6).

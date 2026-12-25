@@ -3,7 +3,7 @@
 
 # 0004, part 2: OS layers and Windows
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Proposed partial supersession by [ADR 0012](0012-macos-normalisation-collision-forms.md) (L29, points 4 and 5), 2026-12-25.
 
 This part decides how IronAFS appears on each operating system: the Linux,
 macOS and Windows layers, what all of them share when they present names,
@@ -584,7 +584,10 @@ macOS 27 and recorded:
 
 Why: these are the points where Apple's documentation is silent or where
 only third-party reports exist `[DRV-M11]`. L3, L8, L9, L10, L12 and L14
-depend on the answers.
+depend on the answers. (See also proposed
+[ADR 0012](0012-macos-normalisation-collision-forms.md) for the
+`normalised_siblings` measurement required on macOS 27 Apple silicon
+before enabling L29, point 3's lookup fallback.)
 
 ### L14. macOS hosting
 
@@ -1271,6 +1274,15 @@ the machine.
 with a lookup fallback, which is **Working.** Revisit that choice if:
 acceptance tests show a common macOS application fails on a case-sensitive
 volume, or on the lookup fallback.
+
+(Proposed partial supersession by
+[ADR 0012](0012-macos-normalisation-collision-forms.md): points 4 and 5
+gain stable, reversible collision forms and reserved-spelling escaping,
+keeping ambiguous bare lookups unresolved and permitting destructive
+operations only by unambiguous exact match or reversible alias; the macOS
+lookup fallback stays disabled until M4's `normalised_siblings` gate
+validates observed macOS 27 Apple silicon behaviour. Points 1 to 3, 6 and
+7 stand.)
 
 1. The core keeps a name's raw bytes and never normalises.
 2. Linux shows the bytes.

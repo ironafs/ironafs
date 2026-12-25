@@ -11,8 +11,9 @@
 //!
 //! The codecs turn the bytes an operating system gives into a [`Name`]
 //! and back. The Linux codec ([`linux`]) shows the bytes (L29, point 2).
-//! The macOS lookup fallback (L29, points 3 to 6) and the Windows name
-//! table (L24, L25) are not here yet.
+//! The macOS lookup fallback and reversible collision forms (L29,
+//! points 3 to 6; proposed ADR 0012) and the Windows name table (L24,
+//! L25) are not here yet.
 
 use alloc::vec::Vec;
 use core::fmt;

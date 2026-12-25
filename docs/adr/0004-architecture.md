@@ -11,6 +11,8 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
+Proposed partial supersession by [ADR 0012](0012-macos-normalisation-collision-forms.md)
+(L29, points 4 and 5, and S3), 2026-12-25.
 
 ## Context
 
@@ -578,9 +580,17 @@ invariant.
    keep C16, point 6: every reply in a unit is checked before its first
    byte, and no part of a protected unit is followed by an error.
 3. **S3.** The specification for the macOS layer settles how an item
-   keeps whether it was reached through the lookup fallback, across item
-   reuse, relative operations and access upgrades. It must keep L29,
-   points 4 to 6.
+   keeps whether it (or an ancestor directory used to reach it) was
+   reached through the lookup fallback, by unambiguous exact name or by
+   reversible collision form or alias, across item reuse, relative
+   operations and access upgrades; and settles the exact reversible
+   macOS collision-form and alias grammar, reserved-spelling lookalike
+   escaping, length-limit short-alias binding, explicit listing-failure
+   rules, and the `normalised_siblings` gate before enabling the lookup
+   fallback (proposed
+   [ADR 0012](0012-macos-normalisation-collision-forms.md)). It must keep
+   L1, points 2 and 5, L29, points 1 and 6, and L29, points 4 and 5 as
+   proposed to be superseded by ADR 0012.
 4. **S4.** The specification for the state directory settles how a
    cell's first generation is committed with a record that the cell was
    initialised, so first contact and the loss of both copies differ. It
