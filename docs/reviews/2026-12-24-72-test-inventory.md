@@ -5,7 +5,7 @@
 
 Class I. Part of [issue #72](https://github.com/ironafs/ironafs/issues/72): `cargo xtask inventory` runs the workspace's tests and compares them by name with the lists in `tests/inventory/`, so that a test cannot vanish or be ignored unseen. The contract is `docs/specs/testing.md`, 5.4, point 5, and 5.5, point 12. Nothing enforces the lists yet; the CI job is a later part of #72.
 
-**Draft.** The base is `ab44cd8c56b802df59b2e5ef066583a983d2022c`. Commit `a5a772c7` joined it from `main`. The earlier base was `93150b39e2ae51599949e40b2acb39ce291c0f87`.
+**Draft.** The base is `782625bd34a403af1ac2bcf26d066b629ec11c36`. Commit `c8b6c10c` joined it from `main`. The earlier bases were `5ee18e2f` (joined by `b90fc7dc`), `ab44cd8c` (by `a5a772c7`) and `93150b39`.
 
 ## Seats
 
@@ -17,6 +17,8 @@ The branch commits credit two author families in their `Assisted-by` lines.
 | `3ab37a84`, `3928dead`, `800f9fa6`, `645067cd`, `25444147`, `582c1b42` (fixes and record) | Anthropic, `claude-code:claude-opus-5-6` |
 | `a5a772c7` (join and fixes), `ea4da0cb` (specification) | OpenAI, `codex:gpt-6.3-astra` and Anthropic, `claude-code:claude-opus-5-6` |
 | `51faa9de` (inventory and shared helpers) | OpenAI, `codex:gpt-6.3-astra` |
+| `62720e0a` (fixes of round 9) | OpenAI, `codex:gpt-6.3-astra` |
+| `c8b6c10c` (join) and the record of round 9 | Anthropic, `claude-code:claude-opus-5-6` |
 
 The two review seats are Gemini (Neon, `gemini:gemini-4-neon-high`, high effort) and GLM (`glm:glm-5.3`, max effort). Both read the repository without running tests. The implementers' efforts and dispatch headroom are MISSING. The reasons for skipping GPT on the first draft and using Neon High for class I are MISSING.
 
@@ -31,6 +33,7 @@ The two review seats are Gemini (Neon, `gemini:gemini-4-neon-high`, high effort)
 | Whole change after the join | 2026-12-25 | `ea4da0cb` | Neon FAIL 2/2/1, uncalibrated on IronAFS |
 | 7, fixes to the whole change | 2026-12-25 | `51faa9de` | Neon FAIL 0/1/1, uncalibrated on IronAFS |
 | 8, the same fixes, the refutations and the verdict lines | 2026-12-25 | `dde9d9f5` | GLM PASS 0/0/1, uncalibrated on IronAFS |
+| 9, whole change after the second join | 2026-12-25 | `b90fc7dc` | Neon FAIL 0/1/5, uncalibrated on IronAFS |
 
 ## Round 1
 
@@ -175,6 +178,36 @@ GLM read `51faa9de`, the refutations and the verdict lines at `dde9d9f5`. Its fi
 
 - **Minor, tests, from `51faa9de`.** The guard of `nextest_takes_the_check_s_profile_and_nothing_from_the_environment` could no longer fail, because the variable that the test sets itself satisfied it. Fixed at `475b1c05`: the guard asks for a variable that nextest set. EXECUTED on macOS (Arm64): the test passes under nextest, with 1,530 tests of `xtask`, and fails under plain `cargo test`.
 
+## Round 9
+
+Neon read the whole change at `b90fc7dc` against `main` at `5ee18e2f`. The read did not cover the checked-in lists, which had not been regenerated. Fix round 6 is `62720e0a`. All six findings were confirmed and fixed; none was refuted. No second reading of the fixes has been made.
+
+1. **Major, contract.** From `3d81fa5f`, and left by the join, which brought `repository::with_scratch_settled`. A failure to write the report or to remove the scratch directory hid violations or a failed self-test, or turned a pass into exit status 2. The command now uses that helper, and `report` returns the verdict before a write error.
+2. **Minor, correctness.** From `3d81fa5f`. The self-test's fixture took the caller's `CARGO_BUILD_TARGET`, build directory and compiler wrappers. Its builds are now isolated by `bans::isolated_build` and `os::pin::without_wrappers`. The comment on `list` no longer promises the host target.
+3. **Minor, tests.** Left by the join. `inventory_exits_2_when_it_could_not_run_and_1_on_violations` repeated a test of `main`. It is removed, and two tests of the command's own exit status replace it.
+4. **Minor, consistency between parts.** Left by the join. The inventory and `cargo xtask plant` each removed nextest's settings from the environment, and `plant` missed the bare name `NEXTEST`. Both now use the new module `nextest`.
+5. **Minor, correctness.** From `3d81fa5f`. An inventory line could hold control characters. It is now a format violation, as in the removal record.
+6. **Minor, consistency between parts.** From `3d81fa5f`. The module comment of `json.rs` listed only some of its callers. The list is removed.
+
+### Acceptance evidence of fix round 6
+
+EXECUTED on macOS arm64 at `c8b6c10c`. Each fault was planted alone and then removed.
+
+| Finding | Planted fault | Test that failed |
+|---|---|---|
+| 1 | a write error comes before the verdict | `inventory_report_failure_preserves_the_verdict` |
+| 1 | `with_scratch` in place of `with_scratch_settled` | `inventory_self_test_exits_1_when_its_report_fails` |
+| 2 | the caller's build target is kept | `nextest_takes_the_check_s_profile_and_nothing_from_the_environment` |
+| 2 | the compiler wrappers are kept | the same |
+| 4 | only names starting with `NEXTEST_` are removed | `command_fixes_everything_but_the_filter` |
+| 5 | control characters are accepted | `inventory_check_fails_on_malformed_lines` |
+
+At `c8b6c10c` on macOS: all 1,565 `xtask` tests passed, one skipped. `cargo xtask inventory --base HEAD` compared 2,850 entries, with exit status 0. Without `--base` it ends with exit status 2, because `main` has no inventory yet. The self-test passed its 14 cases, the base without an inventory, the empty run and the exit status without a default base. The last of these runs only in the command, not in the unit test that CI runs. `check-seams`, `check-deps`, `check-pure`, `check-length` and `check-retries` passed, each with its self-test, and so did the self-test of `plant`, Clippy (the workspace on macOS, `xtask` for Linux and Windows), `fmt` and `reuse lint`.
+
+`cargo xtask inventory update` added 38 names at `62720e0a` and three `ironafs-sim` names at `c8b6c10c`. Two names were removed by hand at `62720e0a`; neither was ever in a list on `main`, so `removed.txt` does not exist. The 84 lines for Linux only are unchanged and have not been compared with a run on Linux since the joins.
+
+The change touches no guard on class S or R code, so `tests/planted-defects.txt` has no entry for it. Its planted cases are those of its own `--self-test`.
+
 ## Convergence note
 
 The counts are for each reading before its fixes. The last column counts new defects in the preceding fix. GLM's major predates the empty-text guard. Its minor in round 6 concerns the join's new wording. A dash means there was no preceding fix. The two refuted claims are outside the confirmed counts.
@@ -190,8 +223,9 @@ The counts are for each reading before its fixes. The last column counts new def
 | Neon whole change | 2/2/1 | 5 | 0 |
 | Neon 7 | 0/1/1 | 0 | 0 |
 | GLM 8 | 0/0/1 | 0 | 1 |
+| Neon 9, whole change | 0/1/5 | 3 | 0 |
 
-The early findings narrowed to the base check and its documentation. GLM found a remaining parse error and then only wording. The whole read widened the scope again. Two blockers came from the join, before the wording fix. Round 7 raised only Windows objections, both refuted, and round 8 one weak guard in a test. No confirmed correctness or contract finding remains open.
+The early findings narrowed to the base check and its documentation. GLM found a remaining parse error and then only wording. The whole read widened the scope again. Two blockers came from the join, before the wording fix. Round 7 raised only Windows objections, both refuted, and round 8 one weak guard in a test. Round 9 read everything again: four findings date from the first draft and were missed by the earlier reads, and the join left the others. No confirmed correctness or contract finding remains open.
 
 On 2026-12-24 the owner left fix rounds past the second to the controller, for every open change and not for #72 by name.
 
@@ -202,7 +236,9 @@ The controller's request, recommendation and checks of the updated note before e
 ## Still owed
 
 - Hosted CI, including a step for the ignored Gitleaks test.
-- The join with the next `main`, then `cargo xtask inventory update` on macOS and Linux and the full check on Linux.
+- A second family's reading of `62720e0a` and `c8b6c10c`.
+- `cargo xtask inventory update` and the full check on Linux.
+- The consistency lines below, which stand at `475b1c05`, for the definitions changed since.
 
 ## Consistency pass
 
