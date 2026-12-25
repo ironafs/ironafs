@@ -155,8 +155,9 @@ pub trait Disk: Send + Sync {
     /// say where.
     fn create(&self, path: &StorePath, bytes: &[u8], d: Durability) -> Result<(), DiskError>;
 
-    /// Creates a directory exclusively. Durable only after its parent's
-    /// `sync_dir`, or `sync_root` where the parent is the root.
+    /// Creates a directory exclusively, open only to the daemon's account
+    /// from its creation, whatever its parent's rights. Durable only after
+    /// its parent's `sync_dir`, or `sync_root` where the parent is the root.
     ///
     /// # Errors
     ///

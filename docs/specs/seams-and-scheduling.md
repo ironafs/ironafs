@@ -17,7 +17,7 @@ function found by its full path, the exact fresh-sample form and its
 which plants are judged by line), and section 9's plants. Amended with
 the names of the state directory's root (issue #71, with the state
 directory specification's Q1): 5.2, point 1's table, 5.5, points 1 to 3,
-6 and 7, sections 8 to 10, and section 13, Q16.
+6 and 7, 5.7, point 2, sections 8 to 10, and section 13, Q16 and Q17.
 
 Kind: behaviour (interface shapes and orderings, no byte layout). Class:
 S. Every operation, the cache's durable writes and the simulator's gate
@@ -189,8 +189,8 @@ quotation, its citation rule 2, and a section and test, rule 4, only of
 an invariant the page keeps): C9,
 point 3; C26, points 2 and 4; C30, points 2 and 3; C31; C37, points 1
 and 3; O41, points 1, 3, 4 and 6; O45, points 2 and 3; O47, point 3;
-O48, point 1; O50, point 11, all Working; O22, point 3, and N11,
-point 6, both Firm; and ADR 0005, decision 2, the
+O48, point 1; O50, point 11, and C27, point 7, all Working; O22,
+point 3, O23 and N11, point 6, all Firm; and ADR 0005, decision 2, the
 closed list of `ironafs-os` sites (**Firm** that it is closed, Working
 in each row).
 
@@ -1483,8 +1483,10 @@ encoding is the simulator's specification's.
        /// writes all of `bytes`. `Synced` syncs on the same handle before
        /// closing. Never replaces a file.
        fn create(&self, path: &StorePath, bytes: &[u8], d: Durability) -> Result<(), DiskError>;
-       /// Creates a directory exclusively. Durable only after its parent's
-       /// `sync_dir`, or `sync_root` where the parent is the root.
+       /// Creates a directory exclusively, open only to the daemon's
+       /// account from its creation, whatever its parent's rights. Durable
+       /// only after its parent's `sync_dir`, or `sync_root` where the
+       /// parent is the root.
        fn create_dir(&self, dir: &StoreDir) -> Result<(), DiskError>;
        /// Replaces `to` with `from`, both in `dir`. Durable only after `sync_dir(dir)`.
        fn rename(&self, dir: &StoreDir, from: &StoreName, to: &StoreName) -> Result<(), DiskError>;
@@ -1751,19 +1753,70 @@ encoding is the simulator's specification's.
      the calls that make and remove directories take a `StoreDir`, which
      the root is not.
 
-     The driver's construction, in `ironafs-disk` and in the simulated
-     disk alike, takes the state directory's lock, opens the root, and
-     syncs the root's parent, at every start. If the root is not there,
-     the construction creates nothing and the start is refused. If the
-     parent's sync fails, the start is refused.
+     **Where the directory may lie** [OWN]. Another local user (O23) must
+     not be able to put a directory or a link where the maker or the
+     daemon looks. "The administrator" is root, or on Windows the system
+     account and the administrators' group.
+     - Each directory above the root is owned by the administrator or by
+       the daemon's account. No other account can remove, rename or
+       replace the next component of the path in it, or change its owner
+       or access.
+     - In the root's parent, no other account can add an entry either.
 
-     **What the maker must do** [OWN]. It opens a handle on the parent
-     before it makes the directory, makes the directory through that
-     handle, syncs that same handle, and lets the daemon start only
-     after that sync succeeded. It reports a failure, and never takes a
-     later success as its repair in the same boot: a directory that a
-     failed attempt left is not durable because it is there, or because
-     a new sync of the parent succeeds (point 7).
+     On Linux and macOS one rule does for the rights in both: the directory is
+     writable by no other user and no group. On Windows the package makes the
+     parent too, for the state directory alone, and does not rely on the
+     rights a system directory has by default [UNVERIFIED: section 13, Q16].
+
+     **What the maker must do** [OWN].
+     - It walks to the parent as the driver does (below), and makes
+       nothing if a directory on the way breaks the two rules above.
+     - It makes the directory exclusively, through its handle on the
+       parent. If the name is taken, by whatever entry, it changes
+       nothing: no owner, no access and no content. The driver judges
+       what is there.
+     - The new directory is never open to an account other than the
+       administrator and the daemon's. Its access is set by the call that
+       makes it, not by a later one, and nothing is inherited from the
+       parent. If its owner has to be set by a second call, that goes
+       through a handle on the new directory. A maker cut between the two
+       leaves an empty directory the driver refuses, and the
+       administrator removes it.
+     - It opens the handle on the parent before it makes the directory,
+       syncs that same handle after, and lets the daemon start only after
+       that sync succeeded. It reports a failure, and never takes a later
+       success as its repair in the same boot: a directory that a failed
+       attempt left is not durable because it is there, or because a new
+       sync of the parent succeeds (point 7).
+
+     **What the driver does at every start** [OWN]. Its construction, in
+     `ironafs-disk`, takes these steps in this order, once the volume is
+     available (O41, point 2):
+     1. It walks the path from the top through held handles, one component
+        at a time, and follows no link or other redirection, as the
+        [configuration's walk](config-schema.md) does (5.1, point 3
+        there). It checks the two rules above on each directory's handle
+        before it opens the next component.
+     2. It opens the root through the parent's handle, and checks on the
+        root's own handle that it is a directory, that the daemon's
+        account owns it, that no account but that one and the
+        administrator has any right to it, inherited rights included, and
+        that its volume passes the probes of O41, point 3.
+     3. It takes the state directory's lock through the root's handle,
+        never by a path, so the directory it locked is the one it checked.
+     4. It syncs the parent through the handle of step 1.
+
+     If the root is not there, or a step fails, the start is refused, with
+     the component and the check named. The construction creates nothing
+     and repairs nothing, neither an owner nor a right: a repair cannot
+     undo what another account opened or put there before it. Every later
+     call goes through the root's handle (points 2 and 3). How each
+     platform reads an owner and every right from a handle, and locks
+     through one, is UNVERIFIED (section 13, Q16).
+
+     The simulated disk has no accounts. Its construction starts from a
+     root that passes the checks, and takes the lock and syncs the parent
+     as steps 3 and 4 do.
 
      **What the parent's sync at start covers.** The root's entry, only
      if no write error reached the parent since the entry was made. The
@@ -2362,9 +2415,9 @@ encoding is the simulator's specification's.
    [UNVERIFIED per platform].
 
 2. `Rpc` is the same `RxRpc` as under the simulator (5.4, point 7).
-   `Disk` is `ironafs-disk`, opened once on the state directory's root
-   after the state directory's lock is held; taking the lock belongs to
-   the driver's construction.
+   `Disk` is `ironafs-disk`, opened once on the state directory's root.
+   Its construction checks the root and takes the state directory's lock
+   through the root's handle (5.5, point 6).
 
 3. `ironafsd` spawns every thread of C39, point 1, and runs on each a loop
    the core exposes. The core spawns none (O45, point 5).
@@ -2579,8 +2632,10 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    take one of them. A name found in the root is only ever compared
    with that list; it is not opened, read or removed unless it is one of
    the caller's own family.
-3. `create` and `create_root` make files readable only by the daemon's
-   account (C27, point 7).
+3. `create`, `create_root` and `create_dir` make entries that are open
+   only to the daemon's account from their creation (C27, point 7).
+   Another local user cannot choose what the root is: the rules for its
+   place, its maker and each start are in 5.5, point 6.
 4. An off-path sender cannot raise callback trust: trust is earned only
    through a keepalive reply's evidence (5.4, point 1), and a callback
    overload fences what it might have hidden (5.4, point 7).
@@ -2714,6 +2769,23 @@ Mutations listed with a case are each run and must be caught.
      the end, and each entry's kind (`File`, `Dir`, and `Other` for a
      planted link, never followed);
    - `space` returns a value on the store's own volume;
+   - **the driver's construction** (5.5, point 6), on `ironafs-disk`
+     alone: refused, with the place left as it was, for a link at the
+     root's name and at each component above it; for a file at the root's
+     name; for a root with another owner; for a root another account may
+     read, write or search, each by itself; for a directory above the
+     root with another owner, or in which another account may replace the
+     next component; and for a parent in which another account may add an
+     entry. A second construction on the same root is refused by the
+     lock. With the path moved to another directory after the root is
+     opened, the lock and every later call still reach the first one. A
+     case that needs a second account runs where the test may use one,
+     and is reported as not run elsewhere. Mutations: each check left
+     out; a check made by path; a lock taken by path; a construction that
+     changes a right in place of refusing;
+   - an entry made by `create`, `create_root` and `create_dir` is open to
+     no other account, also in a process whose default rights are the
+     widest and below a parent that would pass its rights on;
    - the paged sweep of 5.5, point 9, over a tree with files, an emptied
      directory and a planted link: every file, and every directory that
      holds no link, removed; the link and its directory left in place,
@@ -3162,7 +3234,7 @@ This page's own triggers:
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
 | S1 | DECISION | ADR 0004 (accepted 2026-11-20, with its amendments to 2026-12-24), [part 1](../adr/0004-architecture-1-core.md): C3, C4, C9, C16, C24, C26 to C32, C37 to C39, C46; Consequences, point 5 | all |
-| S2 | DECISION | ADR 0004, [part 3](../adr/0004-architecture-3-operations.md): O22, O41, O45, O47, O48, O50 | 1, 5.4, 5.5, 5.6, 8, 11 |
+| S2 | DECISION | ADR 0004, [part 3](../adr/0004-architecture-3-operations.md): O22, O23, O41, O45, O47, O48, O50 | 1, 5.4, 5.5, 5.6, 8, 11 |
 | S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N7, N11, N32 | 1, 5.4, 5.5, 9 |
 | S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7, 15 and 18 | 1, 5.4, 5.6, 9, 13 |
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
@@ -3172,13 +3244,15 @@ This page's own triggers:
 No outside document is cited for a fact this page relies on. Platform
 behaviour named here (per-handle writeback error reporting, directory
 syncs on macOS, the ext4 residual, condition-variable timeouts across a
-suspend, datagram acceptance and the clock, a replacing rename on
-Windows, how Windows calls take a final dot and a device's name, what a
-service manager syncs when it creates a directory, the root-relative
-no-follow calls, the Rust panic and unwinding rules) is labelled
-UNVERIFIED and is settled by O41, point 4's qualification and the conformance bodies, or
-by registering the edition that states it before code relies on it
-(section 13, Q16). No other implementation's source is used.
+suspend, datagram acceptance and the clock, a replacing rename on Windows,
+how Windows calls take a final dot and a device's name, what a service
+manager syncs when it creates a directory and what access it gives it, the
+root-relative no-follow calls, the reading of owner and rights and the
+lock through a handle, Windows' default rights, the Rust panic and
+unwinding rules) is labelled UNVERIFIED and is settled by O41, point 4's
+qualification and the conformance bodies, or by registering the edition
+that states it before code relies on it (section 13, Q16). No other
+implementation's source is used.
 
 ### 12.1 Observed behaviour
 
@@ -3307,7 +3381,12 @@ real platforms.
   replacing rename on Windows, that those Windows calls take a name
   ending in a dot and a device's name as written (5.5, point 2), whether
   each platform's service manager does what 5.5, point 6, asks of the
-  state directory's maker, that no interface makes a datagram's
+  state directory's maker (an entry that is there left as it is, and
+  the access set by the call that makes the directory, among them), how
+  each platform reads a directory's owner and every right to it from a
+  handle (whether the mode shows what an access list grants, too), how
+  it locks a directory through a handle, the default rights of Windows'
+  system directories, that no interface makes a datagram's
   acceptance conditional on a clock (5.4, point 4), and the Rust panic
   and unwinding rules at the pinned toolchain (a panic while unwinding
   and a stack overflow abort; `cfg(panic = "abort")` is available to
@@ -3316,12 +3395,13 @@ real platforms.
   Rust rules and datagram acceptance).
 - **Q17. `ironafs-os` sites for `ironafs-disk`.** ADR 0005's closed list
   has the free-space query on Linux only. `ironafs-disk` also needs, per
-  platform where the standard library has no safe route: the stronger
-  flush O41, point 4, qualifies (macOS), root-relative no-follow lookups
-  and mutations, the sync of a directory through a held handle where the
-  standard library cannot open one, and free space on macOS and
-  Windows. Each is a row added by ADR 0005's own amendment rule, with its
-  proof, before `ironafs-disk` calls it; which calls they are is
+  platform where the standard library has no safe route: the stronger flush
+  O41, point 4, qualifies (macOS), root-relative no-follow lookups and
+  mutations, the owner of and the rights to an opened directory, the lock
+  through its handle, the sync of a directory through a held handle where the
+  standard library cannot open one, and free space on macOS and Windows. Each
+  is a row added by ADR 0005's own amendment rule, with its proof, before
+  `ironafs-disk` calls it; which calls they are is
   UNVERIFIED until Q16 registers them. Blocks: `ironafs-disk`'s driver
   operations (issue #99), which wait for the gate-only package, for Q16's
   registered facts, and for an accepted ADR 0005 amendment before the
