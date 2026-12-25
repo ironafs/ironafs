@@ -150,8 +150,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
    points to chains of entries by a hash of their names. An entry is one
    record, followed by more records when its name is long
    `[I1 §§1, 4 to 9: UNVERIFIED]`.
-2. Every layout fact above and in 5.1 comes from one expired Internet-Draft
-   that no independent source corroborates yet, and that disagrees with
+2. Every layout fact above and in 5.1, points 1 to 14, comes from one expired
+   Internet-Draft that no independent source corroborates yet, and that disagrees with
    another lead on one point (5.1, point 14). So the layout is a set of
    named constants and offsets, each UNVERIFIED, which the capture-backed
    revision confirms.
