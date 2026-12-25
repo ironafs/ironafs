@@ -1260,11 +1260,9 @@ wire fact, since it governs only what IronAFS sends.
     whole; Rx takes it only if it is at most the service's reply cap and
     its bytes can be charged (5.10, point 2), and otherwise refuses the
     submission, counts it (`reply_refused`), sends no reply DATA, and
-    leaves the call to end as below `[OWN]`. Rx takes one answer per
-    call, a reply or a refusal (point 15). A second answer to a live
-    call, and any answer after the call ended, however it ended, are
-    refused the same way, and the service is told whether the call is
-    live or ended. That needs no record of an ended call `[OWN]`.
+    leaves the call to end as below `[OWN]`. A reply or a refusal
+    (point 15) submitted after the call ended, however it ended, is
+    refused the same way, and the service is told the call had ended.
     The reply is sent as DATA with the last-packet flag on its final
     packet. The observed replies include a header-only final DATA
     `[X1 "Call Layer": OBSERVED (12.1 SA11)]`. The call completes
@@ -1680,8 +1678,8 @@ callbacks (C4, point 4).
      wire length including the header. Queuing a packet for the driver
      takes its wire length from this budget, and removing it before its
      send (5.12, point 4) gives the length back `[OWN]`. Credit DATA
-     only when it enters receive state or is classified as valid BUSY, duplicate or
-     exceeds-window feedback. Apply the credit before checking the
+     only when it enters receive state or is classified as valid BUSY,
+     duplicate or exceeds-window feedback. Apply the credit before checking the
      reply budget for that feedback. A skipped response retains its
      classification and credit. Every other DATA outcome earns no
      credit, including payload and class refusals, rekey,
@@ -2395,7 +2393,8 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   **Local termination** (5.7, point 15). Each case ends call `k` and
   then delivers, below `rx.unmatched_rate`, 3 repeats of DATA of `k` and
   one each of ACK, ACKALL, BUSY and ABORT for `k`. After the end,
-  nothing for `k` is sent but the ABORT named.
+  nothing for `k` is sent but the ABORT named, which carries `k` and the
+  code supplied, a fixture value.
   (a) An unverified peer's 36-byte request that asks for an ACK is
   complete, and the service refuses it before the queued 65-byte ACK is
   sent: the ACK is removed, one 32-byte ABORT is sent, the call charge
@@ -2407,17 +2406,17 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   (c) After (a) and after (b), a valid start of `k + 1` on the channel
   is admitted with no BUSY and gets its reply. A repeat of DATA of `k`
   still counts `stale_call` and changes nothing of `k + 1`.
-  (d) A refusal after a reply was taken, and a second refusal, are each
-  refused (`reply_refused`), and the first answer stands. A refusal
-  after `rx.in.reply_deadline` or a matching ABORT ended the call is
-  refused too. An answer that Rx refuses sends no ABORT.
+  (d) A refusal submitted after `k` ended, by an earlier refusal, by
+  completion, by `rx.in.reply_deadline` or by a matching ABORT, counts
+  `reply_refused` and sends no ABORT.
   (e) An outgoing call is cancelled with a code after its request was
-  sent, with a retransmission and an ACK queued, and again with a
-  keepalive PING queued: all are removed, one ABORT is sent and
-  `sent_any` is set. Without a code the same holds, but no ABORT is
-  sent. The later packets, reply DATA here, count
+  sent, with a retransmission and the answer to a peer's PING queued,
+  and again with a keepalive PING queued: all are removed, one ABORT is
+  sent and `sent_any` is set. Without a code the same holds, but no ABORT
+  is sent. The later packets, reply DATA here, count
   `unmatched=7` and `stale_call=0`, with the channel idle and again with
-  `k + 1` live on it, which completes.
+  `k + 1` live on it. `k + 1` then completes with an ACK still queued:
+  that ACK is removed, and its one final ACK (5.7, point 9) is sent.
   (f) An outgoing call cancelled with a code while its first DATA is
   still queued, and one that waits for a free channel: no packet of
   either is sent, and `sent_any` is clear. The next call on the first

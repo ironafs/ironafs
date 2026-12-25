@@ -1629,9 +1629,9 @@ with a callback state record on the family named.
   tick. A BUSY on an incoming call: counters only.
   A refused call (row U1), with Rx's budget holding the ABORT and,
   separately, spent by an ACK as in [rx.md](rx.md), A15(b): one ABORT of
-  −455 in the first run and none in the second; one token spent from the
-  source's entry and one from the total in both, with one refusal given
-  to Rx and `refuse_suppressed=0`. The call's DATA is then
+  −455 in the first run and none in the second; in both runs, one token
+  spent from the source's entry and one from the total, one refusal given
+  to Rx, and `refuse_suppressed=0`. The call's DATA is then
   repeated 3 times: Rx counts `stale_call=3`, sends nothing, and the
   service sees no call and spends no token. A CallBack with the next
   call number on the same channel then applies and is answered. A
