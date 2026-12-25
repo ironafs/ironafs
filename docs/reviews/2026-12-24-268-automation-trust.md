@@ -40,7 +40,7 @@ All are pre-existing: they were in the first draft.
 | 8 | Major | Consistency between parts | The `rust-review` skill did not name rule 15's duties | Fixed: item 12 |
 | 9 | Minor | Consistency between parts | The `wire-format` skill disagreed with rules 9 and 15 | Fixed in part in round 1, then in fix round 2 |
 
-**Finding 6.** What a local tool reports about itself, the machine or the source files is now trusted. The finding also asked to trust `cargo metadata`, and the pin file's reader when it reads freshly rendered rows. That part is refuted: #271 asks for a target because the report repeats fields of registry packages, and #268 lists the second reading of the pin file because archive data reaches it. Round 2 raised no finding on this, but could not read the two issues. No other family has reviewed this refutation yet.
+**Finding 6.** What a local tool reports about itself, the machine or the source files is now trusted. The finding also asked to trust `cargo metadata`, and the pin file's reader when it reads freshly rendered rows. That part is refuted: #271 asks for a target because the report repeats fields of registry packages, and #268 lists the second reading of the pin file because archive data reaches it. Round 2 raised no finding on this, but could not read the two issues. GLM, which did not raise it, upheld the refutation in round 7.
 
 ## Findings of round 2
 
@@ -138,15 +138,26 @@ INSPECTED: #288 covers both kinds of reader. Its first point asks for a bound wh
 - In fix round 4 the same command against `84bbee30` listed only the three Rust files in finding 1 for manual review. Every changed Rust line was a doc comment.
 - EXECUTED on macOS arm64 on 2026-12-25, on the text of fix round 5: `cargo nextest run -p xtask --retries 0 --no-tests fail`, 1,472 passed, 1 skipped (`installed_gitleaks_passes_a_clean_push_and_refuses_each_secret`, marked ignored because it needs Gitleaks); `cargo xtask check-length`, `check-fuzz-manifest` and `check-seams`, exit 0 each. `cargo xtask reuse-report --worktree HEAD` listed no definition.
 
+## Consistency pass
+
+Commit: 34fac79445d09a9170db911d6d62bcd5c5a11001
+
+- **Writer:** Gemini, `gemini:gemini-4-neon-high` (uncalibrated on IronAFS for this seat). It also compared the `xtask` row of `fuzz/decoders.tsv` and the comments in `cell/archive.rs`, `workflows.rs` and `workflows/manifest.rs` with their neighbours, the code and rules 1, 3, 9 and 15, and found nothing wrong.
+- **Verifier:** GLM, `glm:glm-5.3`. MISSING for the three lines.
+- **Report:** `cargo xtask reuse-report ab44cd8c56b802df59b2e5ef066583a983d2022c..34fac79445d09a9170db911d6d62bcd5c5a11001`, floor 40, cap 5, nothing cut. Three definitions, highest score 41, and one row for manual comparison. The removed `trusted_index` is the old name of `snapshot_index`.
+
+- [reuses] crates/xtask/src/cell/archive.rs:966 - prepare_owned	fn	31728..32219 | Calls held_base_image, Owned::container and snapshot_index (renamed from trusted_index; body unchanged) for cell::install::install (crates/xtask/src/cell/install.rs:639). Compared report candidate crates/xtask/src/cell/archive.rs:997 - prepare (score 41, cut=0): prepare records pulled images and a named container in State for cell::pin, whereas prepare_owned tracks only the builder container in Owned and leaves the digest-pinned base image unrecorded; both share held_base_image and snapshot_index.
+- [reuses] crates/xtask/src/cell/archive.rs:997 - prepare	fn	33113..33989 | Calls held_base_image, State::record, run_step and snapshot_index (renamed from trusted_index; body unchanged) for cell::pin (crates/xtask/src/cell/pin.rs:387). Compared report candidates crates/xtask/src/cell/archive.rs:966 - prepare_owned (score 41) and crates/xtask/src/cell/runtime/tests.rs:353 - prior_state (score 40, cut=0): prepare_owned is the installer's sibling that tracks only the container in Owned without recording pulled base images (both share held_base_image and snapshot_index), and prior_state is a cfg(test) fixture that writes container and pulled-image state records without starting a builder or checking the archive.
+- [reuses] crates/xtask/src/cell/archive.rs:1050 - snapshot_index	fn	34881..36043 | Renamed from removed trusted_index with identical body; composes machine::check_builder, sources, run_step, require_sources, require_apt_config, ca::build, ca::apt_options, check_apt_update, verified_index and ca::check_index, and is shared by prepare_owned and prepare. Compared report candidate crates/xtask/src/cell/install.rs:631 - install (score 40, cut=0): install calls prepare_owned (which delegates to snapshot_index) and then downloads, stages, checks and installs packages, re-checking apt configuration and sources after dpkg rather than duplicating builder archive setup.
+
 ## MISSING
 
 - GLM's check of fix round 6.
-- Verdict lines for the renamed function and its two callers, checked by a second family.
+- GLM's check of the three verdict lines above.
 - The issue for the byte cap of the `cargo metadata` reader.
 - Hosted CI.
-- The consistency pass on `fuzz/decoders.tsv` and on the comments in `cell/archive.rs`, `workflows.rs` and `workflows/manifest.rs` by two families that did not write the change, and the test strategy's own comparison of the registry with the rules that govern it (section 9).
+- The test strategy's own comparison of the fuzz registry with the rules that govern it (section 9).
 - The full check on the final change against the latest `main`.
-- A review of the refutation in finding 6 by a family that neither wrote the change nor raised the finding.
 - A passing whole-change read on the final candidate (`docs/workflow.md` §3, step 8).
 
 Written by claude-code:claude-opus-5-6 and codex:gpt-6.3-astra for the maintainer.
