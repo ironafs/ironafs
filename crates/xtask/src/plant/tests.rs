@@ -50,11 +50,8 @@ impl Run {
             Self::GreenButOne => 1,
             _ => plants.len(),
         };
-        let line = |plant: &&Plant| {
-            format!(
-                "{{\"type\":\"test\",\"name\":\"a::a${}\",{event}}}\n",
-                plant.test
-            )
+        let line = |Plant { package, test, .. }: &&Plant| {
+            format!("{{\"type\":\"test\",\"name\":\"{package}::{package}${test}\",{event}}}\n")
         };
         Ended {
             code: Some(code),
@@ -136,7 +133,8 @@ fn run(tests: &str, text: &str) -> (String, String) {
 
 #[test]
 fn probe_plants_each_defect_alone_between_two_green_runs() {
-    let plants = [plant(1, "one", "ONE"), plant(2, "two", "TWO")];
+    let mut plants = [plant(1, "one", "ONE"), plant(2, "two", "TWO")];
+    plants[1].package = "b".to_owned();
     let (result, report, runs) = probed(
         "plant-alone",
         &plants,
@@ -155,7 +153,7 @@ fn probe_plants_each_defect_alone_between_two_green_runs() {
     assert_eq!(
         report,
         "plant: caught: line 1: guard 1 (a t1): its test failed\n\
-         plant: caught: line 2: guard 2 (a t2): its test failed\n\
+         plant: caught: line 2: guard 2 (b t2): its test failed\n\
          plant: 2 plants caught\n"
     );
 }

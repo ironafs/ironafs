@@ -8,6 +8,7 @@ use ironafs_test_support::{Property, Source};
 use super::{Arch, CaPin, DefinitionError, Digest, PackagePin, REQUIRED, parse};
 use crate::cell::index::tests::any_digest;
 use crate::cell::runtime::tests::{committed, committed_definition, short_pins, without_lines};
+use crate::fixture::replace_one;
 
 const FILESERVER: &str = "openafs-fileserver";
 
@@ -90,8 +91,10 @@ fn with_line(text: &str, prefix: &str, change: impl Fn(&str) -> String) -> Strin
 /// so a plant changes only what it means to.
 #[track_caller]
 pub(in crate::cell) fn planted(text: &str, from: &str, to: &str) -> String {
-    assert_eq!(text.matches(from).count(), 1, "{from:?}");
-    text.replacen(from, to, 1)
+    match replace_one(text, from, to) {
+        Ok(changed) => changed,
+        Err(count) => panic!("{from:?} occurs {count} times, not once"),
+    }
 }
 
 /// The 1-based numbers of every line of `text` starting with `prefix`.
