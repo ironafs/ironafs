@@ -441,8 +441,8 @@ pub trait Core {
     /// Binding operation: the binding gives up `count` references to
     /// `node`. A count over what the binding holds gives them all up and
     /// is counted as a layer fault; it never wraps (5.6, point 4). The
-    /// reference to the root that attaching gave stays (5.4, point 6). No
-    /// completion.
+    /// hold on the binding's root that attaching gave is no such reference,
+    /// and stays (5.4, point 6). No completion.
     fn forget(&self, binding: BindingId, node: NodeId, count: u64);
 
     /// Binding operation: ends the open file's handle. It never fails and
