@@ -63,19 +63,6 @@ ADR 0004, C46, points 3 and 4 (**Working**):
 > 4. **A failure never looks like success:** never an empty or short
 >    listing, zero bytes or a made-up attribute.
 
-ADR 0004, L1 (**Firm**), the lead-in and point 2:
-
-> On every OS a layer never:
->
-> […]
->
-> 2. turns an error into success, an empty or short listing, zero bytes or a
->    made-up attribute;
-
-L1 binds the layers. This specification keeps point 2 one step earlier,
-so no layer is handed an empty listing, fabricated zero bytes or an
-uncarryable link target in place of an error (5.4, point 9; section 7).
-
 ADR 0004, N5, points 2 and 3 (**Firm**):
 
 > 2. Everything else is a **hint**: DNS answers, rxnull replies, rxkad
@@ -613,7 +600,7 @@ Other limits `[OWN]`:
 | `vl.name_max` | 64 bytes | a volume name IronAFS sends | the name cap above; a longer name is refused locally (5.5, point 2) |
 | `fs.bulk.fids_max` | 32 file ids | one bulk status call | keeps the reply cap small; the server's own bound is unknown (Q5), and a server that refuses a size is handled by 5.8, F3 |
 | `fs.fetch.chunk_max` | 1 048 576 bytes | the length of one fetch | bounds one call's buffer; a larger read is several fetches |
-| `fs.symlink.target_max` | 4 095 bytes | the length of a symbolic link's target | matches the layer contract's 4 095-byte link-target cap, leaving room for a terminating NUL in a 4 096-byte path buffer ([vfs-contract.md](vfs-contract.md), 5.2, point 6; [fuse-codec.md](fuse-codec.md), 5.2); a longer link is refused (5.4, point 9) |
+| `fs.symlink.target_max` | 4 095 bytes | the length of a symbolic link's target | the layer contract's cap ([vfs-contract.md](vfs-contract.md), 5.2), so every link that passes here can be returned; a longer link is refused (5.4, point 9) |
 | `fs.status_record_max` | 256 bytes | one status record's encoded size, in every reply that carries one | one value for single and bulk replies, so a record that fits one fits the other; the capture-backed revision checks the captured size against it and amends both caps together |
 | `fs.callback_record_max` | 64 bytes | one callback promise's encoded size | as above |
 | `fs.variant_memo_ttl` | 3 600 s | how long a variant memo lasts (5.6, point 2) | a server upgraded in place is found again within an hour, and a forged "unknown procedure" abort costs at most that long |
@@ -679,54 +666,33 @@ The first failure ends the decode and nothing from the reply is used
    - the reply's `file_type` is the kind the fetch was planned for
      (file, directory or symbolic link); otherwise `FetchObjectMismatch`,
      and the reply is not used;
-   - the object length rules are checked twice: on the status record the
-     fetch was planned from, so no fetch is sent for an invalid object,
-     and again on the reply's own status record, so an object that
-     changed after planning, or a reply that claims an invalid size, is
-     caught:
-     - a directory's `length` obeys the directory format's length rule
-       ([directory-format.md](directory-format.md), 5.4, point 2): at
-       least `dir.page_size`, a whole multiple of it, and at most
-       `dir.object_max`; otherwise `ReplyInvalid`. A 0-byte directory is
-       never treated as an empty directory, and fails closed without
-       sending a fetch when seen at planning; a valid empty directory is
-       one page of `dir.page_size` octets with no entries
-       ([directory-format.md](directory-format.md), 10.1, G1);
-     - a symbolic link's `length` is at most `fs.symlink.target_max`
-       (4 095 bytes, matching [vfs-contract.md](vfs-contract.md), 5.2,
-       and [fuse-codec.md](fuse-codec.md), 5.2), else `SymlinkTooLong`;
+   - the length rules are checked twice: on the status record the fetch
+     was planned from, so no fetch is sent for an object that breaks
+     them, and again on the reply's own status record, so an object that
+     changed, or a reply that claims another length, is caught. A
+     directory's `length` meets the directory format's length rule
+     ([directory-format.md](directory-format.md), 5.4, point 2), else
+     `ReplyInvalid`: an empty directory has one page, and a length of 0
+     is never read as "no entries". A symbolic link's `length` is at most
+     `fs.symlink.target_max`, else `SymlinkTooLong`. The check on the
+     planning record comes after the grant check (5.6, point 1): a denied
+     operation fails with `access` whatever the length;
    - a symbolic link whose `length` is 0, on the planning record or on a
      fetch reply's record, is `ReplyInvalid`: a link with no target
-     cannot be served, and no 0-byte fetch is ever asked for. A fetched
-     symbolic link target that holds a NUL byte (`0x00`) is
-     `ReplyInvalid` as well, matching [vfs-contract.md](vfs-contract.md),
-     5.2, and [fuse-codec.md](fuse-codec.md), 5.2: nothing from it is
-     cached or served;
-   - for a file whose planning `length` is 0, a nonempty read request
-     skips the data fetch and returns EOF (0 bytes, under that planning
-     record's `data_version`) only when the reader holds a `read` grant
-     from that status record (5.7). If `read` is denied, no data call is
-     sent and the read fails with `access` (5.7, point 7). If `read` is
-     undecided (5.7, point 7), the client does not ask for status again
-     and does not send a 0-byte fetch (5.5, point 2); instead it sends
-     the reader's own bounded positive-length data fetch at the
-     request's `offset` (with a positive `len` bounded by the request
-     and `fs.fetch.chunk_max`, within 5.5, point 2's bounds) and uses
-     the reply's own status record and bytes under 5.7, point 7:
-     - a server refusal fails the read with the classified abort (5.9)
-       and never fabricates EOF;
-     - an unchanged empty file (or any reply with `offset ≥ length`,
-       carrying 0 bytes) returns EOF once to that caller without caching
-       an undecided result (or under the grant if the reply's status
-       grants `read`);
-     - a file that grew after planning (`offset < length`) returns the
-       reply's bytes (`min(len, length − offset)`) rather than
-       fabricating EOF, under the same rule of 5.7, point 7;
+     cannot be served, and no 0-byte fetch is ever asked for. A target
+     that holds a NUL is `ReplyInvalid` too;
+   - a file whose planning `length` is 0 needs no data fetch for a read
+     that is granted: the read is at end of file under that record's data
+     version. An undecided read that asks for at least one byte sends the
+     reader's own fetch (5.7, point 7) with the offset and length of the
+     request, at most `fs.fetch.chunk_max` a fetch. The planned 0 does
+     not shorten it, since the file may have grown. Asking for status
+     again would return the same undecided mask;
    - a symbolic link is read whole: one fetch at offset 0 for its whole
      `length`. If the reply's `length` differs from the planned one and
-     is still within 1 to `fs.symlink.target_max`, the link is fetched
-     once more with the new length; a second difference fails the read
-     with `FetchLengthMismatch`. A prefix of a link is never served;
+     is still within `fs.symlink.target_max`, the link is fetched once
+     more with the new length; a second difference fails the read with
+     `FetchLengthMismatch`. A prefix of a link is never served;
    - an object read in several fetches (a directory, or a file read
      whole) is assembled only from replies with one `data_version`; a
      reply with another version restarts the assembly once from offset
@@ -972,29 +938,21 @@ function, the rights report (point 4), which reads only `caller_access`.
    minted for an undecided operation, and the reader's own fresh call
    decides `[OWN]`:
    - `read` and `read_link`: the reader's own data fetch (5.1.4,
-     point 6). For a nonempty `read` on a file whose planning `length`
-     is 0, this is still a bounded positive-length data fetch (5.4,
-     point 9; never a 0-byte fetch, 5.5, point 2, and never a repeated
-     `fs.fetch_status` loop): the server's answer decides between
-     refusal, unchanged EOF and growth;
+     point 6);
    - `read_directory` and `lookup`: the reader's own fetch of the
-     directory object (after checking the planning `length` against
-     [directory-format.md](directory-format.md), 5.4, point 2, so a
-     0-byte directory fails as `ReplyInvalid` without a fetch, 5.4,
-     point 9); a name is resolved from that fetch alone;
+     directory object; a name is resolved from that fetch alone;
    - `search` and `execute`: these are access answers, and no call can
      decide them, so they are not granted (the closing paragraph of this
      point).
 
-   The reply's status record is evaluated again. Data (including 0 bytes
-   at EOF when the reply's status has `offset ≥ length`) is delivered
-   under a grant if that evaluation grants the operation; if that
-   evaluation denies the operation, nothing is delivered or cached and
-   the operation fails with `access`; if it is still undecided, the
-   result the server returned to this caller is delivered to that caller
-   once, for that one request, and nothing from it (neither bytes nor
-   an empty EOF result) is cached. A denied operation sends no call. A
-   server refusal of the call is the answer (5.9).
+   The reply's status record is evaluated again. Data is delivered under
+   a grant if that evaluation grants the operation; if it is still
+   undecided, the data the server returned to this caller is delivered
+   to that caller once, for that one request, and nothing from it is
+   cached; if it denies the operation, nothing is delivered and the
+   operation fails with `access`. A reply of 0 bytes at end of file is
+   data in this sense. A denied operation sends no call and fails with
+   `access`. A server refusal of the call is the answer (5.9).
 
    An undecided case exists today only while the known-bit table is
    unfilled (point 2). The case where a server lets a file's owner read
@@ -1141,11 +1099,11 @@ conversions throughout (coding standards rule 2); nothing saturates.
 
    | Kind | When | Contract error (C46) |
    |---|---|---|
-   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error | `Protocol` ([vfs-contract.md](vfs-contract.md), 5.12, point 5) |
+   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error | `Protocol` for a directory's length and a link's length or target (5.4, point 9; [vfs-contract.md](vfs-contract.md), 5.12, point 5); else the generic failure (Q11) |
    | `UnknownFileType` | 5.4, point 3 | `not supported` |
    | `FetchLengthMismatch` | 5.4, point 9 | the generic failure (Q11) |
    | `FetchObjectMismatch` | 5.4, point 9: the reply's file type is not the kind planned | `stale` |
-   | `SymlinkTooLong` | 5.4, point 9: a link over `fs.symlink.target_max` (4 095 bytes) | `Protocol` ([vfs-contract.md](vfs-contract.md), 5.12, point 5) |
+   | `SymlinkTooLong` | 5.4, point 9: a link over `fs.symlink.target_max` | `Protocol` ([vfs-contract.md](vfs-contract.md), 5.12, point 5) |
    | `RangeNotSupported` | 5.5, point 2: a 32-bit fetch ending at 2³¹ or beyond (5.8, F1) | `not supported` |
    | `NameInvalid` | 5.5, point 2: a volume name that cannot be sent | `not found` |
    | `BulkCountMismatch` | 5.4, point 10 | none: the files are asked again one by one (5.8, F3) |
@@ -1154,14 +1112,11 @@ conversions throughout (coding standards rule 2); nothing saturates.
    | `Aborted` with a code | the Rx outcome; 5.9 classifies it | per 5.9 |
    | the other Rx outcomes | [rx.md](rx.md), section 7 | `timed out` for `Timeout` and `DeadlineExceeded`; `interrupted` for `Cancelled`; for `Fenced`, the result C16 gives a fenced request; the generic failure for the rest |
 
-2. **The reads that fail without a call** `[OWN]`: `SymlinkTooLong` when
-   the planning record already shows a length over
-   `fs.symlink.target_max`, `ReplyInvalid` when the planning record
-   already shows a 0-byte symbolic link or a directory length that
-   violates [directory-format.md](directory-format.md), 5.4, point 2
-   (including 0 bytes), a denied operation (5.7, point 7: `access`),
-   `RangeNotSupported` and `NameInvalid`, with the contract errors in
-   the table (and `access` for a denied read).
+2. **The reads that fail without a call** `[OWN]`: a denied operation,
+   with `access` (5.7, point 7); `SymlinkTooLong`, or `ReplyInvalid` for
+   a length, when the planning record already shows it;
+   `RangeNotSupported` and `NameInvalid`, with the contract errors in the
+   table.
 3. **Fail closed.** A rejected reply mints nothing, caches nothing and
    serves nothing. The operation fails or takes a listed fallback
    (5.8, C46, point 4). Site exclusions apply to individual sites
@@ -1181,8 +1136,7 @@ ADR 0006). They can try:
 | Exhausting memory with large lists, names or data | per-message reply caps enforced by Rx while it buffers, field caps and memory budgets (5.2); the fetch data never more than asked (5.4, point 9) |
 | Growing the variant memo table with forged aborts from many addresses | only refusals are stored, per catalogue entry; per-context and total caps with least-recently-used eviction, which only restores the preferred procedure (5.2; 5.6, point 2) |
 | Fanning out `vl.get_addrs` calls from one entry | `vl.get_addrs.per_lookup_max` (5.2; 5.4, point 11) |
-| A link or directory with an invalid size (including a 0-byte directory, an empty or NUL-containing link, or a link over 4 095 bytes) or a reply of another kind | length rules, NUL check and kind checked on planning and again on the reply's own record; links read whole (5.4, point 9) |
-| An apparently empty file whose read access is undecided, or that grew after planning | data fetch skipped only with a `read` grant; undecided nonempty reads send a bounded positive-length fetch and use its returned status and bytes, never fabricating EOF or looping on status (5.4, point 9; 5.7, point 7) |
+| A link or directory that grows between status and fetch, or a reply of another kind | caps and kind checked again on the reply's own record; links read whole (5.4, point 9) |
 | Server text with terminal escapes | volume status strings shown only escaped, never parsed (5.4, point 14) |
 | Widening a user's rights with extra mask bits | unknown bits grant nothing (5.7, point 3); grants only from the caller's own record (5.7, point 6); an empty known-bit table until captures fill it (5.7, point 2) |
 | Using one user's reply for another | grants bind the context and generation (5.7, point 8; C22, point 4); variant memos are per context (5.6, point 2) |
@@ -1203,11 +1157,10 @@ ADR 0006). They can try:
 | Constraint 4 | 5.2; 5.4; 5.6, point 2; section 6; section 7, point 4 | fuzz targets (10.4); reject corpus (10.3); C5 (10.5) |
 | C6, points 1 and 4 | every point labelled. The observations in 12.1 leave the procedure layouts open (section 13, Q1) | review of this specification (section 14); no codec for a MISSING layout merges (README, "Labelling claims", point 4) |
 | C22, point 1 | 5.4, point 10; 5.7, points 4 and 6 | G3, G4 (10.5) |
-| C22, point 2 | 5.4, point 9; 5.7, point 7 | G6, G7 (`empty_read_authority`) (10.5) |
+| C22, point 2 | 5.4, point 9; 5.7, point 7 | G6, G7 (10.5) |
 | C22, point 3 | 5.4, point 7; 5.7, point 6 | G5 (10.5) |
 | C46, point 3 | 5.9 | E1, E2 (10.5) |
-| C46, point 4 | 5.4, points 9 and 10; 5.9; section 7, points 1 to 3 | R8, R9, R10, R14, R15, R21, R22 (10.3); E3, G7 (`empty_read_authority`), E4 (`link_target_bounds`) (10.5) |
-| L1, point 2 | 5.4, point 9; section 7, points 1 to 3 (kept one step earlier in the protocol layer, matching [directory-format.md](directory-format.md) and [vfs-contract.md](vfs-contract.md)) | R14, R15, R21, R22 (10.3); G7 (`empty_read_authority`), E4 (`link_target_bounds`) (10.5) |
+| C46, point 4 | 5.4, points 9 and 10; 5.9; section 7, point 3 | R8, R9, R10, R14, R15, R21, R22 (10.3); E3, E4, G7 (10.5) |
 | N5, points 2 and 3 | 5.6, point 2; 5.8 | C1, C3 (10.5) |
 | N20, points 1 to 5 | 5.8 | C1 to C4 (10.5) |
 | N28, points 1 and 2 | 5.7, preamble | PROPOSED: an `xtask` check that only the evaluator's module and the codecs read `caller_access` and `mode` (gap, section 10.6) |
@@ -1271,15 +1224,15 @@ they exist; the rules are fixed now.
 | R11 | a status record whose data version or length words exceed the captured form | `ReplyInvalid` | 5.4, point 5 |
 | R12 | a protection id word outside the captured form | `ReplyInvalid` | 5.4, point 4 |
 | R13 | a request: a 65-byte volume name (`NameInvalid`); a volume id of 0, an empty or 33-item bulk list, a fetch of 0 bytes or over 1 MiB (`RequestInvalid`); a 32-bit fetch ending at 2³¹ (`RangeNotSupported`) | refused before sending | 5.5, point 2 |
-| R14 | a symbolic link whose planning status length is 4 096 | `SymlinkTooLong` (`Protocol`); no fetch sent | 5.4, point 9; section 7 |
-| R15 | a link planned at 10 bytes whose fetch reply's own status says 4 096 | `SymlinkTooLong` (`Protocol`); nothing served | 5.4, point 9; section 7 |
+| R14 | a symbolic link whose planning status length is 4 096 | `SymlinkTooLong`; no fetch sent | 5.4, point 9 |
+| R15 | a link planned at 10 bytes whose fetch reply's own status says 4 096 | `SymlinkTooLong`; nothing served | 5.4, point 9 |
 | R16 | a fetch planned for a link whose reply's status says directory | `FetchObjectMismatch` | 5.4, point 9 |
 | R17 | a link planned at 10 bytes whose reply says 20, then 30 | one re-fetch, then `FetchLengthMismatch`; no prefix served | 5.4, point 9 |
 | R18 | a bulk reply with the right counts and one item of unknown file type | the whole reply discarded; per-file calls | 5.4, point 10 |
 | R19 | a volume status reply with a negative count, a count whose bytes overflow, a string holding NUL, or another volume's id | the count unusable and the answer failed, or `ReplyInvalid` | 5.4, point 14 |
 | R20 | once Q8 names the bits, a VL entry with 9 candidate sites of the version asked, each naming a different server identity | 8 `vl.get_addrs` calls; the ninth site unusable. Two candidate sites naming one identity: one call | 5.4, point 11 |
-| R21 | a symbolic link whose planning status length is 0, a link whose fetch reply's own status length is 0, or a fetched link target holding a NUL byte (`0x00`) | `ReplyInvalid` (`Protocol`); no fetch sent when planning length is 0; nothing cached or served | 5.4, point 9; section 7 |
-| R22 | a directory whose planning or fetch-reply status length violates [directory-format.md](directory-format.md), 5.4, point 2 (0 bytes, below `dir.page_size`, not a whole multiple of it, or above `dir.object_max`) | `ReplyInvalid` (`Protocol`); no fetch sent on a planning failure; nothing cached or served (0 bytes passed to the directory decoder gives `DirError::BadLength`, [directory-format.md](directory-format.md), 10.3, R1) | 5.4, point 9; section 7 |
+| R21 | a symbolic link of length 0, on the planning status and on the reply's own; a target of 10 bytes that holds a NUL | `ReplyInvalid`; in the first case no fetch sent; nothing served | 5.4, point 9 |
+| R22 | a directory of length 0, 2 047 or 2 049, on the planning status and on the reply's own | `ReplyInvalid`; on the planning status no fetch sent; no listing | 5.4, point 9 |
 
 ### 10.4 Fuzz targets
 
@@ -1336,50 +1289,20 @@ decoder and site selection, and the others in the simulator (#96).
   link read and a listing each send a fresh fetch every time, deliver
   what the server returned to that caller once, and cache nothing; an
   `X_OK` answer is "not permitted". (C22, point 2.)
-- **G7 `empty_read_authority`.** Specified for M2a-27 and for #483(b)
-  once #65 Q1 is settled:
-  - *Directories (reconciling [directory-format.md](directory-format.md),
-    10.3 R1 and 10.1 G1, with 10.3, R22):* a directory whose planning
-    status reports `length` 0 fails immediately with `ReplyInvalid`
-    (`Protocol`) and sends no data fetch, never returning an empty
-    listing; a directory whose fetch reply's own status reports `length`
-    0 (or any length failing [directory-format.md](directory-format.md),
-    5.4, point 2) fails with `ReplyInvalid` (`Protocol`) and caches or
-    serves nothing; and 0 bytes passed to the directory decoder yields
-    `DirError::BadLength` ([directory-format.md](directory-format.md),
-    10.3, R1). By contrast, a directory whose status reports
-    `dir.page_size` and whose fetched page is a valid empty page
-    ([directory-format.md](directory-format.md), 10.1, G1: page count 1,
-    tag `dir.tag`, all bucket heads 0) decodes cleanly and lists no
-    entries.
-  - *Files with known authority or denial:* for a nonempty read request
-    on a file whose planning status reports `length` 0, when the
-    evaluator grants `read`, the client skips the data fetch and returns
-    EOF (0 bytes) under that planning record's `data_version`; when the
-    evaluator denies `read`, the client sends no data fetch and returns
-    `access`.
-  - *Files with undecided access (using G6's empty known-bit table under
-    5.7, point 7):* for a nonempty read request on a file whose planning
-    status reports `length` 0, the client does not call `fs.fetch_status`
-    again in a loop and does not send a 0-byte fetch (5.5, point 2);
-    instead it sends one bounded positive-length data fetch (at the
-    request's `offset`, with positive `len` bounded by the request and
-    `fs.fetch.chunk_max`) in the reader's own context, and acts on its
-    returned status and bytes:
-    1. *Refusal:* a server abort (for example 5.9, R21, permission
-       refused) fails the read with that classified error (`access`) and
-       never fabricates EOF;
-    2. *Unchanged EOF:* a reply with status `length` 0 (or
-       `offset ≥ length`) and 0 bytes returns EOF once to that caller
-       without caching the undecided result (a second read repeats the
-       fetch rather than serving a cached undecided EOF);
-    3. *Growth:* if the file grew after planning so the reply's status
-       has `length > offset` and carries `min(len, length − offset)`
-       bytes, the read returns those bytes rather than fabricating EOF,
-       delivered once and not cached while access stays undecided (or
-       under the grant if the reply's status grants `read`).
-    No repeated status loop occurs and no undecided result is cached.
-  (C22, point 2; C46, point 4; L1, point 2; 5.4, point 9; 5.7, point 7.)
+- **G7 `empty_read_authority`.** A file whose status reports length 0,
+  and a read of 4 096 bytes at offset 0.
+  - `read` granted: end of file, no fetch. `read` denied: `access`, no
+    fetch.
+  - The known-bit table empty, as in G6: one fetch of 4 096 bytes and no
+    second status call. An abort with code 13 fails the read with
+    `access`. A reply of length 0 and no bytes is end of file. A reply of
+    length 100 with 100 bytes delivers all 100. A second read fetches
+    again in each case: nothing was cached.
+  - A directory of length 0 fails as R22 says and never lists as empty;
+    the same 0 octets given to the directory decoder are `BadLength`
+    ([directory-format.md](directory-format.md), 10.3, R1). Its valid
+    empty page (10.1 there, G1) lists no entries.
+  (C22, point 2; C46, point 4.)
 - **C1 64-bit default.** A server that answers `fs.fetch_data64` is
   never sent `fs.fetch_data`. (O40, point 1.)
 - **C2 32-bit fallback.** A server that answers `fs.fetch_data64` with
@@ -1411,26 +1334,10 @@ decoder and site selection, and the others in the simulator (#96).
 - **E3 failure never looks like success.** Code 102 on a fetch of an open
   file fails the read with `stale`; it never returns zero bytes. (C46,
   point 4.)
-- **E4 `link_target_bounds`.** Specified for #483(b) and M2a-27, and
-  compared with `link_target_caps` in
-  `crates/ironafs-fuse/src/reply/tests.rs`:
-  - *Success at 4 095 bytes:* a symbolic link of 4 095 non-NUL bytes
-    passes planning and fetch, returns all 4 095 bytes (never a partial
-    link), and satisfies [vfs-contract.md](vfs-contract.md), 5.2, and
-    [fuse-codec.md](fuse-codec.md), 5.2;
-  - *Rejection at 4 096 bytes on both status checks (10.3, R14 and
-    R15):* a link whose planning status reports 4 096 bytes fails with
-    `SymlinkTooLong` mapped to `Protocol` and sends no fetch; a link
-    planned below the cap whose fetch reply's own status reports 4 096
-    bytes fails with `SymlinkTooLong` mapped to `Protocol` and serves no
-    partial link;
-  - *Rejection of empty and NUL-containing targets (10.3, R21):* a link
-    whose planning status reports 0 bytes fails with `ReplyInvalid`
-    mapped to `Protocol` and sends no fetch; a link whose fetch reply's
-    own status reports 0 bytes, or whose fetched target bytes contain a
-    NUL byte (`0x00`), fails with `ReplyInvalid` mapped to `Protocol`
-    and caches or serves nothing.
-  (C46, point 4; L1, point 2; 5.2; 5.4, point 9; section 7.)
+- **E4 `link_target_bounds`.** A link of 4 095 bytes without NUL is
+  returned whole, and the FUSE codec encodes it. R14, R15 and R21 fail
+  with `Protocol`. The bounds are those of `link_target_caps` in
+  `crates/ironafs-fuse/src/reply/tests.rs`. (C46, point 4.)
 
 ### 10.6 Gaps
 
@@ -1438,11 +1345,6 @@ decoder and site selection, and the others in the simulator (#96).
   the capture-backed revision (section 13, Q1).
 - Every S1 case after the first, along with R6 and R20, awaits the
   version and release bits (Q8).
-- `G7` (`empty_read_authority`), `E4` (`link_target_bounds`), and R14,
-  R15, R21 and R22 are implemented and executed with #483(b) (once #65
-  Q1 is settled) and M2a-27; the FUSE layer's matching cap check
-  (`link_target_caps` in `crates/ironafs-fuse/src/reply/tests.rs`)
-  already runs in `ironafs-fuse`.
 - The `xtask` check that confines the evaluator (N28, point 2): to be
   added with the evaluator's code; its issue is to be filed with the
   first `ironafs-proto` pull request that adds the evaluator.
@@ -1495,9 +1397,9 @@ This specification's own choices are reopened if:
 | V8 | DOCUMENTATION | OpenAFS Administration Guide, "How AFS Interprets the UNIX Mode Bits" (HDRWQ580) and "About Volumes" (HDRWQ177), register of editions row E11. A lead only | 5.7 |
 | B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, VL rows and “Limits” | 5.1.3, 5.4, 12.1, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); L1 ([part 2](../adr/0004-architecture-2-os-layers.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
-| D3 | DECISION | [rx.md](rx.md), [xdr.md](xdr.md), [directory-format.md](directory-format.md), [vfs-contract.md](vfs-contract.md) and [fuse-codec.md](fuse-codec.md) | 4, 5, 7, 9, 10 |
+| D3 | DECISION | [rx.md](rx.md), [xdr.md](xdr.md), [directory-format.md](directory-format.md) and [vfs-contract.md](vfs-contract.md) | 4, 5, 7, 10 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 8, 15 and 20 | 5.4, 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
@@ -1617,7 +1519,9 @@ otherwise. Q1 blocks all code written from this specification.
   width of the returned data length, whether the data is padded to a
   unit, and the order of the results around the data. Settled by
   fetches at offsets 0, 2³¹ − 1, 2³¹, 2³² − 1 and 2³², of files across
-  those sizes (O40, point 1's boundaries).
+  those sizes (O40, point 1's boundaries), and by a fetch of 4 096 bytes
+  at offset 0 of an empty file: 5.4, point 9 expects a reply with no
+  bytes, not an abort.
 - **Q4. The 64-bit data version on the wire.** Whether, and how, the
   status record carries more than 32 bits of it. A version above 2³²
   cannot be reached by stores in a lab. Recommendation: craft a volume
@@ -1678,10 +1582,7 @@ otherwise. Q1 blocks all code written from this specification.
   specification (C7) adds an I/O failure value, reported as `EIO`, an
   `NSError` with POSIX `EIO`, or `STATUS_UNEXPECTED_IO_ERROR`, with the
   procedure and code in the side channel. It is a contract decision, not
-  this specification's. ([vfs-contract.md](vfs-contract.md), 5.12,
-  point 5, already provides `Protocol`, which section 7 uses for
-  `ReplyInvalid` and `SymlinkTooLong`; the remaining rows that cite Q11
-  still await alignment.)
+  this specification's.
 - **Q12. The 1991 references.** The AFS-3 programmer's references for
   the file server and cache manager interface and for the volume server
   and volume location server interface may state the 1991-era layouts.
