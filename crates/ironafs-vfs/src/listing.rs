@@ -12,7 +12,7 @@
 
 use alloc::vec::Vec;
 
-use crate::{Name, NodeId, NodeKind, VfsError};
+use crate::{Name, NodeKind, VfsError};
 
 #[cfg(test)]
 mod tests;
@@ -60,15 +60,46 @@ impl ListingBudget {
     }
 }
 
+/// The name of one entry of a listing. A listing is the one place where
+/// `.` and `..` cross the contract: a directory holds both, a [`Name`] is
+/// neither, and no operation takes either as a name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EntryName {
+    /// The directory itself, `.`.
+    Dot,
+    /// The directory's parent, `..`.
+    DotDot,
+    /// Any other entry.
+    Name(Name),
+}
+
+impl EntryName {
+    /// The bytes a layer shows for the entry: `.`, `..`, or the name's
+    /// own.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Dot => b".",
+            Self::DotDot => b"..",
+            Self::Name(name) => name.as_bytes(),
+        }
+    }
+}
+
 /// One entry of a listing (the contract specification, 5.5).
+///
+/// It names no node: a listing makes no node and gives the binding no
+/// reference to give up, and a layer gets an entry's node by a lookup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectoryEntry {
     /// The entry's name.
-    pub name: Name,
-    /// The node the entry names.
-    pub node: NodeId,
-    /// The node's kind.
-    pub kind: NodeKind,
+    pub name: EntryName,
+    /// The number a layer shows as the entry's file number. It is a fixed
+    /// function of the object's key and is looked up nowhere, so two
+    /// objects may share one, and it is not a [`NodeId`](crate::NodeId).
+    pub display: u64,
+    /// The entry's kind, or `None` where the directory does not give it.
+    pub kind: Option<NodeKind>,
     /// Where the listing continues after this entry.
     pub next: Cookie,
 }

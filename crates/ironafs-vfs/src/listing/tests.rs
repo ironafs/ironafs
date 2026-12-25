@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for the cap of a listing's budget.
+//! Tests for the cap of a listing's budget and for an entry's name.
 
-use super::{Cookie, ListingBudget, MAX_LISTING_BYTES};
-use crate::VfsError;
+use super::{Cookie, EntryName, ListingBudget, MAX_LISTING_BYTES};
+use crate::{Name, VfsError};
 
 #[test]
 fn listing_budget_keeps_its_bytes_up_to_the_cap() {
@@ -32,4 +32,12 @@ fn listing_budget_refuses_more_than_the_cap() {
 #[test]
 fn listing_starts_at_cookie_zero() {
     assert_eq!(Cookie::START, Cookie(0));
+}
+
+#[test]
+fn entry_name_shows_dot_dot_dot_or_the_names_own_bytes() {
+    assert_eq!(EntryName::Dot.as_bytes(), b".");
+    assert_eq!(EntryName::DotDot.as_bytes(), b"..");
+    let name = Name::new(b"...").unwrap();
+    assert_eq!(EntryName::Name(name).as_bytes(), b"...");
 }
