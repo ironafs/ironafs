@@ -242,8 +242,8 @@ broken.
 2. **Not covered, and where it is covered:**
    - opcodes, argument and result encoding, and the check that a reply
      holds exactly the bytes expected: the RPC specification (#65) and
-     [xdr.md](xdr.md). Rx delivers a bounded byte stream per direction;
-     it knows nothing of AFS (C4, point 4);
+     [xdr.md](xdr.md). Rx delivers one bounded message per direction,
+     whole; it knows nothing of AFS (C4, point 4);
    - which abort codes mean what to an AFS caller: the RPC and service
      specifications (C46, point 3). Rx passes a received code through
      unchanged;
@@ -536,7 +536,7 @@ here changes by a pull request of class S.
 |---|---|---|---|
 | `rx.packet_max` | 1444 bytes | a received datagram, header included; larger is dropped | the size IronAFS advertises in a full ACK (5.5, point 4) and the candidate peer default (5.1, point 6, UNVERIFIED) |
 | `rx.payload_max` | 1416 bytes | a DATA payload sent or accepted, before a class's overhead | `rx.packet_max` less the header |
-| `rx.recv_window` | 32 packets | packets of one call held for the user, per direction; so at most 32 × 1416 = 45 312 bytes of payload per call | twice X1's historical default of 16 for read throughput, while a call's buffer stays bounded; below 255 so the plain SACK covers it (5.7, point 6) |
+| `rx.recv_window` | 32 packets | the sequences one call accepts: `E`, the first missing one, and the 31 after it (section 6, point 1). So at most 31 packets are held beyond a gap; the message's own cap bounds what is held in all | twice X1's historical default of 16 for read throughput; below 255 so the plain SACK covers it (5.7, point 6) |
 | `rx.send_window_max` | 255 packets | packets of one call in flight | the largest span a plain SACK table describes (5.1, point 5) |
 | `rx.call.reply_max`, `rx.call.request_max` | set per call by the user, at most `rx.call.bytes_ceiling` | bytes one call receives, and sends | the user knows the message it expects (C39, point 3) |
 | `rx.call.bytes_ceiling` | 2³¹ − 1 bytes | the largest per-call value the user may set | keeps every per-call byte count in signed 32-bit range, whatever the peer |
@@ -568,7 +568,7 @@ here changes by a pull request of class S.
 | `rx.identity_margin` | 60 s | margin for network delay in R | ADR 0006, item 8 |
 | `rx.idle_timeout` | 60 s by default; the user may set 10 s to 600 s per call | T: a call whose peer is not heard from for T fails (5.7, point 12) | X1 leaves T to the upper layer |
 | `rx.rto_initial`, `rx.rto_max` | 1 s, 10 s | the retransmission timeout before a sample, and its ceiling | 5.7, point 11 |
-| `rx.ack_delay` | 100 ms | the delay before a DELAY acknowledgement | 5.7, point 9 |
+| `rx.ack_delay` | 100 ms | the delay before a DELAY acknowledgement | 5.7, point 16, rule 3 (outgoing calls); 5.7, point 9 |
 | `rx.busy_backoff` | 250 ms, doubling, at most 4 s | the wait after a BUSY | ADR 0006, item 3 |
 | `rx.busy_defer_max` | the smaller of 10 s and half the time left to the call's deadline when the call started | cumulative deferral per call | ADR 0006, item 3: the call keeps at least half its time for normal retransmissions |
 | `rx.response_interval` | 500 ms | the least time between two RESPONSEs on one connection | ADR 0006, item 6 |
@@ -580,9 +580,9 @@ Derived values:
 
 - **R**, the identity reservation window, is `rx.call.deadline_max` +
   `rx.peer_linger` + `rx.identity_margin` = 1980 s (ADR 0006, item 8).
-- The receive buffer of one call is at most `rx.recv_window` ×
-  `rx.payload_max` bytes; the user's per-call caps bound what it is
-  handed in total.
+- An outgoing call holds at most `rx.call.reply_max` bytes of payload, in
+  order and beyond a gap together (5.7, point 16, rule 4). What an
+  incoming call holds is charged under 5.10, points 2 and 3.
 - The incoming connections Rx can hold are at most (`rx.in.total_bytes`
   − `rx.in.held_bytes`) ÷ `rx.in.conn_charge` = 15 360.
 - The event queue holds at most `rx.event_queue_bytes` plus its reserved
@@ -696,7 +696,7 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
     Same-call ACKs were captured with serials 29 then 28
     `[SA7: OBSERVED (12.1 SA7, SC22)]`. There is no drop for a gap or decrease
     in header serials, and DATA order comes from sequence. The header
-    serial is read to echo in an ACK (5.7, points 9 and 12). The
+    serial is read to echo in an ACK (5.7, points 9, 12 and 16). The
     separate ACK body serial can match a packet IronAFS sent (5.7,
     point 11, and 5.10, point 7).
 11. **Flags** not defined for the type, and the reserved bit 0x10, are
@@ -850,7 +850,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    describes every packet it can hold. Buffer space and maximum skew are
    0 `[OWN]` (5.4, point 12). Bytes 0–3 are zero in the read ACKs
    `[SA19: OBSERVED (12.1 SA19)]`. Previous packet is the highest
-   sequence accepted and held `[X1 "Call Layer": UNVERIFIED]`. First
+   sequence accepted and held `[X1 "Call Layer": UNVERIFIED]`; for an
+   outgoing call 5.7, point 16, rule 1 gives it for each reason. First
    packet is `E` from section 6 after the contiguous run has been
    drained. With no DATA held above `E`, `N = 0`. Otherwise, with `H`
    the highest held sequence, `N = u64(H) − u64(E) + 1`, at most
@@ -1055,7 +1056,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    acknowledges all sent request DATA, advancing `A` to `S` in that
    acceptance transition `[OWN]`. The draft’s implicit acknowledgement
    remains `[X1 "Packet Types": UNVERIFIED]`.
-4. **Reply.** Keep reply DATA under point 8 and deliver it in order. At
+4. **Reply.** Keep reply DATA under point 8 and assemble it in order; the
+   user gets it once, whole, with `Completed` (point 16, rule 4). At
    point 8’s reply-phase check, drop `early_reply` if IronAFS’s last
    request DATA has yet to reach its send attempt. This limits an early
    reply to a drop `[OWN]`. The draft says the acceptor waits for a
@@ -1064,16 +1066,16 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    including the one with the last-packet flag is received. In every
    captured reply the flag is on the highest sequence and on no other,
    and nothing of a reply to a client follows the client's last ACK `[X1
-   "RPC Layer": OBSERVED (12.1 SA11, SC10)]`. IronAFS then sends an ACK
-   covering them at once (point 9; Q1, row 12a). The observed ACKs after
-   final DATA use different codes and report the final sequence in two
-   forms `[SA26: OBSERVED (12.1 SA26)]`, and a stock fileserver resent
-   nothing after either `[SC10: OBSERVED (12.1 SC10)]`. Reply bytes
-   beyond `rx.call.reply_max` fail the call with `ReplyTooLarge`. The
-   RPC layer checks whether the reply holds exactly the expected bytes
-   (section 2). The outcome reports the connection's security class and
-   level and the receiving local endpoint, so the user can apply C19 and
-   C32, point 1.
+   "RPC Layer": OBSERVED (12.1 SA11, SC10)]`. The packet that completes
+   the call draws one ACK (point 16, rule 5; Q1, row 12a). The observed
+   ACKs after final DATA use different codes and report the final
+   sequence in two forms `[SA26: OBSERVED (12.1 SA26)]`, and a stock
+   fileserver resent nothing after either `[SC10: OBSERVED (12.1
+   SC10)]`. Reply bytes beyond `rx.call.reply_max` fail the call with
+   `ReplyTooLarge`. The RPC layer checks whether the reply holds exactly
+   the expected bytes (section 2). The outcome reports the connection's
+   security class and level and the receiving local endpoint, so the
+   user can apply C19 and C32, point 1.
 
 **Acknowledgements.**
 
@@ -1200,42 +1202,43 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    Duplicate and exceeds-window are valid feedback classifications. They
    leave receive payload, `E`, `L`, receive charges and proposed class
    updates alone. Apply the diagnostic, peer-heard and credit rules in
-   5.4, point 15, 5.7, point 12 and 5.10, point 7. The feedback draws at
-   most one ACK, with reason duplicate or exceeds window as applicable,
-   subject to the send budget. Newly kept DATA beyond a gap draws at
-   most one ACK of reason out of sequence. These specific feedback
-   reasons take precedence over the general ACK-request response in
-   point 9 `[OWN]`. A stock client's code-2 ACKs echo packets whose
-   sequence was sent before, and its code-3 ACKs packets beyond a
-   sequence they report missing; whether every such packet draws one is
-   not shown `[X1 "Packet Formats and Protocol Constants", "Call Layer":
-   OBSERVED (12.1 SC13, SC14)]`. The exceeds-window reason, which no
-   capture holds, remains `[X1 "Packet Formats and Protocol Constants",
-   "Call Layer": UNVERIFIED]`.
-   A feedback classification adds no ordinary drop count `[OWN]`.
-9. **Sending ACKs.** A PING follows point 12. For other packets eligible
-   for a response, answer an ACK request at once and echo the packet’s
-   serial. Use reason requested except when point 8 selects duplicate,
-   exceeds window or out of sequence. In those cases point 8 supplies
-   the single feedback response, subject to its send-budget rule
-   `[OWN]`. The paired ACK requests on reply DATA in 002 draw
-   code 1 with that echo `[X1 "Call Layer": OBSERVED (12.1 SA10, SA21, SA22)]`.
-   Every captured code-1 ACK answers a DATA packet that carries bit 1,
-   in 001 too `[X1 "Call Layer": OBSERVED (12.1 SC7)]`; a resent one drew
-   code 1, code 2 or no ACK that echoes it `[SC14: OBSERVED (12.1 SC14)]`.
-   ACK requests on other types than DATA and the ping stay
-   `[X1 "Call Layer": UNVERIFIED]`.
-   IronAFS sends reason delay after `rx.ack_delay` while received
-   DATA is unacknowledged. It sends at once when the last reply packet
-   completes an outgoing call, with reason requested if asked and delay
-   otherwise `[OWN]`. The assignment of code 8 to reason delay stays
-   `[X1 "Packet Formats and Protocol Constants": UNVERIFIED]`. IronAFS
-   omits reasons idle and no space `[OWN]`. It holds
-   only what its window allows. The captures show codes 8 and 9 during
-   the read `[SA28: OBSERVED (12.1 SA28)]` and after final DATA
-   `[SA26: OBSERVED (12.1 SA26)]`.
-   The peer's triggers and timer values remain open (Q15), and so is what
-   a server does when no ACK comes inside a long reply (Q1, row 12a).
+   5.4, point 15, 5.7, point 12 and 5.10, point 7. On an outgoing call
+   point 16, rule 2 says which ACK such a packet draws. On an incoming
+   call (Q28) the feedback draws at most one ACK, with reason duplicate
+   or exceeds window as applicable, subject to the send budget. Newly
+   kept DATA beyond a gap draws at most one ACK of reason out of
+   sequence. These specific feedback reasons take precedence over the
+   general ACK-request response in point 9 `[OWN]`. A stock client's
+   code-2 ACKs echo packets whose sequence was sent before, and its
+   code-3 ACKs packets beyond a sequence they report missing; whether
+   every such packet draws one is not shown `[X1 "Packet Formats and
+   Protocol Constants", "Call Layer": OBSERVED (12.1 SC13, SC14)]`. The
+   exceeds-window reason, which no capture holds, remains `[X1 "Packet
+   Formats and Protocol Constants", "Call Layer": UNVERIFIED]`. A
+   feedback classification adds no ordinary drop count `[OWN]`.
+9. **Sending ACKs.** On an outgoing call point 16 says when an ACK is
+   sent and what it holds. The rules here are left for incoming calls,
+   where none is sent before Q28 is settled (Q1, row 12a). A PING
+   follows point 12. For other packets eligible for a response, answer
+   an ACK request at once and echo the packet’s serial. Use reason
+   requested except when point 8 selects duplicate, exceeds window or
+   out of sequence. In those cases point 8 supplies the single feedback
+   response, subject to its send-budget rule `[OWN]`. The paired ACK
+   requests on reply DATA in 002 draw code 1 with that echo `[X1 "Call
+   Layer": OBSERVED (12.1 SA10, SA21, SA22)]`. Every captured code-1 ACK
+   answers a DATA packet that carries bit 1, in 001 too `[X1 "Call
+   Layer": OBSERVED (12.1 SC7)]`; a resent one drew code 1, code 2 or no
+   ACK that echoes it `[SC14: OBSERVED (12.1 SC14)]`. ACK requests on
+   other types than DATA and the ping stay `[X1 "Call Layer":
+   UNVERIFIED]`. IronAFS sends reason delay after `rx.ack_delay` while
+   received DATA is unacknowledged `[OWN]`. The assignment of code 8 to
+   reason delay stays `[X1 "Packet Formats and Protocol Constants":
+   UNVERIFIED]`. IronAFS omits reasons idle and no space `[OWN]`. It
+   holds only what its window allows. The captures show codes 8 and 9
+   during the read `[SA28: OBSERVED (12.1 SA28)]` and after final DATA
+   `[SA26: OBSERVED (12.1 SA26)]`. The peer's triggers and timer values
+   remain open (Q15), and so is what a server does when no ACK comes
+   inside a long reply (Q1, row 12a).
 10. **ACKALL.** Require a live-call match and an empty ACKALL payload
     under 5.4, point 14. ACKALL has no ACK body. Skip the decoder in
     5.4, point 12 and enter point 6 at its range checks with `F = S`,
@@ -1291,9 +1294,10 @@ wire fact, since it governs only what IronAFS sends.
     `[X1 "Call Layer": OBSERVED (12.1 SC17, SC18)]`. The rule behind
     their times and the peer's timeout stay
     `[X1 "Call Layer" ("Keepalive and Timeout"): UNVERIFIED]`.
-    - if nothing has been received on the call for KT, and no PING was
-      sent in the last KT, IronAFS sends an ACK of reason ping with the
-      request-ack flag;
+    - on an outgoing call point 16, rule 6 says when a PING is sent. On
+      an incoming call (Q28), if nothing has been received for KT, and
+      no PING was sent in the last KT, IronAFS sends an ACK of reason
+      ping with the request-ack flag;
     - An ACK of reason ping with request-ack that passes 5.4, point 12
       and is accepted under point 6 draws one ACK of reason ping
       response carrying the ping’s header serial, subject to the
@@ -1367,14 +1371,83 @@ of a live call wait for a design of their own (Q28).
 **Aborts IronAFS sends.**
 
 15. IronAFS sends an ABORT only on a connection it holds, for a call or
-    connection it holds, and only with a code its user supplies: when the
-    user cancels an outgoing call, or a service refuses an incoming call.
-    Rx itself sends no ABORT for its own failures (timeout, protocol
-    violation, caps) in this version `[OWN]`, because the codes for them
-    are MISSING (section 13, Q5): the peer then ends the call at its own
-    timeout. An ABORT is sent at most once per call, and once more per
-    received packet of that call afterwards, within the unverified
-    budget on an incoming connection (5.10, point 7).
+    connection it holds, and only with a code its user supplies: when
+    the user cancels an outgoing call, or a service refuses an incoming
+    call. Rx itself sends no ABORT for its own failures (timeout,
+    protocol violation, caps) in this version `[OWN]`, because the codes
+    for them are MISSING (section 13, Q5): the peer then ends the call
+    at its own timeout. For an outgoing call point 16, rule 8 says when
+    the ABORT is sent. For an incoming call (Q28) it is sent at most
+    once per call, and once more per received packet of that call
+    afterwards, within the unverified budget on an incoming connection
+    (5.10, point 7).
+
+**What an outgoing call sends, and when.**
+
+16. These rules are the whole of it for ACKs, PINGs and the ABORT of a call
+    IronAFS starts `[OWN]`. Q1 says which of them wait; a waiting row's
+    packet is not sent and nothing is sent in its place.
+
+    1. **Fields.** Every ACK has the form of 5.5, point 4, built from the
+       state after the prompting datagram was processed. Previous packet
+       and serial are:
+
+       | Reason | Previous packet (offset 8) | Serial (offset 12) |
+       |---|---|---|
+       | 1 requested, 3 out of sequence | the sequence of the DATA it answers | that DATA's header serial |
+       | 2 duplicate, 4 exceeds window | `H`, or `E − 1` with nothing held beyond `E` | that DATA's header serial |
+       | 7 ping response | as for 2 | the ping's header serial |
+       | 6 ping, 8 delay | as for 2 | 0 |
+
+    2. **At once.** One received datagram draws at most one ACK, by the
+       first line that fits:
+
+       | Datagram | Reason |
+       |---|---|
+       | an accepted ACK of reason ping with request-ack | 7, unless `rx.ping_reply_interval` refuses it (point 12): then none |
+       | DATA classified as duplicate (point 8), with or without request-ack | 2 |
+       | DATA classified as exceeds window, with or without request-ack | 4 |
+       | newly kept DATA that leaves `E` where it was, with or without request-ack | 3 |
+       | other newly kept DATA with request-ack | 1 |
+       | other newly kept DATA after which `E = L + 1` | 8 |
+       | anything else | none |
+
+    3. **Delay.** Newly kept DATA that draws no ACK at once arms the call's
+       delay timer, due `rx.ack_delay` after that datagram was read,
+       unless it is armed already. Queuing any ACK of the call, a PING
+       included, disarms it. When it is due, IronAFS queues one ACK of
+       reason 8.
+    4. **Window.** Every ACK advertises `rx.recv_window`, whatever the call
+       holds. A packet that would bring the payload the call holds, in
+       order and beyond a gap together, above `rx.call.reply_max` ends the
+       call with `ReplyTooLarge`. The user gets the reply once, whole,
+       with `Completed`, so a slow user holds nothing back.
+    5. **Completion.** The call completes in the transition after which
+       `E = L + 1`, whichever packet brought it about. The ACK that rule 2
+       gives for that packet is the last packet of the call. A copy that
+       arrives later is `unmatched` (5.4, point 15) and draws nothing.
+    6. **Keepalive.** T and the keepalive timer start when the call takes
+       its channel; T starts again whenever the peer is heard on the call
+       (point 12), and the timer then and whenever a PING is queued. The
+       timer runs KT = T ÷ 6, in whole microseconds, rounded up. When it is
+       due IronAFS queues one PING, unless T or the deadline has run out
+       by then: the call ends instead.
+    7. **The end.** When the call completes, the machine removes its
+       queued DATA and PINGs; other ACKs already queued leave before the
+       ACK of rule 5. When it ends in any other way, the machine removes
+       every queued packet of it, ACKs included. Only the ABORT of
+       rule 8 is built for the call afterwards.
+    8. **ABORT.** When the user cancels the call with a code, and a DATA
+       packet of it has reached a send attempt, IronAFS queues one ABORT
+       after the removal of rule 7. It keeps nothing of the call, so a
+       later packet of it is `unmatched` and draws no second one.
+
+    Where the stock client's behaviour is counted, the rules follow it:
+    previous packet on reasons 1 and 3 always, and on reason 8 in 7,003 of
+    7,138; the echoes of reasons 1, 2, 3 and 7; and no echo on 6 and 8
+    `[SC7, SC9, SC12: OBSERVED (12.1 SC7, SC9, SC12)]`. Elsewhere they are
+    the simplest that report every kept packet. That a server accepts
+    them is not shown (Q1, rows 12a to 12c). What they leave open is Q29.
 
 ### 5.8 The security-class interface and the null class
 
@@ -1962,38 +2035,39 @@ call, so an event the queue does not hold never loses an outcome.
    names its connection, its call where the packet belongs to one, and
    that connection's permit generation when the machine built it. The
    user raises a connection's permit generation, as an atomic value the
-   driver can read, when it fences or closes the
-   connection, and whenever the credential generation or a fence that
-   N7's predicate applies to the connection changes (N7, points 2 and 5;
-   ADR 0006 D1.3: Firm). Immediately before each send system call, the
-   driver compares the action's generation with the current one and
-   discards the datagram if they differ. When the user fences a
-   connection, the machine also drops every queued send on it. So no
-   packet leaves on a connection after the user withdrew its permission,
-   including a RESPONSE (5.9, point 3) and a retransmission.
-   First DATA send attempts reach the socket in sequence order without
-   gaps. After the permit check, count a first send when the driver
-   presents its datagram to the socket for a send attempt. On the `rx`
-   thread, the return from performing that first-DATA send action tells
-   the machine whether the socket call was attempted. On an attempt the
-   machine advances `S` to the action’s sequence plus one before
-   processing another received packet. Queued or permit-discarded
-   actions leave `S` unchanged. An attempt that returns a socket error
-   still counts as an attempt. The error remains a hint under 5.9,
-   point 9. This gives the machine a definite sent prefix even when
-   reads and queued sends share a batch `[OWN]`.
-   **A call's queued sends end with it** `[OWN]`. The machine's actions
-   wait in its queue until the driver performs them at the end of a loop
-   (point 3), so a send built earlier in a batch could otherwise leave
-   after a later datagram of the same batch ended its call. When a call
-   ends, by any outcome or by an incoming ABORT (5.9, point 6), the
-   machine removes every queued DATA packet and PING of that call, first
-   sends and retransmissions alike, before it returns; and it never
-   builds one for a call that has ended. Only the final ACK of 5.7,
-   point 9, and an ABORT of 5.7, point 15, are built for a call as it
-   ends or after. So no request DATA of a call leaves after the call
-   ended with `Aborted` or `Timeout` (ADR 0006 D1.5: Firm), and no reply
-   DATA after a matching incoming ABORT (ADR 0006 D1.8: Firm).
+   driver can read, when it fences or closes the connection, and
+   whenever the credential generation or a fence that N7's predicate
+   applies to the connection changes (N7, points 2 and 5; ADR 0006 D1.3:
+   Firm). Immediately before each send system call, the driver compares
+   the action's generation with the current one and discards the
+   datagram if they differ. When the user fences a connection, the
+   machine also drops every queued send on it. So no packet leaves on a
+   connection after the user withdrew its permission, including a
+   RESPONSE (5.9, point 3) and a retransmission. First DATA send
+   attempts reach the socket in sequence order without gaps. After the
+   permit check, count a first send when the driver presents its
+   datagram to the socket for a send attempt. On the `rx` thread, the
+   return from performing that first-DATA send action tells the machine
+   whether the socket call was attempted. On an attempt the machine
+   advances `S` to the action’s sequence plus one before processing
+   another received packet. Queued or permit-discarded actions leave `S`
+   unchanged. An attempt that returns a socket error still counts as an
+   attempt. The error remains a hint under 5.9, point 9. This gives the
+   machine a definite sent prefix even when reads and queued sends share
+   a batch `[OWN]`. **A call's queued sends end with it** `[OWN]`. The
+   machine's actions wait in its queue until the driver performs them at
+   the end of a loop (point 3), so a send built earlier in a batch could
+   otherwise leave after a later datagram of the same batch ended its
+   call. When a call ends, by any outcome or by an incoming ABORT (5.9,
+   point 6), the machine removes every queued DATA packet and PING of
+   that call, first sends and retransmissions alike, before it returns;
+   and it never builds one for a call that has ended. For an outgoing
+   call 5.7, point 16, rules 5, 7 and 8 say what else is removed and
+   what may still leave. For an incoming call (Q28) only an ABORT of
+   5.7, point 15, is built as it ends or after. So no request DATA of a
+   call leaves after the call ended with `Aborted` or `Timeout` (ADR
+   0006 D1.5: Firm), and no reply DATA after a matching incoming ABORT
+   (ADR 0006 D1.8: Firm).
 5. **The pause generation** of each socket is a 64-bit counter in the
    driver, readable by any thread with no lock, written only by the `rx`
    thread. A raise is a sequentially consistent store, made before the
@@ -2685,6 +2759,27 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | On a fresh outgoing call with DATA 1 sent, first send an invalid ACK, then a valid BUSY. In a separate run use a valid `F = 1, N = 0` ACK before BUSY | In the first run, `ack_invalid` leaves BUSY eligible. In the second run the ACK adds no drop and closes BUSY eligibility, and BUSY takes `unmatched` below the rate limit. |
   | `A = 3, S = 6` with DATA 6 queued. Receive an empty matching ACKALL, then independently test ACKALL with one payload byte | The empty ACKALL adds no drop and releases sequences 3–5, leaving DATA 6 unsent and unacknowledged. The nonempty ACKALL takes `ackall_length` only. |
 
+- **A32 What an outgoing call sends** (5.7, point 16). Rows 3, 5, 12a,
+  12b and 12c of Q1 say which cases run before their row opens; until
+  then the tests assert the refusal. Each case is on one live call.
+
+  | Case | Expected result |
+  |---|---|
+  | DATA 1, not final, without request-ack, read at 0 ms; DATA 2 at 60 ms | One ACK, at 100 ms: reason 8, first 3, previous 2, serial 0, `N = 0`. |
+  | The same, with request-ack on DATA 2 | One ACK, at 60 ms: reason 1, first 3, previous 2, DATA 2's serial. |
+  | DATA 1 at 0 ms, the server's ping at 50 ms | One ACK, at 50 ms: reason 7, first 2, previous 1, the ping's serial. |
+  | The same, with a ping answered on the connection 100 ms before | No answer to the ping. Reason 8 at 100 ms. |
+  | DATA 1, 3, 4 and 6 kept, then DATA 2 with request-ack | For DATA 2 one ACK: reason 1, first 5, previous 2, `N = 2`, entries `00 01`. |
+  | DATA 1 kept, then DATA 3, final, without request-ack, then DATA 2 with it. Repeat with the flag on 3 and not on 2 | DATA 3 draws reason 3 both times: first 2, previous 3, `N = 2`, entries `00 01`. DATA 2 completes the call with one ACK, first 4: reason 1 with its serial, then in the repeat reason 8 with previous 3 and serial 0. |
+  | A duplicate, and a packet beyond the window, each with request-ack | One ACK each: reason 2 and reason 4, that packet's serial, previous `H` or `E − 1`. |
+  | An accepted ACK with request-ack and a reason other than ping | No ACK. |
+  | While row 12b waits and 12a is open: DATA 1 with request-ack, then DATA 3 with it | Reason 1 for DATA 1. DATA 3 draws nothing at once; reason 8 follows 100 ms after it, first 2, previous 3, `N = 2`. |
+  | A reply of 65 536 bytes under a cap of 65 536, in order, the user taking no event. Repeat with a cap one byte lower, and with the packet that passes the cap beyond a gap | The first completes, no packet exceeds the window and every ACK advertises 32. The others end with `ReplyTooLarge` at that packet, and it draws no ACK. |
+  | In one read batch: DATA 1 with request-ack, then final DATA 2 without | Reason 1, then reason 8. |
+  | In one read batch: DATA 1 with request-ack, then an ABORT for the call, or a packet that passes the cap | Nothing is sent. |
+  | A silent peer, T = 10 s, then T = 60 s; the call waited 5 s for its channel | Five PINGs, KT apart, the first KT after the call took its channel. `Timeout` at T after that, with no sixth PING. |
+  | A cancelled call, before and after its first send attempt; then two more packets of it | No ABORT before; one after. The later packets are `unmatched` and draw nothing. |
+
 ### 10.6 Gaps
 
 - Peer behaviour is OBSERVED only for the cases in 12.1. The remaining
@@ -2762,6 +2857,12 @@ This specification's own choices:
   service id the callback service does not register (5.10, point 1);
 - a measured workload is limited by `rx.recv_window`, the absence of
   jumbograms, or the fixed packet size;
+- a user needs a reply larger than it can hold whole (5.7, point 16,
+  rule 4);
+- a run or a capture shows a server that reads the previous-packet word
+  or the echo in a way 5.7, point 16, rule 1 does not meet, or that
+  stalls, sends again or gives up under its rules 2, 3, 5 or 6, or needs
+  an ABORT repeated (rule 8);
 - a genuine server keeps sending on a call longer than `rx.peer_linger`
   after IronAFS ended it (section 13, Q3);
 - the callback service's tests show the caps of 5.2 drop genuine breaks
@@ -3518,18 +3619,18 @@ planned start on the hop's clock.
   |---|---|---|---|---|---|
   | 1 | The header: its 28-byte boundary, the offsets of 5.1, point 1 other than the division of the connection word, and network byte order; the size checks; peer normalisation (5.4, points 1 to 3, 9 and 16; 5.5, point 1 but for the epoch word) | SA1, SA6, SA7, SA15, SA16, SA18; X2 for the mapped prefix | open | none | — |
   | 2 | The types DATA (1) and ACK (2); the drop of every other type value; the drop of a DATA or ACK with call number 0 (5.1, point 2 for these two types; 5.4, point 4, and point 5 for these two types) | SA4, SA8, SA27; SB5 | open | none; types 3 to 7 follow row 3 | — |
-  | 3 | BUSY, ABORT, ACKALL, CHALLENGE and RESPONSE: their type values, payloads and contexts, and everything done on receiving or sending one (5.1, point 2 for these types, and point 4; 5.4, point 5 for these types, and points 13 and 14; 5.5, points 5 and 7; 5.7, points 10 and 15, point 12's clause on other control packets, and point 14's BUSY; 5.8, points 8 and 9; 5.9, points 1 to 3, the last paragraph of point 4, and points 5 to 8 and 10; section 7's `Aborted`) | none: SA8's inventory and the SB runs hold no such packet, and nor does SC1's, through a client's stops, lost packets, a refused datagram and a silent server | waits | A received packet of type 3 to 7 is dropped before lookup and counted `unused_type`, as 5.4, point 4 drops types 8 to 13. None is sent: a cancelled or refused call ends locally, and a higher start that 5.7, point 14 would answer with BUSY is dropped and counted `unmatched`. No call ends `Aborted`: a peer's abort costs the call its timeout (5.4, point 13's reason). While this row waits for ABORT, row 7's refusal of a keepalive start is not lifted, so no server's callback trust is raised while its aborts go unheard (ADR 0006 D1.6 and D2.5). | For an ABORT with a call number: reads that a server refuses to a stock client (a volume that does not exist, a file another client removed, a refused permission), captured on both sides and each repeated, giving the type, flags, call number, payload length, code and source endpoint. For BUSY, a call-0 ABORT and the answer to an unknown procedure: #236's crafted requests. For CHALLENGE and RESPONSE: a campaign under a class other than null. ACKALL is recorded if a campaign shows one. Test 14 repeats these at the test cell (Q22). |
+  | 3 | BUSY, ABORT, ACKALL, CHALLENGE and RESPONSE: their type values, payloads and contexts, and everything done on receiving or sending one (5.1, point 2 for these types, and point 4; 5.4, point 5 for these types, and points 13 and 14; 5.5, points 5 and 7; 5.7, points 10 and 15, point 16, rule 8, point 12's clause on other control packets, and point 14's BUSY; 5.8, points 8 and 9; 5.9, points 1 to 3, the last paragraph of point 4, and points 5 to 8 and 10; section 7's `Aborted`) | none: SA8's inventory and the SB runs hold no such packet, and nor does SC1's, through a client's stops, lost packets, a refused datagram and a silent server | waits | A received packet of type 3 to 7 is dropped before lookup and counted `unused_type`, as 5.4, point 4 drops types 8 to 13. None is sent: a cancelled or refused call ends locally, and a higher start that 5.7, point 14 would answer with BUSY is dropped and counted `unmatched`. No call ends `Aborted`: a peer's abort costs the call its timeout (5.4, point 13's reason). While this row waits for ABORT, row 7's refusal of a keepalive start is not lifted, so no server's callback trust is raised while its aborts go unheard (ADR 0006 D1.6 and D2.5). | For an ABORT with a call number: reads that a server refuses to a stock client (a volume that does not exist, a file another client removed, a refused permission), captured on both sides and each repeated, giving the type, flags, call number, payload length, code and source endpoint. For BUSY, a call-0 ABORT and the answer to an unknown procedure: #236's crafted requests. For CHALLENGE and RESPONSE: a campaign under a class other than null. ACKALL is recorded if a campaign shows one. Test 14 repeats these at the test cell (Q22). |
   | 4 | The flags on DATA and ACK: direction, request-ack and last-packet. Every other bit is ignored on receipt, but for bit 3 on an ACK (row 9); a jumbo DATA is dropped; IronAFS sets no other bit on DATA (5.1, point 3; 5.4, points 6 and 11; 5.5, points 2 and 6) | SA9 to SA14 | open | none | Q10 and Q20 for the meanings, which no open code depends on |
   | 5 | The wire identity: the whole epoch word and the connection word, the common lookup and the call lookup as row 6 narrows them, the unmatched drop and the mismatch diagnostic, the draw and the reservation of ADR 0006 D2.1, and bit 31 clear on outgoing connections (5.4, points 7 and 8; the epoch word in 5.5, point 1; 5.6, points 1, 2 and 5 to 7) | SA2, SA3 for the two words and for matching a received packet. That a server takes a drawn identity, and a word with bit 31 clear: SB1 and SB2 alone. That the identities differed is read from the recordings, not from the program. Of their provenance the version of the client's distribution is MISSING in every run, and the release of the volume location server in each run that called it. No volume location server was sent a word with bit 31 clear | narrowed | Matching received packets and incoming connections are open. The draw, the reservation and bit 31 clear are ADR 0006's decisions (D1.1, D2.1): their code may be written, tested and merged. Every call start on an outgoing connection is refused with `StartRefused`, so no packet leaves under a drawn identity (condition 3). | One service at a time. For calls to the file service: the version of the client's distribution, recorded in 12.1 for the runs of SB2, or a new run with full provenance in which a file server serves a drawn identity with bit 31 clear. For calls to the volume location service: such a new run toward that service; the recorded runs cannot supply it. Any other service: the same for it. After that, triggers and not a gate: test 14's random identities at the test cell; Q4's endpoint trial. A reply that changed the word fails the whole-word match, so a peer that does not take it costs the call and no more |
   | 6 | The division of the connection word into a 30-bit id and a 2-bit channel, four channels, and one call at a time on each (that clause of 5.1, point 1; the channel clauses of 5.6, point 3; the choice of a channel in 5.7, point 1) | SA3 for words whose low two bits are clear; SC5 for a stock client's overlapping calls to one file server on low bits 0, 1 and 2, with one serial count over them and call numbers apart, which fits X1's division and also three channels or a count added to the word | narrowed | IronAFS sends only connection words whose low two bits are clear, and runs one call at a time on an outgoing connection; a further call waits inside its deadline or takes another connection. Where 5.6, points 6 and 7 compare the connection id and the channel, the whole connection word is compared instead. A word that differs only in its low two bits is another connection: unmatched on the outgoing side, and on the incoming side a connection record of its own under the same caps. This matches packets rightly whether or not X1's division holds. Open, not a refusal: on such incoming records IronAFS would count serials apart, where a stock peer counts them together (SC5); no file server's call used low bits other than 0, and nothing shows that a peer reads the serials it is sent (row 8). | A file server's overlapping calls to one client, and a stock client's parallel reads beyond three on one file server (does the fourth value appear), with the connection words compared on both sides (Q17). A later revision may then narrow the outgoing refusal to low bits 0 to 2, with fixture `rx-sc05` |
   | 7 | Call numbers: an ordinary call starts at 1 and each later one adds 1 (the call-number clauses of 5.6, point 3; section 6, point 5) | SA4; SB3; SC3 and SC5 for counts from 1 on each connection and low-bit value | narrowed | The first call number is 1 (Q2). A keepalive start, whose call number would be drawn above 1, is refused with `StartRefused`. That refusal is lifted only when test 14's keepalive case is recorded and row 3 is open for ABORT. | Test 14's keepalive case, whose receipt #81 owes, and its trial of a random first call number |
   | 8 | Serials: IronAFS's own counter, and no acceptance rule on a received serial (5.5, point 3; 5.6, point 4; 5.4, point 10; section 6, point 4) | SA7; SB4; SC5, SC15 and SC22 for a stock peer's count | open | none | Q18 for wrap and for other peers' allocation, which no open code depends on |
   | 9 | The plain ACK body in the one length captured: its fixed fields, the count, the base table, three octets and four trailer words, and the range rules by which an ACK is accepted (5.1, point 5; 5.4, point 12; 5.7, point 6 but for its use of the reports; section 6, points 2 and 3) | SA19 to SA24; SC11 and SC12 for `00` entries and the word at 8, with N up to 32; SC17 and SC18 for a plain ACK followed by 511 zero octets, which 5.4, point 12, rule 2 reads as a plain ACK | narrowed | A received ACK with bit 3 set is dropped and counted `ack_trailer_count`: the extended form waits (5.4, point 12, rule 3; section 6, point 3's clauses for it; G5; the extended cases of R8 and R8a), and bit 3 is clear on every captured ACK (SA12). A plain ACK whose body is shorter than 21 + N + 16 bytes is dropped and counted `ack_short`: short and partial forms wait, with 5.4, point 12, rule 2's and section 6, point 3's clauses for absent and partial trailer words (SA23; Q14). | A campaign in which a peer reports a span that needs the extended form, and one that shows a short or partial plain ACK, or the record that no stimulus produced one (Q14). The second campaign's 22,074 ACKs have bit 3 clear, none is shorter than 21 + N + 16, and N stops at 32: such a record for a window of 32 |
-  | 10 | Receiving DATA: placement, the receive window, assembly in order, completion at the last-packet flag, and when the peer counts as heard (5.4, point 15; 5.7, points 3 to 5, point 8 but for its feedback ACKs, and point 12's rules on hearing and on `Timeout`; section 6, point 1) | SA6, SA11, SA26, SC10; SB5 | open | none; the feedback ACKs of 5.7, point 8 follow row 12b, and the completion ACK of 5.7, point 5 follows row 12a | — |
+  | 10 | Receiving DATA: placement, the receive window, assembly in order, completion at the last-packet flag, and when the peer counts as heard (5.4, point 15; 5.7, points 3 to 5, point 8 but for its feedback ACKs, and point 12's rules on hearing and on `Timeout`; point 16, rule 4 but for what an ACK advertises; section 6, point 1) | SA6, SA11, SA26, SC10; SB5 | open | none; the feedback ACKs of 5.7, point 8 follow row 12b, and the completion ACK of 5.7, point 16, rule 5 follows row 12a | — |
   | 11 | Sending DATA. One packet in a direction: a request, or a reply to an incoming call (5.7, point 1 but for its choice of a channel, and point 2; the sending of the reply in point 14). More than one packet, with the transmit window, release by the reports, trailers applied, the defaults for absent trailers, RTT, retransmission and congestion (5.1, point 6; 5.5, point 8; 5.7, point 2's multi-packet part, point 6's use of the reports, and points 7 and 11; section 6, point 7's sentence on RTT, and point 8) | One packet: SA6, SA11; SB1 for requests. More, from IronAFS: none. As stock peers send it: SC15 and SC19 for reply DATA sent again, after negative entries and after about 220 ms without any, and the ACKs around it; SC17 and SC18 for a one-packet request sent again. Every captured request is one packet (SA11; none longer in the second campaign) | narrowed | A start whose `rx.call.request_max` is above `rx.payload_max` less the class's overhead is refused with `StartRefused`. A service's reply above that size is refused as 5.7, point 14 refuses one over its cap (`reply_refused`). The one packet is sent once and never again: a lost request or reply costs the call its timeout. An accepted ACK is checked by 5.7, point 6's range rules and counts as hearing from the peer; its reports and trailers change no send. Row 14 narrows the reply to an incoming call further. | A stock client's store of a file of several packets, both sides captured, for a request of more than one packet. The resent packet's sequence, serial and flags, and the ACKs around it, are in SC15 to SC19; what they do not give is the rule of the timers (Q16, Q19). A later revision may let the one packet be sent again, with fixtures `rx-sc17` and `rx-sc15`. Then Q26's reordering campaign |
-  | 12a | ACKs IronAFS sends: the layout of 5.5, point 4 with its four trailer values and its previous-packet word; code 1 in answer to DATA that asks for one; the ACK when a reply is complete; the ACK after `rx.ack_delay`; code 7 in answer to a code-6 ping (5.5, point 4 but for its exception; 5.7, point 9, and point 12's answer to a ping) | The layout and the codes 1, 7 and 8 in the exchanges seen: SA10, SA13, SA21 to SA26. Not shown: IronAFS's own four trailer values, which no server has been sent and whose meanings are open (Q12); that a server takes IronAFS's previous-packet word, first packet and `00` entries as 5.5, point 4 forms them (a stock client's are in SC11 and SC12); a delay timer (SA28, Q15). SB6's program sent the stock client's recorded values, not these. The second campaign and the prototype's recordings add the stock client's own ACKs field by field: one form after a one-packet reply (81 stock replies), one on a reply's first bit-1 packet (157 of 157 replies of two packets or more without a resend in either direction, both campaigns) and one after a two-packet reply (9), and its answer to a file server's ping (SC6, SC7, SC10, SC16, SC20). The prototype sent those same forms and was served (SB8), but with the stock client's trailer words 5692, 1444, 32 or 16, and 4 in all 47 of its ACKs, never IronAFS's own. Those words advertise a packet size and a count per jumbogram that 5.2 and 5.4, points 1 and 6 make IronAFS drop, so they are not sent, and the forms have not been accepted with any other trailer | waits | IronAFS sends no ACK. A complete reply goes unacknowledged; a packet the peer sends again is a duplicate under 5.7, point 8 only while the call is live, and after the call has ended it is dropped as `unmatched` (5.4, point 15); a received ping is not answered. Whether a server serves the next call of such a client is not shown. This covers every ACK: for a reply, as feedback (row 12b), and in answer to a ping. A stock file server sent no reply DATA before its ping was answered, sent only the first packet of a longer reply before an ACK for it (187 of 188 replies), sent unacknowledged packets again after about 220 ms and in 004 sent no new packet more than 31 above first packet of the client's latest ACK (SC15, SC19, SC23); a client that sends no ACK has not been observed. | The prototype's reads, of one packet, of two packets and of the lab's 64 KiB and 1 MiB files, sending exactly the ACKs of 5.5, point 4 and 5.7, point 9 with IronAFS's own trailer values (Q12, Q15), on outgoing calls. ACKs on incoming calls wait for Q28 too. If a server serves the forms of SC6 to SC16 with that trailer, a later revision may open them first, for outgoing calls only and each once per call; for an entry that reports a missing packet, the hop campaign of row 11 (Q13) |
-  | 12b | The feedback ACKs for a duplicate, a packet beyond a gap and a packet beyond the window, whose codes are X1's alone (the feedback ACKs of 5.7, point 8) | SC14 for a stock receiver's code-2 ACKs, which echo packets whose sequence was sent before, and SC13 for its code-3 ACKs, which echo packets beyond a sequence they report missing; none for a packet beyond the window. Their first packet, entries and previous packet follow the receiver's state, so the recordings give no one form to send for a short reply, and no sender of IronAFS's has sent either | waits | The classification of 5.7, point 8 stands. No feedback ACK is sent, and no other ACK at once in its place, also when the packet carries request-ack. | After row 12a: runs in which a duplicate and a gap each arise and draw IronAFS's own ACK, with what the peer does next recorded. A clean read shows neither, and SC13 and SC14 give only the stock receiver's codes. For a packet beyond the window: #236's crafted sender (Q13) |
-  | 12c | A ping of IronAFS's own on a silent call, and the 46-byte reachability PING with the verification it gives (5.7, point 12, first item; 5.5, point 4's exception; 5.10, point 7's reachability test and its residual) | none from a sender of IronAFS's. SC17 and SC18 hold a stock client's pings on a call that had no reply: the first of a call 576 bytes long, later ones 65, at times that follow no known rule, on connections already in use. In SC18 the request drew no visible response, and the server answered the ping at once. Every other captured ping came from a file server (SA25, SC16) | waits | Neither is sent. A call that hears nothing for T fails with `Timeout`. No incoming peer becomes verified, so what is sent to it stays within `rx.unverified_factor`. While row 11 sends no packet again, an answered ping could keep alive a call whose request was lost, which is one possible reading of SC18, so this row does not open before a packet may be sent again. | The prototype's reads of row 12a first, then a ping of IronAFS's own on a silent call, with row 11 open for sending the request again; the paired PING forms of Q7; for the times, a server held silent past the client's own limit (Q16) |
+  | 12a | ACKs IronAFS sends: the layout of 5.5, point 4 with its four trailer values and its previous-packet word; code 1 in answer to DATA that asks for one; the ACK when a reply is complete; the ACK after `rx.ack_delay`; code 7 in answer to a code-6 ping (5.5, point 4 but for its exception; 5.7, point 9, and point 12's answer to a ping; 5.7, point 16, rules 1 to 3, 5 and 7 but for what rows 12b and 12c hold) | The layout and the codes 1, 7 and 8 in the exchanges seen: SA10, SA13, SA21 to SA26. Not shown: IronAFS's own four trailer values, which no server has been sent and whose meanings are open (Q12); that a server takes IronAFS's previous-packet word, first packet and `00` entries as 5.5, point 4 forms them (a stock client's are in SC11 and SC12); a delay timer (SA28, Q15). SB6's program sent the stock client's recorded values, not these. The second campaign and the prototype's recordings add the stock client's own ACKs field by field: one form after a one-packet reply (81 stock replies), one on a reply's first bit-1 packet (157 of 157 replies of two packets or more without a resend in either direction, both campaigns) and one after a two-packet reply (9), and its answer to a file server's ping (SC6, SC7, SC10, SC16, SC20). The prototype sent those same forms and was served (SB8), but with the stock client's trailer words 5692, 1444, 32 or 16, and 4 in all 47 of its ACKs, never IronAFS's own. Those words advertise a packet size and a count per jumbogram that 5.2 and 5.4, points 1 and 6 make IronAFS drop, so they are not sent, and the forms have not been accepted with any other trailer | waits | IronAFS sends no ACK. A complete reply goes unacknowledged; a packet the peer sends again is a duplicate under 5.7, point 8 only while the call is live, and after the call has ended it is dropped as `unmatched` (5.4, point 15); a received ping is not answered. Whether a server serves the next call of such a client is not shown. This covers every ACK: for a reply, as feedback (row 12b), and in answer to a ping. A stock file server sent no reply DATA before its ping was answered, sent only the first packet of a longer reply before an ACK for it (187 of 188 replies), sent unacknowledged packets again after about 220 ms and in 004 sent no new packet more than 31 above first packet of the client's latest ACK (SC15, SC19, SC23); a client that sends no ACK has not been observed. | The prototype's reads, of one packet, of two packets and of the lab's 64 KiB and 1 MiB files, sending exactly the ACKs of 5.5, point 4 and 5.7, point 16 with IronAFS's own trailer values (Q12, Q15), on outgoing calls. ACKs on incoming calls wait for Q28 too. If a server serves the forms of SC6 to SC16 with that trailer, a later revision may open them first, for outgoing calls only and each once per call; for an entry that reports a missing packet, the hop campaign of row 11 (Q13) |
+  | 12b | The feedback ACKs for a duplicate, a packet beyond a gap and a packet beyond the window, (the feedback ACKs of 5.7, point 8; reasons 2, 3 and 4 of 5.7, point 16, rules 1 and 2) | SC14 for a stock receiver's code-2 ACKs, which echo packets whose sequence was sent before, and SC13 for its code-3 ACKs, which echo packets beyond a sequence they report missing; none for a packet beyond the window. Their first packet, entries and previous packet follow the receiver's state, so the recordings give no one form to send for a short reply, and no sender of IronAFS's has sent either | waits | The classification of 5.7, point 8 stands. No feedback ACK is sent, and no other ACK at once in its place, also when the packet carries request-ack. Newly kept DATA beyond a gap then draws no ACK at once and so, once row 12a is open, arms the delay timer of 5.7, point 16, rule 3; a duplicate or a packet beyond the window does not. | After row 12a: runs in which a duplicate and a gap each arise and draw IronAFS's own ACK, with what the peer does next recorded. A clean read shows neither, and SC13 and SC14 give only the stock receiver's codes. For a packet beyond the window: #236's crafted sender (Q13) |
+  | 12c | A ping of IronAFS's own on a silent call, and the 46-byte reachability PING with the verification it gives (5.7, point 12, first item, and point 16, rule 6 and reason 6 of rule 1; 5.5, point 4's exception; 5.10, point 7's reachability test and its residual) | none from a sender of IronAFS's. SC17 and SC18 hold a stock client's pings on a call that had no reply: the first of a call 576 bytes long, later ones 65, at times that follow no known rule, on connections already in use. In SC18 the request drew no visible response, and the server answered the ping at once. Every other captured ping came from a file server (SA25, SC16) | waits | Neither is sent. A call that hears nothing for T fails with `Timeout`. No incoming peer becomes verified, so what is sent to it stays within `rx.unverified_factor`. While row 11 sends no packet again, an answered ping could keep alive a call whose request was lost, which is one possible reading of SC18, so this row does not open before a packet may be sent again. | The prototype's reads of row 12a first, then a ping of IronAFS's own on a silent call, with row 11 open for sending the request again; the paired PING forms of Q7; for the times, a server held silent past the client's own limit (Q16) |
   | 13 | The security-class interface and the null class (5.8, points 1 to 7 and 10; 5.1, point 7) | SA16, SA17 for the null class; the interface is IronAFS's own | open | none; points 8 and 9 follow row 3 | Q11 for other classes, which are not this version's |
   | 14 | The acceptor role: registration, charges, admission, the overload event, the hold, the pause, what is sent to an unverified source and its budget, deadlines and retirement (5.10, points 1 to 6, point 7's first three items, and points 8 to 10; 5.7, point 14 but for its BUSY and the sending of its reply) | SA2, SA4, SA9 and SA11 for calls a file server starts and their header-only final reply; SC4 for the calls a file server makes after the client restarts; SC10 for 26 whole calls: one-packet request, one-packet reply, and one ACK with first packet 2 and no entry; SB7 adds 16 of the same form, answered by the prototype. None for a longer reply, for a second call while one is live, or for how a file server is verified | narrowed | Open for a request answered by one reply packet that fits the budget of 5.10, point 7 when the service submits it. Such a call completes at an accepted ACK with first packet 2 (5.7, point 6) and otherwise ends at its deadline or by row 3's rules. A longer reply, and one that does not fit, is refused at submission (`reply_refused`): no reply waits for a verification that row 12c keeps from happening. A higher start on a channel whose call is live is dropped and counted `unmatched`, whatever the state of the reply: no BUSY and no replacement. So a lost ACK, or an ACK that reports the reply only by an `01` entry, keeps that channel closed until `rx.in.reply_deadline`. Rows 3, 6, 11, 12a, 12b and 12c bound what it sends | The design of Q28, then the runs it names |
   | 15 | IronAFS's own machinery, which reads no fact about a peer: the caps (5.2) and the absence of versions (5.3), the bounded drop of what does not match (5.9, point 4 but for its last paragraph), ICMP and socket errors as hints (5.9, point 9), the encoder's refusals (5.5, point 9), no retry by Rx (5.7, point 13), counters and events (5.11), the driver interface (5.12), arithmetic (section 6, point 6, point 7 but for its sentence on RTT, and point 9) and outcomes (section 7 but for `Aborted`) | decisions and `[OWN]` points | open | none | Q6 for the operating systems, which gates the driver and not the machine; Q25 and Q27 as they say |
@@ -3847,6 +3948,15 @@ planned start on the hop's clock.
   crafted sender for the overlapping starts, and a run in which a file
   server gets IronAFS's one-packet and longer replies.
 
+- **Q29. What the rules for outgoing calls leave open.** Two points have
+  no rule of their own in 5.7, point 16:
+  - the last ACK of a call is sent once. What a server does when it is
+    lost, and whether IronAFS must answer the copies it then sends, is
+    not observed. Settled by a run in which the hop drops that ACK;
+  - the pace of ACKs inside a long reply whose packets do not ask for
+    one. Rule 3 gives one ACK per `rx.ack_delay`, which is slower than the
+    stock client's. Settled by the prototype's reads of row 12a (Q15).
+
 ## 14. Review
 
 - [First version review record](../reviews/2026-11-21-m2a-55-rx.md)
@@ -3854,3 +3964,4 @@ planned start on the hop's clock.
 - [DATA validation and admission review record](../reviews/2026-12-10-55-data-admission.md)
 - [Gate by claim review record](../reviews/2026-12-24-55-gates-by-claim.md)
 - [Second campaign and gates review record](../reviews/2026-12-24-55-rx-facts.md)
+- [Rules for outgoing calls review record](../reviews/2026-12-24-55-rx-outgoing.md)
