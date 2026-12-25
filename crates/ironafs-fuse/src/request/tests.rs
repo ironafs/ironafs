@@ -10,8 +10,9 @@ use super::{
     DecodeError, Forget, FrameError, Header, Malformed, Open, Phase, Read, Release, Request, decode,
 };
 use crate::init::{INIT_EXT, InitFlags, InitRequest, NO_EXPORT_SUPPORT};
+use crate::opcode::NOT_DECODED;
 use crate::reply::{InitReply, ReplyTo};
-use crate::{Errno, Opcode};
+use crate::{Errno, NotDecodedOpcode, errno};
 
 /// The reply token the decoder gives a request of [`request`]'s unique.
 fn to<S>() -> ReplyTo<S> {
@@ -176,7 +177,7 @@ fn read_of_4096_at_8192() {
         decoded(&request(28, &read_body(8192, 4096, 0)), READY),
         Request::Readdir {
             read: expected,
-            reply: to()
+            reply: ReplyTo::new(0, 7, 4096)
         }
     );
     assert_eq!(
@@ -385,13 +386,75 @@ fn init_at_7_23_and_7_46() {
 }
 
 #[test]
+fn each_opcode_not_decoded_is_answered_by_its_cause() {
+    for (number, opcodes) in NOT_DECODED {
+        for &opcode in opcodes {
+            // The body is no opcode's: only the opcode is judged.
+            let bytes = request(opcode, &[1, 2, 3]);
+            let Request::NotDecoded {
+                opcode: found,
+                reply,
+            } = decoded(&bytes, READY)
+            else {
+                panic!("opcode {opcode} was decoded");
+            };
+            assert_eq!(found as u32, opcode);
+            let expected = le(&[
+                &16u32.to_le_bytes(),
+                &(-number).to_le_bytes(),
+                &7u64.to_le_bytes(),
+            ]);
+            let reply = reply.error(errno::for_read_only_mount(found));
+            assert_eq!(reply.as_bytes(), expected, "opcode {opcode}");
+        }
+    }
+}
+
+#[test]
+fn an_opcode_is_decoded_or_listed_as_not_decoded() {
+    // The opcodes whose bodies are decoded,
+    // by E70's numbers. None of them takes this body, and INIT comes twice.
+    let decoded = [
+        1, 2, 3, 5, 14, 15, 17, 18, 25, 26, 27, 28, 29, 34, 36, 38, 42, 52,
+    ];
+    let mut refused = Vec::new();
+    let mut found = Vec::new();
+    // Every number that fits the protocol's table, and far past its end.
+    for number in 0..=u32::from(u16::MAX) {
+        match decode(&request(number, &[1, 2, 3]), READY, 0) {
+            Ok((_, Request::NotDecoded { opcode, .. })) => {
+                assert_eq!(opcode as u32, number);
+                found.push(opcode);
+            }
+            Ok((_, Request::NotifyReply)) => assert_eq!(number, 41),
+            Ok((_, Request::Unknown { opcode, .. })) => {
+                assert_eq!(opcode, number);
+                assert!(matches!(number, 0 | 7 | 19 | 54..), "{number}");
+            }
+            Err(DecodeError::Request(_)) => refused.push(number),
+            other => panic!("opcode {number}: {other:?}"),
+        }
+    }
+    assert_eq!(refused, decoded);
+    assert_eq!(found, NotDecodedOpcode::ALL);
+    let mut expected = NOT_DECODED.map(|(_, opcodes)| opcodes).concat();
+    expected.sort_unstable();
+    let numbers: Vec<u32> = found.iter().map(|&opcode| opcode as u32).collect();
+    assert_eq!(numbers, expected);
+}
+
+#[test]
 fn opcodes_not_decoded_and_unknown() {
     assert_eq!(
         decoded(&request(16, &[1, 2, 3]), READY),
         Request::NotDecoded {
-            opcode: Opcode::Write,
+            opcode: NotDecodedOpcode::Write,
             reply: to()
         }
+    );
+    assert_eq!(
+        decoded(&request(41, &[1, 2, 3]), READY),
+        Request::NotifyReply
     );
     for opcode in [0, 7, 19, 54, 4096, 436_207_616] {
         assert_eq!(
@@ -528,6 +591,11 @@ fn unknown_flag_bits_are_refused() {
         malformed(&request(15, &read_body(0, 1, 1)), READY),
         Malformed::UnknownFlags
     );
+    // A defined bit does not excuse an undefined one beside it.
+    assert_eq!(
+        malformed(&request(28, &read_body(0, 1, 3)), READY),
+        Malformed::UnknownFlags
+    );
     let release = le(&[
         &5u64.to_le_bytes(),
         &0u32.to_le_bytes(),
@@ -567,6 +635,11 @@ fn read_ranges_are_capped() {
         decoded(&request(15, &read_body(max - 1, 1, 0)), READY),
         Request::Read { .. }
     ));
+    let Request::Readdir { read, .. } = decoded(&request(28, &read_body(0, 1_048_576, 0)), READY)
+    else {
+        panic!("a readdir at the cap was not decoded");
+    };
+    assert_eq!(read.size, 1_048_576);
     // A directory offset is the layer's cookie, not a byte offset.
     assert!(matches!(
         decoded(&request(28, &read_body(u64::MAX, 4096, 0)), READY),
@@ -603,6 +676,22 @@ fn errors_reply_as_the_spec_says() {
     assert_eq!(reply(&request(2, &[0; 7]), READY), None);
     assert_eq!(reply(&request(36, &[0; 7]), READY), None);
     assert_eq!(reply(&request(42, &[0; 7]), READY), None);
+    // The error number of every other cause.
+    for error in [
+        Malformed::BeforeInit,
+        Malformed::InitAgain,
+        Malformed::Extensions,
+        Malformed::InitBody,
+        Malformed::InitFlags,
+        Malformed::NameUnterminated,
+        Malformed::UnknownFlags,
+        Malformed::DuplicateUnique,
+        Malformed::InitPending,
+        Malformed::Overloaded,
+    ] {
+        assert_eq!(error.errno(), Errno::EIO, "{error:?}");
+    }
+    assert_eq!(Malformed::AboveMinor.errno(), Errno::EOPNOTSUPP);
 }
 
 #[test]

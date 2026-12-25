@@ -16,7 +16,7 @@ use ironafs_vfs::{ByteRange, Name, NameError, linux};
 use crate::init::{InitDefect, decode_init};
 use crate::reply::{InitReply, ReplyTo, shape};
 use crate::wire::Reader;
-use crate::{Errno, MAX_DATA, Opcode, errno, opcode};
+use crate::{Errno, MAX_DATA, NotDecodedOpcode, Opcode, errno, opcode};
 
 #[cfg(test)]
 mod tests;
@@ -173,7 +173,7 @@ impl ForgetBatch<'_> {
 }
 
 /// A decoded request (fuse-codec.md 2, point 1), with the reply it takes.
-/// The three requests that take no reply carry none (5.6, point 1).
+/// The four requests that take no reply carry none (5.6, point 1).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request<'a> {
     /// INIT: answer with [`InitReply::answer`], which negotiates with the
@@ -249,7 +249,7 @@ pub enum Request<'a> {
     Readdir {
         /// The request.
         read: Read,
-        /// The reply.
+        /// The reply, of at most `read.size` bytes.
         reply: ReplyTo<shape::Readdir>,
     },
     /// RELEASE.
@@ -292,14 +292,18 @@ pub enum Request<'a> {
         /// The interrupted request's `unique`.
         target: u64,
     },
-    /// An opcode of the interface this codec does not decode yet. The
-    /// layer answers [`Errno::EOPNOTSUPP`], never `ENOSYS` (5.4, point 9).
+    /// An opcode of the interface this codec does not decode yet. A
+    /// read-only mount answers [`errno::for_read_only_mount`], never
+    /// `ENOSYS` (5.4, points 9 and 12).
     NotDecoded {
         /// The opcode.
-        opcode: Opcode,
+        opcode: NotDecodedOpcode,
         /// The reply.
         reply: ReplyTo<shape::ErrorOnly>,
     },
+    /// `NOTIFY_REPLY`, whose body is not read. No reply. The header's
+    /// `unique` is the tag of the notification it answers (5.6, point 1).
+    NotifyReply,
     /// An opcode the interface does not define. The layer answers
     /// [`Errno::EOPNOTSUPP`].
     Unknown {
@@ -562,6 +566,10 @@ fn decode_body(
     unique: u64,
     minor: u32,
 ) -> Result<Request<'_>, Malformed> {
+    let not_decoded = |opcode| Request::NotDecoded {
+        opcode,
+        reply: ReplyTo::new(session, unique, 0),
+    };
     Ok(match opcode {
         Opcode::Init => Request::Init {
             reply: InitReply::new(
@@ -625,10 +633,13 @@ fn decode_body(
                 reply: ReplyTo::new(session, unique, read.size),
             }
         }
-        Opcode::Readdir => Request::Readdir {
-            read: decode_read(body)?,
-            reply: ReplyTo::new(session, unique, 0),
-        },
+        Opcode::Readdir => {
+            let read = decode_read(body)?;
+            Request::Readdir {
+                read,
+                reply: ReplyTo::new(session, unique, read.size),
+            }
+        }
         Opcode::Release => Request::Release {
             release: decode_release(body)?,
             reply: ReplyTo::new(session, unique, 0),
@@ -672,42 +683,39 @@ fn decode_body(
                 target: field(reader.u64(), body, 8)?,
             }
         }
-        Opcode::Setattr
-        | Opcode::Symlink
-        | Opcode::Mknod
-        | Opcode::Mkdir
-        | Opcode::Unlink
-        | Opcode::Rmdir
-        | Opcode::Rename
-        | Opcode::Link
-        | Opcode::Write
-        | Opcode::Fsync
-        | Opcode::Setxattr
-        | Opcode::Getxattr
-        | Opcode::Listxattr
-        | Opcode::Removexattr
-        | Opcode::Fsyncdir
-        | Opcode::Getlk
-        | Opcode::Setlk
-        | Opcode::Setlkw
-        | Opcode::Create
-        | Opcode::Bmap
-        | Opcode::Ioctl
-        | Opcode::Poll
-        | Opcode::NotifyReply
-        | Opcode::Fallocate
-        | Opcode::Readdirplus
-        | Opcode::Rename2
-        | Opcode::Lseek
-        | Opcode::CopyFileRange
-        | Opcode::Setupmapping
-        | Opcode::Removemapping
-        | Opcode::Syncfs
-        | Opcode::Tmpfile
-        | Opcode::CopyFileRange64 => Request::NotDecoded {
-            opcode,
-            reply: ReplyTo::new(session, unique, 0),
-        },
+        Opcode::Setattr => not_decoded(NotDecodedOpcode::Setattr),
+        Opcode::Symlink => not_decoded(NotDecodedOpcode::Symlink),
+        Opcode::Mknod => not_decoded(NotDecodedOpcode::Mknod),
+        Opcode::Mkdir => not_decoded(NotDecodedOpcode::Mkdir),
+        Opcode::Unlink => not_decoded(NotDecodedOpcode::Unlink),
+        Opcode::Rmdir => not_decoded(NotDecodedOpcode::Rmdir),
+        Opcode::Rename => not_decoded(NotDecodedOpcode::Rename),
+        Opcode::Link => not_decoded(NotDecodedOpcode::Link),
+        Opcode::Write => not_decoded(NotDecodedOpcode::Write),
+        Opcode::Fsync => not_decoded(NotDecodedOpcode::Fsync),
+        Opcode::Setxattr => not_decoded(NotDecodedOpcode::Setxattr),
+        Opcode::Getxattr => not_decoded(NotDecodedOpcode::Getxattr),
+        Opcode::Listxattr => not_decoded(NotDecodedOpcode::Listxattr),
+        Opcode::Removexattr => not_decoded(NotDecodedOpcode::Removexattr),
+        Opcode::Fsyncdir => not_decoded(NotDecodedOpcode::Fsyncdir),
+        Opcode::Getlk => not_decoded(NotDecodedOpcode::Getlk),
+        Opcode::Setlk => not_decoded(NotDecodedOpcode::Setlk),
+        Opcode::Setlkw => not_decoded(NotDecodedOpcode::Setlkw),
+        Opcode::Create => not_decoded(NotDecodedOpcode::Create),
+        Opcode::Bmap => not_decoded(NotDecodedOpcode::Bmap),
+        Opcode::Ioctl => not_decoded(NotDecodedOpcode::Ioctl),
+        Opcode::Poll => not_decoded(NotDecodedOpcode::Poll),
+        Opcode::NotifyReply => Request::NotifyReply,
+        Opcode::Fallocate => not_decoded(NotDecodedOpcode::Fallocate),
+        Opcode::Readdirplus => not_decoded(NotDecodedOpcode::Readdirplus),
+        Opcode::Rename2 => not_decoded(NotDecodedOpcode::Rename2),
+        Opcode::Lseek => not_decoded(NotDecodedOpcode::Lseek),
+        Opcode::CopyFileRange => not_decoded(NotDecodedOpcode::CopyFileRange),
+        Opcode::Setupmapping => not_decoded(NotDecodedOpcode::Setupmapping),
+        Opcode::Removemapping => not_decoded(NotDecodedOpcode::Removemapping),
+        Opcode::Syncfs => not_decoded(NotDecodedOpcode::Syncfs),
+        Opcode::Tmpfile => not_decoded(NotDecodedOpcode::Tmpfile),
+        Opcode::CopyFileRange64 => not_decoded(NotDecodedOpcode::CopyFileRange64),
     })
 }
 
