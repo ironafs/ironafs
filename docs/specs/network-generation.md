@@ -187,8 +187,10 @@ Not covered, and where it is:
    thread hands the monitor its event: the driver's workers, the thread
    that reports a resume, or the one that drops the handle (5.8,
    point 3). They must not block on the network or on a lock the
-   source's readers hold `[OWN]`. A hook may drop the handle, on any of
-   these threads: that thread holds the lock, so the drop only asks the
+   source's readers hold `[OWN]`. A hook may drop the handle, which it
+   can do only on a worker's thread: a resume borrows the handle and a
+   drop holds it exclusively, so no hook that either of them tells has it
+   to drop. That thread holds the lock, so the drop only asks the
    source to stop. The stop happens once the move being told has
    reached every consumer: that move is not published, and no further
    record is applied (5.8, point 3).
@@ -262,7 +264,11 @@ sizes are from the kernel's user-space headers `<linux/netlink.h>`,
    no snapshot completed between them, stop the source (5.2, point 4)
    `[OWN]`, so a kernel that keeps refusing cannot keep the thread
    spinning. A failed snapshot is a failure of its socket or of the
-   kernel's answer (section 7). A dirty snapshot (5.7, point 3) is not
+   kernel's answer; section 7 says of each loss whether it is counted as
+   one. A snapshot whose dump the kernel marked interrupted
+   (`NLM_F_DUMP_INTR`) is not one: the host changed while it was listed,
+   and the next try waits a horizon (5.8, point 4, step 9). A dirty
+   snapshot (5.7, point 3) is not
    one: the host's own changes, however many, never stop the source; a
    dirty snapshot is taken again only once its barrier has come back, so
    churn costs one snapshot per round trip.
@@ -323,7 +329,12 @@ any byte it covers is read, and every sum uses checked arithmetic.
    back it is taken again; that is not a failed snapshot (5.5, point 4)
    and moves nothing, since each change that made it dirty moved the
    generation itself. Route, rule and nexthop notifications leave it: the
-   tables hold neither.
+   tables hold neither. A link or address notification read after the
+   snapshot began and before its first dump is asked for marks it too,
+   though that dump may well show the change. This is a deliberate trade
+   `[OWN]`: it costs one more round trip, during which nothing is
+   readable, so it fails closed, and it needs no second rule for when a
+   snapshot can become dirty.
 4. **Completion.** When the address dump's `NLMSG_DONE` arrives, the
    driver sends a **barrier** on the notify socket: `NLMSG_NOOP` with
    `NLM_F_REQUEST | NLM_F_ACK` and a sequence of its own, which the kernel
@@ -397,7 +408,9 @@ any byte it covers is read, and every sum uses checked arithmetic.
 Status: built, with the two durations of point 8 still provisional. This
 subsection is the design of the monitor's driver under ADR 0005, sheet
 23, as amended on 2026-11-22 (row 23: the bounded wait, the wake
-descriptor and non-blocking sends and receives). Where a point applies
+descriptor and non-blocking sends and receives). One call here is not in
+that sheet: the wait on a wake alone (point 4, step 9), which row 23 must
+be amended to allow, with point 9's amendment. Where a point applies
 sheet 23, it quotes the text it applies. Point 12 lists where the code
 fills a gap in these points or differs from them.
 
@@ -523,8 +536,12 @@ fills a gap in these points or differs from them.
      thing each lock hold checks, so nothing is applied after it.
    - **The handle's drop is keyed to the lock, not to the thread.** A
      drop on a thread whose mark names this handle's own state (point 1)
-     is a hook's: a worker's, the resume input's, or a drop's
-     own stop, whichever thread told it. That drop only records a
+     is made inside a hold of that state's lock. Through the handle only
+     a hook told on a worker's thread can make one: a resume borrows the
+     handle and the handle's own drop holds it exclusively, so a hook
+     either of them tells cannot drop it too. The rule does not rest on
+     that: a drop inside a hold on any other thread takes the same path
+     (test 21). That drop only records a
      **deferred request** and joins nothing; it cannot take the lock
      its own thread holds, and its thread cannot join workers that need
      that lock. A drop on a thread that does not hold the lock takes it,
@@ -615,8 +632,13 @@ fills a gap in these points or differs from them.
         with a valid sample, register it (point 6, item 2) and commit
         it to dispatch (point 6, item 3). Read the deadlines of its live
         attempts. Release.
-   3. If its socket must be made again: make it with the lock released,
-      then take the lock, install it under a new instance number with a
+   3. If its socket must be made again: make it with the lock released.
+      **If it cannot be made,** take the lock: a notify socket that
+      cannot be made stops the source, since no change can be followed
+      without it, and its worker ends; a request socket that cannot be
+      made counts as one failed snapshot and, unless that stopped the
+      source, its worker goes to step 9. Otherwise
+      take the lock, install it under a new instance number with a
       fresh sequence counter unless the source stopped meanwhile, and,
       for the notify socket, tell the monitor it is subscribed (5.7,
       points 1 and 6); release, signal the other worker if the change
@@ -626,7 +648,14 @@ fills a gap in these points or differs from them.
       socket the monitor asks for nothing until it is subscribed (5.7,
       point 1); on the request socket step 2's order is the gate.
    4. Send each attempt committed in step 2, without the lock, on the
-      socket instance it was registered on (point 6, item 3).
+      socket instance it was registered on (point 6, item 3). If the
+      send fails ("interrupted" is not a failure), its attempt ends in a
+      hold of its own (point 6, item 7), and the next try does not follow
+      at once, or eight failures in one instant, for want of buffer
+      space, would stop the source. The request worker, whose socket must
+      be made again, goes to step 9. The notify worker, whose socket
+      stays, skips step 5 and goes to step 6 with the horizon as its
+      timeout, so it still reads notifications.
    5. Take a fresh sample, without the lock, and check it against the
       deadlines and latches copied in step 2: if the sample failed, a
       deadline has passed, or the awake doubt count is above a latch,
@@ -667,13 +696,26 @@ fills a gap in these points or differs from them.
       turn again. With flags pending, the first receive's outcome,
       whatever it is ("interrupted" included), resolves them in its own
       hold (point 7), so no flag outlives the turn that recorded it and
-      no retry loop follows it.
+      no retry loop follows it. If what was received ended a dump as
+      interrupted (`NLM_F_DUMP_INTR`), go to step 9 in place of starting
+      the turn again.
       `RECEIVE_BATCH` is a named constant of `ironafs-net`, 16
       datagrams `[OWN]`: large enough that one turn drains an ordinary
       burst, small enough that a notify socket that never empties still
       returns to step 1 every 16 datagrams, where a newly wanted barrier
       is registered and sent and due attempts are ended. So a stream of
       notifications cannot hold off a barrier or a retry.
+
+   9. **Wait on the wake alone,** on no socket, with the horizon as the
+      timeout; then start the turn again, whatever the wait returned. Only
+      the request worker comes here, from steps 3, 4 and 8, with its
+      socket to be made again and the generation unavailable. The old
+      socket has nothing more to say: the rest of an unfinished dump, or
+      an error or a hangup it keeps reporting, would end a wait on it at
+      once, and the tries would again follow each other in one instant.
+      A signal ends this wait early, as it ends every other, and each
+      signal follows a change of what this worker must act on. If the
+      wait itself fails, point 7 says what that counts.
 
    **Every change another worker must see is followed by its signal.**
    A lock hold that changes what the other worker must act on (the
@@ -697,7 +739,8 @@ fills a gap in these points or differs from them.
    second ...)"). The timeout passed to the wait is the time left, on
    the awake clock, from the sample of step 5 to the earliest deadline
    among the worker's own live attempts, capped at
-   `ROUTE_WAIT_HORIZON`; with no attempt live, it is the horizon. With
+   `ROUTE_WAIT_HORIZON`; with no attempt live, it is the horizon, and so
+   it is in step 9. With
    a failed sample, step 5 ends the live attempts and the wait takes the
    horizon, turn after turn, while samples fail (sheet 23: "Meanwhile
    each wait takes `ROUTE_WAIT_HORIZON` as its timeout, the bounded
@@ -775,7 +818,9 @@ fills a gap in these points or differs from them.
       applied to the fresh tables and the attempt stays live. Its
       terminal answer is its `NLMSG_DONE` with a status of 0 or more,
       which ends it as completed (and asks for the next dump or the
-      barrier, 5.7, points 2 and 4). An `NLMSG_ERROR` of its sequence, a
+      barrier, 5.7, points 2 and 4). A record of its sequence with
+      `NLM_F_DUMP_INTR` ends it as interrupted. An `NLMSG_ERROR` of its
+      sequence, a
       negative status, and every other check of section 7's dump row end
       it as failed, with that row's cause.
    6. **The barrier's answer.** The datagram is checked whole first
@@ -793,7 +838,8 @@ fills a gap in these points or differs from them.
    7. **The terminal transition.** An attempt ends only through one
       function, under the lock, given the attempt's id and an outcome:
       completed, failed (a refusal or a bad answer, with its cause),
-      send failed, receive failed, expired, or abandoned. It acts
+      send failed, receive failed, expired, interrupted, or abandoned.
+      It acts
       only if that id is live: it removes the attempt and tells the
       monitor; every later call with that id finds it gone and does
       nothing. So a send failure, an expiry and an answer racing for one
@@ -803,9 +849,11 @@ fills a gap in these points or differs from them.
       send failure is charged to the attempt whose id it carries").
       Failed, send failed ("would block", a short send and any other
       error), receive failed and expired each count once as a failed
-      snapshot (5.5, point 4, and section 7). Abandoned, the end of an
+      snapshot (5.5, point 4, and section 7). Interrupted is not counted
+      (section 7's row for it). Abandoned, the end of an
       attempt whose snapshot a loss restarted (5.7, point 6), is not
-      counted: the loss is.
+      counted; whether the loss that abandoned it is counted, section 7's
+      row for that loss says.
    8. **After an attempt ends.** A dump attempt that did not complete
       marks the request socket to be made again before the next dump
       (5.7, point 7; point 4, step 2's order makes it so), so a reply to it can
@@ -825,7 +873,8 @@ fills a gap in these points or differs from them.
        attempts touch it. A counter that has issued `u32::MAX` issues
        nothing more: its socket must be made again before the next
        attempt (the request socket at no cost; the notify socket as a
-       loss, failed receive, section 7). So a sequence is issued at most
+       loss with the cause of a failed receive, but not counted, since
+       nothing failed). So a sequence is issued at most
        once per instance, whatever the other worker or an abandoned
        snapshot takes, and a reply to an ended attempt can never match a
        live one on the same instance (sheet 23: "A retired attempt's
@@ -859,6 +908,13 @@ fills a gap in these points or differs from them.
      wait that fails
      every time stops the source after 8 with no snapshot completed
      between them (5.5, point 4) instead of renewing without end.
+     A failed wait on the wake alone (point 4, step 9) finds the
+     generation already unavailable and the socket already to be made
+     again. After a failed send or a socket that could not be made, that
+     failure was counted, and the failed wait adds nothing. After an
+     interrupted dump nothing was, so there it is told and counted as any
+     failed wait; otherwise a wake that ends each such wait at once would
+     have the source ask without end.
    - **Error and hangup.** The worker applies sheet 23's rule as written:
      "A wait that reports `POLLERR` or `POLLHUP` on the route socket is
      followed by a receive. `POLLERR` is explained only by an error
@@ -880,7 +936,7 @@ fills a gap in these points or differs from them.
 
      | Socket | Overflow path | Failed-receive path |
      |---|---|---|
-     | notify | a loss, overflow (section 7) | a loss, failed (section 7) |
+     | notify | a loss, overflow (section 7), not counted | a loss, failed (section 7), counted |
      | request, a dump attempt live | that attempt ends as failed, overflow (counted, section 7's dump row) | that attempt ends as receive failed (counted, section 7's request-socket row) |
      | request, no dump attempt live | the request socket's loss, not counted | the request socket's loss, not counted |
 
@@ -942,19 +998,22 @@ fills a gap in these points or differs from them.
    constant" to "a measurement on a kernel before 5.3 settles the open
    question", not applied here:
 
-   > The group set is a constant of eight groups, each joined by its
-   > mask bit `1 << (group - 1)` in `nl_groups` (netlink(7)): links
-   > (`RTNLGRP_LINK`), the addresses, routes and policy rules of IPv4
-   > (`RTNLGRP_IPV4_IFADDR`, `RTNLGRP_IPV4_ROUTE`,
-   > `RTNLGRP_IPV4_RULE`) and of IPv6 (`RTNLGRP_IPV6_IFADDR`,
-   > `RTNLGRP_IPV6_ROUTE`, `RTNLGRP_IPV6_RULE`), and nexthop objects
-   > (`RTNLGRP_NEXTHOP`, group 32, mask bit `1 << 31`), for the reason
-   > the network-change monitor's specification gives (its 5.1, point
-   > 3: a change to a nexthop object changes where the routes using it
-   > lead, and the kernel's reporting of those routes can be turned
-   > off). Point 5.6's check proves each group number against the
-   > build's `<linux/rtnetlink.h>`, which must be from Linux 5.3 or
-   > later or carry the nexthop group's backport. Whether a bind that
+   > The group set is a constant mask of eight groups, joined through
+   > `nl_groups` (netlink(7)). Six have a mask in `<linux/rtnetlink.h>`:
+   > links (`RTMGRP_LINK`), the addresses, routes and policy rules of
+   > IPv4 (`RTMGRP_IPV4_IFADDR`, `RTMGRP_IPV4_ROUTE`,
+   > `RTMGRP_IPV4_RULE`), and the addresses and routes of IPv6
+   > (`RTMGRP_IPV6_IFADDR`, `RTMGRP_IPV6_ROUTE`). Two have only a group
+   > number there, and are joined by the mask bit `1 << (group - 1)`:
+   > the policy rules of IPv6 (`RTNLGRP_IPV6_RULE`) and nexthop objects
+   > (`RTNLGRP_NEXTHOP`, group 32, mask bit `1 << 31`), the last for the
+   > reason the network-change monitor's specification gives (its 5.1,
+   > point 3: a change to a nexthop object changes where the routes
+   > using it lead, and the kernel's reporting of those routes can be
+   > turned off). Together they are `0x8004_05d1`. Point 5.6's check
+   > proves each mask and each group number against the build's
+   > `<linux/rtnetlink.h>`, which must be from Linux 5.3 or later or
+   > carry the nexthop group's backport. Whether a bind that
    > names the nexthop bit succeeds on a running kernel before 5.3 is
    > UNVERIFIED; if it fails, the monitor does not start, and no
    > network generation is readable on that kernel. Revisit this row if
@@ -1072,10 +1131,11 @@ fills a gap in these points or differs from them.
     20. A notify socket that never empties while a barrier becomes
         wanted: the barrier is registered and sent within one
         `RECEIVE_BATCH`, and a due attempt is ended within one batch.
-    21. The handle dropped by a hook during a resume, on the resume
-        input's thread: the drop records the request and returns; the
-        resume input's hold applies it; nothing deadlocks, and nothing
-        is joined.
+    21. What the handle owns, dropped inside a resume's hold of the
+        lock, which the test drives itself, since through the handle no
+        hook of a resume can drop it (point 3): the drop records the
+        request and returns; that hold applies it; nothing deadlocks, and
+        nothing is joined.
     22. A failed dump followed by the request socket's renewal: exactly
         one failure is counted, nothing is registered on the old
         instance, and the retry is sent on the new one.
@@ -1150,6 +1210,18 @@ fills a gap in these points or differs from them.
         whether its acknowledgement came before or after the
         resolution). `POLLERR | POLLHUP` with an `ENOBUFS` receive, on
         each socket: the failed-receive path, not the overflow one.
+    35. More dumps marked interrupted in a row than the failures that
+        stop the source: each is a loss told at once and not counted;
+        each is followed by one wait on the wake alone, for the horizon,
+        and only then by a fresh socket and the next dump. If each of
+        those waits fails, the eighth stops the source.
+    36. A request socket that cannot be made, and a request that cannot
+        be sent, with the old socket holding more datagrams than a
+        batch, reporting an error or a hangup, or failing every wait on
+        it: one failure and one wait on the wake alone a turn, and the
+        old socket is neither waited on nor read. If the waits on the
+        wake fail too, the eighth failure stops the source, not the
+        fourth.
     The Linux tests of section 10, point 4, stay, and gain: the
     handle's drop on an idle host returns. The rebuild also moves the
     burst in `ironafs-os`'s kernel test
@@ -1161,20 +1233,6 @@ fills a gap in these points or differs from them.
 
 12. **As built** `[OWN]`: what the points above leave open, and where
     the code or its tests differ from them.
-    - **A failed send, or a request socket that cannot be made, waits
-      before the next try.** The worker goes on to its wait, for the
-      horizon, and any signal ends that wait. Without it, eight failures
-      in one instant (no buffer space, no descriptor left) would stop the
-      source. A request socket that cannot be made counts as one failed
-      snapshot; a notify socket that cannot be made again stops the
-      source (section 7).
-    - **What the old request socket still holds is received and dropped
-      before that wait,** up to 1,024 datagrams, when a new one could not
-      be made: the rest of an unfinished dump would otherwise end each
-      wait at once, and the eight tries would again fall in one instant.
-      It answers no live attempt, and the generation is unavailable until
-      a dump on a fresh socket completes. An error or a hangup that the
-      old socket keeps reporting still ends each wait at once.
     - **An interrupted send whose attempt has ended meanwhile waits for
       nothing:** the worker goes on as after step 5's hold.
     - **An unwind in `spawn` before "start" halts the source** in place
@@ -1183,15 +1241,12 @@ fills a gap in these points or differs from them.
       guard.
     - **A socket marked to be made again is not received on** once an
       expiry in step 7 marks it, unless a flag is pending, which its
-      receive must resolve; only the dropping above reads it.
+      receive must resolve.
     - **A replaced socket is closed after the lock is released,** as
       every other call on a descriptor is made without it.
     - **The check that a wake's owner side is not `Send`** (test 18) is a
       unit test that does not compile if it becomes `Send`, in place of a
       compile-fail doc-test, which could not name a private type.
-    - **Test 21** drives the resume input's lock hold itself: through the
-      public handle a resume borrows the handle, so no hook of that
-      resume can drop it.
 
 ## 6. Arithmetic
 
@@ -1209,24 +1264,32 @@ fills a gap in these points or differs from them.
 
 ## 7. Errors and failure
 
+"Counted" is as a failed snapshot, towards the 8 in a row that stop the
+source (5.5, point 4).
+
 | Event | Effect |
 |---|---|
-| notify socket overflow (`ENOBUFS`) | move (overflow); fresh snapshot |
-| truncated notification | move (truncated); fresh snapshot |
-| malformed notification, or `NLMSG_OVERRUN` | move (malformed); fresh snapshot |
+| notify socket overflow (`ENOBUFS`) | move (overflow); fresh snapshot; not counted |
+| truncated notification | move (truncated); fresh snapshot; not counted |
+| malformed notification, or `NLMSG_OVERRUN` | move (malformed); fresh snapshot; not counted |
 | after any of the three rows above | the notify socket is made again, joined, before the snapshot |
 | a datagram from a sender other than the kernel | ignored: the site does not return it, and it moves nothing (a local process could otherwise force moves) |
-| any other failed receive on the notify socket | move (failed); the notify socket is made again (joined before use), then a fresh snapshot; if it cannot be made, stopped |
+| any other failed receive on the notify socket | move (failed); the notify socket is made again (joined before use), then a fresh snapshot; counted, once, whether or not a barrier was live |
+| a notify socket that cannot be made again | stopped (5.8, point 4, step 3) |
+| a request socket that cannot be made again | move (failed); fresh snapshot; counted; the next try follows a wait of at most a horizon on the wake alone (5.8, point 4, step 9) |
 | a link or address notification while a snapshot runs | the snapshot is dirty: taken again when its barrier comes back, never published; not a failed snapshot, and no move beyond the change's own |
-| dump truncated, malformed, interrupted (`NLM_F_DUMP_INTR`), answered with `NLMSG_ERROR` of its sequence or `NLMSG_DONE` of a negative status, holding `NLMSG_OVERRUN` of any sequence, or holding anything of its sequence after its terminator | move (the cause); the snapshot restarts; 8 in a row: stopped. A dump datagram is checked whole before any of it is applied, so `NLMSG_DONE` never completes a snapshot ahead of bad bytes, and nothing after the link dump's terminator is applied to the address dump, whose request is not yet sent |
+| dump interrupted (`NLM_F_DUMP_INTR` on a record of its sequence) | move (interrupted); the request socket is made again after a wait of at most a horizon on the wake alone (5.8, point 4, step 9), then a fresh snapshot; not counted, since the host's own changes cause it and that wait bounds the tries |
+| dump truncated, malformed, answered with `NLMSG_ERROR` of its sequence or `NLMSG_DONE` of a negative status, holding `NLMSG_OVERRUN` of any sequence, or holding anything of its sequence after its terminator | move (the cause); the snapshot restarts; 8 in a row: stopped. A dump datagram is checked whole before any of it is applied, so `NLMSG_DONE` never completes a snapshot ahead of bad bytes, and nothing after the link dump's terminator is applied to the address dump, whose request is not yet sent |
 | the barrier answered, in one datagram, with an `NLMSG_ERROR` other than error 0 echoing `NLMSG_NOOP`, or with any other or further record of the barrier's sequence, whatever its type and the order (5.8, point 6, item 6); a datagram with no record of that sequence takes the notification path | move (refused), after the datagram's records are applied; the snapshot restarts; counted as a failed snapshot |
-| request socket send or receive failure, with a dump outstanding | as a failed dump |
+| request socket receive failure, with a dump outstanding | as a failed dump: counted |
+| a dump that cannot be sent | as a failed dump: counted; the next try follows a wait of at most a horizon on the wake alone (5.8, point 4, steps 4 and 9) |
+| a barrier that cannot be sent | move (failed); the snapshot restarts, on the same notify socket, after a wait of at most a horizon on that socket and its wake (5.8, point 4, step 4); counted |
 | request socket receive failure, with none outstanding | move (the cause), not counted; the socket is made again, then a fresh snapshot (5.8, point 7) |
-| a dump or a barrier not answered within its deadline, or a clock that fails meanwhile | as a failed dump (5.8, point 6) |
-| a failed wait | move (failed); that socket is made again, then a fresh snapshot; counted as a failed snapshot once (5.8, point 7) |
-| `POLLERR` or `POLLHUP` that the next receive does not explain | as a failed receive on that socket (5.8, point 7) |
+| a dump or a barrier not answered within its deadline, or a clock that fails meanwhile | as a failed dump: counted (5.8, point 6) |
+| a failed wait | move (failed); that socket is made again, then a fresh snapshot; counted, once (5.8, point 7, which also says when a failed wait on the wake alone adds nothing) |
+| `POLLERR` or `POLLHUP` that the next receive does not explain | as a failed receive on that socket, and counted as one: on the notify socket always, on the request socket with a dump outstanding (5.8, point 7) |
 | a wake that cannot be signalled or cleared | stopped (5.8, point 3) |
-| resume | move (resumed); fresh snapshot |
+| resume | move (resumed); fresh snapshot; not counted |
 | counter exhausted, the handle dropped, or a worker ended | stopped: reads fail, every hook told |
 | the handle dropped by a hook | stopped once that move is told to every consumer, before it is published or another record is applied; both workers end |
 | a hook panicked | halted: reads fail, no hook called again |
