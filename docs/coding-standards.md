@@ -19,6 +19,28 @@ number and is marked retired; new rules are appended.
    `dbg!`. Tests may use `unwrap`, `expect`, `panic!` and indexing
    (`clippy.toml`).
 
+   Repository automation (`xtask`) trusts an input only if whoever can
+   change it already controls the program or its machine:
+   - the source files of the checkout that the running program was built
+     from;
+   - what the person who runs it types;
+   - what a local tool reports about itself, the machine or those source
+     files, and nothing else.
+
+   All its other input is untrusted:
+   - any other commit, branch or checkout, this repository's own included;
+   - every value that CI takes from its event, such as a pull request's
+     description or a commit id;
+   - a file that an earlier run left behind;
+   - anything downloaded, and any report that can repeat a field of it.
+     `cargo metadata` repeats fields from registry packages' own
+     manifests (#271).
+
+   A pin, a signature or a lock file fixes which bytes arrive. It does not
+   make them trusted. A reader is judged by every input that can reach it
+   outside tests and self-tests, not only by what today's checkout holds.
+   One untrusted input makes the reader's input untrusted.
+
 2. **Arithmetic on untrusted values is checked.** Validating offsets, lengths
    and counts from the wire, building ranges and sizing allocations use
    checked arithmetic and fallible conversions (`checked_*`, `try_from`), and
@@ -73,11 +95,17 @@ number and is marked retired; new rules are appended.
    The limits of the crates used for this are written down where they are
    used.
 
-9. **Wire and on-disk formats** follow the `wire-format` skill: caps before
-   allocation, an encoder that refuses what the decoder rejects, checksums
-   over the bytes received, and for every format a spec, a fuzz target, golden
-   vectors, and round-trip tests where an encoder exists (independent fixtures
-   and invariant checks otherwise).
+9. **Wire and on-disk formats** follow the `wire-format` skill. It requires
+   caps before allocation, an encoder that refuses what the decoder rejects,
+   and checksums over the bytes received, where the format carries one.
+   Each format needs a spec, a fuzz target and golden vectors. Test round
+   trips where an encoder exists. Otherwise use independent fixtures and
+   check invariants.
+
+   A format that, among this repository's programs, only repository
+   automation reads needs no golden vectors. It needs a spec only if a
+   later version must read what an earlier one wrote. Rule 15 says when it
+   needs a fuzz target. The rest of this rule holds for it.
 
 10. **Structure follows ownership, not size.**
     - A module holds one subject. An item belongs to the subject whose
@@ -210,7 +238,31 @@ number and is marked retired; new rules are appended.
       only). Round
       trips are tested where an encoder exists (the `wire-format` skill).
       Read-only parsers are tested against independent fixtures and their own
-      invariants.
+      invariants. In repository automation:
+      - A parser, decoder or validator of untrusted input (rule 1) gets
+        property tests, accepted and rejected fixtures, and a fuzz target.
+        The target's seeds are built from those fixtures, within the
+        length that the [test strategy](specs/testing.md)'s D9 allows,
+        and include the seeds that D9 asks for.
+      - A new or changed reader of untrusted input limits the bytes it
+        reads before it parses them (rule 3). An older reader without a
+        limit, such as that of `cargo metadata`, owes one when it next
+        changes.
+      - `fuzz/decoders.tsv` cannot register a `decoder` row for `xtask` yet
+        (#268). The crate is classified as `tooling` and its readers are
+        crate-private. A decoder row needs a `decoders` crate and a
+        `pub fn` anchor.
+      - For a reader with no input cap or a very large one, the target
+        also waits for an input-length bound that D9 allows. #288 owes
+        the bound and decides which caps are too large.
+        While a target waits for registration or a bound, the pull request
+        that adds or changes the reader names the open issue that owes
+        the target. #271 owes the one for `cargo metadata`, whose byte
+        cap waits for #545.
+      - One whose input is all trusted needs no fuzz target. It gets
+        property tests or accepted and rejected fixtures; for an on-disk
+        format, rule 9 says which tests it needs. A new or changed one says
+        in its doc comment why rule 1 trusts each input.
     - **Deterministic, always.**
       - No real time or sleeps: use the clock seam (rule 7).
       - Random inputs come from a seed that is printed on failure.
