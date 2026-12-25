@@ -26,7 +26,7 @@
 //! What it does not model:
 //! - time: the core has no clock, so an event a binding neither
 //!   acknowledges nor reports stays open for ever, where the contract
-//!   closes it at its deadline and offers it again (contract
+//!   treats it as a failed purge once its deadline passes (contract
 //!   specification, 5.10, point 8);
 //! - per-user bindings and their owner check (5.3, point 6): every
 //!   binding is shared, so every uid is accepted;

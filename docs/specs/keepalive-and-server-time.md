@@ -703,14 +703,11 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      `ka_from` (point 5);
    - **what the call records when it is sent:** the K values
      callbacks.md, 5.6, point 3, records for a keepalive (K's suspect
-     epoch, both sockets' pause counters as a pair, the resume
+     epoch, the pause generation, which covers both sockets, the resume
      generation), the network generation (C23, point 2), and K's
      `lowerings`, read and recorded in one K step before the call is
      handed to the transport (point 10). It sets K's
-     `recorded_since_advance` (callbacks.md, 5.6, point 3). If nothing
-     can be recorded, as while either pause counter is odd
-     (vfs-contract.md, 5.9, point 3), the attempt sends nothing and the
-     keepalive is due again `ka.min_gap` after it (point 5).
+     `recorded_since_advance` (callbacks.md, 5.6, point 3).
 5. **When a keepalive is due** `[ADR 0004 C32.4: Working; OWN for the
    values]`:
    - **steady state:** while K is active, a keepalive is due a gap after
@@ -745,8 +742,8 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    outcome, after a `Completed` one whose `first_sent` is none (its
    hand-off sample failed: condition 7 fails, and the reply is dropped
    as stale, point 6), and after any attempt that sends nothing (no
-   identity slot, a paused socket, a failed deadline build), no send
-   stamp exists (#71's `RpcError` carries none), and `ka_from` is the arrival the
+   identity slot, a failed deadline build), no send stamp exists (#71's
+   `RpcError` carries none), and `ka_from` is the arrival the
    housekeeping step that handles the outcome or the attempt records, as any ingress records its request's arrival; that
    step runs after the call ended, so after any packet of it was sent,
    and the gap from it is never shorter than the gap from the true send.
@@ -773,8 +770,8 @@ point 7). Then, in order; the first failure decides `[OWN]`:
       created belongs to another K, and raises nothing for this one
       ([rx.md](rx.md), 5.12, point 7; callbacks.md, 5.6, point 2);
    4. the fence check (callbacks.md, 5.6, point 2) finds K's three
-      shared fence values (suspect epoch, pair of pause counters
-      and resume generation) unchanged since the
+      shared fence values, the suspect epoch, the pause generation
+      and the resume generation, unchanged since the
       keepalive recorded them (a keepalive names no object or volume, so
       no per-object, per-volume or per-context value of the fence tuple
       is part of its check) (callbacks.md, 5.6, points 3 and 11): no
@@ -846,9 +843,11 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      a lowering: `trust` becomes none and
      `lowerings` rises `[OWN]`, so a lapse, which may hide a dropped
      break, needs every entry revalidated as any other lowering does.
-     The first K step that sees the end records it. Check first at
-     every keepalive send and outcome. Serves follow callbacks.md,
-     5.6, points 4 and 11.
+     The end is applied at the first check that sees it, and every serve
+     of an entry of K, every keepalive send to K and every handling of a
+     keepalive's outcome checks it first, so no keepalive records a count
+     that a lapse already passed, and nothing is served under a trust
+     that has ended.
    - **Every lowering** callbacks.md, 5.6, point 11, makes also raises
      `lowerings`, by one, before any event is queued (C16, point 1).
    callbacks.md carries this condition: it records `lowerings` with
@@ -911,26 +910,34 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    and lowers no trust), and the end of the trust the last
    raise set, E after its receipt (point 7). When keepalives go out on
    schedule, the first is at most `ka.interval` plus `ka.deadline` after
-   the loss; when one is not sent (no identity slot, a paused socket, a
-   failed clock sample or deadline build, section 6, point 1), the second applies,
+   the loss; when one is not sent (no identity slot, a failed clock
+   sample or deadline build, section 6, point 1), the second applies,
    at most E after the last receipt. So the bound is at most the larger
    of `ka.interval` + `ka.deadline` and E: 120 seconds with this
    version's values. If A14 fails, this bound does not hold;
    callbacks.md, 5.8, point 3, says what then changes.
-10. **The K step, and order** `[OWN]`. Each access to the original
-    record of `trust` and `lowerings` is one **K step**. It runs under K's record
+10. **The K step, and order** `[OWN]`. Every read or change of K's
+    `trust` and `lowerings` is one **K step**: it runs under K's record
     lock, the server level of C39, point 4's lock order, held for that
     step only, with no RPC wait, disk write or kernel notification
-    under it (C39, point 4). K steps include lowerings (callbacks.md,
-    5.6, point 11), raises and recording a call's fence values and
-    `lowerings` at send (callbacks.md, 5.6, point 3). Take the fence
-    lock inside K's. Publish before releasing either (callbacks.md,
-    5.6, point 11). Use the single sample of vfs-contract.md, 5.9,
-    point 3 for the end, the fence and condition 7 of point 6.
-    A keepalive records its values in a K step at send (point 4).
-    On its outcome one K step applies any end due (point 7), checks
-    conditions 3 to 7 and decides the raise. A lowering is a K step
-    of its own. It is wholly before the raise's step, where condition 6 sees it, or
+    under it (C39, point 4). The K steps are: every lowering of
+    callbacks.md, 5.6, point 11, including point 7's ends; every raise;
+    a call's recording when it is sent, of its fence values and of
+    `lowerings` (point 4; callbacks.md, 5.6, point 3); and a serve's
+    decision, of any end that is due, the fence check and the branch
+    from `trust`, `hold` and `lowerings` (callbacks.md, 5.6, points 4
+    and 5). A K step that records or checks a fence tuple takes the
+    fence table's lock inside K's, last, as that lock's leaf rule says
+    (callbacks.md, 5.6, point 2). A K step is
+    the same kind of single step as the callback service's tick
+    (callbacks.md, 5.6, point 14). The fence check's clock comparison
+    and the fresh sample of condition 7 are reads, not waits, and run
+    inside the raise's K step; a clock sample through the clock seam is
+    not a lock of C39, point 4's order (callbacks.md, 5.6, point 2). So for one keepalive the order is: sent
+    (point 4, its values read in a K step); its outcome; then one K step
+    that applies any end that is due (point 7), checks conditions 3 to
+    7, and raises or does not. A lowering is a K step of its own, so it
+    is wholly before the raise's step, where condition 6 sees it, or
     wholly after it, where it lowers the raised trust: no interleaving
     lets a raise survive a lowering recorded before it. Conditions 1 and
     2 are properties of the outcome, known before the step.
@@ -1325,9 +1332,7 @@ bounded revalidation.
   bounded until revalidated.
 - **KA7 Fence moved in flight.** A keepalive is sent; a reset from the
   server (callbacks.md, row R1) advances K; the reply arrives. No raise.
-  The same with a pause and resume of the socket in between. A keepalive
-  that comes due while either socket is paused is not sent. It is due
-  again `ka.min_gap` later, and its reply raises trust.
+  The same with a pause and resume of the socket in between.
 - **KA8 Evidence age.** In production a `Completed` keepalive is
   received within `ka.deadline` of its send, which is less than E, so
   condition 7's "receipt within E of the send" cannot fail through Rx;
@@ -1699,6 +1704,6 @@ server release, date, scenario and the evidence label EXECUTED.
 
 ## 14. Review
 
-The review record is
-[2026-11-21-m2a-81-keepalive](../reviews/2026-11-21-m2a-81-keepalive.md).
+Reviewed by GLM and DeepSeek in three rounds on 2026-11-21; the record
+is [2026-11-21-m2a-81-keepalive](../reviews/2026-11-21-m2a-81-keepalive.md).
 Reconciliation record: [2026-12-05-277-skew-reconcile](../reviews/2026-12-05-277-skew-reconcile.md).

@@ -598,8 +598,7 @@ encoding is the simulator's specification's.
    - **a failed read** of any clock: both doubt counts move, and an
      episode is counted if none is open (an episode of failed reads lasts
      until a valid sample returns, so one event is logged for it, C37,
-     point 5). A failed `sample` returns only `ClockError`.
-     No new `Stamp` exists and
+     point 5); `sample` returns the error, so no new `Stamp` exists, and
      the sampling function that builds every deadline (below) returns
      that error before it reaches a constructor, so nothing is built
      until a valid sample returns (C37, point 5);
@@ -883,8 +882,10 @@ encoding is the simulator's specification's.
    sample taken now is good. So a failure that clears
    before another waiter samples still expires every deadline outstanding
    when it happened, and a regression still expires every boot deadline
-   [ADR 0004 C37.5: Working]. The fence handles episodes under vfs-contract.md,
-   5.9, point 3. Callback trust also compares the count (5.4, point 1).
+   [ADR 0004 C37.5: Working]. **Episodes reach the core** through the
+   episode count of each `Stamp`: a serve that finds it moved since the
+   last serve marks callbacks suspect before the answer (C32, point 5),
+   and callback trust compares it (5.4, point 1).
 
 3. **The wait protocol.** A `Watch` holds a flag and a bounded list of
    registered `Waker`s under its own internal mutex. The `Clock`
@@ -972,7 +973,7 @@ encoding is the simulator's specification's.
    only one task runs, so if no lock is held at a yield point none is
    ever contended, and taking a held lock can only be a defect, caught at
    once (5.6, point 9) instead of hanging.] It is checked at every yield
-   point, the wait for the writer included.
+   point, the submission to a binding included.
 
 ### 5.4 The `Rpc` interface
 
@@ -1339,11 +1340,39 @@ encoding is the simulator's specification's.
    depend on `ironafs-client` (5.2, points 2 and 5), so that code lives in
    a crate both may use; which one is section 13, Q2's.
 
-   **Callback overload.** Follow rx.md, 5.10, points 4 to 6 and
-   callbacks.md, 5.6, point 7, subject to vfs-contract.md, Q10.
-   C31 tests are in callbacks.md, 10.5, C6 to C8 and rx.md, 10.5,
-   A12 and A13.
-   The production loop is tested on loopback and in the
+   **Callback overload** (C31; C16, points 1 and 6). This rule and that of
+   callbacks.md, 5.6, point 7, disagree: open, vfs-contract.md, Q10. An
+   incoming call for the callback service that the endpoint has received but
+   cannot hand to `accept` (the service's accept queue is full in bytes, or
+   the source is over its rate limit) is dropped by the loop, never
+   acknowledged as accepted. Before the drop, in the same transition, the
+   loop records the overload in a shared overload record (an
+   `ironafs-sync` primitive, so no core `Lock`): a counter and the bounded
+   set of source addresses, which overflows to "unknown source".
+   - **The record is part of the fence from the drop.** A fetch's ticket
+     records the record's counter with the break counters (C16, point
+     2), and every comparison of a ticket, at the fetch's install and at
+     submission (5.8, point 2), reads the record: a counter moved since
+     the ticket, with a recorded source matching the ticket's server or
+     an unknown source, fails the comparison as a moved break counter of
+     that server would.
+   - **No ticket over a pending overload.** The core keeps the record's
+     counter as of its last fold. At a read's admission and at every
+     ticket's creation, before the ticket captures any counter or any
+     callback trust, the core reads the record: if its counter is ahead
+     of the last fold, the core folds it then, in the same step (the
+     matching servers' callbacks marked suspect), and only then takes the
+     ticket. So a ticket never pairs the record's new counter with
+     callback trust from before the drop [ADR 0004 C16.1: Firm].
+   - **Out of process** (C16, point 6). Moving the record raises the
+     callback service's signal. That task, at its next step, pushes a
+     fence-epoch advance on the ordered stream of every binding in its
+     own process that holds data from the matching servers (of every
+     binding, if a source is unknown); the stream keeps space for an
+     advance, so it is never dropped.
+
+   The record's exact form and its matching are the callback service
+   specification's. The production loop is tested on loopback and in the
    interoperability cell (O48, point 1).
 
 8. **Admission.** The ingress has lanes, each bounded in bytes (C39,
@@ -1773,15 +1802,14 @@ encoding is the simulator's specification's.
 ### 5.6 The scheduling model under the simulator
 
 1. **Tasks.** Each executor and store-pool worker, up to its configured
-   count, each other loop in 5.7, point 3 and each model front-end
+   count, each other loop of C39, point 1, and each model front-end
    request source is a task: one standard-library thread spawned by
    `ironafs-sim` with a stated stack size. An operation runs on the
    worker task that took it from the executor. Model servers, the
-   network, the disk, the clocks and device write outcomes are world
-   events.
+   network, the disk and the clocks are world events.
 
 2. **Bounded live stacks.** The scenario caps live tasks per
-   incarnation; one more is a simulator error. The fixed set in 5.7, point 3
+   incarnation; one more is a simulator error. C39, point 1's fixed set
    plus the model front end fits, so executor exhaustion (C39, point 2)
    is reachable.
 
@@ -1794,7 +1822,7 @@ encoding is the simulator's specification's.
    | a wait on a deadline or a timer | every other `Clock::wait`, `Queue::pop` included |
    | a `Disk` call | every `Disk` method |
    | a hand-off to the bounded executor | a reader's `push` onto the executor's queue: the push never blocks, and the yield follows it |
-   | a device write | the writer yields inside the call (vfs-contract.md, 5.9, point 2) |
+   | a submission to a binding | the binding's `submit` (5.8): the yield precedes the check |
 
    Other `Queue::push` calls do not yield. Clock reads and `Rng` draws do
    not yield.
@@ -1835,7 +1863,7 @@ encoding is the simulator's specification's.
    token has fired, the deadline's virtual clock is failing under a
    scripted fault, the deadline's latched doubt has moved (5.3, point 2)
    whether or not the clock is still failing, the deadline has passed in
-   virtual time, or a disk or device call is ready to return. Wake conditions
+   virtual time, or a `Disk` call is ready to complete. Wake conditions
    are read from the watches' flags and the virtual clocks' doubt counts
    while no task runs, so the read is deterministic. A parked waiter whose
    deadline's doubt has moved stays enabled until it runs and its wait
@@ -1869,9 +1897,11 @@ encoding is the simulator's specification's.
    overdue entries, and a decision that runs only such timers advances no
    virtual time. Several due at the same instant run one per decision, in
    enabled-list order, all at that instant; their number is bounded by
-   the number of open requests. Log these decisions without counting
-   them. With point 7's split advance, virtual time never passes
-   an open contract request's deadline
+   the request table's size. These decisions are logged but are not
+   counted decisions. A worker's submission can still meet the deadline
+   completion in either order: it wins if it runs at a decision before the
+   deadline's instant, and loses at or after it. With point 7's split
+   advance, virtual time never passes an open contract request's deadline
    with that request open, unless a test switch disables the rule (10.5,
    point 7) or a suspend jumps the boot clock past it (point 7).
 
@@ -1909,8 +1939,8 @@ encoding is the simulator's specification's.
    by the scenario's step cost, so time moves while work stays runnable,
    and a loop that yields reaches its deadlines. A step's effects happen
    at the instant it starts; its cost is charged after it. **The advance
-   is split at each open request deadline:** if that deadline
-   lies after the step's start and at or before the end of its
+   is split at each open deadline:** if an open contract request's
+   deadline lies after the step's start and at or before the end of its
    cost, the clocks advance only to that deadline; the deadline timers due
    there run at that instant by point 6's mandatory rule; then the rest of
    the cost is charged the same way. So no step carries virtual time past
@@ -1930,8 +1960,9 @@ encoding is the simulator's specification's.
      charged and before any other entry runs, the deadline timers now due
      run by point 6's mandatory rule, one per decision, all at R,
      advancing no virtual time; only then is the event's cost charged,
-     split as above. A ready reply still queued at suspend loses
-     to that timer;
+     split as above. A worker's submission therefore never wins a request
+     whose deadline the suspend crossed: it either ran before the suspend
+     started, or runs after R and loses;
    - the completion is the timeout error, since the completion claim
      (5.7, point 4) evaluates the deadline as passed;
    - an awake-clock deadline is never crossed by a suspend. Other
@@ -2122,7 +2153,10 @@ encoding is the simulator's specification's.
    and each failure or regression moves the doubt counts that 5.3, point
    2, names, which the outstanding deadlines latch, so every wait affected
    learns of it within one slice. The `Clock` implementation counts each
-   episode as in 5.3, point 2. The slice is a
+   episode (a detected suspend, a regression, a failed read, a wall jump)
+   in the episode count of every later `Stamp`, which the core reads at
+   its next serve and which marks callbacks suspect before the answer
+   (C32, point 5). The slice is a
    polling interval, not a guarantee: host scheduling can add to it, and
    whether a condition variable's timeout counts suspend is not relied on
    [UNVERIFIED per platform].
@@ -2132,111 +2166,132 @@ encoding is the simulator's specification's.
    after the state directory's lock is held; taking the lock belongs to
    the driver's construction.
 
-3. `ironafsd` spawns every thread of C39, point 1, and one writer for each
-   in-process binding `[OWN]`, and runs on each a loop the core exposes. The core spawns none (O45, point 5).
+3. `ironafsd` spawns every thread of C39, point 1, and runs on each a loop
+   the core exposes. The core spawns none (O45, point 5).
 
-   | Thread | Runs | Blocks only on |
+   | Thread (C39, point 1) | Runs | Blocks only on |
    |---|---|---|
    | `rx` | `ironafs-net`'s loop over the endpoint | its sockets, with a timeout and the wake path of 5.4, point 9; never a core lock (C30, point 2) |
    | callbacks | the callback service loop | `Rpc::accept` |
    | housekeeping | the housekeeping loop | `Clock::wait` to the next expiry |
-   | store pool, executor | the worker loops | `Queue::pop`, `Rpc`, `Disk`, the two waits in 5.8 |
-   | notifiers | the notifier loop | `Queue::pop`, the drain, the binding |
-   | one writer per in-process binding | vfs-contract.md, 5.8, point 5 | `Clock::wait`, its device |
+   | store pool, executor | the worker loops | `Queue::pop`, `Rpc`, `Disk` |
+   | notifiers | the notifier loop | `Queue::pop`, the binding |
    | layer readers | the layer | its device; `Queue::push` never blocks (C39, point 2) |
 
    Under the simulator: the same, with the simulated `rx` task and model
    front-end request sources. Shutdown is a `Cancel` given to every loop;
    its spawner joins it.
 
-4. **Completion.** Housekeeping follows vfs-contract.md, 5.8,
-   points 4 to 6. The simulator schedules device returns independently.
+4. **Completion does not wait on a worker.** A worker held in a `Disk`
+   call or an `Rpc` wait cannot answer its request in time. The request's
+   owner on the ingress side, which already handles cancellation and
+   cleanup (C39, point 2), completes the request with its timeout error at
+   the deadline. This page requires of that completion owner:
+   - **it is independent of the worker, and is not a thread that blocks
+     on the device:** a layer's reader can be held in a device read for
+     as long as the kernel sends nothing, so the deadline is served by a
+     loop that waits with `Clock::wait` on the earliest open request
+     deadline (proposed: the housekeeping loop, over the request table;
+     C39, point 1, already gives it expiry);
+   - **one completion, arbitrated, with expiry in the claim:** each
+     request's entry moves from open to completed once, in one serialised
+     step. The worker's submission (5.8, point 2) and the deadline
+     completion each try that step; the first wins, and the other finds
+     the entry completed and is discarded. The step itself evaluates the
+     request's deadline (5.3, point 4, doubt included): if it has passed,
+     the step completes the entry with the timeout error, whoever makes
+     it, and a worker's success is discarded. So a worker that submits
+     after the deadline, before the completion owner's timer has run,
+     never delivers success late;
+   - its completions to the binding are bounded by the request table's
+     size, and shutdown completes every open entry once, with an error,
+     never a success, before the binding closes.
+
+   The contract specification names the completion owner and the request
+   table. Under the simulator the model front end plays it.
 
 ### 5.8 A worked operation
 
-An in-process worker reads one chunk. Names are illustrative.
+A read of one chunk, on an executor worker task, showing each yield
+point and each pure decision. The names of pure functions are
+illustrative; the shape is the requirement.
 
 ```rust
-/// `Offer` carries a `Fenced<Answer>`: bytes, or an error that rests on the
-/// ticket's state. `Fenced`: the fetch failed its fence and was discarded.
-/// `NotReady`: no ticket could be recorded (vfs-contract.md, 5.9, point 6).
-pub enum Attempt { Offer(Fenced<Answer>), Fenced, NotReady }
-
-/// One attempt.
+/// One attempt. `None`: the fetch failed its fence and was discarded.
 pub fn read_chunk<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadRequest)
-    -> Result<Attempt, VfsError>
+    -> Result<Option<Fenced<Bytes>>, VfsError>
 {
     // A pure decision under a lock, released before any yield (5.3, point 6).
-    let Some((plan, ticket)) = cx.plan_read(req)? else { return Ok(Attempt::NotReady) };
-    if let ReadPlan::Refuse(e) = plan {
-        return Ok(Attempt::Offer(Fenced::new(Answer::Error(e), ticket)));   // checked like data
-    }
+    let (plan, ticket) = cx.objects.lock().plan_read(req.fid, req.range, req.context)?;
     if let ReadPlan::TryChunk(path) = &plan {
         if let Ok(bytes) = cx.disk.read(path, ReadRange::Whole { max: CHUNK_CAP }) { // yield
             if let Ok(chunk) = cache::chunk::decode(&bytes, &ticket) {               // pure
-                return Ok(Attempt::Offer(Fenced::new(chunk.answer(req.range), ticket))); // checked at submission
+                return Ok(Some(Fenced::new(chunk.slice(req.range)?, ticket)));    // checked at submission
             }
         } // an unreadable or bad chunk is a miss (C27, point 2)
     }
-    // Record the fetch ticket at hand-off (callbacks.md, 5.6, point 3).
-    let Some(ticket) = cx.record_fetch(req)? else { return Ok(Attempt::NotReady) };
     let conn = cx.conns.for_key(&ticket.conn_key(), &cx.rpc)?;          // `open`: no wait
     let request = proto::fs::fetch_data::encode(&ticket.fetch_args())?;  // pure
-    let reply = match cx.rpc.call(conn, &request, FETCH_REPLY_CAP, req.deadline, &req.cancel.watch()) { // yield
-        Ok(reply) => reply,
-        // C46, point 3. A server's refusal is an answer. Any other error is `Err`.
-        Err(e) => return errors::for_fetch(e, ticket),
-    };
+    let reply = cx.rpc.call(conn, &request, FETCH_REPLY_CAP, req.deadline, &req.cancel.watch()) // yield
+        .map_err(|e| errors::for_fetch(e, ticket.server()))?;           // C46, point 3
     let data = proto::fs::fetch_data::decode(&reply.bytes)?;            // pure, fuzzed
-    // Check and install under volume-incarnation.md, 5.6, point 1.
-    // Count callback lifetime from the boot time in reply.first_sent.
-    // No stamp means no promise (C26, point 2).
-    let Some(install) = cx.finish_fetch(ticket, &data, reply.first_sent) else {
-        return Ok(Attempt::Fenced);                                     // discarded, never served
+    // Installed only if no break counter, and no overload, moved since the
+    // ticket (C16, point 2; C26, point 1). The callback lifetime counts from
+    // `reply.first_sent`'s boot time (C26, point 2); none if `None`.
+    let Some(install) = cx.objects.lock().finish_fetch(ticket, &data, reply.first_sent) else {
+        return Ok(None);                                                // discarded, never served
     };
     if let Some(p) = install.cache_plan() {                             // the clean chunk plan
         if let Err(e) = disk::run(&cx.disk, &p) { cx.events.cache_write_skipped(e); } // yields
     }
-    Ok(Attempt::Offer(install.answer(req.range)))                       // never short (C46, point 4)
+    Ok(Some(install.reply(req.range)?))                                 // never short (C46, point 4)
 }
 
 pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadRequest,
     binding: &dyn Binding) -> Result<(), VfsError>
 {
-    let mut fenced = 0;
-    while fenced < cx.limits.fence_retries {                            // C16, point 2: bounded
-        match binding.wait_ready(req)? {                                // yield
-            Ready::Open => {}
-            Ready::WaitEnded => return binding.settle(req),
-        }
-        let reply = match read_chunk(cx, req)? {
-            Attempt::Offer(reply) => reply,
-            Attempt::Fenced => { fenced += 1; continue }
-            Attempt::NotReady => continue,                              // wait again, not counted
-        };
-        match binding.offer_and_wait(req, reply) {                      // yield
-            Outcome::Claimed => return Ok(()),
-            Outcome::Fenced => fenced += 1,
-            Outcome::NotReady => {}                                     // the same
-            Outcome::WaitEnded => return binding.settle(req),
+    for _ in 0..cx.limits.fence_retries {                               // C16, point 2: bounded
+        let Some(reply) = read_chunk(cx, req)? else { continue };
+        match binding.submit(req.id, reply) {                           // yield, then check and start
+            Submitted::Started => return Ok(()),                        // counts as delivered (C16, point 3)
+            Submitted::Fenced => continue,                              // discarded, never served
         }
     }
-    binding.fail(req, VfsError::Stale)
+    binding.fail(req.id, VfsError::Stale)
 }
 ```
 
 1. **Yields:** `disk.read`, `rpc.call`, each call inside `disk::run`, and
-   `wait_ready` and `offer_and_wait` through `Clock::wait`. An `Err`
-   goes to the ordinary error claim. `settle` resolves expiry or
-   cancellation against the same entry (vfs-contract.md, 5.8, points 4
-   and 7).
+   `binding.submit`. Between them, other tasks and world events run in an
+   order drawn from the seed, breaks included.
 
-2. **Submission.** Follow vfs-contract.md, 5.9, point 2 in process
-   and point 7 out of process (Q9 and Q10 there).
+2. **The fence goes to the binding.** This step is open (vfs-contract.md,
+   Q10). `Fenced<T>` carries the ticket: the
+   break counters of object, volume and server, the overload record's
+   counter, and the credential and rights generations (C16, point 3).
+   Nothing before submission is the fence; an earlier check is only a
+   hint. `binding.submit` yields first; when the task next holds the
+   baton, in that one step and with no further yield:
+   - for a binding in the daemon's process: the core compares the clocks
+     (C32, point 5), compares the ticket with the current counters and
+     the overload record (5.4, point 7) under the object lock, releases
+     it, and, if they match, records the submission start, claiming the
+     request's entry (5.7, point 4);
+   - for a binding in its own process: the model front end compares the
+     reply's fence epoch with the latest it has applied (C16, point 6)
+     and, if they are equal, records the submission start.
 
-3. **Attempts.** Install and submission share the budget and
-   deadline of vfs-contract.md, 5.9, point 6, which also says what
-   `wait_ready` waits for.
+   A break recorded at any earlier step is effective and stops the reply;
+   a reply whose start is recorded counts as delivered (C16, point 3)
+   [ADR 0004 C16.3: Firm]. How a production binding makes the check and
+   the write to the kernel one serialised step, without holding a core
+   lock across the kernel write (C39, point 4), is the contract
+   specification's.
+
+3. **A failed fence,** at the install or at submission, discards the
+   reply; the read is retried, at most `fence_retries` times in all, then
+   fails with `Stale` (C16, point 2). The count is the contract
+   specification's.
 
 ### 5.9 Conformance and the fault feature
 
@@ -2324,8 +2379,9 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
 3. `create` makes files readable only by the daemon's account (C27,
    point 7).
 4. An off-path sender cannot raise callback trust: trust is earned only
-   through a keepalive reply's evidence (5.4, point 1), subject to the
-   registration limit in vfs-contract.md, Q10.
+   through a keepalive reply's evidence (5.4, point 1), and a callback
+   overload fences what it might have hidden (5.4, point 7), subject to
+   vfs-contract.md, Q10.
 5. The baton, the observer, the supervisor, the crash marker and the
    fault entry points are in no shipped artefact (C4, points 3 and 7;
    5.9, point 3).
@@ -2346,7 +2402,7 @@ listed with its crate.
 | C3, point 6, and its trigger | 5.6, points 4 and 11 | `ironafs-sim`: `replay::sample_read_replays_byte_identically`, `replay::planted_divergence_is_caught_at_its_decision` |
 | C4, points 1, 3, 4 and 7 | 5.2, points 1, 2, 4 and 5 | `xtask`: `check-deps --self-test`, `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
 | C16, points 2 and 3 | 5.8, points 2 and 3 | `ironafs-client`: `read::break_before_submission_is_fenced` (both binding roles) |
-| C16, points 1 and 6 | 5.8, point 2 | 10.5, points 3 and 9 |
+| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_recorded_before_drop`, `read::overload_fences_install`, `read::no_ticket_over_pending_overload`; `binding::overload_pushes_epoch_advance` |
 | C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
 | C27, point 2 | 5.5, points 4 and 6 | `ironafs-client`: `read::bad_chunk_is_a_miss` (read errors on), `read::any_clean_read_error_is_a_miss` (each `DiskError` kind) |
 | C28, points 3 and 4 | 5.4, points 2 and 4 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |
@@ -2498,11 +2554,11 @@ Mutations listed with a case are each run and must be caught.
      ends; mark a late hand-off in time; drop the margin check; set
      `first_sent` from `post`.
 
-3. **Fence.** Plant a break during cache fill and while the reply
-   is queued. In process, recording it first fences the reply. Out of
-   process, withhold the advance, then repeat with it applied first.
-   Only the latter stops an issued reply. Exhaust the attempts at
-   install and submission together. Expect `Stale`.
+3. **Fence.** A break planted during the cache fill (between the disk
+   read and the submission) and at the submission's yield, for a binding
+   in the daemon's process and one in its own: no submission starts after
+   the break is effective, the reply is discarded, and after
+   `fence_retries` fenced attempts the read fails with `Stale`.
 
 4. **Crash points,** for the durable replace plan, at every cut of 5.5,
    point 7, with every legal outcome scripted (both keeping and losing
@@ -2617,18 +2673,17 @@ Mutations listed with a case are each run and must be caught.
    - a worker that ignores its request's deadline and loops on horizon
      waits, with the completion owner working: no failure; the completion
      owner completes the request at its deadline, and the worker's later
-     offer is discarded (exactly one completion);
+     submission is discarded (exactly one completion);
    - the same, with the deadline completion disabled by a test switch:
      the run fails at the request's deadline, naming the request;
-   - the deadline completion and the writer's submission in adjacent
+   - the deadline completion and the worker's submission in adjacent
      steps, both orders: exactly one completion each time;
    - with the deadline check and the mandatory rule both switched off,
-     the writer checks after the deadline, before the owner's timer
-     runs: exactly one completion, the timeout error; with a
-     clock failure that clears before the submission, expect the same
-     deadline error (vfs-contract.md, 5.8, point 4).
+     the worker's success submitted after the deadline, before the
+     owner's timer runs: exactly one completion, the timeout error; with a
+     clock failure that clears before the submission: the clock error.
      This case tests only the completion claim's arbitration;
-   - the same late writer under the normal scheduler, over the race seed
+   - the same late worker under the normal scheduler, over the race seed
      range, with other tasks and timers enabled at the deadline's
      instant: on every seed the completion's virtual time equals the
      deadline, and the decision log shows the timer run without a draw.
@@ -2655,11 +2710,12 @@ Mutations listed with a case are each run and must be caught.
      with S above the threshold counts one episode and marks every
      callback suspect. Mutations: expiry gated on detection; detection
      without the threshold;
-   - a successful result ready before the suspend, held by a hook
-     before dequeue, released after R: the timer claims the request
-     at R first. The writer sends only the error. Mutations: the
-     claim accepts a result ready before D; the writer runs
-     between the jump and the timer. Fail if the hook is missed;
+   - a successful result ready before the suspend, held by a hook at the
+     submission's hand-off, released after R: the timer completes the
+     request at R first, and the worker's submission is refused (exactly
+     one completion). Mutations: the claim accepts a result ready before
+     D; the worker runs between the jump and the timer; the hook not
+     reached (the case must then fail, not pass);
    - a `Lock` held at a deadline wait: the run fails, naming the yield
      kind;
    - a contended `Lock`, with the yield check switched off: the observer
@@ -2704,38 +2760,30 @@ Mutations listed with a case are each run and must be caught.
    clock, and separately of the boot clock, with tasks waiting on boot
    and on awake deadlines: every boot-deadline wait is enabled at that
    decision and ends `ClockFailed`, every awake-deadline wait runs on to
-   its own outcome, one episode is counted, and the first fence
-   check marks callbacks suspect. A wall-time jump past the
+   its own outcome, one episode is counted, and the next serve marks
+   callbacks suspect before its answer. A wall-time jump past the
    threshold, forward and back, with no other fault: one episode, no
-   wait ends, the first fence check marks callbacks suspect, and a keepalive
+   wait ends, the next serve marks callbacks suspect, and a keepalive
    whose send and receipt straddle the jump, or trust granted before it
    and used after it, gives no trust. A wall-time change under the
    threshold counts nothing. Mutations: a regression that moves no count;
    a regression that also fails awake deadlines; a wall jump not counted
    as an episode; trust compared on doubt counts only.
 
-9. **In-process reads.** Interleave two reads on one volume with a
-   break of the other file that covers the volume, a purge, a credential
-   end and a clock episode. Try the break between check and claim.
-   The lock excludes it. Check the order of locks at refetch and that
-   submission takes no object or server lock. Stall the device call.
-   A break answers at once. No page may predate its node's last
-   acknowledged purge. Exercise vfs-contract.md, 10.5, points 14, 16, 18 and 19.
-
-   Let submission see a jump first. Fail its sample. Put a suspend on
-   either side of the step. Check the resume generation before any
-   housekeeping runs. Try each socket odd and each changed but even.
-   No old ticket passes. Test a refetch that moves the epoch
-   (volume-incarnation.md, 10.5, AC8 and AC16).
-
-   Plant each fault separately. Release the lock after checking but
-   before claiming. Skip the drain. Stamp a refetch with the new
-   epoch. Sample before locking. Retry an unanswered delivery.
-   Compare before loading a pause counter. Record before folding it.
-   Ignore a handle's epoch. Write ready bytes after a timeout claim.
-   Claim an absent name without the check. Count a wait as an attempt.
-   Revoke on an expired delivery.
-   Require a failing order for each.
+9. **Callback overload** (subject to vfs-contract.md, Q10). A flood of
+   callback calls from one known server and from unknown sources, past the
+   accept queue's cap and the rate limit, with a real break among those
+   dropped: no queue exceeds its cap; no dropped call is acknowledged as
+   accepted; the overload record moves before the drop's step ends; no read
+   reply that relies on the affected servers' callbacks starts after that
+   step without revalidation. A fetch whose ticket predates the drop fails
+   at its install. For a binding in its own process, a fence-epoch advance
+   is pushed on its stream, and a reply sent before the drop and not yet
+   started is discarded. A read admitted, and its ticket taken, in the
+   step after the drop and before the core's scheduled fold revalidates.
+   Mutations: record the overload after the drop; compare tickets at
+   submission only; push no advance to a binding in its own process; take
+   a ticket without folding a pending overload.
 
 ### 10.6 Gaps
 
@@ -2830,7 +2878,7 @@ This page's own triggers:
 | S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N7, N32 | 1, 5.4, 5.5, 9 |
 | S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7, 15 and 18 | 1, 5.4, 5.6, 9, 13 |
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
-| S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
+| S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
 
 No outside document is cited for a fact this page relies on. Platform
@@ -3019,4 +3067,3 @@ real platforms.
 ## 14. Review
 
 The review record is [2026-11-21-m2a-71-seams](../reviews/2026-11-21-m2a-71-seams.md).
-See also [reply order](../reviews/2026-12-25-66-fence.md).
