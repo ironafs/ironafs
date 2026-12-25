@@ -1314,7 +1314,7 @@ act for the users it currently serves on its own bindings (ADR 0004 C8,
 | C46, point 4; L1, point 2 | 5.5, points 1 to 3; 5.12, points 1, 3, 5 | `ironafs-vfs`: compile-fail `mapping_without_wildcard`; `ironafs-fuse`: `errno::every_value_maps_to_an_error`; `ironafs-smb`: `ntstatus::all_error_severity`; `ironafs-client`: `readdir::bad_server_name_fails_listing` |
 | L1, point 7; O45, point 3 | 5.8 | the simulator's invariant "every OS request completes within its deadline" (the seams specification, 10.5); `ironafs-client`: `request::deadline_beats_stuck_worker`, `request::late_worker_writes_deadline_error`, `request::one_writer_per_request` |
 | N41, point 4 | 5.6, point 5 | `ironafs-vfs`: `extension::first_unknown_critical`; `ironafs-client`: `request::unknown_critical_refused_whole` |
-| N46, point 1 | 5.6, points 8 and 9 | `ironafs-vfs`: `reserved::every_reserved_refused`; `ironafs-client`: `reserved::refused_per_operation`; `ironafs-fuse`: `errno::rename_flags_is_einval` |
+| N46, point 1 | 5.6, points 8 and 9 | `ironafs-vfs`: `reserved::every_reserved_refused_as_not_supported`; `ironafs-client`: `reserved::refused_per_operation`; `ironafs-fuse`: `errno::rename_flags_is_einval` |
 
 ## 10. Tests
 
@@ -1461,9 +1461,9 @@ Copied from the working decisions this page rests on:
   losing what the user needs to act on it."
 - **N43:** "the kernel's handling of `ENOSYS` for these requests changes so
   that it is no longer permanent for the mount."
-- **N46:** "the M2a check below finds that the kernel or common tools do not
-  fall back when copy-range is unsupported; or a supported cell offers one
-  of the reserved operations."
+- **N46:** "the M3 check of point 3 finds that the kernel or common tools do
+  not fall back when copy-range is unsupported; or a supported cell offers
+  one of the reserved operations."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour costs
   more than the tests return."
