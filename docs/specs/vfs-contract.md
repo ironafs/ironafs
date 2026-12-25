@@ -477,13 +477,21 @@ value (5.7, point 1).
    each name's bytes plus one, pass 65,536 bytes fails with `Protocol`
    (5.2).
 6. **`open` by node** is for a layer whose system opens what it has looked
-   up: a FUSE open names a node and no name ([fuse-codec.md](fuse-codec.md),
-   5.1). The binding must hold a reference to the node when the request is
-   admitted; otherwise the open is refused with `Stale`. The id gives no
-   right by itself: the caller is checked as for an open by name. Such an
-   open takes only the disposition "open" and no truncate flag, else it is
-   refused with `OutOfRange`. It gives the binding no further reference
-   [OWN].
+   up. A FUSE open names only a node ([fuse-codec.md](fuse-codec.md), 5.1).
+   The binding must hold a reference to the node at admission and still
+   hold one when the open claims its reply. Otherwise the core refuses
+   the open with `Stale` and releases anything the open acquired, as for
+   a reply that lost its claim (section 13, Q10). The open gives the
+   binding no further reference.
+
+   The id grants no rights. The core checks the caller's effective AFS
+   rights on the node, share access and the node's kind. It refuses
+   any file it still tracks as unlinked while open (C10, point 1).
+   The core checks traversal at lookup (L5, point 1).
+   It does not recheck rights on the directories above the node at open.
+   For a lookup by another credential context, see section 13, Q11.
+   The open takes only the disposition "open" and no truncate flag.
+   Otherwise the core refuses it with `OutOfRange` [OWN].
 
 ### 5.5 Handle operations
 
@@ -1328,6 +1336,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 |---|---|---|
 | A buggy or compromised layer | to act for a caller it does not serve | 5.3: no minting outside the core, the record check per binding (C8, point 2; C45, point 4) |
 | The same | to use a capability of another binding | 5.3, point 3 |
+| The same | to open a guessed or forgotten node id, or one looked up by another binding or caller | 5.4, point 6 requires a reference in this binding at admission and claim. The id grants no rights. An open does not recheck traversal. Q11 blocks open by node in the client. |
 | The same | to exhaust the daemon's memory with large values or many requests | 5.2's caps, the bounded table (5.8, point 1), the bounded slots (5.10, point 9) |
 | The same | to clear an invalidation it never applied | 5.10, points 3 and 6: an acknowledgement clears only up to its revision; a forged one only hides the purge in its own operating system, which it already controls |
 | The same | to revoke other users' handles, in other bindings, with forged failure reports | 5.10, point 6: a report naming no delivery the core made to this binding changes nothing and is counted |
@@ -1484,11 +1493,16 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     the completion names the tag. The same with an unknown critical
     extension beside it is `NotSupported`, and one that reaches its
     deadline is `TimedOut`; both name the tag.
-19. **An open by node.** Start: two bindings, one with a reference to a
-    file. Events: an open by its node on each, by a caller with the right
-    to read it; on the first, one by a caller without that right.
-    Result: a handle on the first and no further reference; `Stale` on the
-    second; `Access` for the caller without the right.
+19. **An open by node.** Only the first of two bindings holds a
+    reference to a file. The caller who looked it up asks to open it
+    for reading on each. With read rights and compatible share access,
+    the first gives a handle and no further reference. The second gives
+    `Stale`. On the first, try each case separately. Without read rights
+    the result is `Access`. A disposition other than "open" or a truncate
+    flag gives `OutOfRange`. A tracked file unlinked while open is refused.
+    If `forget` drops the last reference before admission or between
+    admission and claim, the result is `Stale`. No handle, reservation
+    or charge remains from that open.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
@@ -1664,11 +1678,17 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   - a handle is opened on a node after a failed purge made it stale.
 
   The settlement must also cover these cases:
-  - a cancel, a deadline or teardown after a change was sent to a server:
-    the error never invites a repeat, and is `NotYetStored` while any
-    store of the request is in progress;
+  - Once a request is claimed, it sends no change to a server. After a
+    change is sent, no error may invite a repeat. This holds for cancel,
+    deadline, teardown, share conflicts and budget exhaustion (`Busy`).
+    While any store of the request is in progress, the error is
+    `NotYetStored`.
   - an open that changes a file at the server: it cannot lose the share
     access it needs once the change is sent;
+  - If `forget` drops the binding's last reference between admission and
+    claim of an open by node, the open fails with `Stale`. The core
+    releases what the open acquired (5.4, point 6). No break in that
+    interval is missed.
   - a release: it completes only when the handle's share access,
     byte-range locks and subscription have ended;
   - teardown: it admits nothing after it begins, and leaves nothing held
@@ -1683,6 +1703,14 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   (5.10, point 5); the core's operation handlers; and a layer's locking
   around its calls and its completions. Only the types and the trait
   `Core` of `ironafs-vfs` are free.
+- **Q11. Open by node on a shared binding.** May a caller open a node
+  that another credential context looked up? If so, which volume routing
+  does the open use? Lookups and routing are private to a context and
+  credential generation (C18, point 1). An unauthenticated lookup or
+  route cannot serve an authenticated caller (C19, point 1). A mount
+  point resolves in the requesting context (C11, point 9). The node
+  table (issue #91) must settle this before `ironafs-client` can open
+  by node.
 
 ## 14. Review
 

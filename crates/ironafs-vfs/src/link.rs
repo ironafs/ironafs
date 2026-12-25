@@ -37,9 +37,19 @@ impl LinkTarget {
     ///
     /// # Errors
     ///
+    /// Returns the error from [`Self::check`] if the target is invalid.
+    pub fn new(bytes: &[u8]) -> Result<Self, LinkTargetError> {
+        Self::check(bytes)?;
+        Ok(Self(bytes.to_vec()))
+    }
+
+    /// Checks a target without allocating.
+    ///
+    /// # Errors
+    ///
     /// The first of these that applies: [`LinkTargetError::Empty`],
     /// [`LinkTargetError::TooLong`], [`LinkTargetError::Nul`].
-    pub fn new(bytes: &[u8]) -> Result<Self, LinkTargetError> {
+    pub fn check(bytes: &[u8]) -> Result<(), LinkTargetError> {
         if bytes.is_empty() {
             return Err(LinkTargetError::Empty);
         }
@@ -49,7 +59,7 @@ impl LinkTarget {
         if bytes.contains(&0) {
             return Err(LinkTargetError::Nul);
         }
-        Ok(Self(bytes.to_vec()))
+        Ok(())
     }
 
     /// The target's bytes.

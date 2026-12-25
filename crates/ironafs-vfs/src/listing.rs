@@ -33,7 +33,7 @@ impl Cookie {
 /// The most bytes of entries, counted as [`DirectoryEntry::counted_bytes`]
 /// counts them, one page of a listing may be asked to hold: 1 MiB, the cap
 /// of a read (the contract specification, 5.2, point 3).
-pub const MAX_LISTING_BYTES: u32 = 1_048_576;
+pub const MAX_LISTING_BYTES: u32 = crate::MAX_DATA_BYTES;
 
 /// What an entry counts against a budget beside its name: 4 for its name's
 /// length, 8 for its number, 4 for its kind and 8 for its cookie. It is the
@@ -102,9 +102,9 @@ impl EntryName {
 pub struct DirectoryEntry {
     /// The entry's name.
     pub name: EntryName,
-    /// The number a layer shows as the entry's file number. It is a fixed
-    /// function of the object's key and is looked up nowhere, so two
-    /// objects may share one, and it is not a [`NodeId`](crate::NodeId).
+    /// The number a layer shows as the entry's file number. Nothing is
+    /// looked up by it. Two objects may share one. It is not a
+    /// [`NodeId`](crate::NodeId).
     pub display: u64,
     /// The entry's kind, or `None` where the directory does not give it.
     pub kind: Option<NodeKind>,
