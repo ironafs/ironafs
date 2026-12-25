@@ -3,7 +3,7 @@
 
 # Refusals of a read-only mount, NOTIFY_REPLY and READDIR in the FUSE codec (#92)
 
-Draft: round 6 passed fix round 5 with three minors, and the writer of the consistency lines found one more. Fix round 6 is written. Its verification, and the second family's read of the whole change with the consistency lines, are still to come.
+Draft: round 6 passed fix round 5 with three minors, and the writer of the consistency lines found one more. Round 7 passed fix round 6 with no finding. The second family's read of the whole change with the consistency lines is still to come.
 
 Class S. Part of [#92](https://github.com/ironafs/ironafs/issues/92), which stays open.
 
@@ -71,9 +71,9 @@ MISSING, because the specification does not state the layouts: the invalidation 
 | 4, whole change with the part "After the run on a mount", and a security read | 2026-12-24 | the same seat and limits | `7d5a70f73a80d633d1e00b7674ac875a31a9868e` | PASS 0/0/3 |
 | 5, whole change by a second family, with the lines of the consistency pass and the pull request text | 2026-12-24 | `codex:gpt-6.2-sol`, with the repository, read-only; it ran no build or test | `68c868a90fefe8f50e08183f85ed4587e145c8b9` | FAIL 1/3/17 |
 | 6, verification of fix round 5 | 2026-12-24 | `gemini:gemini-4-neon-high`, with the repository, read-only; it ran no build or test | `86f4735875a7ee8e01b7aecb3cf6dd5736ce517e` | PASS 0/0/3 |
-| 7, verification of fix round 6 | 2026-12-24 | `gemini:gemini-4-neon-high` | `088c5ddb9ad5f54b1ce071b968f153459eb2226c` | MISSING |
+| 7, verification of fix round 6, and the whole change without the consistency lines | 2026-12-24 | `gemini:gemini-4-neon-high`, with the repository, read-only; it ran no build or test | `088c5ddb9ad5f54b1ce071b968f153459eb2226c` | PASS 0/0/0 |
 
-Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Round 4 was asked to verify fix round 3; it returned no finding on it and no separate verdict for each. It could not read the run's log, which is not in this repository. Round 5 could not check the run's log, the reported executions, what the report's cap left out, or the authorship. Round 6 could not check the run's log, the state of the issue or the authorship. Open: round 7, and the check that the consistency pass names under its verifier. Claude wrote the change, so no Claude seat may review it.
+Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Round 4 was asked to verify fix round 3; it returned no finding on it and no separate verdict for each. It could not read the run's log, which is not in this repository. Round 5 could not check the run's log, the reported executions, what the report's cap left out, or the authorship. Round 6 could not check the run's log, the state of the issue or the authorship. Open: the check that the consistency pass names under its verifier. Claude wrote the change, so no Claude seat may review it.
 
 ## Findings of round 1
 
@@ -177,7 +177,7 @@ Red runs, each with one planted fault:
 
 ## Findings of round 6
 
-Each was checked at its source; none is refuted. Findings 1 to 3 are of round 6, and 4 came with the consistency lines. The fixes are in `af44ecf39793bca599e26d2e4a1a385a945d0720`, tree `949bda608d8474cae3d032968311ae4230306fa4`, and in the pull request text. No code outside the tests changed. Round 7 verifies them.
+Each was checked at its source; none is refuted. Findings 1 to 3 are of round 6, and 4 came with the consistency lines. The fixes are in `af44ecf39793bca599e26d2e4a1a385a945d0720`, tree `949bda608d8474cae3d032968311ae4230306fa4`, and in the pull request text. No code outside the tests changed. Round 7 verified them.
 
 | # | Severity, origin, kind | Finding | Disposition |
 | --- | --- | --- | --- |
@@ -205,8 +205,9 @@ Red runs. `decode_reports_framed_requests_faithfully` passed under each of these
 | 1 to 4 | `gemini:gemini-4-neon-high` | 1/8/1, 0/3/2, 0/0/3, 0/0/3 |
 | 5 | `codex:gpt-6.2-sol`, its first read | 1/3/17 |
 | 6 | `gemini:gemini-4-neon-high`, on fix round 5 | 0/0/3 |
+| 7 | the same seat, on fix round 6 | 0/0/0 |
 
-The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. Round 6 found no blocker and no major, and three minors, one of them wholly from fix round 5 and one in part; the consistency lines brought a fourth. All four concern a test's independence or the reach of a sentence. After fix round 6, by its author's count, no finding is open. The second family has not read since round 5.
+The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. Round 6 found no blocker and no major, and three minors, one of them wholly from fix round 5 and one in part; the consistency lines brought a fourth. All four concern a test's independence or the reach of a sentence. Round 7 found nothing, and no finding is open. The second family has not read since round 5.
 
 Fix rounds 5 and 6 are past the second. The owner allowed them on 2026-12-24: "Callbacks, FUSE codec, fault gate and outgoing Rx: one more round each, plus one more if small." Fix round 6 is that small one.
 
