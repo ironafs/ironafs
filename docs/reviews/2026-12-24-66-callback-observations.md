@@ -16,7 +16,7 @@ and 4 to 11 of its Q1 are open, and said that whether a file service sent
 service started: 26 to the stock client in two campaigns, 16 to the lab
 prototype in five sessions. This change reads them and writes what they
 show into `callbacks.md`: 12.1 (CB3 to CB7), the labels of 5.1 and 5.5, and
-five rows of Q1. Only specification text changes. No rule, cap or decision
+rows of Q1 (after fix round 1: the state of three, 2, 4 and 7). Only specification text changes. No rule, cap or decision
 changes, and no code or fixture is added.
 
 **Nothing here is reviewed.** Seats, findings, fix rounds, the security
@@ -64,8 +64,8 @@ of a file server, an ABORT, a client that refuses or stays silent.
 |---|---|---|---|
 | 2 | narrowed: the number not read | open | Its "settled by" asked for the first word of the calls made to the stock client, read from raw bytes with provenance: CB3 |
 | 4 | waits | open | Its "settled by" asked for the stock client's recorded request and answer: CB4. That the call changes no callback state stays IronAFS's decision |
-| 5 | waits | narrowed | The recorded answer's layout is stated. Nothing varied its first word or its last two, and the client's UUID is checked only against the server's later use of it, so no answer is built or sent |
-| 7 | waits | narrowed | 213 and its empty answer, with two client restarts. 205 and 211 never came; a server restart was not recorded (TC1) |
+| 5 | waits | waits (narrowed at first; put back in fix round 1) | The recorded answer's layout is kept as evidence. Nothing varied its first word or its last two, and no answer is built or sent |
+| 7 | waits | narrowed | 213 and its empty answer, with two client restarts, handled as a reset by IronAFS's own fail-closed choice. 205 and 211 never came; a server restart was not recorded (TC1) |
 | 10 | waits | waits | 214 came once and the stock answer is recorded; that is half of TC4. 206 and 212 never came |
 | 12 | waits | waits | The three words are recorded as values only |
 | 6, 8, 9, 11, 13 | waits | waits | No evidence here |
@@ -143,9 +143,8 @@ libpcap 1.10.6-2), the two signed campaign records, and each run's logs.
 1. **Opening row 4.** The row's claims include a role, "asks for the
    client's identity". The answer's content and the server's later use of
    the UUID bear it; a reviewer may hold that a role is never observed.
-2. **Narrowing row 5 with a refusal that sends nothing.** The open part is
-   a layout nobody may send. It may be cleaner to leave the row waiting
-   and keep the table as evidence.
+2. **Narrowing row 5 with a refusal that sends nothing.** Settled in fix
+   round 1: the row waits again, and the table stays as evidence.
 3. **Counting the prototype's sessions.** They add 16 calls a server
    sent, from fresh machines, and nothing about any answer.
 4. **Provenance that rests on a manifest.** The stock campaigns' release
@@ -228,5 +227,29 @@ The reader's notes on the checking script's strength stand as limits: it
 does not assert the client's port on a server's call, tests sign
 extension by the presence of a high word, and keys identities by label.
 The observations they bear on were also read from the word tables.
+
+The completeness pass after the round: PASS, with the counts of the join.
+
+## Fix round 2
+
+`agy`:`gemini-4-neon-high` verified fix round 1 at 9f73d856: FAIL, 0
+blockers, 1 major, 3 minors. It found findings 1, 3, 5 and 6 of round 1
+fixed and 2, 4 and 7 partly fixed; what was left is below. It also read
+the handling of 213 as IronAFS's own choice against ADR 0004 C6, point
+4, C31 and N31, and found it allowed. All four findings hold; none is
+refuted. Wording only; no mechanism changed.
+
+| # | Severity, kind, origin | Finding | Disposition |
+|---|---|---|---|
+| 1 | major, correctness; introduced by fix round 1 | Q12 treated IronAFS's own wait for the tick as uncertain and named a measurement of it; row R1 still said a genuine reset waits for nothing | Fixed. Q12 says the wait is this specification's own rule, up to `cb.advance_interval`, and that the unknown is what the second server does meanwhile; the measurement is now that server's reply to the client's waiting call, its repeats and errors. Row R1 says a reset that comes alone waits for nothing and one within the interval waits for the next tick. The fourth recorded gap, 103 ms, is added |
+| 2 | minor, consistency | Q12's first and third items left gaps against CB7 and TC1 | Fixed. "What draws 213" states both confoundings and asks for two runs, one input changed in each; TC1 names a first call that is not the stock client's and a second connection with a new epoch word and the same UUID. "The attempts" cites the three-attempt bound and `Stale`, and asks for one advance injected during the retry |
+| 3 | minor, consistency; introduced by fix round 1 | Five slips in 5.1.2, 10.6 and Q1 | Fixed, each where named: the result of 214 for another UUID and WhoAreYou's UUID encoding are owed again; 10.6 says which words of the recorded answer stay MISSING; "four of its six rows"; the spike rule's opening sentence; the role column of 65538's row split as its label column is |
+| 4 | minor, consistency | This record's table of rows still showed row 5 as narrowed | Fixed in place above, with the opening paragraph and the author's doubt 2 |
+
+After the round every changed sentence was read again against its
+section and against Q1. No further neighbour needed a change.
+
+**Rows of Q1 at this head.** Open: 1, 2, 3, 4. Narrowed: 7. Waiting: 5,
+6, 8 to 13. Against the gate change, rows 2, 4 and 7 differ in state.
 
 The completeness pass after the round: PASS, with the counts of the join.
