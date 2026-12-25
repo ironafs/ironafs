@@ -115,18 +115,18 @@ Rules:
 
 - A specification is `draft` until its review record exists in
   `docs/reviews/` and its row is in the index above.
-- Code that implements a `draft` specification may merge, but it does not
-  ship: no public release, release candidate or package contains it until
-  the specification is `reviewed`.
-  - Its pull request names the specification and says that it is a draft.
-    The code's own reviews compare the code with the sections it
-    implements, as they stand in the tree that merges.
-  - This lifts no other gate. Where an ADR, an open question of a
-    specification or an issue asks for a reviewed specification, a
-    capture or a test first, the merge waits for it (ADR 0004, C6,
-    points 3 and 4).
-  - A later change to the draft names the merged code that it makes wrong,
-    and corrects that code or opens an issue that blocks shipping it.
+- Code that implements a `draft` specification merges only when the sections
+  it implements have passed the review their class requires and no finding
+  on them is open. Its pull request names the sections and their review
+  record, which may land with the code, and the code's reviews check both.
+  A spike that says so and is not shipped is the one exception.
+  - Every other gate stays: an ADR's (ADR 0004, C6, and N31), an open
+    question's, the register's.
+  - Such code does not ship: no build handed to users (a release, a release
+    candidate, a package, an installer) contains it until the specification
+    is `reviewed`. The class R review of a release checks this.
+  - A later change to such a section corrects, in the same pull request,
+    the merged code that it makes wrong.
 - `frozen` applies per format version, not per file. A file may hold a
   frozen version 1 and a draft version 2. The status line names each.
   A versionless read-only format ("Formats IronAFS defines", below) is
