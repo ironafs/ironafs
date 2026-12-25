@@ -404,8 +404,8 @@ impl fmt::Display for Violation {
                 } else {
                     write!(
                         formatter,
-                        "Deadline::{name} outside the crate's named sampling function (seams \
-                         spec 5.3, point 2)"
+                        "Deadline::{name} outside the crate's named origin sampling function \
+                         (seams spec 5.3, point 2)"
                     )
                 }
             }
@@ -485,7 +485,7 @@ impl fmt::Display for Violation {
                 write!(
                     formatter,
                     "an allowance of clippy::{ALLOWANCE} on {on} of a crate that builds \
-                     deadlines: it may sit only on the named sampling function"
+                     deadlines: it may sit only on a listed sampling function"
                 )
             }
             Self::Duplicate { path } => write!(formatter, "{path} is defined more than once"),

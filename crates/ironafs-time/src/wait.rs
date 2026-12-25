@@ -94,9 +94,10 @@ pub struct Deadline {
 
 /// Why no deadline was built.
 ///
-/// `Clock` is a failed sample, which the sampling function that builds
-/// every deadline reports; the constructors themselves return only
-/// `FromAfterNow` and `Overflow`.
+/// `Clock` is a failed sample, which the sampling function that builds the
+/// deadline reports; [`Deadline::boot_after`] and [`Deadline::awake_after`]
+/// return only `FromAfterNow` and `Overflow`, and
+/// [`Deadline::verdict_after`] only `Overflow`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DeadlineError {
     /// The fresh sample failed: no deadline is set until a valid sample
@@ -140,7 +141,7 @@ impl Deadline {
     ///
     /// `now` is the sample the caller has just taken, and `from` the
     /// request's recorded arrival or a reply's `first_sent`. Only the
-    /// workspace's named sampling functions call this (`cargo xtask
+    /// workspace's named origin sampling functions call this (`cargo xtask
     /// check-seams`).
     ///
     /// The latched count is the lower of `from`'s and `now`'s boot doubt
