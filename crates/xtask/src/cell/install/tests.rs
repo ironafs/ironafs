@@ -23,7 +23,6 @@ use crate::cell::archive::tests::{run_script, scratch_with};
 use crate::cell::archive::{
     LIST_SOURCES, LIST_STAGED, MEASURE, Measured, STAGE, WRITE_SOURCES, parse_measured, sources,
 };
-use crate::cell::definition::tests::planted;
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::parse_packages;
 use crate::cell::machine::MachineError;
@@ -34,6 +33,7 @@ use crate::cell::owned::tests::{
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, committed_definition, failed, ok, os, within};
 use crate::cell::{Failure, finish};
+use crate::fixture::replace_once as planted;
 
 const BASE: &str = "base-files\t13.8+deb13u1\tamd64\tinstall ok installed
 debianutils\t5.23.2\tamd64\tinstall ok installed

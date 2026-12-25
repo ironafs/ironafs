@@ -9,16 +9,14 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::fixture::repository_file;
+
 use super::super::inventory::{ADR, Status, parse, problems};
 use super::super::self_test::clauses::{SETTLED, empty_code, fixture, historical, record_of};
 use super::super::self_test::{Edit, add, replace};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn repository(path: &str) -> String {
-    std::fs::read_to_string(root().join(path)).unwrap()
 }
 
 fn settled(plants: &[Edit]) -> Vec<String> {
@@ -33,8 +31,8 @@ fn a_conforming_route_monitor_meets_the_settled_row() {
 #[test]
 fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
     let files = fixture(&root(), "rtnetlink-settled", SETTLED, &[]).unwrap();
-    let adr = repository(ADR);
-    let mut inventory = parse(&repository("crates/ironafs-os/sites.json")).unwrap();
+    let adr = repository_file(ADR);
+    let mut inventory = parse(&repository_file("crates/ironafs-os/sites.json")).unwrap();
     let row = inventory
         .rows
         .iter_mut()
