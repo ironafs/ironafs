@@ -79,11 +79,11 @@ fn unknown_numbers_are_none() {
 }
 
 #[test]
-fn no_reply_for_forgets_and_interrupt() {
+fn no_reply_for_forgets_interrupt_and_notify_reply() {
     for &(_, opcode) in TABLE {
         let silent = matches!(
             opcode,
-            Opcode::Forget | Opcode::BatchForget | Opcode::Interrupt
+            Opcode::Forget | Opcode::BatchForget | Opcode::Interrupt | Opcode::NotifyReply
         );
         assert_eq!(opcode.needs_reply(), !silent, "{opcode:?}");
     }

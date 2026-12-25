@@ -839,7 +839,7 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L2, point 4; N47, point 6 | 5.4, point 10 | `request::tests::statx_decodes`, `reply::tests::statx_reply_layout_without_birth_time`, `statx_reply_reports_a_birth_time_it_has` |
 | L2, point 3 (flags checked against their minor) | 5.3, point 2 | `init::tests::decode_init_refuses_flags_before_their_minor`, `decode_init_refuses_bodies_of_other_sizes`, `decode_init_other_major_reads_only_the_major`, `negotiated_flags_are_defined_at_the_negotiated_minor` |
 | L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
-| One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `requests_without_a_reply_take_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
+| One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `requests_without_a_reply_take_no_id`, `a_notify_reply_takes_no_reply_and_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
 | vfs-contract 5.5, point 3; C46, point 4; L1, point 2: whole entries, never a false end | 5.5, point 12 | none: there is no encoder yet. A READDIR's token carries only an error |
 | INIT answered from its own offer, in its major's shape | 5.3, point 1 | `session::tests::init_answers_in_the_shape_its_major_allows`; `reply::tests::init_major_only_reply_for_a_newer_major`, `init_refusal_is_eproto` |
 | L2, point 4; N43; N46, point 1; O50, point 1: a request that is not decoded | 5.4, point 12 | `errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause`; `request::tests::each_opcode_not_decoded_is_answered_by_its_cause`, `an_opcode_is_decoded_or_listed_as_not_decoded` |
@@ -889,7 +889,7 @@ size` over `i64::MAX`; a BATCH_FORGET whose count does not match, and one
 whose count is `u32::MAX`; a STATX body one byte short and one long; an
 OPEN or OPENDIR with a bit in its second word at 7.33 (and ignored at
 7.32). In `src/session/tests.rs`: a frame decoded twice, and a refused one
-decoded twice; a FORGET and an INTERRUPT with a pending id; a second
+decoded twice; a FORGET and an INTERRUPT with a pending id; a NOTIFY_REPLY before INIT; a second
 INIT while the first is unanswered, and while a refused first INIT is
 owed its error reply; the 4,097th pending request; a reply
 finished on another session; STATX at 7.38. In `src/init/tests.rs`: a major-7 INIT of 15 or 17 bytes without

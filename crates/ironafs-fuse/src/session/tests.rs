@@ -93,6 +93,38 @@ fn requests_without_a_reply_take_no_id() {
     assert_eq!(session.pending(), 0);
 }
 
+/// A `NOTIFY_REPLY` as a kernel sent it (fuse-codec.md 12.1, FM12), for a
+/// file with nothing cached: its `unique` is the notification's tag.
+const NOTIFY_REPLY: [u8; 80] = {
+    let mut bytes = [0; 80];
+    bytes[0] = 80; // len
+    bytes[4] = 41; // opcode
+    bytes[8] = 0x03; // unique 0x7703
+    bytes[9] = 0x77;
+    bytes[16] = 3; // nodeid
+    bytes[32] = 1; // pid
+    bytes
+};
+
+#[test]
+fn a_notify_reply_takes_no_reply_and_no_id() {
+    let mut session = ready(39);
+    for _ in 0..2 {
+        assert!(session.decode(&NOTIFY_REPLY).is_ok());
+        assert_eq!(session.pending(), 0);
+    }
+    // Refused before INIT, it is still owed nothing.
+    let mut session = Session::new();
+    match session.decode(&NOTIFY_REPLY) {
+        Err(DecodeError::Request(error)) => {
+            assert_eq!(error.malformed, Malformed::BeforeInit);
+            assert_eq!(error.into_reply(), None);
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!(session.pending(), 0);
+}
+
 #[test]
 fn finish_refuses_a_reply_of_another_session() {
     let mut first = ready(40);

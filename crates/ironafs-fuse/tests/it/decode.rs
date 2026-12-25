@@ -127,13 +127,13 @@ impl Framed {
     }
 }
 
-/// The id the reply of a LOOKUP, a READDIR, a `NOTIFY_REPLY` or a request
-/// that is not decoded carries.
+/// The id the reply of a LOOKUP, a READDIR or a request that is not decoded
+/// carries.
 fn reply_unique(request: &Request<'_>) -> Option<u64> {
     match request {
         Request::Lookup { reply, .. } => Some(reply.unique()),
         Request::Readdir { reply, .. } => Some(reply.unique()),
-        Request::NotDecoded { reply, .. } | Request::NotifyReply { reply } => Some(reply.unique()),
+        Request::NotDecoded { reply, .. } => Some(reply.unique()),
         _ => None,
     }
 }

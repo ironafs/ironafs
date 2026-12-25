@@ -9,8 +9,8 @@
 mod tests;
 
 /// Whether a request with this opcode number is given a reply token:
-/// every request except FORGET, `BATCH_FORGET` and INTERRUPT, an opcode
-/// the interface does not define included. The decoder and the session
+/// every request except FORGET, `BATCH_FORGET`, INTERRUPT and
+/// `NOTIFY_REPLY`, an opcode the interface does not define included. The decoder and the session
 /// both ask this one function, so they cannot disagree.
 pub(crate) fn takes_reply(number: u32) -> bool {
     Opcode::from_u32(number).is_none_or(Opcode::needs_reply)
@@ -147,16 +147,20 @@ impl Opcode {
     }
 
     /// Whether the kernel waits for a reply: every request except FORGET,
-    /// `BATCH_FORGET` and INTERRUPT (fuse-codec.md 5.6, point 1).
+    /// `BATCH_FORGET`, INTERRUPT and `NOTIFY_REPLY` (fuse-codec.md 5.6,
+    /// point 1).
     #[must_use]
     pub const fn needs_reply(self) -> bool {
-        !matches!(self, Self::Forget | Self::BatchForget | Self::Interrupt)
+        !matches!(
+            self,
+            Self::Forget | Self::BatchForget | Self::Interrupt | Self::NotifyReply
+        )
     }
 }
 
 /// An opcode of [`Opcode`] that the codec does not decode, with the same
-/// number (fuse-codec.md 5.4, point 12). `NOTIFY_REPLY` is not one: whether it
-/// takes a reply is unverified (section 13, Q9). The decoder gives each
+/// number (fuse-codec.md 5.4, point 12). `NOTIFY_REPLY` is not one: it
+/// takes no reply (5.6, point 1). The decoder gives each
 /// opcode either a typed request or a value of this type, and
 /// [`errno::for_read_only_mount`](crate::errno::for_read_only_mount) takes
 /// no other, so no opcode has two answers. An opcode that becomes decoded

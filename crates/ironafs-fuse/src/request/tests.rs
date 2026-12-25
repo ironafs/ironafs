@@ -451,7 +451,7 @@ fn opcodes_not_decoded_and_unknown() {
     );
     assert_eq!(
         decoded(&request(41, &[1, 2, 3]), READY),
-        Request::NotifyReply { reply: to() }
+        Request::NotifyReply
     );
     for opcode in [0, 7, 19, 54, 4096, 436_207_616] {
         assert_eq!(

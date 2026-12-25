@@ -130,9 +130,7 @@ fn assert_same_decode(first: &Decoded<'_>, second: &Decoded<'_>) {
                         second,
                         Request::NotDecoded { opcode: other, reply: _ } if opcode == other
                     ),
-                    Request::NotifyReply { reply: _ } => {
-                        matches!(second, Request::NotifyReply { reply: _ })
-                    }
+                    Request::NotifyReply => matches!(second, Request::NotifyReply),
                     Request::Unknown { opcode, reply: _ } => matches!(
                         second,
                         Request::Unknown { opcode: other, reply: _ } if opcode == other
