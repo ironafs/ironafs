@@ -358,28 +358,24 @@ pub fn readdir_request(read: &request::Read) -> Result<(Cookie, ListingBudget), 
 /// (vfs-contract.md 5.5, points 3 and 9; 5.12, point 5; fuse-codec.md 5.5,
 /// point 12; ADR 0004, L1, point 2; L3, point 2; L32, point 1).
 ///
-/// `.` and `..` are left out before inspecting entry kinds (fuse-codec.md
-/// 5.5, point 12; 12.1, FM7). Every remaining entry must carry a
-/// non-special kind, because the codec never writes type `0` and the layer
-/// never invents a kind or omits a real entry.
+/// `.` and `..` are left out (fuse-codec.md 5.5, point 12; 12.1, FM7). An
+/// entry whose kind is absent or [`NodeKind::Special`] carries `kind: None`
+/// (encoded as type `0`, unknown): AFS directories hold no kind, and a
+/// special node is never presented as a device (its LOOKUP fails with
+/// `EIO`).
 ///
 /// # Errors
 ///
-/// - [`Errno::EIO`] if any non-dot entry has `kind: None` or
-///   `kind: Some(NodeKind::Special)`;
-/// - [`Errno::EINVAL`] if filtering `.` and `..` leaves no entries on a
-///   page whose listing has not ended, which would otherwise look like the
-///   end of the directory.
+/// [`Errno::EINVAL`] if filtering `.` and `..` leaves no entries on a page
+/// whose listing has not ended, which would otherwise look like the end of
+/// the directory.
 pub fn listing_entries(listing: &VfsListing) -> Result<(Vec<DirEntry<'_>>, FuseListing), Errno> {
     let mut entries = Vec::new();
     for entry in listing.entries() {
         let EntryName::Name(name) = &entry.name else {
             continue;
         };
-        let kind = entry
-            .kind
-            .ok_or_else(|| errno::for_error(VfsError::Protocol))
-            .and_then(node_kind)?;
+        let kind = entry.kind.and_then(|kind| node_kind(kind).ok());
         entries.push(DirEntry {
             ino: entry.display,
             next: entry.next.0,

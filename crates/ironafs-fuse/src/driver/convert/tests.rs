@@ -424,25 +424,25 @@ fn listing_entries_skips_dot_and_dotdot_and_preserves_order_and_kinds() {
         DirEntry {
             ino: 2,
             next: 30,
-            kind: Kind::File,
+            kind: Some(Kind::File),
             name: &expected_names[0],
         },
         DirEntry {
             ino: 3,
             next: 40,
-            kind: Kind::Directory,
+            kind: Some(Kind::Directory),
             name: &expected_names[1],
         },
         DirEntry {
             ino: 4,
             next: 50,
-            kind: Kind::Symlink,
+            kind: Some(Kind::Symlink),
             name: &expected_names[2],
         },
         DirEntry {
             ino: 5,
             next: 60,
-            kind: Kind::Directory,
+            kind: Some(Kind::Directory),
             name: &expected_names[3],
         },
     ];
@@ -511,29 +511,49 @@ fn listing_entries_refuses_emptied_continues_page_with_einval() {
 }
 
 #[test]
-fn listing_entries_fails_whole_listing_on_special_or_unknown_kind() {
+fn listing_entries_maps_special_and_unknown_kind_to_none() {
     for ended in [false, true] {
-        let with_special = VfsListing::new(
+        let listing = VfsListing::new(
             vec![
                 entry_named(b"ok", 2, Some(NodeKind::File), 10),
                 entry_named(b"dev", 3, Some(NodeKind::Special), 20),
-                entry_named(b"after", 4, Some(NodeKind::File), 30),
+                entry_named(b"mystery", 4, None, 30),
             ],
             ended,
         )
         .unwrap();
-        assert_eq!(listing_entries(&with_special), Err(Errno::EIO), "{ended}");
-
-        let with_unknown = VfsListing::new(
-            vec![
-                entry_named(b"ok", 2, Some(NodeKind::File), 10),
-                entry_named(b"mystery", 3, None, 20),
-                entry_named(b"after", 4, Some(NodeKind::File), 30),
+        let (entries, state) = listing_entries(&listing).unwrap();
+        let expected_state = if ended {
+            FuseListing::Ended
+        } else {
+            FuseListing::Continues
+        };
+        assert_eq!(state, expected_state, "{ended}");
+        let expected_names = [name(b"ok"), name(b"dev"), name(b"mystery")];
+        assert_eq!(
+            entries,
+            [
+                DirEntry {
+                    ino: 2,
+                    next: 10,
+                    kind: Some(Kind::File),
+                    name: &expected_names[0],
+                },
+                DirEntry {
+                    ino: 3,
+                    next: 20,
+                    kind: None,
+                    name: &expected_names[1],
+                },
+                DirEntry {
+                    ino: 4,
+                    next: 30,
+                    kind: None,
+                    name: &expected_names[2],
+                },
             ],
-            ended,
-        )
-        .unwrap();
-        assert_eq!(listing_entries(&with_unknown), Err(Errno::EIO), "{ended}");
+            "{ended}"
+        );
     }
 }
 

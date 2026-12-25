@@ -8,4 +8,6 @@
 mod decode;
 mod decode_invariants;
 mod directory;
+mod driver;
+mod driver_support;
 mod seed_replay;

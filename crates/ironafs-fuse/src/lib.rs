@@ -11,7 +11,8 @@
 //! back; [`init`] chooses the INIT flags from one reviewed allowlist, and
 //! [`errno`] maps the contract's errors to Linux's. It reads no clock and
 //! does no I/O. Every request is untrusted input, so nothing here panics
-//! on one.
+//! on one. [`driver`] serves a `/dev/fuse` device over [`driver::Device`]
+//! and [`driver::Attachment`].
 //!
 //! ```
 //! use ironafs_fuse::init::InitConfig;

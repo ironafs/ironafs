@@ -258,6 +258,17 @@ pub struct InitConfig {
     time_gran: u32,
 }
 
+/// The `/dev/fuse` driver's INIT configuration: no read-ahead under direct
+/// I/O, writes capped at [`MAX_DATA`], 1 ns timestamp granularity,
+/// `max_background = 64` and `congestion_threshold = 48`.
+pub(crate) const DRIVER_INIT_CONFIG: InitConfig = InitConfig {
+    max_readahead: 0,
+    max_write: MAX_DATA,
+    max_background: 64,
+    congestion_threshold: 48,
+    time_gran: 1,
+};
+
 impl InitConfig {
     /// The layer's choices: the largest read-ahead it wants, the largest
     /// write, the kernel's background-request limit and congestion

@@ -260,9 +260,9 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
      more than the record's layout. A reply is such records one after
      another, and `off` is the position after the entry: the kernel gives
      it back as a later READDIR's `offset` [OBSERVED: 12.1, FM1 and FM2].
-     `type` is 4 for a directory, 8 for a regular file and 10 for a
-     symbolic link, and a program reads the byte as it was sent
-     [OBSERVED: 12.1, FM6].
+     `type` is 0 when the kind is absent, 4 for a directory, 8 for a
+     regular file and 10 for a symbolic link, and a program reads the byte
+     as it was sent [OBSERVED: 12.1, FM6].
    - FLUSH, RELEASE, RELEASEDIR, ACCESS and DESTROY on success: the
      header alone `[E73 FUSE_FLUSH, FUSE_RELEASE, FUSE_ACCESS:
      CONFIRMED]`; DESTROY likewise [OWN: E73 says every request is
@@ -606,7 +606,8 @@ In this order; the first failure is the result.
 12. **A directory listing** is one call with the entries in order and
     whether the listing ended after them, both as the core's completion
     gives them (vfs-contract 5.5, point 3). Each entry has an inode
-    number, the cookie of the position after it, its kind, and a `Name`.
+    number, the cookie of the position after it, an optional kind, and a
+    `Name`.
     What it says of the kernel was observed on one kernel (12.1); section
     13, Q11, names the others.
     - Records are written until one does not fit the size the request
@@ -636,13 +637,14 @@ In this order; the first failure is the result.
     - A reply with entries is not the end, even if the listing ended with
       them: the kernel asks again, and it asks again after the end each
       time the program does [OBSERVED: 12.1, FM3].
-    - `type` is the entry's kind: 4, 8 or 10 (5.1, point 5). A program may
-      act on it without a look at the node: `find -type d`, of GNU
-      findutils 4.9.0, looked up the entries sent as 0 and 4, and not those
-      sent as 8 and 10 [OBSERVED: 12.1, FM6]. So a wrong kind can be a false
-      answer. The core gives the kind with each entry [vfs-contract 5.5],
-      and the encoder never writes zero, which says nothing of the kind
-      [OWN].
+    - `type` is the entry's kind: 4, 8 or 10 when known, and 0 when absent
+      (5.1, point 5). A program may act on a non-zero kind without a look
+      at the node: `find -type d`, of GNU findutils 4.9.0, looked up the
+      entries sent as 0 and 4, and not those sent as 8 and 10 [OBSERVED:
+      12.1, FM6]. So a wrong kind can be a false answer, while 0 asks a
+      program that cares to look the node up. Where the directory does not
+      give the kind (vfs-contract 5.5, point 9), the encoder writes 0
+      rather than inventing one [OWN].
     - `.` and `..` are never written: a `Name` cannot hold them
       [vfs-contract 5.2]. The kernel adds none, so a program that lists the
       directory does not see them; `ls`, `find`, and `stat` of either name
@@ -872,7 +874,7 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
 | One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `requests_without_a_reply_take_no_id`, `a_notify_reply_takes_no_reply_and_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
 | vfs-contract 5.5, point 3; C46, point 4; L1, point 2: whole entries, never a false end | 5.5, point 12 | `reply::tests::directory_reply_layout`, `directory_reply_holds_whole_records_only`, `a_later_entry_never_takes_the_place_of_one_that_does_not_fit`, `a_first_entry_that_does_not_fit_is_not_an_end`, `no_entries_are_an_end_only_when_the_listing_ended`; `session::tests::a_cookie_comes_back_as_a_later_offset`, `the_end_of_a_listing_is_the_recorded_empty_reply`, `a_refused_listing_can_be_answered_with_the_recorded_einval`; `tests/it/directory.rs` |
-| L1, point 2: no made-up kind | 5.5, point 12 | `session::tests::a_recorded_readdir_is_answered_with_the_recorded_records` |
+| L1, point 2: no made-up kind | 5.5, point 12 | `session::tests::a_recorded_readdir_is_answered_with_the_recorded_records`, `reply::tests::directory_reply_writes_unknown_kind_as_zero` |
 | INIT answered from its own offer, in its major's shape | 5.3, point 1 | `session::tests::init_answers_in_the_shape_its_major_allows`; `reply::tests::init_major_only_reply_for_a_newer_major`, `init_refusal_is_eproto` |
 | L2, point 4; N43; N46, point 1; O50, point 1: a request that is not decoded | 5.4, point 12 | `errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause`; `request::tests::each_opcode_not_decoded_is_answered_by_its_cause`, `an_opcode_is_decoded_or_listed_as_not_decoded` |
 | N43 for an opcode above the minor | 5.4, point 11 | `session::tests::statx_needs_7_39` |

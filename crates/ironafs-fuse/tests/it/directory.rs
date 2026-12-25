@@ -17,7 +17,7 @@ use super::decode_invariants::{SIZE_CAP, settle};
 struct Entry {
     ino: u64,
     next: u64,
-    kind: Kind,
+    kind: Option<Kind>,
     name: Vec<u8>,
 }
 
@@ -37,7 +37,12 @@ impl Entry {
         Self {
             ino: source.u64(),
             next: source.u64(),
-            kind: *source.pick(&[Kind::Directory, Kind::File, Kind::Symlink]),
+            kind: *source.pick(&[
+                None,
+                Some(Kind::Directory),
+                Some(Kind::File),
+                Some(Kind::Symlink),
+            ]),
             name,
         }
     }
@@ -45,9 +50,10 @@ impl Entry {
     /// The record's `type` byte (fuse-codec.md 5.1, point 5).
     fn type_byte(&self) -> u32 {
         match self.kind {
-            Kind::Directory => 4,
-            Kind::File => 8,
-            Kind::Symlink => 10,
+            None => 0,
+            Some(Kind::Directory) => 4,
+            Some(Kind::File) => 8,
+            Some(Kind::Symlink) => 10,
         }
     }
 

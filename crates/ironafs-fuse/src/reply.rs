@@ -281,8 +281,10 @@ pub struct DirEntry<'a> {
     /// offset, not only the last one's of a reply (fuse-codec.md 5.5,
     /// point 12).
     pub next: u64,
-    /// The node's type. A program may skip a LOOKUP on the strength of it.
-    pub kind: Kind,
+    /// The node's type, or `None` when the directory does not give it
+    /// (encoded as `0`, unknown; fuse-codec.md 5.5, point 12). A program
+    /// may skip a LOOKUP on the strength of a known kind.
+    pub kind: Option<Kind>,
     /// The name.
     pub name: &'a Name,
 }
@@ -715,7 +717,7 @@ fn put_dirent(out: &mut Vec<u8>, entry: &DirEntry<'_>, limit: u32) -> bool {
     put_u64(out, entry.ino);
     put_u64(out, entry.next);
     put_u32(out, namelen);
-    put_u32(out, entry.kind.record_type());
+    put_u32(out, entry.kind.map_or(0, Kind::record_type));
     out.extend_from_slice(name);
     out.resize(end, 0);
     true
