@@ -32,9 +32,23 @@ is measured.
    callback without protection is handled. So two parts of ADR 0004
    disagree, and only a superseding ADR can settle it
    ([README](README.md), "Changing a decision").
-5. **N7, points 2 and 6, do not reach it.** Point 2 says when the function
-   of point 1 runs again. Point 6 judges "a connection to a server of a
-   cell", which is one the client opens. Both stay whole.
+5. **N7, points 2 and 6, do not reach it.** Both stay whole. Point 6 judges
+   a "connection to a server of a cell", which is one the client opens.
+   Point 2 has three sentences, read here on their words:
+   - "It runs again on failover, on a volume move and on a token change."
+     "It" is the function of point 1, which makes no incoming connection.
+   - "The connection key is the one C30 defines (C30, point 3)." This says
+     which key is meant, not which connections have one. The line that
+     gives every Rx connection that key is C40, point 7.
+   - "When an applicable restriction rises (a pin, a floor, a policy),
+     connections below it are closed, and sends queued on them are fenced:
+     a request not yet sent runs through this function again; a mutation
+     already sent follows the lost-reply rule (C28)." What is queued on
+     these connections is the client's own requests and mutations, and an
+     incoming connection carries neither. Nor is it "below" anything:
+     floors and pins compare profiles, rxnull is none (N1, points 3 and
+     6), and `anonymous` is a switch of the function of point 1 (N1, point
+     3), so it is not applicable where that function is not.
 6. **A lost break can mean stale data.** While a server is trusted, cached
    data is served with no further check until its promise ends (C32, point
    3; callbacks.md, 5.6, point 5). So the client must never refuse
@@ -70,9 +84,10 @@ Points 1 to 6 are **Firm**, as security invariants. Point 7 is **Working**.
    back is limited to the answers of C31's closed list and the Rx packets
    that carry or end that call, within Rx's caps and, until the peer has
    answered Rx's reachability test, its budget for an unverified source
-   ([rx.md](../specs/rx.md), 5.10, points 2 to 7). Of the restrictions of
-   N7, point 2, only `fips = "require"` applies to an incoming connection:
-   a rise of a floor, a pin or `anonymous` closes none. This ADR gives no
+   ([rx.md](../specs/rx.md), 5.10, points 2 to 7). Of all settings, only
+   `fips = "require"` closes an incoming connection, and it does so by
+   point 5 of this ADR: a rise of a floor, a pin or `anonymous` closes
+   none. This ADR gives no
    permission for any rxnull connection that the client opens.
 
 4. **The opening step.** Every fileserver connection comes into being in
@@ -89,20 +104,39 @@ Points 1 to 6 are **Firm**, as security invariants. Point 7 is **Working**.
 
 5. **The closing.** It runs only when `fips` becomes `require`, in this
    order:
-   1. `require` is in force. This is ordered against every opening step: a
-      connection is either in the table before it, or refused after it;
-   2. every connection the client opened is closed (N7, point 2), so no
-      later reply on one is accepted;
-   3. every cached file is treated as if its server had broken its promise,
-      in every context: the promise is suspended, the grants are revoked,
-      the entry is suspect, and the operating system's caches are
-      invalidated (C24, point 6; C16; C17). Every server's callback trust
-      is none. This is recorded in the core and, as for a break, waits for
-      no binding (C16, points 1, 5 and 6);
+   1. `require` is in force, with the rest of the reload that set it. This
+      is ordered against every opening step: a connection is either in the
+      table before it, or refused after it;
+   2. every connection the client opened is closed (N7, point 2) with the
+      `close` of the seams specification
+      ([seams](../specs/seams-and-scheduling.md), 5.4, points 4 and 5),
+      which never waits for a call, a peer or the `rx` loop's next turn,
+      and leaves the connection table. A reply that was being accepted, or
+      had been handed to its caller, before its connection's `close` can
+      still reach the core. Step 3 keeps it out;
+   3. every server's **suspect epoch advances and its callback trust
+      ends**, whatever its trust was: each server key, on both address
+      families, takes the advance and the lowering that callbacks.md
+      already defines (5.6, points 6 and 11), at once and not at a tick.
+      So every cached entry of every server, in every context, is suspect,
+      and every reply to a fetch or a keepalive sent before this step
+      fails its fence: it installs nothing, reaches no request and raises
+      no trust (C16, point 2; callbacks.md, 5.6, points 3 and 11). Grants are
+      revoked and the operating system's caches are invalidated, as for a
+      break of every cached file (C24, point 6; C16; C17). This is recorded
+      in the core and, as for a break, waits for no binding (C16, points 1,
+      5 and 6);
    4. admission closes, and every incoming connection is fenced. Once this
       step has returned, the transport accepts no packet on any of them.
 
-   **No later `fips` setting is in force before step 4 has returned.**
+   **Closing never waits** for a call, a peer, a binding or I/O that can
+   block, so it always ends.
+
+   **Reloads are serialised across it, whole.** No later reload, of the
+   configuration or of policy and whatever keys it changes, takes effect
+   before step 4 has returned. Then all of it that applies without a restart
+   takes effect together.
+
    Leaving `require` does nothing else: it opens nothing and marks nothing.
    No call can have been made while admission was closed, so nothing cached
    is newer than step 3, and each entry is checked again before use. Bytes,
@@ -119,11 +153,10 @@ Points 1 to 6 are **Firm**, as security invariants. Point 7 is **Working**.
    to the code that runs the `rx` loop, guards it. The loop holds that lock
    while it admits a connection, and across the check of the value and the
    non-blocking send of each datagram on an incoming connection, as it
-   holds a connection's send lock
-   ([seams](../specs/seams-and-scheduling.md), 5.4, point 4). A change of
-   the value takes the same lock, so closing waits at most for one such
-   hold. Reading the number without the lock is not enough: the loop could
-   be paused between the check and the send. The core changes the value
+   holds a connection's send lock (seams, 5.4, point 4). A change of the
+   value takes the same lock, so closing waits at most for one such hold.
+   Reading the number without the lock is not enough: the loop could be
+   paused between the check and the send. The core changes the value
    directly, not by a message on a lane, since the lanes have no order
    between them (seams, 5.4, point 8). Revisit if: the `rx` loop design
    cannot hold one lock at each send on an incoming connection, or the
@@ -145,8 +178,9 @@ line stands.
 
 The other two sentences of N7, point 5, on the floor and the pin, compare
 security profiles, and rxnull "is not a profile" (N1, point 3). Point 6
-keeps its opening sentence, "The predicate, written once and used by points
-1 and 5": both still use it for every connection the client opens.
+keeps its opening sentence, "**The predicate**, written once and used by
+points 1 and 5": both still use it for every connection the client opens.
+Point 2 stays whole (Context, point 5).
 
 ### The cases
 
@@ -165,8 +199,9 @@ keeps its opening sentence, "The predicate, written once and used by points
 | `fips` becomes `require` while files are cached | closed after everything is suspect | nothing can be revalidated, so reads fail and never return old data |
 | `fips` returns from `require` | refused until the next call to a fileserver, whose opening step opens admission first | each entry is checked before use |
 | N7 permits a connection, then `fips` becomes `require` | the opening step refuses it (point 4) | nothing |
-| The same, and `fips` leaves `require` before the step | the step runs after the closing has finished, so it opens admission first | each entry is checked before use |
-| A fetch is in flight when `fips` becomes `require` | closed | the reply is not accepted (point 5, step 2) |
+| The same, and `fips` leaves `require` before the step | refused until closing has finished. If another restriction or the credential has changed too, N7's function runs again first. If the connection is still permitted, its opening step opens admission first | each entry is checked before use |
+| A fetch or a keepalive is in flight when `fips` becomes `require` | closed | nothing: a reply not yet accepted is refused, and one accepted earlier fails its fence, also after `fips` has left `require` (point 5, steps 2 and 3) |
+| A second reload arrives during the closing | closed first | all of that reload waits, then takes effect as one (point 5) |
 | `fips = "auto"` and the system's switch is on | as with the switch off: the null class uses no cipher that O31, point 4, refuses | as with the switch off |
 | The state directory was lost | refused until a permitted connection; the rules of N11, point 6, for our own calls are unchanged | nothing |
 | The marker store or one cell's generation record cannot be read | unchanged: N4, point 10, and N27, point 6, limit requests and connections the client makes | breaks still lower trust |
@@ -204,9 +239,12 @@ things. Both are UNVERIFIED now.
    cell before this is recorded. Points 2 and 4 are safe either way.
 2. **Does a released fileserver answer the time call (procedure 153) on an
    rxkad connection, and on a null one?** It decides whether a keepalive can
-   run at its context's own profile. If a server answers neither, no
-   callback trust is earned there and cached data is served only under
-   bounded revalidation (C32, point 2). No answer opens an rxnull arm for
+   run at its context's own profile. Where a server does not answer it at a
+   profile N7 permits a context, such as rxkad for a user with a token, a
+   keepalive in that context earns no callback trust. With no other source
+   of trust, cached data is served only under bounded revalidation (C32,
+   point 2), even if the server answers over rxnull. No answer opens an
+   rxnull arm for
    keepalives: that would need its own ADR.
 
 **What changes when it is accepted,** in the same pull request or in one
@@ -218,9 +256,9 @@ that lands before any code admits a connection:
   note under C40 and under N7 that names this ADR;
 - callbacks.md, 5.1.1, point 2 (service 1 is registered at the start, once,
   and admission is this ADR's value, closed at first; it is not registered
-  later by a message), 5.6, point 11 (one more cause that lowers trust, and
-  one advance of every server), section 1 and case C23, and its row in the
-  specifications' [index](../specs/README.md);
+  later by a message), 5.6, point 11 (the closing is one more cause that
+  lowers trust and advances every server key at once, by point 6's advance
+  as it stands), section 1 and case C23;
 - [keepalive-and-server-time.md](../specs/keepalive-and-server-time.md),
   section 2, on giving promises up: it says a restarted client counts such a
   break, which is now true only after its first call;
@@ -228,7 +266,13 @@ that lands before any code admits a connection:
   is a value the user sets), 5.12, point 4 (the check and the send are one
   hold of the lock), and its table's row for N7, point 5;
 - seams, 5.4: the opening step of point 4 and the admission lock of point 7.
-  Both exist before any code admits a connection.
+  Both exist before any code admits a connection;
+- the planned design of configuration reload
+  ([config-schema.md](../specs/config-schema.md), section 2, its part (e)):
+  reloads are serialised across the closing, whole (point 5);
+- the rows of callbacks.md, keepalive-and-server-time.md, rx.md and
+  seams-and-scheduling.md in the specifications'
+  [index](../specs/README.md), which then name this ADR.
 
 **Tests owed,** in the simulator, each shown to fail on a planted fault:
 
@@ -240,6 +284,16 @@ that lands before any code admits a connection:
 - `auto`, `require`, `auto`, with a break lost in between, at once and after
   a delay, and with a fetch in flight across each change. Faults: leave out
   step 3; let the second `auto` be in force before step 4;
+- a fetch's reply, and a keepalive's, handed to its caller before step 2 and
+  installed only after step 4 and a reload back to `auto`, with a break lost
+  in between; the fetch once for a file already cached and once for a new
+  one. Neither installs, serves or raises trust. Fault: in step 3, mark the
+  cached files but advance no epoch;
+- `fips` becomes `require` while a call waits for a silent peer: the closing
+  ends without it. Fault: wait for the calls to end;
+- a second reload during the closing that changes `fips` and one other key:
+  no reader sees one without the other, and none sees either before step 4
+  has returned. Fault: hold back `fips` alone;
 - a connection permitted under `auto`, held back until `require` is in
   force. Fault: the opening step uses the earlier copy of the setting;
 - `require` at the start, then `auto`, and no call: no packet leaves. Fault:
@@ -304,8 +358,7 @@ the first attack changed (points as numbered in the first draft):
 
 **The first draft,** read by `gemini:gemini-4-neon-high` on 2026-12-24:
 FAIL, 1 blocker, 6 majors, 6 minors. Seven findings are on this text. The
-others are on notes that are not part of it. The corrected text has not
-been read by another family yet.
+others are on notes that are not part of it.
 
 | Finding | Severity | Answer |
 |---|---|---|
@@ -316,6 +369,21 @@ been read by another family yet.
 | Status lines and an index row were missing, and one edit read as a late registration | minor | confirmed. "What changes when it is accepted" |
 | The narrower condition was called broken, and it is only more complex | minor | confirmed. "Alternatives considered" |
 | Rx's budget ends once the peer is verified | minor | confirmed. Point 3 |
+
+**The second text,** with the one opening step, read by
+`gemini:gemini-4-neon-high` on 2026-12-24 at `37d7ac1f`: FAIL, 5 majors, 5
+minors. Six findings, 3 of them major, are on this text. The others are on
+notes that are not part of it. The controller settled the answers to the
+three majors. The corrected text has not been read by another family yet.
+
+| Finding | Severity | Origin | Kind | Answer |
+|---|---|---|---|---|
+| A reply handed over before its connection closed could install after the closing, since no firm step advanced every server's epoch; and "no later reply is accepted" could be read as a wait for the calls | major | fix round 1 | correctness | confirmed. Point 5, steps 2 and 3, by the existing `close` and the existing advance; closing never waits; two tests |
+| Only `fips` was held back during the closing, so a second reload could take effect in part | major | fix round 1 | contract | confirmed. Point 5: whole reloads are serialised; one case; one test; the planned reload design is listed |
+| N7, point 2, was described by one of its three sentences, and point 3 used it for incoming connections | major | fix round 1 | consistency between parts | confirmed. Context, point 5, quotes and reads all three; none is superseded. Point 3 no longer rests on it |
+| Gate 2 overlooked a server that answers the time call over rxnull only | minor | fix round 1 | correctness | confirmed. Gate 2 |
+| A case let an old permit open although another restriction had risen | minor | fix round 1 | consistency between parts | confirmed. "The cases" |
+| Index rows of rx.md and the seams specification were missing | minor | fix round 1 | other | confirmed. "What changes when it is accepted", with the keepalive specification's row too |
 
 **The sweep for superseded rules.** The whole tree was searched for "N7",
 "C40", "rxnull", "no packet leaves", "security index 0" and "every
