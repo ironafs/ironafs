@@ -257,10 +257,12 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
      of name, so the name starts at 24; the record is padded to the next
      multiple of 8, which `namelen` does not count. 7.23 has the same
      layout and padding `[E70; E71: CONFIRMED]`. No registered passage says
-     more than the record's layout. That a reply is such records one after
-     another, and that `off` is the position after the entry, which the
-     kernel gives back as a READDIR's `offset`, are [UNVERIFIED: section
-     13, Q1, part 1].
+     more than the record's layout. A reply is such records one after
+     another, and `off` is the position after the entry: the kernel gives
+     it back as a later READDIR's `offset` [OBSERVED: 12.1, FM1 and FM2].
+     `type` is 4 for a directory, 8 for a regular file and 10 for a
+     symbolic link, and a program reads the byte as it was sent
+     [OBSERVED: 12.1, FM6].
    - FLUSH, RELEASE, RELEASEDIR, ACCESS and DESTROY on success: the
      header alone `[E73 FUSE_FLUSH, FUSE_RELEASE, FUSE_ACCESS:
      CONFIRMED]`; DESTROY likewise [OWN: E73 says every request is
@@ -291,7 +293,7 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
 | BATCH_FORGET `count` | the body: `8 + 16 × count` must equal its length (6, point 4) | `EIO`, but no reply (5.6) | [OWN] |
 | INIT `max_write` replied | 1,048,576 bytes | refused when the configuration is built | [vfs-contract 5.2, point 3] |
 | READ reply data | 1,048,576 bytes | refused by the encoder | [vfs-contract 5.2, point 3] |
-| READDIR reply (no encoder yet: section 13, Q1, part 1) | whole records, padding included, in at most the request's `size` | the listing is to stop before the record; if it is the first, the encoder is to refuse (5.5, point 12) | [vfs-contract 5.5, point 3]; how the kernel reads the records is [UNVERIFIED: section 13, Q1, part 1] |
+| READDIR reply (no encoder yet: section 13, Q1, part 1) | whole records, padding included, in at most the request's `size` | the listing is to stop before the record; if it is the first, the encoder is to refuse (5.5, point 12) | [vfs-contract 5.5, point 3]; [OBSERVED: 12.1, FM2 and FM4] |
 | READLINK reply | 1 to 4,095 bytes, no NUL | refused by the encoder | [vfs-contract 5.2, link target] |
 
 READDIR's `offset` is the layer's own cookie, not a byte offset, so it
@@ -398,7 +400,7 @@ In this order; the first failure is the result.
    decode yet is returned as "known, not decoded" with its name; an opcode
    not in the table is returned as unknown with its number. Neither is an
    error of the codec. The layer answers an unknown one with `EOPNOTSUPP`
-   and a known one as point 12 says (which leaves NOTIFY_REPLY open), never
+   and a known one as point 12 says, never
    with `ENOSYS` (N43; L2, point 4) [OWN: neither E72 nor E73 says how to answer
    an opcode a daemon does not know; `ENOSYS` is permanent for some kinds
    (ADR 0004 part 2, context point 4), and a per-operation error never
@@ -462,11 +464,13 @@ In this order; the first failure is the result.
     **What the kernel does is not known from a registered source,** and the
     table does not rest on it:
 
-    - when it sends a CREATE, and whether for a file that exists
-      [UNVERIFIED: section 13, Q8];
-    - that a refusal with either error holds for that request only, and that
-      the next request of the same kind still arrives [UNVERIFIED: section
-      13, Q10];
+    - a CREATE did not come for a file that exists, nor on a mount with the
+      read-only option, where MKDIR and UNLINK did not come either
+      [OBSERVED: 12.1, FM16; other kernels: section 13, Q11];
+    - after `EOPNOTSUPP` to an FSYNC, an FSYNCDIR or an LSEEK, the next
+      request of the same kind still came [OBSERVED: 12.1, FM14 and FM15];
+      for every other opcode, and for `EROFS`, that a refusal holds for that
+      request only is [UNVERIFIED: section 13, Q10];
     - which system call sends a MKNOD or a RENAME2, and with which flags
       [UNVERIFIED: section 13, Q10];
     - that each error is one its system call documents [UNVERIFIED: section
@@ -481,9 +485,8 @@ In this order; the first failure is the result.
     the type with what the decoder returns, so one that becomes decoded
     has to leave it [OWN].
 
-    **NOTIFY_REPLY is not in the table.** Whether it takes a reply is
-    [UNVERIFIED: section 13, Q9], so this point fixes no answer for it. The
-    decoder returns it by name, with its body unread.
+    **NOTIFY_REPLY is not in the table,** because it takes no reply (5.6,
+    point 1). The decoder returns it by name, with its body unread.
 
 ### 5.5 Encoding
 
@@ -588,39 +591,55 @@ In this order; the first failure is the result.
     write its own bytes, or reuse a request id, could skip L3, L5 and the
     allowlist].
 12. **A directory listing** has no encoder yet. This is what one is to do.
-    It is one call with the entries in order. Each
-    entry has an inode number, the cookie of the position after it, and a
-    `Name`. Every point marked UNVERIFIED here is one of section 13, Q1,
-    part 1, and the encoder does not merge before they are measured.
+    It is one call with the entries in order. Each entry has an inode
+    number, the cookie of the position after it, its kind, and a `Name`.
+    What it says of the kernel was observed on one kernel (12.1); section
+    13, Q11, names the others.
     - Records are written until one does not fit the size the request
       asked for [vfs-contract 5.5, point 3]. The entries after it are not
-      lost if the kernel asks again from the last record's `off`
-      [UNVERIFIED].
+      lost: the kernel asks again [OBSERVED: 12.1, FM2].
+    - **Every entry's cookie is a place to resume, not only the last
+      one's.** When a program's buffer takes only part of a reply, the
+      next READDIR carries the cookie of the last entry the program took,
+      and the server sends the rest again [OBSERVED: 12.1, FM2]. The same cookie
+      can come more than once (the end of the listing, below). Cookies need
+      not rise, and all 64 bits come back.
     - If the first entry does not fit, the encoder refuses, and the layer
-      answers `EINVAL` [OWN: an empty reply is also the answer to a
-      listing with no more entries, so it would show an unfinished listing
-      as a finished one, which ADR 0004, C46, point 4, and L1, point 2,
-      forbid]. What the kernel makes of that `EINVAL` is [UNVERIFIED].
-    - No entries make an empty reply. That the kernel takes it as the end
-      of the listing is [UNVERIFIED].
-    - `type` is written as zero. No registered source gives its values, so
-      the encoder takes no kind from the layer [OWN: a number that means
-      another kind would be a false answer]. That the kernel accepts a
-      zero, and what a program then sees, is [UNVERIFIED].
+      answers `EINVAL`, which the program gets as its error [OBSERVED:
+      12.1, FM5]. An empty reply there would show an unfinished listing as
+      a finished one, which ADR 0004, C46, point 4, and L1, point 2, forbid
+      [OWN]. The longest record is 280 bytes, and the kernel asked for
+      4,096 each time [OBSERVED: 12.1, FM4], so the case is not expected.
+    - No entries make an empty reply, which is the end of the listing. A
+      reply with entries is never the end, however short: the kernel asks
+      again, and it asks again after the end each time the program does
+      [OBSERVED: 12.1, FM3].
+    - `type` is the entry's kind: 4, 8 or 10 (5.1, point 5). `find` does not
+      look up an entry whose type says that it is no directory [OBSERVED:
+      12.1, FM6], so a wrong kind is a false answer. The core gives the kind
+      with each entry [vfs-contract 5.5], and the encoder never writes zero,
+      which means "not known" to `find` [OWN].
     - `.` and `..` are never written: a `Name` cannot hold them
-      [vfs-contract 5.2]. What a program sees of a listing without them is
-      [UNVERIFIED].
+      [vfs-contract 5.2]. The kernel adds none, so a program that lists the
+      directory does not see them; `ls`, `find`, and `stat` of either name
+      work [OBSERVED: 12.1, FM7].
 
 ### 5.6 States and ordering
 
 1. **No reply** to FORGET `[E70 "no reply": CONFIRMED]`, to INTERRUPT
-   `[E73 FUSE_INTERRUPT: CONFIRMED]`, or to BATCH_FORGET [OWN reading of
-   E70: its records are FORGET's, `fuse_forget_one`; section 13, Q3], even
+   `[E73 FUSE_INTERRUPT: CONFIRMED]`, to BATCH_FORGET [OWN reading of
+   E70: its records are FORGET's, `fuse_forget_one`; OBSERVED: 12.1, FM17],
+   or to NOTIFY_REPLY, which the kernel does not count as waiting and whose
+   answer it refuses with `ENOENT` [OBSERVED: 12.1, FM12], even
    when the body is malformed: a reply to one would be a reply nobody waits
    for. These requests, and refusals of them, come with no reply token
-   (5.5, point 11). Every other opcode's request comes with one.
-   NOTIFY_REPLY is among those, but whether it takes a reply is
-   [UNVERIFIED: section 13, Q9].
+   (5.5, point 11), and their ids are not recorded (point 3). Every other
+   opcode's request comes with one.
+   A NOTIFY_REPLY's `unique` is not an id the kernel chose: it is the tag of
+   the retrieve notification it answers [OBSERVED: 12.1, FM12]. IronAFS
+   sends no such notification, so none is expected. A change that sends one
+   must first keep its tags apart from the ids of pending requests, since
+   point 3 refuses a request whose id is recorded, whatever its opcode [OWN].
 2. **The interrupt** (vfs-contract 5.8, point 7). The codec has no
    encoder for a reply to INTERRUPT, so the layer follows E73: "requires
    no response". E72 describes an `EAGAIN` reply for an interrupt that
@@ -743,9 +762,10 @@ registered, and stays open (section 13, Q7) [OWN].
 
 ### 5.8 Notifications
 
-Not written yet (section 2, point 2). The kernel's answer to a
-notification for an entry it does not cache (vfs-contract 5.10, point 4)
-is observed when they are (section 13, Q1).
+Not written yet (section 2, point 2). What was observed of them is in 12.1,
+FM8 to FM11: the header's form, the name's NUL, and `ENOENT` for an entry
+or an inode that the kernel does not hold (vfs-contract 5.10, point 4).
+Section 13, Q1, part 2, says what is missing.
 
 ## 6. Arithmetic
 
@@ -820,7 +840,7 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L2, point 3 (flags checked against their minor) | 5.3, point 2 | `init::tests::decode_init_refuses_flags_before_their_minor`, `decode_init_refuses_bodies_of_other_sizes`, `decode_init_other_major_reads_only_the_major`, `negotiated_flags_are_defined_at_the_negotiated_minor` |
 | L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
 | One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `requests_without_a_reply_take_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
-| vfs-contract 5.5, point 3; C46, point 4; L1, point 2: whole entries, never a false end | 5.5, point 12 | none: there is no encoder, and it waits for section 13, Q1, part 1. A READDIR's token carries only an error |
+| vfs-contract 5.5, point 3; C46, point 4; L1, point 2: whole entries, never a false end | 5.5, point 12 | none: there is no encoder yet. A READDIR's token carries only an error |
 | INIT answered from its own offer, in its major's shape | 5.3, point 1 | `session::tests::init_answers_in_the_shape_its_major_allows`; `reply::tests::init_major_only_reply_for_a_newer_major`, `init_refusal_is_eproto` |
 | L2, point 4; N43; N46, point 1; O50, point 1: a request that is not decoded | 5.4, point 12 | `errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause`; `request::tests::each_opcode_not_decoded_is_answered_by_its_cause`, `an_opcode_is_decoded_or_listed_as_not_decoded` |
 | N43 for an opcode above the minor | 5.4, point 11 | `session::tests::statx_needs_7_39` |
@@ -928,6 +948,7 @@ None in the codec; the mount's are M2a-30's.
 | E74 | DOCUMENTATION | Linux `include/uapi/linux/limits.h`, `stat.h`, `asm-generic/errno-base.h`, `asm-generic/errno.h` and `asm-generic/Kbuild` at v7.3, and the listing of the x86 and arm64 uapi `asm` directories there; register row E74 | 5.1, 5.2, 5.7 |
 | ADR 0004 | DECISION | L1 to L6, C46, N42, N43, N46, N47, O50, constraint 4; the claim record's DES-022, DES-026 and DES-033 | 1, 5, 8, 9, 13 |
 | vfs-contract | DECISION | `vfs-contract.md` (issue #67): 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.12 | 1, 5.2, 5.4, 5.5, 5.6, 5.7, 13 |
+| FM1 to FM20 | OBSERVED | The run of 12.1, on one kernel | 5.1, 5.2, 5.4, 5.5, 5.6, 5.8, 13 |
 | OWN | OWN | IronAFS's choices, each with its reason where it is stated | throughout |
 
 No FUSE library's source and no part of the kernel's FUSE implementation
@@ -939,11 +960,61 @@ question the sources above leave open is measured (section 13).
 
 ### 12.1 Observed behaviour
 
-None yet. Section 13 names what is to be observed. MISSING: the entry type
-bytes `getdents64` gives, and what `lseek` does with each value of `whence`
-in a sparse file. An observation of both was made without a record of its
-command, file layout, kernel build or output ([README](README.md), Sources,
-rule 4), so it is not used and has to be made again.
+**EXECUTED** in one run on 2026-12-25 UTC. The venue was a virtual machine
+with Ubuntu 24.04.5 LTS on x86-64 and its kernel `6.8.0-147-generic`
+(build #147), which offers protocol 7.39.
+
+The tool was a program written for this run (Python 3.12.3, standard
+library only). As root, in a mount namespace of its own, it mounted FUSE
+file systems with synthetic content, read each request from the device,
+and wrote replies and notifications built by hand, right and wrong ones.
+A second process made the system calls and reported what it saw. `ls` and
+`stat` were of GNU coreutils 9.4, `find` of GNU findutils 4.9.0. The log
+holds every request and every write in hex. It is kept in the project's
+private records, outside this repository (SHA-256 47e4963d3efa…).
+
+Unless a row says otherwise, minor 7.39 was negotiated with
+`FUSE_INIT_EXT` alone, the mount had the read-only option, all timeouts
+were zero, and OPEN's reply asked for direct I/O. The controls and FM19
+ran on mounts without the read-only option.
+
+**Controls.** For INIT, LOOKUP, GETATTR, OPEN, READ, READLINK, OPENDIR,
+READDIR, GETXATTR, LISTXATTR, LSEEK, FSYNC and FSYNCDIR, the reply was first
+written with a header `len` one too large. Each such write failed with
+`EINVAL`; the right reply was then accepted, and the program got its value
+(for INIT, the right reply was that of the run's other mounts). A
+notification with a wrong `len`, and one with the unknown code 99, failed
+with `EINVAL` and changed nothing.
+
+| Id | Done | Seen |
+|---|---|---|
+| FM1 | READDIR answered with three records in one reply | `getdents64` gave all three in order, with the `ino`, `off` and type sent |
+| FM2 | Twelve entries, four in each reply, with cookies in no order; 200 entries of 64 bytes, read with program buffers of 32,768 and 1,024 bytes; four entries with cookies from 2^63 + 17 down | The first `offset` was 0. With the large buffer, each later one was the `off` of the last record sent. With the small one, the program took 16 of a reply's 64 entries, and the next `offset` was the 16th entry's `off`: the server sent the rest again. Every name came once and in order. The cookies over 2^63 came back unchanged |
+| FM3 | An empty directory, and one of three entries, each with two calls after the first that returned 0 | An empty reply made `getdents64` return 0. After the reply with three entries another READDIR came, with the third's `off`. Each further call sent the same READDIR again |
+| FM4 | Three names of 255 bytes, read with program buffers of 24, 64, 300, 4,096, 32,768 and 1,048,576 bytes | Every READDIR of the run asked for 4,096 bytes. With 24 and 64 bytes, `getdents64` failed with `EINVAL` though the reply held the entries; with 300, it gave one entry a call |
+| FM5 | The first READDIR of a listing answered `EINVAL` | `getdents64` failed with `EINVAL`; `ls` reported the error and exited with 2 |
+| FM6 | `getdents64` on a local ext2/ext3 directory; then a listing with types 0, 4, 8 and 10, and a regular file sent as 4 | Local: 4 for a directory, `.` and `..`, 8 for a regular file, 10 for a symbolic link. Each byte sent was read back unchanged, the false one too. `find -type d` looked up the entries of type 0 and 4, and not those of 8 and 10 |
+| FM7 | A listing without `.` and `..`, and one with them | Without: neither name in `getdents64` or `ls -a`; `ls`, `find`, and `stat` of `.` and `..` worked. With: both names, as sent |
+| FM8 | An inode notification (code 2) with four fillings of the header; entry and attribute timeouts of 3,600 s | `error` = the code and `unique` = 0: accepted, and the next `stat` sent a GETATTR. `error` = the negative code, or the code with `unique` = 1,000,001: `EINVAL`. `error` = 0 and `unique` = the code: `ENOENT`. After those three, `stat` sent nothing |
+| FM9 | An entry notification (code 3): parent u64, name length u32, a zero u32, the name; timeouts as FM8 | The length without the NUL, and the NUL sent: accepted, and the name was looked up again. No NUL sent, or the NUL counted: `EINVAL`, and nothing was looked up |
+| FM10 | An inode notification with five pairs of `off` and `len`, for a file whose one page of 4,096 bytes and attributes were cached; timeouts as FM8, OPEN's reply with the keep-cache flag | The attributes were asked for again each time. The data was read again after (0, 0), (0, -1) and (0, 4096), and not after (-1, 0) and (4096, 0) |
+| FM11 | Notifications for an entry invalidated just before, one never looked up, a name that does not exist, an unknown parent, a forgotten inode, and one never given to the kernel; timeouts as FM8 | Each write failed with `ENOENT`. For the cached entry, the write was accepted and a FORGET came |
+| FM12 | A retrieve notification (code 5) for a cached page (twice), for a file never read, and for an unknown inode; each NOTIFY_REPLY answered with `error` 0, `EOPNOTSUPP`, or both | A NOTIFY_REPLY came for the first three, and none before them. Its `unique` was the notification's tag, and its body 40 bytes and then the page, or no more for the unread file. The connection's count of waiting requests did not rise, as it did for a GETATTR held back. Every answer failed with `ENOENT`, and the mount went on. For the unknown inode the notification failed with `ENOENT` |
+| FM13 | `getxattr` and `listxattr` with sizes 0, 2, 100, 65,536 and 70,000 | GETXATTR's body was the size as a u32, a zero u32, the name and a NUL; LISTXATTR's the first 8 bytes alone. For size 0, a reply of a u32 size and a zero u32 gave the program that size, and five raw bytes failed (FM19). For the rest, the reply's bytes were the value or the list. `ENODATA`, `ERANGE` and `EOPNOTSUPP` reached the program. 70,000 arrived as 65,536. `system.posix_acl_access` arrived, with size 4,096 where the program gave 100 |
+| FM14 | `lseek` with `whence` 0 to 6, at 7.39; with 3 and 4 also on a mount that negotiated 7.23 | LSEEK came for 3 and 4 only, on both mounts, with the program's offset and that `whence`: `fh` u64, `offset` u64, `whence` u32, a zero u32. 5 and 6 failed with `EINVAL`. The reply's u64 reached the program as sent, past the file's size too. `ENXIO` and `EOPNOTSUPP` reached the program, and each came again for a second call |
+| FM15 | `fsync` and `fdatasync` on a file and on a directory, and `syncfs`, on a mount with the read-only option and on one without | FSYNC and FSYNCDIR came on both: `fh` u64, a u32 that was 0 for `fsync` and 1 for `fdatasync`, a zero u32. `EIO` and `EOPNOTSUPP` reached the program, and a second `fsync` sent a second request. `syncfs` returned success and sent nothing |
+| FM16 | `open` with `O_RDONLY` and `O_CREAT` of a file present, one present and just looked up, and one absent; `mkdir`; `unlink`; on both kinds of mount | Present: LOOKUP and OPEN, no CREATE, and the open succeeded. Absent, read-only: LOOKUP, then `EROFS` from the kernel. Absent, writable: LOOKUP and CREATE. MKDIR and UNLINK came on the writable mount only; on the other the program got `EROFS`. An `EROFS` answer to CREATE, MKDIR and UNLINK reached the program |
+| FM17 | A reply written to a FORGET and to a BATCH_FORGET of 11 records | Both writes failed with `ENOENT`, and the mount went on |
+| FM18 | INIT answered with `EPROTO` | The write was accepted. An `lstat` of the mount point failed with `ECONNREFUSED`, and no second INIT came |
+| FM19 | A LOOKUP, an OPEN and a GETATTR answered with eight bytes more than the reply's structure; a GETXATTR of size 0 answered with five raw bytes, and one of size 2 with five bytes; each then answered again | Each first write failed with `EINVAL` and ended the request: the program got `EIO`, and the second write failed with `ENOENT`. After a wrong header `len` (Controls) the request was still open |
+| FM20 | `lseek` on a local file of 1 MiB with one byte written at 524,288 | `whence` 3 gives data and 4 a hole: from 0, 3 gave 524,288 and 4 gave 0. From the end of the file on, both failed with `ENXIO` |
+
+**What this run cannot show.** Each row holds for that kernel build, that
+architecture and the cases listed. The run says nothing of a kernel that
+speaks another minor: FM14's mount at 7.23 shows how this kernel acts
+after negotiating 7.23, not how a kernel of that time acts. Where a table
+row is one case, another reading may fit it too; section 13 names those that
+matter. Section 13, Q11, lists the kernels still to be measured.
 
 ## 13. Open questions
 
@@ -952,49 +1023,43 @@ rule 4), so it is not used and has to be made again.
   before the Linux layer ships (5.4, point 10). STATX is done. On a
   read-only mount 5.4, point 12, refuses the rest, parts 3 to 5 for now only.
   What each remaining part needs, in the order the mount needs it:
-  1. **READDIR's reply.** The record's layout is known (5.1, point 5). How
-     the kernel reads a reply is UNVERIFIED, so the encoder of 5.5,
-     point 12, does not merge before every point here is observed on a
-     mount and recorded in 12.1 ([README](README.md), "Labelling claims").
-     Until it does, a READDIR's token carries only an error.
-     - **The records:** a reply of three entries; whether a program sees
-       all three.
-     - **`off`:** a listing longer than one reply; the `offset` of the
-       first READDIR and of each later one.
-     - **The end:** a listing whose last reply is empty; what the program
-       sees, and whether another READDIR follows.
-     - **A first entry that does not fit:** the smallest `size` that
-       arrives, and what the program sees when a READDIR is answered
-       `EINVAL`.
-     - **The entry type:** a reply that carries 0 and one that carries each
-       byte `getdents64` gives for a directory, a regular file and a
-       symbolic link on a local file system; the type the program reads
-       back. Then the encoder takes the entry's kind.
-     - **`.` and `..`:** what a program sees of a listing without them.
+  1. **READDIR's reply.** Observed (12.1, FM1 to FM7) and specified in 5.5,
+     point 12, so its encoder can be written. Open, and not blocking it:
+     what a program sees when a READDIR after the first is answered with an
+     error, and whether any kernel asks for less than 280 bytes (Q11).
   2. **The invalidation notifications**, for an inode and for an entry.
-     MISSING: their codes and layouts, from E70 and E71, with the rule for
-     the header's `unique` and `error` fields in a notification. The
-     kernel's answer to a notification for an uncached entry (vfs-contract
-     5.10, point 4) is observed with the encoders: each notification is
-     written for an entry never looked up and for one forgotten, and the
-     result of the device write is recorded.
-  3. **GETXATTR and LISTXATTR.** MISSING: the request's layout and the
-     size-only reply's, from E70 and E71; and the values of Linux's two
+     Observed: the header's form, the name's NUL, and `ENOENT` for what the
+     kernel does not hold (12.1, FM8, FM9 and FM11). MISSING: their codes and
+     layouts, from E70 and E71, in section 5.1. Open:
+     - **`off` and `len`.** FM10's file had one page, so it does not tell
+       "to the end of the file" from "the page that holds `off`" for a
+       `len` of 0. It needs a file of several pages, invalidated from the
+       second one.
+     - **The codec's own settings.** The run cached entries, attributes and
+       data on purpose. What the kernel holds, and answers, with the zero
+       timeouts and direct I/O of 5.5, point 7, was not observed.
+  3. **GETXATTR and LISTXATTR.** Observed: the requests, the size-only reply
+     and the 65,536-byte limit (12.1, FM13). MISSING: the same layouts from
+     E70 and E71, in section 5.1; and the values of Linux's two
      limits, from `limits.h` in row E74, which vfs-contract Q6 waits for.
-     POSIX ACL names are then refused by name (N42, point 7).
-  4. **LSEEK.** MISSING: the request's and the reply's layouts, from E70.
-     E71 cannot have them if the opcode came with 7.24, as the claim
-     record's DES-033 says. A kernel may send it below 7.24 (ADR 0004,
+     POSIX ACL names are then refused by name (N42, point 7); the kernel
+     does send them.
+  4. **LSEEK.** Observed: the layouts, and `whence` 3 for data and 4 for a
+     hole (12.1, FM14 and FM20). MISSING: the layouts from E70, in section
+     5.1. E71 cannot have them if the opcode came with 7.24, as the claim
+     record's DES-033 says. This kernel sent it after 7.23 was negotiated
+     (FM14), and an older one may send it too (ADR 0004,
      part 2, context, point 9; its source is pending under #287), so its
      minor alone must not refuse it (L2, point 3), unlike 5.4, point 11's
-     STATX. The values of `whence` in the request need a registered source,
-     or an observation on a mount: `lseek` on a local file (12.1, MISSING)
-     gives only candidates.
-  5. **FSYNC, FSYNCDIR and SYNCFS.** MISSING: each request's layout and
-     FSYNC's flag, from E70, and from E71 where it has them. FSYNC and
+     STATX.
+  5. **FSYNC, FSYNCDIR and SYNCFS.** Observed: FSYNC's and FSYNCDIR's layout
+     and flag (12.1, FM15). MISSING: the layouts from E70, and from E71
+     where it has them, in section 5.1. FSYNC and
      FSYNCDIR become the contract's `commit` (L6, point 2) and SYNCFS its
      `volume_sync` (vfs-contract 5.6, point 1) [OWN: by the names of the
-     opcodes; which system call sends SYNCFS is to be observed].
+     opcodes]. Open: what sends a SYNCFS. `syncfs` on this mount sent none
+     and reported success, so on a writable mount it would promise what no
+     server was asked for; that is to be settled before M3.
   6. **The requests that change a volume, and the reserved operations,**
      wait for the first writable mount (M3). Until then 5.4, point 12,
      refuses them.
@@ -1008,14 +1073,12 @@ rule 4), so it is not used and has to be made again.
   FUSE mount without `FUSE_EXPORT_SUPPORT` is to be observed on the RHEL
   7.9 and 8 rows (M2a-30); until then it is a stated residual for those
   rows, limited to processes privileged enough to call it.
-- **Q3. BATCH_FORGET takes no reply** by this specification's reading of
-  E70; no registered source says so. To be observed at the first mount
-  (M2a-30): a reply written to it, and the device's answer.
-- **Q4. A refused INIT.** No registered source says what the kernel does
-  with an error reply to INIT. The layer aborts the connection after
-  sending it (M2a-30), so the outcome does not depend on the answer. To
-  be observed at the first mount (M2a-30): an error reply written to
-  INIT, and what the device write and the mount then return.
+- **Q3. BATCH_FORGET takes no reply.** Settled for the kernel of 12.1
+  (FM17): a reply to it fails with `ENOENT`. Q11 names the others.
+- **Q4. A refused INIT.** Settled for the kernel of 12.1 (FM18): the error
+  reply is accepted, and the mount then fails every call seen. The layer
+  aborts the connection after sending it (M2a-30), so the outcome does not
+  depend on the answer elsewhere.
 - **Q5. Fuzzing.** The target `ironafs-fuse_codec` exists, with its bound
   in `fuzz/decoders.tsv` (10.4). The scheduled job is pending #75.
 - **Q6. Register rows.** E73 and E72 overlap rows E62 and E63 of
@@ -1025,28 +1088,36 @@ rule 4), so it is not used and has to be made again.
   row against the documented errors of the operations M2a serves
   (`stat`, `open`, `read`, `readlink`, `access`), once those pages are
   registered. It can change a row of 5.7, not the codec's structure.
-- **Q8. CREATE for a name that exists.** 5.4, point 12, answers every
-  CREATE with `EROFS`. If the kernel sends one for a file that exists, an
-  open for reading only that also asks to create would fail where a
-  read-only file system need not refuse it. No registered passage says
-  when CREATE is sent. To be observed at the first mount (M2a-30): such an
-  open of an existing file, on a mount with the read-only option and on
-  one without it, and which requests arrive. If a CREATE arrives, it is
-  decoded, and the layer looks the name up before it refuses.
-- **Q9. NOTIFY_REPLY.** No registered passage says when the kernel sends it
-  or whether it waits for a reply. The codec gives it a reply token, as it
-  does every opcode but FORGET, BATCH_FORGET and INTERRUPT (5.6, point 1),
-  so its id stays pending until it is answered; 5.4, point 12, fixes no
-  answer. To be observed with the notification encoders (Q1, part 2):
-  whether one arrives, and the result of the device write that answers it.
-  The Linux layer does not ship before this is settled: if it takes no
-  reply, it joins 5.6, point 1's list and gets no token.
-- **Q10. The refusals of 5.4, point 12, on a mount.** To be observed at the
+- **Q8. CREATE for a name that exists.** Settled for the kernel of 12.1
+  (FM16): an open for reading only that also asks to create sends LOOKUP
+  and OPEN when the file exists, so 5.4, point 12's `EROFS` to every CREATE
+  refuses no such open. Not observed: a file that another client creates
+  between the LOOKUP and the CREATE, which concerns a writable mount only.
+  On a kernel that does send a CREATE for a file that exists (Q11), it has
+  to be decoded, and the layer looks the name up before it refuses.
+- **Q9. NOTIFY_REPLY.** Settled for the kernel of 12.1 (FM12): it came only
+  after a retrieve notification, nothing waits for an answer, and an answer
+  is refused. It takes no reply (5.6, point 1).
+- **Q10. The refusals of 5.4, point 12, on a mount.** Observed for
+  `EOPNOTSUPP` to FSYNC, FSYNCDIR and LSEEK: the next request came (12.1,
+  FM14 and FM15). To be observed for the rest at the
   first mount (M2a-30): for each opcode a program can cause, whether the
   same call made again after the refusal arrives again, and what the
   program sees; which calls arrive as MKNOD and as RENAME2, and a rename
   with each flag. A kind that does not arrive again would be a lasting
   refusal, which N43 rules out, and changes that opcode's answer.
+
+- **Q11. The other kernels.** 12.1 is one kernel, x86-64, at 7.39. The
+  same run is to be made, before the Linux layer claims a row of ADR 0004,
+  L37 to L39, on each kernel of those rows:
+  - tier 1: Ubuntu 24.04 and 26.04, x86-64 and AArch64, with the hosted
+    runners' kernel flavour (L37, point 1); 12.1 had the generic one;
+  - candidates: RHEL 9 and 10, Debian 12 and 13, RHEL 8.10, and RHEL 7.9,
+    whose kernel is the oldest.
+
+  What the codec rests on there: FM1 to FM7 for a listing, FM12 and FM17
+  for the requests that take no reply, and FM16 for CREATE. A different
+  answer on one of them changes this specification, not only that row.
 
 ## 14. Review
 
