@@ -374,7 +374,7 @@ others are on notes that are not part of it.
 `gemini:gemini-4-neon-high` on 2026-12-24 at `37d7ac1f`: FAIL, 5 majors, 5
 minors. Six findings, 3 of them major, are on this text. The others are on
 notes that are not part of it. The controller settled the answers to the
-three majors. The corrected text has not been read by another family yet.
+three majors.
 
 | Finding | Severity | Origin | Kind | Answer |
 |---|---|---|---|---|
@@ -384,6 +384,12 @@ three majors. The corrected text has not been read by another family yet.
 | Gate 2 overlooked a server that answers the time call over rxnull only | minor | fix round 1 | correctness | confirmed. Gate 2 |
 | A case let an old permit open although another restriction had risen | minor | fix round 1 | consistency between parts | confirmed. "The cases" |
 | Index rows of rx.md and the seams specification were missing | minor | fix round 1 | other | confirmed. "What changes when it is accepted", with the keepalive specification's row too |
+
+**The third text,** read by `gemini:gemini-4-neon-high` on 2026-12-24 at
+`eebb6a51`: PASS, 2 minors. It found the six findings above on this text
+fixed, and ruled that no sentence of N7, point 2, has to join the
+superseded lines. Both minors are on notes that are not part of this text,
+which did not change. No second family has read it yet.
 
 **The sweep for superseded rules.** The whole tree was searched for "N7",
 "C40", "rxnull", "no packet leaves", "security index 0" and "every
