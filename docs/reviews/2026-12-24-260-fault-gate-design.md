@@ -44,7 +44,7 @@ of the first text remains, and wrote the later fixes and this record.
 
 The pin is calibrated for the design review of a class S change
 ([workflow](../workflow.md) §2, "Model routing"), and not for the
-verification of fixes, rounds 2 to 14. The seat read the repository and ran
+verification of fixes, rounds 2 to 14, nor for the security review of round 14. The seat read the repository and ran
 no build. Its lane reports no quota headroom.
 
 ## Round 1
@@ -263,14 +263,18 @@ build run. All three findings hold.
 
 | Id | Severity | Origin | Kind | Finding | Disposition |
 |---|---|---|---|---|---|
-| N1 | Major | Pre-existing | Contract | 5.3, point 5, refuses the dependencies that Cargo names `core`, but not a plain `extern crate ... as core` in the source, which O11 shows to do the same. Behind another system's `cfg`, no build on the host shows it | Fixed: point 5 refuses `extern crate` in any file; the self-test plants it, as it plants every refusal |
-| N2 | Minor | Pre-existing | Contract | No planted case shows that a failing control is refused, so a judgement that ignores the control passes every test | Fixed: a fifth planted package, and tests on recorded messages for the other refusals |
-| N3 | Minor | Pre-existing | Correctness | The rule names a link below `src`, not `src` itself as a link | Fixed |
+| N1 | Major | Fix round 6 | Contract | 5.3, point 5, refuses the dependencies that Cargo names `core`, but not a plain `extern crate ... as core` in the source, which O11 shows to do the same. Behind another system's `cfg`, no build on the host shows it | Fixed: point 5 refuses `extern crate` in any file; the self-test plants it, as it plants every refusal |
+| N2 | Minor | Fix round 1 | Contract | No planted case shows that a failing control is refused, so a judgement that ignores the control passes every test | Fixed: a fifth planted package, and tests on recorded messages for the other refusals |
+| N3 | Minor | Fix round 8 | Correctness | The rule names a link below `src`, not `src` itself as a link | Fixed |
 
 The text of #260 names four planted packages and a link below `src`; it
 follows this page once the owner approves the change of its text.
 
-MISSING: a check of these three fixes.
+The first seat checked the three fixes at
+`63a0a11197d54eb5c7aaa9c41608a358096bfb15`, in a new session with no build run: all
+three hold. It found four minor faults in this record (FAIL 0/0/4): fix round
+13 had no evidence line, three origins and the convergence note were wrong, and
+the note on calibration named the wrong kind of seat. All four are corrected.
 
 ## Evidence of the fix rounds
 
@@ -306,7 +310,9 @@ gives the commands and results.
 - **Fix round 10** (`80a9a8c4b06b6ead8a68e956bde0c860619a69df`): nothing was run. That
   `afs` does not depend on the package was checked in its manifest.
 - **Fix round 11** (`c3f6f68ed0d338e09ed92a1262701fedd915a04d`): nothing was run.
-- **Fix round 12** (the commit that adds this line): nothing was run.
+- **Fix round 12** (`71b964270a38ad2f9d96459ec62901674e37dbcc`): nothing was run.
+- **Fix round 13** (`63a0a11197d54eb5c7aaa9c41608a358096bfb15`): nothing was run, so
+  not the fifth planted package either; it needs the code of #260.
 
 EXECUTED on 2026-12-25 on Linux at `c3f6f68ed0d338e09ed92a1262701fedd915a04d`:
 `cargo xtask check` passed with 2817 tests, without `reuse` and `cargo-deny`,
@@ -322,13 +328,12 @@ Linux or Windows.
 
 - **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3, 2, 1, 0,
   0, 0, 0 in round 13 and 1 in round 14; it did not read round 12's
-  revision. The second
-  family: 5, 4, 3, 3, 2, 1, 2, 1, 0. The third family: 0. No confirmed finding of
-  correctness or contract is open.
-- **Introduced by the last fix:** M1, a statement of the review's state.
-- **Kinds:** one wording in 5.4. No finding in the gate, the tests or the
-  source rule in rounds 10 to 13; round 14 found one gap in the source
-  rule and one in the tests, both older than the last fixes.
+  revision. The second family: 5, 4, 3, 3, 2, 1, 2, 1, 0. The third family: 0. Round 14 had three
+  confirmed findings of correctness or contract; fix round 13 closed them, and
+  the first seat has checked that. None is open.
+- **Introduced by the last fix, round 12:** none of round 14's findings.
+- **Kinds:** round 14 found two gaps in the source rule (N1, N3) and one in the
+  tests (N2). Fix rounds 6, 8 and 1 had made them.
 
 ## Permission for the fix rounds
 
