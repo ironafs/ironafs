@@ -65,9 +65,9 @@ fn paths(text: &str) -> Result<BTreeSet<String>, Error> {
 }
 
 /// A complete path inventory and the subset needed by the two readers.
-struct Snapshot {
+pub(crate) struct Snapshot {
     paths: BTreeSet<String>,
-    files: Sources,
+    pub(crate) files: Sources,
 }
 
 fn committed(root: &Path, dir: &Path, commit: &str) -> Result<Snapshot, Error> {
@@ -89,7 +89,9 @@ pub(super) fn reviews(
     Ok(found.files)
 }
 
-fn snapshot(
+/// The paths of `commit` that `keep` names, and the text of those that
+/// `read` names too. `dir` is scratch space.
+pub(crate) fn snapshot(
     root: &Path,
     dir: &Path,
     commit: &str,

@@ -12,16 +12,17 @@ use std::io::Write;
 use std::path::Path;
 
 use super::source::{self, Cargo};
-use super::{CHECK, DIR, Outcome, Place, REMOVED, Run, Violation, check_against, verdict};
+use super::{CHECK, DIR, Outcome, REMOVED, Run, Violation, check_against, verdict};
 use crate::Error;
 use crate::fixture::{self, Fixture, write_file};
+use crate::reuse_report::commit;
 
 const CRATE: &str = "inv-demo";
 
 const ALPHA: &str = "inv-demo tests::alpha";
 const BETA: &str = "inv-demo tests::beta";
-/// An ignored test that only a Linux guest runs.
-const GUEST: &str = "inv-demo tests::guest venue=linux-guest";
+/// An ignored test that needs its job to set up the runner.
+const GUEST: &str = "inv-demo tests::guest venue=hosted-setup";
 /// A line whose test the fixture does not have.
 const OLD: &str = "inv-demo tests::old";
 /// An ignored test quarantined with its issue.
@@ -240,30 +241,19 @@ fn write_revision(root: &Path, (inventory, removed): Revision) -> Result<(), Err
 }
 
 /// Commits `base`, puts `current` in the working tree, and checks it
-/// against `run`.
-fn check_case(root: &Path, run: &Run, base: Revision, current: Revision) -> Result<Outcome, Error> {
+/// against `run`, with `scratch` as the check's own space.
+fn check_case(
+    root: &Path,
+    scratch: &Path,
+    run: &Run,
+    base: Revision,
+    current: Revision,
+) -> Result<Outcome, Error> {
     write_revision(root, base)?;
-    fixture::git(root, &["add", "--all"])?;
-    fixture::git(
-        root,
-        &[
-            "-c",
-            "user.name=xtask",
-            "-c",
-            "user.email=xtask@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--quiet",
-            "--no-verify",
-            "--allow-empty",
-            "-m",
-            "base",
-        ],
-    )?;
+    let base = commit(root, None)?;
     write_revision(root, current)?;
     // The report is the check's, not the self-test's.
-    check_against(root, "HEAD", Place::default(), run, &mut Vec::new())
+    check_against(root, scratch, &base, run, &mut Vec::new())
 }
 
 /// The fixture's real run must show what the cases rest on.
@@ -305,22 +295,19 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let root = manifest
         .parent()
         .ok_or(Error::UnexpectedOutput("the fixture's manifest path"))?;
-    write_file(&root.join(".gitignore"), "target/\n")?;
     let target = dir.join("target");
-    let run = source::run(
-        &Cargo::Fixture {
-            root,
-            target: &target,
-        },
-        &[],
-    )?;
+    let run = source::run(&Cargo::Fixture {
+        root,
+        target: &target,
+    })?;
     let found = check_run(&run);
     if !found.is_empty() {
         return Err(Error::self_test(CHECK, "the fixture's run", found));
     }
     fixture::git(root, &["init", "-q"])?;
+    let scratch = dir.join("scratch");
     for case in CASES {
-        let outcome = check_case(root, &run, case.base, case.current)?;
+        let outcome = check_case(root, &scratch, &run, case.base, case.current)?;
         if !(case.expect)(&outcome) {
             return Err(Error::self_test_findings(
                 CHECK,
@@ -331,13 +318,25 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         writeln!(output, "inventory --self-test: as planted: {}", case.name)
             .map_err(Error::io("report inventory --self-test"))?;
     }
+    // A base with no inventory: a removal could not be seen.
+    match check_case(root, &scratch, &run, (&[], &[]), (CLEAN, &[])) {
+        Err(Error::CouldNotRun { reason, .. }) if reason.contains(DIR) => {}
+        other => {
+            return Err(Error::self_test(
+                CHECK,
+                "a base with no inventory",
+                vec![format!("the check did not refuse it: {other:?}")],
+            ));
+        }
+    }
     // A run that selected nothing, with nothing listed: verified nothing.
+    let record: Revision = (&[], &[OLD_REMOVED]);
     let empty = Run {
         listed: Vec::new(),
         results: Vec::new(),
         ..run
     };
-    let outcome = check_case(root, &empty, (&[], &[]), (&[], &[]))?;
+    let outcome = check_case(root, &scratch, &empty, record, record)?;
     if !matches!(verdict(&outcome), Err(Error::CouldNotRun { .. })) {
         return Err(Error::self_test(
             CHECK,
@@ -347,7 +346,7 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     }
     writeln!(
         output,
-        "inventory --self-test: {} planted cases and the empty run ended as planted",
+        "inventory --self-test: {} planted cases, the base with no inventory and the empty run ended as planted",
         CASES.len()
     )
     .map_err(Error::io("report inventory --self-test"))

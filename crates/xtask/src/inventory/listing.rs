@@ -12,8 +12,9 @@ mod tests;
 
 const COMMAND: &str = "cargo nextest list";
 
-/// Reads the run's one target triple and every test of every binary, ignored and filtered-out tests included, in the order listed. The
-/// list's own count must equal the tests read.
+/// Reads the run's one target triple and every test of every binary, ignored and
+/// filtered-out tests included, in the order listed. The list's own count
+/// must equal the tests read, and no binary may have been skipped.
 ///
 /// # Errors
 ///
@@ -45,6 +46,9 @@ pub(super) fn parse(text: &str) -> Result<(String, Vec<Listed>), Error> {
                 .and_then(Value::as_str)
                 .ok_or_else(unexpected)
         };
+        if field("status")? != "listed" {
+            return Err(unexpected());
+        }
         let package = field("package-name")?;
         let binary = field("binary-id")?;
         let Some(Value::Object(cases)) = suite.get("testcases") else {

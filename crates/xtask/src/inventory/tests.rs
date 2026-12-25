@@ -4,7 +4,7 @@
 //! Tests for the inventory's format, its reconciliation with a run, and the
 //! rules checked against the base revision's inventory.
 
-use super::{Files, Listed, Outcome, Place, Run, Violation, reconcile, self_test, update};
+use super::{Files, Listed, Outcome, Run, Violation, reconcile, self_test, source, update};
 use crate::junit::Case;
 use crate::{Error, fixture};
 
@@ -32,6 +32,7 @@ fn run(listed: &[(&str, &str)], passed: &[(&str, &str)]) -> Run {
                 passed: true,
             })
             .collect(),
+        failed: false,
     }
 }
 
@@ -66,7 +67,7 @@ fn assert_only(outcome: &Outcome, expect: impl Fn(&Violation) -> bool) {
 #[test]
 fn inventory_check_passes_when_inventory_matches_the_run() {
     let current = files("demo a\ndemo b\n", None);
-    let outcome = reconcile(&current, &current, Place::default(), &ordinary_run());
+    let outcome = reconcile(&current, &current, &ordinary_run());
 
     assert_eq!(violations(&outcome), [] as [String; 0]);
     assert_eq!(outcome.compared, 2);
@@ -80,12 +81,7 @@ fn inventory_check_passes_when_inventory_matches_the_run() {
 fn inventory_check_fails_on_removed_test() {
     // The test `b` is gone from the source; its line is still listed.
     let current = files("demo a\ndemo b\n", None);
-    let outcome = reconcile(
-        &current,
-        &current,
-        Place::default(),
-        &run(&[("demo", "a")], &[("demo", "a")]),
-    );
+    let outcome = reconcile(&current, &current, &run(&[("demo", "a")], &[("demo", "a")]));
 
     assert_only(
         &outcome,
@@ -96,7 +92,7 @@ fn inventory_check_fails_on_removed_test() {
 #[test]
 fn inventory_check_fails_on_unlisted_test() {
     let current = files("demo a\n", None);
-    let outcome = reconcile(&current, &current, Place::default(), &ordinary_run());
+    let outcome = reconcile(&current, &current, &ordinary_run());
 
     assert_only(
         &outcome,
@@ -110,7 +106,7 @@ fn inventory_check_fails_on_unrecorded_removal_against_main() {
     // Test and line removed together: the pull request's own files agree.
     let base = files("demo a\ndemo b\ndemo c\n", None);
     let current = files("demo a\ndemo b\n", None);
-    let outcome = reconcile(&current, &base, Place::default(), &ordinary_run());
+    let outcome = reconcile(&current, &base, &ordinary_run());
 
     assert_only(
         &outcome,
@@ -118,7 +114,7 @@ fn inventory_check_fails_on_unrecorded_removal_against_main() {
     );
 
     let recorded = files("demo a\ndemo b\n", Some("demo c #9 merged into b\n"));
-    let outcome = reconcile(&recorded, &base, Place::default(), &ordinary_run());
+    let outcome = reconcile(&recorded, &base, &ordinary_run());
     assert_eq!(violations(&outcome), [] as [String; 0]);
     assert_eq!(outcome.removed, ["demo c (#9 merged into b)"]);
 }
@@ -132,7 +128,7 @@ fn inventory_check_fails_on_narrowed_target_against_main() {
         None,
     );
     let all = [("demo", "a"), ("demo", "b"), ("demo", "c")];
-    let outcome = reconcile(&current, &base, Place::default(), &run(&all, &all));
+    let outcome = reconcile(&current, &base, &run(&all, &all));
 
     assert_only(
         &outcome,
@@ -147,7 +143,7 @@ fn inventory_check_fails_on_deleted_removal_record() {
         Some("demo c #9 merged\ndemo d #10 gone\n"),
     );
     let current = files("demo a\ndemo b\n", Some("demo d #10 gone\n"));
-    let outcome = reconcile(&current, &base, Place::default(), &ordinary_run());
+    let outcome = reconcile(&current, &base, &ordinary_run());
 
     assert_only(
         &outcome,
@@ -158,7 +154,7 @@ fn inventory_check_fails_on_deleted_removal_record() {
         "demo a\ndemo b\n",
         Some("demo c #9 merged!\ndemo d #10 gone\n"),
     );
-    let outcome = reconcile(&edited, &base, Place::default(), &ordinary_run());
+    let outcome = reconcile(&edited, &base, &ordinary_run());
     assert_only(&outcome, |found| {
         matches!(found, Violation::RemovalRecordDeleted { .. })
     });
@@ -166,9 +162,22 @@ fn inventory_check_fails_on_deleted_removal_record() {
 
 #[test]
 fn inventory_check_fails_on_malformed_removal_record() {
-    for line in ["demo c", "demo c 9 reason", "demo c #9", "demo c #x reason"] {
+    for line in [
+        "demo c",
+        "demo c 9 reason",
+        "demo c #9",
+        "demo c #x reason",
+        "demo c #0 reason",
+        "demo c #9 ",
+        "demo c #9   ",
+        "demo c #9 reason ",
+        "demo c #9  reason",
+        "demo c #9 \u{0}",
+        "demo c #9 merged\ndemo c #9 merged",
+        "demo c #9 merged\ndemo c #09 merged  again",
+    ] {
         let current = files("demo a\ndemo b\n", Some(&format!("{line}\n")));
-        let outcome = reconcile(&current, &current, Place::default(), &ordinary_run());
+        let outcome = reconcile(&current, &current, &ordinary_run());
         assert_only(
             &outcome,
             |found| matches!(found, Violation::Format { file, .. } if file == "removed.txt"),
@@ -186,7 +195,7 @@ fn inventory_check_fails_on_dropped_quarantine_against_main() {
 
     // Dropped together with its test, even with a removal record.
     let dropped = files("demo a\ndemo b\n", Some("demo q #9 flaky\n"));
-    let outcome = reconcile(&dropped, &base, Place::default(), &ordinary_run());
+    let outcome = reconcile(&dropped, &base, &ordinary_run());
     assert_only(
         &outcome,
         |found| matches!(found, Violation::DroppedQuarantine { key, issue: 7 } if key.name == "q"),
@@ -194,7 +203,7 @@ fn inventory_check_fails_on_dropped_quarantine_against_main() {
 
     // The mark removed while the test still does not run.
     let unmarked = files("demo a\ndemo b\ndemo q\n", None);
-    let outcome = reconcile(&unmarked, &base, Place::default(), &quarantined_run);
+    let outcome = reconcile(&unmarked, &base, &quarantined_run);
     assert!(
         violations(&outcome)
             .iter()
@@ -208,7 +217,7 @@ fn inventory_check_fails_on_dropped_quarantine_against_main() {
         &[("demo", "a"), ("demo", "b"), ("demo", "q")],
         &[("demo", "a"), ("demo", "b"), ("demo", "q")],
     );
-    let outcome = reconcile(&unmarked, &base, Place::default(), &running);
+    let outcome = reconcile(&unmarked, &base, &running);
     assert_eq!(violations(&outcome), [] as [String; 0]);
 }
 
@@ -224,9 +233,10 @@ fn inventory_check_fails_on_quarantine_without_issue() {
         "quarantined=7",
         "quarantined=#",
         "quarantined=#x",
+        "quarantined=#0",
     ] {
         let current = files(&format!("demo a\ndemo b\ndemo q {mark}\n"), None);
-        let outcome = reconcile(&current, &current, Place::default(), &quarantined_run);
+        let outcome = reconcile(&current, &current, &quarantined_run);
         assert_only(&outcome, |found| {
             matches!(found, Violation::QuarantineWithoutIssue { .. })
         });
@@ -238,16 +248,25 @@ fn inventory_check_fails_on_listed_test_not_run() {
     // A feature-gated binary listed under the default feature set is never
     // built, so it is neither listed by nextest nor run.
     let current = files("demo a\ndemo b\ndemo::gated g\n", None);
-    let outcome = reconcile(&current, &current, Place::default(), &ordinary_run());
+    let outcome = reconcile(&current, &current, &ordinary_run());
 
     assert_only(
         &outcome,
         |found| matches!(found, Violation::NoSuchTest { key } if key.binary == "demo::gated"),
     );
 
+    // Built and listed by nextest, but not run.
+    let current = files("demo a\ndemo b\n", None);
+    let skipped = run(&[("demo", "a"), ("demo", "b")], &[("demo", "a")]);
+    let outcome = reconcile(&current, &current, &skipped);
+    assert_only(
+        &outcome,
+        |found| matches!(found, Violation::ListedNotRun { key } if key.name == "b"),
+    );
+
     // Listed under a feature set no job runs: refused as unknown.
     let current = files("demo a\ndemo b\ndemo::gated g features=extra\n", None);
-    let outcome = reconcile(&current, &current, Place::default(), &ordinary_run());
+    let outcome = reconcile(&current, &current, &ordinary_run());
     assert_only(&outcome, |found| matches!(found, Violation::Format { .. }));
 }
 
@@ -256,7 +275,7 @@ fn inventory_check_fails_on_listed_test_that_failed() {
     let current = files("demo a\ndemo b\n", None);
     let mut failed = ordinary_run();
     failed.results[1].passed = false;
-    let outcome = reconcile(&current, &current, Place::default(), &failed);
+    let outcome = reconcile(&current, &current, &failed);
 
     assert_only(
         &outcome,
@@ -272,7 +291,7 @@ fn inventory_check_passes_on_marked_quarantine() {
         &[("demo", "a"), ("demo", "b")],
     );
     let marked = files("demo a\ndemo b\ndemo q quarantined=#7\n", None);
-    let outcome = reconcile(&marked, &marked, Place::default(), &skipped_run);
+    let outcome = reconcile(&marked, &marked, &skipped_run);
     assert_eq!(violations(&outcome), [] as [String; 0]);
     assert_eq!(
         outcome.skipped,
@@ -281,7 +300,7 @@ fn inventory_check_passes_on_marked_quarantine() {
 
     // A new mark is printed by name.
     let base = files("demo a\ndemo b\ndemo q\n", None);
-    let outcome = reconcile(&marked, &base, Place::default(), &skipped_run);
+    let outcome = reconcile(&marked, &base, &skipped_run);
     assert_eq!(violations(&outcome), [] as [String; 0]);
     assert_eq!(
         outcome.newly_quarantined,
@@ -293,7 +312,7 @@ fn inventory_check_passes_on_marked_quarantine() {
 
     // The same test skipped without the mark fails.
     let unmarked = files("demo a\ndemo b\ndemo q\n", None);
-    let outcome = reconcile(&unmarked, &unmarked, Place::default(), &skipped_run);
+    let outcome = reconcile(&unmarked, &unmarked, &skipped_run);
     assert_only(
         &outcome,
         |found| matches!(found, Violation::ListedNotRun { key } if key.name == "q"),
@@ -303,7 +322,7 @@ fn inventory_check_passes_on_marked_quarantine() {
 #[test]
 fn inventory_check_compares_nothing_on_an_empty_run() {
     let current = files("", None);
-    let outcome = reconcile(&current, &current, Place::default(), &run(&[], &[]));
+    let outcome = reconcile(&current, &current, &run(&[], &[]));
 
     assert_eq!(outcome.compared, 0);
 }
@@ -317,7 +336,7 @@ fn inventory_check_ignores_entries_for_other_targets() {
     );
     let mut mac = ordinary_run();
     mac.target = "aarch64-apple-darwin".to_owned();
-    let outcome = reconcile(&current, &current, Place::default(), &mac);
+    let outcome = reconcile(&current, &current, &mac);
 
     assert_eq!(violations(&outcome), [] as [String; 0]);
     assert_eq!(outcome.compared, 2);
@@ -325,55 +344,45 @@ fn inventory_check_ignores_entries_for_other_targets() {
 
 #[test]
 fn inventory_check_fails_on_malformed_lines() {
-    for (text, bad) in [
-        ("demo b\ndemo a\n", "unsorted"),
-        ("demo a\ndemo a\ndemo b\n", "repeated"),
+    let spaces = "separated by one space";
+    for (text, reason) in [
+        ("demo b\ndemo a\n", "lines are sorted"),
+        ("demo a\ndemo a\ndemo b\n", "each appears once"),
         (
             "demo a\ndemo a target=x86_64-unknown-linux-gnu\ndemo b\n",
-            "overlapping",
+            "is listed by two lines",
         ),
-        ("demo a\ndemo b\ndemo c speed=slow\n", "unknown tag"),
-        ("demo a\ndemo b\ndemo c tier=hourly\n", "unknown tier"),
+        (
+            "demo a\ndemo b\ndemo c speed=slow\n",
+            "unknown tag `speed=slow`",
+        ),
         (
             "demo a\ndemo b\ndemo c target=riscv64gc-unknown-linux-gnu\n",
-            "unknown target",
+            "unknown tag `target=riscv64gc-unknown-linux-gnu`",
         ),
         (
             "demo a\ndemo b\ndemo c target=x86_64-unknown-linux-gnu target=x86_64-unknown-linux-gnu\n",
-            "repeated tag",
+            "the tag target appears twice",
         ),
-        ("demo a\ndemo b\nother c\n", "other crate"),
-        ("demo a\ndemo b\ndemo\n", "no name"),
-        ("demo a\ndemo b\n\n", "blank line"),
-        ("demo a\ndemo  b\n", "double space"),
-        ("demo a\ndemo b", "no final newline"),
+        (
+            "demo a\ndemo b\nother c\n",
+            "belongs in tests/inventory/other.txt",
+        ),
+        ("demo\ndemo a\ndemo b\n", "a line is"),
+        ("\ndemo a\ndemo b\n", spaces),
+        ("demo  a\ndemo b\n", spaces),
+        ("demo a\ndemo b", "does not end with a newline"),
     ] {
         let current = files(text, None);
-        let outcome = reconcile(&current, &current, Place::default(), &ordinary_run());
+        let outcome = reconcile(&current, &current, &ordinary_run());
         assert!(
-            outcome
-                .violations
-                .iter()
-                .any(|found| matches!(found, Violation::Format { .. })),
-            "{bad}: {:?}",
+            outcome.violations.iter().any(
+                |found| matches!(found, Violation::Format { reason: found, .. } if found.contains(reason))
+            ),
+            "{reason}: {:?}",
             violations(&outcome)
         );
     }
-}
-
-#[test]
-fn inventory_check_without_base_inventory_checks_the_run() {
-    let current = files("demo a\n", None);
-    let outcome = reconcile(
-        &current,
-        &Files::default(),
-        Place::default(),
-        &ordinary_run(),
-    );
-
-    assert_only(&outcome, |found| {
-        matches!(found, Violation::Unlisted { .. })
-    });
 }
 
 #[test]
@@ -458,7 +467,7 @@ fn inventory_check_fails_on_quarantined_test_not_listed() {
     // The test's source is deleted; its marked line stays. nextest lists
     // ignored and filtered tests, so a quarantined test is still listed.
     let current = files("demo a\ndemo b\ndemo gone quarantined=#7\n", None);
-    let outcome = reconcile(&current, &current, Place::default(), &ordinary_run());
+    let outcome = reconcile(&current, &current, &ordinary_run());
 
     assert_only(
         &outcome,
@@ -472,7 +481,7 @@ fn inventory_check_fails_on_removal_excused_by_an_old_record() {
     let old = "demo c #9 merged into b\n";
     let base = files("demo a\ndemo b\ndemo c\n", Some(old));
     let current = files("demo a\ndemo b\n", Some(old));
-    let outcome = reconcile(&current, &base, Place::default(), &ordinary_run());
+    let outcome = reconcile(&current, &base, &ordinary_run());
 
     assert_only(
         &outcome,
@@ -483,12 +492,12 @@ fn inventory_check_fails_on_removal_excused_by_an_old_record() {
         "demo a\ndemo b\n",
         Some("demo c #9 merged into b\ndemo c #12 gone again\n"),
     );
-    let outcome = reconcile(&again, &base, Place::default(), &ordinary_run());
+    let outcome = reconcile(&again, &base, &ordinary_run());
     assert_eq!(violations(&outcome), [] as [String; 0]);
     assert_eq!(outcome.removed, ["demo c (#12 gone again)"]);
 }
 
-/// `demo a`, `demo b` and an ignored test of a Linux guest.
+/// `demo a`, `demo b` and an ignored test that needs its job's setup.
 fn guest_run() -> Run {
     run(
         &[("demo", "a"), ("demo", "b"), ("demo", "g")],
@@ -496,16 +505,10 @@ fn guest_run() -> Run {
     )
 }
 
-fn linux_guest() -> Place {
-    let mut place = Place::default();
-    assert!(place.set_venue("linux-guest"));
-    place
-}
-
 #[test]
 fn inventory_check_reconciles_only_own_tier_and_venue() {
     let current = files(
-        "demo a\ndemo b\ndemo g venue=linux-guest\ndemo n tier=nightly\n",
+        "demo a\ndemo b\ndemo g venue=hosted-setup\ndemo n tier=nightly\n",
         None,
     );
     let mut run = guest_run();
@@ -514,7 +517,7 @@ fn inventory_check_reconciles_only_own_tier_and_venue() {
         binary: "demo".to_owned(),
         name: "n".to_owned(),
     });
-    let outcome = reconcile(&current, &current, Place::default(), &run);
+    let outcome = reconcile(&current, &current, &run);
     assert_eq!(violations(&outcome), [] as [String; 0]);
     assert_eq!(outcome.compared, 2);
     let left: Vec<_> = outcome
@@ -525,46 +528,86 @@ fn inventory_check_reconciles_only_own_tier_and_venue() {
     assert_eq!(
         left,
         [
-            "tier nightly, venue hosted: 1",
-            "tier pull-request, venue linux-guest: 1"
+            "tier=nightly venue=hosted: 1",
+            "tier=pull-request venue=hosted-setup: 1"
         ]
     );
-
-    // The guest's own job leaves the others in turn.
-    run.results = vec![Case {
-        binary: "demo".to_owned(),
-        name: "g".to_owned(),
-        passed: true,
-    }];
-    let outcome = reconcile(&current, &current, linux_guest(), &run);
-    assert_eq!(violations(&outcome), [] as [String; 0]);
-    assert_eq!(outcome.compared, 1);
 }
 
 #[test]
 fn inventory_check_fails_on_unknown_venue_tag() {
-    let current = files("demo a\ndemo b\ndemo g venue=desk\n", None);
-    let outcome = reconcile(&current, &current, Place::default(), &ordinary_run());
+    // The last three name a tier and a venue that never go together.
+    for tags in [
+        "venue=desk",
+        "tier=hourly",
+        "venue=linux-guest",
+        "venue=lab",
+        "tier=nightly venue=fixed-machine",
+    ] {
+        let current = files(&format!("demo a\ndemo b\ndemo g {tags}\n"), None);
+        let outcome = reconcile(&current, &current, &ordinary_run());
+        assert_only(
+            &outcome,
+            |found| matches!(found, Violation::Format { line: 3, reason, .. } if reason.starts_with("no job runs tests at ")),
+        );
+    }
+}
+
+#[test]
+fn inventory_check_fails_on_a_result_nextest_does_not_list() {
+    // A report that is not this run's: `c` is gone from the source.
+    let current = files("demo a\ndemo b\ndemo c\n", None);
+    let mut stale = ordinary_run();
+    stale.results.push(Case {
+        binary: "demo".to_owned(),
+        name: "c".to_owned(),
+        passed: true,
+    });
+    let outcome = reconcile(&current, &current, &stale);
     assert_only(
         &outcome,
-        |found| matches!(found, Violation::Format { line: 3, reason, .. } if reason.starts_with("unknown tag `venue=desk`")),
+        |found| matches!(found, Violation::NoSuchTest { key } if key.name == "c"),
     );
 }
 
 #[test]
-fn inventory_check_fails_on_unrun_venue_entry() {
-    let current = files("demo a\ndemo b\ndemo g venue=linux-guest\n", None);
-    let outcome = reconcile(&current, &current, linux_guest(), &guest_run());
-    assert_only(
-        &outcome,
-        |found| matches!(found, Violation::ListedNotRun { key } if key.name == "g"),
-    );
+fn inventory_check_fails_when_nextest_calls_the_run_failed() {
+    let current = files("demo a\ndemo b\n", None);
+    let mut failed = ordinary_run();
+    failed.failed = true;
+    let outcome = reconcile(&current, &current, &failed);
+    assert_only(&outcome, |found| matches!(found, Violation::RunFailed));
+}
+
+#[test]
+fn nextest_takes_the_check_s_profile_and_nothing_from_the_environment() {
+    // The runner of this test sets variables of its own.
+    let set: Vec<_> = std::env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| name.as_encoded_bytes().starts_with(b"NEXTEST"))
+        .collect();
+    assert!(!set.is_empty(), "this test needs nextest as its runner");
+    let root = std::path::Path::new(".");
+    for subcommand in ["list", "run"] {
+        let command = source::Cargo::Repository(root).nextest(subcommand);
+        for name in &set {
+            assert!(
+                command.get_envs().any(|change| change == (name, None)),
+                "{name:?}"
+            );
+        }
+        let arguments: Vec<_> = command.get_args().collect();
+        assert!(
+            arguments.windows(2).any(|pair| pair == ["--profile", "ci"]),
+            "{arguments:?}"
+        );
+    }
 }
 
 #[test]
 fn inventory_check_fails_on_venue_entry_without_a_test_or_failed_here() {
-    let current = files("demo a\ndemo b\ndemo g venue=linux-guest\n", None);
-    let outcome = reconcile(&current, &current, Place::default(), &ordinary_run());
+    let current = files("demo a\ndemo b\ndemo g venue=hosted-setup\n", None);
+    let outcome = reconcile(&current, &current, &ordinary_run());
     assert_only(
         &outcome,
         |found| matches!(found, Violation::NoSuchTest { key } if key.name == "g"),
@@ -576,7 +619,7 @@ fn inventory_check_fails_on_venue_entry_without_a_test_or_failed_here() {
         name: "g".to_owned(),
         passed: false,
     });
-    let outcome = reconcile(&current, &current, Place::default(), &failed);
+    let outcome = reconcile(&current, &current, &failed);
     assert_only(
         &outcome,
         |found| matches!(found, Violation::ListedNotRun { key } if key.name == "g"),
@@ -590,16 +633,16 @@ fn inventory_check_prints_an_entry_moved_to_another_venue() {
         None,
     );
     let current = files(
-        "demo a\ndemo b\ndemo g target=x86_64-unknown-linux-gnu venue=linux-guest\n",
+        "demo a\ndemo b\ndemo g target=x86_64-unknown-linux-gnu venue=hosted-setup\n",
         None,
     );
-    let outcome = reconcile(&current, &base, Place::default(), &guest_run());
+    let outcome = reconcile(&current, &base, &guest_run());
     assert_eq!(violations(&outcome), [] as [String; 0]);
     assert_eq!(
         outcome.moved,
         [
-            "demo g on x86_64-unknown-linux-gnu, features default: from tier pull-request, \
-             venue hosted to tier pull-request, venue linux-guest"
+            "demo g on x86_64-unknown-linux-gnu, features default: from \
+             tier=pull-request venue=hosted to tier=pull-request venue=hosted-setup"
         ]
     );
 }
@@ -607,75 +650,52 @@ fn inventory_check_prints_an_entry_moved_to_another_venue() {
 #[test]
 fn inventory_check_fails_on_a_quarantine_mark_replaced_by_a_venue_tag() {
     let base = files("demo a\ndemo b\ndemo g quarantined=#7\n", None);
-    let current = files("demo a\ndemo b\ndemo g venue=linux-guest\n", None);
-    let outcome = reconcile(&current, &base, Place::default(), &guest_run());
+    let current = files("demo a\ndemo b\ndemo g venue=hosted-setup\n", None);
+    let outcome = reconcile(&current, &base, &guest_run());
     assert_only(
         &outcome,
         |found| matches!(found, Violation::QuarantineLifted { key, issue: 7 } if key.name == "g"),
     );
 }
 
-/// A report of `cases` (name, passed) in binary `demo`.
-fn shard(cases: &[(&str, bool)]) -> String {
-    let cases: Vec<_> = cases
-        .iter()
-        .map(|(name, passed)| {
-            let child = if *passed { "" } else { "<failure/>" };
-            format!("<testcase name=\"{name}\">{child}</testcase>")
-        })
-        .collect();
-    format!(
-        "<testsuites><testsuite name=\"demo\">{}</testsuite></testsuites>",
-        cases.concat()
-    )
+#[test]
+fn inventory_report_must_hold_a_test_and_fit_its_limit() {
+    let dir = fixture::test_dir("inventory-report").unwrap();
+    let path = dir.join("junit.xml");
+    let report =
+        "<testsuites><testsuite name=\"demo\"><testcase name=\"a\"/></testsuite></testsuites>";
+    let read = |text: &str, limit| {
+        fixture::write_file(&path, text).unwrap();
+        source::read_report(&path, limit)
+    };
+    let whole = read(report, report.len());
+    let long = read(report, report.len() - 1);
+    let empty = read("<testsuites/>", report.len());
+    fixture::remove_dir(&dir).unwrap();
+    let missing = source::read_report(&path, report.len());
+
+    assert_eq!(whole.unwrap(), ordinary_run().results[..1]);
+    assert!(matches!(long, Err(Error::CouldNotRun { reason, .. }) if reason.contains("longer")));
+    assert!(matches!(empty, Err(Error::CouldNotRun { reason, .. }) if reason.contains("no test")));
+    assert!(matches!(missing, Err(Error::PathIo { .. })));
 }
 
 #[test]
-fn inventory_check_reconciles_union_of_shards() {
-    let dir = fixture::test_dir("inventory-shards").unwrap();
-    let (one, two) = (dir.join("one.xml"), dir.join("two.xml"));
-    let current = files("demo a\ndemo b\n", None);
-    let check = |reports: &[_]| {
-        let mut run = run(&[("demo", "a"), ("demo", "b")], &[]);
-        run.results = super::source::read_reports(reports)?;
-        Ok::<_, Error>(reconcile(&current, &current, Place::default(), &run))
-    };
-    fixture::write_file(&one, &shard(&[("a", true)])).unwrap();
-    fixture::write_file(&two, &shard(&[("b", true)])).unwrap();
-    let outcome = check(&[one.clone(), two.clone()]).unwrap();
-    assert_eq!(violations(&outcome), [] as [String; 0]);
-    assert_eq!(outcome.compared, 2);
-
-    // One shard alone does not cover the other's test.
-    assert_only(
-        &check(std::slice::from_ref(&one)).unwrap(),
-        |found| matches!(found, Violation::ListedNotRun { key } if key.name == "b"),
-    );
-
-    // A test that failed in one shard failed, whichever is read last.
-    fixture::write_file(&two, &shard(&[("a", false), ("b", true)])).unwrap();
-    for shards in [[&one, &two], [&two, &one]] {
-        assert_only(
-            &check(&shards.map(Clone::clone)).unwrap(),
-            |found| matches!(found, Violation::ListedNotRun { key } if key.name == "a"),
-        );
-    }
-
-    // A shard that ran nothing, or wrote no report, verified nothing.
-    fixture::write_file(&two, &shard(&[])).unwrap();
+fn inventory_refuses_a_target_it_keeps_no_entries_for() {
+    let mut other = ordinary_run();
+    assert!(super::check_target(&other).is_ok());
+    other.target = "riscv64gc-unknown-linux-gnu".to_owned();
     assert!(matches!(
-        check(&[one.clone(), two.clone()]),
-        Err(Error::CouldNotRun { .. })
+        super::check_target(&other),
+        Err(Error::CouldNotRun { reason, .. }) if reason.contains("riscv64gc-unknown-linux-gnu")
     ));
-    fixture::remove_dir(&dir).unwrap();
-    assert!(matches!(check(&[one, two]), Err(Error::PathIo { .. })));
 }
 
 #[test]
 fn inventory_default_base_says_what_to_do_without_a_remote_main() {
     let dir = fixture::test_dir("inventory-default-base").unwrap();
     fixture::git(&dir, &["init", "-q"]).unwrap();
-    let base = super::source::default_base(&dir);
+    let base = source::default_base(&dir);
     fixture::remove_dir(&dir).unwrap();
     let Err(Error::CouldNotRun { reason, .. }) = base else {
         panic!("not reported as unable to run: {base:?}");

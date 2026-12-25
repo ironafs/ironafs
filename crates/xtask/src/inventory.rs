@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::junit::Case;
 use crate::{Error, fixture, metadata};
@@ -23,20 +23,54 @@ mod tests;
 /// them; a run on any other target cannot be checked.
 const TARGETS: &[&str] = &["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
 
-/// The tiers a `tier=` tag may name (`docs/specs/testing.md`, 5.5).
-const TIERS: &[&str] = &["pull-request", "nightly", "weekly", "phase-gate"];
+/// Where a test runs if its line says nothing else, and the only place whose
+/// entries `cargo xtask inventory` compares: its run is the pull-request
+/// tier's.
+const HOSTED: Place = Place {
+    tier: "pull-request",
+    venue: "hosted",
+};
 
-/// The venues a `venue=` tag may name: the machine classes in the venue
-/// column of `docs/specs/testing.md`, 5.5. `linux-guest` is a Linux machine
-/// or container that the job sets up for the test and throws away.
-const VENUES: &[&str] = &[
-    "hosted",
-    "fixed-machine",
-    "test-cell",
-    "linux-guest",
-    "windows-guest",
-    "private-ci",
-    "lab",
+/// Every tier and venue a line's `tier=` and `venue=` tags may name
+/// together: the table in `docs/specs/testing.md`, 5.5, point 12.
+const PLACES: &[Place] = &[
+    HOSTED,
+    Place {
+        tier: "pull-request",
+        venue: "hosted-setup",
+    },
+    Place {
+        tier: "nightly",
+        venue: "hosted",
+    },
+    Place {
+        tier: "weekly",
+        venue: "test-cell",
+    },
+    Place {
+        tier: "phase-gate",
+        venue: "test-cell",
+    },
+    Place {
+        tier: "phase-gate",
+        venue: "linux-guest",
+    },
+    Place {
+        tier: "phase-gate",
+        venue: "windows-guest",
+    },
+    Place {
+        tier: "phase-gate",
+        venue: "macos-guest",
+    },
+    Place {
+        tier: "phase-gate",
+        venue: "private-ci",
+    },
+    Place {
+        tier: "phase-gate",
+        venue: "lab",
+    },
 ];
 
 /// The feature sets a line may name. A line with no `features=` tag
@@ -52,62 +86,26 @@ const REMOVED: &str = "removed.txt";
 /// What `cargo xtask inventory` does.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Mode {
-    /// Checks the inventory against a run and against the inventory of
+    /// Runs the tests and checks the inventory against that run and against the inventory of
     /// `base` (by default, the merge base with `origin/main`).
     Check {
         base: Option<String>,
-        /// The entries to reconcile; those of other places are left to the
-        /// job that is theirs.
-        place: Place,
-        /// The `JUnit` report of each shard of a run already made. With
-        /// none, the check runs the tests itself.
-        reports: Vec<PathBuf>,
     },
     SelfTest,
     /// Adds a line for each test nextest lists here and the inventory lacks.
     Update,
 }
 
-/// The tier and the venue that run a test. An entry with neither tag has
-/// the default: the pull-request tier on hosted runners.
+/// The tier and the venue that run a test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Place {
+struct Place {
     tier: &'static str,
     venue: &'static str,
 }
 
-impl Default for Place {
-    fn default() -> Self {
-        Self {
-            tier: "pull-request",
-            venue: "hosted",
-        }
-    }
-}
-
-impl Place {
-    /// Sets the tier, if `name` is one.
-    pub(super) fn set_tier(&mut self, name: &str) -> bool {
-        set(&mut self.tier, TIERS, name)
-    }
-
-    /// Sets the venue, if `name` is one.
-    pub(super) fn set_venue(&mut self, name: &str) -> bool {
-        set(&mut self.venue, VENUES, name)
-    }
-}
-
-fn set(field: &mut &'static str, names: &[&'static str], name: &str) -> bool {
-    let known = names.iter().find(|known| **known == name);
-    if let Some(known) = known {
-        *field = known;
-    }
-    known.is_some()
-}
-
 impl fmt::Display for Place {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "tier {}, venue {}", self.tier, self.venue)
+        write!(formatter, "tier={} venue={}", self.tier, self.venue)
     }
 }
 
@@ -134,6 +132,8 @@ pub(crate) struct Run {
     pub(crate) features: String,
     pub(crate) listed: Vec<Listed>,
     pub(crate) results: Vec<Case>,
+    /// nextest called the run failed.
+    pub(crate) failed: bool,
 }
 
 /// An inventory entry for one target and feature set.
@@ -182,6 +182,8 @@ pub(crate) enum Violation {
         key: Key,
         file: String,
     },
+    /// nextest called the run failed, whatever its report says.
+    RunFailed,
     /// The entry's test did not run and pass.
     ListedNotRun {
         key: Key,
@@ -224,6 +226,7 @@ impl fmt::Display for Violation {
                  `{} {} target={}`, without the tag if every target has the test",
                 key.binary, key.name, key.target
             ),
+            Self::RunFailed => write!(formatter, "cargo nextest run reported a failure"),
             Self::ListedNotRun { key } => write!(
                 formatter,
                 "{key}: listed but did not run and pass; fix it, tag it with the tier or \
@@ -354,9 +357,10 @@ fn parse_inventory(crate_name: &str, text: &str, violations: &mut Vec<Violation>
             name: (*name).to_owned(),
             target: None,
             features: None,
-            place: Place::default(),
+            place: HOSTED,
             mark: None,
         };
+        let (mut tier, mut venue) = (HOSTED.tier, HOSTED.venue);
         let mut seen = BTreeSet::new();
         let mut bad = false;
         for tag in fields.iter().skip(2) {
@@ -370,8 +374,14 @@ fn parse_inventory(crate_name: &str, text: &str, violations: &mut Vec<Violation>
                     entry.features = Some(value.to_owned());
                     FEATURE_SETS.contains(&value)
                 }
-                "tier" => entry.place.set_tier(value),
-                "venue" => entry.place.set_venue(value),
+                "tier" => {
+                    tier = value;
+                    true
+                }
+                "venue" => {
+                    venue = value;
+                    true
+                }
                 "quarantined" => {
                     entry.mark = Some(issue(value));
                     true
@@ -380,12 +390,10 @@ fn parse_inventory(crate_name: &str, text: &str, violations: &mut Vec<Violation>
             };
             if !known {
                 format(format!(
-                    "unknown tag `{tag}`; a tag is target=<{}>, features=<{}>, tier=<{}>, \
-                     venue=<{}> or quarantined=#<issue>",
+                    "unknown tag `{tag}`; a tag is target=<{}>, features=<{}>, \
+                     tier=<tier>, venue=<venue> or quarantined=#<issue>",
                     TARGETS.join("|"),
-                    FEATURE_SETS.join("|"),
-                    TIERS.join("|"),
-                    VENUES.join("|")
+                    FEATURE_SETS.join("|")
                 ));
                 bad = true;
             }
@@ -393,6 +401,10 @@ fn parse_inventory(crate_name: &str, text: &str, violations: &mut Vec<Violation>
                 format(format!("the tag {key} appears twice"));
                 bad = true;
             }
+        }
+        if let Err(reason) = place(tier, venue).map(|found| entry.place = found) {
+            format(reason);
+            bad = true;
         }
         if bad {
             continue;
@@ -406,6 +418,20 @@ fn parse_inventory(crate_name: &str, text: &str, violations: &mut Vec<Violation>
         entries.push(entry);
     }
     entries
+}
+
+/// The place of [`PLACES`] a line's tags name, or why there is none.
+fn place(tier: &str, venue: &str) -> Result<Place, String> {
+    let found = PLACES
+        .iter()
+        .find(|place| place.tier == tier && place.venue == venue);
+    found.copied().ok_or_else(|| {
+        let known: Vec<_> = PLACES.iter().map(ToString::to_string).collect();
+        format!(
+            "no job runs tests at tier={tier} venue={venue}; the places are: {}",
+            known.join(", ")
+        )
+    })
 }
 
 /// The issue number of a mark's value, `#<digits>`.
@@ -462,10 +488,12 @@ type Record = (String, (String, String), String);
 
 /// The removal record's lines, each checked as
 /// `<binary id> <test name> #<pull request> <reason>`, and the well-formed
-/// ones as records.
+/// ones as records. A pull request records one removal of a name once, so an
+/// old line respelled cannot excuse a new removal.
 fn parse_removed(text: &str, violations: &mut Vec<Violation>) -> (Vec<String>, Vec<Record>) {
     let mut kept = Vec::new();
     let mut recorded = Vec::new();
+    let mut seen = BTreeSet::new();
     for (index, line) in lines(REMOVED, text, violations).into_iter().enumerate() {
         kept.push(line.to_owned());
         let mut fields = line.splitn(4, ' ');
@@ -475,9 +503,23 @@ fn parse_removed(text: &str, violations: &mut Vec<Violation>) -> (Vec<String>, V
             violations.push(removed_format(index + 1));
             continue;
         };
-        if binary.is_empty() || name.is_empty() || issue(pull).is_none() || reason.trim().is_empty()
+        let number = issue(pull);
+        if binary.is_empty()
+            || name.is_empty()
+            || number.is_none()
+            || reason.is_empty()
+            || reason.trim() != reason
+            || line.contains(char::is_control)
         {
             violations.push(removed_format(index + 1));
+            continue;
+        }
+        if !seen.insert((binary, name, number)) {
+            violations.push(Violation::Format {
+                file: REMOVED.to_owned(),
+                line: index + 1,
+                reason: format!("{binary} {name} {pull} is recorded by an earlier line"),
+            });
             continue;
         }
         recorded.push((
@@ -497,14 +539,15 @@ fn removed_format(line: usize) -> Violation {
     }
 }
 
-/// Reconciles the entries of `place` with the run and checks the removal and
-/// quarantine rules against the base revision's inventory. Only entries of the run's target and feature set are compared with
-/// the run; the base rules cover every entry.
-fn reconcile(current: &Files, base: &Files, place: Place, run: &Run) -> Outcome {
+/// Reconciles the entries of [`HOSTED`] with the run and checks the removal
+/// and quarantine rules against the base revision's inventory. Only entries
+/// of the run's target and feature set are compared with the run; the base
+/// rules cover every entry.
+fn reconcile(current: &Files, base: &Files, run: &Run) -> Outcome {
     let mut outcome = Outcome::default();
     let keys = expand(current, &mut outcome.violations);
-    let results = compare_run(&keys, place, run, &mut outcome);
-    let base_keys = compare_base(current, &keys, base, place, run, &results, &mut outcome);
+    let results = compare_run(&keys, run, &mut outcome);
+    let base_keys = compare_base(current, &keys, base, run, &results, &mut outcome);
     count(&keys, &base_keys, run, &mut outcome);
     outcome
 }
@@ -515,13 +558,12 @@ fn own(key: &Key, run: &Run) -> bool {
 }
 
 /// Compares the entries of the run's target and feature set with what the
-/// run listed and how each test ended, and returns those endings: a test
-/// reported twice, by two shards for one, passed only if both passed.
-/// An entry of another place is left to that place's job, but its test must
-/// exist, and must not have failed here.
+/// run listed and how each test ended, and returns those endings. A result
+/// never stands in for a listing: a test nextest does not list does not
+/// exist. An entry of another place is left to that place's job, but its
+/// test must exist, and must not have failed here.
 fn compare_run(
     keys: &BTreeMap<Key, Status>,
-    place: Place,
     run: &Run,
     outcome: &mut Outcome,
 ) -> BTreeMap<Key, bool> {
@@ -531,39 +573,42 @@ fn compare_run(
         target: run.target.clone(),
         features: run.features.clone(),
     };
-    let mut results: BTreeMap<Key, bool> = BTreeMap::new();
+    if run.failed {
+        outcome.violations.push(Violation::RunFailed);
+    }
+    let results: BTreeMap<Key, bool> = run
+        .results
+        .iter()
+        .map(|case| (key_of(&case.binary, &case.name), case.passed))
+        .collect();
+    let listed: BTreeMap<Key, &str> = run
+        .listed
+        .iter()
+        .map(|test| (key_of(&test.binary, &test.name), test.package.as_str()))
+        .collect();
+    let mut in_run = listed.clone();
     for case in &run.results {
-        let passed = results
-            .entry(key_of(&case.binary, &case.name))
-            .or_insert(true);
-        *passed = *passed && case.passed;
-    }
-    let mut in_run: BTreeMap<Key, String> = BTreeMap::new();
-    for listed in &run.listed {
-        in_run.insert(key_of(&listed.binary, &listed.name), listed.package.clone());
-    }
-    for key in results.keys() {
         in_run
-            .entry(key.clone())
-            .or_insert_with(|| crate_of(&key.binary).to_owned());
+            .entry(key_of(&case.binary, &case.name))
+            .or_insert(crate_of(&case.binary));
     }
-    for (key, package) in &in_run {
-        if !keys.contains_key(key) {
+    for (key, package) in in_run {
+        if !keys.contains_key(&key) {
             outcome.violations.push(Violation::Unlisted {
-                key: key.clone(),
-                file: package.clone(),
+                key,
+                file: package.to_owned(),
             });
         }
     }
     for (key, status) in keys.iter().filter(|(key, _)| own(key, run)) {
-        let ours = status.place == place;
+        let ours = status.place == HOSTED;
         outcome.compared += usize::from(ours);
         match (results.get(key), status.mark) {
-            // A mark without its issue is reported with its line.
-            (Some(true), _) | (None, Some(None)) => {}
-            (None, _) if !in_run.contains_key(key) => outcome
+            _ if !listed.contains_key(key) => outcome
                 .violations
                 .push(Violation::NoSuchTest { key: key.clone() }),
+            // A mark without its issue is reported with its line.
+            (Some(true), _) | (None, Some(None)) => {}
             (None, _) if !ours => *outcome.left.entry(status.place).or_default() += 1,
             (None, Some(Some(issue))) => {
                 outcome
@@ -584,7 +629,6 @@ fn compare_base(
     current: &Files,
     keys: &BTreeMap<Key, Status>,
     base: &Files,
-    place: Place,
     run: &Run,
     results: &BTreeMap<Key, bool>,
     outcome: &mut Outcome,
@@ -644,7 +688,7 @@ fn compare_base(
             Some(now)
                 if now.mark.is_none()
                     && own(key, run)
-                    && [before.place, now.place].contains(&place)
+                    && [before.place, now.place].contains(&HOSTED)
                     && results.get(key) != Some(&true) =>
             {
                 violations.push(Violation::QuarantineLifted {
@@ -755,7 +799,7 @@ fn verdict(outcome: &Outcome) -> Result<(), Error> {
         return Err(Error::CouldNotRun {
             check: CHECK,
             reason:
-                "no inventory entry of this run's target, feature set, tier and venue was compared"
+                "no inventory entry of this run's target and feature set at tier=pull-request venue=hosted was compared"
                     .to_owned(),
         });
     }
@@ -764,15 +808,9 @@ fn verdict(outcome: &Outcome) -> Result<(), Error> {
 
 /// Prints the removed, newly quarantined and moved names first, then the
 /// quarantined tests skipped, the per-crate counts and what was left.
-fn report(
-    base: &str,
-    place: Place,
-    run: &Run,
-    outcome: &Outcome,
-    output: &mut impl Write,
-) -> Result<(), Error> {
+fn report(base: &str, run: &Run, outcome: &Outcome, output: &mut impl Write) -> Result<(), Error> {
     let mut lines = vec![format!(
-        "inventory: target {}, features {}, {place}, base {base}",
+        "inventory: target {}, features {}, {HOSTED}, base {base}",
         run.target, run.features
     )];
     for (title, names) in [
@@ -790,12 +828,9 @@ fn report(
             .iter()
             .map(|line| format!("inventory: {line}")),
     );
-    lines.extend(
-        outcome
-            .left
-            .iter()
-            .map(|(place, count)| format!("inventory: {count} entries left to {place}")),
-    );
+    lines.extend(outcome.left.iter().map(|(place, count)| {
+        format!("inventory: {count} entries of {place}, which this command does not check")
+    }));
     lines.push(format!(
         "inventory: {} entries compared with the run",
         outcome.compared
@@ -806,20 +841,8 @@ fn report(
         .map_err(Error::io("report inventory"))
 }
 
-/// Reads the inventory at `root`, and at `base` through git, reconciles
-/// them with `run` and prints the report.
-///
-/// # Errors
-///
-/// Returns why the check could not run: an input could not be read, or the
-/// run's target is one the inventory does not keep.
-fn check_against(
-    root: &Path,
-    base: &str,
-    place: Place,
-    run: &Run,
-    output: &mut impl Write,
-) -> Result<Outcome, Error> {
+/// Refuses a run on a target the inventory keeps no entries for.
+fn check_target(run: &Run) -> Result<(), Error> {
     if !TARGETS.contains(&run.target.as_str()) {
         return Err(Error::CouldNotRun {
             check: CHECK,
@@ -830,17 +853,29 @@ fn check_against(
             ),
         });
     }
+    Ok(())
+}
+
+/// Reads the inventory at `root`, and at `base` through git, reconciles
+/// them with `run` and prints the report. `scratch` is space for git's
+/// answers.
+///
+/// # Errors
+///
+/// Returns why the check could not run: an input could not be read, the
+/// base has no inventory, or the run's target is one it does not keep.
+fn check_against(
+    root: &Path,
+    scratch: &Path,
+    base: &str,
+    run: &Run,
+    output: &mut impl Write,
+) -> Result<Outcome, Error> {
+    check_target(run)?;
     let current = source::read_files(&root.join(DIR))?;
-    let (shown, base_files) = source::base_files(root, base)?;
-    let shown = match &base_files {
-        Some(_) => shown,
-        None => format!(
-            "{shown}, which has no {DIR}: the removal and quarantine rules have nothing to \
-             compare against"
-        ),
-    };
-    let outcome = reconcile(&current, &base_files.unwrap_or_default(), place, run);
-    report(&shown, place, run, &outcome, output)?;
+    let (shown, base_files) = source::base_files(root, scratch, base)?;
+    let outcome = reconcile(&current, &base_files, run);
+    report(&shown, run, &outcome, output)?;
     Ok(outcome)
 }
 
@@ -864,6 +899,7 @@ fn run_mode(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
         }),
         Mode::Update => {
             let run = source::list(&cargo)?;
+            check_target(&run)?;
             let dir = root.join(DIR);
             let changed = update(&source::read_files(&dir)?, &run);
             source::write_files(&dir, &changed)?;
@@ -880,17 +916,16 @@ fn run_mode(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
             )
             .map_err(Error::io("report inventory update"))
         }
-        Mode::Check {
-            base,
-            place,
-            reports,
-        } => {
+        Mode::Check { base } => {
             let base = match base {
                 Some(base) => base.clone(),
                 None => source::default_base(root)?,
             };
-            let run = source::run(&cargo, reports)?;
-            verdict(&check_against(root, &base, *place, &run, output)?)
+            let run = source::run(&cargo)?;
+            let outcome = fixture::with_fresh_dir(&workspace.target_dir, CHECK, |scratch| {
+                check_against(root, scratch, &base, &run, output)
+            })?;
+            verdict(&outcome)
         }
     }
 }

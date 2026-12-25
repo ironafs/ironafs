@@ -779,9 +779,10 @@ Everything in 5.2.1, plus:
      that compiles on a hosted runner but cannot run there is filtered
      out of the pull-request job and is checked by its venue's manifest,
      which fails unless every entry tagged for it ran and passed. A tag
-     that names no tier or venue of 5.5 fails `[OWN: a test that only
-     its venue can run would otherwise have to be marked quarantined on
-     every pull request, which would make quarantine meaningless]`.
+     that names no tier or venue of 5.5, or a pair point 12 there does not
+     hold, fails `[OWN: a test that only its venue can run would otherwise
+     have to be marked quarantined on every pull request, which would make
+     quarantine meaningless]`.
    - A sharded run is reconciled over the union of its shards; a shard
      that did not report fails the job (5.5, point 1).
    - The inventory is reconciled with the run's own results: a listed
@@ -1100,6 +1101,21 @@ by nature.
     workflow a pull request triggers and fails if a job runs on a runner
     label outside a checked-in list of GitHub-hosted labels (O49, point 3)
     or runs a timed benchmark (5.6, point 3).
+12. **The places an inventory entry may name** (5.4, point 5), as its
+    `tier=` and `venue=` tags. No other pair is accepted; a tag left out
+    is `pull-request` or `hosted`.
+
+    | `tier=` | `venue=` | Where the test runs |
+    |---|---|---|
+    | `pull-request` | `hosted` | the ordinary test run on a hosted runner |
+    | `pull-request` | `hosted-setup` | a hosted runner, in a step or container its job sets up for the test (another user, a mount, a network namespace) |
+    | `nightly` | `hosted` | a hosted Linux runner |
+    | `weekly` | `test-cell` | a hosted Linux runner with the test cell |
+    | `phase-gate` | `test-cell`, `linux-guest`, `windows-guest`, `macos-guest`, `private-ci` or `lab` | the phase gate's venues in the table above |
+
+    The nightly tier's fixed machine is absent: only timed benchmarks run
+    there, and they are not nextest tests `[OWN: a pair no job serves would
+    let an ignored test count as somebody else's]`.
 
 ### 5.6 Benchmarks
 
@@ -1310,7 +1326,7 @@ The status of each part is listed below.
 
 | Part | Implemented | Remaining |
 |---|---|---|
-| Inventory ratchet | [`xtask inventory`](../../crates/xtask/src/inventory.rs) reconciles the checked-in [lists](../../tests/inventory) with a run, or with the union of its shards' reports, for one tier and venue, and checks removals and quarantine marks against the base revision. Its acceptance tests and `--self-test` are in place. | The CI job that runs it on every pull request, and the reconciliation of the entries tagged for other venues (#72). Table rows, corpus entries, simulator cases, seeds, fuzz targets and shard ids, by the issues that build their harnesses. |
+| Inventory ratchet | [`xtask inventory`](../../crates/xtask/src/inventory.rs) runs the workspace's tests, reconciles the checked-in [lists](../../tests/inventory) with that run, and checks removals and quarantine marks against the base revision. Nothing enforces it yet: no CI job and no step of `cargo xtask check` runs it on the lists, only its `--self-test`. | The CI job that runs it on every pull request (#72). The reconciliation of the entries tagged for other places, which nothing checks, and of a sharded run, both of which need reports proven to come from the same revision and target; with them `inventory_check_fails_on_unrun_venue_entry` and `inventory_check_reconciles_union_of_shards` (#72). Table rows, corpus entries, simulator cases, seeds, fuzz targets and shard ids, by the issues that build their harnesses. |
 | Mutation testing and planted-defect probe | — | Mutation testing and the planted-defect probe (#73). |
 | Coverage | — | Coverage checks and reports (#74). |
 | Scheduled testing | — | Scheduled workflows (including scheduled fuzzing), freshness check, runner and reporter (#75). #75 also adds the scheduled-run manifest check and its missing-run-line and timeout-budget tests. |

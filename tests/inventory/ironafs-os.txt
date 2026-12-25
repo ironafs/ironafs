@@ -60,7 +60,7 @@ ironafs-os linux_dontdump::tests::dont_dump_refuses_a_range_other_than_one_block
 ironafs-os linux_dontdump::tests::exclude_with_advises_the_whole_64_kib_aligned_allocation target=x86_64-unknown-linux-gnu
 ironafs-os linux_dontdump::tests::exclude_with_hands_out_no_buffer_when_the_exclusion_fails target=x86_64-unknown-linux-gnu
 ironafs-os linux_dontdump::tests::kernel::child target=x86_64-unknown-linux-gnu
-ironafs-os linux_dontdump::tests::kernel::dump_of_an_unprotected_child_holds_its_control_marker_and_not_its_secret_buffer target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_dontdump::tests::kernel::dump_of_an_unprotected_child_holds_its_control_marker_and_not_its_secret_buffer target=x86_64-unknown-linux-gnu venue=hosted-setup
 ironafs-os linux_dontdump::tests::kernel::secret_buffer_new_marks_its_pages_do_not_dump_on_this_kernel target=x86_64-unknown-linux-gnu
 ironafs-os linux_dontdump::tests::secret_buffer_debug_shows_its_size_and_none_of_its_bytes target=x86_64-unknown-linux-gnu
 ironafs-os linux_dontdump::tests::secret_buffer_new_advises_its_whole_block_through_the_call target=x86_64-unknown-linux-gnu
@@ -69,7 +69,7 @@ ironafs-os linux_fdpass::tests::a_receive_at_the_end_of_the_stream_is_closed tar
 ironafs-os linux_fdpass::tests::a_sent_descriptor_arrives_as_a_new_descriptor_for_the_same_socket target=x86_64-unknown-linux-gnu
 ironafs-os linux_fdpass::tests::kernel::a_control_message_that_fails_a_check_closes_no_descriptor_of_this_process target=x86_64-unknown-linux-gnu
 ironafs-os linux_fdpass::tests::kernel::a_message_with_no_descriptor_is_refused target=x86_64-unknown-linux-gnu
-ironafs-os linux_fdpass::tests::kernel::a_pidfd_the_kernel_installs_is_closed_and_the_message_refused target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_fdpass::tests::kernel::a_pidfd_the_kernel_installs_is_closed_and_the_message_refused target=x86_64-unknown-linux-gnu venue=hosted-setup
 ironafs-os linux_fdpass::tests::kernel::a_send_to_a_closed_peer_is_an_epipe_error target=x86_64-unknown-linux-gnu
 ironafs-os linux_fdpass::tests::kernel::one_descriptor_arrives_close_on_exec_and_nothing_else_stays_open target=x86_64-unknown-linux-gnu
 ironafs-os linux_fdpass::tests::kernel::the_end_of_the_stream_leaves_nothing_open target=x86_64-unknown-linux-gnu
@@ -77,12 +77,12 @@ ironafs-os linux_fdpass::tests::kernel::three_descriptors_are_truncated_and_what
 ironafs-os linux_fdpass::tests::kernel::two_descriptors_are_both_closed target=x86_64-unknown-linux-gnu
 ironafs-os linux_fdpass::tests::the_send_raises_no_signal_and_the_receive_sets_close_on_exec target=x86_64-unknown-linux-gnu
 ironafs-os linux_mount::tests::kernel::a_target_with_nul_is_refused_by_the_wrapper target=x86_64-unknown-linux-gnu
-ironafs-os linux_mount::tests::kernel::the_kernel_refuses_invalid_mount_arguments target=x86_64-unknown-linux-gnu venue=linux-guest
-ironafs-os linux_mount::tests::kernel::the_mount_call_returns_eperm_in_a_restricted_container target=x86_64-unknown-linux-gnu venue=linux-guest
-ironafs-os linux_mount::tests::kernel::the_mount_serves_a_getattr_request target=x86_64-unknown-linux-gnu venue=linux-guest
-ironafs-os linux_mount::tests::kernel::the_mount_without_cap_sys_admin_returns_eperm target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_mount::tests::kernel::the_kernel_refuses_invalid_mount_arguments target=x86_64-unknown-linux-gnu venue=hosted-setup
+ironafs-os linux_mount::tests::kernel::the_mount_call_returns_eperm_in_a_restricted_container target=x86_64-unknown-linux-gnu venue=hosted-setup
+ironafs-os linux_mount::tests::kernel::the_mount_serves_a_getattr_request target=x86_64-unknown-linux-gnu venue=hosted-setup
+ironafs-os linux_mount::tests::kernel::the_mount_without_cap_sys_admin_returns_eperm target=x86_64-unknown-linux-gnu venue=hosted-setup
 ironafs-os linux_peercred::tests::kernel::child target=x86_64-unknown-linux-gnu
-ironafs-os linux_peercred::tests::kernel::peer_credentials_name_a_peer_under_another_uid target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_peercred::tests::kernel::peer_credentials_name_a_peer_under_another_uid target=x86_64-unknown-linux-gnu venue=hosted-setup
 ironafs-os linux_peercred::tests::kernel::peer_credentials_of_a_shut_down_stream_are_still_the_connection_s target=x86_64-unknown-linux-gnu
 ironafs-os linux_peercred::tests::kernel::peer_credentials_of_a_socket_pair_name_this_process_s_effective_ids target=x86_64-unknown-linux-gnu
 ironafs-os linux_peercred::tests::kernel::peer_credentials_refuse_a_listener_wrapped_as_a_stream target=x86_64-unknown-linux-gnu
@@ -100,8 +100,8 @@ ironafs-os linux_random::tests::getrandom_reports_a_full_piece_of_at_most_256_by
 ironafs-os linux_random::tests::random_errors_carry_the_real_errno target=x86_64-unknown-linux-gnu
 ironafs-os linux_random::tests::the_length_bound_is_the_fill_loop_s_largest_piece target=x86_64-unknown-linux-gnu
 ironafs-os linux_statvfs::tests::kernel::a_descriptor_that_is_not_a_directory_s_is_refused_and_nothing_stays_open target=x86_64-unknown-linux-gnu
-ironafs-os linux_statvfs::tests::kernel::a_filesystem_that_reserves_blocks_answers_only_the_unprivileged_share target=x86_64-unknown-linux-gnu venue=linux-guest
-ironafs-os linux_statvfs::tests::kernel::a_tmpfs_of_known_size_measures_its_size_empty_and_nothing_full target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_statvfs::tests::kernel::a_filesystem_that_reserves_blocks_answers_only_the_unprivileged_share target=x86_64-unknown-linux-gnu venue=hosted-setup
+ironafs-os linux_statvfs::tests::kernel::a_tmpfs_of_known_size_measures_its_size_empty_and_nothing_full target=x86_64-unknown-linux-gnu venue=hosted-setup
 ironafs-os linux_statvfs::tests::kernel::each_descriptor_measures_its_own_filesystem target=x86_64-unknown-linux-gnu
 ironafs-os linux_statvfs::tests::kernel::the_answer_for_proc_is_what_stat_says target=x86_64-unknown-linux-gnu
 ironafs-os linux_statvfs::tests::kernel::the_answer_for_the_root_and_temporary_directories_is_what_stat_says target=x86_64-unknown-linux-gnu
@@ -109,10 +109,10 @@ ironafs-os linux_statvfs::tests::measure_queries_the_descriptor_s_filesystem_thr
 ironafs-os linux_udp6::tests::a_socket_is_made_bound_and_returned target=x86_64-unknown-linux-gnu
 ironafs-os linux_udp6::tests::an_address_that_needs_a_zone_is_refused target=x86_64-unknown-linux-gnu
 ironafs-os linux_udp6::tests::kernel::a_port_held_by_another_ipv6_socket_is_in_use_and_nothing_stays_open target=x86_64-unknown-linux-gnu
-ironafs-os linux_udp6::tests::kernel::a_sandbox_that_denies_the_family_is_unsupported target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_udp6::tests::kernel::a_sandbox_that_denies_the_family_is_unsupported target=x86_64-unknown-linux-gnu venue=hosted-setup
 ironafs-os linux_udp6::tests::kernel::a_scoped_address_opens_no_descriptor target=x86_64-unknown-linux-gnu
 ironafs-os linux_udp6::tests::kernel::an_ipv4_socket_bound_first_shares_its_port_with_this_one target=x86_64-unknown-linux-gnu
-ironafs-os linux_udp6::tests::kernel::the_namespace_s_bindv6only_is_the_one_this_run_set target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_udp6::tests::kernel::the_namespace_s_bindv6only_is_the_one_this_run_set target=x86_64-unknown-linux-gnu venue=hosted-setup
 ironafs-os linux_udp6::tests::kernel::the_socket_is_close_on_exec_and_carries_datagrams target=x86_64-unknown-linux-gnu
 ironafs-os linux_udp6::tests::kernel::the_socket_takes_no_ipv4_traffic target=x86_64-unknown-linux-gnu
 ironafs-os linux_udp6::tests::kernel::this_socket_bound_first_shares_its_port_with_an_ipv4_socket target=x86_64-unknown-linux-gnu
@@ -164,12 +164,12 @@ ironafs-os udp6::tests::bind_errors_tell_an_address_in_use_apart
 ironafs-os udp6::tests::needs_zone_names_link_local_unicast_and_link_scoped_multicast
 ironafs-os udp6::tests::socket_errors_tell_a_missing_family_apart
 ironafs-os unix_nodump::tests::kernel::a_private_directory_is_new_entered_by_its_owner_alone_and_removed_on_drop target=x86_64-unknown-linux-gnu
-ironafs-os unix_nodump::tests::kernel::a_set_id_exec_resets_the_attribute_to_suid_dumpable_and_disable_dumps_restores_it target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os unix_nodump::tests::kernel::a_set_id_exec_resets_the_attribute_to_suid_dumpable_and_disable_dumps_restores_it target=x86_64-unknown-linux-gnu venue=hosted-setup
 ironafs-os unix_nodump::tests::kernel::a_trusted_parent_is_a_root_owned_directory_only_root_may_change target=x86_64-unknown-linux-gnu
-ironafs-os unix_nodump::tests::kernel::an_exec_as_another_user_resets_the_attribute_and_disable_dumps_restores_it target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os unix_nodump::tests::kernel::an_exec_as_another_user_resets_the_attribute_and_disable_dumps_restores_it target=x86_64-unknown-linux-gnu venue=hosted-setup
 ironafs-os unix_nodump::tests::kernel::an_exec_resets_the_attribute_to_dumpable_and_disable_dumps_restores_it target=x86_64-unknown-linux-gnu
 ironafs-os unix_nodump::tests::kernel::child target=x86_64-unknown-linux-gnu
-ironafs-os unix_nodump::tests::kernel::disable_dumps_leaves_no_image_where_an_unprotected_child_leaves_its_marker target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os unix_nodump::tests::kernel::disable_dumps_leaves_no_image_where_an_unprotected_child_leaves_its_marker target=x86_64-unknown-linux-gnu venue=hosted-setup
 ironafs-os unix_nodump::tests::kernel::disable_dumps_reads_back_not_dumpable_and_zeroes_both_core_limits target=x86_64-unknown-linux-gnu
 ironafs-os unix_nodump::tests::kernel::only_the_test_id_throughout_may_be_the_set_id_helper target=x86_64-unknown-linux-gnu
 ironafs-os unix_nodump::tests::kernel::the_account_and_status_readers_find_an_id_in_each_field_they_read target=x86_64-unknown-linux-gnu

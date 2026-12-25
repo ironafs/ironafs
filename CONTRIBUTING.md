@@ -73,13 +73,13 @@ To run the checks individually, use the following commands.
   clippy with `--target` for Linux, macOS and Windows too.
 - `cargo nextest run --workspace --retries 0 --no-tests fail` and
   `cargo test --doc --workspace`.
-- `cargo xtask inventory` runs the same tests and compares them by name with
-  `tests/inventory/`. After adding a test, run `cargo xtask inventory update`.
-  Tag a test that only one target has with `target=<triple>`, and an ignored
-  test that needs a machine set up for it with its `venue=`. For a test you
-  removed or renamed, delete its line and add one to
-  `tests/inventory/removed.txt`: `<binary id> <test name> #<pull request>
-  <reason>`.
+- `cargo xtask inventory` (optional) runs the same tests and compares them by
+  name with `tests/inventory/`. Nothing enforces these lists yet, so they can
+  lag behind the tests. `cargo xtask inventory update` adds the tests your
+  machine lists. `target=<triple>` marks a test that only one target has, and
+  `venue=hosted-setup` an ignored test that its CI job sets a runner up for.
+  A test removed from a list gets a line in `tests/inventory/removed.txt`:
+  `<binary id> <test name> #<pull request> <reason>`.
 - `cargo xtask lint-workflows actionlint shellcheck` checks every workflow.
   Append `--self-test` to exercise the same invocation on planted cases.
   The local batch skips these two runs if either tool is absent. CI requires

@@ -66,6 +66,7 @@ fn parse_rejects_a_list_it_cannot_trust() {
         ),
         LIST.replace("\"package-name\": \"other\",", ""),
         LIST.replace("rust-suites", "suites"),
+        LIST.replace("\"status\": \"listed\"", "\"status\": \"skipped\""),
         "not json".to_owned(),
     ] {
         assert!(

@@ -485,34 +485,16 @@ fn parse_reuse_report_rejects_ambiguous_ranges_and_extra_options() {
 
 #[test]
 fn parse_routes_each_inventory_mode() {
-    use crate::inventory::{Mode, Place};
+    use crate::inventory::Mode;
 
-    let mut nightly_lab = Place::default();
-    assert!(nightly_lab.set_tier("nightly") && nightly_lab.set_venue("lab"));
-    let check = |base: Option<&str>, place, reports: &[&str]| Mode::Check {
+    let check = |base: Option<&str>| Mode::Check {
         base: base.map(str::to_owned),
-        place,
-        reports: reports.iter().map(Into::into).collect(),
     };
     for (args, mode) in [
-        (&["inventory"][..], check(None, Place::default(), &[])),
+        (&["inventory"][..], check(None)),
         (
             &["inventory", "--base", "HEAD^1"][..],
-            check(Some("HEAD^1"), Place::default(), &[]),
-        ),
-        (
-            &[
-                "inventory",
-                "--venue",
-                "lab",
-                "--report",
-                "a.xml",
-                "--tier",
-                "nightly",
-                "--report",
-                "b.xml",
-            ][..],
-            check(None, nightly_lab, &["a.xml", "b.xml"]),
+            check(Some("HEAD^1")),
         ),
         (&["inventory", "--self-test"][..], Mode::SelfTest),
         (&["inventory", "update"][..], Mode::Update),
@@ -529,13 +511,9 @@ fn parse_routes_each_inventory_mode() {
 fn parse_rejects_inventory_arguments_it_does_not_know() {
     let unexpected = |argument: &str| UsageError::UnexpectedArgument(argument.into());
     for (args, error) in [
-        (&["--base"][..], UsageError::MissingInventoryValue("--base")),
-        (
-            &["--report", "--tier"][..],
-            UsageError::MissingInventoryValue("--report"),
-        ),
-        (&["--tier", "hourly"][..], unexpected("hourly")),
-        (&["--venue", "desk"][..], unexpected("desk")),
+        (&["--base"][..], UsageError::MissingBase),
+        (&["--base", "--self-test"][..], UsageError::MissingBase),
+        (&["--report", "a.xml"][..], unexpected("--report")),
         (&["--base", "a", "--base", "b"][..], unexpected("--base")),
         (&["update", "--self-test"][..], unexpected("--self-test")),
         (&["--base", "a", "update"][..], unexpected("update")),

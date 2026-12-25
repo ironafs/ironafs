@@ -275,7 +275,7 @@ fn synthetic(text: &str, failures: &mut Vec<String>) {
 
 /// Makes a commit only in the throwaway repository, with no user identity,
 /// signing setup or branch needed.
-fn commit(root: &Path, parent: Option<&str>) -> Result<String, Error> {
+pub(crate) fn commit(root: &Path, parent: Option<&str>) -> Result<String, Error> {
     commit_with_parents(root, parent)
 }
 

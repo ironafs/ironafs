@@ -91,7 +91,7 @@ pub(super) enum UsageError {
     MissingTrailerMode,
     MissingCommitMessagePath,
     MissingTarget,
-    MissingInventoryValue(&'static str),
+    MissingBase,
     MissingWorkflowManifest,
     MissingWorkflowTool,
     MissingCellSubcommand,
@@ -113,9 +113,7 @@ impl fmt::Display for UsageError {
             Self::MissingWorkflowTool => write!(formatter, "missing workflow lint executable"),
             Self::MissingWorkflowManifest => write!(formatter, "missing workflow manifest path"),
             Self::MissingTarget => write!(formatter, "missing target triple"),
-            Self::MissingInventoryValue(option) => {
-                write!(formatter, "missing value after {option}")
-            }
+            Self::MissingBase => write!(formatter, "missing revision after --base"),
             Self::UnknownCommand(command) => {
                 write!(formatter, "unknown command {}", command.display())
             }
@@ -135,7 +133,7 @@ impl fmt::Display for UsageError {
         }?;
         write!(
             formatter,
-            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | lint-workflows <actionlint> <shellcheck> [--self-test] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-length [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | inventory [--base <rev>] [--tier <tier>] [--venue <venue>] [--report <junit.xml>]... | inventory update | inventory --self-test | reuse-report <base>..<head> | reuse-report --worktree [<base>] | reuse-report --require <base> <head> | reuse-report --self-test | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
+            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | lint-workflows <actionlint> <shellcheck> [--self-test] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-length [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | inventory [--base <rev>] | inventory update | inventory --self-test | reuse-report <base>..<head> | reuse-report --worktree [<base>] | reuse-report --require <base> <head> | reuse-report --self-test | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
         )
     }
 }
@@ -323,51 +321,25 @@ fn parse_check_abi(arguments: &mut impl Iterator<Item = OsString>) -> Result<Tas
 fn parse_inventory(
     arguments: &mut impl Iterator<Item = OsString>,
 ) -> Result<crate::inventory::Mode, UsageError> {
-    use crate::inventory::{Mode, Place};
+    use crate::inventory::Mode;
 
-    let mut base = None;
-    let mut place = Place::default();
-    let mut reports = Vec::new();
-    let mut first = true;
-    while let Some(argument) = arguments.next() {
-        let mut value = |option| {
-            arguments
+    let Some(argument) = arguments.next() else {
+        return Ok(Mode::Check { base: None });
+    };
+    match argument.to_str() {
+        Some("--self-test") => Ok(Mode::SelfTest),
+        Some("update") => Ok(Mode::Update),
+        Some("--base") => {
+            let base = arguments
                 .next()
-                .filter(|value| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-"))
-                .ok_or(UsageError::MissingInventoryValue(option))
-        };
-        match argument.to_str() {
-            Some("--self-test") if first => return Ok(Mode::SelfTest),
-            Some("update") if first => return Ok(Mode::Update),
-            Some("--base") if base.is_none() => {
-                base = Some(
-                    value("--base")?
-                        .into_string()
-                        .map_err(UsageError::UnexpectedArgument)?,
-                );
-            }
-            Some("--tier") => {
-                let name = value("--tier")?;
-                if !name.to_str().is_some_and(|name| place.set_tier(name)) {
-                    return Err(UsageError::UnexpectedArgument(name));
-                }
-            }
-            Some("--venue") => {
-                let name = value("--venue")?;
-                if !name.to_str().is_some_and(|name| place.set_venue(name)) {
-                    return Err(UsageError::UnexpectedArgument(name));
-                }
-            }
-            Some("--report") => reports.push(value("--report")?.into()),
-            _ => return Err(UsageError::UnexpectedArgument(argument)),
+                .filter(|base| !base.is_empty() && !base.as_encoded_bytes().starts_with(b"-"))
+                .ok_or(UsageError::MissingBase)?
+                .into_string()
+                .map_err(UsageError::UnexpectedArgument)?;
+            Ok(Mode::Check { base: Some(base) })
         }
-        first = false;
+        _ => Err(UsageError::UnexpectedArgument(argument)),
     }
-    Ok(Mode::Check {
-        base,
-        place,
-        reports,
-    })
 }
 
 fn parse_trailers(
