@@ -209,6 +209,8 @@ impl Monitor {
             }
             Side::Request => {
                 self.request.renew = true;
+                self.request.pause = false;
+                self.request.counted = true;
                 self.snapshot_failed(Loss::Failed)
             }
         }
@@ -224,9 +226,9 @@ impl Monitor {
         self.socket(side).renew && !self.is_stopped()
     }
 
-    /// Whether the driver waits before it makes `side`'s socket again: its
-    /// dump was interrupted, or it failed with none live. Neither is counted,
-    /// so only that wait bounds the tries.
+    /// Whether an uncounted loss requires a wait before socket renewal.
+    /// An interrupted dump or a request receive fault with no dump live
+    /// leaves only that wait to bound the tries.
     #[must_use]
     pub fn must_pause(&self, side: Side) -> bool {
         self.socket(side).pause && !self.is_stopped()
@@ -388,6 +390,7 @@ impl Monitor {
         // socket. A late acknowledgement of a barrier matches nothing.
         if matches!(attempt.kind, Kind::Dump(_)) && outcome != Outcome::Completed {
             self.request.renew = true;
+            self.request.counted = matches!(outcome, Outcome::Failed(_));
         }
         match outcome {
             Outcome::Completed | Outcome::Abandoned => Ok(()),
@@ -417,9 +420,10 @@ impl Monitor {
         self.socket(side).pending.is_some() && !self.is_stopped()
     }
 
-    /// A wait on `side`'s socket and wake failed: a failed receive on that
-    /// socket, counted once as a failed snapshot, whether or not it ends an
-    /// attempt.
+    /// A failed wait counts once as a failed snapshot, whether or not it
+    /// ends an attempt. After a failure of the request socket that was
+    /// counted, and until that socket is made again, it adds nothing: the
+    /// worker then waits on the wake alone, and that is one failure.
     ///
     /// # Errors
     ///
@@ -429,7 +433,13 @@ impl Monitor {
         // On the notify socket the failed receive is itself the count, and
         // with a dump live, that dump's end.
         if side == Side::Request && self.request.attempt.is_none() {
-            self.count_failure()?;
+            if self.request.counted {
+                return Ok(());
+            }
+            self.request.renew = true;
+            self.request.pause = false;
+            self.request.counted = true;
+            return self.snapshot_failed(Loss::Failed);
         }
         self.faulted(side, Loss::Failed)
     }
@@ -496,6 +506,7 @@ impl Monitor {
             (Side::Request, None) => {
                 self.request.renew = true;
                 self.request.pause = true;
+                self.request.counted = false;
                 self.recover(loss)
             }
         }

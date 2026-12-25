@@ -3,10 +3,10 @@
 
 # 0014: Fuzz targets for the two route-netlink validators
 
-Status: proposed 2026-12-24 (#97). Class S. It holds once the owner
-accepts it, with the amendment of ADR 0005's row 23 proposed on the same
-date. Supplements the appendix of
-[ADR 0008](0008-os-validator-fuzz-targets.md).
+Status: accepted (2026-12-25), by the owner, with the amendment of
+ADR 0005's row 23. Pull request #546 (issue #97). Class S. Supplements
+the appendix of [ADR 0008](0008-os-validator-fuzz-targets.md).
+Number 0014 is settled. Open changes still hold 0012 and 0013.
 
 ## Context
 
@@ -16,11 +16,13 @@ date. Supplements the appendix of
   list does not change here.
 - **INSPECTED.** ADR 0008's appendix classifies each implemented site and
   gives its fixture bound. It has no row for `linux-rtnetlink`, which was
-  approved-only when it was accepted. The row's code now marks the site
-  implemented, so the census needs its classification.
+  approved-only when that ADR was accepted. Row 23 remains `approved` on
+  all four Linux targets in [the inventory](../../crates/ironafs-os/sites.json).
+  There is no code record. The [registry](../../fuzz/decoders.tsv) and
+  `check-fuzz-manifest` have no entry for this supplement.
 - **INSPECTED.** Every site classified so far has one fuzz target or none.
-  This site has two validators, of two calls' results: the receive's
-  sender and the wait's report. One target for both would spend each
+  Sheet 23 requires two validators, one for the receive's sender and
+  one for the wait's report. One target for both would spend each
   input on one of two unrelated checks.
 - **INSPECTED.** [ADR 0010](0010-linux-role-id-and-capability-validators.md)
   supplements the same appendix for two sites that are not implemented
@@ -30,7 +32,7 @@ date. Supplements the appendix of
 
 ## Decision
 
-1. **Working.** The site `linux-rtnetlink` has two fuzz targets:
+1. **Working.** Implement `linux-rtnetlink` with two fuzz targets,
    `ironafs-os_revents` for the wait's report and `ironafs-os_sender` for
    the receive's sender, with the bounds below. Revisit if either
    validator takes another value from the kernel.
@@ -39,47 +41,56 @@ date. Supplements the appendix of
    rows are all in one appendix. Revisit if a site needs rows in two.
 3. **Working.** The rows of the appendix below take effect together, once
    the inventory marks `linux-rtnetlink` implemented on at least one
-   target; until then they are read and checked and add nothing. This is
-   ADR 0010's rule. Revisit with that rule.
+   target. Once the shared reader supports supplements, it must check
+   even dormant rows without adding them to the census. Acceptance
+   alone activates neither target. This follows ADR 0010's rule.
+   Revisit with that rule.
 
 ### Owned inputs and fixture bounds
 
 The counts are bytes of the fixture, read little-endian. A length takes
 8 bytes. An input shorter than the bound reads as zeros past its end.
-Both validators are in
-[`route.rs`](../../crates/ironafs-os/src/route.rs).
+The implementation must supply both safe validators and these fixtures.
+The names below identify them in the separate draft of `ironafs-os`.
 
-- **The wait's report, `cap 13`.** `route::judged` takes the call's count
-  and the two `revents` by value.
-  - The [fixture](../../crates/ironafs-os/src/route/tests/revents.rs)
-    reads 1 byte that selects the bits: Linux's, or four the input picks,
-    1 byte each.
-  - It then reads the count (4 bytes) and the two `revents` (2 each).
-  - The longer branch is 1 + 4 + 4 + 2 + 2 = 13 bytes; the shorter, 9.
-- **The receive's sender, `cap 46`.** `route::checked` takes an owned
-  `Received` and reads the port only after the address has passed.
-  - The [fixture](../../crates/ironafs-os/src/route/tests/sender.rs) reads
-    1 byte that selects the rules: Linux's, or a family (2 bytes), an
-    address length (8) and a truncation bit (1) that the input picks.
-  - It then reads `Received`: the count (8), the capacity (8), the flags
-    (4), the address length (8) and the family (2); and the port (4).
-  - The longer branch is 1 + 11 + 30 + 4 = 46 bytes; the shorter, 35.
+- **The wait's report, `cap 13`.** Pass the call's count and both
+  `revents` by value to `route::judged`.
+  - Read one selector byte. Use Linux's bits or read four bytes
+    selecting one bit each, falling back to Linux's bits on a repeat.
+  - Then read the count (4 bytes) and the two `revents` (2 each).
+  - The longer branch takes 1 + 4 + 4 + 2 + 2 = 13 bytes, the shorter 9.
+- **The receive's sender, `cap 46`.** Have `route::checked` inspect
+  an owned `Received`. Apply sheet 23's checks in order. Check address
+  length, then family, then port id before `MSG_TRUNC` and the count.
+  A nonzero port id gives the non-kernel sender error even for a
+  truncated or empty datagram. The fixture supplies the fields as follows.
+  - Read one selector byte. Use Linux's rules or read a family
+    (2 bytes), an address length (8) and a truncation bit (1).
+  - Then read the count (8), capacity (8), flags (4), address length
+    (8) and family (2) for `Received`, followed by the port (4).
+  - The longer branch takes 1 + 11 + 30 + 4 = 46 bytes, the shorter 35.
 
 ## Consequences
 
-- `check-fuzz-manifest` reads ADR 0008's appendix and both supplements
-  with one reader, dormant or not. It refuses what ADR 0010 lists: a row
-  without an unescaped closing pipe as its last character, another
-  header, a table without its separator, a reason on a row with a target,
-  a second appendix heading, and a subheading within the appendix. It
-  also refuses a site in two appendices.
-- The check compares the pairs of site and target of the registry and of
-  the rows in force, both ways. A registry with one of the two targets
-  fails.
-- The two targets have tracked seeds of N and N+1 bytes
-  ([testing.md](../specs/testing.md), D9).
-- ADR 0010's own two rows stay dormant. The change that implements either
-  site finds the reader and the activation rule in place.
+- Today `check-fuzz-manifest` reads only ADR 0008's appendix. The first
+  implementation needing a supplement must use one reader for that
+  appendix and both supplements, including dormant rows. Apply ADR
+  0010's refusals. Require an unescaped closing pipe as the last
+  character of each row, the exact four-column header, a separator and
+  an empty reason for each target row. Reject repeated appendix
+  headings, subheadings in the appendix and a site in two appendices.
+  Cover these cases in unit tests and the check's self-test.
+- Compare registry and active appendix pairs of site and target in
+  both directions, including their bounds. Reject either target while
+  the site is approved-only and reject a missing target once active.
+- With the site, register both harnesses and track seeds of N and N+1
+  bytes per target (13 and 14, 46 and 47). Use a nonzero extra byte
+  and set `-max_len=N+1` ([testing.md](../specs/testing.md), D9).
+- This site will not activate ADR 0010's two rows. Each follows its
+  own site's inventory status.
+- For permission to start the monitor,
+  see [the monitor specification](../specs/network-generation.md#58-stop-wake-and-barrier-model),
+  5.8, point 8.
 
 ## Alternatives considered
 
@@ -91,21 +102,32 @@ Both validators are in
 
 ## Review
 
-Not yet reviewed as an ADR. A draft of the supplement was reviewed by
-`gemini:gemini-4-neon-high` with the draft of ADR 0005's amendment; its
-findings on the heading, the column count, the activation rule and the
-self-tests are taken in here, and are listed in the
-[review record](../reviews/2026-11-21-m2a-97-netgen.md#round-of-2026-12-24).
+In the earlier draft review
+of [ADR 0005](0005-ironafs-os.md#review), `gemini:gemini-4-neon-high`
+requested this supplement, its table format, activation rule, self-tests,
+bounds and seeds. Points 2 and 3, the fixtures, Consequences and appendix
+address them. The combined review found premature activation. Both
+targets stay dormant.
 
-- **Sweep.** Searched the tracked files for ADR 0008's and ADR 0010's
-  names, "appendix", "one site row" and the two targets. Changed: the
-  status of ADR 0008 and the index, `testing.md` (D9 and 10.6's table),
-  the registry's comment, ADR 0005's sheet 23, and the registry reader
-  and the manifest check with their tests. Kept: ADR 0010, whose text
-  already describes a supplement read this way, and the review records.
-- **Actors.** The maintainer's session, contributors and their agents add
-  a site's rows by these rules; CI checks them with
-  `check-fuzz-manifest`. Dependabot does not act on them.
+**Split proposal**
+
+This ADR is reviewed together with the amendment of ADR 0005, row 23.
+Four rounds by two families are summarised in that ADR's Review
+section, and listed with every finding in [the review
+record](../reviews/2026-12-25-97-monitor-socket.md).
+
+- **Sweep.** Searched the tracked files for ADRs 0008 and 0010,
+  "appendix", "one site row" and the two target names. ADR 0008's
+  status and Review and the ADR index point here. Its accepted appendix
+  stays intact. ADR 0005's sheet 23 names both targets. Its
+  Firm point 6.5, ADR 0010 and historical reviews stand.
+- **Implementation work.** Update `testing.md` (D9 and 10.6), the
+  registry and its comment, the registry reader, manifest check and
+  their tests with the implementation. None changes here.
+- **Actors.** The maintainer's session, contributors and their agents
+  must add both rows with the site. CI checks the existing census
+  today and must enforce the new rules with the implementation.
+  Dependabot has no role.
 
 ## Appendix: site rows for #45
 

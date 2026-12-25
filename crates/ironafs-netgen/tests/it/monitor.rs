@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ironafs_netgen::{Cause, Consumer, Consumers, Move, Side, StopRequest, Stopped};
+use ironafs_netgen::{Cause, Consumer, Consumers, Move, Side, StopRequest, Stopped, Unavailable};
 
 use super::decode_invariants::{Source, message};
 
@@ -88,10 +88,10 @@ fn started(act: &Arc<dyn Fn() + Send + Sync>) -> (Source, Arc<Counts>) {
 }
 
 /// Nothing is readable, every later call fails, and neither one of them nor
-/// the drop calls a hook: `counts` stay at `moves` moves and no stop.
+/// the drop calls a hook.
 #[track_caller]
-fn assert_halted(mut source: Source, counts: &Counts, moves: u64) {
-    assert!(source.reader.current().is_err());
+fn assert_halted(mut source: Source, counts: &Counts, moves: u64, stops: u64) {
+    assert_eq!(source.reader.current(), Err(Unavailable));
     assert!(source.monitor.is_stopped());
     assert!(!source.monitor.stop_asked());
     assert_eq!(source.receive(Side::Notify, &route()), Err(Stopped));
@@ -105,7 +105,7 @@ fn assert_halted(mut source: Source, counts: &Counts, moves: u64) {
     }
     drop(source);
     assert_eq!(counts.moves.load(Ordering::SeqCst), moves);
-    assert_eq!(counts.stops.load(Ordering::SeqCst), 0);
+    assert_eq!(counts.stops.load(Ordering::SeqCst), stops);
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn a_hook_unwinding_from_a_move_halts_the_source_and_the_drop_tells_no_one() {
     let (mut source, counts) = started(&act);
     let unwound = catch_unwind(AssertUnwindSafe(|| source.receive(Side::Notify, &route())));
     assert!(unwound.is_err());
-    assert_halted(source, &counts, 7 + 1);
+    assert_halted(source, &counts, 7 + 1, 0);
 }
 
 #[test]
@@ -142,8 +142,32 @@ fn a_hook_unwinding_from_a_loss_or_a_snapshot_s_move_halts_the_source_too() {
             source.snapshot()
         }));
         assert!(unwound.is_err());
-        assert_halted(source, &counts, unwinds_at);
+        assert_halted(source, &counts, unwinds_at, 0);
     }
+}
+
+#[test]
+fn a_hook_unwinding_from_a_stop_halts_the_source_and_the_drop_tells_no_one() {
+    let counts = Arc::new(Counts::default());
+    let mut source = Source::started(|_| {
+        consumers(|_| {
+            let counts = Arc::clone(&counts);
+            Box::new(Told(move |change| match change {
+                Move::To(..) => {
+                    counts.moves.fetch_add(1, Ordering::SeqCst);
+                }
+                Move::Stopped => {
+                    // Panic only once, even if the drop calls the hook again.
+                    let previous = counts.stops.fetch_add(1, Ordering::SeqCst);
+                    assert_ne!(previous, 0, "a planted panic in a hook");
+                }
+            }))
+        })
+    })
+    .unwrap();
+    let unwound = catch_unwind(AssertUnwindSafe(|| source.monitor.stop()));
+    assert!(unwound.is_err());
+    assert_halted(source, &counts, 7, 1);
 }
 
 #[test]

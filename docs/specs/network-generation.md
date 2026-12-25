@@ -102,34 +102,32 @@ Not covered, and where it is:
    any server (C23, point 2), so it moves on any change of `[OWN]`:
    - a link's existence, its usability (the `IFF_UP`, `IFF_RUNNING`,
      `IFF_LOWER_UP` and `IFF_DORMANT` flags and the operational state,
-     `IFLA_OPERSTATE`), or what routing can match on it: its group
-     (`IFLA_GROUP`, which a policy rule's `suppress_ifgroup` uses), its
-     master (`IFLA_MASTER`, a VRF among them) and its name
-     (`IFLA_IFNAME`, which a scoped DNS cell names). Other link changes
-     (statistics, the MTU, the link-layer address, wireless events) leave
-     addresses and routes as they were and do not move it;
-   - an address's existence, or its flags or scope; a deprecated address
-     carries `IFA_F_DEPRECATED`, so deprecation is a flag change;
+     `IFLA_OPERSTATE`), or its group (`IFLA_GROUP`), master
+     (`IFLA_MASTER`) and name (`IFLA_IFNAME`) `[E99 net_device_flags,
+     E97 link attribute enum: CONFIRMED]`. The monitor tracks these for
+     policy rules (`suppress_ifgroup`), VRFs and scoped DNS cells
+     respectively. Other link changes (statistics, the MTU, the link-layer
+     address, wireless events) do not move the generation.
+   - an address's existence, flags or scope, including deprecation
+     (`IFA_F_DEPRECATED`) `[E98 ifaddrmsg, IFA_F_DEPRECATED: CONFIRMED]`.
    - any route, policy rule or nexthop object, of either family, added,
      changed or removed.
 2. The monitor does not ask whether a route is toward a known server: any
    route change moves it `[OWN]`. Narrowing would need the route answer
    (section 2) and a list of servers; the cost is more moves on a host
    whose routes change often (C23's "Revisit if").
-3. **Nexthop objects** `[OWN]`. ADR 0005's row 23 and sheet 23 hold the
-   group set, by an amendment proposed on 2026-12-24 (5.8, point 9);
-   this point gives the reason for its nexthop group. Routes can point at
-   a nexthop object (Linux 5.3 and later), and a change to that object
-   changes where those routes lead. Whether the
-   kernel also reports each route using the object is a run-time setting
-   (`net.ipv4.nexthop_compat_mode`, ip-sysctl in the kernel's
-   documentation) that routing daemons may turn off. So the notify socket
-   joins the nexthop group too (`RTNLGRP_NEXTHOP`, group 32, mask bit
-   `1 << 31`, which `nl_groups` can still carry; the ABI check proves the
-   number against the build's `<linux/rtnetlink.h>`, which must therefore
-   be from Linux 5.3 or later, or carry the backport). On a kernel without
-   the group the bit names no group. `netlink(7)` documents the mask, not
-   this case; on the one kernel before 5.3 measured, the bind succeeds
+3. **Nexthop objects** `[OWN]`. The amendment of ADR 0005's
+   row 23 and sheet 23 includes the nexthop group (5.8, point 9).
+   A route can refer to a nexthop object by id `[E96 RTA_NH_ID,
+   E100 NHA_ID: CONFIRMED]`. A change to that object can redirect the
+   route. Disabling
+   `nexthop_compat_mode` suppresses the extra notifications for the
+   routes using it `[E101 nexthop_compat_mode: CONFIRMED]`. So the notify
+   socket joins `RTNLGRP_NEXTHOP` too, group 32, mask bit `1 << 31` in
+   `nl_groups` `[E96 rtnetlink_groups, E95 sockaddr_nl, E103 Address
+   formats: CONFIRMED]`. The driver's ABI check needs a build header
+   that defines the group. E103 leaves open what happens when the kernel
+   lacks the group. On the one kernel before 5.3 measured, the bind succeeds
    (section 13.1, Q5). Where it failed, the monitor would not start,
    which fails closed.
 4. Neighbour entries, multicast routes and the IPv6 prefix and
@@ -204,57 +202,83 @@ Not covered, and where it is:
 
 ### 5.4 Layout read
 
-All integers are in the host's byte order (`netlink(7)`). Fields and
-sizes are from the kernel's user-space headers `<linux/netlink.h>`,
-`<linux/rtnetlink.h>`, `<linux/if_link.h>` and `<linux/if_addr.h>`
-`[uapi: CONFIRMED]`.
+The monitor uses host byte order for the native integer fields in
+E95, E96 and E98, with 16-bit `short` and 32-bit `int`. Addresses are
+byte strings. Section 12 lists the editions.
 
 1. **Message header** (`struct nlmsghdr`, 16 bytes): length (u32,
    header included), type (u16), flags (u16), sequence (u32), port id
    (u32). Messages follow one another in a datagram, each starting at the
-   previous one's length rounded up to a multiple of 4 (`NLMSG_ALIGN`).
+   previous one's length rounded up to a multiple of 4 (`NLMSG_ALIGN`)
+   `[E95 nlmsghdr, NLMSG_HDRLEN, NLMSG_ALIGN, NLMSG_NEXT, E103 DESCRIPTION:
+   CONFIRMED]`.
 2. **Attribute** (`struct rtattr`, 4 bytes): length (u16, header
    included), type (u16), then the value; attributes follow one another,
-   each at the previous length rounded up to 4 (`RTA_ALIGN`).
+   each at the previous length rounded up to 4 (`RTA_ALIGN`)
+   `[E96 rtattr, RTA_LENGTH, RTA_ALIGN, RTA_NEXT, E104 Routing attributes:
+   CONFIRMED]`.
 3. **Link** (`RTM_NEWLINK` 16, `RTM_DELLINK` 17): `struct ifinfomsg`,
    16 bytes: family (u8), pad (u8), type (u16), index (i32), flags (u32),
-   change mask (u32); then attributes, of which these are read:
-   `IFLA_IFNAME` (3, the name, its terminating zero included, at most 16
-   bytes, `IFNAMSIZ`), `IFLA_MASTER` (10, u32), `IFLA_OPERSTATE` (16, one
-   byte) and `IFLA_GROUP` (27, u32). An attribute absent is recorded as
-   absent, which differs from any value: the kernel sends `IFLA_MASTER`
-   only for a link that has a master.
+   change mask (u32), then attributes `[E96 RTM_NEWLINK, RTM_DELLINK,
+   ifinfomsg, E97 IFLA_RTA: CONFIRMED]`. The monitor reads
+   `IFLA_IFNAME` (3, at most `IFNAMSIZ` = 16 bytes including the
+   terminating zero), `IFLA_MASTER` (10), `IFLA_OPERSTATE` (16) and
+   `IFLA_GROUP` (27) `[E97 link attribute enum, E99 IFNAMSIZ,
+   E104 Messages, RTM_NEWLINK: CONFIRMED]`. The decoder expects one
+   byte for `IFLA_OPERSTATE` and a u32 each for `IFLA_MASTER` and
+   `IFLA_GROUP` `[payload widths, 12.1 B1: OBSERVED]`. E97 gives their
+   numbers only. Absence differs from every value so
+   that losing an attribute also counts as a change `[OWN]`.
 4. **Address** (`RTM_NEWADDR` 20, `RTM_DELADDR` 21): `struct ifaddrmsg`,
    8 bytes: family (u8), prefix length (u8), flags (u8), scope (u8),
    index (u32); then attributes, of which `IFA_ADDRESS` (1), `IFA_LOCAL`
    (2) and `IFA_FLAGS` (8, u32, which replaces the one-byte flags when
-   present) are read. The address is `IFA_LOCAL` when present, else
+   present) are read `[E96 RTM_NEWADDR, RTM_DELADDR, E98 ifaddrmsg,
+   IFA_RTA, attribute enum and IFA_FLAGS note: CONFIRMED]`.
+   On a point-to-point link `IFA_ADDRESS` is the peer's address
+   `[E98 IFA_ADDRESS note: CONFIRMED]`. The monitor uses E98 for this
+   case because E104 (Messages, RTM_NEWADDR) gives only the general
+   description. The address is `IFA_LOCAL` when present, else
    `IFA_ADDRESS`; the peer is `IFA_ADDRESS` when present, else `IFA_LOCAL`
-   (`<linux/if_addr.h>`: on a point-to-point link `IFA_ADDRESS` is the
-   peer's). An address is identified by its link, family, prefix length,
+   `[OWN]`. An address is identified by its link, family, prefix length,
    address and peer: two addresses that share their own address but not
    their peer are two entries, and a peer that changes is a change.
 5. **Route** (24 to 26), **rule** (32 to 34) and **nexthop** (104 to 106)
-   messages are recognised by type alone; their bodies are not read.
-6. **Control messages:** `NLMSG_NOOP` (1), `NLMSG_ERROR` (2: a signed
-   32-bit error, then the request's 16-byte header; error 0 acknowledges
-   that request, any other value refuses it), `NLMSG_DONE` (3: a signed
-   32-bit status; a negative errno says the dump failed part-way, which
-   the kernel reports there and not as `NLMSG_ERROR`, from the kernel's
-   netlink documentation, `userspace-api/netlink/intro`, not EXECUTED),
-   `NLMSG_OVERRUN` (4). The flag `NLM_F_DUMP_INTR` (0x10) on a dump's
-   message says the dump was inconsistent.
+   messages are recognised by type alone `[E96 RTM_NEW, RTM_DEL and
+   RTM_GET entries for ROUTE, RULE and NEXTHOP: CONFIRMED]`. Their
+   bodies are not read because every such change moves the generation.
+6. **Control messages.** `NLMSG_NOOP` (1), `NLMSG_ERROR` (2),
+   `NLMSG_DONE` (3) and `NLMSG_OVERRUN` (4) `[E95 NLMSG control
+   types: CONFIRMED]`. An error begins with a signed 32-bit code
+   and the request's 16-byte header. Zero acknowledges the request
+   `[E95 nlmsgerr, E103 DESCRIPTION: CONFIRMED]`. The monitor treats
+   every other code as a refusal. A dump's `NLMSG_DONE` begins with
+   a signed `int` (32 bits) `[E102 Netlink message types: CONFIRMED]`.
+   The monitor treats a negative status as a failed dump (kernel
+   behaviour not EXECUTED). The flag `NLM_F_DUMP_INTR` (0x10) on
+   any dump message warns that the dump may be inconsistent
+   `[E95 NLM_F_DUMP_INTR, E102 Dump consistency: CONFIRMED]`.
 7. **Dump request** (encoded, 20 bytes): a header of length 20, type
    `RTM_GETLINK` (18) or `RTM_GETADDR` (22), flags `NLM_F_REQUEST |
-   NLM_F_DUMP` (0x301), the monitor's sequence number, port id 0; then a
-   `struct rtgenmsg` of family `AF_UNSPEC` (0), padded with three zero
-   bytes to 4.
+   NLM_F_DUMP` (0x301), the monitor's sequence number and port id 0
+   `[E96 RTM_GETLINK, RTM_GETADDR, E95 request and dump flags, E103
+   EXAMPLES: CONFIRMED]`. The monitor omits the optional `NLM_F_ACK`
+   recommended in E102 (Generic Netlink) because it waits for the dump
+   terminator `[OWN]`. It sends a one-byte `struct rtgenmsg`
+   `[E96 rtgenmsg: CONFIRMED]` with family `AF_UNSPEC` (0), padded
+   with three zero bytes to 4. E104 (Messages) and E102 (Request types)
+   describe full link and address headers. The kernel accepts this
+   shorter form and answers it as it answers the full one; an address of
+   family 2 (`AF_INET`) has 4 bytes and one of family 10 (`AF_INET6`) has
+   16 `[12.1 B1: OBSERVED]`. A kernel that differed would refuse the dump
+   or fail the decoder's width checks, a counted failure (5.5, point 4),
+   never a missed change taken as none.
 
 ### 5.5 Caps
 
-1. A datagram is at most the receive buffer, 65,536 bytes `[OWN]`. A
-   larger one is truncated by the socket and is a loss (section 7); the
-   site reports it, and nothing of it is decoded.
+1. The receive buffer holds 65,536 bytes `[OWN]`. A larger datagram
+   from the kernel is a loss (section 7). The site reports truncation
+   and nothing of the datagram is decoded.
 2. The decoder allocates nothing; it walks the caller's bytes.
 3. The link table holds at most 1,024 links and the address table at most
    4,096 addresses `[OWN]`. While a table is over its cap, every message of
@@ -339,8 +363,8 @@ any byte it covers is read, and every sum uses checked arithmetic.
    driver sends a **barrier** on the notify socket: `NLMSG_NOOP` with
    `NLM_F_REQUEST | NLM_F_ACK` and a sequence of its own, which the kernel
    acknowledges on that socket, after every notification queued before
-   it (EXECUTED on the guest's kernel: the acknowledgement is an
-   `NLMSG_ERROR` of error 0 and that sequence). The barrier outstanding
+   it: the acknowledgement is an `NLMSG_ERROR` of error 0 and that
+   sequence `[12.1 B2: OBSERVED]`. The barrier outstanding
    when a datagram arrives is the one that datagram is checked against,
    whole, before any of it is applied. It is accepted only when the
    datagram decodes whole, holds no `NLMSG_OVERRUN` (otherwise the bad
@@ -392,13 +416,11 @@ any byte it covers is read, and every sum uses checked arithmetic.
    point 4).
 8. **Where it lives** `[OWN]`, checked against ADR 0004, C4. The counter,
    the hooks, the decoder and the state machine are a new pure crate,
-   `ironafs-netgen` (its only dependency is `ironafs-time`, 5.8, point 1;
+   `ironafs-netgen` (its only normal or build dependency is `ironafs-time`, 5.8, point 1;
    its consumers, pure crates among them, read the counter's type). The
    workers are in the driver
-   `ironafs-net`, which C4, point 3, gives the UDP driver; the monitor is
-   the other network driver, and it uses only `ironafs-os`'s
-   `linux-rtnetlink` site; this is a named departure from C4, point 3's
-   row. C4, point 1's table gains the row (section 13, Q4).
+   `ironafs-net`, which C4, point 3, gives the UDP driver and these
+   workers; they use only `ironafs-os`'s `linux-rtnetlink` site.
 9. A move happens before anything that depends on the new state is read
    by a consumer (5.3, point 2). There remains a window between the
    kernel's change and the monitor reading its notification, in which a
@@ -410,11 +432,10 @@ any byte it covers is read, and every sum uses checked arithmetic.
 Status: built, with the two durations of point 8 still provisional. This
 subsection is the design of the monitor's driver under ADR 0005, sheet
 23, as amended on 2026-11-22 (row 23: the bounded wait, the wake
-descriptor and non-blocking sends and receives) and by the amendment
-proposed on 2026-12-24 (the group set of point 9 and the wait on a wake
-alone, point 4, step 9). Where a point applies sheet 23, it quotes the
-text it applies. Point 12 lists where the code fills a gap in these
-points or differs from them.
+descriptor and non-blocking sends and receives). The amendment accepted
+on 2026-12-25 (#546) covers the wait on a wake alone (point 4, step 9),
+the measurements required before use (point 8) and the group set (point
+9).
 
 1. **The parts** `[OWN]`.
    - **Two workers,** each a thread of `ironafs-net` that owns one route
@@ -510,11 +531,9 @@ points or differs from them.
      threads.
    - **Two new dependency edges,** both on `ironafs-time` (pure,
      `no_std` with `alloc`): `ironafs-netgen`, for the sample and
-     deadline types, which makes it its only dependency (in place of
-     5.7, point 8's "no dependencies"), and `ironafs-net`, for the
-     `Clock` interface. `check-deps` permits the second already; the
-     first needs `check-deps` to permit exactly that edge. Both are
-     recorded in section 13, Q4, with C4's amendment.
+     deadline types, which makes it its only normal or build dependency, and
+     `ironafs-net`, for the `Clock` interface. `check-deps` permits both
+     edges. C4, points 1 and 3, have both crates (section 13, Q4).
 
 2. **What is done under the lock** `[OWN]`. Only: the monitor's calls
    (the consumers' hooks among them), registering, committing and
@@ -872,10 +891,10 @@ points or differs from them.
       barrier live. The header's port id is not read `[OWN]`: this socket
       sends nothing but barriers, one at a time, so a control reply of the
       live one's sequence is its own. That rests on the kernel answering a
-      request on the socket that sent it. Q10 counts the control replies
-      to another process that reach this one: more than 0 would mean the
-      port id has to be read too, or another process's no-op could pass
-      for the barrier's.
+      request only on the socket that sent it `[12.1 B3: OBSERVED]`. Q10
+      repeats the count on each supported kernel: more than 0 would mean
+      the port id has to be read too, or another process's no-op could
+      pass for the barrier's.
    7. **The terminal transition.** An attempt ends only through one
       function, under the lock, given the attempt's id and an outcome:
       completed, failed (a refusal or a bad answer, with its cause),
@@ -959,24 +978,28 @@ points or differs from them.
      generation already unavailable and the socket already to be made
      again. After a failed send or a socket that could not be made, that
      failure was counted, and the failed wait adds nothing. After an
-     interrupted dump nothing was, so there it is told and counted as any
-     failed wait; otherwise a wake that ends each such wait at once would
-     have the source ask without end.
-   - **Error and hangup.** The worker applies sheet 23's rule as written:
-     "A wait that reports `POLLERR` or `POLLHUP` on the route socket is
-     followed by a receive. `POLLERR` is explained only by an error
-     return of that receive: `ENOBUFS` takes the overflow path above, and
-     any other error is a failed receive. `POLLHUP` is explained by no
-     receive outcome." The flags are recorded under the lock in step
-     7's hold and resolved by the first receive's outcome, in step 8's
-     hold for that outcome, by exactly one row of this table. The rows
-     are disjoint, decided by the flags pending and the outcome:
+     interrupted dump or a loss of the request socket with no dump live,
+     nothing was counted, and the failed wait counts once. The worker
+     reports the failed wait in either case, and the monitor, which knows
+     whether the failure was counted, decides. So repeated failures cannot
+     keep the worker retrying without a pause or a stop.
+   - **Error and hangup.** On either socket the site checks the sender
+     address length, family and port id in that order before `MSG_TRUNC`
+     and the byte count (ADR 0005, sheet 23). A nonzero port id
+     means the site discards the datagram whatever its size. The
+     worker reports this as `Received::Foreign`. With no flag pending
+     this result has no effect. It explains neither flag. Point 4,
+     steps 7 and 8, require the first receive to
+     resolve pending flags under the lock. The worker cannot defer
+     `POLLERR` to another receive in the batch.
+     Exactly one row of this table decides, by the flags pending and the
+     outcome of that receive:
 
      | Flags pending | First receive's outcome | Path |
      |---|---|---|
      | `POLLHUP`, with or without `POLLERR` | any, `ENOBUFS` and "interrupted" included | failed receive |
      | `POLLERR` alone | `ENOBUFS` | overflow |
-     | `POLLERR` alone | any other, "interrupted" included (an error return other than `ENOBUFS`, which the sheet makes "a failed receive"), a datagram, "nothing queued" or the empty-datagram error | failed receive |
+     | `POLLERR` alone | any other outcome, including another sender, "interrupted", a datagram or "nothing queued" | failed receive |
 
      A datagram received on a failed-receive path is not applied. Each
      path, by socket:
@@ -1019,13 +1042,21 @@ points or differs from them.
      wait on the measurement; whether an unexplained flag happens at
      all is UNVERIFIED (section 13, Q8).
 
-8. **Deadline durations,** named constants of `ironafs-netgen`
-   `[OWN]`, provisional until section 13, Q7, is measured on every
-   supported kernel. No shipped program may start the monitor until
-   section 13.1 records the measurements for Q5 and Q7 to Q10, including
-   the hour of churn, for every kernel that program supports. For row 23,
-   `implemented` in `sites.json` means only that the calls exist and are
-   checked.
+8. **Deadline durations and permission to start** `[OWN]`. Under the
+   amendment the driver may merge with provisional deadlines.
+   Row 23's `implemented` in `sites.json` means only that the calls
+   exist and are checked.
+
+   Section 13.1 must first record reviewed results that meet Q5 and Q7
+   to Q10, on the merged code, for all four kernels in ADR 0004, L37,
+   point 1. Until then only tests inside `ironafs-net` may start the
+   monitor, and only they and the tests of row 23 in `ironafs-os` may
+   open its socket. No other code, in any crate, may call `spawn` or
+   open that socket. `spawn` stays private to `ironafs-net`. The change
+   that first lets other code do either must show that evidence. No
+   automated check enforces this, so reviewers must.
+
+   Q7 determines whether these two constants in `ironafs-netgen` stand.
    - `DUMP_DEADLINE`, 10 seconds, for each link and address dump: from
      the request's registration to its `NLMSG_DONE`.
    - `BARRIER_DEADLINE`, 10 seconds, from the barrier's registration to
@@ -1042,13 +1073,11 @@ points or differs from them.
    - Each must stay above `ROUTE_WAIT_HORIZON`, so that a worker checks
      an attempt at least once before it expires.
 
-9. **The group set and the nexthops.** The group set is the one ADR 0005
-   states in row 23 and in sheet 23's first obligation, by the amendment
-   proposed on 2026-12-24 (#97): the eight groups of 5.1, points 1 and 3,
-   as the constant mask `0x8004_05d1`. It is final once the owner accepts
-   that amendment (ADR 0005, point 7.1). The bind with the nexthop bit
-   was measured on a kernel before 5.3; section 13, Q5, says which
-   kernels remain.
+9. **The group set and the nexthops.** The amendment accepted on
+   2026-12-25 (#546) to ADR 0005, row 23 and sheet 23's first obligation,
+   specifies the eight groups of 5.1, points 1 and 3, as the constant
+   mask `0x8004_05d1`. Section 13.1 lists the results for Q5, including
+   the bind on a kernel before 5.3.
 
 10. **The failure cases this model excludes,** each by the point named:
     - a stop a worker can miss, by a signal made before the clear or a
@@ -1262,7 +1291,9 @@ points or differs from them.
         interruption is followed by a wait for the time left.
     40. Faults of a request socket with no dump live, one after another
         while the clock fails: each is followed by one wait on the wake
-        alone, and none is counted.
+        alone, and none of the faults is counted. If each of those
+        waits fails, each failed wait counts once and the eighth stops
+        the source.
 
     The Linux tests (section 10, point 4) also check that dropping the
     handle on an idle host returns. The overflow tests in `ironafs-os`
@@ -1311,7 +1342,7 @@ source (5.5, point 4).
 | truncated notification | move (truncated); fresh snapshot; not counted |
 | malformed notification, or `NLMSG_OVERRUN` | move (malformed); fresh snapshot; not counted |
 | after any of the three rows above | the notify socket is made again, joined, before the snapshot |
-| a datagram from a sender other than the kernel | discarded unread. A pending error or hangup is a failed receive (5.8, point 7) |
+| a datagram from a sender other than the kernel | ignored on either socket regardless of size. If `POLLERR` or `POLLHUP` is pending, apply the unexplained flag row below (5.8, point 7) |
 | any other failed receive on the notify socket | move (failed); the notify socket is made again (joined before use), then a fresh snapshot; counted, once, whether or not a barrier was live |
 | a notify socket that cannot be made again | stopped (5.8, point 4, step 3) |
 | a request socket that cannot be made again | move (failed); fresh snapshot; counted; the next try follows a wait of at most a horizon on the wake alone (5.8, point 4, step 9) |
@@ -1341,19 +1372,12 @@ published before it is trusted after it.
 - The bytes are from the kernel, checked by the site (sender and
   wholeness), but they are still decoded as untrusted input (rules 1 to 3):
   a decoder flaw must not become a panic or an out-of-bounds read.
-- A process with `CAP_NET_ADMIN` can change the network state and force
-  re-authorisation and refetches. Repeated notify overflows keep the
-  generation unavailable. Even without overflow, continuous link or
-  address changes can dirty every snapshot (5.7, point 3). The generation
-  then stays unavailable until a clean snapshot completes.
-- A privileged process in the same network namespace that floods the
-  request socket can stop the monitor. Although the worker discards
-  foreign datagrams, an overflow during a live dump or a dump deadline
-  missed under load counts as a failed snapshot. Eight failures without
-  a completed snapshot stop the source (5.5, point 4). This is a residual
-  risk. The group test in 13.1 shows a privileged sender on the notify
-  group. Who can send unicast to either socket, including whether the
-  kernel refuses unprivileged senders, is not measured.
+- On the one kernel tested, only the sender with `CAP_NET_ADMIN` in
+  the network namespace could send to another socket or to group 1.
+  Its sender port id was nonzero (12.1, B4). Other kernels are open
+  (Q10). A privileged process can change routes or fill the receive
+  queue. Overflow or an unexplained error can keep the generation unavailable or, after eight counted failures, stop the source until restart. This can deny service, but cannot make the monitor
+  accept that process's datagram as the kernel's or trust stale state.
 - A hook that panics leaves nothing readable: a loss withholds the
   generation before any hook runs, and the driver halts the source when a
   thread unwinds from a hook or finds its lock poisoned (5.2, point 4).
@@ -1404,13 +1428,86 @@ Not applicable: the monitor talks only to the local kernel.
 
 ## 12. Sources
 
-- `netlink(7)`, `rtnetlink(7)` (manual pages);
-- the kernel's user-space headers `<linux/netlink.h>`,
-  `<linux/rtnetlink.h>`, `<linux/if_link.h>`, `<linux/if_addr.h>`,
-  `<linux/if.h>`, `<linux/nexthop.h>`;
-- the kernel's `ip-sysctl` documentation, `nexthop_compat_mode`;
-- the kernel's netlink documentation, `userspace-api/netlink/intro`
-  (the status of `NLMSG_DONE`).
+The E numbers refer to the [register of editions](README.md#register-of-editions).
+
+| Id | Kind | Source and passage | Used in |
+|---|---|---|---|
+| E95 | DOCUMENTATION | Linux v7.3 `<linux/netlink.h>`, message and socket headers, alignment, controls and flags | 5.1, 5.4, 5.6, 5.7 (barrier flags) |
+| E96 | DOCUMENTATION | Linux v7.3 `<linux/rtnetlink.h>`, message types, fixed headers, attributes and multicast groups | 5.1, 5.4, 5.6, 5.8 point 9 |
+| E97 | DOCUMENTATION | Linux v7.3 `<linux/if_link.h>`, link attribute numbers and `IFLA_RTA` | 5.1, 5.4 |
+| E98 | DOCUMENTATION | Linux v7.3 `<linux/if_addr.h>`, `ifaddrmsg`, address attributes, peer and flag rules | 5.1, 5.4 |
+| E99 | DOCUMENTATION | Linux v7.3 `<linux/if.h>`, `net_device_flags` and `IFNAMSIZ` | 5.1, 5.4, 5.6 |
+| E100 | DOCUMENTATION | Linux v7.3 `<linux/nexthop.h>`, `NHA_ID` | 5.1 point 3 |
+| E101 | DOCUMENTATION | Linux v7.3 `Documentation/networking/ip-sysctl.rst`, `nexthop_compat_mode` | 5.1 point 3 |
+| E102 | DOCUMENTATION | Linux v7.3 `Documentation/userspace-api/netlink/intro.rst`, request types and flags, control replies and dump consistency | 5.4, 5.8 point 6 |
+| E103 | DOCUMENTATION | netlink(7), Linux man-pages 6.20, DESCRIPTION and EXAMPLES on groups, acknowledgements, port ids and loss | 5.1, 5.4, 5.7, 7 |
+| E104 | DOCUMENTATION | rtnetlink(7), Linux man-pages 6.20, DESCRIPTION on attributes and link and address messages | 5.4, 5.6 |
+| ADR 0004 | DECISION | C4, C12, C23, C30, C32, C33 and C37 | 1, 2, 5 |
+| ADR 0005 | DECISION | Row and sheet 23 | 1, 5, 7 |
+| B1 | OBSERVED | Raw link and address dumps (12.1) | 5.4, 5.6 |
+| B2 | OBSERVED | The acknowledged no-op on a joined socket (12.1) | 5.7 point 4 |
+| B3 | OBSERVED | Another process's acknowledgements (12.1) | 5.8 point 6, 13 Q10 |
+| B4 | OBSERVED | Local sends to a port id and a group (12.1) | 8, 13 Q10 |
+| OWN | OWN | Monitor policy, bounds and recovery rules | 5 to 7 |
+
+### 12.1 Observed behaviour
+
+B1 to B3 were EXECUTED on 2026-12-25, by one run of one program, in one venue:
+Linux 7.1.4 (a Fedora 44 kernel) on Arm64, little-endian, in a network
+namespace of its own with no outside network. iproute2 7.3.0 set known
+values. The program is in Python, shares no code with IronAFS, and printed
+the bytes by offset; its output is not kept here. One kernel release and one
+architecture show nothing about others. The privileged tests that come with
+the driver (13.1) repeat the exchanges on the kernels they run on.
+
+**B1. The dump requests and the widths.**
+
+- **Requests.** `RTM_GETLINK` and `RTM_GETADDR` were each sent in the
+  20-byte form of 5.4, point 7, and with the full zeroed header (32 and
+  24 bytes). All four ended in `NLMSG_DONE` with status 0. With sequence 7
+  the 20-byte forms were
+  `1400000012000103070000000000000000000000` and
+  `1400000016000103070000000000000000000000`. Both forms returned the same
+  messages in the same order: type, flags, sequence, the whole fixed header
+  and every attribute were equal.
+- **Links.** Six links each had `IFLA_OPERSTATE`, one byte: 0 where `ip`
+  shows UNKNOWN, 2 where it shows DOWN, 3 for LOWERLAYERDOWN and 6 for UP.
+  Each had `IFLA_GROUP`, four bytes: the link put in group 16909060
+  (0x01020304) had `04030201`, the others 0. The link with a master had
+  `IFLA_MASTER`, four bytes, the master's index (`02000000`); the others had
+  no such attribute.
+- **Addresses.** Every value of `IFA_ADDRESS` and `IFA_LOCAL` was 4 bytes
+  in a message of family 2 and 16 bytes in one of family 10: 192.0.2.7
+  was `c0000207`, and 2001:db8:1::7 was
+  `20010db8000100000000000000000007`. On an address with a peer,
+  `IFA_ADDRESS` held the peer and `IFA_LOCAL` the address, in both
+  families. An IPv6 address without a peer had `IFA_ADDRESS` alone. Every
+  address had `IFA_FLAGS`, four bytes.
+
+**B2. The barrier.** A socket joined the eight groups of 5.1. An address was
+added and a link changed. Then the socket sent the barrier of 5.7, point 4,
+with sequence 0x01020304: `10000000010005000403020100000000`. Then the
+address was removed. The socket received, in this order: the notifications
+of the first two changes; one `NLMSG_ERROR` with that sequence and the
+socket's own port id, whose code was 0 and whose copied header had type
+`NLMSG_NOOP`; and the notifications of the removal.
+
+**B3. Another process's replies.** With that socket still joined, another
+process sent 1,000 of the same no-ops with the same sequence, and added and
+removed 20 addresses, every request with `NLM_F_ACK`. It received 1,040
+acknowledgements of code 0. The joined socket received 80 notifications of
+addresses and routes, and no control message at all.
+
+**B4. Local senders.** EXECUTED 2026-12-25 in a separate Python run
+on `7.1.4-200.fc44.aarch64` (Arm64), in a container without outside
+network access. With `CAP_NET_ADMIN` in the network namespace, uid 0
+sent 16 and 70,000 bytes to another route socket's port id and 16 bytes
+to group 1. All three arrived in full with a nonzero sender port id.
+Without that capability, uid 1000 got `EPERM` on all three sends.
+Both got `ENODATA` for an empty datagram to the port id. No refused
+send delivered anything. The log is not kept in this repository.
+This tests one kernel and one architecture. It does not measure
+queue overflow or the monitor's handling of truncation.
 
 ## 13. Open questions
 
@@ -1421,27 +1518,19 @@ Not applicable: the monitor talks only to the local kernel.
 - **Q3. Resume detection.** The change that starts the monitor must
   also call `MonitorHandle::resumed()` when the daemon's clock pair
   detects a suspend (ADR 0004 C37, point 4).
-- **Q4. The crate row**: C4, point 1's table gains `ironafs-netgen`, and
-  point 3's `ironafs-net` row gains the monitor. Decided: the amendment of
-  C4 (Working) is written with the M2a amendments (#53), a cross-PR item;
-  until then the monitor's place in `ironafs-net` is a named departure
-  (5.7, point 8). 5.8, point 1, adds two edges to that amendment:
-  `ironafs-netgen` depends on `ironafs-time` and on nothing else, which
-  `check-deps` enforces for normal and build dependencies (a development
-  dependency, for the tests, is not checked); and `ironafs-net` depends on `ironafs-time`.
-- **Q5. The nexthop bit**: whether the notify socket's bind with the
-  nexthop bit succeeds, and whether the socket then receives each kind of
-  change, on every supported kernel. On a kernel before 5.3, without the
-  nexthop backport, the bind succeeds (section 13.1). Settled on Ubuntu
-  24.04, the oldest supported kernel, on x86-64. Open: the measurement on
-  24.04 on Arm64, and on 26.04 on both. It settles a kernel if its one run
-  passes there: the bind succeeds, the kinds the test makes are each
-  received, and the barrier's no-op is acknowledged.
+- **Q4. The crate row.** Closed: C4, point 1's table has `ironafs-netgen`,
+  and point 3's `ironafs-net` row has the monitor's workers. The first
+  depends on `ironafs-time` and on nothing else, which `check-deps`
+  enforces for normal and build dependencies (a development dependency,
+  for the tests, is not checked); the second depends on it too.
+- **Q5. The nexthop bit.** On each supported kernel, one run must
+  bind the notify socket with the nexthop bit set, receive each kind
+  of change the test makes and get the barrier's no-op acknowledged.
+  Record which kinds arrived (13.1).
 - **Q6.** Closed: every wait is finite and every request has a deadline
   (5.8, points 5 and 6).
 - **Q7. The deadline durations** (5.8, point 8): `DUMP_DEADLINE` and
-  `BARRIER_DEADLINE` are provisional. Measure on each supported kernel
-  (Ubuntu 24.04 and 26.04, x86-64 and Arm64, section 13.1), in a
+  `BARRIER_DEADLINE` are provisional. Measure on each supported kernel in a
   network namespace holding the caps' worst case (1,024 links and 4,096
   addresses, 5.5, point 3), the time from registration to `NLMSG_DONE`
   of each dump, and to the barrier's acknowledgement behind a backlog
@@ -1460,10 +1549,10 @@ Not applicable: the monitor talks only to the local kernel.
   route churn, logging every wait's `revents` with the receive that
   followed; a flag that no receive explained, or none ever, is
   recorded with its kernel. It does not block the code, which fails
-  closed either way (5.8, point 7). A kernel that raised such flags
-  often would keep the generation unavailable (a loss each time on the
-  notify socket) or stop the source (8 failed dumps on the request
-  socket), and only the measurement can rule that out.
+  closed either way (5.8, points 7 and 8). Frequent unexplained flags
+  could keep the generation unavailable (a loss each
+  time on the notify socket) or stop the source (8 failed dumps on the
+  request socket).
 - **Q9. A send that waits inside the kernel** (5.8, point 3): whether
   `sendto` with `MSG_DONTWAIT` on a route socket can still wait inside
   the kernel, for a lock the kernel's own handler takes (ADR 0005,
@@ -1481,19 +1570,24 @@ Not applicable: the monitor talks only to the local kernel.
   evidence for that time, recorded here, and feeds row 23's own
   qualification.
 
-- **Q10. What a notification carries** (5.8, point 6, item 6): whether
+- **Q10. Notifications and local senders** (5.8, point 6, item 6): whether
   a notification the kernel sends to the notify socket's groups carries
   the sequence of the request that caused it, in place of 0, and which
   port id. The barrier's rule holds either way, since no notification
-  answers a barrier. Two things rest on the measurement: whether that
-  chance is real, and that no control reply to another process's request
-  reaches this socket, without which the port id would have to be read.
+  answers a barrier. On the one kernel of 12.1, B3, no control reply to
+  another process's request reached this socket; if one did elsewhere, the
+  port id would have to be read. Still open: which sequence and port id each
+  kind of notification carries, and both points on the other kernels.
   The measurement: on each supported kernel, in a network namespace,
   another process changes a link, an address, a route and a rule, each
   request with a chosen sequence and `NLM_F_ACK`; the record is the
   sequence and port id of every notification of each, the count of
   control replies the notify socket received meanwhile (0 settles the
   second), and the port id in the acknowledgement of a barrier of its own.
+  Also repeat B4 on each supported kernel with and without
+  `CAP_NET_ADMIN` in the namespace. For each destination and size
+  record the send result, whether anything arrived and the sender
+  port id on receipt.
 
 ### 13.1 Measurements
 
@@ -1514,7 +1608,7 @@ unshare --net -- cargo test -p ironafs-os --lib --locked -- \
 |---|---|---|
 | Q5 | `q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind` | none |
 | Q7, Q9 | `q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case` | `IRONAFS_MEASURE_ROUNDS=1000`; `IRONAFS_MEASURE_CHURN` unset, for both modes; `IRONAFS_MEASURE_RECEIVE_BUFFER`, see below |
-| A drained socket, below | `a_drained_socket_is_told_of_changes_again_after_an_overflow` | `IRONAFS_MEASURE_SECONDS=60` |
+| A drained socket | `a_drained_socket_is_told_of_changes_again_after_an_overflow` | `IRONAFS_MEASURE_SECONDS=60` |
 | Q8 | `q8_every_report_is_explained_by_its_receive_over_overflows_and_churn` | `IRONAFS_MEASURE_SECONDS=3600` |
 | Q10 | `q10_what_a_notification_of_another_process_s_change_carries` | none |
 
@@ -1528,7 +1622,7 @@ the measurement reads the file, never the monitor.
 
 **The churn** is a line of `ip -batch` processes, one after another, each
 adding and removing 2,000 routes ten times. One process that reads lines
-without end grew until the kernel killed it (Q7 below), so each has an end.
+without end grew until the kernel killed it, so each has an end.
 No route changes while one process ends and the next starts: "under churn"
 means with these pauses. Each run under churn prints the number of
 processes, the most memory one had used, and the longest time from the last
@@ -1546,211 +1640,45 @@ drains it, and looks whether the queue fills again with no further receive.
 If the queue stands still for a second although the churn runs, the test
 prints what a wait and a receive then return, and ends.
 
-Times are from the awake clock; "max"
-is the longest of all rounds. EXECUTED 2026-11-24 unless marked pending.
+**Still open on all four kernels.** Q5 and Q7 to Q10, including Q8's
+hour of churn, need runs on the merged site and driver on Ubuntu 24.04
+and 26.04, each on x86-64 and Arm64. Use the hosted runners' kernel
+flavour (ADR 0004, L37, point 1). See 5.8, point 8 for the start rule.
 
-**Venues.**
+The results below are preliminary. They come from a draft in private
+network namespaces. Neither Arm64 kernel below is in the supported
+matrix. Ubuntu's generic kernel is only a candidate.
 
-- **Arm64 guest:** the podman Linux machine, kernel
-  `7.1.4-200.fc44.aarch64`, in a container with `CAP_NET_ADMIN`. Q8's
-  hour overlapped a software-emulated guest (the Q5 venue below) in a
-  second container; Q7 and Q9 ran alone.
-- **Kernel before 5.3:** Debian 10's generic arm64 cloud image, version
-  `20240703-1797` (`debian-10-generic-arm64.tar.xz`, SHA-512
-  `e3f7c27d539ea0a0c93dd6e9b6fd00e6967c48d5e43fc0b07236fc74ccf865fc2b6994877cad4666425ccb552cfb8472511ba91330aa729dd95528099fa10523`,
-  from cloud.debian.org), kernel `4.19.0-27-arm64` (Debian `4.19.316-1`),
-  booted under QEMU 10.0.13's software emulation (`virt`, Cortex-A72),
-  running the static musl build of the tests. Under the Apple
-  Hypervisor (`vfkit`), with the image's own boot loader and with the
-  kernel booted directly, the guest showed no output and never wrote its
-  disk, twice; that venue was not used.
-- **Hosted Ubuntu runners (24.04 and 26.04, x86_64 and Arm64):** the
-  only Linux rows of the supported matrix (ADR 0004, L37, point 1; L38
-  has none), so Ubuntu 24.04's is the oldest supported kernel. The
-  runs of November 2026 there, at `21e7723`, do not count: the measuring
-  tests have changed since. Runs of the present tests, once the pull request
-  is open, are to supply the evidence, by the workflow named above. The oldest candidate, RHEL 7.9's
-  `3.10.0-1160` series (L39, point 3), is x86_64 only and was not
-  measured: no x86_64 guest runs here.
-
-**The privileged tests on Ubuntu 24.04.** EXECUTED 2026-12-24, one run
-each, on x86-64 with the kernel `6.8.0-147-generic`, as root in a private
-network namespace, at `6da4aa35`. No other kernel ran them in that round.
-All six passed:
-
-- `ironafs-os`, in `linux_rtnetlink::tests::kernel`:
-  `each_change_of_link_address_route_and_rule_is_seen_on_the_notify_socket`,
-  `a_nexthop_object_added_and_removed_is_seen_on_the_notify_socket`,
-  `a_burst_the_socket_does_not_read_is_an_overflow` and
-  `a_datagram_another_netlink_socket_sends_to_the_group_is_not_the_kernel_s`;
-- `ironafs-net`, the monitor on a real kernel:
-  `an_address_a_route_and_a_policy_rule_each_move_the_generation` and
-  `an_overflow_moves_the_generation_then_a_snapshot_moves_it_again`.
-
-They show that the bind with the nexthop bit succeeds there and that each
-kind of change arrives. The same six passed again on that kernel at
-`4a6c1798`, one run each, in a private network namespace. They are not the
-measurements of Q7, Q8 or Q10, which are reported below. The six passed
-once more at `68a4e32f`, one run each, with the monitor's code as it is now.
-
-**Q5. The nexthop bit.** On `4.19.0-27-arm64`,
-which has no nexthop objects (`ip nexthop add` fails), the notify
-socket's bind with the nexthop bit succeeds, and the socket then
-receives a link, an address, a route and a rule change, each seen; the
-barrier's no-op is acknowledged. On `7.1.4-200.fc44.aarch64` the same,
-with nexthop objects present. On Ubuntu 24.04 x86-64
-(`6.8.0-147-generic`, EXECUTED 2026-12-24 at `4a6c1798` and again at
-`68a4e32f`) the same: the bind succeeds, the link, address, route and rule changes are each seen,
-the no-op is acknowledged and nexthop objects are present, which settles
-Q5 there. Ubuntu 24.04 on Arm64, and 26.04: pending.
-
-**Q7. The deadline durations.** On `6.8.0-147-generic` (x86-64, EXECUTED
-2026-12-24 at `3badc252`, receive buffer 212,992 bytes), without churn, no
-round of 1,000 failed and none overflowed:
-
-| Churn | Round trip | Failed | p50 | p99 | Max |
-|---|---|---|---|---|---|
-| none | link dump | 0 | 3.58 ms | 5.30 ms | 5.80 ms |
-| none | address dump | 0 | 1.18 ms | 1.55 ms | 1.90 ms |
-| none | barrier | 0 | 0.54 ms | 0.71 ms | 0.83 ms |
-
-Under churn, at `68a4e32f` (EXECUTED 2026-12-24, the same buffer), 1,000
-rounds of each, in 12.7 seconds:
-
-| Churn | Round trip | Failed | p50 | p99 | Max |
-|---|---|---|---|---|---|
-| routes | link dump | 0 | 4.08 ms | 10.30 ms | 21.89 ms |
-| routes | address dump | 0 | 1.34 ms | 1.67 ms | 11.39 ms |
-| routes | barrier | 288 | 0.58 ms | 0.75 ms | 0.84 ms (of 712) |
-
-- **Every round trip that ended** is far under a tenth of its deadline,
-  which is 1 second. The longest, 21.89 ms, is a link dump.
-- **The 288 failed rounds are explained.** In each, a receive returned the
-  overflow error, and the round ended there. The queue held 212,160 bytes
-  of 212,992 when the barrier was sent in 280 of them, and at least 205,440
-  in the other 8. No round failed without an overflow. Whether the kernel
-  would still have acknowledged such a barrier is not known, and the
-  monitor does not wait to see.
-- **How often is the test's doing.** It leaves the queue unread until it is
-  three quarters full, while routes change all the time. The monitor reads
-  all the time. So 288 of 1,000 is no rate to expect of it.
-- **What the monitor does** at such an overflow: it withholds the
-  generation, tells every consumer, makes the notify socket again and takes
-  a fresh snapshot (5.7, point 6). The barrier is abandoned at once, not at
-  its deadline, and nothing is counted (section 7), so overflows alone never
-  stop the source. While they go on, nothing is readable.
-- **So Q7 is settled for this kernel:** both durations stand, by the
-  question's own rule.
-- **What this does not show.** It is one virtual machine, one kernel build
-  and one run of each mode. It says nothing of Ubuntu 24.04 on Arm64 or of
-  26.04, which the question asks for too; nor of a slower or busier host,
-  another receive buffer, or churn of links and addresses. The longest of
-  1,000 rounds is no bound. The test times the socket site, not the monitor.
-
-An earlier run at `08e3656d`, 150 rounds of each, agrees: no dump failed
-(at most 15.22 ms), 122 barriers were acknowledged (at most 2.41 ms) and 28
-overflowed.
-
-Two earlier runs under churn, at `3badc252` and at `29847bc0`, gave nothing:
-the churn was then one `ip` process for the whole run, which grew to about
-31.8 GB and was killed for lack of memory. The queue stood at 0 because no
-route changed any more.
-
-**A drained socket** (`6.8.0-147-generic`, x86-64, EXECUTED 2026-12-24 at
-`29847bc0`, 60 seconds): in 3,488 rounds the socket overflowed 3,323 times,
-with at least 212,160 bytes unread each time. After each of the 3,322
-overflows that another round followed, the drained queue filled again with
-no further receive. No socket fell silent. Again at `08e3656d`: 3,449
-rounds, 3,261 overflows, 3,260 of 3,260 filled again, none silent. Other
-kernels: pending.
-
-At the caps' worst case (1,024 links
-and 4,096 addresses, counted in each dump), 1,000 rounds of each, on
-`7.1.4-200.fc44.aarch64`, which is not a supported kernel. The barrier's backlog: 24 address additions
-and removals before each no-op, queuing 161,280 of the receive buffer's
-212,992 bytes; under churn, the churn itself, left unread until it
-queued three quarters of the buffer. A round with no answer within 10
-seconds is a failed round.
-
-| Churn | Round trip | Failed | p50 | p99 | Max |
-|---|---|---|---|---|---|
-| none | link dump | 0 | 1.03 ms | 1.22 ms | 1.59 ms |
-| none | address dump | 0 | 0.41 ms | 0.49 ms | 0.81 ms |
-| none | barrier | 0 | 0.21 ms | 0.25 ms | 0.38 ms |
-| routes | link dump | 0 | 1.63 ms | 2.42 ms | 4.35 ms |
-| routes | address dump | 0 | 0.51 ms | 0.69 ms | 0.89 ms |
-| routes | barrier | 409 | 0.27 ms | 1.18 ms | 3.36 ms (of 591) |
-
-- `DUMP_DEADLINE` (10 seconds) **stands** on this kernel: the longest
-  round trip, 4.35 ms, is under a tenth of it, and no round failed.
-- `BARRIER_DEADLINE` (10 seconds) stands without churn (0.38 ms, no
-  failed round). Under route churn 409 rounds failed: in 412 rounds the
-  socket overflowed, the churn adding notifications faster than the
-  backlog was drained, and an overflow drops queued messages, the
-  acknowledgement among them. That run counted overflows and failures per
-  run, not per round, so that each failed round overflowed is a lead, not
-  shown for this kernel. They stay recorded as that and are not run again:
-  the kernel is not a supported one, so the question does not rest on it. An overflow is a loss to the monitor either way
-  (5.5, point 1), so no longer deadline would let such a barrier publish.
-
-**Q8. Error and hangup without a cause.** On `7.1.4-200.fc44.aarch64`,
-an hour of route churn with an unread 8,000-change address burst each
-minute (60): 979,291,405 waits reported the socket, 261,325 with
-`POLLERR` and none with `POLLHUP`; 265,447 receives returned the
-overflow error. Every `POLLERR` was explained by the error return of
-the receive that followed: no unexplained flag. That run did not check
-that its churn, one `ip` process, lasted the hour; the test now does. It is
-not run again on this kernel: no rule rests on it. The code fails closed
-whatever a kernel reports (5.8, point 7). The hour is pending on all
-supported kernels (ADR 0004, L37), including Ubuntu 24.04 x86-64.
-
-**Q9. A send that waits inside the kernel.** The same rounds as Q7, on
-`7.1.4-200.fc44.aarch64`; each send's own duration, 1,000 of each:
-
-| Churn | Send | p50 | p99 | Max |
-|---|---|---|---|---|
-| none | link dump request | 22 µs | 28 µs | 50 µs |
-| none | address dump request | 36 µs | 45 µs | 130 µs |
-| none | barrier | 5 µs | 11 µs | 20 µs |
-| routes | link dump request | 28 µs | 52 µs | 99 µs |
-| routes | address dump request | 47 µs | 69 µs | 210 µs |
-| routes | barrier | 11 µs | 48 µs | 337 µs |
-
-The longest send, 337 µs, is the evidence 5.8, point 3, names for this
-kernel: no send waited for longer than that.
-
-On `6.8.0-147-generic` (x86-64, EXECUTED 2026-12-24 at `3badc252`), 1,000 of
-each without churn; under churn, at `68a4e32f`, 1,000 of each:
-
-| Churn | Send | p50 | Max |
-|---|---|---|---|
-| none | link dump request | 71 µs | 252 µs |
-| none | address dump request | 17 µs | 130 µs |
-| none | barrier | 8 µs | 155 µs |
-| routes | link dump request | 82 µs | 354 µs |
-| routes | address dump request | 28 µs | 8.83 ms |
-| routes | barrier | 6 µs | 14 µs |
-
-The longest send of these is 8.83 ms, an address dump request; in the
-earlier run at `08e3656d` it was 9.54 ms, one of 150 of the same request.
-Whether they waited inside the kernel or the thread was not running is not
-known. Both are far below a deadline or a horizon.
-
-**Q10. What a notification carries.** On `6.8.0-147-generic` (x86-64,
-EXECUTED 2026-12-24 at `3badc252`), each of the other process's four
-changes succeeded and was seen:
-
-| Change | Sequence carried | Port id carried |
-|---|---|---|
-| link | 0 | 0 |
-| address, route, rule | the request's | the other process's |
-
-So the chance match of 5.8, point 6, item 6, is real there. Among the 7
-messages received, no control reply was one to the other process, which
-settles the second point on that kernel: the port id need not be read. The
-acknowledgement of the socket's own barrier carried its own port id. Other
-kernels: pending.
+- **Q5, 2026-11-24.** Both kernels accepted the bind with bit 31 set
+  and acknowledged the barrier's no-op.
+  - On `4.19.0-27-arm64` link, address, route and rule changes arrived.
+    This kernel lacked nexthop objects.
+  - On `7.1.4-200.fc44.aarch64` link, address, route and rule changes
+    arrived. Nexthop objects were present. Whether notifications for
+    them arrived is unknown.
+- **Ubuntu 24.04 x86-64, `6.8.0-147-generic`, 2026-12-24.**
+  - **Q5.** The bind and no-op succeeded. Link, address, route and rule
+    changes arrived, as did addition and removal of a nexthop object.
+  - **Q7.** At 1,024 links and 4,096 addresses, 1,000 rounds each for
+    link dumps, address dumps and barriers, first without route churn,
+    then with it. The test aimed to fill three quarters of the
+    212,992-byte receive buffer. No dump failed.
+    Of the barriers, all passed without churn and 288 failed under
+    churn, each explained by a receive overflow. The longest completed
+    round trip took 21.89 ms. The run did not establish a full buffer
+    or meet Q7's requirement that no round fail.
+  - **Q9.** In those runs the longest send took 252 µs without churn
+    and 8.83 ms with it. The test cannot distinguish waiting inside the
+    kernel from time off the processor. The maxima give no upper bound.
+  - **Q10.** A link change carried zeros. Address, route
+    and rule changes carried the other process's sequence and port id.
+    None of seven messages was a control reply to the other process.
+    The barrier acknowledgement carried the socket's own port id.
+    The record lacks the individual sequence and port id values.
+- **Q8.** A run on `7.1.4-200.fc44.aarch64` found no unexplained flag
+  but did not verify that churn continued for the full hour.
 
 ## 14. Review
 
-Not yet reviewed.
+The reviews of the parts that changed for ADR 0005, row 23, are in the
+[review record](../reviews/2026-12-25-97-monitor-socket.md).

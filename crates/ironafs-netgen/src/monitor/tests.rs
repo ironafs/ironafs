@@ -282,10 +282,13 @@ fn a_new_monitor_asks_for_links_first_and_publishes_nothing() {
     let (make, _) = probes();
     let (mut monitor, reader) = Monitor::new(make);
     // Nothing is asked for until the driver has subscribed.
+    monitor.installed(Side::Request).unwrap();
+    assert!(!monitor.is_wanted(Side::Request));
     assert_eq!(monitor.dump(), None);
     assert!(monitor.must_renew(Side::Notify));
     renew(&mut monitor);
     assert!(!monitor.must_renew(Side::Notify));
+    assert!(monitor.is_wanted(Side::Request));
     assert!(matches!(
         monitor.dump(),
         Some(Request {
@@ -293,6 +296,7 @@ fn a_new_monitor_asks_for_links_first_and_publishes_nothing() {
             ..
         })
     ));
+    assert!(!monitor.is_wanted(Side::Request));
     assert_eq!(reader.current(), Err(Unavailable));
 }
 
@@ -413,9 +417,11 @@ fn a_removed_link_takes_its_addresses_out_of_the_table() {
     let (mut monitor, reader, _) = started();
     monitor.notified(&build::link(17, 2, 0, |_| {})).unwrap();
     assert_eq!(current(&reader), 2);
+    monitor.notified(&up_link(0, 2)).unwrap();
+    assert_eq!(current(&reader), 3);
     // The same address back on a new link of the same index is new.
     monitor.notified(&v4_address(0, 20, 0x80)).unwrap();
-    assert_eq!(current(&reader), 3);
+    assert_eq!(current(&reader), 4);
 }
 
 #[test]
@@ -540,7 +546,16 @@ fn an_interrupted_dump_is_a_loss_and_starts_again_uncounted_on_a_fresh_socket_af
         let links = monitor.dump().unwrap();
         assert_eq!(links.dump, Dump::Links);
         assert!(!monitor.must_pause(Side::Request));
-        monitor.replied(&done(links.sequence, INTERRUPTED)).unwrap();
+        let reply = if round == 0 {
+            // Only the link record carries NLM_F_DUMP_INTR.
+            let mut datagram = up_link(links.sequence, 2);
+            datagram[6..8].copy_from_slice(&INTERRUPTED.to_ne_bytes());
+            datagram.extend(done(links.sequence, MULTI));
+            datagram
+        } else {
+            done(links.sequence, INTERRUPTED)
+        };
+        monitor.replied(&reply).unwrap();
         assert_eq!(reader.current(), Err(Unavailable));
         assert_eq!(seen[0].losses(), u64::from(round) + 2);
         assert_eq!(seen[0].last_loss(), loss_code(Loss::Interrupted));
@@ -793,7 +808,9 @@ fn a_snapshot_publishes_only_when_its_barrier_comes_back_on_the_notify_socket() 
     monitor.replied(&done(addresses.sequence, MULTI)).unwrap();
     // Dumped, but not published: the barrier has not come back.
     assert_eq!(monitor.dump(), None);
+    assert!(monitor.is_wanted(Side::Notify));
     let barrier = monitor.barrier().unwrap();
+    assert!(!monitor.is_wanted(Side::Notify));
     assert_eq!(
         monitor.notify.attempt.unwrap().dispatch().bytes(),
         build::message(1, 5, barrier, &[])

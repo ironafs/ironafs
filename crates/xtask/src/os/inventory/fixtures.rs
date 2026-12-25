@@ -1034,6 +1034,16 @@ pub(crate) fn staged_fdpass(root: &Path) -> Result<Pair, Error> {
     Ok(pair)
 }
 
+/// Reopen the group prerequisite in both copies of the implemented row.
+#[cfg(test)]
+pub(in crate::os) fn pending_route(root: &Path) -> Result<Pair, Error> {
+    live_row(root, "23", "linux-rtnetlink")?.both_edit(
+        "row 23 with its group prerequisite open",
+        "`targets(linux)`",
+        "`targets(linux)`, `pending(netlink_group_set)`",
+    )
+}
+
 fn live_cases(root: &Path) -> Result<Vec<Case>, Error> {
     let fdpass = live_row(root, "14", "linux-fdpass")?;
     let name = "row 14 implemented on withheld musl triples";

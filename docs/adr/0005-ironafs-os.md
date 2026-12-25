@@ -27,9 +27,9 @@ Partly superseded by
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
 Amended 2026-12-15 (#343): point 2, sheets 1 and 24.
-Amendment proposed 2026-12-24 (#97): point 2, row 23 and sheet 23, the
-notify socket's groups, the row's headers and the wait on a wake alone.
-It holds once the owner accepts it.
+Amended 2026-12-25 (#546): point 2, row 23 and sheet 23, the
+notify socket's groups, the ABI checks, the wait on a wake alone and
+when the monitor's measurements are due.
 
 ## Context
 
@@ -557,8 +557,8 @@ There is no completion routine (`ReadFileEx`, an APC). Row 23's
 calls and their stated arguments are fixed. Its cell gives the exact
 group union for the notify socket, as the number `2147747281`
 (`0x8004_05d1`; sheet 23 names its eight groups), with zero groups for
-the request socket. The socket role must agree with the selected group
-value, which `proof(netlink_bind_groups)` holds.
+the request socket. `proof(netlink_bind_groups)` requires evidence that
+each socket role uses its own value.
 
 The **Linux ABI headers** cell gives the ordered list of direct,
 row-specific C includes for point 5.6's Linux proof. It also governs
@@ -1397,25 +1397,25 @@ needed header here. The cell does not replace any platform proof.
     floor); a descriptor on another filesystem measures that one.
     Fuzz classification is `ironafs-os_statvfs`.
 23. **`linux-rtnetlink`.** Amended 2026-11-22: the bounded wait, the
-    wake descriptor and non-blocking sends and receives. Amendment
-    proposed 2026-12-24 (#97): the group set, the row's headers, and the
-    wait on a wake alone. **Working.**
+    wake descriptor and non-blocking sends and receives. Amended
+    2026-12-25 (#546) for the group set, ABI checks, wait on a wake
+    alone and measurement deadline. **Working.**
     Revisit this row if: a supported kernel refuses the notify socket's
     bind with its group set; point 5.6's check finds a declaration of the
     wait or the wake wrong on a target (`nfds_t` among them); a run
     shows a send to the kernel waiting inside the kernel despite
     `MSG_DONTWAIT`, a wake lost or a wait not ending at its timeout; or
     `std` gains a safe way to wait on a socket and a wake together.
-    The owner accepts an amendment of this row before its code is written
-    (point 7.1). The network-change monitor's redesign that uses it is a
-    separate class S change: its design is reviewed by a non-author
-    family before code, then its code (point 6.6).
+    Point 7.1 requires the owner's acceptance of any amendment of this
+    row before its code is written. The network-change monitor's redesign
+    is a separate class S change. A non-author family must review its
+    design before code, then its code (point 6.6).
     *Interface:* open a notify socket subscribed to a fixed group set
     (links, the addresses and routes of both families, the policy
-    rules of both families, and nexthop objects), or a request socket with no groups; send
-    one request to the kernel, without waiting for buffer space;
-    receive one datagram into a caller's buffer, without waiting for
-    one to arrive, returning its length,
+    rules of both families, and nexthop objects), or a request socket
+    with no groups. Send one request to the kernel without waiting for
+    buffer space. Receive one datagram into a caller's buffer without
+    waiting for one to arrive, returning its length,
     "nothing queued", "interrupted", or a typed error that tells
     overflow (`ENOBUFS`), truncation, an empty datagram and a sender
     other than the kernel apart; make a wake (one `eventfd`), signal it
@@ -1450,20 +1450,17 @@ needed header here. The cell does not replace any platform proof.
       point 3: a change to a nexthop object changes where the routes
       using it lead, and the kernel's reporting of those routes can be
       turned off). Together they are `0x8004_05d1`, the row's
-      `2147747281`. The row's check reads numbers and not shifts, so the
-      code writes the last two bits as numbers, each held to its group
-      number by a compile-time assertion. Point 5.6's check proves each
-      mask and each group number against the build's
+      `2147747281`. The row's check reads numbers, so the implementation
+      must write the last two bits as numbers and check each against its
+      group number with a compile-time assertion. Point 5.6's check must
+      prove each mask and each group number against the build's
       `<linux/rtnetlink.h>`, which must be from Linux 5.3 or later or
-      carry the nexthop group's backport. A bind that names the nexthop
-      bit succeeds on a kernel before 5.3 (`4.19.0-27-arm64`, measured
-      2026-11-24) and on `7.1.4-200.fc44.aarch64`, and the socket then
-      receives the other kinds of change. On Ubuntu 24.04 x86-64
-      (`6.8.0-147-generic`, one run, 2026-12-24) the socket receives each
-      kind, nexthop objects included. **Open item:** the other supported
-      kernels (that specification's section 13, Q5). If a kernel refuses
-      that bind, the monitor does not start, and no network generation
-      is readable there.
+      carry the nexthop group's backport. **Open item Q5:** the bind
+      and delivery of each kind of change on all four supported kernels.
+      [Section 13.1](../specs/network-generation.md#131-measurements)
+      lists the preliminary results by kernel. If a kernel refuses the
+      bind, the monitor does not start and no network generation is
+      readable there.
       The descriptor is adopted as an `OwnedFd` as in
       sheet 21.
     - `sendto` always names the kernel (port id 0, no groups): that a
@@ -1480,14 +1477,13 @@ needed header here. The cell does not replace any platform proof.
       caller's slice and a `sockaddr_nl` for the sender. `EAGAIN` is
       "nothing queued", not an error: a ready report from the wait does
       not promise a datagram, and the receive never blocks to find one.
-      `MSG_TRUNC` in the returned flags is
-      the truncation error. The returned `msg_namelen` must equal the size
-      of `struct sockaddr_nl` and its family must be `AF_NETLINK`, both
-      checked before the port id is read; then a sender whose port id is
-      not 0 is an error. On any of these the datagram is not returned.
-      `ENOBUFS` is the overflow error. A return of 0 bytes is the
-      "empty datagram" error, never a datagram. `EINTR` is returned as
-      "interrupted", not retried here.
+      `ENOBUFS` is the overflow error. Return `EINTR` as "interrupted"
+      without retrying. On success, first require `msg_namelen` to equal
+      the size of `struct sockaddr_nl`, then `nl_family` to equal
+      `AF_NETLINK`. Only then read `nl_pid`. A nonzero port id gives
+      the non-kernel sender error whatever the size. For port id 0,
+      `MSG_TRUNC` gives the truncation error. Otherwise a byte count
+      of 0 gives the empty-datagram error. Return no datagram on any error.
     - **The wake** is one `eventfd` made with an initial value of 0 and
       `EFD_CLOEXEC | EFD_NONBLOCK`, adopted as an `OwnedFd` as soon as the
       call returns a non-negative value, then held as a `std::fs::File`.
@@ -1543,9 +1539,8 @@ needed header here. The cell does not replace any platform proof.
       and scheduling specification (`docs/specs/seams-and-scheduling.md`,
       5.3) for samples and deadlines, and the network-change monitor's
       specification (`docs/specs/network-generation.md`) for the attempts
-      and the failure count. Where that specification does not yet say what a
-      point below needs, the point is an open item that its change
-      settles before code.
+      and the failure count. Settle any missing design rule before code.
+      The measurements have their own deadline below.
       - **One wake per blocked worker, cleared only by it.** Each thread
         that waits on a route socket has its own wake; no other thread
         waits on it or clears it. A stop, and anything else that must
@@ -1577,8 +1572,10 @@ needed header here. The cell does not replace any platform proof.
         worker waits at most `ROUTE_WAIT_HORIZON` on its wake alone, then
         starts its turn again: what the old socket still holds or
         reports would end a wait on it at once. The worker clears its
-        wake and reads the stop before that wait, so only a signal made
-        during it ends it early. No attempt is live on that socket, and
+        wake and reads the stop before waiting. A signal after the clear
+        can end the pause early, even if it precedes the call. After an
+        interruption, check the stop again and recompute the time left
+        (5.8, point 4, step 9). No attempt is live on that socket, and
         the generation is already unavailable. A wait on the wake that
         fails is a failed snapshot unless the failure before it was
         counted.
@@ -1596,12 +1593,9 @@ needed header here. The cell does not replace any platform proof.
         fresh sample taken at registration) before its send, which is
         then made with the lock released and is non-blocking. The
         dump and barrier deadlines are named constants, provisional
-        until the round trips are measured. No shipped program may start
-        the monitor until section 13.1 of the monitor's specification
-        records the measurements for Q5 and Q7 to Q10, including the hour
-        of churn, for every kernel that program supports. For row 23,
-        `implemented` in `sites.json` means only that the calls exist
-        and are checked.
+        until the round trips are measured. For permission to start the
+        monitor, see [the specification](../specs/network-generation.md#58-stop-wake-and-barrier-model),
+        5.8, point 8.
       - **One terminal transition per attempt.** A send failure ("would
         block" included), an expiry and a terminal answer each end an
         attempt only through one transition taken under the state lock,
@@ -1651,20 +1645,12 @@ needed header here. The cell does not replace any platform proof.
         whether the clock has returned.
       - **Error and hangup on a route socket.** A wait that reports
         `POLLERR` or `POLLHUP` on the route socket is followed by a
-        receive. `POLLERR` is explained only by an error return of that
-        receive: `ENOBUFS` takes the overflow path above, and any other
-        error is a failed receive. `POLLHUP` is explained by no receive
-        outcome. A flag that the receive does not explain (a datagram,
-        "nothing queued" or the empty-datagram error after `POLLERR`,
-        and any outcome after `POLLHUP`) is a failed receive on that
-        socket: a datagram received with it is not applied, consumers
-        are invalidated at once, and the socket is made again, before
-        any snapshot can publish, as the monitor's specification already
-        rules for "any other failed receive on the notify socket"
-        (section 7). Whether a route socket ever reports an
-        error or hangup that a receive does not explain is UNVERIFIED:
-        **open item**, measured on the supported kernels by the
-        monitor's change.
+        receive. Apply the monitor's specification (5.8, point 7)
+        to its first result, including a non-kernel sender error.
+        An unexplained flag is a failed receive. Any datagram is
+        discarded, consumers are invalidated at once, and the socket
+        is made again, before any snapshot can publish. Whether such
+        flags occur is **open item Q8**.
       - **Deterministic tests.** The caller's design tests, through a
         seam over this site and a test clock: a lost wake; a signal made
         between the state read and the wait; the wake and the route
@@ -1676,33 +1662,29 @@ needed header here. The cell does not replace any platform proof.
         two of the monitor's samples; an intermediate dump record before
         and after its deadline; and an error or hangup followed by an
         empty receive and by a valid datagram.
-    *Test:* in a network namespace, a link changed, and an address, a
-    route, a rule and a nexthop object added and removed, each seen on
-    the notify socket; a dump answered on the
-    request socket; an unread burst of 8,000 address changes that
-    overflows the socket's default receive buffer,
-    where the wait reports the socket ready and the receive returns the
-    overflow error; a
-    truncated read; a datagram from a non-kernel sender, where the kernel
-    lets one be sent; the stand-in returns a short sender address and a
-    wrong family, and an error or hangup with nothing queued. For the
-    wait: a wait with nothing ready returns "timed
-    out"; a wake signalled from another thread ends a blocked wait; a
-    wake signalled before the wait starts ends it at once; two signals
-    are cleared by one clear; a receive with nothing queued returns
-    "nothing queued" without blocking; a timeout below one millisecond is
-    not passed as 0; a wait on a wake alone times out with nothing
-    signalled, ends at once once it is, and clears nothing. "Interrupted"
-    and the `POLLNVAL` and wake-`POLLERR`
-    errors are tested through the stand-in (point 6.5), which returns
-    them on demand, and the `revents` validator has its fuzz target
-    (point 6.5: invalid bits, a count that disagrees with the entries,
-    both entries ready); on the OS, delivering a signal to the waiting thread
+    *Test:* In a network namespace, change a link and add and remove an
+    address, a route, a rule and a nexthop object. Check that each change
+    reaches the notify socket and that a dump answers on the request
+    socket. Provoke overflow with an unread burst of 8,000 address changes
+    at the default receive buffer size. Require readiness followed by the
+    overflow error. Test a truncated read and, where the kernel permits
+    it, a datagram from a non-kernel sender. With the stand-in, test a
+    short sender address, a wrong family and an error or hangup with
+    nothing queued.
+    Check that a wait with nothing ready times out, a signal from another
+    thread ends a blocked wait, a signal before the wait ends it at once
+    and one clear clears two signals. An empty receive must return
+    "nothing queued" without blocking. A timeout below one millisecond
+    must round up. A wait on a wake alone must time out without a signal,
+    end at once if signalled and clear nothing.
+    Test "interrupted", `POLLNVAL` and wake-`POLLERR` through the stand-in
+    (point 6.5). On the OS, delivering a signal to the waiting thread
     needs a handler that the crate does not install (Decision 1, point
     2), so that path is UNVERIFIED on the OS unless a test can do it
-    without a new site. Fuzz classification is `ironafs-os_revents` and
-    `ironafs-os_sender`
-    ([ADR 0014](0014-route-netlink-validator-fuzz-targets.md)).
+    without a new site. [ADR 0014](0014-route-netlink-validator-fuzz-targets.md)
+    requires `ironafs-os_revents` for the wait (invalid bits, count
+    disagreement, both entries ready) and `ironafs-os_sender` for the
+    sender check (point 6.5). Both targets must accompany implementation.
 24. **`mem-wipe`.** Owner, 2026-11-20 (the cryptography decision).
     *Interface:* `wipe(&mut [u8])`, safe, returning nothing. It writes
     zero to every byte with `core::ptr::write_volatile`, one byte per
@@ -3774,41 +3756,139 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
   findings and include two consequential edits, all verified.
   The owner accepted this text on 2026-12-05, before any of its code,
   at file SHA-256 `8e1681cf1a28` (point 7).
-- **Proposed amendment, 2026-12-24 (#97): point 2, row 23 and sheet 23,
-  the route sockets' group set, headers and wait on a wake alone.** It
-  waits for the owner (point 7.1).
-  - What changed: the row states the notify socket's groups as one number
-    in place of the pending prerequisite, the prototypes, ABI names and
-    seven headers its check needs, and stays at one `poll` call. Sheet 23
-    names the eight groups, nexthop objects included, and allows the same
-    `poll` call to wait on a wake alone, its route entry holding the
-    descriptor -1. It says when the caller waits that way, that an
-    interrupted dump is no failed snapshot, and which fuzz targets hold
-    the two validators. Point 2's prose follows, and the Context `poll`
-    row gains poll(2)'s words on a negative descriptor. The calls the row
-    names do not change.
-  - Evidence: the Context row (poll(2)); the runs in the monitor's
-    specification ([13.1](../specs/network-generation.md#131-measurements)),
-    which also names the kernels still to be measured; and `check-os`,
-    which holds the row to the code.
-  - Rejected: a second `poll` site for the wake alone, since a descriptor
-    of -1 needs none.
-  - Written ahead of the acceptance: the code of the wait and of the
-    group set is in the same change, so that both are reviewed with their
-    caller. If the owner refuses the amendment, that code goes with it.
-  - Review: a draft of this amendment was reviewed by
-    `gemini:gemini-4-neon-high`, which accepted it with named changes (no
-    blocker, seven major and three minor findings). Each finding and its
-    disposition is in the
-    [review record](../reviews/2026-11-21-m2a-97-netgen.md#round-of-2026-12-24).
-    The text as it stands here has not been reviewed.
-  - **Sweep.** Searched the tracked files for the group set, the pending
-    prerequisite, the nexthop group, the two sheet sentences on the wait,
-    "PR #143", and rows and sheets 23. Changed: the monitor's
-    specification (5.1, point 3; 5.8's opening and point 9; 13, Q5; 13.1),
-    `sites.json`, and the tests and fixtures of `check-os` that used
-    row 23 as their approved-only row. Kept: ADRs 0010 and 0011, this
-    section's entry of 2026-11-22 and the review records, which describe
-    their own dates. Actors: the maintainer's session, contributors and
-    their agents read the row and the sheet here; CI holds the row with
-    `check-os` and `check-abi`; Dependabot does not act on it.
+- **Amendment, 2026-12-25 (#546), point 2, row 23 and sheet 23
+  (`linux-rtnetlink`, Working).** The owner accepted this amendment
+  with ADR 0014 (issue #97).
+  - **Order of work.** A draft of the socket site and driver exists.
+    It was written before the owner's acceptance, contrary to Firm point
+    7.1. The draft is not part of this change. This acceptance grants
+    no exception or retroactive approval. Before the code lands, it
+    must be checked again against the text as accepted, including
+    ADR 0014. Pin the owner's merge and compare the row and its
+    inventory copy on the base and merge candidate as ADR 0011,
+    point 3 requires. Point 6.6 still requires separate class S review.
+  - **What changes.** Replace `pending(netlink_group_set)` with the
+    notify mask `2147747281` and zero for requests. Fix the `socket` and
+    `bind` prototypes, the `bind` groups, fourteen additional ABI names
+    and seven ordered Linux headers. No foreign item or call count
+    changes. The same two-entry `poll` can ignore the route descriptor
+    during a retry pause. A failed pause counts once unless the preceding
+    failure already counted. An interrupted dump invalidates immediately
+    without counting as a failed snapshot.
+  - **Evidence and alternative.** The [monitor specification](../specs/network-generation.md)
+    (5.1, point 3, E95, E96, E100, E101 and E103) explains why a route
+    change can be missed without the nexthop group. The draft runs in
+    [13.1](../specs/network-generation.md#131-measurements) include a
+    successful bind on Linux 4.19 and delivery of nexthop changes on
+    Ubuntu 24.04 x86-64. Revisit if a supported kernel refuses that bind.
+    A socket awaiting replacement can report immediately on every retry
+    (5.8, point 4, step 9). A second `poll` site is unnecessary because
+    poll(2) specifies zero `revents` for the entry with descriptor -1.
+  - **Measurements.** The tests need the socket site. The checked driver
+    may land for measurement. The monitor specification, 5.8, point 8,
+    governs startup. No Firm requirement changes.
+  - **Review rounds.** On 2026-12-24 `gemini:gemini-4-neon-high` reviewed
+    the draft (FAIL, seven major and three minor findings).
+    The proposal uses one `poll`, puts the group values and missing ABI
+    names in the row, separates the fuzz supplement, identifies the
+    affected self-tests below, revises the sheet and sweep, and gives
+    fixture counts and seed requirements in ADR 0014. The minor fixes
+    specify both prototypes, clarify interruptions during a pause and
+    align the specification and its gates. The site's own tests and
+    fuzz seeds belong with its implementation.
+    The later review by the same model of the combined change (FAIL)
+    found premature implementation and activation (blocker, split out
+    here, sequencing disclosed above), inconsistent Q8 timing and an
+    incomplete sweep (major, corrected here), and a stale C4 deferral
+    (minor, already resolved in this base by ADR 0004 C4 and section 13
+    Q4).
+  - **Split proposal.** Reviewed under class S by two families on the
+    strongest row that wrote neither the decision nor this amendment. Round 1 read `661c7d8f`, round 2
+    `1e3a03f0`, round 3 `b6795d90`. [The review
+    record](../reviews/2026-12-25-97-monitor-socket.md) states each
+    finding with its severity.
+    - **Round 1, Gemini, FAIL (0 blockers, 5 major, 3 minor).**
+      1. Fixed. Check the sender before truncation or size.
+      2. Accepted. The start rule in 5.8, point 8 addresses premature use.
+      3. Fixed. All four kernels still need measurements on merged code.
+      4. Fixed. The sweep names five files and the cases they preserve.
+      5. Fixed. The owner note covers costs, tests and outstanding work.
+      6. Partly accepted. Documented local disruption. Another sender after `POLLERR` still fails the receive.
+      7. Fixed. Section 13.1 marks unrecorded deliveries unknown.
+      8. Fixed. Open proposals hold 0012 and 0013. Number 0014 awaits merge.
+    - **Round 1, GLM, FAIL (0 blockers, 2 major, 1 minor).**
+      1. Refuted. E96 gives `RTMGRP_IPV4_RULE` as 0x80 (group 8). 0x200 is `RTMGRP_IPV6_MROUTE`.
+      2. Fixed. The sweep separates fixture changes from future site tests.
+      3. Fixed. The owner note lists test changes and pending reviews.
+    - **Round 2, Gemini, FAIL (0 blockers, 2 major, 3 minor).**
+      1. Fixed. Dropped the driver-wide restriction that conflicted with C4.
+      2. Fixed. The owner note explains each measurement and failure cost.
+      3. Fixed. Dropped the list of shipped programs with the restriction.
+      4. Fixed. Removed the broad rule and its incomplete test cases.
+      5. Fixed. This ADR gives each disposition, ADR 0014 points here, the record gives each finding.
+    - **Round 2, GLM, PASS (0 blockers, 0 major, 1 minor).** Upheld the mask refutation.
+      1. Fixed. Dropped the extra restriction on development use under C4.
+    - **Round 3, Gemini, FAIL (0 blockers, 3 major, 2 minor).**
+      1. Fixed. Point 8 bars every other start, by `spawn` or by the socket itself.
+      2. Fixed. The actors carry the start rule, which CI does not check.
+      3. Fixed. The owner note names the other stops, the lost caches, the idle cost and the unmeasured senders.
+      4. Fixed. The mask refutation cites E96.
+      5. Fixed. The record names the commits, the files and each finding.
+    - **Round 4, whole read and security of `4c9b0396`.** GLM PASS (0
+      blockers, 0 major, 3 minor), Gemini FAIL (0 blockers, 3 major, 4
+      minor). All ten are fixed: the start rule allows the site's own
+      tests and asks for reviewed results, a local sender can stop the
+      monitor until restart, and the rest corrects the record, the note
+      and this section.
+  - **Supersession sweep.** Searched the tracked tree for `0005`,
+    row and sheet 23, `linux-rtnetlink`, the group set and pending
+    clause, `RTNLGRP_NEXTHOP`, the wake and finite wait wording,
+    “PR #143”, Q7, Q8, the old code, merge and implementation deadlines
+    and the hour of churn. Checked the rules across line breaks.
+    - Here the status and Context's Linux `poll` entry change, as do
+      point 2's group and header prose and row 23. Sheet 23 changes its
+      status, Revisit trigger, interface, group and wake obligations,
+      references, caller's retry and counting rules, tests (including
+      link, nexthop, 8,000-change overflow and wake alone) and
+      fuzz classification. Sheet 23 puts sender checks first. ADR 0014
+      distinguishes that order from the order of the fixture bytes.
+    - `docs/specs/network-generation.md` changes 5.1 point 3 and 5.8's
+      opening and point 9 to separate approval from the driver. Sections
+      5.5, 5.8 point 7 and 7 distinguish discarded datagrams from
+      failures with a flag pending. Sections 8 and 12.1 and Q10 cover
+      local senders. Section 5.8 point 8 sets the start rule. Section
+      13.1 separates the preliminary results from the runs still due
+      on all four kernels.
+    - `crates/ironafs-os/sites.json` mirrors Targets, Foreign items and
+      `approved_headers` in row 23 (ADR 0011). All four Linux targets
+      remain `approved`, with no `code`. The [ADR index](README.md) updates
+      0005 and 0008 and adds [0014](0014-route-netlink-validator-fuzz-targets.md).
+      ADR 0008's status and Review refer to the accepted supplement.
+      Its appendix, the registry and the manifest check stay as they are.
+    - The `ironafs-netgen` deadline comments still describe this tree.
+      Its failed-wait rule agrees with sheet 23. ADRs 0010 and 0011
+      still govern. The specs index cites the caller obligations.
+      The 2026-11-22 entry here, the first-half review of #97, earlier
+      reviews and historical fixtures describe their own revisions.
+    - Five `check-os` test and fixture files change under
+      `crates/xtask/src/os/`.
+      - `inventory/fixtures.rs` restores `pending(netlink_group_set)` in
+        both fixture copies. Approval passes. Implementation fails on
+        all four targets even with the seven headers.
+      - `contract/tests.rs` checks that the pending clause still names
+        the group set as a prerequisite.
+      - `inventory/tests.rs` keeps both `none` with no header list and
+        the single staged header. A missing mirror still fails.
+      - `self_test/clauses.rs` supplies the added ABI names and
+        substitutes the fixture's two groups. It refuses the substitution
+        unless the exact bind mask appears once.
+      - `tests/rtnetlink.rs` keeps the conforming source and checks
+        that the pending clause still bars it with matching headers.
+    - **Actors.** The maintainer's session must pin acceptance and
+      verify the later change. Contributors and their agents must use
+      the accepted row and both validators, and start the monitor only
+      in tests until the measurements are in (network generation 5.8,
+      point 8). Reviewers must verify those measurements before any
+      other code starts it. CI checks the inventory and exclusion of
+      approved-only code, not that rule. `check-abi` proves implemented
+      rows only. Dependabot has no role.

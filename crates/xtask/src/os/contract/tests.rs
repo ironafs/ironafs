@@ -6,9 +6,10 @@
 
 use std::path::Path;
 
-use super::super::inventory::tests::{Table, complete_rows, replace_once};
-use super::super::inventory::{AdrRow, adr_row_cells, problems};
+use super::super::inventory::tests::{Table, complete_rows};
+use super::super::inventory::{AdrRow, adr_row_cells, adr_rows, fixtures, problems};
 use super::{Column, Contract};
+use crate::fixture::replace_once;
 
 fn row_cells(id: &str) -> [String; 5] {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -121,6 +122,13 @@ fn on_limits_a_clause_to_its_group() {
 fn pending_names_the_prerequisites_that_refuse_implementation() {
     let target = "x86_64-unknown-linux-gnu";
     assert_eq!(contract("linux-rtnetlink").pending(target), [] as [&str; 0]);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pending = fixtures::pending_route(&root).unwrap();
+    let rows = adr_rows(&pending.adr).unwrap();
+    assert_eq!(
+        Contract::read(&rows[0].columns).unwrap().pending(target),
+        ["netlink_group_set"]
+    );
     assert_eq!(
         contract("windows-pipe-io").pending("x86_64-pc-windows-msvc"),
         ["windows_link_5_4", "pipe_completion_owner"]

@@ -1486,15 +1486,13 @@ fn compile_probe(
 
 /// `text` with its one `from` replaced by `to`.
 pub(super) fn plant(text: &str, from: &str, to: &str, case: &'static str) -> Result<String, Error> {
-    if text.matches(from).count() == 1 {
-        Ok(text.replacen(from, to, 1))
-    } else {
-        Err(Error::self_test(
+    fixture::replace_one(text, from, to).map_err(|_| {
+        Error::self_test(
             CHECK,
             case,
             vec![format!("the text to replace is not there once: {from:?}")],
-        ))
-    }
+        )
+    })
 }
 
 fn first(found: &[Violation]) -> String {
@@ -1560,9 +1558,9 @@ pub(crate) fn apply(texts: &mut BTreeMap<PathBuf, String>, edits: &[Edit]) -> Re
             texts.insert(path, edit.to.to_owned());
             continue;
         }
-        let text = texts
-            .get_mut(&path)
-            .filter(|text| text.matches(edit.from).count() == 1)
+        let planted = texts
+            .get(&path)
+            .and_then(|text| fixture::replace_one(text, edit.from, edit.to).ok())
             .ok_or(Error::self_test(
                 CHECK,
                 edit.file,
@@ -1571,7 +1569,7 @@ pub(crate) fn apply(texts: &mut BTreeMap<PathBuf, String>, edits: &[Edit]) -> Re
                     edit.from
                 )],
             ))?;
-        *text = text.replacen(edit.from, edit.to, 1);
+        texts.insert(path, planted);
     }
     Ok(())
 }
