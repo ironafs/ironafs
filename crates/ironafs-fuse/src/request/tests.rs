@@ -676,7 +676,7 @@ fn errors_reply_as_the_spec_says() {
     assert_eq!(reply(&request(2, &[0; 7]), READY), None);
     assert_eq!(reply(&request(36, &[0; 7]), READY), None);
     assert_eq!(reply(&request(42, &[0; 7]), READY), None);
-    // Every other cause whose request takes a reply.
+    // The error number of every other cause.
     for error in [
         Malformed::BeforeInit,
         Malformed::InitAgain,

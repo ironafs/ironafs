@@ -6,6 +6,7 @@
 use ironafs_vfs::Name;
 
 use super::{FinishError, Session};
+use crate::errno::Errno;
 use crate::init::InitConfig;
 use crate::reply::{DirEntry, EncodeError, InitAnswer, Kind, Listing, ReplyTo, shape};
 use crate::request::{DecodeError, Malformed, Request};
@@ -283,14 +284,36 @@ fn a_new_init_may_follow_a_finished_major_only_reply() {
 fn a_no_reply_request_with_a_pending_id_is_refused() {
     let mut session = ready(40);
     assert!(session.decode(&frame(3, 9, &[0; 16])).is_ok());
-    for (opcode, body) in [(2, 3u64.to_le_bytes()), (36, 5u64.to_le_bytes())] {
-        match session.decode(&frame(opcode, 9, &body)) {
+    let requests: [(u32, &[u8]); 3] = [
+        (2, &3u64.to_le_bytes()),
+        (36, &5u64.to_le_bytes()),
+        (41, &[0; 40]),
+    ];
+    for (opcode, body) in requests {
+        match session.decode(&frame(opcode, 9, body)) {
             Err(DecodeError::Request(error)) => {
                 assert_eq!(error.malformed, Malformed::DuplicateUnique, "{opcode}");
                 assert_eq!(error.into_reply(), None);
             }
             other => panic!("opcode {opcode} not refused: {other:?}"),
         }
+    }
+}
+
+#[test]
+fn a_request_that_is_not_decoded_is_owed_its_refusal() {
+    let mut session = ready(39);
+    // A WRITE, and a number outside the table.
+    for (opcode, unique) in [(16, 9), (4095, 10)] {
+        let bytes = frame(opcode, unique, &[]);
+        let reply = match session.decode(&bytes) {
+            Ok((_, Request::NotDecoded { reply, .. } | Request::Unknown { reply, .. })) => reply,
+            other => panic!("opcode {opcode}: {other:?}"),
+        };
+        assert_eq!(session.pending(), 1, "{opcode}");
+        let bytes = session.finish(reply.error(Errno::EROFS)).unwrap();
+        assert_eq!(bytes[8..16], u64::to_le_bytes(unique), "{opcode}");
+        assert_eq!(session.pending(), 0, "{opcode}");
     }
 }
 

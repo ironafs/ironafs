@@ -461,8 +461,10 @@ In this order; the first failure is the result.
       point 1, and vfs-contract 5.6, point 8, say: FALLOCATE,
       COPY_FILE_RANGE, COPY_FILE_RANGE_64, SETXATTR and REMOVEXATTR. So
       does TMPFILE, for which the contract has no operation.
-    - No field of the body is read: vfs-contract 5.6, point 8, allows this
-      for a change on a read-only mount only, for each request by itself.
+    - No field of the body is read. For a change, vfs-contract 5.6, point 8,
+      allows this on a read-only mount only, for each request by itself. The
+      other opcodes are refused because the codec does not decode them, on
+      any mount, and no value of theirs is used.
     - For the opcodes of section 13, Q1, parts 3 to 5, this answer is for
       now only: the contract offers their operations, so the Linux layer
       does not ship with it.
@@ -932,7 +934,7 @@ size` over `i64::MAX`; a BATCH_FORGET whose count does not match, and one
 whose count is `u32::MAX`; a STATX body one byte short and one long; an
 OPEN or OPENDIR with a bit in its second word at 7.33 (and ignored at
 7.32). In `src/session/tests.rs`: a frame decoded twice, and a refused one
-decoded twice; a FORGET and an INTERRUPT with a pending id; a NOTIFY_REPLY before INIT, and one
+decoded twice; a FORGET, an INTERRUPT and a NOTIFY_REPLY with a pending id; a NOTIFY_REPLY before INIT, and one
 with a `total_extlen` of 1; a second
 INIT while the first is unanswered, and while a refused first INIT is
 owed its error reply; the 4,097th pending request; a reply

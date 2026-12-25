@@ -600,8 +600,8 @@ C13.2, C13.3: Firm].
    request by itself, never the kind for the whole binding. A kind
    reserved whole, or one that the contract does not name, stays
    `NotSupported`: the contract offers no form of it, so the mount is not
-   what refuses it. A rename with flags, or one whose flags the layer did
-   not read, stays `NotSupported` as well, shown as point 9 says; section
+   what refuses it. A rename with flags, or one that carries flags the
+   layer did not read, stays `NotSupported` as well, shown as point 9 says; section
    13, Q10, asks whether it may be `ReadOnly`. Any
    other change is `ReadOnly`. The reason: no value can make the change
    succeed there, and none reaches the core; a malformed request gets this

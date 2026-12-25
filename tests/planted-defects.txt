@@ -173,6 +173,20 @@ change: Self::Forget | Self::BatchForget | Self::Interrupt
 package: ironafs-fuse
 test: session::tests::a_notify_reply_takes_no_reply_and_no_id
 
+guard: a request with a pending id is refused, whatever its opcode
+file: crates/ironafs-fuse/src/session.rs
+anchor: if self.pending.contains(&header.unique) {
+change: if header.opcode != 41 && self.pending.contains(&header.unique) {
+package: ironafs-fuse
+test: session::tests::a_no_reply_request_with_a_pending_id_is_refused
+
+guard: a request that is not decoded reserves its id for the refusal
+file: crates/ironafs-fuse/src/session.rs
+anchor: && opcode::takes_reply(header.opcode)
+change: && opcode::takes_reply(header.opcode) && header.opcode != 16
+package: ironafs-fuse
+test: session::tests::a_request_that_is_not_decoded_is_owed_its_refusal
+
 guard: the decoder gives a well-formed NOTIFY_REPLY no reply token
 file: crates/ironafs-fuse/src/request.rs
 anchor: Opcode::NotifyReply => Request::NotifyReply,
