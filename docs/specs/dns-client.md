@@ -268,7 +268,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
 - **Network generation:** the counter the network-generation source (#97)
   moves on every change of the host's addresses or routes.
 - **View generation:** a counter this client moves whenever the resolver
-  view changes (5.6.2, point 7).
+  view changes (5.6.2, point 7) or a configuration key of 5.6.4 changes
+  (5.6.4, point 7).
 - **Generation pair:** the network generation and the view generation
   together, captured when a lookup starts and each time it starts again
   (5.6.7, point 4).
@@ -890,10 +891,12 @@ specification's proposal.
    `[S13 §6.2.2: CONFIRMED]`. That try's replies are capped at 512 bytes
    over UDP `[S1 §4.2.1: CONFIRMED]`, and a truncated one goes to TCP as
    in point 4. Once a server has needed the fallback, every later try of
-   the same query to that server, in either round, is sent without OPT,
-   so no server gets more than three UDP tries for one query (point 1);
-   RFC 6891 lets a requestor keep that knowledge for a short time
-   `[S13 §6.2.2: CONFIRMED]`. It is not kept beyond the query `[OWN]`.
+   the same query to that server (one path entry, address and port), in
+   either round, is sent without OPT, so one path entry gets at most three
+   UDP tries for one query; point 1's cap of three tries per transport
+   counts all ports of one address. RFC 6891 lets a requestor keep that
+   knowledge for a short time `[S13 §6.2.2: CONFIRMED]`. It is not kept
+   beyond the query `[OWN]`.
 6. **Unmatched replies and forgery.** On UDP, an `Unmatched` reply
    (5.4, point 2) is counted and dropped, and the try keeps waiting (TCP:
    point 9). If a UDP try sees a `CaseMismatch`, or more than 4 other
@@ -923,17 +926,18 @@ specification's proposal.
    connect, write and read) is given the time left of the tightest of its
    try timer, its query deadline and the lookup deadline, never more
    `[OWN]`.
-8. **Each try ends** with exactly one of: a matched reply (decoded as
-   5.4 says); `Timeout`; `Unreachable` (the operating system reports the
-   port or host unreachable on the connected socket, or the TCP connection
-   is refused or reset) `[S4 §7.2: CONFIRMED]`; `NoSourcePort`; on TCP,
-   `Unmatched` (point 9); or a local error. A clock failure ends the
-   whole lookup instead (point 11). Then:
+8. **Each try ends** with exactly one of: a matched, well-formed reply
+   (5.4, point 8); a decode error (5.4; 7, point 1); `Timeout`;
+   `Unreachable` (the operating system reports the port or host
+   unreachable on the connected socket, or the TCP connection is refused
+   or reset) `[S4 §7.2: CONFIRMED]`; `NoSourcePort`; on TCP, `Unmatched`
+   (point 9); or a local error. A clock failure ends the whole lookup
+   instead (point 11). Then:
    - Records, Not offered or a conclusive negative end the query with
      that outcome;
-   - `Inconclusive`, a server failure, `Unusable`, a decode error, or the
-     end of a try without a reply moves to the next server, then the next
-     round `[S1 §4.2.1: CONFIRMED]`;
+   - `Inconclusive`, a server failure, `Unusable`, a decode error, TCP
+     `Unmatched`, or the end of a try without a reply moves to the next
+     server, then the next round `[S1 §4.2.1: CONFIRMED]`;
    - when every try is spent, or the query or lookup deadline passes,
      the query ends with the last failure seen, as `Failed` with its kind; it is
      never a negative `[ADR 0004 C12.3: Working]`.
@@ -1054,9 +1058,10 @@ so. Caches, the hold-down and coalescing are keyed by cell and service
    `[S1 §4.1.3: CONFIRMED]`. Every entry of the three caches keeps its
    expiry and the boot doubt count of the sample the expiry was set from.
    It is expired, and dropped, when a clock sample fails, when a later
-   sample shows a higher boot doubt count, and when a sample is at or past
-   the expiry `[ADR 0004 C37.4, C37.5: Working]`. A failed read and a
-   regression of either monotonic clock move that count
+   sample shows a higher boot doubt count than the stored one, and when a
+   sample is at or past the expiry `[ADR 0004 C37.4, C37.5: Working]`. A
+   failed read and a regression of either monotonic clock move the clock's
+   boot doubt count, not the entry's stored one
    ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 2), so
    the entry stays expired after the clock has recovered.
 2. **Records and rankings expire together.** The lookup's expiry and its
@@ -1599,8 +1604,9 @@ Each: start state, events in order, result.
   - after SRV answered G5 and before the AFSDB query: SRV is asked again,
     and answers G3; Servers, and the negative cache stays empty;
   - after SRV answered G5 and while the AFSDB try is in flight, whose
-    reply G6 then arrives: G6 is discarded, and the rest is as in the run
-    before;
+    reply G6 then arrives: G6 is discarded, no outcome or action comes
+    from G6, and the restart begins before any further step; SRV is asked
+    again and answers G3; Servers, and the negative cache stays empty;
   - after one address query was answered and while another is in flight,
     whose reply then arrives: both answers are discarded, and SRV is asked
     again;
@@ -1636,11 +1642,15 @@ Each: start state, events in order, result.
   file owned by a non-root user, or writable by group or others, or under
   such a directory, is not taken; the same key in OS policy is taken and
   locks the key.
-- **T26.** Four unmatched replies (wrong ID) during one UDP try: the try
-  goes on. A fifth: the query moves to TCP. A `CaseMismatch`: it moves at
-  once. The reply over TCP then has a wrong ID: the connection is closed
-  at once, not after 4 s, the try ends `Unmatched`, the second round's UDP
-  try follows, and the negative cache stays empty.
+- **T26.** View none; one explicit server `192.0.2.60`. Four unmatched
+  replies (wrong ID) during one UDP try: the try goes on. A fifth: the
+  query moves to TCP. A `CaseMismatch`: it moves at once. The reply over
+  TCP then has a wrong ID: the connection is closed at once, not after
+  4 s, the try ends `Unmatched`, the second round's UDP try follows, and
+  the negative cache stays empty. With two servers (`192.0.2.60` and
+  `192.0.2.61`), after the first server's TCP try ends `Unmatched`, the
+  second server's UDP try follows in the same round, before round 2, and
+  the negative cache stays empty.
 - **T27.** OPT query answered with RCODE 1 and no OPT: one more try to the
   same server without OPT, ARCOUNT 0.
 - **T28.** The `Rng` fails: no datagram is sent; Failed (`RandomFailed`).
@@ -1709,9 +1719,10 @@ Each: start state, events in order, result.
   awake clock goes back, the boot clock goes back, and one clock read fails and the next
   succeeds. After each, all three are expired, also at the first valid
   sample, and the next lookup sends queries. Control: with no fault each
-  lasts until its expiry and is gone at it. A lookup in progress over each
-  fault, with an address query in flight and just before publication, ends
-  `Failed` (`ClockFailed`), with nothing cached and no hold-down.
+  lasts until its expiry and is gone at it. For each fault, a lookup in
+  progress is run at two points: with an address query in flight, and
+  after the last reply before publication; each ends `Failed`
+  (`ClockFailed`), with nothing cached and no hold-down.
 - **T41.** A lookup starts 22 s before the end of the boot clock's range,
   so its deadline, at 20 s, does not overflow. Answered at once as in T1
   (with lifetime 60) and as in T2, the caller gets the outcome, no
@@ -1732,7 +1743,8 @@ Each: start state, events in order, result.
 
 - That the location service drops a ranking by the expiry and doubt count
   handed to it (T40, T41) is tested where rankings are: MISSING until its
-  specification is written.
+  specification is written; the acceptance item for ranking expiry stays
+  open until that specification names the case.
 - T16's route answer depends on the network-generation source (#97),
   MISSING until specified there (section 13, Q4).
 - The production driver's tests (real sockets on loopback, a local test
