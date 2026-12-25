@@ -1310,7 +1310,7 @@ The status of each part is listed below.
 
 | Part | Implemented | Remaining |
 |---|---|---|
-| Inventory ratchet | — | Ratchet and its acceptance tests (#72). |
+| Inventory ratchet | [`xtask inventory`](../../crates/xtask/src/inventory.rs) reconciles the checked-in [lists](../../tests/inventory) with a run, or with the union of its shards' reports, for one tier and venue, and checks removals and quarantine marks against the base revision. Its acceptance tests and `--self-test` are in place. | The CI job that runs it on every pull request, and the reconciliation of the entries tagged for other venues (#72). Table rows, corpus entries, simulator cases, seeds, fuzz targets and shard ids, by the issues that build their harnesses. |
 | Mutation testing and planted-defect probe | — | Mutation testing and the planted-defect probe (#73). |
 | Coverage | — | Coverage checks and reports (#74). |
 | Scheduled testing | — | Scheduled workflows (including scheduled fuzzing), freshness check, runner and reporter (#75). #75 also adds the scheduled-run manifest check and its missing-run-line and timeout-budget tests. |

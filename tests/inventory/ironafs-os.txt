@@ -1,0 +1,175 @@
+ironafs-os clock::tests::clock_errors_display_lowercase_with_the_clock_named
+ironafs-os clock::tests::nanos_joins_seconds_and_nanoseconds
+ironafs-os clock::tests::nanos_passes_a_failed_read_on_as_the_clock_s_error
+ironafs-os clock::tests::nanos_refuses_a_nanosecond_field_outside_one_second
+ironafs-os clock::tests::nanos_refuses_a_negative_second_count
+ironafs-os clock::tests::nanos_refuses_a_time_that_overflows_64_bit_nanoseconds
+ironafs-os clock::tests::seed_replay::replay_failed
+ironafs-os clock::tests::seed_replay::replay_invalid_part_negative
+ironafs-os clock::tests::seed_replay::replay_invalid_part_one_second
+ironafs-os clock::tests::seed_replay::replay_invalid_seconds_negative
+ironafs-os clock::tests::seed_replay::replay_overflow_past_limit
+ironafs-os clock::tests::seed_replay::replay_overflow_seconds
+ironafs-os clock::tests::seed_replay::replay_valid_at_limit
+ironafs-os clock::tests::seed_replay::replay_valid_max_part
+ironafs-os dump::harness::elf_core_end_counts_an_extended_numbering_section_header target=x86_64-unknown-linux-gnu
+ironafs-os dump::harness::elf_core_end_is_the_end_of_the_last_segment target=x86_64-unknown-linux-gnu
+ironafs-os dump::harness::elf_core_end_reads_up_to_the_last_program_header_sh_info_names target=x86_64-unknown-linux-gnu
+ironafs-os dump::harness::elf_core_end_refuses_a_section_table_that_starts_inside_the_elf_header target=x86_64-unknown-linux-gnu
+ironafs-os dump::harness::elf_core_end_refuses_bad_entry_sizes_counts_and_tables target=x86_64-unknown-linux-gnu
+ironafs-os dump::harness::elf_core_end_refuses_what_is_not_an_elf_core target=x86_64-unknown-linux-gnu
+ironafs-os dump::tests::disable_with_fails_on_any_read_back_but_zero
+ironafs-os dump::tests::disable_with_reports_a_failed_read_back
+ironafs-os dump::tests::disable_with_reports_a_failed_set_before_the_read_back
+ironafs-os dump::tests::disable_with_succeeds_when_every_step_succeeds_and_the_read_back_is_zero
+ironafs-os dump::tests::disable_with_takes_every_step_after_a_failed_limit_and_reports_the_limit
+ironafs-os dump::tests::dump_errors_name_the_step_and_carry_the_errno
+ironafs-os fdpass::tests::accept_adopts_and_closes_a_pidfd_and_refuses
+ironafs-os fdpass::tests::accept_adopts_and_closes_both_of_two_descriptors
+ironafs-os fdpass::tests::accept_adopts_and_closes_what_a_truncated_message_delivered
+ironafs-os fdpass::tests::accept_adopts_no_integer_of_a_header_that_fails_a_check
+ironafs-os fdpass::tests::accept_adopts_no_integer_of_a_pidfd_header_that_fails_a_check
+ironafs-os fdpass::tests::accept_closes_a_delivered_descriptor_on_a_wrong_data_byte_or_the_end_of_the_stream
+ironafs-os fdpass::tests::accept_closes_a_pidfd_whatever_else_the_receive_reported
+ironafs-os fdpass::tests::accept_hands_out_only_the_valid_case_and_never_leaks_across_the_sweep
+ironafs-os fdpass::tests::accept_hands_out_the_one_descriptor_of_a_valid_message
+ironafs-os fdpass::tests::accept_never_adopts_a_negative_pidfd
+ironafs-os fdpass::tests::accept_never_adopts_a_negative_value_and_closes_the_other_one
+ironafs-os fdpass::tests::accept_with_no_control_data_is_no_descriptor
+ironafs-os fdpass::tests::fd_pass_errors_name_what_failed
+ironafs-os fdpass::tests::seed_replay::replay_control_past_buffer
+ironafs-os fdpass::tests::seed_replay::replay_control_short
+ironafs-os fdpass::tests::seed_replay::replay_empty
+ironafs-os fdpass::tests::seed_replay::replay_end_of_stream
+ironafs-os fdpass::tests::seed_replay::replay_header_past_control
+ironafs-os fdpass::tests::seed_replay::replay_negative_descriptor
+ironafs-os fdpass::tests::seed_replay::replay_one_descriptor
+ironafs-os fdpass::tests::seed_replay::replay_peer_pidfd
+ironafs-os fdpass::tests::seed_replay::replay_picked_rules
+ironafs-os fdpass::tests::seed_replay::replay_picked_rules_sentinel
+ironafs-os fdpass::tests::seed_replay::replay_truncated
+ironafs-os fdpass::tests::seed_replay::replay_two_descriptors
+ironafs-os fdpass::tests::seed_replay::replay_wrong_data
+ironafs-os fdpass::tests::seed_replay::replay_wrong_level
+ironafs-os fdpass::tests::seed_replay::replay_wrong_type
+ironafs-os fdpass::tests::sent_accepts_exactly_the_one_data_byte
+ironafs-os linux_clock::tests::clock_id_reads_the_boot_clock_from_clock_boottime_and_awake_from_clock_monotonic target=x86_64-unknown-linux-gnu
+ironafs-os linux_clock::tests::read_clock_awake_advances_and_never_goes_back target=x86_64-unknown-linux-gnu
+ironafs-os linux_clock::tests::read_clock_boot_advances_and_never_goes_back target=x86_64-unknown-linux-gnu
+ironafs-os linux_dontdump::tests::dont_dump_refuses_a_range_other_than_one_block_before_the_call target=x86_64-unknown-linux-gnu
+ironafs-os linux_dontdump::tests::exclude_with_advises_the_whole_64_kib_aligned_allocation target=x86_64-unknown-linux-gnu
+ironafs-os linux_dontdump::tests::exclude_with_hands_out_no_buffer_when_the_exclusion_fails target=x86_64-unknown-linux-gnu
+ironafs-os linux_dontdump::tests::kernel::child target=x86_64-unknown-linux-gnu
+ironafs-os linux_dontdump::tests::kernel::dump_of_an_unprotected_child_holds_its_control_marker_and_not_its_secret_buffer target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_dontdump::tests::kernel::secret_buffer_new_marks_its_pages_do_not_dump_on_this_kernel target=x86_64-unknown-linux-gnu
+ironafs-os linux_dontdump::tests::secret_buffer_debug_shows_its_size_and_none_of_its_bytes target=x86_64-unknown-linux-gnu
+ironafs-os linux_dontdump::tests::secret_buffer_new_advises_its_whole_block_through_the_call target=x86_64-unknown-linux-gnu
+ironafs-os linux_dontdump::tests::secret_buffer_starts_zeroed_and_clear_zeroes_every_byte target=x86_64-unknown-linux-gnu
+ironafs-os linux_fdpass::tests::a_receive_at_the_end_of_the_stream_is_closed target=x86_64-unknown-linux-gnu
+ironafs-os linux_fdpass::tests::a_sent_descriptor_arrives_as_a_new_descriptor_for_the_same_socket target=x86_64-unknown-linux-gnu
+ironafs-os linux_fdpass::tests::kernel::a_control_message_that_fails_a_check_closes_no_descriptor_of_this_process target=x86_64-unknown-linux-gnu
+ironafs-os linux_fdpass::tests::kernel::a_message_with_no_descriptor_is_refused target=x86_64-unknown-linux-gnu
+ironafs-os linux_fdpass::tests::kernel::a_pidfd_the_kernel_installs_is_closed_and_the_message_refused target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_fdpass::tests::kernel::a_send_to_a_closed_peer_is_an_epipe_error target=x86_64-unknown-linux-gnu
+ironafs-os linux_fdpass::tests::kernel::one_descriptor_arrives_close_on_exec_and_nothing_else_stays_open target=x86_64-unknown-linux-gnu
+ironafs-os linux_fdpass::tests::kernel::the_end_of_the_stream_leaves_nothing_open target=x86_64-unknown-linux-gnu
+ironafs-os linux_fdpass::tests::kernel::three_descriptors_are_truncated_and_what_was_delivered_is_closed target=x86_64-unknown-linux-gnu
+ironafs-os linux_fdpass::tests::kernel::two_descriptors_are_both_closed target=x86_64-unknown-linux-gnu
+ironafs-os linux_fdpass::tests::the_send_raises_no_signal_and_the_receive_sets_close_on_exec target=x86_64-unknown-linux-gnu
+ironafs-os linux_mount::tests::kernel::a_target_with_nul_is_refused_by_the_wrapper target=x86_64-unknown-linux-gnu
+ironafs-os linux_mount::tests::kernel::the_kernel_refuses_invalid_mount_arguments target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_mount::tests::kernel::the_mount_call_returns_eperm_in_a_restricted_container target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_mount::tests::kernel::the_mount_serves_a_getattr_request target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_mount::tests::kernel::the_mount_without_cap_sys_admin_returns_eperm target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_peercred::tests::kernel::child target=x86_64-unknown-linux-gnu
+ironafs-os linux_peercred::tests::kernel::peer_credentials_name_a_peer_under_another_uid target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_peercred::tests::kernel::peer_credentials_of_a_shut_down_stream_are_still_the_connection_s target=x86_64-unknown-linux-gnu
+ironafs-os linux_peercred::tests::kernel::peer_credentials_of_a_socket_pair_name_this_process_s_effective_ids target=x86_64-unknown-linux-gnu
+ironafs-os linux_peercred::tests::kernel::peer_credentials_refuse_a_listener_wrapped_as_a_stream target=x86_64-unknown-linux-gnu
+ironafs-os linux_peercred::tests::kernel::peer_credentials_refuse_a_reconnected_datagram_socket_of_a_pair target=x86_64-unknown-linux-gnu
+ironafs-os linux_peercred::tests::kernel::peer_credentials_refuse_sockets_that_are_not_connected_unix_streams target=x86_64-unknown-linux-gnu
+ironafs-os linux_peercred::tests::peer_credentials_of_a_socket_pair_name_this_process target=x86_64-unknown-linux-gnu
+ironafs-os linux_peercred::tests::the_length_passed_is_struct_ucred_s_size target=x86_64-unknown-linux-gnu
+ironafs-os linux_random::tests::arguments_pass_the_buffer_address_and_length_and_zeros_each_as_a_long target=x86_64-unknown-linux-gnu
+ironafs-os linux_random::tests::classify_counts_a_non_negative_return_as_bytes_filled target=x86_64-unknown-linux-gnu
+ironafs-os linux_random::tests::classify_retries_eintr_and_names_enosys_and_eperm_unavailable target=x86_64-unknown-linux-gnu
+ironafs-os linux_random::tests::fill_random_draws_different_bytes_each_time target=x86_64-unknown-linux-gnu
+ironafs-os linux_random::tests::fill_random_fills_buffers_of_each_size_the_sheet_names target=x86_64-unknown-linux-gnu
+ironafs-os linux_random::tests::getrandom_refuses_a_piece_over_256_bytes_before_the_call target=x86_64-unknown-linux-gnu
+ironafs-os linux_random::tests::getrandom_reports_a_full_piece_of_at_most_256_bytes target=x86_64-unknown-linux-gnu
+ironafs-os linux_random::tests::random_errors_carry_the_real_errno target=x86_64-unknown-linux-gnu
+ironafs-os linux_random::tests::the_length_bound_is_the_fill_loop_s_largest_piece target=x86_64-unknown-linux-gnu
+ironafs-os linux_statvfs::tests::kernel::a_descriptor_that_is_not_a_directory_s_is_refused_and_nothing_stays_open target=x86_64-unknown-linux-gnu
+ironafs-os linux_statvfs::tests::kernel::a_filesystem_that_reserves_blocks_answers_only_the_unprivileged_share target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_statvfs::tests::kernel::a_tmpfs_of_known_size_measures_its_size_empty_and_nothing_full target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_statvfs::tests::kernel::each_descriptor_measures_its_own_filesystem target=x86_64-unknown-linux-gnu
+ironafs-os linux_statvfs::tests::kernel::the_answer_for_proc_is_what_stat_says target=x86_64-unknown-linux-gnu
+ironafs-os linux_statvfs::tests::kernel::the_answer_for_the_root_and_temporary_directories_is_what_stat_says target=x86_64-unknown-linux-gnu
+ironafs-os linux_statvfs::tests::measure_queries_the_descriptor_s_filesystem_through_the_call target=x86_64-unknown-linux-gnu
+ironafs-os linux_udp6::tests::a_socket_is_made_bound_and_returned target=x86_64-unknown-linux-gnu
+ironafs-os linux_udp6::tests::an_address_that_needs_a_zone_is_refused target=x86_64-unknown-linux-gnu
+ironafs-os linux_udp6::tests::kernel::a_port_held_by_another_ipv6_socket_is_in_use_and_nothing_stays_open target=x86_64-unknown-linux-gnu
+ironafs-os linux_udp6::tests::kernel::a_sandbox_that_denies_the_family_is_unsupported target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_udp6::tests::kernel::a_scoped_address_opens_no_descriptor target=x86_64-unknown-linux-gnu
+ironafs-os linux_udp6::tests::kernel::an_ipv4_socket_bound_first_shares_its_port_with_this_one target=x86_64-unknown-linux-gnu
+ironafs-os linux_udp6::tests::kernel::the_namespace_s_bindv6only_is_the_one_this_run_set target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os linux_udp6::tests::kernel::the_socket_is_close_on_exec_and_carries_datagrams target=x86_64-unknown-linux-gnu
+ironafs-os linux_udp6::tests::kernel::the_socket_takes_no_ipv4_traffic target=x86_64-unknown-linux-gnu
+ironafs-os linux_udp6::tests::kernel::this_socket_bound_first_shares_its_port_with_an_ipv4_socket target=x86_64-unknown-linux-gnu
+ironafs-os linux_udp6::tests::the_address_carries_the_family_the_port_in_network_order_and_no_scope target=x86_64-unknown-linux-gnu
+ironafs-os mem_wipe::tests::wipe_touches_only_the_slice_it_is_given
+ironafs-os mem_wipe::tests::wipe_zeroes_every_byte_of_every_length_from_0_to_257
+ironafs-os peer::tests::checked_hands_out_the_values_of_a_read_of_exactly_the_structure_s_size
+ironafs-os peer::tests::checked_passes_a_failed_call_on_with_its_errno_whatever_the_length
+ironafs-os peer::tests::checked_refuses_a_short_and_an_over_long_length
+ironafs-os peer::tests::checked_refuses_the_ids_a_socket_with_no_peer_credentials_reports
+ironafs-os peer::tests::peer_errors_name_what_failed
+ironafs-os peer::tests::seed_replay::replay_not_stream_datagram
+ironafs-os peer::tests::seed_replay::replay_not_stream_seqpacket
+ironafs-os peer::tests::seed_replay::replay_type_failed
+ironafs-os peer::tests::seed_replay::replay_type_failed_first
+ironafs-os peer::tests::seed_replay::replay_type_length_long_first
+ironafs-os peer::tests::seed_replay::replay_type_length_short
+ironafs-os peer::tests::seed_replay::replay_ucred_failed
+ironafs-os peer::tests::seed_replay::replay_ucred_length_long
+ironafs-os peer::tests::seed_replay::replay_ucred_length_short
+ironafs-os peer::tests::seed_replay::replay_ucred_no_gid
+ironafs-os peer::tests::seed_replay::replay_ucred_no_uid
+ironafs-os peer::tests::seed_replay::replay_valid
+ironafs-os peer::tests::stream_checked_accepts_a_read_of_an_int_s_size_naming_a_stream
+ironafs-os peer::tests::stream_checked_compares_with_the_type_it_is_given
+ironafs-os peer::tests::stream_checked_passes_a_failed_call_on_with_its_errno_whatever_it_wrote
+ironafs-os peer::tests::stream_checked_refuses_a_short_and_an_over_long_length_whatever_the_type
+ironafs-os peer::tests::stream_checked_refuses_every_type_but_a_stream_with_the_type_read
+ironafs-os random::tests::fill_with_asks_at_most_256_bytes_per_call_until_the_buffer_is_full
+ironafs-os random::tests::fill_with_continues_after_a_short_count_from_where_it_stopped
+ironafs-os random::tests::fill_with_makes_no_call_for_an_empty_buffer
+ironafs-os random::tests::fill_with_refuses_a_call_that_returns_more_than_was_asked
+ironafs-os random::tests::fill_with_refuses_a_call_that_returns_no_bytes
+ironafs-os random::tests::fill_with_reports_an_absent_or_filtered_source_with_its_errno
+ironafs-os random::tests::fill_with_reports_any_other_failure_without_retrying
+ironafs-os random::tests::fill_with_retries_an_interrupted_call
+ironafs-os random::tests::random_errors_display_lowercase_and_name_the_errno
+ironafs-os retry::tests::retried_repeats_an_interrupted_call_and_stops_at_any_other_result
+ironafs-os space::tests::available_multiplies_the_free_blocks_by_the_fragment_size
+ironafs-os space::tests::available_refuses_a_product_that_does_not_fit_64_bits
+ironafs-os space::tests::seed_replay::replay_fits_at_limit
+ironafs-os space::tests::seed_replay::replay_fits_typical
+ironafs-os space::tests::seed_replay::replay_overflow_largest
+ironafs-os space::tests::seed_replay::replay_overflow_past_limit
+ironafs-os space::tests::seed_replay::replay_zero_fragment
+ironafs-os tests::check_twice_checks_the_original_slice_twice_and_returns_the_first_result
+ironafs-os tests::check_twice_panics_when_the_results_differ
+ironafs-os udp6::tests::bind_errors_tell_an_address_in_use_apart
+ironafs-os udp6::tests::needs_zone_names_link_local_unicast_and_link_scoped_multicast
+ironafs-os udp6::tests::socket_errors_tell_a_missing_family_apart
+ironafs-os unix_nodump::tests::kernel::a_private_directory_is_new_entered_by_its_owner_alone_and_removed_on_drop target=x86_64-unknown-linux-gnu
+ironafs-os unix_nodump::tests::kernel::a_set_id_exec_resets_the_attribute_to_suid_dumpable_and_disable_dumps_restores_it target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os unix_nodump::tests::kernel::a_trusted_parent_is_a_root_owned_directory_only_root_may_change target=x86_64-unknown-linux-gnu
+ironafs-os unix_nodump::tests::kernel::an_exec_as_another_user_resets_the_attribute_and_disable_dumps_restores_it target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os unix_nodump::tests::kernel::an_exec_resets_the_attribute_to_dumpable_and_disable_dumps_restores_it target=x86_64-unknown-linux-gnu
+ironafs-os unix_nodump::tests::kernel::child target=x86_64-unknown-linux-gnu
+ironafs-os unix_nodump::tests::kernel::disable_dumps_leaves_no_image_where_an_unprotected_child_leaves_its_marker target=x86_64-unknown-linux-gnu venue=linux-guest
+ironafs-os unix_nodump::tests::kernel::disable_dumps_reads_back_not_dumpable_and_zeroes_both_core_limits target=x86_64-unknown-linux-gnu
+ironafs-os unix_nodump::tests::kernel::only_the_test_id_throughout_may_be_the_set_id_helper target=x86_64-unknown-linux-gnu
+ironafs-os unix_nodump::tests::kernel::the_account_and_status_readers_find_an_id_in_each_field_they_read target=x86_64-unknown-linux-gnu

@@ -1,0 +1,9 @@
+ironafs-cache disk::tests::disk_error_messages_are_distinct
+ironafs-cache disk::tests::disk_error_messages_are_fixed
+ironafs-cache disk::tests::disk_error_messages_are_lowercase_without_a_trailing_period
+ironafs-cache disk::tests::disk_op_names_are_distinct
+ironafs-cache store_path::tests::store_dir_keeps_its_components_in_order
+ironafs-cache store_path::tests::store_dir_leaves_room_for_the_name_of_a_path
+ironafs-cache store_path::tests::store_dir_refuses_a_bad_component
+ironafs-cache store_path::tests::store_name_accepts_the_restricted_set
+ironafs-cache store_path::tests::store_name_refuses_each_bad_name
