@@ -1734,7 +1734,10 @@ encoding is the simulator's specification's.
    - `NotFound`, `IsLink` or `IsDir` from `replace_root`: the record's
      binding is as it was, and the temporary may be left.
    - `Io` with `Rename`, `Remove`, `CreateDir` or `RemoveDir`: whether it
-     was applied is uncertain; if applied, its durability is as for a success.
+     was applied is uncertain. If it was, a change of a `Disk` call is
+     unsynced, as after a success. So is that of `replace_root` or
+     `remove_root`: the root's sync did not run. That of `make_clean` is of
+     uncertain durability: the result of its sync is not returned.
    - `Io { op: SyncDir }` from a call of the `RootWriter`: its change was
      applied. The durability of every namespace change in the root not
      covered by an earlier successful sync is uncertain. A change an
@@ -2861,8 +2864,9 @@ Mutations listed with a case are each run and must be caught.
      followed by the caller's cleanup, for `create` and `replace_root`,
      whose record stays as it was; an injected failure of each step of
      `replace_root`, `remove_root` and `make_clean`: that step's error,
-     and no step after it. An uncertain failure stays `Io` when the entry
-     is a link or a directory afterwards;
+     and no step after it, except `make_clean`'s sync of the root after an
+     uncertain failure of the creation. An uncertain failure stays `Io`
+     when the entry is a link or a directory afterwards;
    - a symbolic link planted at each component of a path, refused with
      `IsLink` at lookup and at every mutation: `create`, `create_dir`,
      `rename`, `remove`, `remove_dir` and `list`, `clean` itself among the
