@@ -1,0 +1,162 @@
+<!-- SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com> -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# The calls a file service makes to a client, from the recordings (#66)
+
+Draft record. Class S. Part of
+[#66](https://github.com/ironafs/ironafs/issues/66). It uses the evidence
+of [#51](https://github.com/ironafs/ironafs/issues/51) and of
+[#462](https://github.com/ironafs/ironafs/issues/462), and follows the gate
+by claim of `callbacks.md`, section 13, Q1, whose "place kept" in 12.1 it
+fills.
+
+`callbacks.md` holds every received call back from merged code until rows 2
+and 4 to 11 of its Q1 are open, and said that whether a file service sent
+213 or 214 was MISSING. The lab's recordings hold 42 calls that a file
+service started: 26 to the stock client in two campaigns, 16 to the lab
+prototype in five sessions. This change reads them and writes what they
+show into `callbacks.md`: 12.1 (CB3 to CB7), the labels of 5.1 and 5.5, and
+five rows of Q1. Only specification text changes. No rule, cap or decision
+changes, and no code or fixture is added.
+
+**Nothing here is reviewed.** Seats, findings, fix rounds, the security
+seat and the whole-change read are open. The author is
+`claude-code:claude-mythos-5-2`, so every seat must come from another
+family. This change sits on the gate change for `callbacks.md` and
+`wire-time.md`, whose review still runs; row ids are kept as they were.
+
+## How the recordings were read
+
+- A program read the raw recordings: Python's standard library, no
+  protocol analyser. It printed reduced tables: for every call its time,
+  who started it, the epoch and connection words, the call number, the
+  first request word and the lengths; the header fields of each packet of
+  the calls a file service started; the words of their requests and
+  answers; and, for each such call, the client's call that came last
+  before it and whether that call's reply came after the client's answer.
+- The model that wrote the program read those tables and the lab's own
+  logs and records. No model read a recording.
+- The maintainer allowed models to read this lab's recordings on
+  2026-12-08 and again on 2026-12-24. ADR 0001 and the specifications'
+  README, rule 4, still state the stricter rule; the route used keeps raw
+  captures out of every model prompt.
+- No source, header, file name or identifier of another AFS or Rx
+  implementation was used, and no web source. A word that no input varied
+  is named by position and labelled MISSING.
+
+## What was observed
+
+| Id | Observation | Cases |
+|---|---|---|
+| CB3 | Every call a file service started began with 65538, 213 or 214: service word 1, class byte 0, from port 7000 to the client's port 7001, three packets each | 42: 25, 16 and 1 |
+| CB4 | 65538 is the number alone. The stock client answers 440 bytes: a word 1, its UUID zero-extended, one address in the first of 32 places, a mask and 1500 likewise, and two last words 1, 1 | 25 requests; 17 stock answers over 4 client lifetimes |
+| CB5 | 213 carries the sending server's UUID, sign-extended, and is answered with no bytes | 16; the UUID checked against the VL service's entries in 11 |
+| CB6 | 214 carried the client's own UUID, sign-extended, 1,161 s after the client's last call to that server; the stock client answered with no bytes | 1 |
+| CB7 | A first call ever: 65538 then 213. A first call after a client restart: 65538 on the old connection, then 65538 and 213 on a new one. A first call on a further connection: 65538 alone. Any other call: nothing. The client's waiting call was answered after its answers | 12, 4, 5; 41 of 41 in that order |
+| 12.1, point 6 | The promise record in status replies: 1, a number of seconds that falls with time, 2 | 274 copies |
+
+Not recorded at all: a break (204, 65543), 205, 206, 211, 212, a restart
+of a file server, an ABORT, a client that refuses or stays silent.
+
+## Rows of Q1
+
+| Row | Before | After | Why, and what keeps it there |
+|---|---|---|---|
+| 2 | narrowed: the number not read | open | Its "settled by" asked for the first word of the calls made to the stock client, read from raw bytes with provenance: CB3 |
+| 4 | waits | open | Its "settled by" asked for the stock client's recorded request and answer: CB4. That the call changes no callback state stays IronAFS's decision |
+| 5 | waits | narrowed | The recorded answer's layout is stated. Nothing varied its first word or its last two, and the client's UUID is checked only against the server's later use of it, so no answer is built or sent |
+| 7 | waits | narrowed | 213 and its empty answer, with two client restarts. 205 and 211 never came; a server restart was not recorded (TC1) |
+| 10 | waits | waits | 214 came once and the stock answer is recorded; that is half of TC4. 206 and 212 never came |
+| 12 | waits | waits | The three words are recorded as values only |
+| 6, 8, 9, 11, 13 | waits | waits | No evidence here |
+
+Rows 1 and 3 are untouched. **No merged code receives a call yet:** that
+still needs rows 5, 6 and 8 to 11.
+
+## Contradictions
+
+None with a rule of `callbacks.md` or with an ADR. Three points for the
+reviewer, none a contradiction:
+
+1. **A reset arrives inside the client's first call to each server.** In 16
+   of 16 first contacts the file service sent 213 after the client's first
+   request and before its reply. Under 5.6, point 9, row R1 every key of
+   that server then advances, so the reply to that first call, sent before
+   the advance, fails its fence once. The rules already say so; it costs one
+   repeat of the first call to every server, and of the first after each
+   restart.
+2. **The stock client answers 214** when it names the client's own UUID.
+   The specification keeps 214 pending and refused until TC4; the rule
+   stands.
+3. **The stock answer to 65538 names one address and ends in 1, 1.**
+   IronAFS's own choice is an empty list and one word of 0 (5.5, points 3
+   and 4). No recording shows a server meeting that answer (Q5, TC3).
+
+Known before: `rx.md` 5.10, point 7 limits a reply to an unverified source
+to twice the bytes received; this request is 4 bytes after its header and
+the stock answer 440.
+
+## Provenance
+
+From the lab's own records: its root's package manifest of 2026-12-06
+(Debian's OpenAFS 1.8.16.1-1 packages, Linux 7.1.8-1, tcpdump 4.99.6-2 with
+libpcap 1.10.6-2), the two signed campaign records, and each run's logs.
+
+- **Server release.** In all five prototype sessions the log of every file
+  server read from prints the package line `openafs-fileserver 1.8.16.1-1`.
+  12.1 said that line had not been read; it is there. The two stock
+  campaigns' logs print no version line: MISSING from those runs, and
+  resting on the manifest and the signed records.
+- **Client system.** Every run's logs open with the kernel string of the
+  manifest's package. The stock client's own version line is printed
+  nowhere: it rests on the manifest.
+- **Capture tool.** Its version line is printed in no log: it rests on the
+  manifest. Each window's capture message file gives the link type and the
+  snapshot length.
+
+## What would open the rest
+
+| Experiment | Opens | Lab session | Test cell (#47) |
+|---|---|---|---|
+| A second client changes a file the stock client holds; then several; then a release of a read-only volume it reads | rows 8, 12 and 13 in part | Possible, with a change to the lab's scripts: the database server's own client exists but is stopped, and its token destroyed, before the first window; it would have to run and write inside a sealed window | Yes: two clients are its normal state |
+| The stock client idle past 1,161 s for each server, then one call | row 10, the trigger of 214 | Yes: one window of 20 minutes or more | Yes |
+| A restart of a file server under a mounted stock client, then one call | row 7 (TC1) | Yes: the lab already freezes and releases that service | Yes |
+| The prototype answers 65538 with no address and one word of 0 | rows 5 and 6 (Q5, TC3) | Yes | Yes |
+| The prototype refuses 214, and in another run answers nothing | rows 10 and 11; what a spike may expect | Yes, after the idle wait | Yes (TC4, TC1) |
+| A stock client with two addresses | row 5: the first word and the list | No: the client has one link by the lab's isolation proof | Yes |
+| A crafted call of an unassigned number to a file server | row 11 | As #236 plans | — |
+
+## Limits
+
+- One lab, one server release, the null class, IPv4, an anonymous caller,
+  a client with one address.
+- The order in CB7 is an order. No recording holds a client that did not
+  answer.
+- 214 rests on one call.
+- No reduced fixture is proposed for these calls yet; Q1's condition 2
+  lets nothing merge without one.
+- `rx.md`, `wire-time.md` and `vl-fs-read.md` are not changed. The promise
+  record's reading is left to `wire-time.md`.
+
+## What the author is least sure of
+
+1. **Opening row 4.** The row's claims include a role, "asks for the
+   client's identity". The answer's content and the server's later use of
+   the UUID bear it; a reviewer may hold that a role is never observed.
+2. **Narrowing row 5 with a refusal that sends nothing.** The open part is
+   a layout nobody may send. It may be cleaner to leave the row waiting
+   and keep the table as evidence.
+3. **Counting the prototype's sessions.** They add 16 calls a server
+   sent, from fresh machines, and nothing about any answer.
+4. **Provenance that rests on a manifest.** The stock campaigns' release
+   and every run's capture tool are stated by the lab root's manifest and
+   not by the runs. Row 2 and row 4 were opened on it.
+
+## Checks
+
+`reuse lint` and `git diff --check` were run by the author. The full local
+check is the controller's.
+
+## Seats
+
+None yet.
