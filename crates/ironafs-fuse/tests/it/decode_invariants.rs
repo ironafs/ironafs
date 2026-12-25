@@ -4,11 +4,11 @@
 //! Per-input invariants for the FUSE codec tests and fuzz target
 //! (fuse-codec.md 10.4).
 
-use ironafs_fuse::Errno;
 use ironafs_fuse::errno::for_read_only_mount;
 use ironafs_fuse::init::InitConfig;
 use ironafs_fuse::request::{DecodeError, Header, Read, Request};
 use ironafs_fuse::session::Session;
+use ironafs_fuse::{Errno, NotDecodedOpcode};
 
 /// The size of the input header (fuse-codec.md 5.1, point 2).
 const HEADER_SIZE: usize = 40;
@@ -174,7 +174,7 @@ fn assert_same_decode_rejects_different_forget_nlookup() {
 ///
 /// Panics if a value differs from the wire bytes, or if a request that is
 /// not decoded is answered with another error than `EROFS` or
-/// `EOPNOTSUPP`.
+/// `EOPNOTSUPP`, or a RENAME2 with another than `EINVAL`.
 #[track_caller]
 pub(super) fn assert_wire_values(input: &[u8], request: &Request<'_>) {
     match request {
@@ -183,10 +183,11 @@ pub(super) fn assert_wire_values(input: &[u8], request: &Request<'_>) {
         Request::NotDecoded { opcode, .. } => {
             assert_eq!(wire_u32(input, 4), Some(*opcode as u32));
             let errno = for_read_only_mount(*opcode);
-            assert!(
-                matches!(errno, Errno::EROFS | Errno::EOPNOTSUPP),
-                "{opcode:?} is answered {errno:?}"
-            );
+            let allowed = match opcode {
+                NotDecodedOpcode::Rename2 => errno == Errno::EINVAL,
+                _ => matches!(errno, Errno::EROFS | Errno::EOPNOTSUPP),
+            };
+            assert!(allowed, "{opcode:?} is answered {errno:?}");
         }
         _ => {}
     }

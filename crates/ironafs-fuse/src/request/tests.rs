@@ -10,6 +10,7 @@ use super::{
     DecodeError, Forget, FrameError, Header, Malformed, Open, Phase, Read, Release, Request, decode,
 };
 use crate::init::{INIT_EXT, InitFlags, InitRequest, NO_EXPORT_SUPPORT};
+use crate::opcode::NOT_DECODED;
 use crate::reply::{InitReply, ReplyTo};
 use crate::{Errno, NotDecodedOpcode, errno};
 
@@ -384,18 +385,6 @@ fn init_at_7_23_and_7_46() {
     );
 }
 
-/// The opcodes fuse-codec.md 5.4, point 12, refuses with `EROFS` (30) and
-/// with `EOPNOTSUPP` (95), by E70's numbers.
-const NOT_DECODED: [(i32, &[u32]); 2] = [
-    (30, &[4, 6, 8, 9, 10, 11, 12, 13, 16, 35, 45]),
-    (
-        95,
-        &[
-            20, 21, 22, 23, 24, 30, 31, 32, 33, 37, 39, 40, 43, 44, 46, 47, 48, 49, 50, 51, 53,
-        ],
-    ),
-];
-
 #[test]
 fn each_opcode_not_decoded_is_answered_by_its_cause() {
     for (number, opcodes) in NOT_DECODED {
@@ -423,16 +412,30 @@ fn each_opcode_not_decoded_is_answered_by_its_cause() {
 
 #[test]
 fn an_opcode_is_decoded_or_listed_as_not_decoded() {
-    // Every number that fits the protocol's table, and far past its end.
+    // The opcodes whose bodies are decoded,
+    // by E70's numbers. None of them takes this body, and INIT comes twice.
+    let decoded = [
+        1, 2, 3, 5, 14, 15, 17, 18, 25, 26, 27, 28, 29, 34, 36, 38, 42, 52,
+    ];
+    let mut refused = Vec::new();
     let mut found = Vec::new();
+    // Every number that fits the protocol's table, and far past its end.
     for number in 0..=u32::from(u16::MAX) {
-        if let Ok((_, Request::NotDecoded { opcode, .. })) =
-            decode(&request(number, &[1, 2, 3]), READY, 0)
-        {
-            assert_eq!(opcode as u32, number);
-            found.push(opcode);
+        match decode(&request(number, &[1, 2, 3]), READY, 0) {
+            Ok((_, Request::NotDecoded { opcode, .. })) => {
+                assert_eq!(opcode as u32, number);
+                found.push(opcode);
+            }
+            Ok((_, Request::NotifyReply)) => assert_eq!(number, 41),
+            Ok((_, Request::Unknown { opcode, .. })) => {
+                assert_eq!(opcode, number);
+                assert!(matches!(number, 0 | 7 | 19 | 54..), "{number}");
+            }
+            Err(DecodeError::Request(_)) => refused.push(number),
+            other => panic!("opcode {number}: {other:?}"),
         }
     }
+    assert_eq!(refused, decoded);
     assert_eq!(found, NotDecodedOpcode::ALL);
     let mut expected = NOT_DECODED.map(|(_, opcodes)| opcodes).concat();
     expected.sort_unstable();

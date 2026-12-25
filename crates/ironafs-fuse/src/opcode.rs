@@ -7,6 +7,8 @@
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::NOT_DECODED;
 
 /// Whether a request with this opcode number is given a reply token:
 /// every request except FORGET, `BATCH_FORGET`, INTERRUPT and

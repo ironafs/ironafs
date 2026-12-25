@@ -161,6 +161,10 @@ pub const fn for_rename_with_flags(error: VfsError) -> Errno {
 /// contract offers is refused because the mount is read-only, and anything
 /// else, a reserved change included, is not supported.
 ///
+/// A RENAME2 is answered as a rename with flags, since its flags are not
+/// read, by [`for_rename_with_flags`]: the read-only mount makes no
+/// exception for one (vfs-contract section 13, Q10).
+///
 /// The match has no wildcard arm, so an opcode added to the type does not
 /// compile until it is placed. A decoded opcode cannot be asked for.
 #[must_use]
@@ -173,10 +177,10 @@ pub const fn for_read_only_mount(opcode: NotDecodedOpcode) -> Errno {
         | NotDecodedOpcode::Unlink
         | NotDecodedOpcode::Rmdir
         | NotDecodedOpcode::Rename
-        | NotDecodedOpcode::Rename2
         | NotDecodedOpcode::Link
         | NotDecodedOpcode::Write
         | NotDecodedOpcode::Create => VfsError::ReadOnly,
+        NotDecodedOpcode::Rename2 => return for_rename_with_flags(VfsError::NotSupported),
         NotDecodedOpcode::Fsync
         | NotDecodedOpcode::Setxattr
         | NotDecodedOpcode::Getxattr
