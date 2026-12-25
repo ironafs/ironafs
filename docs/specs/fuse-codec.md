@@ -114,7 +114,7 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
    and the reply; decoding of the requests a read-only mount needs
    (LOOKUP, FORGET, BATCH_FORGET, GETATTR, STATX, READLINK, OPEN, OPENDIR,
    READ, READDIR, RELEASE, RELEASEDIR, FLUSH, STATFS, ACCESS, INTERRUPT,
-   DESTROY); the replies to them, each reachable only
+   DESTROY); the replies to those that take one, each reachable only
    through its request's reply token; the mapping of the contract's errors
    to Linux error numbers; and the error a read-only mount answers each
    opcode of 5.4, point 12.
@@ -132,9 +132,10 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
 ## 3. The design in short
 
 1. One read of `/dev/fuse` holds one request. A session, the
-   connection's state, decodes it and later writes its one reply. The decoder checks the
-   header's length against the bytes read, then the body against the
-   opcode's layout at the negotiated minor, and returns a typed request
+   connection's state, decodes it and later writes its one reply, if it
+   takes one. The decoder checks the header's length against the bytes
+   read. If it decodes the opcode, it then checks the body against the
+   opcode's layout at the negotiated minor. It returns a typed request
    that borrows nothing it has not checked.
 2. Before INIT is answered only INIT is accepted. INIT negotiates the
    minor as the smaller of the kernel's and 46, refusing anything below
@@ -889,8 +890,8 @@ one reply of each kind in 5.1, point 5, STATX's with and without a birth
 time.
 
 `src/session/tests.rs` also holds bytes of the run in 12.1: a
-NOTIFY_REPLY (FM12), and READDIRs with the records, the empty reply and the
-`EINVAL` that the kernel accepted (FM3, FM5 and FM6). They check bytes, not
+NOTIFY_REPLY (FM12), and READDIRs with what the kernel accepted: the records
+(FM6), the empty reply (FM3) and the `EINVAL` (FM5). They check bytes, not
 a kernel: the test supplies each request, one of them with a made-up size of
 279 bytes, and names the `EINVAL` itself. That the layer picks that error is
 to be tested with the layer.

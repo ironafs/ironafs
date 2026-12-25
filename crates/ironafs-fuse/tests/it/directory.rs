@@ -11,10 +11,7 @@ use ironafs_test_support::{Property, Source};
 use ironafs_vfs::Name;
 
 use super::decode::{frame, readdir_body};
-use super::decode_invariants::settle;
-
-/// The most bytes a READDIR may ask for (fuse-codec.md 5.2).
-const SIZE_CAP: usize = 1_048_576;
+use super::decode_invariants::{SIZE_CAP, settle};
 
 #[derive(Debug)]
 struct Entry {
@@ -81,7 +78,7 @@ impl Answer {
             1 => whole.saturating_sub(1),
             2 => whole + 1,
             3 => source.usize_in(0..=4096),
-            _ => source.usize_in(0..=SIZE_CAP),
+            _ => source.usize_in(0..=usize::try_from(SIZE_CAP).unwrap()),
         };
         let listing = *source.pick(&[Listing::Ended, Listing::Continues]);
         let answer = Self {

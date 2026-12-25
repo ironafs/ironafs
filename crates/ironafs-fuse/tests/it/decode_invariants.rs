@@ -14,6 +14,8 @@ use ironafs_fuse::{Errno, NotDecodedOpcode};
 const HEADER_SIZE: usize = 40;
 /// The fuzz input budget (fuse-codec.md 10.4).
 const INPUT_CAP: usize = 4096;
+/// The most bytes a READDIR may ask for (fuse-codec.md 5.2).
+pub(super) const SIZE_CAP: u32 = 1_048_576;
 
 type Decoded<'a> = Result<(Header, Request<'a>), DecodeError>;
 
@@ -205,7 +207,7 @@ pub(super) fn readdir_refusal(body: &[u8]) -> Option<Malformed> {
     if !matches!(wire_u32(body, 20), Some(0 | 2)) {
         return Some(Malformed::UnknownFlags);
     }
-    if wire_u32(body, 16) > Some(1_048_576) {
+    if wire_u32(body, 16) > Some(SIZE_CAP) {
         return Some(Malformed::OutOfRange);
     }
     None

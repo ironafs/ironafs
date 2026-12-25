@@ -676,6 +676,22 @@ fn errors_reply_as_the_spec_says() {
     assert_eq!(reply(&request(2, &[0; 7]), READY), None);
     assert_eq!(reply(&request(36, &[0; 7]), READY), None);
     assert_eq!(reply(&request(42, &[0; 7]), READY), None);
+    // Every other cause whose request takes a reply.
+    for error in [
+        Malformed::BeforeInit,
+        Malformed::InitAgain,
+        Malformed::Extensions,
+        Malformed::InitBody,
+        Malformed::InitFlags,
+        Malformed::NameUnterminated,
+        Malformed::UnknownFlags,
+        Malformed::DuplicateUnique,
+        Malformed::InitPending,
+        Malformed::Overloaded,
+    ] {
+        assert_eq!(error.errno(), Errno::EIO, "{error:?}");
+    }
+    assert_eq!(Malformed::AboveMinor.errno(), Errno::EOPNOTSUPP);
 }
 
 #[test]

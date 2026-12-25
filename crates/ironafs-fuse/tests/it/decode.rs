@@ -9,7 +9,7 @@ use ironafs_fuse::request::{DecodeError, Header, Malformed, Request};
 use ironafs_fuse::session::Session;
 use ironafs_test_support::{Property, Source};
 
-use super::decode_invariants::{assert_wire_values, readdir_refusal, settle};
+use super::decode_invariants::{SIZE_CAP, assert_wire_values, readdir_refusal, settle};
 
 #[test]
 fn decode_never_panics_on_any_bytes() {
@@ -93,9 +93,9 @@ pub(super) fn readdir_body(
 /// A READDIR body around the size cap, with known or unknown `read_flags`.
 fn any_readdir_body(source: &mut Source) -> Vec<u8> {
     let size = if source.bool() {
-        u32::try_from(source.u64_in(0..=1_048_576)).unwrap()
+        u32::try_from(source.u64_in(0..=u64::from(SIZE_CAP))).unwrap()
     } else {
-        u32::try_from(source.u64_in(1_048_575..=1_048_578)).unwrap()
+        u32::try_from(source.u64_in(u64::from(SIZE_CAP - 1)..=u64::from(SIZE_CAP + 2))).unwrap()
     };
     let read_flags = *source.pick(&[0, 2, 1]);
     readdir_body(
