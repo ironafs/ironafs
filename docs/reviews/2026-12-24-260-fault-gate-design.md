@@ -32,10 +32,12 @@ of the first text remains, and wrote the later fixes and this record.
 | 8 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/3/0 |
 | 9, after fix round 8 | `5246c1b710cf1e3b46225cc5ecb30b260602b840` | The first seat, in a new session | FAIL 0/0/2 (uncalibrated on IronAFS) |
 | 9 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/2/1 |
+| 10, after fix round 9 | `a6ab4d094fb64d0dd9900235186f027800494285` | The first seat, in a new session | PASS 0/0/0 (uncalibrated on IronAFS) |
+| 10 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 1/0/1; I1 to I3 fixed |
 
 The pin is calibrated for the design review of a class S change
 ([workflow](../workflow.md) §2, "Model routing"), and not for the
-verification of fixes, rounds 2 to 9. The seat read the repository and ran
+verification of fixes, rounds 2 to 10. The seat read the repository and ran
 no build. Its lane reports no quota headroom.
 
 ## Round 1
@@ -192,6 +194,16 @@ The second family also says what the code must mind: the order of the
 passes, directory entries and links, and dependency names equal to their
 package's. The draft of #260 has one sentence on it.
 
+## Round 10
+
+Two seats read the same revision, and neither ran a build. The first passed
+it. The second gave I1 to I3 as fixed and had two findings.
+
+| Id | Severity | Seat | Origin | Kind | Finding | Disposition |
+|---|---|---|---|---|---|---|
+| J1 | Blocker | Second | Fix round 9 | Other | Fix round 9 is past the permission that this record cited | Answered: the owner had approved round 9 before the verdict came, in words that the reviewed revision did not hold. They are below. The seat has not read them |
+| J2 | Minor | Second | Pre-existing | Consistency between parts | Section 9 and the limits in the draft of #260 give class S review the gate's files only, while 5.5 also gives it fault code with no feature predicate anywhere in the package | Fixed in wording: both refer to 5.5 and the whole package. No seat has read this wording |
+
 ## Evidence of the fix rounds
 
 EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain,
@@ -220,7 +232,7 @@ gives the commands and results.
 - **Fix round 8** (`5246c1b710cf1e3b46225cc5ecb30b260602b840`): nothing was run. That a
   reading by path is possible was checked by reading `files` and
   `read_with_source` in `rust_source.rs`.
-- **Fix round 9** (the commit that adds this line): nothing was run. That
+- **Fix round 9** (`a6ab4d094fb64d0dd9900235186f027800494285`): nothing was run. That
   the check for `include` looks for the name was checked by reading `check`
   in `seams.rs`.
 
@@ -230,34 +242,33 @@ MISSING: what Cargo's messages show when a compiler flag sets the predicate
 5.2, which need code, and any run on
 Linux or Windows.
 
-## Convergence note, after round 9
+## Convergence note, after round 10
 
-- **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3, 2, 1, 0.
-  The second family: 5, 4, 3, 3, 2. Open confirmed findings of correctness
-  or contract at the end of round 9: two, both fixed in fix round 9 and not
-  yet verified.
-- **Introduced by the last fix:** all three, by the text that fix round 8
-  wrote anew.
-- **Kinds:** narrower: one name in one rule, and the wording of what the
-  compiler ensures and of old measurements. No seat questions the design.
-- **For convergence:** both counts fell, and the closed set of files holds.
-  **Against:** each fix round has brought in a finding. Fix round 9 adds no
-  mechanism.
+- **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3, 2, 1, 0,
+  0. The second family: 5, 4, 3, 3, 2, 1. Open confirmed findings of
+  correctness or contract at the end of round 10: one minor (J2), fixed in
+  wording.
+- **Introduced by the last fix:** none in the design. J1 is about the
+  permission, and J2 stood in the text before.
+- **Kinds:** the last round found nothing in the gate, the tests or the
+  source rule.
+- The fix rounds stop here.
 
 ## Permission for the fix rounds
 
 Fix rounds 3 to 9 are past the second ([workflow](../workflow.md) §3, step
 7). The owner, 2026-12-24, for rounds 3 to 6: "All fix rounds so far on the
 client branches are approved, plus one more each for ADR 0013, callbacks,
-outgoing Rx, operations and the fault gate." Then, the same day: "Callbacks,
-FUSE codec, fault gate and outgoing Rx: one more round each, plus one more
-if small". The controller applied this second permission to rounds 7, 8 and
-9; its words name one round and one more small one.
+outgoing Rx, operations and the fault gate." Then, the same day, for round 7
+and, as the small one, round 8: "Callbacks, FUSE codec, fault gate and
+outgoing Rx: one more round each, plus one more if small". And, the same
+day, for round 9: "Fault gate: fix round 9 approved".
+
+The wording of J2 rests on the owner's standing words of 2026-12-24: "if it's
+wording and other stuff like that, you have my permission to do it".
 
 ## What is still open
 
-- Whether the owner's second permission covers fix round 9.
-- The verification of fix round 9 by both seats.
 - The approval of the new text of #260 (A2).
 - Q3, before the code of #260 merges.
 - For #238: its text must take over 5.4 and Q2 (E4, F5, G3).

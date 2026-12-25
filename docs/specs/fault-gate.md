@@ -285,7 +285,7 @@ section 3.
 | "an allowed build that reaches an entry point through the gate" | 5.1, points 1 and 2 | the step of 5.2, point 3 |
 | "the rejection of a shipping candidate that compiles `fault`, even one that no forbidden request selected" | 5.1, point 3 | `release_build_with_fault_is_refused`, for the checkout on the host (5.5) |
 | "no shipped build compiles `fault`, however it would be selected" | 5.4, with 5.1, point 3 | the evidence of 5.4 (#238); no test here |
-| "a new fault site cannot bypass the gate" | 5.1, point 2; 5.3; within the gate's files, class S review | the compiler; `check-seams`; for what 5.1, point 2, gives to review, no check |
+| "a new fault site cannot bypass the gate" | 5.1, point 2; 5.3; class S review of the whole package, for what 5.5 lists | the compiler; `check-seams`; for what 5.5 gives to review, no check |
 
 ## 10. Tests
 
