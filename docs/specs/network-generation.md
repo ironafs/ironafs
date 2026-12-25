@@ -1527,6 +1527,11 @@ line written to one to the start of the next, which leaves out the start-up
 of `ip` itself. A process that fails, or used more than 512 MiB, ends the
 churn, and a measurement whose churn ended fails.
 
+**A barrier round ends at an overflow,** as the monitor gives its barrier up
+there (5.7, point 6), and is counted apart from a round with no answer
+within 10 seconds. An overflow round is a failed round of Q7 whose cause is
+known.
+
 **A drained socket.** Its test lets the notify socket overflow under churn,
 drains it, and looks whether the queue fills again with no further receive.
 If the queue stands still for a second although the churn runs, the test
@@ -1599,17 +1604,45 @@ round of 1,000 failed and none overflowed:
 | none | address dump | 0 | 1.18 ms | 1.55 ms | 1.90 ms |
 | none | barrier | 0 | 0.54 ms | 0.71 ms | 0.83 ms |
 
-Each is under a tenth of its deadline. Under churn nothing is measured on
-this kernel yet. Two runs, at `3badc252` and at `29847bc0`, failed while a
-barrier's backlog was prepared, because the churn had ended: it was then one
-`ip` process for the whole run, which grew to about 31.8 GB and was killed
-for lack of memory. The queue stood at 0 because no route changed any more.
+Under churn, at `08e3656d`, 150 rounds of each, not 1,000. The longest of so
+few is all the table gives beside the median:
+
+| Churn | Round trip | Failed | p50 | Max |
+|---|---|---|---|---|
+| routes | link dump | 0 of 150 | 4.14 ms | 15.22 ms |
+| routes | address dump | 0 of 150 | 1.34 ms | 11.15 ms |
+| routes | barrier | 28 of 150 | 0.61 ms | 2.41 ms (of 122) |
+
+- **Every round trip that ended** is under a tenth of its deadline.
+- **The 28 failed rounds are explained.** In each the socket overflowed, and
+  in each the queue was already full when the barrier was sent (212,160 of
+  212,992 bytes). No round without an overflow failed, and none of the 122
+  others had a full queue.
+- **How often is the test's doing.** It leaves the queue unread until it is
+  three quarters full, while routes change all the time. The monitor reads
+  all the time. So 28 of 150 is no rate to expect of it.
+- **What the monitor does** at such an overflow: it withholds the
+  generation, tells every consumer, makes the notify socket again and takes
+  a fresh snapshot (5.7, point 6). The barrier is abandoned at once, not at
+  its deadline, and nothing is counted (section 7), so overflows alone never
+  stop the source. While they go on, nothing is readable.
+- **So** the measurement gives no reason to change either duration on this
+  kernel. It does not settle the question there: that takes 1,000 rounds
+  under churn. This run waited the full 10 seconds after each overflow, 280
+  of its 282 seconds; the test no longer does.
+
+Two earlier runs under churn, at `3badc252` and at `29847bc0`, gave nothing:
+the churn was then one `ip` process for the whole run, which grew to about
+31.8 GB and was killed for lack of memory. The queue stood at 0 because no
+route changed any more.
 
 **A drained socket** (`6.8.0-147-generic`, x86-64, EXECUTED 2026-12-24 at
 `29847bc0`, 60 seconds): in 3,488 rounds the socket overflowed 3,323 times,
 with at least 212,160 bytes unread each time. After each of the 3,322
 overflows that another round followed, the drained queue filled again with
-no further receive. No socket fell silent. Other kernels: pending.
+no further receive. No socket fell silent. Again at `08e3656d`: 3,449
+rounds, 3,261 overflows, 3,260 of 3,260 filled again, none silent. Other
+kernels: pending.
 
 At the caps' worst case (1,024 links
 and 4,096 addresses, counted in each dump), 1,000 rounds of each, on
@@ -1636,9 +1669,9 @@ seconds is a failed round.
   backlog was drained, and an overflow drops queued messages, the
   acknowledgement among them. That run counted overflows and failures per
   run, not per round, so that each failed round overflowed is a lead, not
-  yet shown; the harness now prints each round with its own overflow, and
-  until a run shows it, the duration does not stand under churn by this
-  question's rule. An overflow is a loss to the monitor either way
+  yet shown for this kernel; on `6.8.0-147-generic` it is (above). Until a
+  run shows it here, the duration does not stand under churn on this kernel
+  by this question's rule. An overflow is a loss to the monitor either way
   (5.5, point 1), so no longer deadline would let such a barrier publish.
 
 **Q8. Error and hangup without a cause.** On `7.1.4-200.fc44.aarch64`,
@@ -1647,7 +1680,11 @@ minute (60): 979,291,405 waits reported the socket, 261,325 with
 `POLLERR` and none with `POLLHUP`; 265,447 receives returned the
 overflow error. Every `POLLERR` was explained by the error return of
 the receive that followed: no unexplained flag. That run did not check
-that its churn, one `ip` process, lasted the hour; the test now does.
+that its churn, one `ip` process, lasted the hour; the test now does. It is
+not run again on this kernel: no rule rests on it. The code fails closed
+whatever a kernel reports (5.8, point 7), and marking row 23 implemented
+waits for the hour on the supported kernels, of which this is not one (ADR
+0004, L37). There it is pending, on Ubuntu 24.04 x86-64 too.
 
 **Q9. A send that waits inside the kernel.** The same rounds as Q7, on
 `7.1.4-200.fc44.aarch64`; each send's own duration, 1,000 of each:
@@ -1665,13 +1702,20 @@ The longest send, 337 µs, is the evidence 5.8, point 3, names for this
 kernel: no send waited for longer than that.
 
 On `6.8.0-147-generic` (x86-64, EXECUTED 2026-12-24 at `3badc252`), 1,000 of
-each; under churn, which is what the question asks for: pending, as for Q7.
+each without churn; under churn, at `08e3656d`, 150 of each:
 
-| Churn | Send | p50 | p99 | Max |
-|---|---|---|---|---|
-| none | link dump request | 71 µs | 162 µs | 252 µs |
-| none | address dump request | 17 µs | 80 µs | 130 µs |
-| none | barrier | 8 µs | 78 µs | 155 µs |
+| Churn | Send | p50 | Max |
+|---|---|---|---|
+| none | link dump request | 71 µs | 252 µs |
+| none | address dump request | 17 µs | 130 µs |
+| none | barrier | 8 µs | 155 µs |
+| routes | link dump request | 83 µs | 172 µs |
+| routes | address dump request | 29 µs | 9.54 ms |
+| routes | barrier | 6 µs | 15 µs |
+
+The longest send, 9.54 ms, is one of the 150; whether it waited inside the
+kernel or the thread was not running is not known. It is far below a
+deadline or a horizon. The 1,000 sends under churn are pending, as for Q7.
 
 **Q10. What a notification carries.** On `6.8.0-147-generic` (x86-64,
 EXECUTED 2026-12-24 at `3badc252`), each of the other process's four
