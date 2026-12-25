@@ -37,8 +37,8 @@ const UNIT: u64 = 4;
 /// The constants follow from the type's definition and its caps; a generator
 /// computes them, or a handwritten codec's author does
 /// (`docs/specs/xdr.md`, 5.1, point 5, and 5.2, points 9 and 10).
-/// The decode entry points check the depth at compile time; [`proven`]
-/// checks the depth, the heap ratio and the reservation count.
+/// The decode entry points check the stated depth at compile time;
+/// [`proven`] checks it, the heap ratio and the reservation count.
 pub trait Decode<'a>: Sized {
     /// `s_min`: the fewest bytes any value of the type encodes to.
     const S_MIN: u64;
@@ -352,8 +352,8 @@ const fn profile_fit<'a, T: Decode<'a>>() -> ProfileFit {
 }
 
 /// Fails the build of an entry point for a type that breaks a profile
-/// limit ([`profile_fit`]), naming the limit, so no input is recursed into
-/// past the depth limit.
+/// limit ([`profile_fit`]), naming the limit. The depth is the one the
+/// type states.
 const fn within_limits<'a, T: Decode<'a>>() {
     const {
         match profile_fit::<T>() {

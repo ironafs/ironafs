@@ -637,8 +637,9 @@ invariant.
     for each actor: the maintainer's session, and contributors and their
     agents, write or review a codec by the amended point, and none of
     their rules said how codecs are made; for bots, no CI job or `xtask`
-    command generates or checks these codecs, so nothing changes. The
-    files changed are listed in the record.
+    command generates or checks these codecs, and `check-bans` gains the
+    new crate's allocation bans with that crate. The record lists the
+    files changed and the search for paraphrases.
   - The comparison and the review rounds are in the
     [record](../reviews/2026-12-24-c4-codecs-by-hand.md).
 

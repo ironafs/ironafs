@@ -72,12 +72,12 @@
 //! assert_eq!(decode::<Greeting>(&bytes).unwrap(), greeting);
 //! ```
 //!
-//! A decoder for a message nested deeper than [`limits::DEPTH_MAX`] does
-//! not build: [`decode`] and [`decode_traced`] check a type's depth and
-//! inline size when they are compiled for it, so no input is ever recursed
-//! into past the limit (5.2, point 10.3). [`encode`] and [`encode_into`]
-//! have no such check when they are compiled, so review checks the depth
-//! of a message that is only encoded (10.6). Sixteen levels build:
+//! [`decode`] and [`decode_traced`] do not build for a message type whose
+//! stated [`Decode::DEPTH`] is above [`limits::DEPTH_MAX`], or whose own
+//! inline size is above [`limits::INLINE_MAX`] (5.2, point 10). Nothing
+//! compares the stated depth with a handwritten type's real nesting, and
+//! [`encode`] and [`encode_into`] check neither limit when they are
+//! compiled, so review checks both (10.6). Sixteen levels build:
 //!
 //! ```
 //! # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, decode};

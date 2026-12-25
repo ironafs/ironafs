@@ -141,7 +141,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
      a named item of the codec's review, checked against its cap table.
      10.6 says what no check covers. `ironafs-proto` is created with the
      allocation bans of this crate's Clippy configuration (5.2, point
-     9.2), since the workspace's own configuration has none.
+     9.2), since the workspace's own configuration has none. The change
+     that creates it also has `check-bans` refuse the crate without a
+     `clippy.toml` that holds every one of them.
 3. **Not part of the profile:** the types in 5.1, point 3.
 
 ## 3. The design in short
@@ -1844,16 +1846,21 @@ are its tests.
   point 10.2. `encode` and
   `encode_into` have no such check: the inline size of a type that is only
   encoded is checked only where the codec asserts it, and of its depth
-  the sizing pass refuses only arrays nested past the limit. 5.2, points
+  the sizing pass refuses, at run time, only variable-length arrays
+  nested past the limit in the value it visits. 5.2, points
   9.3 and 9.5, are checked only where the codec asserts them. Nothing
   checks, so review does:
   - the nesting depth of every message, decoded or only encoded, counted
     from its definition (5.2, point 10.3);
+  - until `check-bans` does (section 2), that `ironafs-proto` has its own
+    `clippy.toml` with every allocation ban of this crate's;
   - that no decoder allocates outside the ledger (5.2, point 9.2) in a way
     the Clippy bans miss, such as `Vec::from`, or a `push` onto a buffer
     that was not reserved;
   - that no type contains itself, and that array elements are decoded and
     encoded by a loop (5.1, point 4);
+  - that no array element type has zero width (5.1, point 5), also in a
+    type that is only encoded, where only sizing a value refuses one;
   - that every type, also one that is only encoded, holds a fixed-length
     opaque longer than 64 bytes out of line, in one of the ways 5.2, point
     10.2, gives for its direction;
@@ -1876,8 +1883,9 @@ are its tests.
   - that booleans, enumerations and discriminants are refused as 5.4,
     points 7 and 9, say, before an arm is decoded;
   - that sizing refuses a default arm whose discriminant selects an
-    explicit arm, and that sizing and writing follow the same layout and
-    caps (5.5, point 2);
+    explicit arm, and that decoding, sizing and writing follow the same
+    layout, caps, declared bounds, enumeration values and discriminants
+    (5.5, point 2);
   - that no decoder starts a separate decode (5.2, point 9.2).
 
 ## 11. Revisit if

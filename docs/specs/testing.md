@@ -623,9 +623,9 @@ Everything in 5.2.1, plus:
    The codecs of `ironafs-proto` are written by hand (ADR 0004, C4,
    point 3), and so are these tests for them, by direction:
    - a message with a decoder: D4, D5, D6 for each padding or reserved
-     byte and discriminant it has, the memory budget check and D10; D3
-     in both directions when the message has an encoder too; and D8 when it
-     is secret-bearing;
+     byte and discriminant it has, the memory budget check and D10; when
+     the message has an encoder too, D3 in both directions and D4 on the
+     encoder; and D8 when it is secret-bearing;
    - a message with an encoder only: D4 on the encoder and, if it is
      secret-bearing, D8.
 
@@ -640,10 +640,11 @@ Everything in 5.2.1, plus:
    that it can have, and shows its tests red.
 
    No census reads handwritten tests, and CI has nothing to regenerate. So
-   a message that never calls the helper, a field without its D4 case, a
-   secret-bearing message without D8, or a padding byte, reserved byte or
-   discriminant left out of D6 is found by review only, which compares
-   the tests with the cap table, message by message and field by field.
+   a message that never calls the helper, a field without its D4 case in
+   each direction the message has, a secret-bearing message without D8, or
+   a padding byte, reserved byte or discriminant left out of D6 is found
+   by review only, which compares the tests with the cap table, message by
+   message and field by field.
    For a message that is only encoded, no test here shows its nesting
    depth, or that a long fixed-length opaque is out of line. The XDR
    profile, 10.6, gives both to review.
