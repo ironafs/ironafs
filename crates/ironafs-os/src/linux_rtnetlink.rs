@@ -9,7 +9,7 @@
 //! receives one datagram at a time into the caller's buffer, neither
 //! waiting (`MSG_DONTWAIT`). A [`Wake`] is one `eventfd`, which any thread
 //! may signal; [`RouteSocket::wait`] waits on one route socket and one
-//! wake together, for a finite time.
+//! wake together, and [`Wake::wait`] on a wake alone, for a finite time.
 //!
 //! Every descriptor is close-on-exec and adopted as an `OwnedFd` as soon
 //! as its call returns, so a failed `bind` closes the socket. A send always
@@ -80,6 +80,9 @@ const WAKE_FLAGS: c_int = EFD_CLOEXEC | EFD_NONBLOCK;
 
 /// The wait's entries: the route socket's and its wake's.
 const ENTRIES: nfds_t = 2;
+
+/// The entries of a wait on a wake alone.
+const WAKE_ENTRIES: nfds_t = 1;
 
 const _: () =
     assert!(NAME_LENGTH as usize == size_of::<sockaddr_nl>() && FAMILY as c_int == AF_NETLINK);
@@ -286,6 +289,22 @@ impl Wake {
             (&self.descriptor).read(&mut value)
         })
     }
+
+    /// Waits until this wake is signalled, for at most `timeout`, as
+    /// [`RouteSocket::wait`] does but on no route socket: for a caller whose
+    /// socket is to be made again, and has nothing more to say. Clears
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`RouteSocket::wait`]'s.
+    pub fn wait(&self, timeout: Duration) -> Result<Waited, RouteError> {
+        match poll_wake(self.descriptor.as_fd(), timeout) {
+            Ok((0, 0)) => Ok(Waited::TimedOut),
+            Ok((count, woken)) => judged(POLL_RULES, count, 0, woken).map(Waited::Ready),
+            Err(error) => wait_failed(RULES, error),
+        }
+    }
 }
 
 /// The receive's sender address before the call: every field zero, the
@@ -489,4 +508,37 @@ fn poll_on(
     }
     let [route, wake] = entries;
     Ok((count, route.revents, wake.revents))
+}
+
+/// One `poll` call that asks for `POLLIN` on `wake` alone, for at most
+/// `limit`: the count it returned, and what it reported.
+fn poll_wake(wake: BorrowedFd<'_>, limit: Duration) -> io::Result<(c_int, c_short)> {
+    let mut entries = [pollfd {
+        fd: wake.as_raw_fd(),
+        events: POLLIN,
+        revents: 0,
+    }];
+    let pointer: *mut pollfd = (&raw mut entries).cast();
+    let timeout: c_int = milliseconds(limit);
+    // `poll(2)` reads a negative timeout as no limit.
+    if timeout < 0 {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    #[expect(unsafe_code, reason = "linux-rtnetlink")]
+    // SAFETY: as `poll_on`'s call, for one entry. `pointer` points to
+    // `entries`, this function's own array, unused by anything else during
+    // the call: exactly `WAKE_ENTRIES` (1) initialised `struct pollfd`, the
+    // wake's descriptor with `POLLIN` asked, borrowed from its owner for
+    // the whole call; so the call reads and writes only memory it may, and
+    // nothing keeps the pointer afterwards. `timeout` was just checked not
+    // to be negative, so the wait is never infinite. A failure is -1 and
+    // errno, never undefined behaviour. The call shares no state with other
+    // threads. The declarations are in `abi`, proved by the ABI check.
+    let count = unsafe { abi::poll(pointer, WAKE_ENTRIES, timeout) };
+    if count < 0 {
+        // At once, with no call in between, on the thread that made it.
+        return Err(abi::last_error());
+    }
+    let [wake] = entries;
+    Ok((count, wake.revents))
 }

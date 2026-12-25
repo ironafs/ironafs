@@ -14,7 +14,7 @@
 //! returns -1 with `EAGAIN`, as a receive with `MSG_DONTWAIT` does; `poll`
 //! reads every entry and writes the `revents` and the count of an answer a
 //! test queued ([`answer`]), which may be any values, those sheet 23
-//! refuses included.
+//! refuses included; a call with one entry is a wake's.
 //! Each records the call, in order, on this thread. A test can [`plan`]
 //! the next `sendto` and `recvmsg` answers instead: interrupted by a
 //! signal some number of times (-1 with `EINTR`), or failed once with an
@@ -78,7 +78,8 @@ pub(in crate::linux_rtnetlink) struct Reply {
 /// What the next `poll` returns.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::linux_rtnetlink) enum Answer {
-    /// This count, with these `revents` on the route socket and the wake.
+    /// This count, with these `revents` on the route socket and the wake. A
+    /// wait on a wake alone is given the wake's.
     Report(c_int, c_short, c_short),
     /// -1 with this errno (`EINTR` for an interrupted wait).
     Fail(c_int),
@@ -426,10 +427,13 @@ pub(in crate::linux_rtnetlink) unsafe fn poll(
             return -1;
         }
     };
-    if count != 2 {
-        return refused();
-    }
-    for (index, revents) in [socket, wake].into_iter().enumerate() {
+    let reported = [socket, wake];
+    let reported: &[c_short] = match count {
+        1 => reported.split_at(1).1,
+        2 => &reported,
+        _ => return refused(),
+    };
+    for (index, &revents) in reported.iter().enumerate() {
         let pointer: *mut pollfd = fds.wrapping_add(index);
         let mut entry = entries.get(index).copied().unwrap_or(pollfd {
             fd: -1,

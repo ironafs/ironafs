@@ -1122,6 +1122,15 @@
               "ENTRIES",
               "timeout"
             ]
+          },
+          {
+            "kind": "call",
+            "operation": "abi::poll",
+            "arguments": [
+              "pointer",
+              "WAKE_ENTRIES",
+              "timeout"
+            ]
           }
         ],
         "impls": [],

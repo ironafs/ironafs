@@ -309,6 +309,54 @@ fn a_wait_asks_pollin_on_exactly_the_two_entries_with_the_timeout_rounded_up() {
     }
 }
 
+#[test]
+fn a_wait_on_a_wake_alone_asks_pollin_on_its_one_entry_and_reports_only_it() {
+    let (_socket, wake) = pair();
+    let second = Duration::from_secs(1);
+    let entry = vec![(wake.descriptor.as_raw_fd(), POLLIN, 0)];
+    for (timeout, milliseconds) in [
+        (Duration::ZERO, 0),
+        (Duration::from_nanos(1), 1),
+        (second, 1000),
+        (Duration::MAX, i32::MAX),
+    ] {
+        answer(Answer::Report(0, 0, 0));
+        assert_eq!(wake.wait(timeout).unwrap(), Waited::TimedOut);
+        assert_eq!(calls(), [Call::Poll(entry.clone(), 1, milliseconds)]);
+    }
+    answer(Answer::Report(1, 0, POLLIN));
+    let woken = Ready {
+        woken: true,
+        ..Ready::default()
+    };
+    assert_eq!(wake.wait(second).unwrap(), Waited::Ready(woken));
+    answer(Answer::Fail(4));
+    assert_eq!(wake.wait(second).unwrap(), Waited::Interrupted);
+    answer(Answer::Fail(22));
+    assert!(matches!(
+        wake.wait(second),
+        Err(RouteError::Wait(error)) if error.raw_os_error() == Some(22)
+    ));
+    for (count, on_wake) in [
+        (1, POLLNVAL),
+        (1, POLLERR),
+        (1, POLLIN | POLLERR),
+        (2, POLLIN),
+        (1, 0),
+        (0, POLLIN),
+    ] {
+        answer(Answer::Report(count, 0, on_wake));
+        assert!(
+            matches!(
+                wake.wait(second),
+                Err(RouteError::Readiness { count: c, socket: 0, wake: w })
+                    if (c, w) == (count, on_wake)
+            ),
+            "{count} {on_wake}"
+        );
+    }
+}
+
 /// Whether the descriptor whose other end is `peer` is closed: a read on
 /// the other end then finds the end of the stream at once.
 fn closed(mut peer: std::os::unix::net::UnixStream) -> bool {

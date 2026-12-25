@@ -402,6 +402,29 @@ fn a_wait_with_nothing_ready_times_out() {
 }
 
 #[test]
+fn a_wait_on_a_wake_alone_ends_at_its_timeout_or_its_signal_and_clears_nothing() {
+    let wake = Wake::new().unwrap();
+    let before = now();
+    assert_eq!(
+        wake.wait(Duration::from_millis(50)).unwrap(),
+        Waited::TimedOut
+    );
+    assert!(now() - before >= 50_000_000);
+    wake.signal().unwrap();
+    let before = now();
+    for _ in 0..2 {
+        assert_eq!(
+            wake.wait(PATIENCE).unwrap(),
+            Waited::Ready(Ready {
+                woken: true,
+                ..Ready::default()
+            })
+        );
+    }
+    assert!(now() - before < 10_000_000_000);
+}
+
+#[test]
 fn a_wake_signalled_from_another_thread_ends_a_blocked_wait() {
     let socket = RouteSocket::request().unwrap();
     let wake = Wake::new().unwrap();
