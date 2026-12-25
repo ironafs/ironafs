@@ -202,6 +202,10 @@ impl Cases<'_> {
     /// complete set of verdicts split between two records.
     fn scored(&self, parent: &str) -> Result<Scored, Error> {
         write_file(&self.root.join(LIB), ORIGINALS)?;
+        // Both records exist at the base, so the verdicts modify them.
+        for path in [RECORD, OTHER] {
+            write_file(&self.root.join(path), "Earlier notes.\n")?;
+        }
         let base = self.change(parent, TESTS, "fn equal() -> i32 { 0 }\n")?;
         let code = self.change(&base, TESTS, SCORES)?;
         let heading = heading(&code);
@@ -603,7 +607,8 @@ impl Cases<'_> {
             &new,
             RECORD,
             &format!(
-            "## Consistency pass\nCommit: {new}\n- [reuses] {LIB}:1 - same\tfn\t0..16 | calls bb\n"
+                "{}- [reuses] {LIB}:1 - same\tfn\t0..16 | calls bb\n",
+                heading(&new)
             ),
         )?;
         self.check(
