@@ -85,6 +85,18 @@ fn a_duplicate_of_a_refused_request_is_refused_too() {
 }
 
 #[test]
+fn an_unknown_opcode_holds_its_id_until_answered() {
+    let mut session = ready(40);
+    let bytes = frame(4096, 9, &[]);
+    let Ok((_, Request::Unknown { reply, .. })) = session.decode(&bytes) else {
+        panic!("unknown opcode refused");
+    };
+    assert_eq!(session.pending(), 1);
+    session.finish(reply.error(crate::Errno::EIO)).unwrap();
+    assert_eq!(session.pending(), 0);
+}
+
+#[test]
 fn requests_without_a_reply_take_no_id() {
     let mut session = ready(40);
     let forget = frame(2, 9, &3u64.to_le_bytes());
@@ -206,9 +218,14 @@ fn a_second_init_while_one_is_pending_is_refused() {
     // The refusal answers the second INIT and settles nothing.
     session.finish(refusal).unwrap();
     assert_eq!(session.minor(), None);
+    assert_eq!(refused(&mut session, &init(3, 46)), Malformed::InitPending);
     let (reply, _) = reply.answer(&config());
     session.finish(reply).unwrap();
     assert_eq!(session.minor(), Some(40));
+
+    // After negotiation a pending refusal does not hold the INIT guard.
+    assert_eq!(refused(&mut session, &init(4, 40)), Malformed::InitAgain);
+    assert_eq!(refused(&mut session, &init(5, 40)), Malformed::InitAgain);
 }
 
 #[test]
@@ -239,6 +256,27 @@ fn a_no_reply_request_with_a_pending_id_is_refused() {
             other => panic!("opcode {opcode} not refused: {other:?}"),
         }
     }
+}
+
+#[test]
+fn pending_cap_precedes_a_second_init() {
+    let mut session = Session::new();
+    assert!(matches!(
+        session.decode(&init(1, 40)),
+        Ok((_, Request::Init { .. }))
+    ));
+    let cap = u64::try_from(super::MAX_PENDING).unwrap();
+    for unique in 2..=cap {
+        assert_eq!(
+            refused(&mut session, &init(unique, 40)),
+            Malformed::InitPending
+        );
+    }
+    assert_eq!(
+        refused(&mut session, &init(cap + 1, 40)),
+        Malformed::Overloaded
+    );
+    assert_eq!(session.pending(), super::MAX_PENDING);
 }
 
 #[test]

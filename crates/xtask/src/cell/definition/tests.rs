@@ -163,6 +163,16 @@ fn parse_url_with_query_reports_credentials() {
 }
 
 #[test]
+fn parse_http_snapshot_reports_malformed() {
+    let text = with_line(&committed(), "snapshot ", |line| {
+        planted(line, "https://", "http://")
+    });
+    let line = line_of(&text, "snapshot ");
+
+    assert_eq!(errors(&text), vec![DefinitionError::Malformed { line }]);
+}
+
+#[test]
 fn parse_non_https_url_with_userinfo_reports_credentials() {
     let text = committed().replace(
         "snapshot https://snapshot.debian.org/archive/debian ",

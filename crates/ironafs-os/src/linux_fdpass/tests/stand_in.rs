@@ -50,6 +50,15 @@ fn a_failed_send_is_returned_with_its_errno_and_not_made_again() {
 }
 
 #[test]
+fn receive_fd_refuses_a_descriptor_with_the_wrong_byte() {
+    let (sender, receiver) = UnixStream::pair().unwrap();
+    let (passed, _far) = UnixStream::pair().unwrap();
+    send_fd(&sender, passed.as_fd()).unwrap();
+    super::super::abi::stand_in::replace_byte(0);
+    assert!(matches!(receive_fd(&receiver), Err(FdPassError::BadData)));
+}
+
+#[test]
 fn a_failed_receive_is_returned_with_its_errno() {
     let (_sender, receiver) = UnixStream::pair().unwrap();
     plan(Plan::Fail(ECONNRESET));

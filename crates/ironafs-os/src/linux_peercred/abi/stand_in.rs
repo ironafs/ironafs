@@ -7,7 +7,7 @@
 //! and a length of at least an `int`'s size, it writes `SOCK_STREAM`
 //! through `optval` and 4 through `optlen`; given `SOL_SOCKET` and
 //! `SO_PEERCRED` and a length of at least `struct ucred`'s size, it writes
-//! one `ucred` through `optval` (this process's id, and user and group 0)
+//! one `ucred` through `optval` (this process's id, user 0 and group 1)
 //! and its size through `optlen`; and returns 0. Anything else writes
 //! nothing and returns -1. So Miri checks the wrapper's pointers.
 //! It records the incoming `SO_PEERCRED` length for [`credential_room`].
@@ -159,7 +159,8 @@ pub(in crate::linux_peercred) unsafe fn getsockopt(
             Plan::NoCredentials => (SIZE, u32::MAX),
             _ => (SIZE, 0),
         };
-        let credentials = ucred { pid, uid, gid: uid };
+        let gid = if uid == u32::MAX { u32::MAX } else { 1 };
+        let credentials = ucred { pid, uid, gid };
         let value: *mut ucred = optval.cast();
         #[expect(unsafe_code, reason = "linux-peercred: Miri stand-in")]
         // SAFETY: `optval` is valid for `room` bytes of writes, at least

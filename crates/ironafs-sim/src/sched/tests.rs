@@ -283,6 +283,24 @@ fn signal_raised_before_the_wait_is_not_lost() {
 }
 
 #[test]
+fn lowering_a_raised_signal_clears_it_for_the_next_wait() {
+    let outcome = run_with(&Config::new("lower", 1), |setup| {
+        setup.task("waiter", |cx: &TaskCx| {
+            let signal = cx.signal();
+            cx.raise(signal);
+            cx.lower(signal);
+            let waited = cx.wait(Wait {
+                signal: Some(signal),
+                cancel: None,
+                deadline: boot_in(cx, Duration::from_secs(1)),
+            });
+            assert_eq!(waited, Waited::DeadlinePassed);
+        });
+    });
+    assert_eq!(outcome.failure, None, "{}", outcome.trace);
+}
+
+#[test]
 fn cancel_takes_precedence_over_a_raised_signal_and_a_passed_deadline() {
     let outcomes = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&outcomes);
@@ -447,28 +465,30 @@ fn time_jumps_to_the_earliest_deadline_and_steps_cost_time() {
 
 #[test]
 fn an_overdue_entry_runs_without_a_draw_within_k_plus_m() {
-    let mut config = Config::new("fair", 6);
-    config.fairness = 3;
-    config.plants.segregate = true;
-    let outcome = run_with(&config, segregation);
-    assert_eq!(outcome.failure, None);
-    let all = decisions(&outcome.trace);
-    assert!(all.iter().any(|decision| decision.how == How::Overdue));
-    // Every enabled entry runs within k + m counted decisions (5.6,
-    // point 6): here k = 3 and m = 3.
-    let mut waiting: std::collections::BTreeMap<Entry, u64> = std::collections::BTreeMap::new();
-    for decision in &all {
-        let chosen = decision.chosen().unwrap();
-        for entry in &decision.enabled {
-            if *entry == chosen {
-                waiting.remove(entry);
-            } else {
-                let count = waiting.entry(*entry).or_default();
-                *count += 1;
-                assert!(*count < 6, "{entry} waited {count} decisions");
+    for fairness in [1, 3] {
+        let mut config = Config::new("fair", 6);
+        config.fairness = fairness;
+        config.plants.segregate = true;
+        let outcome = run_with(&config, segregation);
+        assert_eq!(outcome.failure, None);
+        let all = decisions(&outcome.trace);
+        assert!(all.iter().any(|decision| decision.how == How::Overdue));
+        // Every enabled entry runs within k + m counted decisions (5.6,
+        // point 6): here m = 3.
+        let mut waiting: std::collections::BTreeMap<Entry, u64> = std::collections::BTreeMap::new();
+        for decision in &all {
+            let chosen = decision.chosen().unwrap();
+            for entry in &decision.enabled {
+                if *entry == chosen {
+                    waiting.remove(entry);
+                } else {
+                    let count = waiting.entry(*entry).or_default();
+                    *count += 1;
+                    assert!(*count < fairness + 3, "{entry} waited {count} decisions");
+                }
             }
+            waiting.retain(|entry, _| decision.enabled.contains(entry));
         }
-        waiting.retain(|entry, _| decision.enabled.contains(entry));
     }
 }
 
@@ -827,13 +847,19 @@ fn a_held_call_is_answered_when_the_world_releases_it_and_dropped_on_none() {
 #[test]
 fn a_push_no_task_accepts_expires_and_the_run_still_ends() {
     let world = SharedWorld::default();
-    let outcome = run_with(&Config::new("no-acceptor", 4), |setup| {
+    let mut config = Config::new("no-acceptor", 4);
+    config.budget = 200;
+    let outcome = run_with(&config, |setup| {
         setup.world(world.clone());
         setup.task("caller", |cx: &TaskCx| {
             let reply = cx.call(b"push", boot_in(cx, Duration::from_secs(1)));
             assert_eq!(reply, Ok(b"ok".to_vec()));
             step(cx);
             pause(cx, Duration::from_secs(15)).unwrap();
+            assert_eq!(
+                cx.accept(0, boot_in(cx, Duration::from_secs(1))),
+                Err(Waited::DeadlinePassed)
+            );
         });
     });
     assert_eq!(outcome.failure, None, "{}", outcome.trace);
@@ -841,6 +867,24 @@ fn a_push_no_task_accepts_expires_and_the_run_still_ends() {
     assert!(outcome.trace.contains(" world expire p0\n"));
     assert_eq!(world.settled(), vec![(7, None)]);
     assert_eq!(terminal(&outcome.trace), Some("end ok"));
+}
+
+#[test]
+fn expiring_one_push_keeps_the_next_push_signalled() {
+    let outcome = run_with(&Config::new("staggered", 4), |setup| {
+        setup.world(SharedWorld::default());
+        setup.task("caller", |cx: &TaskCx| {
+            // Each push lives for ten seconds. Accept between the two expiries.
+            for delay in [5, 6] {
+                cx.call(b"push", boot_in(cx, Duration::from_secs(1)))
+                    .unwrap();
+                pause(cx, Duration::from_secs(delay)).unwrap();
+            }
+            let incoming = cx.accept(0, boot_in(cx, Duration::from_secs(1)));
+            assert_eq!(incoming.map(|call| call.push), Ok(1));
+        });
+    });
+    assert_eq!(outcome.failure, None, "{}", outcome.trace);
 }
 
 #[test]

@@ -134,17 +134,14 @@ fn fill_with_refuses_a_call_that_returns_no_bytes() {
 
 #[test]
 fn fill_with_refuses_a_call_that_returns_more_than_was_asked() {
-    let (result, _, _) = fill(8, &[Answer::Count(9)]);
-    assert!(
-        matches!(
-            result,
-            Err(RandomError::OverLong {
-                asked: 8,
-                returned: 9
-            })
-        ),
-        "{result:?}"
-    );
+    for (length, asked) in [(8, 8), (300, 256)] {
+        let (result, _, requests) = fill(length, &[Answer::Count(asked + 1)]);
+        assert!(
+            matches!(result, Err(RandomError::OverLong { asked: n, returned }) if n == asked && returned == asked + 1),
+            "{result:?}"
+        );
+        assert_eq!(requests, [asked]);
+    }
 }
 
 #[test]

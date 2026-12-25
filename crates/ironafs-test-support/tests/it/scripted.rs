@@ -374,22 +374,33 @@ fn reoffer_folded_before_its_delivery_ends_with_the_overflow_ack() {
 
 #[test]
 fn delivery_older_than_the_reoffer_does_not_carry_it() {
-    let (mut core, first, _) = core(64);
-    core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
-    let older = node_event(&mut core, first);
-    core.break_node(OTHER, Evidence::Weak, Scope::Object, &DATA);
-    let swept = overflow_event(&mut core, first);
-    // The re-offer takes the slot, then folds while the older delivery is
-    // still unanswered.
-    overflow_node_failed(&mut core, first, FILE, swept.revision);
-    core.break_node(OTHER, Evidence::Weak, Scope::Object, &DATA);
-    ack_node(&mut core, first, FILE, older.revision);
-    ack_overflow(&mut core, first, swept.revision);
-    assert!(core.node_stale(FILE));
-    let reoffer = overflow_event(&mut core, first);
-    ack_overflow(&mut core, first, reoffer.revision);
-    assert!(!core.node_stale(FILE));
-    assert_eq!(core.layer_faults(first), 0);
+    for fold in [false, true] {
+        let (mut core, first, _) = core(64);
+        core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
+        let older = node_event(&mut core, first);
+        core.break_node(OTHER, Evidence::Weak, Scope::Object, &DATA);
+        let swept = overflow_event(&mut core, first);
+        // Either fold the re-offer into an overflow or merge another break into its slot.
+        overflow_node_failed(&mut core, first, FILE, swept.revision);
+        core.break_node(
+            if fold { OTHER } else { FILE },
+            Evidence::Weak,
+            Scope::Object,
+            &DATA,
+        );
+        ack_node(&mut core, first, FILE, older.revision);
+        ack_overflow(&mut core, first, swept.revision);
+        assert!(core.node_stale(FILE));
+        if fold {
+            let reoffer = overflow_event(&mut core, first);
+            ack_overflow(&mut core, first, reoffer.revision);
+        } else {
+            let reoffer = node_event(&mut core, first);
+            ack_node(&mut core, first, FILE, reoffer.revision);
+        }
+        assert!(!core.node_stale(FILE));
+        assert_eq!(core.layer_faults(first), 0);
+    }
 }
 
 #[test]

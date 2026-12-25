@@ -43,9 +43,54 @@ fn parse_seed_rejects_malformed_text() {
 
 #[test]
 fn resolve_seed_prefers_environment_then_explicit_then_name() {
-    assert_eq!(resolve_seed(Some("0x10"), Some(5), "name"), Ok(16));
-    assert_eq!(resolve_seed(None, Some(5), "name"), Ok(5));
+    let property = Property::new("name").seed(5);
+    assert_eq!(
+        resolve_seed(Some("0x10"), property.seed, &property.name),
+        Ok(16)
+    );
+    assert_eq!(resolve_seed(None, property.seed, &property.name), Ok(5));
     assert_eq!(resolve_seed(None, None, "name"), Ok(seed_from_name("name")));
+}
+
+#[test]
+fn property_uses_its_configured_seed_unless_overridden() {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "rule 7: isolate the seed variable in a child that only resolves seeds"
+    )]
+    type Command = std::process::Command;
+
+    for (text, fixed, named) in [(None, 5, seed_from_name("name")), (Some("0x10"), 16, 16)] {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args([
+            "--ignored",
+            "--exact",
+            "property::tests::child_prints_resolved_seed",
+            "--show-output",
+        ]);
+        if let Some(text) = text {
+            child.env(super::SEED_VARIABLE, text);
+        } else {
+            child.env_remove(super::SEED_VARIABLE);
+        }
+        let ran = child.output().unwrap();
+        let shown = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{shown}");
+        let wanted = format!("resolved seeds {fixed} {named}");
+        assert!(
+            shown.lines().any(|line| line == wanted),
+            "{text:?}: {shown}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "child of the property seed test, which controls the seed variable"]
+fn child_prints_resolved_seed() {
+    let seed = Property::new("name").seed(5).resolved_seed();
+    let named = Property::new("name").resolved_seed();
+    // Uncaptured, libtest leaves its own line open before this one.
+    println!("\nresolved seeds {seed} {named}");
 }
 
 #[test]
@@ -238,6 +283,23 @@ fn run_seeded_choices_replay_the_minimal_input() {
     assert_eq!(failure.choices(), [1, 100]);
     let mut replay = Source::from_choices(failure.choices().to_vec());
     assert_eq!(replay.vec_of(0..=8, Source::u8), vec![100]);
+}
+
+#[test]
+fn shrinking_skips_a_candidate_that_panics_in_the_generator() {
+    let failure = run_seeded(
+        &Property::new("nonzero"),
+        1,
+        |source| {
+            let value = source.u8();
+            assert_ne!(value, 0);
+            value
+        },
+        |value| assert!(*value < 10),
+    )
+    .unwrap_err();
+
+    assert_eq!(*failure.value(), 10);
 }
 
 #[test]

@@ -51,6 +51,23 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
 }
 
 #[test]
+fn main_events_refuse_extra_push_filters_or_branches() {
+    for options in [
+        "branches: [main]\n    paths: [src]",
+        "branches: [main, other]",
+        "branches: [main]\n  issues: {}",
+    ] {
+        let changed = MAIN.replace("branches: [main]", options);
+        let root = yaml::parse(&changed).unwrap();
+        assert_eq!(
+            super::check_main_events(&super::events(&root).unwrap()),
+            Err("(2) alternate push or main-push trigger"),
+            "{options}"
+        );
+    }
+}
+
+#[test]
 fn terminal_step_refuses_overrides_that_skip_or_mask_the_check() {
     let marker = "      - name: Require lint,";
     for field in ["continue-on-error: true", "if: false", "shell: echo {0}"] {

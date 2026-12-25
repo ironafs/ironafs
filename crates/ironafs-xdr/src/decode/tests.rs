@@ -241,6 +241,13 @@ fn fixed_opaque_inline_copies_its_bytes() {
 
 #[test]
 fn fixed_opaque_owned_checks_its_whole_size_before_reserving() {
+    let (result, seen) = decode_with!(&MESSAGE, &[7; 65], |decoder| {
+        decoder.fixed_opaque_owned::<65>("test.m.big")
+    });
+    let error = result.unwrap_err();
+    assert_error(&error, ErrorKind::Truncated, None, Some(0));
+    assert_eq!(error.extent(), Some(65));
+    assert_eq!(seen, []);
     let input = [7; 8];
     let (result, seen) = decode_with!(&MESSAGE, &input, |decoder| {
         decoder.fixed_opaque_owned::<100>("test.m.big")
@@ -323,14 +330,16 @@ fn opaque_owned_with_huge_length_reserves_nothing() {
 }
 
 #[test]
-fn opaque_owned_short_of_its_data_is_truncated_before_reserving() {
-    let (result, seen) = decode_with!(&MESSAGE, &[0, 0, 0, 5, 1, 2], |decoder| {
-        decoder.opaque_owned(&TITLE)
-    });
-    let error = result.unwrap_err();
-    assert_error(&error, ErrorKind::Truncated, None, Some(0));
-    assert_eq!(error.extent(), Some(6));
-    assert_eq!(seen, []);
+fn opaque_owned_short_of_data_or_padding_is_truncated_before_reserving() {
+    let input = [0, 0, 0, 5, 1, 2, 3, 4, 5];
+    for bytes in [&input[..6], &input[..]] {
+        let (result, seen) =
+            decode_with!(&MESSAGE, bytes, |decoder| { decoder.opaque_owned(&TITLE) });
+        let error = result.unwrap_err();
+        assert_error(&error, ErrorKind::Truncated, None, Some(0));
+        assert_eq!(error.extent(), Some(bytes.len()));
+        assert_eq!(seen, []);
+    }
 }
 
 #[test]
@@ -443,29 +452,33 @@ fn array_element_ending_past_the_limit_is_cap_exceeded_naming_the_array() {
         b"efghijkl",
     ]
     .concat();
-    let (result, seen) = decode_with!(&MESSAGE, &input, |decoder| decoder.array::<Label>(&NAMES));
-    let error = result.unwrap_err();
-    assert_error(
-        &error,
-        ErrorKind::CapExceeded,
-        Some("test.m.names"),
-        Some(12),
-    );
-    assert_eq!(error.limit_value(), Some(16));
-    let slot = u64::try_from(core::mem::size_of::<Label>()).unwrap();
-    assert_eq!(
-        seen,
-        [
-            Reservation {
-                bytes: 2 * slot,
-                name: "test.m.names"
-            },
-            Reservation {
-                bytes: 4,
-                name: "test.m.label"
-            },
-        ]
-    );
+    // The array cap also wins when the second label runs past the input.
+    for bytes in [&input[..], &input[..16]] {
+        let (result, seen) =
+            decode_with!(&MESSAGE, bytes, |decoder| decoder.array::<Label>(&NAMES));
+        let error = result.unwrap_err();
+        assert_error(
+            &error,
+            ErrorKind::CapExceeded,
+            Some("test.m.names"),
+            Some(12),
+        );
+        assert_eq!(error.limit_value(), Some(16));
+        let slot = u64::try_from(core::mem::size_of::<Label>()).unwrap();
+        assert_eq!(
+            seen,
+            [
+                Reservation {
+                    bytes: 2 * slot,
+                    name: "test.m.names"
+                },
+                Reservation {
+                    bytes: 4,
+                    name: "test.m.label"
+                },
+            ]
+        );
+    }
 }
 
 #[test]
@@ -726,7 +739,7 @@ fn fixed_array_after_an_element_error_builds_no_element() {
 }
 
 #[test]
-fn nested_array_child_element_past_parent_limit_is_parent_cap_exceeded() {
+fn nested_array_child_element_obeys_the_tighter_limit() {
     // The outer array (cap 8, limit 12) holds one inner array of labels
     // whose own cap (16, limit 24) is wider. The inner count of 1 needs 4
     // bytes from 8, within the outer limit; its label's length word at 8
@@ -760,6 +773,16 @@ fn nested_array_child_element_past_parent_limit_is_parent_cap_exceeded() {
     );
     let names: Vec<&str> = seen.iter().map(|reservation| reservation.name).collect();
     assert_eq!(names, ["test.m.outer", "test.m.wide"]);
+
+    // The inner limit at 24 now comes first. The second label ends at 28.
+    let input = b"\0\0\0\x01\0\0\0\x02\0\0\0\x04abcd\0\0\0\x08efghijkl";
+    let (result, _) = decode_with!(&MESSAGE, input, |decoder| decoder.array::<Inner>(&FEW));
+    assert_error(
+        &result.unwrap_err(),
+        ErrorKind::CapExceeded,
+        Some("test.m.wide"),
+        Some(16),
+    );
 }
 
 /// A four-byte type whose own ratios are the largest a constant holds.
@@ -774,6 +797,37 @@ impl<'a> super::Decode<'a> for GreedyWord {
     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
         decoder.read_u32().map(GreedyWord)
     }
+}
+
+/// A word with independently specified heap and reservation bounds.
+/// The heap flag records availability. A zero count stands for a missing bound.
+#[derive(Debug)]
+struct Bounds<const HEAP: bool, const RESERVES: u64>;
+
+impl<'a, const H: bool, const R: u64> super::Decode<'a> for Bounds<H, R> {
+    const S_MIN: u64 = <u32 as super::Decode>::S_MIN;
+    const DEPTH: u32 = <u32 as super::Decode>::DEPTH;
+    const HEAP_RATIO: Option<u64> = if H { Some(0) } else { None };
+    const RESERVATIONS: Option<u64> = if R == 0 { None } else { Some(R) };
+
+    fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+        <u32 as super::Decode>::decode(decoder).map(|_| Self)
+    }
+}
+
+#[test]
+fn unavailable_or_overflowing_bounds_do_not_prove_a_message() {
+    assert!(!super::worst_case_fits::<Bounds<false, 1>>(&MESSAGE));
+    assert!(!super::worst_case_fits::<Bounds<true, 0>>(&MESSAGE));
+    assert!(!super::worst_case_fits::<Bounds<true, { u64::MAX }>>(
+        &MESSAGE
+    ));
+}
+
+#[test]
+fn array_reservations_preserve_the_element_bound() {
+    assert_eq!(super::array_reservations::<Bounds<true, 2>>(), Some(2));
+    assert_eq!(super::array_reservations::<Bounds<true, 0>>(), None);
 }
 
 #[test]

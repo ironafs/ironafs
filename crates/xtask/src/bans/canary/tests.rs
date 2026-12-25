@@ -132,9 +132,15 @@ fn verdict_needs_the_diagnostic_on_the_canary_line_and_file() {
             "ironafs-bans-canary/src/other.rs",
         ),
         fired(index).replace(CANARY, OTHER),
+        fired(index).replace("clippy::", "other::"),
+        fired(index).replace(BANS[index].path, BANS[0].path),
     ] {
         let messages = run(Some(index)).replace(FINISHED, &format!("{moved}\n{FINISHED}"));
         let found = verdict(&messages, CANARY, &members());
+        assert!(
+            matches!(found.as_slice(), [Violation::Lint(_), _]),
+            "{found:?}"
+        );
         assert!(
             found.contains(&Violation::CanaryMissing {
                 path: BANS[index].path,

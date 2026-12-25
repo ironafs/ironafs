@@ -416,7 +416,45 @@ fn package_files_list_every_file_and_follow_no_link() {
         ]
     );
     assert_eq!(links, [root.join("src/ext.rs"), root.join("src/loop")]);
+
+    let mut project = workspace(vec![package("pure", true, &[])]);
+    project.root = root.clone();
+    project.target_dir = root.join("target");
+    project.members[0].dir = root.clone();
+    project.members[0].lib_root = Some(root.join("src/lib.rs"));
+    fs::write(root.join("src/lib.rs"), "#![no_std]\nextern crate alloc;\n").unwrap();
+    assert_eq!(
+        super::source_violations(&project, &project.members[0]).unwrap(),
+        [
+            Violation::Symlink("src/ext.rs".into()),
+            Violation::Symlink("src/loop".into()),
+        ]
+    );
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn core_sysroot_replaces_a_previous_run_without_changing_the_toolchain() {
+    let root = crate::fixture::test_dir("pure-sysroot").unwrap();
+    let libraries = root.join("lib/rustlib/test/lib");
+    fs::create_dir_all(&libraries).unwrap();
+    let library = |prefix: &str| libraries.join(format!("{prefix}test.rmeta"));
+    for prefix in super::SYSROOT_LIBRARIES {
+        fs::write(library(prefix), b"metadata").unwrap();
+    }
+    let dir = root.join("sysroot");
+    let targets = ["test".to_owned()];
+    super::core_sysroot(&root, &targets, &dir).unwrap();
+    let stale = dir.join("stale");
+    fs::write(&stale, "").unwrap();
+
+    super::core_sysroot(&root, &targets, &dir).unwrap();
+
+    assert!(!stale.try_exists().unwrap());
+    for prefix in super::SYSROOT_LIBRARIES {
+        assert_eq!(fs::read(library(prefix)).unwrap(), b"metadata");
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
