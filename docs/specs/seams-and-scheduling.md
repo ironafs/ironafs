@@ -664,7 +664,18 @@ encoding is the simulator's specification's.
      of every workspace crate as tokens (each non-test module;
      `#[cfg(test)]` items, test modules their parent gates, a file whose
      leading inner attributes hold `#![cfg(test)]`, and `tests/` are left
-     out; both checks read the same tokens. A `#[cfg(test)]` on anything
+     out; both checks read the same tokens. An item's outer attributes
+     are the run of `#[...]` written directly before it; an inner
+     attribute (`#![...]`) is never one of them. A `#[cfg(test)]` item is
+     left out with all its outer attributes, those before the gate as
+     well as those after it, so none of them is read as standing on the
+     item that follows; a gate followed by an inner attribute stands on
+     no item. Each attribute, and each macro's
+     input (the delimited group after `name!`, where `name` is not a
+     keyword, and the body after `macro_rules! name`), is read whole and
+     nothing in it is left out: a macro can drop a gate, so only
+     expansion decides what its input means, and both checks read those
+     tokens. A `#[cfg(test)]` on anything
      but an item, such as a field, a variant, an arm or a parameter, and
      a `#![cfg(test)]` inside a module leave out nothing, since the token
      reader cannot find their ends for certain: what they gate is read
@@ -673,9 +684,11 @@ encoding is the simulator's specification's.
      item and that item holds a delimiter that does not close, or
      crosses another kind, or the file ends before the item does, that
      item and everything after it are kept and read as non-test code
-     too, in one pass. A delimiter that fails while the reader decides
-     whether the gate stands on an item (in a further attribute, or in a
-     `pub(...)`) is reported as "not an item", as before: that gate
+     too, in one pass. So are an attribute and a macro's input that hold
+     such a delimiter, and everything after them, the gate's own run of
+     outer attributes included. A delimiter that fails in a `pub(...)`
+     while the reader decides whether the gate stands on an item is
+     reported as "not an item", as before: that gate
      leaves out nothing and the filter goes on to the next one; on a
      sampling function's parameter, or a call's argument up to `from`, any
      attribute is refused, below). It matches the two constructors by
@@ -813,6 +826,10 @@ encoding is the simulator's specification's.
        literal with a high count; a `#[path]` module, also inside
        `cfg_attr`; an `include!`, and `include` renamed by a `use`; an
        inner `#![cfg(test)]` in a module, which hides nothing after it; a
+       constructor in a `#[cfg(test)]` item inside a macro's input, which
+       hides nothing there (beside a control that passes: an allowance on
+       a `#[cfg(test)]` function before a production module, left out with
+       the function); a
        source the token reader cannot read; an attribute (`cfg`,
        `cfg_attr`) on a sampling function's parameter and on a call's
        argument before `from`; a cast to a generic type, an unplaced `<`
@@ -2406,7 +2423,7 @@ listed with its crate.
 | C28, point 6; C29, point 9; N32, point 6 | 5.5, points 4, 6 and 7 | `ironafs-sim`: `disk::durable_replace_crash_at_every_cut`, `disk::one_ack_after_record_and_boundary`, `disk::restart_never_trusts_failed_sync`, `disk::marked_log_keeps_covered_suffix`, `disk::failed_sync_never_marks_covered`, `disk::no_ack_in_a_directory_not_made_this_incarnation`, `disk::root_parent_synced_at_construction` |
 | C32, points 1 and 4 | 5.4, point 1; 5.3, point 2 | `ironafs-sim`: `clock::keepalive_across_suspend_earns_no_trust`, `clock::keepalive_across_wall_jump_earns_no_trust`, `clock::trust_lapses_at_e_after_received` |
 | C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
-| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
+| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; a constructor in a `#[cfg(test)]` item inside a macro's input, hiding nothing there; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
 | C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-os`: `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
 | C39, point 4 | 5.3, point 6; 5.6, point 9 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails` |
 | C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |

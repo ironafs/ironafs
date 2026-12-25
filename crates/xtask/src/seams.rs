@@ -46,8 +46,10 @@
 //! `cfg_attr`) and the source-inclusion macro anywhere (a `use` can rename
 //! the macro), so every compiled file is where the walk reads it, as what
 //! it is, and none passes as test code under another name. `#[cfg(test)]`
-//! items, a file-level `#![cfg(test)]`, test modules their parent gates
-//! (coding standards rule 15) and `tests/` directories are left out; a
+//! items with all their outer attributes, a file-level `#![cfg(test)]`,
+//! test modules their parent gates (coding standards rule 15) and `tests/`
+//! directories are left out. Nothing in an attribute or in a macro's input
+//! is left out, since only expansion decides what a macro's input means; a
 //! `#[cfg(test)]` on anything but an item, and a `#![cfg(test)]` inside a
 //! module, leave out nothing, so the check fails closed where the token
 //! reader cannot find what they gate. Both
@@ -70,8 +72,9 @@ use std::path::{Path, PathBuf};
 use crate::Error;
 use crate::deps::{self, Kind};
 use crate::metadata::{self, Member, Workspace};
+use crate::os::grammar;
 use crate::rust_source::{
-    self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line, punct,
+    self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line, opens_macro, punct,
 };
 
 #[cfg(test)]
@@ -610,22 +613,13 @@ fn keyword(tokens: &[Token], index: usize) -> Option<&str> {
         .and_then(|token| ident(Some(token)))
 }
 
-/// Whether the tokens from `start`, after an outer attribute, are an item
-/// (after its other attributes, a visibility and the qualifiers `const`,
-/// `async`, `unsafe`, `extern` and `default`): not a field, a variant, a
-/// match arm, a parameter, an expression or a statement, whose ends the
-/// token reader cannot find for certain.
+/// Whether the tokens from `start`, just past an item's outer attributes,
+/// are an item (after a visibility and the qualifiers `const`, `async`,
+/// `unsafe`, `extern` and `default`): not a field, a variant, a match arm,
+/// a parameter, an expression or a statement, whose ends the token reader
+/// cannot find for certain. An inner attribute there stands on no item.
 fn starts_item(tokens: &[Token], start: usize) -> bool {
-    let mut index = start;
-    while let Some(next) = attribute_end(tokens, index) {
-        index = next;
-    }
-    if keyword(tokens, index) == Some("pub") {
-        index += 1;
-        if is_punct(tokens, index, '(') {
-            index = closing(tokens, index).map_or(index, |close| close + 1);
-        }
-    }
+    let (_, mut index) = grammar::visibility(tokens, start);
     let named = |at: usize| ident(tokens.get(at + 1)).is_some();
     // `const NAME`: an item; `const fn` and the like: a qualifier.
     if keyword(tokens, index) == Some("const")
@@ -655,6 +649,39 @@ fn starts_item(tokens: &[Token], start: usize) -> bool {
     }
 }
 
+/// The run of outer attributes (`#[...]`) that starts at `start`: the index
+/// just past it, and whether one of them is exactly `#[cfg(test)]`. An
+/// inner attribute (`#![...]`) is no part of it. `None` if one of them does
+/// not close.
+fn outer_attributes(tokens: &[Token], start: usize) -> Option<(usize, bool)> {
+    let mut index = start;
+    let mut gated = false;
+    while is_punct(tokens, index, '#') && is_punct(tokens, index + 1, '[') {
+        gated |= rust_source::cfg_test_attribute(tokens, index).is_some();
+        index = attribute_end(tokens, index)?;
+    }
+    Some((index, gated))
+}
+
+/// The opening delimiter of the macro input that starts at `start`: the
+/// group of `name!(...)`, `name![...]` or `name!{...}`, with `name` no
+/// keyword (so `if !(...)` is no macro), or the body of
+/// `macro_rules! name {...}`.
+fn macro_input(tokens: &[Token], start: usize) -> Option<usize> {
+    if opens_macro(tokens, start + 1, grammar::plain_name) {
+        return Some(start + 2);
+    }
+    defined_macro(tokens, start)?;
+    matches!(punct(tokens.get(start + 3)), Some('(' | '[' | '{')).then_some(start + 3)
+}
+
+/// The name in the `macro_rules! name` that starts at `start`.
+fn defined_macro(tokens: &[Token], start: usize) -> Option<&str> {
+    (keyword(tokens, start) == Some("macro_rules") && is_punct(tokens, start + 1, '!'))
+        .then(|| ident(tokens.get(start + 2)))
+        .flatten()
+}
+
 /// Whether every token before `index` belongs to an inner attribute, so an
 /// inner attribute at `index` is the file's own.
 fn at_file_level(tokens: &[Token], index: usize) -> bool {
@@ -671,41 +698,56 @@ fn at_file_level(tokens: &[Token], index: usize) -> bool {
     at == index
 }
 
-/// The tokens with every `#[cfg(test)]` item removed; none at all under a
-/// file-level `#![cfg(test)]`. It fails closed: a `#![cfg(test)]` inside a
-/// module, and a `#[cfg(test)]` on anything but an item (a field, a
-/// variant, an arm, a parameter, a statement), remove nothing, so the
-/// tokens they gate are read as non-test code.
+/// The tokens with every `#[cfg(test)]` item removed with all its outer
+/// attributes (the run of `#[...]` written directly before it, those before
+/// the gate included, never an inner `#![...]`); none at all under a
+/// file-level `#![cfg(test)]`. Each attribute and each macro's input is
+/// read whole and nothing in it is removed: only expansion decides what a
+/// macro's input means. It fails closed: a `#![cfg(test)]` inside a module,
+/// and a `#[cfg(test)]` on anything but an item (a field, a variant, an
+/// arm, a parameter, a statement), remove nothing, so the tokens they gate
+/// are read as non-test code.
 fn without_test_items(tokens: Vec<Token>) -> Vec<Token> {
     let mut removed = vec![false; tokens.len()];
     let mut index = 0;
+    // An item whose end cannot be established is kept, and so is
+    // everything after it: read as non-test code, never a suffix dropped,
+    // and never scanned again for another test item. So are an attribute
+    // and a macro's input whose delimiter does not close.
     while index < tokens.len() {
-        if let Some(gate) = rust_source::cfg_test_attribute(&tokens, index) {
-            if gate.inner {
-                if at_file_level(&tokens, index) {
-                    return Vec::new();
-                }
-                index += 1;
-                continue;
-            }
-            let mut end = gate.end;
-            if !starts_item(&tokens, end) {
-                index = end;
-                continue;
-            }
-            while let Some(next) = attribute_end(&tokens, end) {
-                end = next;
-            }
-            // An item whose end cannot be established is kept, and so is
-            // everything after it: read as non-test code, never a suffix
-            // dropped, and never scanned again for another test item.
-            let Some(end) = item_end(&tokens, end) else {
+        if is_punct(&tokens, index, '#') && is_punct(&tokens, index + 1, '[') {
+            let Some((after, gated)) = outer_attributes(&tokens, index) else {
                 break;
             };
-            for flag in removed.iter_mut().take(end).skip(index) {
-                *flag = true;
+            if gated && starts_item(&tokens, after) {
+                let Some(end) = item_end(&tokens, after) else {
+                    break;
+                };
+                for flag in removed.iter_mut().take(end).skip(index) {
+                    *flag = true;
+                }
+                index = end;
+            } else {
+                index = after;
             }
+        } else if is_punct(&tokens, index, '#')
+            && is_punct(&tokens, index + 1, '!')
+            && is_punct(&tokens, index + 2, '[')
+        {
+            if rust_source::cfg_test_attribute(&tokens, index).is_some()
+                && at_file_level(&tokens, index)
+            {
+                return Vec::new();
+            }
+            let Some(end) = attribute_end(&tokens, index) else {
+                break;
+            };
             index = end;
+        } else if let Some(open) = macro_input(&tokens, index) {
+            let Some(close) = closing(&tokens, open) else {
+                break;
+            };
+            index = close + 1;
         } else {
             index += 1;
         }
@@ -1441,11 +1483,9 @@ pub(crate) fn inside_macro(
 ) -> bool {
     let mut index = from;
     while index < at {
-        let opens_macro = is_punct(tokens, index, '!')
-            && index > 0
-            && name(tokens.get(index - 1)).is_some()
-            && matches!(punct(tokens.get(index + 1)), Some('(' | '[' | '{'));
-        if opens_macro && let Some(close) = closing(tokens, index + 1) {
+        if opens_macro(tokens, index, name)
+            && let Some(close) = closing(tokens, index + 1)
+        {
             if at < close {
                 return true;
             }

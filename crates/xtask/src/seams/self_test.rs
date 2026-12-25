@@ -677,6 +677,12 @@ const CASES: &[Case] = &[
         at: Some("other"),
     },
     Case {
+        name: "a constructor in a `#[cfg(test)]` item inside a macro's input",
+        files: || core(&format!("{CONTROL}\nstrip!({});\n", fixtures::TEST_ITEM)),
+        kind: |found| matches!(found, Violation::Outside { .. }),
+        at: Some("hidden"),
+    },
+    Case {
         name: "a `#[cfg(test)]` field hides nothing after it",
         files: || {
             with_pure(pure(
@@ -1166,6 +1172,22 @@ fn read(name: &'static str, fixture: Fixture) -> Result<Vec<SourceFile>, Error> 
     }
 }
 
+/// The sources that must pass.
+fn controls() -> [(&'static str, Fixture); 4] {
+    [
+        ("the sampling-function control", core(CONTROL)),
+        ("the pure-crate control", pure_control()),
+        (
+            "check-bans' canary planting both constructors",
+            canary_in("ironafs-bans-canary"),
+        ),
+        (
+            "a test function's allowance before a production module, left out with it",
+            core(&format!("{CONTROL}\n{}", fixtures::test_allowance())),
+        ),
+    ]
+}
+
 /// Runs the controls, every planted case, the planted manifest and the
 /// recorded limits.
 ///
@@ -1177,14 +1199,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         writeln!(output, "{line}").map_err(Error::io("report check-seams self-test"))
     };
 
-    for (name, files) in [
-        ("the sampling-function control", core(CONTROL)),
-        ("the pure-crate control", pure_control()),
-        (
-            "check-bans' canary planting both constructors",
-            canary_in("ironafs-bans-canary"),
-        ),
-    ] {
+    for (name, files) in controls() {
         let files = read(name, files)?;
         if files.is_empty() {
             return Err(Error::self_test(CHECK, name, Vec::new()));
