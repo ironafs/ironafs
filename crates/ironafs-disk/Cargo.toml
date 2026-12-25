@@ -13,6 +13,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# Fault and crash-point entry points exist only behind this feature and are
+# reached through its one gate (docs/specs/fault-gate.md). There is none yet,
+# nor the gate (#260). Off by default; only xtask may ask for it.
+[features]
+fault = []
+
 # The driver's logic is for Unix so far.
 [target.'cfg(unix)'.dependencies]
 ironafs-cache.workspace = true
