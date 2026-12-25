@@ -8,9 +8,9 @@ use std::io::Write;
 use std::path::Path;
 
 use super::{CHECK, scan};
-use crate::Error;
 use crate::fixture::{git, write_file};
 use crate::fuzz::git_digest;
+use crate::{Error, refusals};
 
 const TEST: &str = "crates/sample/src/tests.rs";
 const FUZZ: &str = "fuzz/fuzz_targets/sample.rs";
@@ -98,14 +98,7 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let mut failures = Vec::new();
     let mut probe = |case: &str, expected: &[(&str, usize)], violation: Option<&str>| {
         let mut files = BTreeMap::new();
-        let found = match scan(&root, &scratch, &mut files) {
-            Ok(()) => Vec::new(),
-            Err(Error::Rules {
-                check: CHECK,
-                violations,
-            }) => violations,
-            Err(error) => return Err(error),
-        };
+        let found = refusals(CHECK, scan(&root, &scratch, &mut files))?;
         let wanted: BTreeMap<_, _> = expected.iter().map(|&(p, n)| (p.to_owned(), n)).collect();
         let reasons: Vec<_> = violation.into_iter().collect();
         if files != wanted || found != reasons {

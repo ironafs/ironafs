@@ -5,16 +5,15 @@
 //! files that are hard to read, and those the check cannot do without.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::self_test::{self, CONFIG_OPTION, OPTION, VARIABLE, refused};
 use super::{
-    CHECK, below, check, command_violations, could_not_run, include_violations, is_directory_name,
-    profile_violations, run, run_at, settle,
+    CHECK, below, check, command_violations, include_violations, is_directory_name,
+    profile_violations, run, run_at,
 };
-use crate::Error;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
+use crate::{Error, refusals};
 
 #[test]
 fn retries_check_fails_on_nonzero_retries() {
@@ -268,11 +267,7 @@ fn repository(test: &str) -> PathBuf {
 /// What the check refuses in the repository.
 #[track_caller]
 fn found(root: &Path) -> Vec<String> {
-    match check(root) {
-        Ok(_) => Vec::new(),
-        Err(Error::Rules { violations, .. }) => violations,
-        Err(error) => panic!("{error}"),
-    }
+    refusals(CHECK, check(root).map(drop)).unwrap()
 }
 
 #[test]
@@ -555,48 +550,6 @@ fn check_planted_tells_a_file_it_cannot_read_from_a_finding() {
             if matches!(reasons.as_slice(), [only] if only.starts_with("inspect source at "))),
         "{error:?}"
     );
-    assert_eq!(could_not_run(error).exit_code(), 2);
-    let mismatch = Error::self_test(CHECK, "a case", Vec::new());
-    assert_eq!(could_not_run(mismatch).exit_code(), 1);
+    assert_eq!(error.exit_code(), 2);
     remove_dir(&dir).unwrap();
-}
-
-#[test]
-fn settle_keeps_what_the_self_test_says_if_its_directory_stays() {
-    let stays = || {
-        Err(Error::io("remove scratch")(
-            ErrorKind::PermissionDenied.into(),
-        ))
-    };
-    let shown = |ended, scratch| {
-        let error = settle(ended, scratch).unwrap_err();
-        (error.exit_code(), error.to_string())
-    };
-    settle(Some(Ok(())), Ok(())).unwrap();
-    for scratch in [Ok(()), stays()] {
-        let unread = Error::unverified(CHECK, &["no fixture"]);
-        assert_eq!(
-            shown(Some(Err(unread)), scratch),
-            (
-                2,
-                "check-retries verified nothing, for 1 reasons:\n  no fixture".to_owned()
-            )
-        );
-    }
-    let mismatch = Error::self_test(CHECK, "a case", Vec::new());
-    let text = mismatch.to_string();
-    assert_eq!(shown(Some(Err(mismatch)), stays()), (1, text));
-    assert_eq!(
-        shown(Some(Ok(())), stays()),
-        (1, "remove scratch: permission denied".to_owned())
-    );
-    assert_eq!(
-        shown(None, stays()),
-        (
-            2,
-            "check-retries verified nothing, for 1 reasons:\n  remove scratch: permission denied"
-                .to_owned()
-        )
-    );
-    assert_eq!(shown(None, Ok(())).0, 2);
 }
