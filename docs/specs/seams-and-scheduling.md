@@ -27,7 +27,8 @@ on) are in section 12.
 
 ## 1. What this implements
 
-Ids are ADR 0004's. Quotations are word for word.
+Unqualified ids are ADR 0004's; other ADRs are named explicitly.
+Quotations are word for word.
 
 ADR 0004, C3 (**Working**). Its trigger: "Revisit if: the M2a simulator
 cannot replay a failing schedule from its seed, or a measured workload
@@ -158,6 +159,17 @@ ADR 0004, C46 (**Working**), points 3 and 4:
 > 4. **A failure never looks like success:** never an empty or short
 >    listing, zero bytes or a made-up attribute.
 
+ADR 0004, N5 (**Firm**), points 1 to 3:
+
+> 1. **Evidence** is only a reply the daemon itself verified on an rxgk
+>    connection at `auth` or `crypt` level.
+> 2. Everything else is a **hint**: DNS answers, rxnull replies, rxkad
+>    replies, Rx aborts, timeouts, capability words read without that
+>    protection, and anything `aklog` reports.
+> 3. A hint may lower trust, or choose between RPC variants the catalogue
+>    lists as equivalent (N20). A hint never raises or satisfies a floor,
+>    never learns or renews a pin, and never authorises an exception.
+
 ADR 0004, N7 (**Firm**), point 2, its third sentence:
 
 > When an applicable restriction rises (a pin, a floor, a policy),
@@ -170,10 +182,100 @@ ADR 0004, N32 (**Firm**), point 6, its first sentence:
 > 6. The journal's specification fixes an independently verifiable commit
 >    boundary, made durable after each record (C29, point 9).
 
+ADR 0004, O22 (**Firm**), point 3:
+
+> 3. **No silent wrong answer.** The client never presents stale data as
+>    fresh, a partial listing as complete, or a lost write as saved, and
+>    never stores a deferred write without the user's explicit instruction
+>    (C28). The one named exception is the opt-in stale mode of O34,
+>    which is explicit and shown as such.
+
 ADR 0004, O45 (**Working**), point 5:
 
 > 5. The rule the simulator imposes on the code: threads live only in thin
 >    drivers, and the core never spawns or sleeps (C3, C39).
+
+[ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1
+(**Firm**), its opening sentence and points 1, 5, 6 and 9 (the parts
+this page carries):
+
+> The client treats every ABORT, BUSY and CHALLENGE it receives as
+> unprotected, at every security class.
+
+> 1. **A call-level ABORT or BUSY on an outgoing call** is considered only
+>    if it matches that live call: the receiving local endpoint, the peer's
+>    address and port as seen on that socket, the direction, the epoch,
+>    the connection id, the channel and the channel's current call number.
+
+> 5. **A matching call-level ABORT ends that one call and nothing else.**
+>    - A call that sent no part of a mutation or server-state call fails,
+>      or retries under its normal budget inside the effective floor (N6,
+>      point 1).
+>    - **A call that sent any part of a mutation** has an ambiguous outcome:
+>      an unprotected ABORT cannot show whether the server applied it. […]
+>      No transport retry, on this connection or on a fresh one
+>      (specification item 8), sends the mutation again. The transport reports the outcome as
+>      unknown to the operation that made the call. For a journalled
+>      operation of every N34 kind […],
+>      the lost-reply rule (C28, point 4) is the one rule, as N7, point 2,
+>      and N45, point 4, apply it to every sent mutation:
+>      - the record is quarantined as a conflict: neither the transport nor
+>        automatic journal replay resends it, and it waits for explicit
+>        recovery, whose retry C28, point 5, allows and C29, point 4,
+>        specifies (C28, points 3 and 4);
+>      - its outcome is read back (C28, point 4; C16, point 6). The
+>        read-back is reported to the user; it cannot show which operation
+>        produced the server's state, so it never releases the quarantine. […]
+>    - **A server-state call** (Terms) whose part was sent and that ends
+>      without a valid reply has an unknown outcome too. The transport
+>      never resends it and reports the outcome as unknown to the service
+>      that made it, which settles it under ADR 0004 and its own
+>      specification. For a server lock set or renewal, the packet alone is
+>      not a failed renewal under L33, point 7, and marks no lock lost, the
+>      sponsor's or another holder's: an unknown renewal outcome neither
+>      extends nor disproves coverage confirmed before the call, so that
+>      coverage stays as it was. Loss or expiry is marked only when
+>      established on its own: by L33, point 7's events, or when L33, point
+>      12's continuity check can no longer establish the coverage; L33,
+>      point 7, then applies to every lock that relied on it (L33, point
+>      10). C24, point 6, separately bars the packet from ending another
+>      context's coverage, which is not on its closed list.
+>    - Whatever its code says (C46, point 3), it never:
+>      - marks a server down for other calls or other contexts;
+>      - discards, expires or marks unusable a token or credential; a
+>        token-expired or revoked code is reported as a server rejection
+>        (N4, point 4), never as local expiry;
+>      - settles, drops or replays a journal record;
+>      - changes a negotiation profile, floor or pin (N5, point 3; N6,
+>        point 1);
+>      - raises callback trust (C24, point 7), counts as evidence that the
+>        server reset the client's callback state, advances a suspect epoch,
+>        evicts or retires anything (C24, point 3), or records absence
+>        (C19, point 2).
+> 6. **It may lower trust, and only so,** and only for an ABORT on a
+>    connection that meets point 9's condition; on any other connection a
+>    matching ABORT, call-level or call 0, changes only counters:
+>    - it counts against that server's health in the context that owns the
+>      connection, and in no other; that count never steers another
+>      context's choice of server;
+>    - the one shared effect: callback trust for that server, address family
+>      and local endpoint generation (C32, point 1's key) moves to bounded
+>      revalidation (C32, point 2), the one transition C32, point 3, allows
+>      on an error. It suspends callback promises and so stays inside C24,
+>      point 6's closed list.
+
+> 9. **Precondition for points 5 and 6.** Point 5 ends a call only on a connection
+>    whose wire identity is unpredictable: the client initiated it, and its
+>    epoch and connection id were drawn whole from the cryptographic random
+>    source (C5, point 1), never derived from a clock, a counter or another
+>    identity, and checked against the live and reserved identities the
+>    client holds (decision 2, point 1, says how). […] The
+>    same condition gates point 6's effects,
+>    for call-level and call-0 ABORTs alike. On any other connection a
+>    matching ABORT is a counter-only hint: it has none of point 6's
+>    effects, is not an error under C32, point 3 (as decision 2, point 5,
+>    reads it), and the call completes on
+>    a valid reply or, with none, settles at its deadline.
 
 Coding standards, rule 7, its second sentence:
 
@@ -184,9 +286,11 @@ Also cited as context, not as invariants this page keeps, so with no
 quotation and no section 9 row (the specifications README asks a
 quotation, its citation rule 2, and a section and test, rule 4, only of
 an invariant the page keeps): C9,
-point 3; C26, points 2 and 4; C30, points 2 and 3; C31; C37, points 1
-and 3; O41, points 1, 3, 4 and 6; O45, points 2 and 3; O47, point 3;
-O48, point 1; O50, point 11, all Working; and ADR 0005, decision 2, the
+point 3; C26, points 2 and 4; C29, point 4; C30, points 2 and 3; C31;
+C37, points 1 and 3; L33, points 7, 10 and 12; N20, point 5; O41, points
+1, 3, 4 and 6; O45, points 2 and 3; O47, point 3; O48, point 1; O50,
+point 11, all Working; C24, point 6; C28, point 5; N6, point 1; N34, all
+Firm; and ADR 0005, decision 2, the
 closed list of `ironafs-os` sites (**Firm** that it is closed, Working
 in each row).
 
@@ -1108,18 +1212,74 @@ encoding is the simulator's specification's.
      unreachable; which contract error it becomes is the contract
      specification's (issue #67). For a store, any `NoReply` is C28, point
      4's lost reply, never success and never resent.
-   - **An abort ends the call, not the question.** `ironafs-client`
-     classifies the code by the RPC and the server (C46, point 3). For a
-     procedure that changes state, an abort is a lost reply (C28, point
-     4: ambiguous, read back) unless that procedure's specification
-     states that the code is returned only before any change, **and** the
-     abort is authoritative evidence (C24, point 1): protected by a key no
-     local user can determine and bound to this call. A match with the
-     live call's identity is not provenance: an unprotected abort with
-     that identity can come from anyone on the path. Before rxgk no abort
-     is authoritative, so every abort of a state-changing call is
-     ambiguous until then [ADR 0004 C28.4: Firm; C24.1: Firm]. For a
-     read, an abort is its classified error.
+   - **An abort ends the call, not the question.** IronAFS treats every
+     received ABORT as unprotected at every security class (rxnull,
+     rxkad and rxgk alike): no Rx security class protects an ABORT, so
+     an ABORT is always a hint (N5, point 2), never evidence (N5, point
+     1) and never authoritative evidence (C24, point 1). A match with
+     the live call's identity is not provenance: an attacker on the path
+     can send a matching unprotected ABORT at any security class
+     [ADR 0006 D1: Firm; ADR 0004 C24.1, N5.1, N5.2: Firm].
+     - **Eligibility and narrow effect.** A call-level ABORT is
+       considered only if it matches the live call's full tuple (ADR
+       0006, decision 1, point 1), and settles that one call (`Aborted`)
+       and may lower trust (per-context server health count, and moving
+       callback trust for that server, address family and local endpoint
+       generation to bounded revalidation, C32, point 2) only on an
+       eligible outgoing connection whose wire identity was drawn and
+       checked as ADR 0006, decision 1, point 9, requires. On any other
+       connection, a matching ABORT (call-level or call 0) is a
+       counter-only hint: it does not end the call and has none of
+       decision 1, point 6's effects; the call settles on a valid reply
+       or at its deadline. Whatever its code says (C46, point 3), a
+       matching ABORT keeps decision 1, point 5's blast-radius limits:
+       it never marks a server down for other calls or other contexts,
+       never discards, expires or marks unusable a token or credential,
+       never settles, drops or replays a journal record, never changes a
+       negotiation profile, floor or pin, and never raises callback
+       trust, counts as a server callback reset, advances a suspect
+       epoch, evicts or retires anything, or records absence
+       [ADR 0006 D1.1, D1.5, D1.6, D1.9: Firm].
+     - **Sent mutations and server-state calls have no exception.** Once
+       any part of a mutation or server-state call has been sent
+       (`handed` at this seam, or `sent_any` true in Rx), a matching
+       ABORT on an eligible connection leaves the server's state unknown
+       at every security class, even when a procedure's specification or
+       error table states that the code is returned only before any
+       change and even when that code selects a read fallback. The ABORT
+       never establishes that the operation did not run and never looks
+       like "not applied" or success (O22, point 3). No transport retry,
+       on this connection or on a fresh one, sends the call again; each
+       operation keeps its own recovery rules:
+       - for a journalled mutation (every N34 kind, including M3
+         stores), the lost-reply rule (C28, point 4) is the one rule:
+         the record is quarantined as a conflict (no automatic journal
+         replay; waits for explicit recovery under C28, point 5, and
+         C29, point 4) and its outcome is read back (reported to the
+         user; read-back never releases the quarantine);
+       - for a server-state call with no journal record (such as a
+         server lock set or renewal, L33), the service settles the
+         unknown outcome under ADR 0004 and its own specification. For a
+         server lock set or renewal, the ABORT packet alone is not a
+         failed renewal under L33, point 7, marks no lock lost (the
+         sponsor's or another holder's), and leaves previously confirmed
+         coverage unchanged (neither extended nor disproved) until
+         independently resolved by L33, point 7's events or L33, point
+         12's continuity check (L33, point 10); C24, point 6, separately
+         bars the packet from ending another context's coverage
+         [ADR 0006 D1.5: Firm; ADR 0004 C28.4, O22.3: Firm].
+     - **Unsent calls and reads.** A call that sent no part of a
+       mutation or server-state call (`NotSent` at this seam, or
+       `sent_any` false in Rx) fails or retries under its normal budget
+       inside the effective floor (N6, point 1; ADR 0006, decision 1,
+       point 5). `ironafs-client` classifies the abort code by the RPC
+       and the server (C46, point 3). For a read-only call on an
+       eligible connection, an abort is its classified error and, as a
+       hint, may select an equivalent catalogue fallback that keeps the
+       same guarantees (N5, point 3; N20, point 5); a code that selects
+       a read fallback still cannot settle a sent write, mutation or
+       server-state call
+       [ADR 0004 C46.3, N20.5: Working; N5.3: Firm].
 
 3. **Deadlines.** `call` and `accept` take a `Deadline`. Operation code
    passes its request's deadline, counted from arrival (C39, point 3).
@@ -2357,12 +2517,13 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    full `Queue`, a full waker list, or a poisoned mutex (a primitive
    recovers its value; the panic that poisoned it has already failed the
    run).
-3. A failure never looks like success (C46, point 4): no short `read`
-   inside the file without an error; no empty reply in place of
-   `NoReply`; no `NotSent` after a possible send; no abort of a
-   state-changing call taken as "not applied" without its procedure's
-   table and authoritative evidence (5.4, point 2); no record trusted as
-   durable after a failed sync (5.5, point 4).
+3. A failure never looks like success (C46, point 4; O22, point 3): no
+   short `read` inside the file without an error; no empty reply in
+   place of `NoReply`; no `NotSent` after a possible send; no abort of a
+   sent mutation or server-state call taken as "not applied" or as
+   settling the server's state, at any security class and whatever any
+   procedure table claims (5.4, point 2; ADR 0006, decision 1, point 5);
+   no record trusted as durable after a failed sync (5.5, point 4).
 4. Every simulator error stops the run as failed and is never reported as
    a pass or as a breach of a client invariant (5.6, points 9 and 10).
 
@@ -2400,18 +2561,21 @@ listed with its crate.
 | C4, points 1, 3, 4 and 7 | 5.2, points 1, 2, 4 and 5 | `xtask`: `check-deps --self-test`, `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
 | C16, points 2 and 3 | 5.8, points 2 and 3 | `ironafs-client`: `read::break_before_submission_is_fenced` (both binding roles) |
 | C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_recorded_before_drop`, `read::overload_fences_install`, `read::no_ticket_over_pending_overload`; `binding::overload_pushes_epoch_advance` |
-| C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
+| C24, point 1 | 5.4, point 2; 7, point 3 | `ironafs-client`: `errors::sent_abort_is_ambiguous` (10.5, point 2: security-class matrix across rxnull, rxkad and rxgk, including the procedure-table case; no ABORT is authoritative evidence at any security class) |
 | C27, point 2 | 5.5, points 4 and 6 | `ironafs-client`: `read::bad_chunk_is_a_miss` (read errors on), `read::any_clean_read_error_is_a_miss` (each `DiskError` kind) |
-| C28, points 3 and 4 | 5.4, points 2 and 4 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |
+| C28, points 3 and 4 | 5.4, points 2 and 4; 7, point 3 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::sent_abort_is_ambiguous` (10.5, point 2: M3 journalled store lost-reply handling, quarantine, read-back and no transport replay across security classes and procedure-table codes) |
 | C28, point 6; C29, point 9; N32, point 6 | 5.5, points 4, 6 and 7 | `ironafs-sim`: `disk::durable_replace_crash_at_every_cut`, `disk::one_ack_after_record_and_boundary`, `disk::restart_never_trusts_failed_sync`, `disk::marked_log_keeps_covered_suffix`, `disk::failed_sync_never_marks_covered`, `disk::no_ack_in_a_directory_not_made_this_incarnation`, `disk::root_parent_synced_at_construction` |
 | C32, points 1 and 4 | 5.4, point 1; 5.3, point 2 | `ironafs-sim`: `clock::keepalive_across_suspend_earns_no_trust`, `clock::keepalive_across_wall_jump_earns_no_trust`, `clock::trust_lapses_at_e_after_received` |
 | C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
 | C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
 | C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-os`: `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
 | C39, point 4 | 5.3, point 6; 5.6, point 9 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails` |
-| C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |
-| C46, point 4 | 5.4, point 4; 5.5, point 1; 7, point 3 | `ironafs-client`: `rpc::verdict_wait_failure_is_no_reply`; the `Disk` conformance body's `part_inside_is_exact`, `part_past_end` and `whole_over_max` |
+| C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server`, `errors::sent_abort_is_ambiguous` (10.5, point 2: read-only control classifies by RPC and server while sent mutations stay ambiguous) |
+| C46, point 4 | 5.4, points 2 and 4; 5.5, point 1; 7, point 3 | `ironafs-client`: `rpc::verdict_wait_failure_is_no_reply`, `errors::sent_abort_is_ambiguous` (10.5, point 2: no sent mutation or server-state call reported as "not applied" or success); the `Disk` conformance body's `part_inside_is_exact`, `part_past_end` and `whole_over_max` |
+| N5, points 1 to 3 | 5.4, point 2; 7, point 3 | `ironafs-client`: `errors::sent_abort_is_ambiguous` (10.5, point 2: ABORT stays a hint, never evidence at any security class; a code selecting a read fallback still leaves a sent write or lock renewal unknown) |
 | N7, point 2; point 5 read as the transport's acceptance (5.4, point 4, the close fence) | 5.4, points 4 and 5 | `ironafs-client`: `rpc::close_fences_queued_sends` (both orders of `close` and the owner's arbitration; `close` against a hold of the send lock; no datagram of the connection accepted by the transport after `close` returns) |
+| O22, point 3 | 5.4, points 2 and 4; 7, point 3 | `ironafs-client`: `errors::sent_abort_is_ambiguous` (10.5, point 2: no aborted sent mutation or server-state call settles server state, and no quarantined store is replayed automatically), `rpc::late_handoff_is_bracketed_and_never_succeeds` |
+| ADR 0006, decision 1, points 1, 5, 6 and 9 | 5.4, point 2; 7, point 3 | `ironafs-client`: `errors::sent_abort_is_ambiguous` (10.5, point 2: security-class matrix across rxnull, rxkad and rxgk including procedure-table and read-fallback codes, M3 store quarantine/read-back/no-transport-replay, later server lock renewal leaving confirmed coverage unchanged until independently resolved, D1.5 blast-radius limits, D1.6 trust lowering on eligible matches only, and unsent, ineligible and read-only controls) |
 | Coding standards rule 7 | 5.2, point 5; 5.6, point 9 | `xtask`: the disallowed-methods self-test; `ironafs-sim`: `planted_host_read_breaks_replay` |
 
 ## 10. Tests
@@ -2523,10 +2687,79 @@ Mutations listed with a case are each run and must be caught.
      dropped;
    - the caller's verdict wait planted to fail while the call is queued:
      the caller returns `NoReply`, and no packet of the call is ever sent;
-   - an abort matching a live store call: the client reports a lost
-     reply, never "not applied" and never success; an unprotected abort
-     matching a live call of a procedure whose test table says the code
-     means "not applied": still a lost reply;
+   - **sent abort ambiguity** (`errors::sent_abort_is_ambiguous`,
+     implemented for the M3 journalled store and extended for the later
+     server lock implementation; the read-only, unsent and ineligible
+     controls apply once `ironafs-client` exists): run across a matrix
+     of security classes — rxnull (where permitted in test fixtures),
+     rxkad and rxgk (`auth` and `crypt`, a daemon-combined rxgk
+     connection included) — with no pre-rxgk restriction, and across
+     both a code whose procedure test table states it is returned only
+     before any state change and a code that selects a read fallback in
+     the static catalogue (N20):
+     - **journalled store (M3, N34 kinds):** after request data of a
+       store call was sent on an eligible connection, a matching ABORT
+       arrives, tested both when the simulated server applied the store
+       and when it did not. In every security class and for every code
+       in the matrix, the client applies the lost-reply rule (C28, point
+       4): the journal record is quarantined as a conflict and waits for
+       explicit recovery (never reported as "not applied" or success,
+       never dropped or automatically replayed); the outcome is read
+       back from the server and reported to the user, and the read-back
+       never releases the quarantine (including when read-back shows
+       unchanged state); and **no transport replay** occurs — after all
+       pending retry and connection work drains, the client has issued
+       exactly that one logical store call across all connections (no
+       resend on the same connection or on a fresh one, ADR 0006,
+       decision 1, point 5). Blast-radius and trust-lowering bounds hold
+       (decision 1, points 5 and 6: other calls, other contexts' server
+       health, tokens, floors, pins and suspect epochs stay unchanged;
+       callback trust for that server key moves at most to bounded
+       revalidation);
+     - **server lock renewal (later lock implementation, L33; ADR 0006,
+       specification item 11):** after request data of a server lock
+       renewal was sent on an eligible connection, a matching ABORT
+       arrives, across the same security-class and code matrix, with a
+       second holder in another context relying on previously confirmed
+       coverage. The transport sends no replay and reports an unknown
+       outcome to the lock service; the ABORT alone is not a failed
+       renewal under L33, point 7, marks no lock lost (the sponsor's or
+       the other holder's), and leaves previously confirmed coverage
+       unchanged (neither extended nor disproved) so continuing
+       operations keep working while that confirmed coverage lasts,
+       until independently resolved by L33, point 7's events or L33,
+       point 12's continuity check (at which point L33, point 7 applies
+       to every lock that relied on it, L33, point 10);
+     - **unsent control:** a store and a lock renewal settled before any
+       request packet was handed to the transport (`NotSent` at this
+       seam, or `sent_any` false in Rx) are not quarantined as lost
+       replies and do not enter unknown-outcome lock handling; each
+       fails cleanly or retries inside its normal budget and effective
+       floor (N6, point 1), and the network model sees no packet of the
+       unsent call;
+     - **ineligible control:** on a fixture connection failing ADR 0006,
+       decision 1, point 9's unpredictable-identity condition, a
+       matching ABORT (call-level or call 0) after request data was sent
+       is counted only: it does not end the call, does not quarantine
+       the store or alter lock coverage, and has none of decision 1,
+       point 6's effects (callback trust and per-context health
+       unchanged); the call completes on its valid reply or at its
+       deadline;
+     - **read-only control:** on an eligible connection across the same
+       security classes, a matching ABORT on a read-only call is
+       classified by RPC and server (C46, point 3) as its classified
+       read error (never quarantined), and a catalogue fallback code
+       selects its equivalent read fallback (N5, point 3; N20, point 5);
+       in the same run, the same code on a sent store or lock renewal
+       still leaves the server's state unknown.
+     Mutations: treat an rxgk (or daemon-combined rxgk) ABORT as
+     authoritative when the procedure table says "not applied"; let a
+     read-fallback code settle a sent write as "not applied"; replay a
+     sent store or lock renewal at the transport layer after a matching
+     ABORT; release quarantine on a read-back showing the prior state;
+     mark a server lock lost, or extend its lease, from the renewal's
+     ABORT alone; end a call or lower trust on an ineligible
+     connection's ABORT;
    - **the decision guard,** through a test hook in the production `rx`
      loop: the owner held after its arbitration and before the transport
      accepts the packet, while the caller's deadline passes and it tries
@@ -2843,6 +3076,11 @@ From the working decisions this page rests on:
   or a case here cannot be automated on a supported OS."
 - **O50:** "a phase's gate fails, a specification route proves
   unavailable, or an rxgk trigger in point 9 opens a scheduling review."
+- **L33:** "an OS layer gains a lock callback `[MAC-025]`, or
+  interoperability tests against the test cell show a server rule that
+  differs from the lock specification."
+- **N20:** "an optional RPC needed for a supported cell has a fallback
+  that cannot be described by the catalogue's fields."
 - **ADR 0005, decision 2,** a row: "an operating system ships a safe
   interface that removes it (C5's trigger), a supported release changes
   the item's header or library (point 5.7), or the decision it serves is
@@ -2869,12 +3107,14 @@ This page's own triggers:
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
 | S1 | DECISION | ADR 0004 (accepted 2026-11-20, with its amendments to 2026-11-21), [part 1](../adr/0004-architecture-1-core.md): C3, C4, C9, C16, C24, C26 to C32, C37 to C39, C46; Consequences, point 5 | all |
-| S2 | DECISION | ADR 0004, [part 3](../adr/0004-architecture-3-operations.md): O41, O45, O47, O48, O50 | 1, 5.4, 5.5, 5.6, 8, 11 |
-| S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N7, N32 | 1, 5.4, 5.5, 9 |
+| S2 | DECISION | ADR 0004, [part 3](../adr/0004-architecture-3-operations.md): O22, O41, O45, O47, O48, O50 | 1, 5.4, 5.5, 5.6, 7, 8, 9, 10.5, 11 |
+| S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N5, N6, N7, N20, N32, N34 | 1, 5.4, 5.5, 7, 9, 10.5, 11 |
 | S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7, 15 and 18 | 1, 5.4, 5.6, 9, 13 |
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
 | S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
+| S8 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md) (accepted 2026-11-21), decision 1 (especially points 1, 5, 6 and 9) and specification item 11 | 1, 5.4, 7, 9, 10.5 |
+| S9 | DECISION | ADR 0004, [part 2](../adr/0004-architecture-2-os-layers.md): L33 | 1, 5.4, 10.5, 11 |
 
 No outside document is cited for a fact this page relies on. Platform
 behaviour named here (per-handle writeback error reporting, directory
