@@ -3171,8 +3171,7 @@ column misread in both. They bear out these figures and no others:
 - SC10: every count, and the order of the calls on a connection a
   fileserver opened; no delay and no quiet time;
 - SC11: the entry octets, the 538 ACKs, whether the first entry is a
-  `00`, the largest N, bytes 28–31, the lengths, and the three zero
-  octets after the entries;
+  `00`, the largest N, bytes 28–31 and the lengths;
 - SC12: the counts by reason;
 - SC13 and SC14: how many ACKs of each reason, and which reason echoes
   the resent packets;

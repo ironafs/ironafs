@@ -200,11 +200,11 @@ Section 9 shows where each is kept and which test fails if it is broken.
 
 ### 5.1 Layout
 
-Every point in this section is a lead from I1, in IronAFS's own words. It
-is UNVERIFIED: nothing is coded from it until the capture-backed
-revision confirms it (section 13, Q1). Point 15 records what one page
-showed; it lifts no label of points 1 to 14. The constant names are
-IronAFS's own.
+Points 1 to 14 of this section are leads from I1, in IronAFS's own
+words. They are UNVERIFIED: nothing is coded from this section until the
+capture-backed revision confirms them (section 13, Q1). Point 15 records
+what one page showed; it lifts no label of points 1 to 14. The constant
+names are IronAFS's own.
 
 1. A directory object is between 1 and `dir.pages_max` = 1023 pages
    `[I1 §4: UNVERIFIED]`.
@@ -859,16 +859,15 @@ Each question below is answered by observation in the lab (#51) unless it
 says otherwise. Q1 blocks all code written from this specification; the
 others block the point they name.
 
-- **Q1. Corroborate the layout.** Every point of 5.1 is UNVERIFIED. The
-  capture-backed revision confirms or corrects each, from reduced
+- **Q1. Corroborate the layout.** Points 1 to 14 of 5.1 are UNVERIFIED.
+  The capture-backed revision confirms or corrects each, from reduced
   black-box fixtures: directories of one and of several pages, short and
   long names, names on one chain, names with octets of 0x80 and more, an
-  empty directory, a volume's root directory. Until then nothing is coded
-  from 5.1, and the decoder does not merge.
-  B1 and B2 (12.1) open nothing here. No code of
-  `ironafs-proto` is written before the table of wire time fields
-  ([wire-time.md](wire-time.md)) is reviewed (ADR 0004, C6, point 3:
-  Firm).
+  empty directory, a volume's root directory. Until then nothing is
+  coded from 5.1, and the decoder does not merge. B1 and B2 (12.1) open
+  nothing here. No code of `ironafs-proto` is written before the table
+  of wire time fields ([wire-time.md](wire-time.md)) is reviewed (ADR
+  0004, C6, point 3: Firm).
 - **Q2. Byte order** of `next`, the vnode, the uniquifier and the bucket
   heads (5.1, point 11). Settled by directories whose entries have known
   vnode numbers above 255.
