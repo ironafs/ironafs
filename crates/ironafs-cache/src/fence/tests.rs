@@ -3,16 +3,18 @@
 
 use core::sync::atomic::AtomicU64;
 
-use super::{EpochSource, FenceTuple, PauseGeneration, Stamp, Suspicion, VolumeEpoch};
+use super::{EpochSource, FenceTuple, PauseGeneration, ServerTuple, Stamp, Suspicion, VolumeEpoch};
 
 fn tuple(values: [u64; 6]) -> FenceTuple {
     let [object, volume, suspect_epoch, pause, resume, epoch] = values;
     FenceTuple {
         object: Stamp(object),
         volume: Stamp(volume),
-        suspect_epoch: Stamp(suspect_epoch),
-        pause: PauseGeneration(pause),
-        resume: Stamp(resume),
+        server: ServerTuple {
+            suspect_epoch: Stamp(suspect_epoch),
+            pause: PauseGeneration(pause),
+            resume: Stamp(resume),
+        },
         volume_epoch: Some(VolumeEpoch(epoch)),
     }
 }
@@ -52,75 +54,44 @@ fn epoch_source_exhausted_returns_none() {
     assert_eq!(source.take(), None);
 }
 
+/// The suspicion with the flags `flags` sets, in the tuple's order.
+fn suspicion(flags: [bool; 6]) -> Suspicion {
+    let [object, volume, suspect_epoch, pause, resume, volume_epoch] = flags;
+    Suspicion {
+        object,
+        volume,
+        suspect_epoch,
+        pause,
+        resume,
+        volume_epoch,
+    }
+}
+
 #[test]
-fn compare_names_each_changed_value() {
+fn compare_names_exactly_the_changed_values() {
+    // Every combination of changed values.
     let recorded = tuple([1, 2, 3, 4, 5, 6]);
-    assert!(recorded.compare(&recorded).is_clear());
-    let flag = |index: usize| {
-        let mut flags = [false; 6];
-        if let Some(slot) = flags.get_mut(index) {
-            *slot = true;
-        }
-        let [object, volume, suspect_epoch, pause, resume, volume_epoch] = flags;
-        Suspicion {
-            object,
-            volume,
-            suspect_epoch,
-            pause,
-            resume,
-            volume_epoch,
-        }
-    };
-    for index in 0..6 {
+    for mask in 0_u8..64 {
+        let changed: [bool; 6] = core::array::from_fn(|index| mask & (1 << index) != 0);
         let mut values = [1, 2, 3, 4, 5, 6];
-        values[index] = 9;
-        let current = tuple(values);
-        assert_eq!(recorded.compare(&current), flag(index), "{current:?}");
+        for (value, changed) in values.iter_mut().zip(changed) {
+            *value += 10 * u64::from(changed);
+        }
+        let got = recorded.compare(&tuple(values));
+        assert_eq!(got, suspicion(changed), "{values:?}");
+        assert_eq!(got.is_clear(), mask == 0, "{values:?}");
+        // Narrow is the object's own counter, alone.
+        assert_eq!(got.is_narrow(), mask == 1, "{values:?}");
     }
 }
 
 #[test]
 fn compare_fails_on_absent_values_even_when_equal() {
-    let mut recorded = tuple([0, 2, 0, 0, 5, 6]);
+    // Pause generation 0 is a value like any other; the rest are absent.
+    let mut recorded = tuple([0; 6]);
     recorded.volume_epoch = None;
     assert_eq!(
         recorded.compare(&recorded),
-        Suspicion {
-            object: true,
-            suspect_epoch: true,
-            volume_epoch: true,
-            ..Suspicion::default()
-        }
-    );
-}
-
-#[test]
-fn compare_narrow_only_for_object() {
-    let recorded = tuple([1, 2, 3, 4, 5, 6]);
-    assert!(!recorded.compare(&recorded).is_narrow());
-    assert!(recorded.compare(&tuple([9, 2, 3, 4, 5, 6])).is_narrow());
-    assert!(!recorded.compare(&tuple([9, 9, 3, 4, 5, 6])).is_narrow());
-    assert!(!recorded.compare(&tuple([1, 9, 3, 4, 5, 6])).is_narrow());
-    assert!(!recorded.compare(&tuple([9, 2, 3, 4, 9, 6])).is_narrow());
-    assert!(!recorded.compare(&tuple([9, 2, 3, 4, 5, 9])).is_narrow());
-}
-
-#[test]
-fn compare_clear_uncached_ignores_only_the_volume_epoch() {
-    let recorded = tuple([1, 2, 3, 4, 5, 6]);
-    assert!(recorded.compare(&recorded).is_clear_uncached());
-    for index in 0..6 {
-        let mut values = [1, 2, 3, 4, 5, 6];
-        values[index] = 9;
-        assert_eq!(
-            recorded.compare(&tuple(values)).is_clear_uncached(),
-            index == 5,
-            "value {index}"
-        );
-    }
-    assert!(
-        !recorded
-            .compare(&tuple([9, 2, 3, 4, 5, 9]))
-            .is_clear_uncached()
+        suspicion([true, true, true, false, true, true])
     );
 }

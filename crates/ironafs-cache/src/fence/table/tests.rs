@@ -5,12 +5,14 @@ use alloc::rc::Rc;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use ironafs_vfs::CredentialGeneration;
+
 use super::{FenceError, FenceLimits, FenceTable, MAX_FENCE_BYTES, MIN_FENCE_BYTES, SLOT_BYTES};
 use crate::fence::{
     ClockWatch, FenceTuple, PauseGeneration, Server, Stamp, Suspicion, VolumeEpoch,
 };
 use crate::identity::fixture::{CELL, context, file};
-use crate::{FileId, VolumeId};
+use crate::{CellIndex, ContextKey, FileId, Uniquifier, VolumeId};
 
 /// A clock watch that reports each move the test makes, once.
 #[derive(Debug)]
@@ -31,6 +33,18 @@ static PAUSED: AtomicU64 = AtomicU64::new(1);
 const SERVER: Server<'static> = Server {
     suspect_epoch: Stamp(1),
     pause: &IDLE,
+};
+
+/// [`SERVER`] after an advance.
+const ADVANCED: Server<'static> = Server {
+    suspect_epoch: Stamp(2),
+    ..SERVER
+};
+
+/// [`SERVER`] after a pause of its socket.
+const PAUSED_SERVER: Server<'static> = Server {
+    pause: &PAUSED,
+    ..SERVER
 };
 
 const ROOMY: usize = 64 * MIN_FENCE_BYTES;
@@ -61,21 +75,21 @@ fn check(
 
 /// The epoch the incarnation code writes for `ctx`'s view of `volume` in
 /// these tests.
-fn epoch_of(ctx: u64, volume: VolumeId) -> VolumeEpoch {
-    VolumeEpoch(ctx * 1_000 + u64::from(volume.0))
+fn epoch_of(ctx: u64, volume: VolumeId) -> u64 {
+    ctx * 1_000 + u64::from(volume.0)
+}
+
+/// Writes `ctx`'s epoch for `volume`, as an observation of its own does.
+fn write(table: &mut FenceTable<Watch>, ctx: u64, volume: VolumeId, epoch: u64) {
+    table
+        .set_volume_epoch(context(ctx), CELL, volume, VolumeEpoch(epoch))
+        .unwrap();
 }
 
 /// Records a tuple, after writing the context's epoch for the volume, as
 /// the incarnation code does when it first sees the volume.
 fn record(table: &mut FenceTable<Watch>, ctx: u64, target: FileId) -> FenceTuple {
-    table
-        .set_volume_epoch(
-            context(ctx),
-            CELL,
-            target.volume,
-            epoch_of(ctx, target.volume),
-        )
-        .unwrap();
+    write(table, ctx, target.volume, epoch_of(ctx, target.volume));
     record_bare(table, ctx, target)
 }
 
@@ -107,10 +121,25 @@ fn break_file_fences_every_context_holding_it() {
 #[test]
 fn break_file_leaves_other_files() {
     let (mut table, _) = table(ROOMY);
-    let other = record(&mut table, 1, file(V1, 2));
-    record(&mut table, 1, file(V1, 1));
-    assert_eq!(table.break_file(&file(V1, 1)), 1);
-    assert!(check(&mut table, 1, file(V1, 2), &other).is_clear());
+    let broken = file(V1, 1);
+    let others = [
+        file(V1, 2),
+        file(V2, 1),
+        FileId {
+            cell: CellIndex(2),
+            ..broken
+        },
+        FileId {
+            uniquifier: Uniquifier(2),
+            ..broken
+        },
+    ];
+    let tickets = others.map(|other| record_bare(&mut table, 1, other));
+    record_bare(&mut table, 1, broken);
+    assert_eq!(table.break_file(&broken), 1);
+    for (other, ticket) in others.iter().zip(&tickets) {
+        assert!(!check(&mut table, 1, *other, ticket).object, "{other:?}");
+    }
 }
 
 #[test]
@@ -125,7 +154,7 @@ fn break_volume_fences_every_file_of_it_in_every_context() {
     assert_eq!(check(&mut table, 2, file(V1, 2), &b), volume);
     assert!(check(&mut table, 1, file(V2, 1), &other).is_clear());
     // The same volume id in another cell is another volume.
-    assert_eq!(table.break_volume(crate::CellIndex(9), V2), 0);
+    assert_eq!(table.break_volume(CellIndex(9), V2), 0);
     assert!(check(&mut table, 1, file(V2, 1), &other).is_clear());
 }
 
@@ -321,20 +350,12 @@ fn record_refuses_when_the_resume_generation_is_exhausted() {
 fn check_compares_the_server_values() {
     let (mut table, _) = table(ROOMY);
     let ticket = record(&mut table, 1, file(V1, 1));
-    let advanced = Server {
-        suspect_epoch: Stamp(2),
-        ..SERVER
-    };
-    let paused = Server {
-        pause: &PAUSED,
-        ..SERVER
-    };
     assert_eq!(
-        table.check(context(1), file(V1, 1), advanced, &ticket),
+        table.check(context(1), file(V1, 1), ADVANCED, &ticket),
         only(|s| s.suspect_epoch = true)
     );
     assert_eq!(
-        table.check(context(1), file(V1, 1), paused, &ticket),
+        table.check(context(1), file(V1, 1), PAUSED_SERVER, &ticket),
         only(|s| s.pause = true)
     );
 }
@@ -350,7 +371,7 @@ fn check_raises_the_resume_generation_once_per_move() {
     );
     let after = record(&mut table, 1, file(V1, 1));
     assert!(check(&mut table, 1, file(V1, 1), &after).is_clear());
-    assert_eq!(after.resume, Stamp(ticket.resume.get() + 1));
+    assert_eq!(after.server.resume, Stamp(ticket.server.resume.get() + 1));
 }
 
 #[test]
@@ -378,23 +399,17 @@ fn check_of_another_context_never_matches() {
 #[test]
 fn a_changed_volume_epoch_fails_tuples_recorded_under_the_old_one() {
     let (mut table, _) = table(ROOMY);
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
-        .unwrap();
+    write(&mut table, 1, V1, 10);
     let ticket = record_bare(&mut table, 1, file(V1, 1));
     assert_eq!(ticket.volume_epoch, Some(VolumeEpoch(10)));
     assert!(check(&mut table, 1, file(V1, 1), &ticket).is_clear());
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(11))
-        .unwrap();
+    write(&mut table, 1, V1, 11);
     assert_eq!(
         check(&mut table, 1, file(V1, 1), &ticket),
         only(|s| s.volume_epoch = true)
     );
     // Another context's epoch is its own.
-    table
-        .set_volume_epoch(context(2), CELL, V1, VolumeEpoch(12))
-        .unwrap();
+    write(&mut table, 2, V1, 12);
     let fresh = record_bare(&mut table, 1, file(V1, 1));
     assert!(check(&mut table, 1, file(V1, 1), &fresh).is_clear());
 }
@@ -402,18 +417,14 @@ fn a_changed_volume_epoch_fails_tuples_recorded_under_the_old_one() {
 #[test]
 fn a_volume_epoch_evicted_fails_tuples_recorded_under_it() {
     let (mut table, _) = table(MIN_FENCE_BYTES);
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
-        .unwrap();
+    write(&mut table, 1, V1, 10);
     let ticket = record_bare(&mut table, 1, file(V1, 1));
     record_bare(&mut table, 1, file(V2, 1));
     assert!(!table.holds_volume(context(1), CELL, V1));
     // Made again, with the same epoch written back: the counter still
     // fails the old tuple.
     record_bare(&mut table, 1, file(V1, 1));
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
-        .unwrap();
+    write(&mut table, 1, V1, 10);
     assert_eq!(
         check(&mut table, 1, file(V1, 1), &ticket),
         only(|s| {
@@ -424,95 +435,72 @@ fn a_volume_epoch_evicted_fails_tuples_recorded_under_it() {
 }
 
 #[test]
-fn a_tuple_recorded_with_no_epoch_fails_until_adopted() {
-    let (mut table, _) = table(ROOMY);
-    let mut ticket = record_bare(&mut table, 1, file(V1, 1));
-    assert_eq!(ticket.volume_epoch, None);
-    assert_eq!(
-        check(&mut table, 1, file(V1, 1), &ticket),
-        only(|s| s.volume_epoch = true)
-    );
-    // The install's own observation writes the epoch, then adopts it.
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
-        .unwrap();
-    assert!(table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(10), &mut ticket));
-    assert_eq!(ticket.volume_epoch, Some(VolumeEpoch(10)));
-    assert!(check(&mut table, 1, file(V1, 1), &ticket).is_clear());
+fn a_tuple_recorded_with_no_epoch_never_passes_the_check() {
+    // The epoch is written after the call was sent: by another observation
+    // and then by the reply's own, which replaces it or confirms it; or by
+    // the reply's own alone.
+    for writes in [&[10, 11][..], &[10, 10], &[10]] {
+        let (mut table, _) = table(ROOMY);
+        let ticket = record_bare(&mut table, 1, file(V1, 1));
+        assert_eq!(ticket.volume_epoch(), None);
+        let unset = only(|s| s.volume_epoch = true);
+        assert_eq!(check(&mut table, 1, file(V1, 1), &ticket), unset);
+        for &epoch in writes {
+            write(&mut table, 1, V1, epoch);
+            assert_eq!(check(&mut table, 1, file(V1, 1), &ticket), unset);
+        }
+        // The write stands, and the retry records it.
+        let retry = record_bare(&mut table, 1, file(V1, 1));
+        let last = writes.last().map(|&epoch| VolumeEpoch(epoch));
+        assert_eq!(retry.volume_epoch(), last);
+        assert!(check(&mut table, 1, file(V1, 1), &retry).is_clear());
+    }
 }
 
 #[test]
-fn adoption_takes_only_the_epoch_the_install_wrote() {
-    // Another observation writes an epoch between the fetch's send and its
-    // install, with no break: its evidence record was evicted and made
-    // again, so the volume's counter did not move.
-    let (mut table, _) = table(ROOMY);
-    let mut ticket = record_bare(&mut table, 1, file(V1, 1));
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
-        .unwrap();
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(11))
-        .unwrap();
-    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(10), &mut ticket));
-    assert_eq!(ticket.volume_epoch, None);
-    assert_eq!(
-        check(&mut table, 1, file(V1, 1), &ticket),
-        only(|s| s.volume_epoch = true)
-    );
-    assert!(table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(11), &mut ticket));
-    assert!(check(&mut table, 1, file(V1, 1), &ticket).is_clear());
+fn a_copy_written_back_is_recorded_and_fails_no_other_tuple() {
+    let (mut table, _) = table(4 * SLOT_BYTES);
+    write(&mut table, 1, V1, 10);
+    // Written again while it is held: the same epoch changes nothing.
+    let held = record_bare(&mut table, 1, file(V1, 1));
+    write(&mut table, 1, V1, 10);
+    assert!(check(&mut table, 1, file(V1, 1), &held).is_clear());
+    // Evicted, then written back before the next call is recorded.
+    record_bare(&mut table, 1, file(V2, 1));
+    let other = record(&mut table, 1, file(V2, 2));
+    assert!(!table.holds_volume(context(1), CELL, V1));
+    write(&mut table, 1, V1, 10);
+    let next = record_bare(&mut table, 1, file(V1, 1));
+    assert!(check(&mut table, 1, file(V1, 1), &next).is_clear());
+    assert!(check(&mut table, 1, file(V2, 2), &other).is_clear());
 }
 
 #[test]
 fn a_never_cached_reply_is_fenced_on_every_value_but_the_volume_epoch() {
-    let (mut table, _) = table(ROOMY);
+    let (mut table, moves) = table(ROOMY);
+    let target = file(V1, 1);
+    let uncached = |table: &mut FenceTable<Watch>, server, recorded| {
+        table.check_uncached(context(1), target, server, recorded)
+    };
     // No copy, as for an anonymous read and an unrecorded volume.
-    let bare = record_bare(&mut table, 1, file(V1, 1));
-    let suspicion = check(&mut table, 1, file(V1, 1), &bare);
-    assert!(!suspicion.is_clear());
-    assert!(suspicion.is_clear_uncached());
+    let bare = record_bare(&mut table, 1, target);
+    assert!(!check(&mut table, 1, target, &bare).is_clear());
+    assert!(uncached(&mut table, SERVER, &bare));
     // An evicted record's last copy may remain, and be replaced.
-    let ticket = record(&mut table, 1, file(V1, 2));
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(77))
-        .unwrap();
-    assert!(check(&mut table, 1, file(V1, 2), &ticket).is_clear_uncached());
-    // A break of the object still fails it.
-    table.break_file(&file(V1, 1));
-    assert!(!check(&mut table, 1, file(V1, 1), &bare).is_clear_uncached());
-}
-
-#[test]
-fn adoption_is_refused_after_the_volume_record_changed() {
-    let (mut table, _) = table(ROOMY);
-    let mut broken = record_bare(&mut table, 1, file(V1, 1));
-    let mut no_epoch = record_bare(&mut table, 2, file(V1, 1));
+    let ticket = record(&mut table, 1, target);
+    write(&mut table, 1, V1, 77);
+    assert!(uncached(&mut table, SERVER, &ticket));
+    // Each of the other five values fails it.
+    assert!(!uncached(&mut table, ADVANCED, &ticket));
+    assert!(!uncached(&mut table, PAUSED_SERVER, &ticket));
+    table.break_file(&target);
+    assert!(!uncached(&mut table, SERVER, &ticket));
+    let ticket = record_bare(&mut table, 1, target);
     table.break_volume(CELL, V1);
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
-        .unwrap();
-    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(10), &mut broken));
-    assert_eq!(broken.volume_epoch, None);
-    // No epoch written in context 2: nothing to adopt.
-    let mut unbroken = record_bare(&mut table, 2, file(V1, 2));
-    assert!(!table.adopt_volume_epoch(context(2), file(V1, 2), VolumeEpoch(10), &mut unbroken));
-    assert!(!table.adopt_volume_epoch(context(2), file(V1, 1), VolumeEpoch(10), &mut no_epoch));
-    assert!(!check(&mut table, 2, file(V1, 2), &unbroken).is_clear());
-}
-
-#[test]
-fn adoption_is_refused_for_a_tuple_with_an_epoch() {
-    let (mut table, _) = table(ROOMY);
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
-        .unwrap();
-    let mut ticket = record_bare(&mut table, 1, file(V1, 1));
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(11))
-        .unwrap();
-    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(11), &mut ticket));
-    assert_eq!(ticket.volume_epoch, Some(VolumeEpoch(10)));
+    assert!(!uncached(&mut table, SERVER, &ticket));
+    let ticket = record_bare(&mut table, 1, target);
+    moves.set(1);
+    assert!(!uncached(&mut table, SERVER, &ticket));
 }
 
 #[test]
@@ -520,17 +508,106 @@ fn set_volume_epoch_refused_changes_nothing_but_the_latch() {
     let (mut table, _) = table(MIN_FENCE_BYTES);
     record_bare(&mut table, 1, file(V1, 1));
     table.next = None;
+    // A present record's epoch needs no value; an absent record does.
+    write(&mut table, 1, V1, 9);
+    assert!(!table.is_exhausted());
     assert_eq!(
         table.set_volume_epoch(context(1), CELL, V2, VolumeEpoch(10)),
         Err(FenceError::Exhausted)
     );
+    assert!(table.is_exhausted());
     assert!(table.holds_volume(context(1), CELL, V1));
     assert!(table.holds_object(context(1), file(V1, 1)));
     assert_eq!(table.volumes(), 1);
-    // A present record's epoch needs no value.
+}
+
+#[test]
+fn an_exhausted_table_takes_no_epoch() {
+    // Out of counter values, then out of resume generations.
+    let exhaust: [fn(&mut FenceTable<Watch>); 2] =
+        [|table| table.exhausted = true, |table| table.resume = None];
+    for exhaust in exhaust {
+        let (mut table, _) = table(MIN_FENCE_BYTES);
+        record_bare(&mut table, 1, file(V1, 1));
+        exhaust(&mut table);
+        assert!(table.is_exhausted());
+        for volume in [V1, V2] {
+            assert_eq!(
+                table.set_volume_epoch(context(1), CELL, volume, VolumeEpoch(10)),
+                Err(FenceError::Exhausted)
+            );
+        }
+        assert!(table.holds_volume(context(1), CELL, V1));
+        assert!(table.holds_object(context(1), file(V1, 1)));
+    }
+}
+
+#[test]
+fn a_server_without_a_suspect_epoch_is_refused() {
+    let (mut table, _) = table(MIN_FENCE_BYTES);
+    let held = record(&mut table, 1, file(V1, 1));
+    let next = table.next;
+    let exhausted = Server {
+        suspect_epoch: Stamp::NONE,
+        ..SERVER
+    };
     assert_eq!(
-        table.set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10)),
-        Ok(())
+        table.record(context(1), file(V2, 1), exhausted),
+        Err(FenceError::Exhausted)
+    );
+    assert_eq!(table.record_server(exhausted), Err(FenceError::Exhausted));
+    // It evicted nothing, took no value and exhausted no other server.
+    assert_eq!(table.next, next);
+    assert!(!table.is_exhausted());
+    assert!(check(&mut table, 1, file(V1, 1), &held).is_clear());
+}
+
+#[test]
+fn a_keepalive_is_fenced_on_the_servers_three_values() {
+    let (mut table, moves) = table(MIN_FENCE_BYTES);
+    let held = record(&mut table, 1, file(V1, 1));
+    let next = table.next;
+    let ticket = table.record_server(SERVER).unwrap();
+    // It makes and evicts no record, and no break fails it.
+    assert!(check(&mut table, 1, file(V1, 1), &held).is_clear());
+    assert_eq!(table.next, next);
+    table.break_file(&file(V1, 1));
+    table.break_volume(CELL, V1);
+    assert!(table.check_server(SERVER, &ticket));
+    assert!(!table.check_server(ADVANCED, &ticket));
+    assert!(!table.check_server(PAUSED_SERVER, &ticket));
+    // The check itself compares the clocks, and so does the recording.
+    moves.set(1);
+    assert!(!table.check_server(SERVER, &ticket));
+    let ticket = table.record_server(SERVER).unwrap();
+    moves.set(1);
+    let after = table.record_server(SERVER).unwrap();
+    assert!(!table.check_server(SERVER, &ticket));
+    assert!(table.check_server(SERVER, &after));
+    table.exhausted = true;
+    assert!(!table.check_server(SERVER, &after));
+    assert_eq!(table.record_server(SERVER), Err(FenceError::Exhausted));
+}
+
+#[test]
+fn a_credential_change_fails_the_fence() {
+    let (mut table, _) = table(ROOMY);
+    let ticket = record(&mut table, 1, file(V1, 1));
+    let renewed = ContextKey {
+        generation: CredentialGeneration(2),
+        ..context(1)
+    };
+    let fresh = table.record(renewed, file(V1, 1), SERVER).unwrap();
+    // The new generation has records of its own, and no epoch yet.
+    assert_eq!((table.objects(), table.volumes()), (2, 2));
+    assert_eq!(fresh.volume_epoch(), None);
+    assert_eq!(
+        table.check(renewed, file(V1, 1), SERVER, &ticket),
+        only(|s| {
+            s.object = true;
+            s.volume = true;
+            s.volume_epoch = true;
+        })
     );
 }
 
@@ -547,26 +624,6 @@ fn new_rejects_limits_out_of_range() {
         let watch = Watch(Rc::new(Cell::new(0)));
         assert!(FenceTable::new(FenceLimits { bytes }, watch).is_ok());
     }
-}
-
-#[test]
-fn adoption_is_refused_once_an_epoch_copy_was_evicted() {
-    // The context's copy of epoch 10 is evicted while its evidence record
-    // lives on; a fetch then records no epoch, the evidence record is
-    // reclaimed, and the fetch's own reply writes a new epoch.
-    let (mut table, _) = table(MIN_FENCE_BYTES);
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
-        .unwrap();
-    record_bare(&mut table, 1, file(V2, 1));
-    assert!(!table.holds_volume(context(1), CELL, V1));
-    let mut ticket = record_bare(&mut table, 1, file(V1, 1));
-    assert_eq!(ticket.volume_epoch, None);
-    table
-        .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(11))
-        .unwrap();
-    assert!(!table.adopt_volume_epoch(context(1), file(V1, 1), VolumeEpoch(11), &mut ticket));
-    assert!(!check(&mut table, 1, file(V1, 1), &ticket).is_clear());
 }
 
 /// A clock watch whose read races the driver: while armed, the pause
@@ -602,7 +659,7 @@ fn record_and_check_load_the_pause_generation_after_the_clocks() {
         .set_volume_epoch(context(1), CELL, V1, VolumeEpoch(10))
         .unwrap();
     let steady = table.record(context(1), file(V1, 1), server).unwrap();
-    assert_eq!(steady.pause, PauseGeneration(0));
+    assert_eq!(steady.server.pause, PauseGeneration(0));
     // The driver raises the pause generation while the check compares the
     // clocks: the check sees the raise.
     armed.set(true);
@@ -612,5 +669,5 @@ fn record_and_check_load_the_pause_generation_after_the_clocks() {
     );
     // And a recording made during a raise records the raised value.
     let raced = table.record(context(1), file(V1, 2), server).unwrap();
-    assert_eq!(raced.pause, PauseGeneration(2));
+    assert_eq!(raced.server.pause, PauseGeneration(2));
 }

@@ -170,39 +170,64 @@ pub trait ClockWatch {
     fn moved(&mut self) -> bool;
 }
 
-/// The fence tuple of one object in one context, as a call recorded it
-/// when it was sent and its entry keeps it (callback specification, 5.6,
-/// point 3).
+/// The part of a fence tuple that names no object: what a keepalive
+/// records when it is sent (callback specification, 5.6, point 3). Only the
+/// [`FenceTable`] makes one ([`FenceTable::record_server`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FenceTuple {
-    /// The object's break counter.
-    pub object: Stamp,
-    /// The volume's break counter.
-    pub volume: Stamp,
+pub struct ServerTuple {
     /// The server key's suspect epoch.
-    pub suspect_epoch: Stamp,
+    suspect_epoch: Stamp,
     /// The pause generation.
-    pub pause: PauseGeneration,
+    pause: PauseGeneration,
     /// The resume generation.
-    pub resume: Stamp,
-    /// The context's local volume epoch, or `None` if the table held none
-    /// when the tuple was recorded (see [`FenceTable::adopt_volume_epoch`]).
-    pub volume_epoch: Option<VolumeEpoch>,
+    resume: Stamp,
 }
 
-impl FenceTuple {
+impl ServerTuple {
     /// Which values of `current` differ from this recorded tuple. An
     /// absent value on either side counts as changed.
-    #[must_use]
-    pub fn compare(&self, current: &Self) -> Suspicion {
+    fn compare(&self, current: &Self) -> Suspicion {
         Suspicion {
-            object: !current.object.matches(self.object),
-            volume: !current.volume.matches(self.volume),
             suspect_epoch: !current.suspect_epoch.matches(self.suspect_epoch),
             pause: current.pause != self.pause,
             resume: !current.resume.matches(self.resume),
-            volume_epoch: !(self.volume_epoch.is_some()
-                && current.volume_epoch == self.volume_epoch),
+            ..Suspicion::default()
+        }
+    }
+}
+
+/// The fence tuple of one object in one context, as a call recorded it
+/// when it was sent and its entry keeps it (callback specification, 5.6,
+/// point 3). Only the [`FenceTable`] makes one ([`FenceTable::record`]), and
+/// nothing changes it, so it never has a value it was not recorded with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FenceTuple {
+    /// The object's break counter.
+    object: Stamp,
+    /// The volume's break counter.
+    volume: Stamp,
+    /// The server key's values.
+    server: ServerTuple,
+    /// The context's local volume epoch, or `None` if the table held none.
+    volume_epoch: Option<VolumeEpoch>,
+}
+
+impl FenceTuple {
+    /// The context's local volume epoch the tuple was recorded under. With
+    /// `None`, it never passes [`FenceTable::check`].
+    #[must_use]
+    pub fn volume_epoch(&self) -> Option<VolumeEpoch> {
+        self.volume_epoch
+    }
+
+    /// Which values of `current` differ from this recorded tuple. An
+    /// absent value on either side counts as changed.
+    fn compare(&self, current: &Self) -> Suspicion {
+        Suspicion {
+            object: !current.object.matches(self.object),
+            volume: !current.volume.matches(self.volume),
+            volume_epoch: self.volume_epoch.is_none() || current.volume_epoch != self.volume_epoch,
+            ..self.server.compare(&current.server)
         }
     }
 }
@@ -234,21 +259,6 @@ impl Suspicion {
     #[must_use]
     pub fn is_clear(&self) -> bool {
         *self == Self::default()
-    }
-
-    /// Whether the fence holds for a reply that is never cached: nothing
-    /// changed but, perhaps, the local volume epoch. Such a reply (data from
-    /// an unauthenticated call, or from a volume left unrecorded) is handed
-    /// only to the request that sent it, and its context may hold no epoch
-    /// (callback specification, 5.6, point 3). For a reply that is kept, and
-    /// for every serve of an entry, only [`Suspicion::is_clear`] counts.
-    #[must_use]
-    pub fn is_clear_uncached(&self) -> bool {
-        Self {
-            volume_epoch: false,
-            ..*self
-        }
-        .is_clear()
     }
 
     /// Whether only the object's own break counter changed: a narrow

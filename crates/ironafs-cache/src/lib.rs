@@ -32,7 +32,8 @@ mod store_path;
 pub use disk::{Disk, DiskError, DiskOp, Durability, EntryKind, Plan, PlanStep, ReadRange, Space};
 pub use fence::{
     ClockWatch, EpochSource, FenceError, FenceLimits, FenceTable, FenceTuple, MAX_FENCE_BYTES,
-    MIN_FENCE_BYTES, PauseGeneration, SLOT_BYTES, Server, Stamp, Suspicion, VolumeEpoch,
+    MIN_FENCE_BYTES, PauseGeneration, SLOT_BYTES, Server, ServerTuple, Stamp, Suspicion,
+    VolumeEpoch,
 };
 pub use identity::{
     AccountId, CellIndex, ContextKey, FileId, PathKind, Uniquifier, Vnode, VolumeId,

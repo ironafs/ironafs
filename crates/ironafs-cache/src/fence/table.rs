@@ -48,32 +48,22 @@
 //!   an atomic per volume read outside the lock, keeps the six values one
 //!   locked read, inside the table's fixed memory. A volume record evicted
 //!   loses the copy: tuples recorded under it fail.
-//! - **A tuple recorded with no epoch** fails its check, except at the
-//!   install whose own observation wrote or confirmed the epoch: there the
-//!   incarnation code calls [`FenceTable::adopt_volume_epoch`] with that
-//!   epoch, in the step that wrote it. The table takes it into the tuple
-//!   only if it is still the volume record's epoch, and only if the table
-//!   can show that no copy existed for that context and volume when the
-//!   tuple was recorded. A copy is only ever lost by eviction, so the table
-//!   latches when it first evicts a record holding one, and from then on
-//!   refuses every adoption. Until then, a tuple with no epoch whose volume
-//!   record is unbroken since it was recorded proves that the context had
-//!   no copy, so no evidence epoch, before the fetch was sent, and that no
-//!   ambiguity, which raises the volume's counter (its 5.6, point 3, step
-//!   2), came since. An epoch can be written with neither (a new evidence
-//!   record after one was evicted), so only the comparison with the epoch
-//!   this install wrote tells another observation's epoch from its own. A
-//!   refused adoption fails the fence, and the fetch is retried within C16,
-//!   point 2's bound; the retry records the epoch this reply's observation
-//!   wrote. The cost, once the latch is set, is a refetch whenever a fetch
-//!   is sent while its context holds no copy for the volume: on its first
-//!   fetch of the volume, and again each time its copy is evicted, even
-//!   between an attempt and its retry, within C16, point 2's bound on
-//!   retries.
-//! - **A reply that is never cached** adopts nothing. Its check may report
-//!   the local volume epoch as changed and still let it through:
-//!   [`Suspicion::is_clear_uncached`] is the rule, and the caller, who knows
-//!   whether the reply is kept, chooses it.
+//! - **A tuple recorded with no epoch** never passes [`FenceTable::check`],
+//!   and nothing gives a recorded tuple an epoch: whatever observation
+//!   writes one after the call was sent, the reply may be older than what
+//!   that observation saw (C16, point 2; C25, point 3). Such a reply is
+//!   discarded; its own observation's write stands, and the retry, within
+//!   C16, point 2's bound, records it. A caller that holds the evidence
+//!   record while the table has no copy writes the copy back before it
+//!   records a tuple, and saves the refetch.
+//! - **A reply that is never cached** has a check of its own,
+//!   [`FenceTable::check_uncached`], which a change of the local volume epoch
+//!   alone does not fail. The caller, who knows whether the reply is kept,
+//!   chooses between the two.
+//! - **A keepalive** names no object, so it records and checks only the
+//!   server's three values ([`FenceTable::record_server`],
+//!   [`FenceTable::check_server`]; callback specification, 5.6, points 2 and
+//!   3), and makes no record.
 //! - **Memory, fixed by construction** (coding standards, rule 3). The
 //!   table reserves, once, in [`FenceTable::new`], one slab of records and
 //!   two sorted indexes, each with room for [`FenceTable::capacity`]
@@ -97,9 +87,12 @@
 //!   exhausted: every check fails on both counters (or on the resume
 //!   generation), and every new tuple is refused with
 //!   [`FenceError::Exhausted`], so nothing is sent under a tuple that can
-//!   never match. This is the callback specification's rule for the suspect
-//!   epoch (section 6, point 3) applied to these values `[OWN]`; at one
-//!   value per nanosecond the sequence lasts over 500 years.
+//!   never match. No epoch is written to an exhausted table either. A
+//!   server key whose suspect epoch is exhausted ([`Stamp::NONE`]) is
+//!   refused in the same way, for that key alone. This is the callback
+//!   specification's rule for the suspect epoch (section 6, point 3) applied
+//!   to these values `[OWN]`; at one value per nanosecond the sequence lasts
+//!   over 500 years.
 //! - **Refusals change nothing** but that latch: an operation checks that
 //!   it can complete before it evicts or makes anything. A clock move found
 //!   on the way is an event, recorded first, and stands.
@@ -111,7 +104,9 @@ use core::sync::atomic::Ordering;
 
 use ironafs_vfs::{ContextId, CredentialGeneration};
 
-use super::{ClockWatch, FenceTuple, PauseGeneration, Server, Stamp, Suspicion, VolumeEpoch};
+use super::{
+    ClockWatch, FenceTuple, PauseGeneration, Server, ServerTuple, Stamp, Suspicion, VolumeEpoch,
+};
 use crate::{CellIndex, ContextKey, FileId, VolumeId};
 
 #[cfg(test)]
@@ -142,8 +137,8 @@ pub struct FenceLimits {
 /// Why the table refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FenceError {
-    /// No counter value, or no resume generation, is left: nothing may be
-    /// sent under a new tuple.
+    /// No counter value, no resume generation, or no suspect epoch for the
+    /// server key, is left: nothing may be sent under a new tuple.
     Exhausted,
     /// Limits out of range.
     InvalidLimits,
@@ -205,8 +200,6 @@ pub struct FenceTable<W> {
     next: Option<u64>,
     /// Set when an operation found too few values left.
     exhausted: bool,
-    /// Set when the table first evicted a record holding an epoch copy.
-    copy_lost: bool,
     /// The resume generation; `None` once raised past `u64::MAX`.
     resume: Option<u64>,
     watch: W,
@@ -261,7 +254,6 @@ impl<W: ClockWatch> FenceTable<W> {
             capacity,
             next: Some(1),
             exhausted: false,
-            copy_lost: false,
             resume: Some(1),
             watch,
             records: reserved(capacity)?,
@@ -287,21 +279,17 @@ impl<W: ClockWatch> FenceTable<W> {
     ///
     /// # Errors
     ///
-    /// [`FenceError::Exhausted`] if the table is exhausted, or the values
-    /// the absent records need are not left (which exhausts it): the call
-    /// is not sent. Nothing else changes.
+    /// [`FenceError::Exhausted`] if the table is exhausted, if `server` has
+    /// no suspect epoch, or if the values the absent records need are not
+    /// left (which exhausts the table): the call is not sent. Nothing else
+    /// changes.
     pub fn record(
         &mut self,
         context: ContextKey,
         file: FileId,
         server: Server<'_>,
     ) -> Result<FenceTuple, FenceError> {
-        self.observe_clocks();
-        let resume = self.resume.filter(|_| !self.exhausted);
-        let Some(resume) = resume else {
-            return Err(FenceError::Exhausted);
-        };
-        let pause = PauseGeneration(server.pause.load(Ordering::SeqCst));
+        let shared = self.record_server(server)?;
         let volume_key = (file.cell, file.volume, context);
         let object = self.find_object(file, context);
         let volume = self.find_volume(volume_key);
@@ -324,11 +312,26 @@ impl<W: ClockWatch> FenceTable<W> {
         Ok(FenceTuple {
             object: Stamp(value(object)),
             volume: Stamp(value(volume)),
-            suspect_epoch: server.suspect_epoch,
-            pause,
-            resume: Stamp(resume),
+            server: shared,
             volume_epoch: self.record_at(volume).and_then(|record| record.epoch),
         })
+    }
+
+    /// The three values a call that names no object, the keepalive, records
+    /// when it is sent (callback specification, 5.6, point 3): consults the
+    /// clock watch, then loads the pause generation, as
+    /// [`FenceTable::record`] does. It makes no record.
+    ///
+    /// # Errors
+    ///
+    /// [`FenceError::Exhausted`] if the table is exhausted or `server` has no
+    /// suspect epoch: the call is not sent.
+    pub fn record_server(&mut self, server: Server<'_>) -> Result<ServerTuple, FenceError> {
+        let shared = self.current_server(server);
+        if self.is_exhausted() || shared.suspect_epoch == Stamp::NONE {
+            return Err(FenceError::Exhausted);
+        }
+        Ok(shared)
     }
 
     /// Raises `file`'s break counter in every context that holds it (row
@@ -377,12 +380,14 @@ impl<W: ClockWatch> FenceTable<W> {
     /// incarnation code calls it in the step that sets or changes the
     /// evidence record's epoch (outcomes "new", "confirmed" and
     /// "ambiguous"), under the volume's lock. A changed epoch fails every
-    /// tuple recorded under the old one.
+    /// tuple recorded under the old one; the same epoch written again
+    /// changes nothing. A tuple recorded with no epoch gets none.
     ///
     /// # Errors
     ///
-    /// [`FenceError::Exhausted`] if the record is absent and no value is
-    /// left to make it (which exhausts the table). Nothing else changes.
+    /// [`FenceError::Exhausted`] if the table is exhausted, or if the record
+    /// is absent and no value is left to make it (which exhausts the
+    /// table). Nothing else changes.
     pub fn set_volume_epoch(
         &mut self,
         context: ContextKey,
@@ -390,6 +395,9 @@ impl<W: ClockWatch> FenceTable<W> {
         volume: VolumeId,
         epoch: VolumeEpoch,
     ) -> Result<(), FenceError> {
+        if self.is_exhausted() {
+            return Err(FenceError::Exhausted);
+        }
         let key = (cell, volume, context);
         if let Some(slot) = self.find_volume(key) {
             if let Some(record) = self.record_at_mut(slot) {
@@ -397,49 +405,12 @@ impl<W: ClockWatch> FenceTable<W> {
             }
             return Ok(());
         }
-        if self.exhausted || !self.values_left(1) {
+        if !self.values_left(1) {
             self.exhausted = true;
             return Err(FenceError::Exhausted);
         }
         self.make_room(1, [None, None]);
         self.make(Slot::Volume(key), Some(epoch)).map(|_| ())
-    }
-
-    /// Takes `wrote`, the local volume epoch that the installing reply's own
-    /// observation wrote or confirmed for `context` and `file`'s volume,
-    /// into `ticket`, a tuple recorded with none (see the module's
-    /// documentation). Returns whether it did: only if no epoch copy has
-    /// ever been evicted from the table, the table is not exhausted, the
-    /// ticket has no epoch, the volume record has the ticket's counter value
-    /// (it has existed, unbroken, since the ticket was recorded), and the
-    /// record's epoch is `wrote`, so an epoch that another observation wrote
-    /// is never adopted. Otherwise the ticket is unchanged and fails its
-    /// check.
-    #[must_use]
-    pub fn adopt_volume_epoch(
-        &self,
-        context: ContextKey,
-        file: FileId,
-        wrote: VolumeEpoch,
-        ticket: &mut FenceTuple,
-    ) -> bool {
-        if self.copy_lost || self.exhausted || ticket.volume_epoch.is_some() {
-            return false;
-        }
-        let Some(record) = self
-            .find_volume((file.cell, file.volume, context))
-            .and_then(|slot| self.record_at(slot))
-        else {
-            return false;
-        };
-        if !Stamp(record.value).matches(ticket.volume) {
-            return false;
-        }
-        if record.epoch != Some(wrote) {
-            return false;
-        }
-        ticket.volume_epoch = Some(wrote);
-        true
     }
 
     /// The fence check (callback specification, 5.6, point 2), the one
@@ -459,8 +430,7 @@ impl<W: ClockWatch> FenceTable<W> {
         server: Server<'_>,
         recorded: &FenceTuple,
     ) -> Suspicion {
-        self.observe_clocks();
-        let pause = PauseGeneration(server.pause.load(Ordering::SeqCst));
+        let shared = self.current_server(server);
         let object = self
             .find_object(file, context)
             .and_then(|slot| self.record_at(slot));
@@ -474,11 +444,40 @@ impl<W: ClockWatch> FenceTable<W> {
         recorded.compare(&FenceTuple {
             object: current(object),
             volume: current(volume),
-            suspect_epoch: server.suspect_epoch,
-            pause,
-            resume: self.resume.map_or(Stamp::NONE, Stamp),
+            server: shared,
             volume_epoch: volume.and_then(|record| record.epoch),
         })
+    }
+
+    /// Whether the fence holds for a reply that is never cached: the fence
+    /// check, but a change of the local volume epoch alone does not fail it.
+    /// Such a reply (data from an unauthenticated call, or from a volume
+    /// left unrecorded) is handed only to the request that sent it, and its
+    /// context may hold no epoch (callback specification, 5.6, point 3). A
+    /// reply that is kept, and every serve of an entry, takes
+    /// [`FenceTable::check`].
+    #[must_use]
+    pub fn check_uncached(
+        &mut self,
+        context: ContextKey,
+        file: FileId,
+        server: Server<'_>,
+        recorded: &FenceTuple,
+    ) -> bool {
+        Suspicion {
+            volume_epoch: false,
+            ..self.check(context, file, server, recorded)
+        }
+        .is_clear()
+    }
+
+    /// Whether the fence holds for a call that named no object, the
+    /// keepalive, where its reply is handled: the same steps in the same
+    /// order as [`FenceTable::check`], over the server's three values.
+    #[must_use]
+    pub fn check_server(&mut self, server: Server<'_>, recorded: &ServerTuple) -> bool {
+        let current = self.current_server(server);
+        !self.exhausted && recorded.compare(&current).is_clear()
     }
 
     /// Whether `context` holds `file`'s object record.
@@ -532,6 +531,17 @@ impl<W: ClockWatch> FenceTable<W> {
     fn observe_clocks(&mut self) {
         if self.watch.moved() {
             self.resume = self.resume.and_then(|value| value.checked_add(1));
+        }
+    }
+
+    /// The server's three values now: the clocks are compared first, and the
+    /// pause generation is loaded after them.
+    fn current_server(&mut self, server: Server<'_>) -> ServerTuple {
+        self.observe_clocks();
+        ServerTuple {
+            suspect_epoch: server.suspect_epoch,
+            pause: PauseGeneration(server.pause.load(Ordering::SeqCst)),
+            resume: self.resume.map_or(Stamp::NONE, Stamp),
         }
     }
 
@@ -602,7 +612,6 @@ impl<W: ClockWatch> FenceTable<W> {
                 if let Ok(at) = self.volumes.binary_search_by(|entry| entry.0.cmp(&key)) {
                     self.volumes.remove(at);
                 }
-                self.copy_lost |= record.epoch.is_some();
             }
         }
         let free = self.free;

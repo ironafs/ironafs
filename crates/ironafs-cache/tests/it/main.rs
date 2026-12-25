@@ -6,6 +6,7 @@
 //! Integration tests for `ironafs-cache`, through its public API, where the
 //! standard library is available.
 
+mod epoch_source;
 mod fence_model;
 mod fixture;
 mod node_model;
