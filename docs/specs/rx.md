@@ -289,7 +289,7 @@ broken.
 6. The machine is pure: datagrams, time and randomness in; datagrams to
    send, deliveries, outcomes and events out (C3, point 1). The driver
    owns the sockets and the pause generation, and checks each outgoing
-   datagram's permit generation immediately before it sends (5.12).
+   datagram's permit generation in the lock hold that sends it (5.12).
 7. Rx never retries a call itself. Each failed call reports whether any
    of its request was sent, so its user can apply the lost-reply rule
    (C28, ADR 0006 D1.5).
@@ -1611,11 +1611,10 @@ remain UNVERIFIED. Q1 and Q22 name the remaining observations.
      runs N7's predicate with the credential generation and fences then
      current and answers with the permit generation it approved; Rx
      builds the RESPONSE only if that is the connection's current permit
-     generation, and the driver sends it only if it still is immediately
-     before the send (5.12, point 4). Since the user raises the permit
+     generation, and the driver sends it only if it still is at the send
+     (5.12, point 4). Since the user raises the permit
      generation whenever the credential generation or a fence that
-     applies to the connection changes, a RESPONSE overtaken by a fence
-     or a credential change is discarded, never sent (N7, points 2 and 5;
+     applies to the connection changes, a RESPONSE that such a raise precedes is discarded, never sent (N7, points 2 and 5;
      ADR 0006 D1.3: Firm).
    The RESPONSE goes to that connection's peer endpoint, from its
    receiving local endpoint, on its own wire identity and class (D1.3).
@@ -2069,13 +2068,20 @@ call, so an event the queue does not hold never loses an outcome.
 4. **Sends and the permit generation** (N7, point 5). Every send action
    names its connection, its call where the packet belongs to one, and
    that connection's permit generation when the machine built it. The
-   user raises a connection's permit generation, as an atomic value the
-   driver can read, when it fences or closes the connection, and
+   user raises a connection's permit generation when it fences or closes the connection, and
    whenever the credential generation or a fence that N7's predicate
    applies to the connection changes (N7, points 2 and 5; ADR 0006 D1.3:
-   Firm). Immediately before each send system call, the driver compares
-   the action's generation with the current one and discards the
-   datagram if they differ. The driver applies the
+   Firm). Check and send are one step under the
+   connection's send lock ([seams specification](seams-and-scheduling.md),
+   5.4, point 4). In one hold the driver compares the action's generation
+   with the current one, discards the datagram if they differ, and
+   otherwise makes the non-blocking send. The user raises the generation
+   in a hold of the same lock. So once the raise returns, the socket
+   accepts no packet of the connection, a RESPONSE (5.9, point 3), a
+   retransmission and a retry included. One accepted before may still
+   reach the wire later `[OWN]`. When the user fences a connection, the
+   machine also drops every queued send on it.
+   The driver applies the
    [seams specification](seams-and-scheduling.md), 5.4, point 4, before
    and after acceptance of a call's first packet and on a fresh sample
    just before recording `Completed` or `Aborted`. Whenever the driver
@@ -2084,10 +2090,7 @@ call, so an event the queue does not hold never loses an outcome.
    `Cancelled` with its actual `sent_any` and no ABORT. If the call
    already ended, nothing changes. The driver's verdict is final
    whatever the machine reports.
-   When the user fences a connection, the machine also drops
-   every queued send on it. So no packet leaves on a connection after
-   the user withdrew its permission, including a RESPONSE (5.9, point 3)
-   and a retransmission. First sends of DATA are accepted by the socket
+   First sends of DATA are accepted by the socket
    in sequence order without gaps. On the `rx` thread, the return from a
    first send of DATA tells the machine whether the socket accepted the
    datagram. Only acceptance advances `S` to the sequence plus one.
@@ -2098,10 +2101,18 @@ call, so an event the queue does not hold never loses an outcome.
    live call, a timer step is due at once, and only there does a waiting
    start take the freed channel. Other calls whose clock the driver's
    sample found failed or in doubt end at the next input `[OWN]`.
-   A permanent error on the call's first packet settles it as
-   `NotSent(Unreachable)`. Other failed or blocked first sends keep
-   their place for retry with the same checks (seams 5.4, point 2).
-   Every error is also a hint under 5.9, point 9.
+   **A send that fails** `[OWN]`:
+   - A local refusal (seams 5.4, point 2) of request DATA 1 settles the
+     call as `NotSent(Unreachable)`.
+   - Any other first send of DATA that fails keeps its place and is tried
+     again, with the same checks, after a wait as long as the
+     retransmission timeout (5.7, point 11). The wait doubles with each
+     failure in a row, up to `rx.rto_max`. Only the first retry, and only
+     after "would block", may come sooner, when the socket is reported
+     writable.
+   - Any other packet is dropped, and counts as sent and then lost.
+
+   Every error but "would block" is also a hint under 5.9, point 9.
    **A call's queued sends end with it** `[OWN]`. Actions wait until
    the driver performs them at the end of a loop (point 3), so a send
    built earlier in a batch could otherwise leave after a later datagram
@@ -2516,7 +2527,9 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   credential change, between `ChallengeReceived` and the send, each
   raising the permit generation (5.12, point 4), means no RESPONSE
   leaves, checked at the driver seam: once with the change before the
-  user's answer, once between the answer and the send; no identity
+  user's answer, once between the answer and the send (A21 has it during
+  the send); RESPONSEs whose sends fail count for both limits and are not
+  tried again; no identity
   match, or a right epoch and connection id with a wrong peer address,
   port, local endpoint or direction: no RESPONSE; call number 1: no
   RESPONSE. On the null class: no RESPONSE ever, `challenge_refused`
@@ -2657,7 +2670,14 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
 - **A21 Permit generation.** Queued sends, retransmissions and an
   approved RESPONSE on a connection are discarded at the driver seam once
   the user raises the connection's permit generation; none reaches the
-  socket.
+  socket. Then, for a first send of DATA, a retransmission and a RESPONSE
+  in turn, a hook holds the driver between the check and the socket's
+  answer while another thread raises the generation. The raise returns
+  only after the answer. If the socket accepted, its log shows that
+  before the return. If it would block, the log shows nothing, then or
+  later, also when a retry is due before the machine takes the fence.
+  Mutations: the check before the lock; the raise without it; the retry
+  without the check.
 - **A22 Charges fit.** The test asserts that the incoming connection and
   call records' sizes are within `rx.in.conn_charge` and
   `rx.in.call_charge` on each target CI builds.
@@ -2902,6 +2922,9 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Three sent calls, first two on one connection, third on another. Without a stamp cancel the first with a code. Separately close its connection. Repeat both stamped at deadline | Cancel gives `Cancelled`, one ABORT and `NoReply(Cancelled)`. Close gives each affected call `Fenced` and `NoReply(Closed)`. All others end `DeadlineExceeded` without ABORT. |
   | Request DATA 1 would block, then succeeds on retry. Separately deliver a coded cancel or a deadline timer step before retry | `S` stays 1 until acceptance, then 2. Cancel gives `Cancelled` and `NotSent(Cancelled)`. Expiry gives `DeadlineExceeded` and `NotSent(Deadline)`. Both leave `sent_any` false, no retry or ABORT. |
   | Request DATA 1 stays blocked. Receive valid DATA, ACK ping (`F = 1, N = 0`, request-ack), ACKALL, BUSY and call ABORT below the rate limit. Run timers through T of waiting, then at deadline before retry | Five `unmatched` drops only. No PING, answer or `Timeout`. At deadline `DeadlineExceeded`, `sent_any` false and `NotSent(Deadline)`. |
+  | Every send of request DATA 1 fails with an error that is no local refusal, on a socket always reported writable. Repeat with "would block" each time | Tries 1, 2, 4, 8, 10 and 10 s after the one before. In the repeat the first of these waits is gone, the others stay. At the deadline `NotSent(Deadline)` in both. |
+  | A local refusal of request DATA 1. Repeat for DATA 2 after DATA 1 was accepted | `Cancelled`, `sent_any` false, `NotSent(Unreachable)` at once, no ABORT. In the repeat the call goes on with `S = 2` and DATA 2 is tried again after its wait. Other calls go on in both. |
+  | Sends of a retransmission, an ACK and a PING fail, each in its own run | Not tried again. The retransmission goes out at its next timeout, a PING KT after the failed one was queued. |
   | DATA 1 and 2 of a request are queued, and the send of DATA 1 would block | DATA 2 is not tried before DATA 1 is accepted. |
   | User cancels with a code before request DATA 1 is accepted. Repeat after acceptance. Two more packets arrive for each ended call | `Cancelled` both times. First `NotSent(Cancelled)` without ABORT, then `NoReply(Cancelled)` with one ABORT. Later packets are `unmatched` and draw nothing. |
 
@@ -3003,7 +3026,7 @@ This specification's own choices:
 | D3 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy" and "Test tools and test data" | 10, 12 |
 | D4 | DECISION | [Coding standards](../coding-standards.md), rules 1 to 3, 7, 8, 15 and 20 | 5.2, 5.4, 6, 7, 10 |
 | D5 | DECISION | [xdr.md](xdr.md): the codec the RPC layer runs over Rx's delivered bytes | 2 |
-| D6 | DECISION | [seams-and-scheduling.md](seams-and-scheduling.md), 5.3, points 1, 2 and 4: the stamp, the deadline and the doubt counts; 5.4, points 2 to 4: the clocks, and the call owner's checks | 5.7, 5.12 |
+| D6 | DECISION | [seams-and-scheduling.md](seams-and-scheduling.md), 5.3, points 1, 2 and 4: the stamp, the deadline and the doubt counts; 5.4, points 2 to 4: local refusals, the clocks, the call owner's checks and the send lock | 5.7, 5.12, 10, 13 |
 | SA1–SA28 | OBSERVED | Stage A black-box campaign, 2026-12-08. Venue, run and record locators in 12.1. | 3, 5, 9, 10, 13 |
 | SB1–SB8 | OBSERVED | Five recorded runs of an unshipped lab prototype against released servers, 2026-12-22 and the night after. Records and limits in 12.1. | 5.6, 13 |
 | SC1–SC23 | OBSERVED | Second stage A black-box campaign, 2026-12-12. Run, windows and method in 12.1. | 5, 13 |
@@ -3767,7 +3790,13 @@ after the window's planned start on the hop's clock.
   errors on a UDP socket (and whether a receive error can stop the
   loop), how the IPv6 socket is made IPv6-only, and whether the kernel's
   receive-buffer drop count can be read (which would let Rx report
-  kernel drops during a flood as an overload). MISSING: each system's
+  kernel drops during a flood as an overload). Which send errors are
+  local refusals is [seams-and-scheduling.md](seams-and-scheduling.md),
+  Q14; any error not shown to be one there leaves the call queued. Also
+  open: whether a send that returns an error can still put its datagram
+  on the wire. Measure it by provoking each error on each system and
+  watching the wire, before any call that changes state is sent.
+  MISSING: each system's
   own documentation is the source, under the driver's specification and
   ADR 0005. Blocks: the driver, not the machine.
 - **Q7. Strength and shape of the reachability test.** IronAFS starts
