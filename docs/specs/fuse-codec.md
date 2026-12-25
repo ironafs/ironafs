@@ -471,8 +471,11 @@ In this order; the first failure is the result.
     - For the opcodes of section 13, Q1, parts 3 to 5, this answer is for
       now only: the contract offers their operations, so the Linux layer
       does not ship with it.
+    - READDIRPLUS is a form of `read_directory` that the contract does not
+      offer: an entry carries no attributes (vfs-contract 5.5).
     - An opcode leaves this rule when the codec decodes it (section 13,
-      Q1). A writable mount does not use it.
+      Q1). A writable mount does not use the answers of the first two
+      rows.
 
     **What the kernel does is not known from a registered source,** and the
     table does not rest on it:
