@@ -98,6 +98,23 @@ fn output_text(command: &mut Command, name: &'static str) -> Result<String, Erro
     String::from_utf8(output.stdout).map_err(|_| Error::UnexpectedOutput(name))
 }
 
+/// Removes from `command` each environment variable in `inherited` whose
+/// lossy ASCII-uppercased name satisfies `remove`, removing by the original
+/// name so case-insensitive hosts match every spelling.
+fn remove_env_matching(
+    command: &mut Command,
+    inherited: impl Iterator<Item = OsString>,
+    mut remove: impl FnMut(&str) -> bool,
+) {
+    for name in inherited {
+        // Windows reads a variable by its name in any case.
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        if remove(&upper) {
+            command.env_remove(name);
+        }
+    }
+}
+
 /// Keep one entry per finding, including duplicates and embedded newlines.
 fn finding_lines<T: fmt::Display>(findings: &[T]) -> Vec<String> {
     findings.iter().map(ToString::to_string).collect()

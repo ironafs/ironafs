@@ -68,8 +68,22 @@ impl Invocation {
         self.codegen.units
     }
 
-    pub(super) fn local_thin_lto(&self) -> bool {
-        self.codegen.local_thin_lto
+    /// The release settings the compiler was given, as the gate reports
+    /// them.
+    pub(super) fn profile(&self) -> String {
+        let codegen = &self.codegen;
+        let on = |set: bool| if set { "on" } else { "off" };
+        format!(
+            "opt-level {}, debug-assertions {}, overflow-checks {}, panic {}, incremental {}, \
+             {} codegen units, local ThinLTO {}",
+            codegen.opt_level,
+            on(codegen.debug_assertions),
+            on(codegen.overflow_checks),
+            codegen.panic,
+            on(codegen.incremental),
+            codegen.units,
+            on(codegen.local_thin_lto),
+        )
     }
 
     pub(super) fn output_stem(&self) -> String {

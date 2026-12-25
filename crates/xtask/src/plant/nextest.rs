@@ -132,13 +132,7 @@ fn command(
     for package in packages {
         command.args(["--package", package]);
     }
-    for name in inherited {
-        // Windows reads a variable by its name in any case.
-        let upper = name.to_string_lossy().to_ascii_uppercase();
-        if upper.starts_with("NEXTEST_") {
-            command.env_remove(name);
-        }
-    }
+    crate::remove_env_matching(&mut command, inherited, |var| var.starts_with("NEXTEST_"));
     os::pin::without_wrappers(&mut command);
     bans::plain_terminal(&mut command);
     bans::isolated_build(&mut command, build)?;

@@ -150,7 +150,7 @@ pub(super) fn run(
     )
 }
 
-fn expect_refusal<T>(
+pub(super) fn expect_refusal<T>(
     case: &'static str,
     result: Result<T, Error>,
     expected: &str,

@@ -144,6 +144,29 @@ fn emitting_uses_explicit_units_and_matches_pinned_default_local_thin_lto() {
 }
 
 #[test]
+fn profile_reports_the_effective_release_settings() {
+    assert_eq!(
+        library(&[]).profile(),
+        "opt-level 3, debug-assertions off, overflow-checks on, panic unwind, incremental off, \
+         16 codegen units, local ThinLTO on"
+    );
+    assert_eq!(
+        library(&[
+            "-Copt-level=1",
+            "-Cdebug-assertions=on",
+            "-Coverflow-checks=off",
+            "-Cpanic=abort",
+            "-Cincremental=/fresh build/cache",
+            "-Ccodegen-units=7",
+            "-Clto=off",
+        ])
+        .profile(),
+        "opt-level 1, debug-assertions on, overflow-checks off, panic abort, incremental on, \
+         7 codegen units, local ThinLTO off"
+    );
+}
+
+#[test]
 fn local_thin_lto_follows_optimisation_and_preserves_explicit_off() {
     assert!(!library(&["-Copt-level=0"]).codegen.local_thin_lto);
     assert!(library(&["-Copt-level=z"]).codegen.local_thin_lto);

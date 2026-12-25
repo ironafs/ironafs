@@ -10,7 +10,8 @@
 //! and in its home (`$CARGO_HOME`, by default `.cargo` in the user's home
 //! directory). The check reads each of those for the directories it runs
 //! cargo in, and refuses one that sets a variable clippy reads, includes
-//! another file, or cannot be read.
+//! another file, or cannot be read. `check-wipe` reads the same files
+//! (`read_all`) for the settings that change its release builds.
 
 use std::fs;
 use std::io;
@@ -198,8 +199,33 @@ pub(crate) fn cargo_home() -> Option<PathBuf> {
     }
 }
 
+/// Each cargo configuration cargo run in any of `dirs` would read
+/// (`candidates`), with `cargo_home` its home: its path, and its text or
+/// why it cannot be read. A file that is not there is left out.
+pub(crate) fn read_all(
+    dirs: &[PathBuf],
+    cargo_home: &Path,
+) -> Vec<(PathBuf, Result<String, String>)> {
+    let mut found = Vec::new();
+    for path in candidates(dirs, cargo_home) {
+        let text = match fs::read(&path) {
+            // A dangling link is not a file cargo can skip.
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&path).is_err() =>
+            {
+                continue;
+            }
+            Err(error) => Err(error.to_string()),
+            Ok(bytes) => String::from_utf8(bytes).map_err(|_| "it is not UTF-8".to_owned()),
+        };
+        found.push((path, text));
+    }
+    found
+}
+
 /// Reads each cargo configuration cargo run in any of `dirs` would read
-/// (`candidates`), with `cargo_home` its home, and returns each refusal of
+/// (`read_all`), with `cargo_home` its home, and returns each refusal of
 /// `violations`, and each file there that cannot be read. With no home,
 /// that is refused: its configuration could not be read.
 pub(crate) fn check(dirs: &[PathBuf], cargo_home: Option<&Path>) -> Vec<Found> {
@@ -212,19 +238,8 @@ pub(crate) fn check(dirs: &[PathBuf], cargo_home: Option<&Path>) -> Vec<Found> {
         }];
     };
     let mut found = Vec::new();
-    for path in candidates(dirs, cargo_home) {
+    for (path, text) in read_all(dirs, cargo_home) {
         let file = path.display().to_string();
-        let text = match fs::read(&path) {
-            // A dangling link is not a file cargo can skip.
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound
-                    && fs::symlink_metadata(&path).is_err() =>
-            {
-                continue;
-            }
-            Err(error) => Err(error.to_string()),
-            Ok(bytes) => String::from_utf8(bytes).map_err(|_| "it is not UTF-8".to_owned()),
-        };
         match text {
             Ok(text) => found.extend(violations(&text).into_iter().map(|violation| Found {
                 file: file.clone(),

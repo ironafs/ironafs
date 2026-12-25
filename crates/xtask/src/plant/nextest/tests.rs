@@ -3,14 +3,13 @@
 
 //! Tests for judging how one test ended from what nextest printed.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
 use super::super::record::Plant;
 use super::{Ended, Outcome, command, write_config};
-use crate::fixture::{remove_dir, test_dir, write_file};
+use crate::fixture::{command_args_and_envs, remove_dir, test_dir, write_file};
 
 const ENDED: &str = "        FAIL [   0.010s] (1/1) a tests::red\n  stdout ───\n\n";
 const FAILED: &str = "        FAIL [   0.010s] (1/1) a tests::red\n  stdout ───\n\n    \
@@ -212,13 +211,7 @@ fn command_fixes_everything_but_the_filter() {
             inherited.into_iter().map(Into::into),
         )
         .unwrap();
-        let text = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
-        let arguments: Vec<_> = command.get_args().map(text).collect();
-        let variables: BTreeMap<_, _> = command
-            .get_envs()
-            .map(|(name, value)| (text(name), value.map(text)))
-            .collect();
-        (arguments, variables)
+        command_args_and_envs(&command)
     };
     let (mut all, variables) = built(&[&plant(), &other]);
     let (mut one, same) = built(&[&plant()]);

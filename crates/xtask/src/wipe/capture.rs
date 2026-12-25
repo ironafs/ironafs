@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::bans::{Violation, cargo_env};
 use crate::json::{self, Value};
 use crate::os::pin::{self, Pinned};
 use crate::{Command, Error};
@@ -26,6 +27,15 @@ pub(crate) const SESSION_ENV: &str = "__IRONAFS_WIPE_CAPTURE";
 const SESSION_FILE: &str = "session";
 const MAX_RECORD: usize = 256 * 1024;
 const STOP_STATUS: i32 = 86;
+
+/// The keys of a cargo configuration that change what the release builds
+/// compile with: a `[profile]` table, `rustflags` (of `[build]`, a
+/// `[target]` table or `[host]`) and `build.incremental`.
+const CONFIG_OVERRIDES: [&str; 3] = ["profile", "rustflags", "incremental"];
+
+/// Why a line naming a key of `CONFIG_OVERRIDES`, or a further file, is refused.
+pub(super) const OVERRIDES_PROFILE: &str =
+    "which would set the release builds' profile or flags over the workspace manifest's";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
@@ -55,6 +65,9 @@ pub(super) struct Tools {
     pub(super) pinned: Pinned,
     cargo: PathBuf,
     wrapper: PathBuf,
+    /// Cargo's home, resolved once, so every build reads the home whose
+    /// configuration `check_config` read.
+    cargo_home: PathBuf,
     verified_compiler: bool,
 }
 
@@ -76,6 +89,8 @@ impl Tools {
             return Err(refusal("the canonical Cargo and rustc releases differ"));
         }
         let wrapper = canonical(&std::env::current_exe().map_err(Error::io("locate xtask"))?)?;
+        let cargo_home = cargo_env::cargo_home()
+            .ok_or_else(|| refusal("neither CARGO_HOME nor the user's home directory is known"))?;
         let verified_compiler = release == options::DEFAULTS_RELEASE
             && rustc_version
                 .lines()
@@ -84,8 +99,47 @@ impl Tools {
             pinned,
             cargo,
             wrapper,
+            cargo_home,
             verified_compiler,
         })
+    }
+
+    /// Refuses each cargo configuration that cargo run in any of `dirs`,
+    /// with this home, would read (`cargo_env::read_all`) and that could
+    /// change the release builds (`config_overrides`) or cannot be read.
+    /// The directories are read where they physically are ([`physical`]).
+    /// Every build the gate compares would share such a setting, so their
+    /// agreement would not show it. A fixture's deliberate configuration
+    /// is written afterwards, in a fresh directory below one of `dirs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns each refusal, naming its file and line.
+    pub(super) fn check_config(&self, dirs: &[PathBuf]) -> Result<(), Error> {
+        let physical: Vec<PathBuf> = dirs.iter().filter_map(|dir| physical(dir)).collect();
+        let mut violations = Vec::new();
+        for (path, text) in cargo_env::read_all(&physical, &self.cargo_home) {
+            match text {
+                Ok(text) => violations.extend(
+                    config_overrides(&text)
+                        .into_iter()
+                        .map(|problem| format!("{}:{problem}", path.display())),
+                ),
+                Err(error) => violations.push(format!(
+                    "{}: cannot be read ({error}), so what it sets for the release builds is \
+                     unknown",
+                    path.display()
+                )),
+            }
+        }
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Rules {
+                check: CHECK,
+                violations,
+            })
+        }
     }
 
     /// A fresh target and intermediate build directory for this Cargo command.
@@ -106,31 +160,16 @@ impl Tools {
         create_dir(&build_dir)?;
         let session = Session::create(&build_dir, &self.pinned.rustc, stage, target)?;
 
-        let mut command = Command::new(&self.cargo);
-        command.arg(if stage == Stage::Assembly {
-            "rustc"
-        } else {
-            "build"
-        });
-        command.current_dir(root).args([
-            "--release",
-            "--offline",
-            "--color",
-            "never",
-            "--message-format=json",
-            "--target",
-            target,
-        ]);
-        pin::pin_cargo(&mut command, &self.pinned);
-        crate::bans::isolated_build(&mut command, &target_dir)?;
-        // Both paths share the parent whose braces isolated_build checked.
-        command
-            .env("CARGO_BUILD_BUILD_DIR", &build_dir)
-            .env("RUSTC_WRAPPER", &self.wrapper)
-            .env(SESSION_ENV, &session.dir);
-        configure(&mut command);
-
-        let output = command
+        let inherited = std::env::vars_os().map(|(name, _)| name);
+        let output = self
+            .command(
+                root,
+                &session,
+                &target_dir,
+                &build_dir,
+                inherited,
+                configure,
+            )?
             .output()
             .map_err(Error::io("run pinned Cargo for wipe"))?;
         let mut artifacts = cargo_evidence(&output, &session, &[&target_dir, &build_dir])?;
@@ -172,6 +211,119 @@ impl Tools {
         }
         Ok(invocations)
     }
+
+    /// The Cargo command of `build` for `session`'s stage and target, run
+    /// from `root` into the fresh `target_dir` and `build_dir`. `inherited`
+    /// names the variables of the caller's environment. The release
+    /// settings among them are removed first (`without_release_overrides`),
+    /// so the builds compile under the manifests' profiles; the pinned
+    /// tools, Cargo's home, the fresh directories, the capture wrapper and
+    /// last `configure`'s deliberate settings are put in place after that,
+    /// so nothing removes them.
+    fn command(
+        &self,
+        root: &Path,
+        session: &Session,
+        target_dir: &Path,
+        build_dir: &Path,
+        inherited: impl Iterator<Item = OsString>,
+        configure: impl FnOnce(&mut Command),
+    ) -> Result<Command, Error> {
+        let mut command = Command::new(&self.cargo);
+        command.arg(if session.stage == Stage::Assembly {
+            "rustc"
+        } else {
+            "build"
+        });
+        command.current_dir(root).args([
+            "--release",
+            "--offline",
+            "--color",
+            "never",
+            "--message-format=json",
+            "--target",
+            session.target.as_str(),
+        ]);
+        without_release_overrides(&mut command, inherited);
+        pin::pinned_build(&mut command, &self.pinned, target_dir)?;
+        // Both paths share the parent whose braces pinned_build checked.
+        command
+            .env("CARGO_HOME", &self.cargo_home)
+            .env("CARGO_BUILD_BUILD_DIR", build_dir)
+            .env("RUSTC_WRAPPER", &self.wrapper)
+            .env(SESSION_ENV, &session.dir);
+        configure(&mut command);
+        Ok(command)
+    }
+}
+
+/// Removes from `command` each variable of `inherited`, the caller's
+/// environment, that sets the release profile or the compiler's flags over
+/// the manifests: Cargo's profile settings (`CARGO_PROFILE_*`), its flags
+/// for every target or one (`CARGO_ENCODED_RUSTFLAGS`,
+/// `CARGO_TARGET_<triple>_RUSTFLAGS`) and its incremental switch.
+/// `pin::pin_cargo` removes the compiler, its wrappers and the other flag
+/// variables. Removed, not set empty: an empty value would also stand over
+/// a fixture's deliberate `.cargo/config.toml`.
+fn without_release_overrides(command: &mut Command, inherited: impl Iterator<Item = OsString>) {
+    crate::remove_env_matching(command, inherited, |upper| {
+        upper.starts_with("CARGO_PROFILE_")
+            || (upper.starts_with("CARGO_TARGET_") && upper.ends_with("_RUSTFLAGS"))
+            || matches!(
+                upper,
+                "CARGO_ENCODED_RUSTFLAGS" | "CARGO_INCREMENTAL" | "CARGO_BUILD_INCREMENTAL"
+            )
+    });
+}
+
+/// Each line of the cargo configuration `text` that names a key of
+/// `CONFIG_OVERRIDES`, as TOML decodes it, in any case and wherever it
+/// stands (`cargo_env::keys`), or that includes another file or cannot be
+/// read (`cargo_env::violations`): its number, then why it is refused, at
+/// most one diagnostic per line.
+fn config_overrides(text: &str) -> Vec<String> {
+    let mut found = BTreeMap::new();
+    for violation in cargo_env::violations(text) {
+        match violation {
+            Violation::Unreadable { line, .. } => {
+                found.entry(line).or_insert_with(|| {
+                    format!(
+                        "{line}: cannot be read as TOML keys, so what it sets for the release \
+                         builds is unknown"
+                    )
+                });
+            }
+            Violation::CargoInclude { line } => {
+                found
+                    .entry(line)
+                    .or_insert_with(|| format!("{line}: names `include`, {OVERRIDES_PROFILE}"));
+            }
+            _ => {}
+        }
+    }
+    for (line, _, tokens) in cargo_env::numbered(text) {
+        let Some(tokens) = tokens else {
+            continue;
+        };
+        if found.contains_key(&line) {
+            continue;
+        }
+        let refused = cargo_env::keys(&tokens).into_iter().find(|key| {
+            CONFIG_OVERRIDES
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
+        });
+        if let Some(key) = refused {
+            found.insert(line, format!("{line}: names `{key}`, {OVERRIDES_PROFILE}"));
+        }
+    }
+    found.into_values().collect()
+}
+
+/// `dir` without symbolic links, or its deepest existing ancestor so:
+/// cargo looks for its configuration from there, not along the written path.
+fn physical(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors().find_map(|dir| fs::canonicalize(dir).ok())
 }
 
 pub(super) fn refusal(problem: impl Into<String>) -> Error {
@@ -181,7 +333,7 @@ pub(super) fn refusal(problem: impl Into<String>) -> Error {
     }
 }
 
-fn canonical(path: &Path) -> Result<PathBuf, Error> {
+pub(super) fn canonical(path: &Path) -> Result<PathBuf, Error> {
     fs::canonicalize(path).map_err(Error::path_io("resolve wipe path", path))
 }
 

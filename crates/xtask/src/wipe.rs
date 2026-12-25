@@ -33,10 +33,28 @@
 //! and refuses LTO modes that require a linked harness. Fresh assembly shards
 //! are read only after the emitting invocation matches the release settings.
 //!
+//! Agreement among those builds cannot show a setting they all share, so
+//! nothing from outside the manifests may reach them. Each build first
+//! drops what the caller's environment would put over the manifests'
+//! profiles (`capture`): Cargo's profile variables, its encoded and
+//! per-target compiler flags and its incremental switch, besides the
+//! compiler, its wrappers and the flag variables that `os::pin::pin_cargo`
+//! removes. A self-test fixture's deliberate settings are applied after
+//! that. Before anything is built, a cargo configuration those builds
+//! would read (in the workspace's or the target directory's ancestors, or
+//! in Cargo's home) that names a profile, compiler flags, incremental
+//! compilation or a further file is refused, as is one that cannot be read.
+//! Each passed line reports the release settings the assembly was emitted
+//! with.
+//!
 //! `--self-test` runs the same builds on the clean harness, which must
 //! pass, and on planted regressions (`wipe` not inlined, too few zero
 //! stores, a control whose stores survive, another profile), each of which
-//! must fail on every target the gate runs on (`docs/workflow.md` §3b).
+//! must fail on every target the gate runs on (`docs/workflow.md` §3b),
+//! runs the binary probes on the first installed target, checks a planted
+//! `.cargo/config.toml` refusal, and runs `check-wipe` itself as a child
+//! with a planted `CARGO_HOME` configuration (refused before building) and
+//! with `CARGO_PROFILE_RELEASE_OPT_LEVEL=1` (passing with `opt-level 3`).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -289,8 +307,7 @@ fn judge<'a>(shards: impl IntoIterator<Item = &'a str>, arch: Arch) -> Result<()
 
 struct Assembly {
     shards: Vec<String>,
-    codegen_units: u32,
-    local_thin_lto: bool,
+    profile: String,
 }
 
 /// Builds a target's release library, probes the shipped binary, then emits
@@ -343,8 +360,7 @@ fn release_assembly(
     }
     Ok(Assembly {
         shards: shards::collect(emitter)?,
-        codegen_units: emitter.units(),
-        local_thin_lto: emitter.local_thin_lto(),
+        profile: emitter.profile(),
     })
 }
 
@@ -378,6 +394,9 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     })?;
     let crate_dir = os::crate_dir(&workspace)?;
     let tools = Tools::resolve(&workspace.root)?;
+    // Before the self-test writes, below the target directory, the
+    // fixtures whose own configuration is deliberate.
+    tools.check_config(&[workspace.root.clone(), workspace.target_dir.clone()])?;
     let manifest_path = workspace.root.join("Cargo.toml");
     let manifest = fs::read_to_string(&manifest_path)
         .map_err(Error::path_io("read manifest", &manifest_path))?;
@@ -461,13 +480,12 @@ fn check_targets(
         match judge(assembly.shards.iter().map(String::as_str), arch) {
             Ok(()) => {
                 passed += 1;
-                let lto = if assembly.local_thin_lto { "on" } else { "off" };
                 report(format!(
                     "{target}: passed: wipe inlined in both cases, at least {LENGTH} zero byte \
                      stores in each, the control's plain overwrite (the fence kept) removed, \
-                     and the harness built with the workspace's release options ({} codegen \
-                     units, local ThinLTO {lto}, assembly shard count {})",
-                    assembly.codegen_units,
+                     and the harness built with the workspace's release options ({}, assembly \
+                     shard count {})",
+                    assembly.profile,
                     assembly.shards.len(),
                 ))?;
             }

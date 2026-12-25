@@ -485,6 +485,24 @@ pub(crate) fn test_dir(test: &str) -> Result<PathBuf, Error> {
     Ok(dir)
 }
 
+/// The argument strings and environment edits set on `command`, converted
+/// lossily to strings for test assertions.
+#[cfg(test)]
+pub(crate) fn command_args_and_envs(
+    command: &Command,
+) -> (
+    Vec<String>,
+    std::collections::BTreeMap<String, Option<String>>,
+) {
+    let text = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
+    let arguments = command.get_args().map(text).collect();
+    let variables = command
+        .get_envs()
+        .map(|(name, value)| (text(name), value.map(text)))
+        .collect();
+    (arguments, variables)
+}
+
 /// Runs the unit test at the path `test` again, alone, in a process of its
 /// own that `prepare` sets up, requires that one test to pass there, and
 /// returns the process's output.
