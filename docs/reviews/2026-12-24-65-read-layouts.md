@@ -311,4 +311,3 @@ makes cargo refuse the whole workspace (EXECUTED: `cargo metadata` with
 a probe directory, removed again). They go in with the change that
 creates the crate. Until then condition 2 of both Q1s lets nothing
 merge from these rows.
-
