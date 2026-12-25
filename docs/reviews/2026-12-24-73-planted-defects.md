@@ -62,7 +62,9 @@ Limits stated here only:
 
 ## Evidence
 
-EXECUTED at `b694815b`, on Linux with nextest 0.9.151, the version CI pins: the 31 tests of `plant` passed, and `clippy` for `xtask` for macOS, Linux and Windows gave no warning.
+EXECUTED at `b694815b`, on Linux with nextest 0.9.151, the version CI pins: the 31 tests of `plant` passed, and `clippy` for `xtask` for macOS, Linux and Windows gave no warning; `cargo xtask plant` caught 19 of 19. On macOS with nextest 0.9.143 `cargo xtask plant --self-test` passed on the same code.
+
+EXECUTED at `829b265f`, which adds only this record, on Linux with nextest 0.9.151: the full `cargo xtask check`, exit 0, 2774 tests passed and 18 skipped. It skipped `reuse` and `cargo-deny`, which that system does not have.
 
 EXECUTED before the joins with `main`, on 2026-12-24, on macOS with nextest 0.9.143, on the text of `566c035a`:
 
