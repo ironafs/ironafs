@@ -494,15 +494,25 @@ on this record and all came from round 14; none is on the amendment.
 **Convergence.** Two rounds of findings on this record alone. The rest is one
 read of the whole change, not another round on the record.
 
+## Whole read after round 15
+
+`gemini:gemini-4-neon-high` (uncalibrated on IronAFS), in a fresh session,
+read the whole change with its security at
+`26b6910cf5f5ac7e2dc1ec2bc245adf8b28677c5` against `5ee18e2f`: PASS, two
+minors, both consistency. Q16 of the seams specification still tracked the
+condition variable under #57, and the sweep left out the testing
+specification. Both are fixed. A further session at
+`c3c14c45bef44e900ad5483fc78c254f8ba32a64` found both fixes right, judged
+that the answers to Y1, Y2, Z1, Z2 and Z3 hold, each at its place in the tree,
+and passed the change with no finding.
+
 ## Still owed
 
 - File the issue and obtain the owner's decision. On acceptance, update
   the ADR status and index and remove “Proposed” from the Review entry.
 - A read of the whole change at the final head against its landing base, in
-  a fresh session, by Gemini and by GLM at the strongest row, one of them
-  with the security review. Each states for Y1, Y2 and Z1 to Z3 whether the
-  answer holds; no seat has done so yet. The pins and the files read are
-  then recorded.
+  a fresh session, by GLM at the strongest row, which states for Y1, Y2 and
+  Z1 to Z3 whether the answer holds. Gemini has done its part (above).
 - The owner sees with the request for the decision that rounds 10 to 14 rest
   on general words (Permission).
 - `cargo xtask check` and hosted CI on the final head.
