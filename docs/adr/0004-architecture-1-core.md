@@ -485,7 +485,9 @@ interface can replace one.
    and the restricted user-namespace creation probe of the
    [bindings ADR](0005-ironafs-os.md#2-the-closed-list), for the
    private A6 supervisor and launcher; the volatile wipe that zeroes key
-   material and token buffers (O28, point 2); and, on Windows,
+   material and token buffers (O28, point 2); the state directory's file
+   calls relative to a held handle, and its checks (seams
+   specification, 5.5); and, on Windows,
    the query of the operating system's FIPS algorithm mode (O31,
    point 4). It needs `unsafe`, so it gets its own ADR with a closed
    list of named sites and safe interfaces on top, before any of it

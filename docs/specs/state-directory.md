@@ -6,7 +6,7 @@
 Status: draft (2026-12-21). Raised in issue #61. Amended with the
 `Disk` calls that name the root (issue #71): G02, G03, G09, G16, T03,
 and section 13, Q1 and Q5 (both decided). Amended with O50.1's amendment
-of 2026-12-24: I11, G01, section 11 and Q4.
+of 2026-12-24: I11, G01, T17, section 12, Q1, Q4 and Q5.
 
 Kind: format. Class: S. A wrong generation can reuse a credential or
 serve cached bytes under the wrong identity. Freezing a version is class R.
@@ -192,18 +192,18 @@ discipline and the boundary with whole-directory loss.
 >      point 2), and, for the initialisation and the reset, a durable
 >      audit intent before the effect, which is refused if admission
 >      fails (O10, points 8 and 10). The state directory itself comes
->      from outside the daemon: the installer or the service manager
->      makes it before the daemon starts, empty and so without a format
->      marker (N8, point 3). The daemon does not start without it, and
->      never makes one. The initialisation's checkpoint goes into that
->      directory, so the daemon's order is: write the checkpoint with
->      the intent durably, then write the marker, then record the
->      outcome. A directory found at start without its marker is treated
->      as missing (N11, point 6): an intent found in it is reported
->      "outcome uncertain" (O10, point 8), and it is initialised again.
->      A cell whose generation record is lost recovers by the
->      administrator's audited reset (N27, point 6); removing the whole
->      state directory is not the recovery path.
+>      from outside the daemon: the package's setup command (S8) makes it,
+>      empty and so without a format marker (N8, point 3). The daemon
+>      serves nothing without it, and never makes one. The
+>      initialisation's checkpoint goes into that directory, so the
+>      daemon's order is: write the checkpoint with the intent durably,
+>      then write the marker, then record the outcome. A directory that
+>      passes the driver's checks and has no marker is treated as missing
+>      (N11, point 6): an intent found in it is reported "outcome
+>      uncertain" (O10, point 8), and it is initialised again. A cell
+>      whose generation record is lost recovers by the administrator's
+>      audited reset (N27, point 6); removing the whole state directory is
+>      not the recovery path.
 
 **I12 · N26.3 (Working)**
 
@@ -225,15 +225,14 @@ discipline and the boundary with whole-directory loss.
 
 1. **G01.** This section owns the configuration-generation table. Its
    callers supply a completed initialisation, a valid supported directory
-   marker, exclusive `Disk` construction including the parent sync, the
-   effective configuration, positive resolution for a new entry and
-   audit admission. The marker section handles bootstrap and a directory
-   without a marker. Where there is no directory the daemon does not
-   start, so neither G01 nor G02 is reached (§13 Q5). Host identity,
-   checkpoint, last good policy, authenticated intent, pins and stable
-   object incarnations have their own records. No generation operation
-   writes them directly.
-   This separates the owners of directory entries. [I03, I04, I11, OWN]
+   marker, exclusive `Disk` construction, the effective configuration,
+   positive resolution for a new entry and audit admission. The marker
+   section handles bootstrap and a directory without a marker. Where there
+   is no directory the daemon waits and serves nothing, so neither G01 nor
+   G02 is reached (§13 Q5). Host identity, checkpoint, last good policy,
+   authenticated intent, pins and stable object incarnations have their
+   own records. No generation operation writes them directly. This
+   separates the owners of directory entries. [I03, I04, I11, OWN]
 2. **G02.** Only the marker section can invoke this hook for a fresh
    initialisation, including reinitialisation after a missing marker.
    Before any mutation, preflight all existing finals by G08–G09 and
@@ -1226,7 +1225,7 @@ audit sequences and status. Confirm no unauthorised effect at its source.
 | T14 | `version_and_compatibility` | Read immutable v1 corpus and compare every field. Try newer directory and each newer record (Ea and Eb separately) beside good, missing and damaged peers, including six-byte, swapped and oversized newer records. Repeat at run time, checking the second prefix probe on `TooLarge`. Fail that probe and require no repair. Assert refusal, named reason, zero mutations including cleanup. Repeat after every upgrade. |
 | T15 | `markers_kept` | Hold an authenticated-intent marker. Repeat T01 with the marker store, then reset and change identifier. Marker bytes survive generation operations. The earlier holder has no anonymous arm until its own `aklog` or `unlog`, subject to other holds. Test account reuse and same-boot restart. |
 | T16 | `pins_kept` | Install a learned pin, repeat T01 and T06 with both later stores. No pin or marker erased or reassigned, no lower-profile connection on loss. Check old pin scope separately from the new pair. |
-| T17 | `bootstrap_boundary` | Cut the verified install at KB0–KB4, including both sides of every sync and the marker. No supported completed start without G02. Restart markerless with partial, empty and populated v1 files. Verify prior intent handling, new durable intent, sweep, fresh GA/GA/GE/GE and marker last. Reject unknown versions and path hazards untouched. Deny intent and require zero replacements. With a same-boot predecessor require N11.6's `TokenRequired` fence. Loss of either or both evidence files or of both payloads with a valid marker never requests directory initialisation. |
+| T17 | `bootstrap_boundary` | Cut the verified install at KB0–KB4, including both sides of every sync and the marker. No supported completed start without G02. Restart markerless with partial, empty and populated v1 files. Verify prior intent handling, new durable intent, sweep, fresh GA/GA/GE/GE and marker last. Reject unknown versions and path hazards untouched. Deny intent and require zero replacements. With a same-boot predecessor require N11.6's `TokenRequired` fence. Stop the daemon, run the setup command, and start the replacement. Loss of either or both evidence files or of both payloads with a valid marker never requests directory initialisation. |
 | T18 | `durability_trace` | Compare production and simulator for the same paired evidence write, each ER1–ER3 order and injected failures, including failed sync followed by successful sync, different temporary names and identities across a daemon restart and a later power cut. Keep the earlier temporary alone and verify the covered final survives. Reject any plan missing a sync or trusting the old identity. |
 | T19 | `provision_cost` | Predeclare allowed differences and limits. Run identical seeded scenarios and the same test cell with and without the provision in otherwise identical builds. Compare packets, outcomes, errors, fallbacks and costs as I12 requires. Count both evidence files, both legs of every update, ER2's extra replacement and G18's four bounded reads before each new use. |
 | T20 | `evidence_selection` | Run EV0–EV5 and ER1–ER3 with swapped slots, one-shot and persistent read errors and every KD and KR cut. Check the paired vectors, impossible differences and changed charges. At maximum `h` repair a missing peer exactly, but refuse the required ER2 advance with `CounterExhausted` before writing. Hide the first W7 leg before the second, then expose it on retry. A readable E1 wins over Er even without payloads. A visible loss wins over its live predecessor. Fail its first fresh sync and hide the winner under the same writer. Check G20b.1 with the predecessor readable and EV0 with neither. Repeat after restart without retained bytes. With only Er and no observable E1 the put stays inert. In a separate run complete both W7 barriers, then destroy either slot and both payloads. Never admit X as new. Check no lower rank overwrites a higher one and no provisional result escapes. Separately restart at KD2 of G21 with El synced only in Ea and room to advance `h`. Keep Ea unreadable, Eb live and both payloads readable. Require ER2, live recovery after fresh barriers and zero loss receipts for that attempt (Q2). Reveal Ea before replacement in a control and require El and the fence. |
@@ -1258,10 +1257,9 @@ The following are the working decisions' triggers.
   measurable cost, or a sink gains an acknowledgement the client can
   use.”
 - **O50.** “a phase's gate fails, a specification route proves
-  unavailable, an rxgk trigger in point 9 opens a scheduling review, a
+  unavailable, an rxgk trigger in point 9 opens a scheduling review, or a
   firm decision is found to need, in an earlier phase, work this order
-  schedules later, or a platform has no step that can create the state
-  directory before each daemon start (point 1).”
+  schedules later.”
 - **N26.** “issue #22 is decided, either way; or an item below is shown
   to change a packet, an outcome or a resource budget against an
   existing server.”
@@ -1288,6 +1286,7 @@ No external wire document supplies this layout.
 | P | DECISION | Issue #61, owner's decisions of 2026-11-20 on first format, name, draw, table, capacity and audit, plus the subsequent approvals of P2 and two evidence copies under P3 | §§2–5,10,13 |
 | C | DECISION | `config-syntax.md` §5.7 and §13, `config-schema.md` §5.2.2 points 1–5 and §7 | §§5,10,13 |
 | D | DECISION | `seams-and-scheduling.md` §5.5 points 1–8 and §13 Q18 | §§2,5–7,10,13 |
+| PK | DECISION | ADR 0004, overview, specification item S8 | §13 |
 | L | DECISION | `local-ipc.md` §4, Instance id, and §5.1.3 point 4 | §§5.1,5.6 |
 | A | DECISION | `events.md` §§2,5.1–5.4, `opaque-reference-hmac.md` §§2,8 | §§2,5.6,8 |
 | R | DECISION | `ironafs-crypto` production random source contract, `src/random.rs` lines 24–50 and 85–139, ADR 0004 C4.7 | §5.6 |
@@ -1306,7 +1305,8 @@ and the public cell-list comparison remain evidence to collect.
   closed list of records and temporaries, one family per owner, and
   has four calls for them: read a record, replace one through a synced
   temporary of its family, remove a temporary, and list one family's
-  temporaries [D §5.5.1–2].
+  temporaries [D §5.5.1–2]. One more makes or checks the directory
+  `clean` [D §5.5.6].
   No value names the root itself or its parent, so no call creates,
   removes or renames it. The root's writer, one operation owner in the
   composition crate, holds the one handle that changes the
@@ -1332,39 +1332,23 @@ and the public cell-list comparison remain evidence to collect.
   cells stay closed. A and B cannot reconstruct names or charges.
   No cell reset, blank index or directory removal is allowed. G02
   runs for one case alone: the directory is there and has no marker.
-  With no directory there is no start (Q5).
-- **Q5 (#61, decided).** The daemon never creates the state directory.
-  The installer or the service manager creates it before the daemon
-  starts: empty, owned by the daemon's account, open to no other, on
-  the available data volume (ADR 0004 O41, point 1), in a place and in
-  the way [D §5.5.6] requires. The daemon refuses to start without it
-  (I11). It needs no write access to the parent, and never fills the
-  path of a volume that is not mounted. While the volume is locked the
-  daemon waits for it (O41, point 2) and does not take the directory
-  as missing; the directory's maker waits for the volume too. [OWN]
+  With no directory the daemon waits (Q5).
+- **Q5 (#61, decided).** The daemon never creates the state directory. The
+  package's setup command does, while the daemon is stopped ([D §5.5.6];
+  ADR 0004, S8). A new directory has no marker, so I11 treats it as
+  missing, and the audited initialisation (G02) makes it a state
+  directory. That is the only way the daemon creates one (I03).
 
-  An empty directory has no marker, so I11 treats it as missing, and
-  the audited initialisation (G02) makes it a state directory. That is
-  the only way the daemon creates one (I03).
+  While there is no directory the daemon waits and serves no request (O41,
+  point 2). After a loss the administrator stops the daemon, runs the
+  setup command, and starts the daemon again. N11.6's rule for a missing
+  directory then applies: with the per-boot record present, a process
+  older than the replacement daemon gets `TokenRequired` at its first
+  request. The per-boot record is outside the state directory and is not
+  made again.
 
-  After the directory is lost, its maker makes a new, empty one before
-  the replacement daemon starts. An installer that runs once cannot do
-  that, so on every platform the service manager, or a step of the
-  package that it runs before each start, makes a missing directory
-  again. The daemon finds no marker, and N11.6's rule for a missing
-  directory applies: with the per-boot record present, a process older
-  than the replacement daemon gets `TokenRequired` at its first
-  request. The per-boot record is outside the state directory and is
-  not made again. Until the directory is there the daemon refuses to
-  start, and serves no request.
-
-  The driver syncs the parent at every start, and a failed sync
-  refuses the start. [D §5.5.6] says when that sync covers the
-  directory's entry, and names what is left. It also fixes what the
-  start checks on the directory's handle (owner, access, type and
-  volume) before it takes the lock through that handle. A directory
-  that fails a check is refused, never repaired, and is not taken as
-  missing: G02 does not run on it.
+  A directory that fails a check of [D §5.5.6] is refused, never
+  repaired, and is not taken as missing: G02 does not run on it. [OWN]
 
 ## 14. Review
 

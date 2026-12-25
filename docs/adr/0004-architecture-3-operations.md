@@ -1333,9 +1333,10 @@ or a platform's install rules change.
 
 1. **Linux:** RPM and DEB packages from one staged tree: the privileged
    mount unit and the hardened daemon unit `[DES-041, DES-042]`,
-   `sysusers.d` and `tmpfiles.d` entries, indexer exclusions, and the
-   per-user login service (O36) as a systemd user unit. A static musl
-   archive is also produced.
+   `sysusers.d` and `tmpfiles.d` entries (none of them, and no
+   `StateDirectory=`, names the state directory or its parent: S8),
+   indexer exclusions, and the per-user login service (O36) as a systemd
+   user unit. A static musl archive is also produced.
 2. **macOS:** a signed, notarised `.pkg` `[MAC-063]`, with the
    notarisation ticket stapled to it so that a first install needs no
    online lookup, containing the extension's
@@ -1854,10 +1855,9 @@ that executes a pull request's code is untrusted by construction.
 ### O50. The order of work
 
 **Working.** Revisit if: a phase's gate fails, a specification route proves
-unavailable, an rxgk trigger in point 9 opens a scheduling review, a
+unavailable, an rxgk trigger in point 9 opens a scheduling review, or a
 firm decision is found to need, in an earlier phase, work this order
-schedules later, or a platform has no step that can create the state
-directory before each daemon start (point 1). The
+schedules later. The
 GitHub milestones are the live record of the phases and their issues
 ([docs/workflow.md](../workflow.md) §6). This decision records the order
 and the reasons. It is a plan, and it promises no dates.
@@ -1880,18 +1880,17 @@ and the reasons. It is a plan, and it promises no dates.
      point 2), and, for the initialisation and the reset, a durable
      audit intent before the effect, which is refused if admission
      fails (O10, points 8 and 10). The state directory itself comes from
-     outside the daemon: the installer or the service manager makes it
-     before the daemon starts, empty and so without a format marker (N8,
-     point 3). The daemon does not start without it, and never makes
-     one. The initialisation's checkpoint goes into that directory, so
-     the daemon's order is: write the checkpoint with the intent
-     durably, then write the marker, then record the outcome. A
-     directory found at start without its marker is treated as missing
-     (N11, point 6): an intent found in it is reported "outcome
-     uncertain" (O10, point 8), and it is initialised again. A cell
-     whose generation record is lost recovers by the administrator's
-     audited reset (N27, point 6); removing the whole state directory is
-     not the recovery path.
+     outside the daemon: the package's setup command (S8) makes it, empty
+     and so without a format marker (N8, point 3). The daemon serves
+     nothing without it, and never makes one. The initialisation's
+     checkpoint goes into that directory, so the daemon's order is: write
+     the checkpoint with the intent durably, then write the marker, then
+     record the outcome. A directory that passes the driver's checks and
+     has no marker is treated as missing (N11, point 6): an intent found
+     in it is reported "outcome uncertain" (O10, point 8), and it is
+     initialised again. A cell whose generation record is lost recovers by
+     the administrator's audited reset (N27, point 6); removing the whole
+     state directory is not the recovery path.
    - Linux OS policy (O17, point 4; O19): the envelope, whole-policy
      validation, the four states, reload fencing and the last good
      policy's store, written with the same atomic-file primitive as the
