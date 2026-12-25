@@ -2102,9 +2102,7 @@ encoding is the simulator's specification's.
     scheduler fires the run's shutdown `Cancel`. Every loop's wait ends
     `Cancelled` and the loop returns; the run ends when every task has
     ended. A loop still running when the step budget runs out after
-    shutdown is reported by name as "budget reached". At connection
-    end release any simulated device call as failed unless its later
-    return is scripted.
+    shutdown is reported by name as "budget reached".
 
 13. **Never in the core.** Threads, the baton, parking, the scheduler and
     the supervisor are in `ironafs-sim` only. The core sees four seam
@@ -2134,8 +2132,8 @@ encoding is the simulator's specification's.
    after the state directory's lock is held; taking the lock belongs to
    the driver's construction.
 
-3. `ironafsd` spawns every thread of C39, point 1, and runs on each a loop
-   the core exposes. The core spawns none (O45, point 5).
+3. `ironafsd` spawns every thread of C39, point 1, and one writer for each
+   in-process binding `[OWN]`, and runs on each a loop the core exposes. The core spawns none (O45, point 5).
 
    | Thread | Runs | Blocks only on |
    |---|---|---|
@@ -2145,13 +2143,11 @@ encoding is the simulator's specification's.
    | store pool, executor | the worker loops | `Queue::pop`, `Rpc`, `Disk`, the wait in 5.8 |
    | notifiers | the notifier loop | `Queue::pop`, the drain, the binding |
    | one writer per in-process binding | vfs-contract.md, 5.8, point 5 | `Clock::wait`, its device |
-   | `ironafsd` main thread (control) | teardown, logout and revocation | `Clock::wait` (vfs-contract.md, 5.8, point 9) |
    | layer readers | the layer | its device; `Queue::push` never blocks (C39, point 2) |
 
    Under the simulator: the same, with the simulated `rx` task and model
    front-end request sources. Shutdown is a `Cancel` given to every loop;
-   its spawner joins it. Shutdown never waits past the binding's end
-   for a stuck writer (vfs-contract.md, 5.8, point 9).
+   its spawner joins it.
 
 4. **Completion.** Housekeeping follows vfs-contract.md, 5.8,
    points 4 to 6. The simulator schedules device returns independently.
@@ -2702,9 +2698,7 @@ Mutations listed with a case are each run and must be caught.
    The lock excludes it. Check the order of locks at refetch and that
    submission takes no object or server lock. Stall the device call.
    A break answers at once. No page may predate its node's last
-   acknowledged purge. Exercise vfs-contract.md, 10.5, points 14 to 18.
-   Test closing inside the submission step separately at the device
-   guard. The scheduler cannot switch tasks there.
+   acknowledged purge. Exercise vfs-contract.md, 10.5, points 14, 16 and 18.
 
    Let submission see a jump first. Fail its sample. Put a suspend on
    either side of the step. Check the resume generation before any
@@ -3001,3 +2995,4 @@ real platforms.
 ## 14. Review
 
 The review record is [2026-11-21-m2a-71-seams](../reviews/2026-11-21-m2a-71-seams.md).
+See also [reply order](../reviews/2026-12-25-66-fence.md).
