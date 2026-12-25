@@ -395,13 +395,14 @@ the message, because every item is a whole number of units
    3 and ADR 0004's constraint 4. An absent declared bound means 2³² − 1
    `[X1 §4.10, §4.11, §4.13: CONFIRMED]`, so without a cap a peer could
    claim up to 4 GiB.
-2. **Every cap is in bytes** (coding standards rule 3):
+2. **Every item's and message's cap is in bytes** (coding standards rule
+   3); an aggregate cap (point 11) is an extra limit in its own units:
    - for opaque data and strings, the cap limits n, the data bytes,
      excluding the length word and the padding;
    - for a variable-length array, the cap limits the total encoded bytes
      of its elements, excluding the count word.
 
-   An element count alone is never a cap `[OWN]`: an array of strings
+   An element count alone never caps an array `[OWN]`: an array of strings
    with a small count can still hold gigabytes.
 3. **Every message has a cap** on its total encoded size in bytes `[OWN]`.
    It bounds everything inside it, fixed-size parts included, and is
@@ -423,10 +424,10 @@ the message, because every item is a whole number of units
    | Column | Content |
    |---|---|
    | Cap name | stable, lower case, dotted: `<interface>.<message>.<field path>`, for example `vl.get_entry.reply.name`; the message cap is `<interface>.<message>`; the row of a named type (below, "An item that is no field" and "A secret named type with no cap") is `<interface>.<type>` |
-   | Field | the field the cap applies to, "message", or, for a named type's row, the values of that type it covers |
-   | Kind | opaque, string, array or message; for a secret field or a secret named type with no cap (below), its type: integer, unsigned integer, hyper, unsigned hyper, enumeration, boolean, fixed-length opaque, fixed-length array, structure or union |
+   | Field | the field the cap applies to, "message", for a named type's row, the values of that type it covers, or, for an aggregate cap (point 11), the items its total runs over |
+   | Kind | opaque, string, array or message; for an aggregate cap, count (elements) or bytes (data bytes); for a secret field or a secret named type with no cap (below), its type: integer, unsigned integer, hyper, unsigned hyper, enumeration, boolean, fixed-length opaque, fixed-length array, structure or union |
    | Declared bound | m, its unit (bytes or elements) and its source, or "none" |
-   | Cap | the value, in bytes, or "none" for a secret field or a secret named type with no cap; the Declared bound is then "none" too |
+   | Cap | the value, in bytes (for an aggregate cap of kind count, in elements), or "none" for a secret field or a secret named type with no cap; the Declared bound is then "none" too |
    | Direction | in (decoded by IronAFS), out (encoded by IronAFS), or both |
    | Memory budget | message rows only: the memory budget in bytes (point 9) |
    | Secret | yes for a secret field (5.1, point 8), or, on a named type's row (below, "An item that is no field" and "A secret named type with no cap"), for a named type whose values are secret; otherwise empty |
@@ -713,8 +714,8 @@ the message, because every item is a whole number of units
     specification may bound a running total accumulated across several
     variable-length arrays (sum of element counts) or variable-length
     opaque or string fields (sum of data bytes) within one message,
-    naming each bound in its cap table (`AggregateCap`: stable cap name
-    and 64-bit limit).
+    giving each bound a row of its cap table (point 5) with no declared
+    bound (`AggregateCap`: stable cap name and 64-bit limit).
     - The codec holds no protocol-specific aggregate cap constants; each
       generated codec compiles in its own `&'static AggregateCap`
       constants (point 8).
