@@ -391,7 +391,7 @@ const NOT_DECODED: [(i32, &[u32]); 2] = [
     (
         95,
         &[
-            20, 21, 22, 23, 24, 30, 31, 32, 33, 37, 39, 40, 41, 43, 44, 46, 47, 48, 49, 50, 51, 53,
+            20, 21, 22, 23, 24, 30, 31, 32, 33, 37, 39, 40, 43, 44, 46, 47, 48, 49, 50, 51, 53,
         ],
     ),
 ];
@@ -448,6 +448,10 @@ fn opcodes_not_decoded_and_unknown() {
             opcode: NotDecodedOpcode::Write,
             reply: to()
         }
+    );
+    assert_eq!(
+        decoded(&request(41, &[1, 2, 3]), READY),
+        Request::NotifyReply { reply: to() }
     );
     for opcode in [0, 7, 19, 54, 4096, 436_207_616] {
         assert_eq!(

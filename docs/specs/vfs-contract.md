@@ -588,11 +588,16 @@ C13.2, C13.3: Firm].
    `NotSupported`, per operation, never by refusing the kind for the whole
    binding [ADR 0004 N46.1: Working; N43.1, N43.2: Working]. Each value a
    reserved operation carries is checked against 5.2's caps first, so a
-   refusal never follows an unchecked value. On a read-only mount a layer
-   may refuse a change that it does not decode, each request by its kind
-   alone and with its values unread, because the answer is the same for
-   every value and no value reaches the core [OWN; fuse-codec.md 5.4,
-   point 12]. Copy-range, allocate and punch
+   refusal never follows an unchecked value. **One exception, on a
+   read-only mount only:** a layer may refuse a change that it does not
+   decode by its kind alone, with its values unread. It refuses each
+   request by itself, never the kind for the whole binding. A kind
+   reserved whole stays `NotSupported`; any other change is `ReadOnly`, a
+   rename with flags included, since the mount's refusal comes before the
+   flag's. The reason: no value can make the change succeed there, and
+   none reaches the core; a malformed request gets this refusal in place of
+   its value's error [OWN; fuse-codec.md 5.4, point 12]. Copy-range,
+   allocate and punch
    are handle operations (two handles for a copy); extended-attribute
    writes and removals are caller operations (C7's rule) [OWN].
    A successful copy-range requires a reviewed enabling specification.
@@ -600,7 +605,8 @@ C13.2, C13.3: Firm].
    C13, points 2 and 3 separately to the source and destination handles,
    and fence the reply on both files (5.9, point 1).
 9. **A rename with flags, presented.** The contract value of a refused
-   rename flag is `NotSupported` (N46, point 1). C10, point 6, says the
+   rename flag is `NotSupported` (N46, point 1); on a read-only mount
+   point 8's exception comes first. C10, point 6, says the
    application sees the operating system's "invalid argument" for "do not
    replace". Both hold: the POSIX layers present `NotSupported` from a
    rename with flags as `EINVAL`, a per-operation row of 5.12, point 2,
@@ -1404,7 +1410,9 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
 12. **Executor full.** Result: `Busy`, counted, no table entry.
 13. **Reserved operations.** Each of N46, point 1's operations answers
     `NotSupported` per request, and the next request of the same kind
-    reaches the core again (no `ENOSYS`, N43).
+    reaches the core again (no `ENOSYS`, N43). On a read-only mount a layer
+    may give the refusal itself (5.6, point 8): a rename with flags is then
+    `ReadOnly`, and the next request of the same kind is judged again.
 14. **A drain that cannot finish.** Start: a submission registered and
     held before its write. Events: an event for that node reaches its
     deadline. Result: no purge is applied, nothing is acknowledged, and the
@@ -1472,6 +1480,7 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
 | Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.9 point 7, 13 Q9 |
 | IPC | DECISION | The local IPC specification, draft, issue #62: its request cap and its numbering of contract errors | 2, 5.2 |
+| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.4, point 12 | 5.6 point 8, 10.5 point 13 |
 | E60 | DOCUMENTATION | errno(3), Linux man-pages 6.19, page dated 2026-05-28; register row E60 | 5.12 |
 | E61 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, page dated 2026-02-08; register row E61: DESCRIPTION, the request and reply headers, FUSE_INTERRUPT | 5.3, 5.6, 5.8 |
 | E62 | DOCUMENTATION | The Linux kernel documentation, "FUSE", page for 7.4.0-rc3; register row E62: "Interrupting filesystem operations" | 5.8 |

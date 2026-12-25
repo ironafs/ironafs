@@ -301,6 +301,12 @@ pub enum Request<'a> {
         /// The reply.
         reply: ReplyTo<shape::ErrorOnly>,
     },
+    /// `NOTIFY_REPLY`, whose body is not read. Whether it takes a reply is
+    /// unverified (section 13, Q9), so no table gives it an answer.
+    NotifyReply {
+        /// The reply.
+        reply: ReplyTo<shape::ErrorOnly>,
+    },
     /// An opcode the interface does not define. The layer answers
     /// [`Errno::EOPNOTSUPP`].
     Unknown {
@@ -705,7 +711,9 @@ fn decode_body(
         Opcode::Bmap => not_decoded(NotDecodedOpcode::Bmap),
         Opcode::Ioctl => not_decoded(NotDecodedOpcode::Ioctl),
         Opcode::Poll => not_decoded(NotDecodedOpcode::Poll),
-        Opcode::NotifyReply => not_decoded(NotDecodedOpcode::NotifyReply),
+        Opcode::NotifyReply => Request::NotifyReply {
+            reply: ReplyTo::new(session, unique, 0),
+        },
         Opcode::Fallocate => not_decoded(NotDecodedOpcode::Fallocate),
         Opcode::Readdirplus => not_decoded(NotDecodedOpcode::Readdirplus),
         Opcode::Rename2 => not_decoded(NotDecodedOpcode::Rename2),

@@ -80,7 +80,7 @@ fn a_read_only_mount_refuses_each_opcode_by_its_cause() {
         };
         assert_eq!(for_read_only_mount(opcode), expected, "{opcode:?}");
     }
-    assert_eq!((read_only, not_supported), (changes.len(), 22));
+    assert_eq!((read_only, not_supported), (changes.len(), 21));
 }
 
 #[test]

@@ -114,18 +114,17 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
    and the reply; decoding of the requests a read-only mount needs
    (LOOKUP, FORGET, BATCH_FORGET, GETATTR, STATX, READLINK, OPEN, OPENDIR,
    READ, READDIR, RELEASE, RELEASEDIR, FLUSH, STATFS, ACCESS, INTERRUPT,
-   DESTROY); the replies to them, each reachable only
-   through its request's reply token (READDIR's rests on points that are
-   UNVERIFIED, and its encoder does not merge before section 13, Q1,
-   part 1, is settled); the mapping of the contract's errors
+   DESTROY); the replies to them except READDIR's, each reachable only
+   through its request's reply token; the mapping of the contract's errors
    to Linux error numbers; and the error a read-only mount answers each
-   opcode that is not decoded (5.4, point 12).
+   opcode of 5.4, point 12.
 2. **Not covered yet, and still this specification's** (section 13,
-   Q1): the invalidation notifications,
+   Q1): the READDIR reply's records (a READDIR is decoded, and its token
+   carries only an error), the invalidation notifications,
    GETXATTR, LISTXATTR, FSYNC, FSYNCDIR, SYNCFS and LSEEK, the requests that
    change a volume, and the reserved operations (contract 5.6, point 8).
-   Until they are written, the codec decodes each of these opcodes as
-   "known, not decoded" (5.4, point 9).
+   Until they are written, the codec returns each of these opcodes but
+   READDIR as "known, not decoded" (5.4, point 9).
 3. **Not covered here:** reading and writing `/dev/fuse`, the mount and its
    options, and which contract operation each request becomes: the Linux
    layer's (issues M2a-30 and M2a-31, planned). The codec is pure: bytes in,
@@ -292,7 +291,7 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
 | BATCH_FORGET `count` | the body: `8 + 16 × count` must equal its length (6, point 4) | `EIO`, but no reply (5.6) | [OWN] |
 | INIT `max_write` replied | 1,048,576 bytes | refused when the configuration is built | [vfs-contract 5.2, point 3] |
 | READ reply data | 1,048,576 bytes | refused by the encoder | [vfs-contract 5.2, point 3] |
-| READDIR reply | whole records, padding included, in at most the request's `size` | the listing stops before the record; if it is the first, refused by the encoder (5.5, point 12) | [vfs-contract 5.5, point 3] |
+| READDIR reply (no encoder yet: section 13, Q1, part 1) | whole records, padding included, in at most the request's `size` | the listing is to stop before the record; if it is the first, the encoder is to refuse (5.5, point 12) | [vfs-contract 5.5, point 3]; how the kernel reads the records is [UNVERIFIED: section 13, Q1, part 1] |
 | READLINK reply | 1 to 4,095 bytes, no NUL | refused by the encoder | [vfs-contract 5.2, link target] |
 
 READDIR's `offset` is the layer's own cookie, not a byte offset, so it
@@ -399,8 +398,8 @@ In this order; the first failure is the result.
    decode yet is returned as "known, not decoded" with its name; an opcode
    not in the table is returned as unknown with its number. Neither is an
    error of the codec. The layer answers an unknown one with `EOPNOTSUPP`
-   and a known one as point 12 says, never with
-   `ENOSYS` (N43; L2, point 4) [OWN: neither E72 nor E73 says how to answer
+   and a known one as point 12 says (which leaves NOTIFY_REPLY open), never
+   with `ENOSYS` (N43; L2, point 4) [OWN: neither E72 nor E73 says how to answer
    an opcode a daemon does not know; `ENOSYS` is permanent for some kinds
    (ADR 0004 part 2, context point 4), and a per-operation error never
    is]. `CUSE_INIT` and the byte-swapped INIT opcodes are not FUSE requests
@@ -432,39 +431,59 @@ In this order; the first failure is the result.
     | Opcodes | Contract value | Linux |
     |---|---|---|
     | SETATTR, SYMLINK, MKNOD, MKDIR, UNLINK, RMDIR, RENAME, RENAME2, LINK, WRITE, CREATE | `ReadOnly` | `EROFS` |
-    | FSYNC, SETXATTR, GETXATTR, LISTXATTR, REMOVEXATTR, FSYNCDIR, GETLK, SETLK, SETLKW, BMAP, IOCTL, POLL, NOTIFY_REPLY, FALLOCATE, READDIRPLUS, LSEEK, COPY_FILE_RANGE, SETUPMAPPING, REMOVEMAPPING, SYNCFS, TMPFILE, COPY_FILE_RANGE_64 | `NotSupported` | `EOPNOTSUPP` |
+    | FSYNC, SETXATTR, GETXATTR, LISTXATTR, REMOVEXATTR, FSYNCDIR, GETLK, SETLK, SETLKW, BMAP, IOCTL, POLL, FALLOCATE, READDIRPLUS, LSEEK, COPY_FILE_RANGE, SETUPMAPPING, REMOVEMAPPING, SYNCFS, TMPFILE, COPY_FILE_RANGE_64 | `NotSupported` | `EOPNOTSUPP` |
 
-    - The first row holds the requests that change a volume through an
-      operation the contract offers (vfs-contract 5.4 and 5.5): on this
-      mount each is refused because the mount is read-only, and "not
-      supported" would name the wrong cause. MKNOD is there as the create
-      of a file; for any other kind of node the refusal is as true. A
-      RENAME2 is refused whatever its flags: `ReadOnly` is not the refusal
-      of a flag, so vfs-contract 5.6, point 9, does not apply.
-    - The changes the contract reserves stay `NotSupported`, as N46, point
-      1, and vfs-contract 5.6, point 8, say: FALLOCATE, COPY_FILE_RANGE,
-      COPY_FILE_RANGE_64, SETXATTR and REMOVEXATTR. So does TMPFILE, for
-      which the contract has no operation.
-    - No field of the body is read. vfs-contract 5.6, point 8, has a
-      reserved operation's values checked before its refusal, with this
-      exception: "On a read-only mount a layer may refuse a change that it
-      does not decode, each request by its kind alone and with its values
-      unread, because the answer is the same for every value and no value
-      reaches the core."
+    The opcodes are E70's table `[E70: CONFIRMED]`, and the two errors
+    E74's (5.7). **IronAFS's choices** [OWN, each for the reason given]:
+
+    - The first row holds the requests that, by their opcodes' names,
+      change a volume through an operation the contract offers
+      (vfs-contract 5.4 and 5.5): on this mount each is refused because the
+      mount is read-only, and "not supported" would name the wrong cause.
+      MKNOD is there as the create of a file; for any other kind of node
+      the refusal is as true.
+    - A RENAME2 is refused as a rename, whatever its flags. The contract
+      offers `rename` and reserves only its flags, and on a read-only mount
+      the mount's refusal comes before the refusal of a flag (vfs-contract
+      5.6, point 8), so N46, point 1's "not supported" and vfs-contract
+      5.6, point 9's `EINVAL` are not reached.
+    - The changes the contract reserves whole stay `NotSupported`, as N46,
+      point 1, and vfs-contract 5.6, point 8, say: FALLOCATE,
+      COPY_FILE_RANGE, COPY_FILE_RANGE_64, SETXATTR and REMOVEXATTR. So
+      does TMPFILE, for which the contract has no operation.
+    - No field of the body is read: vfs-contract 5.6, point 8, allows this
+      for a change on a read-only mount only, for each request by itself.
     - For the opcodes of section 13, Q1, parts 3 to 5, this answer is for
       now only: the contract offers their operations, so the Linux layer
       does not ship with it.
     - An opcode leaves this rule when the codec decodes it (section 13,
       Q1). A writable mount does not use it.
 
+    **What the kernel does is not known from a registered source,** and the
+    table does not rest on it:
+
+    - when it sends a CREATE, and whether for a file that exists
+      [UNVERIFIED: section 13, Q8];
+    - that a refusal with either error holds for that request only, and that
+      the next request of the same kind still arrives [UNVERIFIED: section
+      13, Q10];
+    - which system call sends a MKNOD or a RENAME2, and with which flags
+      [UNVERIFIED: section 13, Q10];
+    - that each error is one its system call documents [UNVERIFIED: section
+      13, Q7].
+
     `errno::for_read_only_mount` is this table. It takes a
-    `NotDecodedOpcode`, a type that holds the 33 opcodes above and no
+    `NotDecodedOpcode`, a type that holds the 32 opcodes above and no
     other, and the decoder returns that type for each of them. So an
     opcode that is decoded, or that takes no reply (5.6, point 1), cannot
     be given a second answer here. The match is exhaustive, so an opcode
     added to the type does not compile until it is placed; a test compares
     the type with what the decoder returns, so one that becomes decoded
     has to leave it [OWN].
+
+    **NOTIFY_REPLY is not in the table.** Whether it takes a reply is
+    [UNVERIFIED: section 13, Q9], so this point fixes no answer for it. The
+    decoder returns it by name, with its body unread.
 
 ### 5.5 Encoding
 
@@ -568,7 +587,8 @@ In this order; the first failure is the result.
     (the compile-fail examples of `reply.rs`) [OWN: a layer that could
     write its own bytes, or reuse a request id, could skip L3, L5 and the
     allowlist].
-12. **A directory listing** is one call with the entries in order. Each
+12. **A directory listing** has no encoder yet. This is what one is to do.
+    It is one call with the entries in order. Each
     entry has an inode number, the cookie of the position after it, and a
     `Name`. Every point marked UNVERIFIED here is one of section 13, Q1,
     part 1, and the encoder does not merge before they are measured.
@@ -598,7 +618,9 @@ In this order; the first failure is the result.
    E70: its records are FORGET's, `fuse_forget_one`; section 13, Q3], even
    when the body is malformed: a reply to one would be a reply nobody waits
    for. These requests, and refusals of them, come with no reply token
-   (5.5, point 11).
+   (5.5, point 11). Every other opcode's request comes with one.
+   NOTIFY_REPLY is among those, but whether it takes a reply is
+   [UNVERIFIED: section 13, Q9].
 2. **The interrupt** (vfs-contract 5.8, point 7). The codec has no
    encoder for a reply to INTERRUPT, so the layer follows E73: "requires
    no response". E72 describes an `EAGAIN` reply for an interrupt that
@@ -739,9 +761,7 @@ is observed when they are (section 13, Q1).
    Each record's two fields are read from its own array, never with a
    default.
 5. Replies: each length is a sum of constants and one payload length
-   capped at 1 MiB, converted to u32 by `try_from`. A directory record's
-   size, its padding and the sum of the records are checked operations,
-   compared with the request's `size` before anything is written.
+   capped at 1 MiB, converted to u32 by `try_from`.
 6. The negated error number: positive values below 4,096, negated by
    `checked_neg` (5.5, point 9).
 
@@ -761,9 +781,7 @@ is observed when they are (section 13, Q1).
    too.
 4. **Encoder refusals** (data over 1 MiB, a link target outside its cap,
    a configuration over its cap) are errors returned to the layer, which
-   answers `EIO` instead (vfs-contract 5.12, `Protocol`) [OWN]. A listing
-   whose first entry does not fit is the caller's size, so it is answered
-   `EINVAL` (5.5, point 12).
+   answers `EIO` instead (vfs-contract 5.12, `Protocol`) [OWN].
 5. No path panics; the crate inherits the workspace lints that deny
    `unwrap`, `expect`, `panic!` and indexing.
 
@@ -802,7 +820,7 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L2, point 3 (flags checked against their minor) | 5.3, point 2 | `init::tests::decode_init_refuses_flags_before_their_minor`, `decode_init_refuses_bodies_of_other_sizes`, `decode_init_other_major_reads_only_the_major`, `negotiated_flags_are_defined_at_the_negotiated_minor` |
 | L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
 | One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `requests_without_a_reply_take_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
-| vfs-contract 5.5, point 3; C46, point 4; L1, point 2: whole entries, never a false end | 5.5, point 12 | with the encoder (section 13, Q1, part 1): `reply::tests::directory_reply_layout`, `directory_reply_holds_whole_records_only`, `a_later_entry_never_takes_the_place_of_one_that_does_not_fit`, `a_first_entry_that_does_not_fit_is_not_an_end`; `tests/it/directory.rs` |
+| vfs-contract 5.5, point 3; C46, point 4; L1, point 2: whole entries, never a false end | 5.5, point 12 | none: there is no encoder, and it waits for section 13, Q1, part 1. A READDIR's token carries only an error |
 | INIT answered from its own offer, in its major's shape | 5.3, point 1 | `session::tests::init_answers_in_the_shape_its_major_allows`; `reply::tests::init_major_only_reply_for_a_newer_major`, `init_refusal_is_eproto` |
 | L2, point 4; N43; N46, point 1; O50, point 1: a request that is not decoded | 5.4, point 12 | `errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause`; `request::tests::each_opcode_not_decoded_is_answered_by_its_cause`, `an_opcode_is_decoded_or_listed_as_not_decoded` |
 | N43 for an opcode above the minor | 5.4, point 11 | `session::tests::statx_needs_7_39` |
@@ -820,11 +838,7 @@ and without `FUSE_GETATTR_FH`, a READ of 4,096 bytes at offset 8,192, a
 BATCH_FORGET of two records, an INIT at 7.23 (16 bytes) and at 7.46 (64
 bytes with `flags2`), a STATX with and without `FUSE_GETATTR_FH`, and
 one reply of each kind in 5.1, point 5, STATX's with and without a birth
-time. With READDIR's encoder (section 13, Q1, part 1): a reply of two
-records, one padded and one of a whole multiple of 8, at each size at which
-a record stops fitting; one record for each name of 1 to 16 bytes and for
-one of 255, at its size and one byte below; and a reply of exactly
-1,048,576 bytes.
+time.
 
 ### 10.2 Round-trip properties
 
@@ -840,11 +854,7 @@ answered `EROFS` or `EOPNOTSUPP`
 (`decode_reports_framed_requests_faithfully`, which requires a least number
 of READDIRs and of opcodes that are not decoded); the
 selection for every 64-bit offer is `offer & ALLOWED`
-(`init::tests::select_is_offer_and_allowed`). With READDIR's encoder
-(section 13, Q1, part 1), `tests/it/directory.rs`: for random listings and
-sizes up to 1 MiB, the reply is the entries that fit, in order, up to the
-first that does not, each padded with zeros, with `type` zero, and a first
-entry that does not fit is refused.
+(`init::tests::select_is_offer_and_allowed`).
 
 ### 10.3 Reject corpus
 
@@ -1023,16 +1033,24 @@ rule 4), so it is not used and has to be made again.
   open of an existing file, on a mount with the read-only option and on
   one without it, and which requests arrive. If a CREATE arrives, it is
   decoded, and the layer looks the name up before it refuses.
-- **Q9. NOTIFY_REPLY.** The codec gives it a reply token, as it does every
-  opcode but FORGET, BATCH_FORGET and INTERRUPT (5.6, point 1), and 5.4,
-  point 12, answers it `EOPNOTSUPP`. No registered passage says when the
-  kernel sends it or whether it waits for a reply. To be observed with the
-  notification encoders (Q1, part 2): whether one arrives, and the result of
-  the device write that answers it.
+- **Q9. NOTIFY_REPLY.** No registered passage says when the kernel sends it
+  or whether it waits for a reply. The codec gives it a reply token, as it
+  does every opcode but FORGET, BATCH_FORGET and INTERRUPT (5.6, point 1),
+  so its id stays pending until it is answered; 5.4, point 12, fixes no
+  answer. To be observed with the notification encoders (Q1, part 2):
+  whether one arrives, and the result of the device write that answers it.
+  The Linux layer does not ship before this is settled: if it takes no
+  reply, it joins 5.6, point 1's list and gets no token.
+- **Q10. The refusals of 5.4, point 12, on a mount.** To be observed at the
+  first mount (M2a-30): for each opcode a program can cause, whether the
+  same call made again after the refusal arrives again, and what the
+  program sees; which calls arrive as MKNOD and as RENAME2, and a rename
+  with each flag. A kind that does not arrive again would be a lasting
+  refusal, which N43 rules out, and changes that opcode's answer.
 
 ## 14. Review
 
 The review records are
 [2026-11-21-m2a-92-fuse-codec](../reviews/2026-11-21-m2a-92-fuse-codec.md)
-and, for 5.4, point 12, and READDIR's reply,
+and, for 5.4, point 12,
 [2026-12-24-92-fuse-read-only-refusals](../reviews/2026-12-24-92-fuse-read-only-refusals.md).

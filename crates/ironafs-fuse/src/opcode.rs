@@ -155,8 +155,9 @@ impl Opcode {
 }
 
 /// An opcode of [`Opcode`] that the codec does not decode, with the same
-/// number (fuse-codec.md 5.4, point 12). The decoder gives each opcode
-/// either a typed request or a value of this type, and
+/// number (fuse-codec.md 5.4, point 12). `NOTIFY_REPLY` is not one: whether it
+/// takes a reply is unverified (section 13, Q9). The decoder gives each
+/// opcode either a typed request or a value of this type, and
 /// [`errno::for_read_only_mount`](crate::errno::for_read_only_mount) takes
 /// no other, so no opcode has two answers. An opcode that becomes decoded
 /// is removed here: a test compares [`NotDecodedOpcode::ALL`] with what the
@@ -190,7 +191,6 @@ pub enum NotDecodedOpcode {
     Bmap = Opcode::Bmap.number(),
     Ioctl = Opcode::Ioctl.number(),
     Poll = Opcode::Poll.number(),
-    NotifyReply = Opcode::NotifyReply.number(),
     Fallocate = Opcode::Fallocate.number(),
     Readdirplus = Opcode::Readdirplus.number(),
     Rename2 = Opcode::Rename2.number(),
@@ -228,7 +228,6 @@ impl NotDecodedOpcode {
         Self::Bmap,
         Self::Ioctl,
         Self::Poll,
-        Self::NotifyReply,
         Self::Fallocate,
         Self::Readdirplus,
         Self::Rename2,

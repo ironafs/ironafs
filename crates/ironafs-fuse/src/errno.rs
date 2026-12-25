@@ -189,7 +189,6 @@ pub const fn for_read_only_mount(opcode: NotDecodedOpcode) -> Errno {
         | NotDecodedOpcode::Bmap
         | NotDecodedOpcode::Ioctl
         | NotDecodedOpcode::Poll
-        | NotDecodedOpcode::NotifyReply
         | NotDecodedOpcode::Fallocate
         | NotDecodedOpcode::Readdirplus
         | NotDecodedOpcode::Lseek
