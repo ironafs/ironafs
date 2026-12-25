@@ -11,6 +11,7 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
+Amended 2026-12-24 (#71): O50, point 1, and its "Revisit if".
 
 ## Context
 
@@ -610,6 +611,57 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Amendment, 2026-12-24 (#71): O50, point 1, and its "Revisit if".**
+  - What changed: the installer or the service manager creates the empty
+    state directory before the daemon starts. The daemon never creates
+    it, and refuses to start if it is absent. Before, the initialisation
+    created it as its first step. The rest of the order stands, and so
+    does the rule for a directory without its marker. The new trigger is
+    a platform with no step that can create the directory before each
+    start. O50 stays Working.
+  - Evidence: the texts disagreed. The seams specification (5.5, point 6)
+    has the state directory exist before the daemon opens it, and gives
+    the daemon no call that creates it; O50, point 1, had the daemon's
+    initialisation create it. A daemon that never creates it needs no
+    write access to the parent, and does not fill the path of a volume
+    that is not mounted (O41, point 2).
+  - No firm decision changes. N11, point 6, lets the daemon create a
+    state directory only through an audited initialisation. An empty
+    directory without its marker counts as missing, so the audited
+    initialisation still makes the state directory. The test of N11,
+    point 6, needs the directory made again before the replacement
+    daemon starts, which is the new trigger's subject.
+  - Sweep on 2026-12-24, at `97671fd3`, over the whole tracked
+    repository, ignoring case: "without its format marker", "without its
+    marker", "without a marker", "markerless", "missing marker",
+    "directory it creates", "create the directory", "creates" and
+    "create" with "the state directory" and "a state directory", "new",
+    "lost" and "missing state directory", "state directory's init",
+    "O50, point 1" and "O50.1".
+    - Rewritten: O50, point 1, and its "Revisit if" (part 3); in the
+      state directory specification, the quotation I11, G01, and section
+      13, Q4 and Q5; in the seams specification, 5.5, point 6, section
+      12 and section 13, Q16.
+    - Unchanged, read in full: N11, point 6, N27, point 6, and N38,
+      point 8 (part 4), which do not say who creates the directory; the
+      other rules of the state directory specification that name a
+      markerless directory (G02, the KB cuts, T17), which start from a
+      directory that is there; the volume incarnation, keepalive and
+      volume location specifications, which cite other parts of these
+      points; and O37 (part 3), whose packages can carry the step that
+      creates the directory and do not name it yet.
+    - Unchanged as dated history: the amendment of 2026-11-21 below ("the
+      directory it creates") and the
+      [generation record's review](../reviews/2026-12-21-61-generation-record.md),
+      which describes O50, point 1, as it was.
+  - Actors. The maintainer's session decided the point and the owner
+    decides the amendment at the merge. Contributors and their agents
+    who write the driver or a package follow the new text. No bot
+    applies the rule.
+  - Review: the rounds are in the
+    [record of the root's names](../reviews/2026-12-24-71-root-naming.md).
+    Round 3 there found the contradiction and gave the wording.
 
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
   2026-11-21 decision that SHA-256 uses IronAFS's own vectors with

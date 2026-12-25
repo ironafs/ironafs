@@ -5,7 +5,8 @@
 
 Status: draft (2026-12-21). Raised in issue #61. Amended with the
 `Disk` calls that name the root (issue #71): G02, G03, G09, G16, T03,
-and section 13, Q1 and Q5 (both decided).
+and section 13, Q1 and Q5 (both decided). Amended with O50.1's amendment
+of 2026-12-24: I11, G01 and Q4.
 
 Kind: format. Class: S. A wrong generation can reuse a credential or
 serve cached bytes under the wrong identity. Freezing a version is class R.
@@ -190,16 +191,18 @@ discipline and the boundary with whole-directory loss.
 >      generation record (N27, point 6): the audit checkpoint (O10,
 >      point 2), and, for the initialisation and the reset, a durable
 >      audit intent before the effect, which is refused if admission
->      fails (O10, points 8 and 10). The initialisation's checkpoint is in
->      the directory it creates, so the order is: create the directory
->      without its format marker (N8, point 3), write the checkpoint with
->      the intent durably, then write the marker, then record the
->      outcome. A directory found at start without its marker is treated
->      as missing (N11, point 6): its intent is reported "outcome
->      uncertain" (O10, point 8), and it is initialised again. A cell
->      whose generation record is lost recovers by the administrator's
->      audited reset (N27, point 6); removing the whole state directory
->      is not the recovery path.
+>      fails (O10, points 8 and 10). The installer or service manager
+>      creates the empty state directory without its format marker (N8,
+>      point 3) before the daemon starts; the daemon never creates it
+>      and refuses to start if it is absent. The initialisation's
+>      checkpoint is in that directory, so the order is: write the
+>      checkpoint with the intent durably, then write the marker, then
+>      record the outcome. A directory found at start without its marker
+>      is treated as missing (N11, point 6): any prior intent is
+>      reported "outcome uncertain" (O10, point 8), and it is
+>      initialised again. A cell whose generation record is lost
+>      recovers by the administrator's audited reset (N27, point 6);
+>      removing the whole state directory is not the recovery path.
 
 **I12 · N26.3 (Working)**
 
@@ -223,9 +226,9 @@ discipline and the boundary with whole-directory loss.
    callers supply a completed initialisation, a valid supported directory
    marker, exclusive `Disk` construction including the parent sync, the
    effective configuration, positive resolution for a new entry and
-   audit admission. The marker section handles bootstrap and a missing
-   directory or absent marker. Host identity, checkpoint, last good
-   policy, authenticated intent, pins and stable object incarnations
+   audit admission. The marker section handles bootstrap and an absent
+   marker (a missing directory refuses the start before G01 and G02,
+   §13 Q5). Host identity, checkpoint, last good policy, authenticated intent, pins and stable object incarnations
    have their own records. No generation operation writes them directly.
    This separates the owners of directory entries. [I03, I04, I11, OWN]
 2. **G02.** Only the marker section can invoke this hook for a fresh
@@ -1277,7 +1280,7 @@ No external wire document supplies this layout.
 | I01–I03 | DECISION | ADR 0004 S4, part 4 N27.1–6 and N11.3,4,6. The first-contact rule of N14 does not override generation loss. | §§1–5,7,9–10 |
 | I04 | DECISION | ADR 0004 part 4 N8.3 fixes versioning from the first format. Read with N27.6 and P, the generation record is present then. The later marker is authenticated intent, followed by pins. | §§1,2,5.3,9–10 |
 | I05–I07 | DECISION | ADR 0004 part 1 C27.1, C40.2,3,6 and C29.9 | §§1,5.6,9–10 |
-| I08–I11 | DECISION | ADR 0004 part 3 O32.5, O9.1,3–5, O10.2–4,8–10 and O50.1 with the overview's amendment dated 2026-11-21 | §§1,2,5–10 |
+| I08–I11 | DECISION | ADR 0004 part 3 O32.5, O9.1,3–5, O10.2–4,8–10 and O50.1 with the overview's amendments dated 2026-11-21 and 2026-12-24 | §§1,2,5–10 |
 | I12 | DECISION | ADR 0004 part 4 N26.3 | §§1,9–11 |
 | P | DECISION | Issue #61, owner's decisions of 2026-11-20 on first format, name, draw, table, capacity and audit, plus the subsequent approvals of P2 and two evidence copies under P3 | §§2–5,10,13 |
 | C | DECISION | `config-syntax.md` §5.7 and §13, `config-schema.md` §5.2.2 points 1–5 and §7 | §§5,10,13 |
@@ -1324,24 +1327,21 @@ and the public cell-list comparison remain evidence to collect.
   Repair one from the survivor by G20. If neither is usable, all
   cells stay closed. A and B cannot reconstruct names or charges.
   No cell reset, blank index or directory removal is allowed. Only
-  an actual missing or markerless directory invokes G02.
+  a present markerless directory invokes G02 (a missing directory
+  refuses the start, Q5).
 - **Q5 (#61, decided).** The daemon never creates the state directory.
   The installer or the service manager creates it before the daemon
-  starts: owned by the daemon's account, open to no other, on the
-  available data volume (ADR 0004 O41, point 1), and with its entry in
-  the parent made durable. The daemon refuses to start without it. It
-  then needs no write access to the parent, and a path whose volume is
-  not mounted is never filled by the daemon. While the volume is
-  locked the daemon waits for it (O41, point 2) and does not take the
-  directory as missing; the directory's maker waits for the volume
-  too. [OWN]
+  starts: empty, owned by the daemon's account, open to no other, on
+  the available data volume (ADR 0004 O41, point 1), in the way [D
+  §5.5.6] requires of it. The daemon refuses to start without it
+  (I11). It needs no write access to the parent, and never fills the
+  path of a volume that is not mounted. While the volume is locked the
+  daemon waits for it (O41, point 2) and does not take the directory
+  as missing; the directory's maker waits for the volume too. [OWN]
 
-  This keeps I03 and I11. An empty directory has no marker, and I11
-  treats a directory without its marker as missing. So what the maker
-  leaves is not yet a state directory in I03's sense: the daemon makes
-  it one, only by the audited initialisation (G02), which begins with
-  the first write into it. I11's step "create the directory without
-  its format marker" is the maker's, before the daemon runs.
+  An empty directory has no marker, so I11 treats it as missing, and
+  the audited initialisation (G02) makes it a state directory. That is
+  the only way the daemon creates one (I03).
 
   After the directory is lost, its maker makes a new, empty one before
   the replacement daemon starts. An installer that runs once cannot do
@@ -1355,10 +1355,10 @@ and the public cell-list comparison remain evidence to collect.
   start, and serves no request.
 
   The driver syncs the parent at every start, and a failed sync
-  refuses the start. [D §5.5.6] says what that repairs and what it
-  cannot. Which checks the start makes of the directory's owner,
-  access and volume is the marker section's, with the startup probes
-  of O41, point 3.
+  refuses the start. [D §5.5.6] says when that sync covers the
+  directory's entry, and names what is left. Which checks the start
+  makes of the directory's owner, access and volume is the marker
+  section's, with the startup probes of O41, point 3.
 
 ## 14. Review
 

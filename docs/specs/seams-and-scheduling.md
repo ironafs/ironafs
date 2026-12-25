@@ -1756,22 +1756,33 @@ encoding is the simulator's specification's.
      the construction creates nothing and the start is refused. If the
      parent's sync fails, the start is refused.
 
-     **What the parent's sync repairs.** It is a second line behind the
-     maker's duty. It makes durable an entry whose maker did not sync
-     it, or was stopped before it could. A start that stopped before its
-     own sync does no harm: the next one syncs. **What it cannot
-     repair:** by point 7, an entry that was not yet durable when a sync
-     of the parent failed. A later start finds the root there, its own
-     sync succeeds through a new handle, and it cannot tell that this
-     proves nothing about the entry. So the refused start does not make
-     the next one safe. A host crash can then still lose the whole
-     directory, with records acknowledged in it since. The next start
-     treats that as a lost state directory (ADR 0004 N11, point 6).
-     Whoever makes the directory closes this case: it makes the entry
-     durable, or reports failure, before it lets the daemon start [OWN].
-     That a platform's service manager syncs what it creates is
-     UNVERIFIED (section 13, Q16); where it does not, a step of the
-     package does.
+     **What the maker must do** [OWN]. It opens a handle on the parent
+     before it makes the directory, makes the directory through that
+     handle, syncs that same handle, and lets the daemon start only
+     after that sync succeeded. It reports a failure, and never takes a
+     later success as its repair in the same boot: a directory that a
+     failed attempt left is not durable because it is there, or because
+     a new sync of the parent succeeds (point 7).
+
+     **What the parent's sync at start covers.** The root's entry, only
+     if no write error reached the parent since the entry was made. The
+     daemon cannot tell whether one did:
+
+     | Sequence, within one boot | What then succeeds without covering the entry |
+     |---|---|
+     | the maker's sync fails; a retry or a restart of the service finds the directory there | the retry's sync, and the start's |
+     | the maker opens the parent only after making the directory; a write error comes between | the maker's sync, and the start's |
+     | the maker does not sync; a write error reaches the parent before the start opens it | the start's sync |
+     | a start's sync fails before the entry was durable, and the start is refused; the daemon is started again | the next start's sync |
+
+     **The residual.** In each sequence the daemon can then
+     acknowledge records, and a host crash can lose the directory with
+     them. That
+     would break C28, point 6, and O22, point 3 (both Firm). The next
+     start would see only a lost state directory (N11, point 6). We
+     cannot detect it. What each platform's filesystem and service
+     manager guarantee here is UNVERIFIED until O41, point 4's
+     qualification and section 13, Q16, settle it.
 
      The simulated disk starts each run from a durable root: it assumes
      the maker's duty kept. A scenario that loses the directory gives
@@ -3159,10 +3170,10 @@ No outside document is cited for a fact this page relies on. Platform
 behaviour named here (per-handle writeback error reporting, directory
 syncs on macOS, the ext4 residual, condition-variable timeouts across a
 suspend, datagram acceptance and the clock, a replacing rename on
-Windows, how Windows calls take a final dot and a device's name, whether
-a service manager syncs what it creates, the root-relative no-follow
-calls, the Rust panic and unwinding rules) is labelled UNVERIFIED and is
-settled by O41, point 4's qualification and the conformance bodies, or
+Windows, how Windows calls take a final dot and a device's name, what a
+service manager syncs when it creates a directory, the root-relative
+no-follow calls, the Rust panic and unwinding rules) is labelled
+UNVERIFIED and is settled by O41, point 4's qualification and the conformance bodies, or
 by registering the edition that states it before code relies on it
 (section 13, Q16). No other implementation's source is used.
 
@@ -3292,8 +3303,8 @@ real platforms.
   suspend, the root-relative no-follow calls on each platform, a
   replacing rename on Windows, that those Windows calls take a name
   ending in a dot and a device's name as written (5.5, point 2), whether
-  each platform's service manager syncs the parent of a directory it
-  creates (5.5, point 6), that no interface makes a datagram's
+  each platform's service manager does what 5.5, point 6, asks of the
+  state directory's maker, that no interface makes a datagram's
   acceptance conditional on a clock (5.4, point 4), and the Rust panic
   and unwinding rules at the pinned toolchain (a panic while unwinding
   and a stack overflow abort; `cfg(panic = "abort")` is available to

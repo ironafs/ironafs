@@ -1854,9 +1854,10 @@ that executes a pull request's code is untrusted by construction.
 ### O50. The order of work
 
 **Working.** Revisit if: a phase's gate fails, a specification route proves
-unavailable, an rxgk trigger in point 9 opens a scheduling review, or a
+unavailable, an rxgk trigger in point 9 opens a scheduling review, a
 firm decision is found to need, in an earlier phase, work this order
-schedules later. The
+schedules later, or a platform has no step that can create the state
+directory before each daemon start (point 1). The
 GitHub milestones are the live record of the phases and their issues
 ([docs/workflow.md](../workflow.md) §6). This decision records the order
 and the reasons. It is a plan, and it promises no dates.
@@ -1878,16 +1879,18 @@ and the reasons. It is a plan, and it promises no dates.
      generation record (N27, point 6): the audit checkpoint (O10,
      point 2), and, for the initialisation and the reset, a durable
      audit intent before the effect, which is refused if admission
-     fails (O10, points 8 and 10). The initialisation's checkpoint is in
-     the directory it creates, so the order is: create the directory
-     without its format marker (N8, point 3), write the checkpoint with
-     the intent durably, then write the marker, then record the
-     outcome. A directory found at start without its marker is treated
-     as missing (N11, point 6): its intent is reported "outcome
-     uncertain" (O10, point 8), and it is initialised again. A cell
-     whose generation record is lost recovers by the administrator's
-     audited reset (N27, point 6); removing the whole state directory
-     is not the recovery path.
+     fails (O10, points 8 and 10). The installer or service manager
+     creates the empty state directory without its format marker (N8,
+     point 3) before the daemon starts; the daemon never creates it and
+     refuses to start if it is absent. The initialisation's checkpoint
+     is in that directory, so the order is: write the checkpoint with
+     the intent durably, then write the marker, then record the outcome.
+     A directory found at start without its marker is treated as missing
+     (N11, point 6): any prior intent is reported "outcome uncertain"
+     (O10, point 8), and it is initialised again. A cell whose
+     generation record is lost recovers by the administrator's audited
+     reset (N27, point 6); removing the whole state directory is not the
+     recovery path.
    - Linux OS policy (O17, point 4; O19): the envelope, whole-policy
      validation, the four states, reload fencing and the last good
      policy's store, written with the same atomic-file primitive as the
