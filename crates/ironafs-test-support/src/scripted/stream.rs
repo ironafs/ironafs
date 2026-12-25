@@ -197,6 +197,8 @@ impl Stream {
         self.held.remove(&node);
         self.slots.remove(&node);
         self.unanswered.remove(&node);
+        self.delivered_for.remove(&node);
+        self.reoffers.remove(&node);
     }
 
     pub(super) const fn has_overflow(&self) -> bool {
@@ -336,7 +338,7 @@ impl Stream {
                 (node, answer)
             }
         };
-        if answer == Answer::Valid {
+        if answer == Answer::Valid && self.holds(node) {
             let revision = self.push(node, Scope::Object, &EVERYTHING);
             let reoffer = if self.slots.contains_key(&node) {
                 Reoffer::Slot(revision)

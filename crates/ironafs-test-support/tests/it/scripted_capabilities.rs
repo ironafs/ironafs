@@ -205,9 +205,24 @@ fn detach_makes_its_handles_and_callers_stale() {
     let gone_caller = caller(&core, first);
     let gone_handle = handle(&core, first);
     let kept = handle(&core, second);
+    assert_eq!(core.open_handles(first), 1);
+    assert_eq!(core.open_handles(second), 1);
     core.detach(first);
+    assert_eq!(core.open_handles(first), 0);
+    assert_eq!(core.open_handles(second), 1);
     assert_eq!(core.check_caller(first, &gone_caller), Err(VfsError::Stale));
     assert_eq!(core.check_handle(first, &gone_handle), Err(VfsError::Stale));
+    // Records of the detached binding are removed, so presenting them on
+    // another binding finds no record and counts no cross-binding fault.
+    assert_eq!(
+        core.check_caller(second, &gone_caller),
+        Err(VfsError::Stale)
+    );
+    assert_eq!(
+        core.check_handle(second, &gone_handle),
+        Err(VfsError::Stale)
+    );
+    assert_eq!(core.layer_faults(second), 0);
     assert_eq!(core.check_handle(second, &kept), Ok(FILE));
 }
 

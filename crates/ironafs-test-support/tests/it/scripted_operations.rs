@@ -9,15 +9,20 @@
 //! directory cookies, unlinked-while-open files, and `Core::purge_failed` /
 //! `Core::acknowledge`.
 
+use std::sync::mpsc;
+use std::thread;
+
 use ironafs_test_support::{Evidence, Flag, ScriptedCore, SubmitOutcome};
 use ironafs_vfs::{
     AccessMask, Ack, BindingId, ByteRange, CallerCap, Cookie, Core, Extensions, HandleCap,
-    ListingBudget, NodeId, NodeKind, OpenTarget, PurgeFailed, Reply, RequestId, Scope, VfsError,
+    ListingBudget, Mint, NodeId, NodeKind, OpenTarget, PurgeFailed, Reply, RequestId, Scope,
+    VfsError,
 };
 
 use crate::support::{
-    ALICE, ALICE_BYTES, ALICE_CTX, DATA, FILE, ROOT, SUBDIR, attrs, envelope, envelope_with, name,
-    node_event, open_read, overflow_event, populate_tree, take_err, take_ok,
+    ALICE, ALICE_BYTES, ALICE_CTX, BOB, BOB_CTX, DATA, FILE, ROOT, SECRET_FILE, SUBDIR, ack_node,
+    ack_overflow, attrs, envelope, envelope_with, name, node_event, open_read, overflow_event,
+    populate_tree, take_err, take_ok,
 };
 
 fn setup(bound: usize) -> (ScriptedCore, BindingId, CallerCap) {
@@ -92,6 +97,8 @@ fn held_read_fenced_when_generation_retired_before_submission() {
     );
     let next = |b| core.next_completion(b);
     assert_eq!(take_err(&next, binding, 2).0, VfsError::Stale);
+    assert_eq!(core.check_handle(binding, &handle), Err(VfsError::Stale));
+    assert_eq!(core.open_handles(binding), 1);
 }
 
 #[test]
@@ -123,6 +130,8 @@ fn held_read_fenced_when_node_breaks_even_after_ack() {
     );
     let next = |b| core.next_completion(b);
     assert_eq!(take_err(&next, binding, 2).0, VfsError::Stale);
+    assert_eq!(core.check_handle(binding, &handle), Ok(FILE));
+    assert_eq!(core.open_handles(binding), 1);
 }
 
 #[test]
@@ -171,6 +180,10 @@ fn held_open_by_node_fenced_when_forget_drops_last_reference() {
     );
     assert_eq!(take_err(&next, binding, 3).0, VfsError::Stale);
     assert_eq!(take_err(&next, binding, 4).0, VfsError::Stale);
+    assert_eq!(core.held_refs(binding, FILE), 0);
+    assert_eq!(core.held_refs(binding, SUBDIR), 0);
+    assert_eq!(core.open_handles(binding), 0);
+    assert_eq!(core.open_requests(binding), []);
 }
 
 #[test]
@@ -265,7 +278,7 @@ fn duplicate_open_request_id_dropped_for_ops_and_still_ends_handle_on_release() 
     let (core, binding, alice) = setup(ScriptedCore::DEFAULT_EVENT_BOUND);
     let read_h = open_file(&core, binding, &alice, 1);
     let other_h = open_file(&core, binding, &alice, 2);
-    let probe = ironafs_vfs::Mint::new().handle(binding, other_h.handle(), other_h.nonce());
+    let probe = Mint::new().handle(binding, other_h.handle(), other_h.nonce());
 
     core.hold_requests(binding, true);
     let mut exts = Extensions::new();
@@ -312,21 +325,53 @@ fn duplicate_open_request_id_dropped_for_ops_and_still_ends_handle_on_release() 
 #[test]
 fn full_request_table_returns_busy_and_counts_while_release_still_completes() {
     let (core, binding, alice) = setup(ScriptedCore::DEFAULT_EVENT_BOUND);
+    let other = core.attach();
+    let other_alice = core.mint_caller(other, ALICE).unwrap();
     let handle = open_file(&core, binding, &alice, 1);
     core.set_max_open_requests(2);
     core.hold_requests(binding, true);
 
     Core::get_attributes(&core, envelope(binding, 2), &alice, ROOT);
     Core::get_attributes(&core, envelope(binding, 3), &alice, ROOT);
-    Core::get_attributes(&core, envelope(binding, 4), &alice, ROOT);
 
     let next = |b| core.next_completion(b);
-    assert_eq!(take_err(&next, binding, 4).0, VfsError::Busy);
+    // Capability and extension checks precede the table-full Busy refusal.
+    Core::get_attributes(&core, envelope(binding, 4), &other_alice, ROOT);
+    assert_eq!(take_err(&next, binding, 4).0, VfsError::Stale);
+    assert_eq!(core.layer_faults(binding), 1);
+    assert_eq!(core.busy_refusals(binding), 0);
+
+    let mut bad_exts = Extensions::new();
+    bad_exts.push(7, false, &[]).unwrap();
+    bad_exts.push(99, true, &[1]).unwrap();
+    Core::get_attributes(
+        &core,
+        envelope_with(binding, 5, bad_exts, Flag::default()),
+        &alice,
+        ROOT,
+    );
+    let (err, tags) = take_err(&next, binding, 5);
+    assert_eq!(err, VfsError::NotSupported);
+    assert_eq!(tags, vec![7]);
+    assert_eq!(core.busy_refusals(binding), 0);
+
+    // An otherwise valid request hits Busy and echoes ignored non-critical tags.
+    let mut non_crit = Extensions::new();
+    non_crit.push(11, false, &[]).unwrap();
+    Core::get_attributes(
+        &core,
+        envelope_with(binding, 6, non_crit, Flag::default()),
+        &alice,
+        ROOT,
+    );
+    let (err, tags) = take_err(&next, binding, 6);
+    assert_eq!(err, VfsError::Busy);
+    assert_eq!(tags, vec![11]);
     assert_eq!(core.busy_refusals(binding), 1);
 
     // Release has no table entry and completes even while the table is full.
-    Core::release(&core, binding, RequestId(5), handle);
-    assert!(matches!(take_ok(&next, binding, 5).0, Reply::Done));
+    Core::release(&core, binding, RequestId(7), handle);
+    assert!(matches!(take_ok(&next, binding, 7).0, Reply::Done));
 }
 
 #[test]
@@ -370,6 +415,8 @@ fn handle_rights_intersection_refuses_lost_right_but_keeps_handle_live() {
         SubmitOutcome::Fenced
     );
     assert_eq!(take_err(&next, binding, 4).0, VfsError::Access);
+    assert_eq!(core.check_handle(binding, &handle), Ok(FILE));
+    assert_eq!(core.open_handles(binding), 1);
 }
 
 #[test]
@@ -572,4 +619,257 @@ fn open_by_node_after_generation_retire_requires_fresh_lookup() {
         open_read(OpenTarget::Node(FILE)),
     );
     assert!(matches!(take_ok(&next, binding, 4).0, Reply::Opened { .. }));
+}
+
+#[test]
+fn the_root_stays_held_and_every_caller_lists_it_by_its_own_right() {
+    let (core, binding, alice) = setup(ScriptedCore::DEFAULT_EVENT_BOUND);
+    let next = |b| core.next_completion(b);
+
+    // Rights check still applies on the root exception.
+    core.script_access(
+        ROOT,
+        ALICE_CTX,
+        AccessMask::from_bits(AccessMask::EXECUTE).unwrap(),
+    );
+    Core::open_directory(&core, envelope(binding, 1), &alice, ROOT);
+    assert_eq!(take_err(&next, binding, 1).0, VfsError::Access);
+    core.script_access(
+        ROOT,
+        ALICE_CTX,
+        AccessMask::from_bits(AccessMask::READ | AccessMask::EXECUTE).unwrap(),
+    );
+
+    // forget never drops the reference that attaching gave: no lookup gave
+    // one, so each count is over what the layer holds.
+    Core::forget(&core, binding, ROOT, 1);
+    assert_eq!(core.held_refs(binding, ROOT), 1);
+    assert_eq!(core.layer_faults(binding), 1);
+    Core::forget(&core, binding, ROOT, 5);
+    assert_eq!(core.held_refs(binding, ROOT), 1);
+    assert_eq!(core.layer_faults(binding), 2);
+
+    Core::open_directory(&core, envelope(binding, 2), &alice, ROOT);
+    let Reply::DirectoryOpened(dir_h) = take_ok(&next, binding, 2).0 else {
+        panic!("expected DirectoryOpened");
+    };
+    Core::release_directory(&core, binding, RequestId(3), dir_h);
+    assert!(matches!(take_ok(&next, binding, 3).0, Reply::Done));
+
+    // A second caller needs no lookup either, but its own right.
+    let bob = core.mint_caller(binding, BOB).unwrap();
+    Core::open_directory(&core, envelope(binding, 4), &bob, ROOT);
+    let Reply::DirectoryOpened(bob_h) = take_ok(&next, binding, 4).0 else {
+        panic!("expected DirectoryOpened");
+    };
+    Core::release_directory(&core, binding, RequestId(5), bob_h);
+    assert!(matches!(take_ok(&next, binding, 5).0, Reply::Done));
+    core.script_access(ROOT, BOB_CTX, AccessMask::from_bits(0).unwrap());
+    Core::open_directory(&core, envelope(binding, 6), &bob, ROOT);
+    assert_eq!(take_err(&next, binding, 6).0, VfsError::Access);
+    // The root reference remains pinned for ordinary lookups.
+    Core::lookup(&core, envelope(binding, 7), &alice, ROOT, name(b"file"));
+    assert!(matches!(take_ok(&next, binding, 7).0, Reply::Entry(_)));
+}
+
+#[test]
+fn forget_after_failed_purge_ends_staleness_and_allows_other_binding() {
+    let (core, first, alice1) = setup(ScriptedCore::DEFAULT_EVENT_BOUND);
+    let second = core.attach();
+    core.set_root(second, ROOT).unwrap();
+    let alice2 = core.mint_caller(second, ALICE).unwrap();
+    let next = |b| core.next_completion(b);
+
+    Core::lookup(&core, envelope(first, 1), &alice1, ROOT, name(b"file"));
+    let _ = take_ok(&next, first, 1);
+    Core::lookup(&core, envelope(second, 1), &alice2, ROOT, name(b"file"));
+    let _ = take_ok(&next, second, 1);
+
+    core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
+    let ev_first = node_event(&core, first);
+    let ev_second = node_event(&core, second);
+    Core::purge_failed(
+        &core,
+        first,
+        PurgeFailed::Node {
+            node: FILE,
+            revision: ev_first.revision,
+        },
+    );
+    ack_node(&core, second, FILE, ev_second.revision);
+    assert!(core.node_stale(FILE));
+
+    Core::forget(&core, first, FILE, 1);
+    assert!(!core.node_stale(FILE));
+    assert_eq!(core.next_event(first), None);
+
+    let handle = open_file(&core, second, &alice2, 2);
+    Core::read(
+        &core,
+        envelope(second, 3),
+        &handle,
+        ByteRange::new(0, 64).unwrap(),
+    );
+    match take_ok(&next, second, 3).0 {
+        Reply::Data(data) => assert_eq!(data.as_bytes(), ALICE_BYTES),
+        other => panic!("expected Data, got {other:?}"),
+    }
+}
+
+#[test]
+fn forget_before_overflow_purge_failed_does_not_orphan_staleness() {
+    let (core, first, alice1) = setup(64);
+    let second = core.attach();
+    core.set_root(second, ROOT).unwrap();
+    let alice2 = core.mint_caller(second, ALICE).unwrap();
+    let next = |b| core.next_completion(b);
+
+    Core::lookup(&core, envelope(first, 1), &alice1, ROOT, name(b"file"));
+    let _ = take_ok(&next, first, 1);
+    let second_handle = open_file(&core, second, &alice2, 1);
+
+    core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
+    core.break_node(ROOT, Evidence::Weak, Scope::Object, &DATA);
+    let ov_first = overflow_event(&core, first);
+    let ov_second = overflow_event(&core, second);
+    ack_overflow(&core, second, ov_second.revision);
+
+    Core::forget(&core, first, FILE, 1);
+    Core::purge_failed(
+        &core,
+        first,
+        PurgeFailed::OverflowNode {
+            node: FILE,
+            revision: ov_first.revision,
+        },
+    );
+    assert_eq!(core.layer_faults(first), 0);
+    assert!(!core.node_stale(FILE));
+    assert_eq!(
+        core.check_handle(second, &second_handle),
+        Err(VfsError::Stale)
+    );
+
+    let fresh = open_file(&core, second, &alice2, 2);
+    Core::read(
+        &core,
+        envelope(second, 3),
+        &fresh,
+        ByteRange::new(0, 64).unwrap(),
+    );
+    match take_ok(&next, second, 3).0 {
+        Reply::Data(data) => assert_eq!(data.as_bytes(), ALICE_BYTES),
+        other => panic!("expected Data, got {other:?}"),
+    }
+}
+
+#[test]
+fn held_open_by_name_fenced_when_parent_forgotten_or_loses_execute() {
+    let (core, binding, alice) = setup(ScriptedCore::DEFAULT_EVENT_BOUND);
+    let next = |b| core.next_completion(b);
+
+    Core::lookup(&core, envelope(binding, 1), &alice, ROOT, name(b"dir"));
+    let _ = take_ok(&next, binding, 1);
+
+    let target = OpenTarget::Entry {
+        parent: SUBDIR,
+        name: name(b"secret"),
+    };
+    core.hold_requests(binding, true);
+    Core::open(
+        &core,
+        envelope(binding, 2),
+        &alice,
+        open_read(target.clone()),
+    );
+    core.script_access(
+        SUBDIR,
+        ALICE_CTX,
+        AccessMask::from_bits(AccessMask::READ).unwrap(),
+    );
+    assert_eq!(
+        core.submit_held(binding, RequestId(2)),
+        SubmitOutcome::Fenced
+    );
+    assert_eq!(take_err(&next, binding, 2).0, VfsError::Access);
+    assert_eq!(core.held_refs(binding, SECRET_FILE), 0);
+    assert_eq!(core.open_handles(binding), 0);
+
+    core.script_access(
+        SUBDIR,
+        ALICE_CTX,
+        AccessMask::from_bits(AccessMask::READ | AccessMask::EXECUTE).unwrap(),
+    );
+    Core::open(&core, envelope(binding, 3), &alice, open_read(target));
+    Core::forget(&core, binding, SUBDIR, 1);
+    assert_eq!(
+        core.submit_held(binding, RequestId(3)),
+        SubmitOutcome::Fenced
+    );
+    assert_eq!(take_err(&next, binding, 3).0, VfsError::Stale);
+    assert_eq!(core.held_refs(binding, SUBDIR), 0);
+    assert_eq!(core.held_refs(binding, SECRET_FILE), 0);
+    assert_eq!(core.open_handles(binding), 0);
+}
+
+#[test]
+fn wait_completion_wakes_on_delivery_and_returns_none_on_detach() {
+    let (core, binding, alice) = setup(ScriptedCore::DEFAULT_EVENT_BOUND);
+    core.hold_requests(binding, true);
+    Core::get_attributes(&core, envelope(binding, 1), &alice, ROOT);
+
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            tx.send(()).unwrap();
+            let first = core.wait_completion(binding).expect("expected completion");
+            tx.send(()).unwrap();
+            let ended = core.wait_completion(binding);
+            (first, ended)
+        });
+        rx.recv().unwrap();
+        assert_eq!(
+            core.submit_held(binding, RequestId(1)),
+            SubmitOutcome::Delivered
+        );
+        rx.recv().unwrap();
+        core.detach(binding);
+        let ((id, completion), ended) = waiter.join().unwrap();
+        assert_eq!(id, RequestId(1));
+        assert!(matches!(completion.outcome, Ok(Reply::Attributes(_))));
+        assert!(ended.is_none());
+    });
+}
+
+#[test]
+fn replacing_directory_stales_existing_cookies() {
+    let (core, binding, alice) = setup(ScriptedCore::DEFAULT_EVENT_BOUND);
+    let next = |b| core.next_completion(b);
+
+    Core::open_directory(&core, envelope(binding, 1), &alice, ROOT);
+    let Reply::DirectoryOpened(dir_h) = take_ok(&next, binding, 1).0 else {
+        panic!("expected DirectoryOpened");
+    };
+    Core::read_directory(
+        &core,
+        envelope(binding, 2),
+        &dir_h,
+        Cookie::START,
+        ListingBudget::new(32).unwrap(),
+    );
+    let Reply::Listing(first_page) = take_ok(&next, binding, 2).0 else {
+        panic!("expected Listing");
+    };
+    let old_cookie = first_page.entries().last().unwrap().next;
+
+    core.script_directory(attrs(ROOT, NodeKind::Directory, 0o755, 0))
+        .unwrap();
+    Core::read_directory(
+        &core,
+        envelope(binding, 3),
+        &dir_h,
+        old_cookie,
+        ListingBudget::new(4096).unwrap(),
+    );
+    assert_eq!(take_err(&next, binding, 3).0, VfsError::Stale);
 }

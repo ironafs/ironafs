@@ -96,14 +96,15 @@ pub(super) struct OpenRequest {
     /// Nodes in the reply's lock set (5.9, point 1) and their break
     /// counters recorded when the reply was prepared.
     pub(super) lock_set: Vec<(NodeId, u64)>,
-    /// For `open` by node and `open_directory`: the node the binding must
-    /// still hold a reference to at claim (5.4, point 6).
+    /// For `open` (parent when by name, node when by node) and
+    /// `open_directory`: the node the binding must still hold a reference
+    /// to at claim (5.4, point 6).
     pub(super) require_held: Option<NodeId>,
     /// For `open` by node: refuse if the file is marked unlinked while
     /// open at claim (5.4, point 6).
     pub(super) refuse_unlinked: Option<NodeId>,
-    /// Caller effective right to recheck at submission, if any.
-    pub(super) caller_right_check: Option<(NodeId, u32)>,
+    /// Caller effective rights to recheck at submission.
+    pub(super) caller_right_checks: Vec<(NodeId, u32)>,
     pub(super) outcome: PreparedOutcome,
 }
 
@@ -149,9 +150,7 @@ impl BindingState {
 
     pub(super) fn set_root(&mut self, node: NodeId) {
         self.root = Some(node);
-        if !self.holds(node) {
-            self.hold(node);
-        }
+        self.hold(node);
     }
 
     pub(super) fn is_root(&self, node: NodeId) -> bool {
@@ -167,32 +166,29 @@ impl BindingState {
     }
 
     /// Drops `count` references to `node`. Returns `(excess_fault,
-    /// dropped_to_zero)`. Never wraps (5.6, point 4).
+    /// dropped_to_zero)`. Never wraps (5.6, point 4), and never drops the
+    /// pinned reference of the binding's root node.
     pub(super) fn forget(&mut self, node: NodeId, count: u64) -> (bool, bool) {
         if count == 0 {
             return (false, false);
         }
-        let held = self.ref_count(node);
-        if count > held {
-            self.drop_node(node);
-            return (true, true);
-        }
-        let remaining = held - count;
+        // The reference that attaching gave the root is not the layer's.
+        let pinned = u64::from(self.is_root(node));
+        let given = self.ref_count(node).saturating_sub(pinned);
+        let excess = count > given;
+        let remaining = pinned.saturating_add(given.saturating_sub(count));
         if remaining == 0 {
             self.drop_node(node);
-            (false, true)
+            (excess, true)
         } else {
             self.refs.insert(node, remaining);
-            (false, false)
+            (excess, false)
         }
     }
 
     fn drop_node(&mut self, node: NodeId) {
         self.refs.remove(&node);
         self.looked_up.retain(|(held, _, _)| *held != node);
-        if self.root == Some(node) {
-            self.root = None;
-        }
     }
 
     pub(super) fn record_lookup(

@@ -23,6 +23,9 @@ use ironafs_vfs::{
 
 use crate::SplitMix64;
 
+#[cfg(test)]
+mod tests;
+
 /// Which kind of open created a handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HandleKind {
@@ -157,11 +160,21 @@ impl Ledger {
         binding
     }
 
-    /// The binding dies: its callers and handles act no more (C14,
-    /// point 3), since every check asks first whether the binding is
-    /// attached and no binding id is given twice.
+    /// The binding dies: its caller and handle records are removed so they
+    /// act no more and leave nothing held (C14, point 3). Its fault count
+    /// is kept.
     pub(super) fn detach(&mut self, binding: BindingId) {
         self.bindings.remove(&binding);
+        self.callers.retain(|_, record| record.binding != binding);
+        self.handles.retain(|_, record| record.binding != binding);
+    }
+
+    /// How many handle records `binding` currently holds in the ledger.
+    pub(super) fn open_handles(&self, binding: BindingId) -> usize {
+        self.handles
+            .values()
+            .filter(|record| record.binding == binding)
+            .count()
     }
 
     pub(super) fn attached(&self, binding: BindingId) -> bool {

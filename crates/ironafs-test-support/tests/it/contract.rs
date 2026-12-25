@@ -343,64 +343,97 @@ fn check_open_refusals_and_node_target(h: &Harness<'_>) {
 }
 
 fn check_open_kinds_and_read_only(h: &Harness<'_>) {
-    // Directory opened with Core::open -> IsADirectory.
-    h.core.open(
-        envelope(h.first, 1),
-        &h.alice,
-        open_read(OpenTarget::Entry {
-            parent: ROOT,
-            name: name(b"dir"),
-        }),
-    );
+    let entry = |parent, item| OpenTarget::Entry {
+        parent,
+        name: name(item),
+    };
+    let dir = entry(ROOT, b"dir");
+    let file = entry(ROOT, b"file");
+
+    // Directory opened with Core::open (with or without NON_DIRECTORY) -> IsADirectory.
+    let dir_open = open_read(dir.clone());
+    h.core.open(envelope(h.first, 1), &h.alice, dir_open);
     assert_eq!(take_err(h.next, h.first, 1).0, VfsError::IsADirectory);
+    let non_dir_on_dir = Open {
+        flags: OpenFlags::from_bits(OpenFlags::NON_DIRECTORY).unwrap(),
+        ..open_read(dir.clone())
+    };
+    h.core.open(envelope(h.first, 2), &h.alice, non_dir_on_dir);
+    assert_eq!(take_err(h.next, h.first, 2).0, VfsError::IsADirectory);
 
     // DIRECTORY flag on a file -> NotADirectory.
     let dir_flag_on_file = Open {
         flags: OpenFlags::from_bits(OpenFlags::DIRECTORY).unwrap(),
-        ..open_read(OpenTarget::Entry {
-            parent: ROOT,
-            name: name(b"file"),
-        })
+        ..open_read(file.clone())
     };
     h.core
-        .open(envelope(h.first, 2), &h.alice, dir_flag_on_file);
-    assert_eq!(take_err(h.next, h.first, 2).0, VfsError::NotADirectory);
+        .open(envelope(h.first, 3), &h.alice, dir_flag_on_file);
+    assert_eq!(take_err(h.next, h.first, 3).0, VfsError::NotADirectory);
 
-    // Write access on read-only core -> ReadOnly.
-    let write_open = Open {
-        access: AccessMode::Write,
-        ..open_read(OpenTarget::Entry {
-            parent: ROOT,
-            name: name(b"file"),
-        })
+    // Read-only refusal applies before target resolution for every
+    // non-Open disposition, write access mode and write flag.
+    let write = |target, access| Open {
+        access,
+        ..open_read(target)
     };
-    h.core.open(envelope(h.first, 3), &h.alice, write_open);
-    assert_eq!(take_err(h.next, h.first, 3).0, VfsError::ReadOnly);
+    let with_disp = |target, disposition| Open {
+        disposition,
+        ..open_read(target)
+    };
+    let with_flag = |target, bits| Open {
+        flags: OpenFlags::from_bits(bits).unwrap(),
+        ..open_read(target)
+    };
+    let missing = entry(ROOT, b"missing");
+    let unheld = entry(NodeId(999), b"missing");
+    let secret = entry(SUBDIR, b"secret");
+    let link = entry(ROOT, b"link");
+    let read_only_cases = [
+        (&h.alice, write(file.clone(), AccessMode::Write)),
+        (&h.alice, write(file.clone(), AccessMode::ReadWrite)),
+        (&h.alice, write(link, AccessMode::Write)),
+        (&h.alice, with_disp(missing.clone(), Disposition::Create)),
+        (&h.alice, with_disp(dir, Disposition::Create)),
+        (&h.alice, with_disp(unheld, Disposition::Create)),
+        (&h.bob, with_disp(secret, Disposition::Create)),
+        (&h.alice, with_disp(missing, Disposition::Overwrite)),
+        (&h.alice, with_flag(file.clone(), OpenFlags::TRUNCATE)),
+        (&h.alice, with_flag(file.clone(), OpenFlags::APPEND)),
+        (&h.alice, with_flag(file, OpenFlags::WRITE_THROUGH)),
+    ];
+    let mut req = 10_u64;
+    for (caller, open) in read_only_cases {
+        h.core.open(envelope(h.first, req), caller, open);
+        assert_eq!(take_err(h.next, h.first, req).0, VfsError::ReadOnly);
+        req += 1;
+    }
 
     // Bob looks up NO_READ_FILE, then opens by node without read right -> Access.
-    lookup_node(h, &h.bob, 4, ROOT, b"noread");
-    let _ = take_ok(h.next, h.first, 4);
+    lookup_node(h, &h.bob, req, ROOT, b"noread");
+    let _ = take_ok(h.next, h.first, req);
+    req += 1;
     h.core.open(
-        envelope(h.first, 5),
+        envelope(h.first, req),
         &h.bob,
         open_read(OpenTarget::Node(NO_READ_FILE)),
     );
-    assert_eq!(take_err(h.next, h.first, 5).0, VfsError::Access);
+    assert_eq!(take_err(h.next, h.first, req).0, VfsError::Access);
 }
 
 fn check_directory_paginated_listing(h: &Harness<'_>) {
-    h.core.open_directory(envelope(h.first, 1), &h.alice, ROOT);
-    let Reply::DirectoryOpened(dir_h) = take_ok(h.next, h.first, 1).0 else {
+    h.core
+        .open_directory(envelope(h.second, 1), &h.alice_second, ROOT);
+    let Reply::DirectoryOpened(dir_h) = take_ok(h.next, h.second, 1).0 else {
         panic!("expected DirectoryOpened");
     };
     // Budget smaller than one entry (28 bytes): empty page, not ended.
     h.core.read_directory(
-        envelope(h.first, 2),
+        envelope(h.second, 2),
         &dir_h,
         Cookie::START,
         ListingBudget::new(10).unwrap(),
     );
-    match take_ok(h.next, h.first, 2).0 {
+    match take_ok(h.next, h.second, 2).0 {
         Reply::Listing(page) => {
             assert_eq!(page.entries(), []);
             assert!(!page.ended());
@@ -414,12 +447,12 @@ fn check_directory_paginated_listing(h: &Harness<'_>) {
     let mut req = 10_u64;
     loop {
         h.core.read_directory(
-            envelope(h.first, req),
+            envelope(h.second, req),
             &dir_h,
             cookie,
             ListingBudget::new(60).unwrap(),
         );
-        let Reply::Listing(page) = take_ok(h.next, h.first, req).0 else {
+        let Reply::Listing(page) = take_ok(h.next, h.second, req).0 else {
             panic!("expected Listing");
         };
         assert_ne!(page.entries(), []);
@@ -451,54 +484,57 @@ fn check_directory_paginated_listing(h: &Harness<'_>) {
             EntryName::Name(name(b"suid")),
         ]
     );
-    h.core.release_directory(h.first, RequestId(30), dir_h);
-    assert!(matches!(take_ok(h.next, h.first, 30).0, Reply::Done));
+    h.core.release_directory(h.second, RequestId(30), dir_h);
+    assert!(matches!(take_ok(h.next, h.second, 30).0, Reply::Done));
 }
 
 fn check_open_directory_and_cookie_errors(h: &Harness<'_>) {
-    h.core.open_directory(envelope(h.first, 1), &h.alice, ROOT);
-    let Reply::DirectoryOpened(dir_h) = take_ok(h.next, h.first, 1).0 else {
+    h.core
+        .open_directory(envelope(h.second, 1), &h.alice_second, ROOT);
+    let Reply::DirectoryOpened(dir_h) = take_ok(h.next, h.second, 1).0 else {
         panic!("expected DirectoryOpened");
     };
     // Forged cookie -> Stale.
     h.core.read_directory(
-        envelope(h.first, 2),
+        envelope(h.second, 2),
         &dir_h,
         Cookie(999_999),
         ListingBudget::new(4096).unwrap(),
     );
-    assert_eq!(take_err(h.next, h.first, 2).0, VfsError::Stale);
+    assert_eq!(take_err(h.next, h.second, 2).0, VfsError::Stale);
     // Reading a directory handle as a file -> IsADirectory.
     h.core
-        .read(envelope(h.first, 3), &dir_h, ByteRange::new(0, 4).unwrap());
-    assert_eq!(take_err(h.next, h.first, 3).0, VfsError::IsADirectory);
+        .read(envelope(h.second, 3), &dir_h, ByteRange::new(0, 4).unwrap());
+    assert_eq!(take_err(h.next, h.second, 3).0, VfsError::IsADirectory);
 
     // Cookie issued to one directory handle is Stale on a second handle.
     h.core.read_directory(
-        envelope(h.first, 4),
+        envelope(h.second, 4),
         &dir_h,
         Cookie::START,
         ListingBudget::new(32).unwrap(),
     );
-    let Reply::Listing(page) = take_ok(h.next, h.first, 4).0 else {
+    let Reply::Listing(page) = take_ok(h.next, h.second, 4).0 else {
         panic!("expected Listing");
     };
     let handle_cookie = page.entries().last().unwrap().next;
-    h.core.open_directory(envelope(h.first, 5), &h.alice, ROOT);
-    let Reply::DirectoryOpened(other_dir_h) = take_ok(h.next, h.first, 5).0 else {
+    h.core
+        .open_directory(envelope(h.second, 5), &h.alice_second, ROOT);
+    let Reply::DirectoryOpened(other_dir_h) = take_ok(h.next, h.second, 5).0 else {
         panic!("expected DirectoryOpened");
     };
     h.core.read_directory(
-        envelope(h.first, 6),
+        envelope(h.second, 6),
         &other_dir_h,
         handle_cookie,
         ListingBudget::new(280).unwrap(),
     );
-    assert_eq!(take_err(h.next, h.first, 6).0, VfsError::Stale);
-    h.core.release_directory(h.first, RequestId(7), other_dir_h);
-    assert!(matches!(take_ok(h.next, h.first, 7).0, Reply::Done));
-    h.core.release_directory(h.first, RequestId(8), dir_h);
-    assert!(matches!(take_ok(h.next, h.first, 8).0, Reply::Done));
+    assert_eq!(take_err(h.next, h.second, 6).0, VfsError::Stale);
+    h.core
+        .release_directory(h.second, RequestId(7), other_dir_h);
+    assert!(matches!(take_ok(h.next, h.second, 7).0, Reply::Done));
+    h.core.release_directory(h.second, RequestId(8), dir_h);
+    assert!(matches!(take_ok(h.next, h.second, 8).0, Reply::Done));
 
     // read_directory on a file handle -> NotADirectory.
     h.core.open(
@@ -523,7 +559,8 @@ fn check_open_directory_and_cookie_errors(h: &Harness<'_>) {
     assert!(matches!(take_ok(h.next, h.first, 11).0, Reply::Done));
 
     // open_directory on non-directory -> NotADirectory; without read right
-    // -> Access; without caller lookup -> Stale (10.5, point 19).
+    // -> Access; without caller lookup -> Stale (10.5, point 19). The
+    // binding's root needs no lookup.
     h.core.open_directory(envelope(h.first, 12), &h.alice, FILE);
     assert_eq!(take_err(h.next, h.first, 12).0, VfsError::NotADirectory);
     lookup_node(h, &h.bob, 13, ROOT, b"dir");
@@ -533,6 +570,12 @@ fn check_open_directory_and_cookie_errors(h: &Harness<'_>) {
     h.core
         .open_directory(envelope(h.first, 15), &h.alice, SUBDIR);
     assert_eq!(take_err(h.next, h.first, 15).0, VfsError::Stale);
+    h.core.open_directory(envelope(h.first, 16), &h.alice, ROOT);
+    let Reply::DirectoryOpened(root_h) = take_ok(h.next, h.first, 16).0 else {
+        panic!("expected DirectoryOpened");
+    };
+    h.core.release_directory(h.first, RequestId(17), root_h);
+    assert!(matches!(take_ok(h.next, h.first, 17).0, Reply::Done));
 }
 
 fn check_cross_binding_refusal(h: &Harness<'_>) {
@@ -764,18 +807,23 @@ fn contract_binding_ops_and_no_reply_ops() {
 #[test]
 fn contract_open_with_share_access_variants_is_accepted_on_read_only_open() {
     with_scripted(|h| {
-        let open = Open {
-            share: ShareAccess::from_bits(ShareAccess::READ).unwrap(),
-            ..open_read(OpenTarget::Entry {
-                parent: ROOT,
-                name: name(b"file"),
-            })
-        };
-        h.core.open(envelope(h.first, 1), &h.alice, open);
-        let Reply::Opened { handle, .. } = take_ok(h.next, h.first, 1).0 else {
-            panic!("expected Opened");
-        };
-        h.core.release(h.first, RequestId(2), handle);
-        assert!(matches!(take_ok(h.next, h.first, 2).0, Reply::Done));
+        let mut req = 1_u64;
+        for bits in 0..=ShareAccess::ALL {
+            let open = Open {
+                share: ShareAccess::from_bits(bits).unwrap(),
+                ..open_read(OpenTarget::Entry {
+                    parent: ROOT,
+                    name: name(b"file"),
+                })
+            };
+            h.core.open(envelope(h.first, req), &h.alice, open);
+            let Reply::Opened { handle, .. } = take_ok(h.next, h.first, req).0 else {
+                panic!("expected Opened");
+            };
+            req += 1;
+            h.core.release(h.first, RequestId(req), handle);
+            assert!(matches!(take_ok(h.next, h.first, req).0, Reply::Done));
+            req += 1;
+        }
     });
 }

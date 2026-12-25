@@ -23,8 +23,9 @@
 //!   have one and none for those that do not (5.1; 5.6, point 6), held
 //!   requests with submission fence checks (5.9) and cancellation;
 //! - completions reach each binding through [`ScriptedCore::next_completion`]
-//!   (matching [`ScriptedCore::next_event`]), because `ironafs-vfs` does
-//!   not yet define a `Binding` trait;
+//!   or the blocking [`ScriptedCore::wait_completion`] (matching
+//!   [`ScriptedCore::next_event`]), because `ironafs-vfs` does not yet define
+//!   a `Binding` trait;
 //! - the invalidation stream of each binding, coalesced per node, with
 //!   its acknowledgements and overflow (C17);
 //! - weak and authoritative breaks (C24), and an injected purge failure,
@@ -49,10 +50,17 @@
 //! - share-access conflict enforcement (5.4, point 1) and the write or
 //!   mutation operations not yet on [`Core`];
 //! - the reach of an event: a break's [`Scope`] is delivered with it, and
-//!   gates or purges no node but the one it names.
+//!   gates or purges no node but the one it names;
+//! - fence retries (5.9, point 6): a reply that fails its submission fence
+//!   check completes immediately with `Stale` (or `Access` if a right was
+//!   lost) instead of discarding and retrying;
+//! - per-effect gating and waiting on pending purges (5.9, point 5): any
+//!   pending event or overflow on a node gates every reply that depends on
+//!   it, and a new operation needing a gated node completes immediately with
+//!   `Stale` instead of waiting for acknowledgement.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use ironafs_vfs::{
     AccessMask, Ack, Attestation, Attributes, BindingId, ByteRange, CallerCap, Completion,
@@ -161,6 +169,7 @@ impl State {
 #[derive(Debug)]
 pub struct ScriptedCore {
     state: Mutex<State>,
+    completions_ready: Condvar,
 }
 
 impl ScriptedCore {
@@ -194,6 +203,7 @@ impl ScriptedCore {
                 tree: Tree::new(),
                 suspect: BTreeSet::new(),
             }),
+            completions_ready: Condvar::new(),
         }
     }
 
@@ -246,12 +256,15 @@ impl ScriptedCore {
     /// dropped, and a node stale only from its failed purge is stale no
     /// more (5.10, point 5).
     pub fn detach(&self, binding: BindingId) {
-        let mut state = self.state();
-        state.ledger.detach(binding);
-        state.streams.remove(&binding);
-        if let Some(binding_state) = state.bindings.get_mut(&binding) {
-            binding_state.teardown();
+        {
+            let mut state = self.state();
+            state.ledger.detach(binding);
+            state.streams.remove(&binding);
+            if let Some(binding_state) = state.bindings.get_mut(&binding) {
+                binding_state.teardown();
+            }
         }
+        self.completions_ready.notify_all();
     }
 
     /// Scripts the credential context the core gives a caller that the
@@ -280,7 +293,8 @@ impl ScriptedCore {
         binding: BindingId,
         attestation: Attestation,
     ) -> Result<CallerCap, VfsError> {
-        self.state().ledger.mint_caller(binding, attestation)
+        let mut state = self.state();
+        state.ledger.mint_caller(binding, attestation)
     }
 
     /// The credential context `cap` acts in, if the core minted it for
@@ -458,17 +472,6 @@ impl ScriptedCore {
         self.state().tree.link(parent, name, child)
     }
 
-    /// Removes `name` from directory `parent` and bumps `parent`'s
-    /// directory version.
-    ///
-    /// # Errors
-    ///
-    /// [`VfsError::NotFound`] if `parent` or `name` is absent;
-    /// [`VfsError::NotADirectory`] if `parent` is not a directory.
-    pub fn script_unlink(&self, parent: NodeId, name: &Name) -> Result<NodeId, VfsError> {
-        self.state().tree.unlink(parent, name)
-    }
-
     /// Scripts the effective access rights `context` holds on `node`.
     /// Unscripted pairs default to read and execute (no write).
     pub fn script_access(&self, node: NodeId, context: ContextId, allowed: AccessMask) {
@@ -500,9 +503,10 @@ impl ScriptedCore {
         Ok(())
     }
 
-    /// Designates `root` as `binding`'s root directory and ensures
-    /// `binding` holds a reference to it, so any caller on `binding` may
-    /// call [`Core::open_directory`] on `root` without a prior `lookup`.
+    /// Designates `root` as `binding`'s root directory and pins one
+    /// reference to it that [`Core::forget`] never drops.
+    /// [`Core::open_directory`] on `root` needs no earlier `lookup`, by any
+    /// caller.
     ///
     /// # Errors
     ///
@@ -529,6 +533,12 @@ impl ScriptedCore {
             .map_or(0, |held| held.ref_count(node))
     }
 
+    /// How many handle records `binding` currently holds in the ledger.
+    #[must_use]
+    pub fn open_handles(&self, binding: BindingId) -> usize {
+        self.state().ledger.open_handles(binding)
+    }
+
     /// When `hold` is true, new [`Core`] operations with an envelope on
     /// `binding` stay open in its request table instead of submitting
     /// immediately, so a test can mutate state (revoke, break, retire,
@@ -552,22 +562,27 @@ impl ScriptedCore {
     /// fence check (5.9, point 2) and claim.
     #[must_use]
     pub fn submit_held(&self, binding: BindingId, request: RequestId) -> SubmitOutcome {
-        let mut state = self.state();
-        ops::submit_open(&mut state, binding, request)
+        let outcome = ops::submit_open(&mut self.state(), binding, request);
+        self.completions_ready.notify_all();
+        outcome
     }
 
     /// Lets every currently held request on `binding` reach submission, in
     /// ascending [`RequestId`] order.
     #[must_use]
     pub fn submit_all_held(&self, binding: BindingId) -> Vec<(RequestId, SubmitOutcome)> {
-        let mut state = self.state();
-        let ids = state
-            .bindings
-            .get(&binding)
-            .map_or_else(Vec::new, BindingState::open_ids);
-        ids.into_iter()
-            .map(|id| (id, ops::submit_open(&mut state, binding, id)))
-            .collect()
+        let outcomes = {
+            let mut state = self.state();
+            let ids = state
+                .bindings
+                .get(&binding)
+                .map_or_else(Vec::new, BindingState::open_ids);
+            ids.into_iter()
+                .map(|id| (id, ops::submit_open(&mut state, binding, id)))
+                .collect()
+        };
+        self.completions_ready.notify_all();
+        outcomes
     }
 
     /// The next [`Completion`] delivered to `binding`, paired with the
@@ -578,6 +593,30 @@ impl ScriptedCore {
             .bindings
             .get_mut(&binding)
             .and_then(BindingState::next_completion)
+    }
+
+    /// Waits for the next [`Completion`] delivered to `binding`, paired
+    /// with the [`RequestId`] it answers, in delivery order, returning
+    /// `None` once `binding` is detached and no completion remains.
+    #[must_use]
+    pub fn wait_completion(&self, binding: BindingId) -> Option<(RequestId, Completion)> {
+        let mut state = self.state();
+        loop {
+            if let Some(completion) = state
+                .bindings
+                .get_mut(&binding)
+                .and_then(BindingState::next_completion)
+            {
+                return Some(completion);
+            }
+            if !state.ledger.attached(binding) {
+                return None;
+            }
+            state = self
+                .completions_ready
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     /// A callback break on `node`: its break counter advances (C16,
@@ -685,34 +724,42 @@ impl ScriptedCore {
 impl Core for ScriptedCore {
     fn lookup(&self, envelope: Envelope, caller: &CallerCap, parent: NodeId, name: Name) {
         ops::lookup(&mut self.state(), envelope, caller, parent, &name);
+        self.completions_ready.notify_all();
     }
 
     fn get_attributes(&self, envelope: Envelope, caller: &CallerCap, node: NodeId) {
         ops::get_attributes(&mut self.state(), envelope, caller, node);
+        self.completions_ready.notify_all();
     }
 
     fn access(&self, envelope: Envelope, caller: &CallerCap, node: NodeId, mask: AccessMask) {
         ops::access(&mut self.state(), envelope, caller, node, mask);
+        self.completions_ready.notify_all();
     }
 
     fn open(&self, envelope: Envelope, caller: &CallerCap, open: Open) {
         ops::open(&mut self.state(), envelope, caller, &open);
+        self.completions_ready.notify_all();
     }
 
     fn open_directory(&self, envelope: Envelope, caller: &CallerCap, node: NodeId) {
         ops::open_directory(&mut self.state(), envelope, caller, node);
+        self.completions_ready.notify_all();
     }
 
     fn read_link(&self, envelope: Envelope, caller: &CallerCap, node: NodeId) {
         ops::read_link(&mut self.state(), envelope, caller, node);
+        self.completions_ready.notify_all();
     }
 
     fn statistics(&self, envelope: Envelope, caller: &CallerCap, node: NodeId) {
         ops::statistics(&mut self.state(), envelope, caller, node);
+        self.completions_ready.notify_all();
     }
 
     fn read(&self, envelope: Envelope, handle: &HandleCap, range: ByteRange) {
         ops::read(&mut self.state(), envelope, handle, range);
+        self.completions_ready.notify_all();
     }
 
     fn read_directory(
@@ -723,10 +770,12 @@ impl Core for ScriptedCore {
         budget: ListingBudget,
     ) {
         ops::read_directory(&mut self.state(), envelope, handle, cookie, budget);
+        self.completions_ready.notify_all();
     }
 
     fn get_information(&self, envelope: Envelope, handle: &HandleCap) {
         ops::get_information(&mut self.state(), envelope, handle);
+        self.completions_ready.notify_all();
     }
 
     fn forget(&self, binding: BindingId, node: NodeId, count: u64) {
@@ -735,14 +784,17 @@ impl Core for ScriptedCore {
 
     fn release(&self, binding: BindingId, request: RequestId, handle: HandleCap) {
         ops::release(&mut self.state(), binding, request, handle);
+        self.completions_ready.notify_all();
     }
 
     fn release_directory(&self, binding: BindingId, request: RequestId, handle: HandleCap) {
         ops::release(&mut self.state(), binding, request, handle);
+        self.completions_ready.notify_all();
     }
 
     fn cancel(&self, binding: BindingId, request: RequestId) {
         ops::cancel(&mut self.state(), binding, request);
+        self.completions_ready.notify_all();
     }
 
     fn acknowledge(&self, binding: BindingId, ack: Ack) {

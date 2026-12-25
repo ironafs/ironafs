@@ -59,14 +59,14 @@ pub(super) fn lookup(
         return;
     };
     let mut lock_set = vec![(parent, state.tree.break_counter(parent))];
-    let mut caller_right_check = None;
+    let mut caller_right_checks = Vec::new();
     let outcome = prepare_lookup(
         state,
         &req,
         parent,
         name,
         &mut lock_set,
-        &mut caller_right_check,
+        &mut caller_right_checks,
     );
     let entry = OpenRequest {
         auth: req.auth(),
@@ -75,7 +75,7 @@ pub(super) fn lookup(
         lock_set,
         require_held: None,
         refuse_unlinked: None,
-        caller_right_check,
+        caller_right_checks,
         outcome,
     };
     enqueue_or_submit(state, req.binding, req.request, entry);
@@ -87,7 +87,7 @@ fn prepare_lookup(
     parent: NodeId,
     name: &Name,
     lock_set: &mut Vec<(NodeId, u64)>,
-    caller_right_check: &mut Option<(NodeId, u32)>,
+    caller_right_checks: &mut Vec<(NodeId, u32)>,
 ) -> PreparedOutcome {
     if !binding_holds(state, req.binding, parent) || state.node_stale(parent) {
         return PreparedOutcome::Error(VfsError::Stale);
@@ -100,7 +100,7 @@ fn prepare_lookup(
     if state.tree.effective_access_bits(parent, req.context) & AccessMask::EXECUTE == 0 {
         return PreparedOutcome::Error(VfsError::Access);
     }
-    *caller_right_check = Some((parent, AccessMask::EXECUTE));
+    caller_right_checks.push((parent, AccessMask::EXECUTE));
     let child = match state.tree.lookup(parent, name) {
         Ok(child) => child,
         Err(error) => return PreparedOutcome::Error(error),
@@ -151,7 +151,7 @@ pub(super) fn get_attributes(
         lock_set: vec![(node, state.tree.break_counter(node))],
         require_held: None,
         refuse_unlinked: None,
-        caller_right_check: None,
+        caller_right_checks: Vec::new(),
         outcome,
     };
     enqueue_or_submit(state, req.binding, req.request, entry);
@@ -167,7 +167,7 @@ pub(super) fn access(
     let Some(req) = admit_caller(state, envelope, caller) else {
         return;
     };
-    let mut caller_right_check = None;
+    let mut caller_right_checks = Vec::new();
     let outcome = if !binding_holds(state, req.binding, node)
         || state.node_stale(node)
         || state.tree.kind(node).is_none()
@@ -176,7 +176,7 @@ pub(super) fn access(
     } else {
         let effective = state.tree.effective_access_bits(node, req.context);
         if (effective & mask.bits()) == mask.bits() {
-            caller_right_check = Some((node, mask.bits()));
+            caller_right_checks.push((node, mask.bits()));
             PreparedOutcome::Reply {
                 reply: Reply::Done,
                 effect: ClaimEffect::None,
@@ -192,7 +192,7 @@ pub(super) fn access(
         lock_set: vec![(node, state.tree.break_counter(node))],
         require_held: None,
         refuse_unlinked: None,
-        caller_right_check,
+        caller_right_checks,
         outcome,
     };
     enqueue_or_submit(state, req.binding, req.request, entry);
@@ -227,7 +227,7 @@ struct OpenPlan {
     lock_set: Vec<(NodeId, u64)>,
     require_held: Option<NodeId>,
     refuse_unlinked: Option<NodeId>,
-    caller_right_check: Option<(NodeId, u32)>,
+    caller_right_checks: Vec<(NodeId, u32)>,
     outcome: PreparedOutcome,
 }
 
@@ -244,7 +244,7 @@ fn prepare_open(
         lock_set: plan.lock_set,
         require_held: plan.require_held,
         refuse_unlinked: plan.refuse_unlinked,
-        caller_right_check: plan.caller_right_check,
+        caller_right_checks: plan.caller_right_checks,
         outcome: plan.outcome,
     };
     (req.binding, req.request, entry)
@@ -255,7 +255,7 @@ fn resolve_open(state: &State, req: &AdmittedCaller, open: &Open) -> OpenPlan {
         lock_set: Vec::new(),
         require_held: None,
         refuse_unlinked: None,
-        caller_right_check: None,
+        caller_right_checks: Vec::new(),
         outcome: PreparedOutcome::Error(VfsError::Stale),
     };
     let want_dir = open.flags.bits() & OpenFlags::DIRECTORY != 0;
@@ -264,7 +264,15 @@ fn resolve_open(state: &State, req: &AdmittedCaller, open: &Open) -> OpenPlan {
         plan.outcome = PreparedOutcome::Error(VfsError::OutOfRange);
         return plan;
     }
-    let (node, add_ref) = match resolve_open_target(state, req, open, &mut plan) {
+    let write_flags = OpenFlags::TRUNCATE | OpenFlags::APPEND | OpenFlags::WRITE_THROUGH;
+    if open.disposition != Disposition::Open
+        || open.flags.bits() & write_flags != 0
+        || matches!(open.access, AccessMode::Write | AccessMode::ReadWrite)
+    {
+        plan.outcome = PreparedOutcome::Error(VfsError::ReadOnly);
+        return plan;
+    }
+    let (node, add_ref) = match resolve_open_target(state, req, &open.target, &mut plan) {
         Ok(target) => target,
         Err(error) => {
             plan.outcome = PreparedOutcome::Error(error);
@@ -297,13 +305,6 @@ fn check_open_node(
         }
         NodeKind::File => {}
     }
-    let write_flags = OpenFlags::TRUNCATE | OpenFlags::APPEND | OpenFlags::WRITE_THROUGH;
-    if open.disposition != Disposition::Open
-        || open.flags.bits() & write_flags != 0
-        || matches!(open.access, AccessMode::Write | AccessMode::ReadWrite)
-    {
-        return PreparedOutcome::Error(VfsError::ReadOnly);
-    }
     let rights_at_open = state.tree.effective_access_bits(node, req.context);
     let required = if open.access == AccessMode::Read {
         AccessMask::READ
@@ -313,7 +314,9 @@ fn check_open_node(
     if required != 0 && (rights_at_open & required) != required {
         return PreparedOutcome::Error(VfsError::Access);
     }
-    plan.caller_right_check = Some((node, required));
+    if required != 0 {
+        plan.caller_right_checks.push((node, required));
+    }
     match state.tree.attributes_for(node, req.context) {
         Ok(entry) => PreparedOutcome::MintOnClaim(ClaimEffect::OpenFile {
             node,
@@ -331,10 +334,10 @@ fn check_open_node(
 fn resolve_open_target(
     state: &State,
     req: &AdmittedCaller,
-    open: &Open,
+    target: &OpenTarget,
     plan: &mut OpenPlan,
 ) -> Result<(NodeId, bool), VfsError> {
-    match &open.target {
+    match target {
         OpenTarget::Entry { parent, name } => {
             plan.lock_set
                 .push((*parent, state.tree.break_counter(*parent)));
@@ -349,15 +352,10 @@ fn resolve_open_target(
             if state.tree.effective_access_bits(*parent, req.context) & AccessMask::EXECUTE == 0 {
                 return Err(VfsError::Access);
             }
-            let child = match state.tree.lookup(*parent, name) {
-                Ok(child) => child,
-                Err(VfsError::NotFound)
-                    if !matches!(open.disposition, Disposition::Open | Disposition::Overwrite) =>
-                {
-                    return Err(VfsError::ReadOnly);
-                }
-                Err(error) => return Err(error),
-            };
+            plan.require_held = Some(*parent);
+            plan.caller_right_checks
+                .push((*parent, AccessMask::EXECUTE));
+            let child = state.tree.lookup(*parent, name)?;
             if child != *parent {
                 plan.lock_set.push((child, state.tree.break_counter(child)));
             }
@@ -392,13 +390,13 @@ pub(super) fn open_directory(
         return;
     };
     let mut require_held = None;
-    let mut caller_right_check = None;
+    let mut caller_right_checks = Vec::new();
     let outcome = prepare_open_directory(
         state,
         &req,
         node,
         &mut require_held,
-        &mut caller_right_check,
+        &mut caller_right_checks,
     );
     let entry = OpenRequest {
         auth: req.auth(),
@@ -407,7 +405,7 @@ pub(super) fn open_directory(
         lock_set: vec![(node, state.tree.break_counter(node))],
         require_held,
         refuse_unlinked: None,
-        caller_right_check,
+        caller_right_checks,
         outcome,
     };
     enqueue_or_submit(state, req.binding, req.request, entry);
@@ -418,12 +416,13 @@ fn prepare_open_directory(
     req: &AdmittedCaller,
     node: NodeId,
     require_held: &mut Option<NodeId>,
-    caller_right_check: &mut Option<(NodeId, u32)>,
+    caller_right_checks: &mut Vec<(NodeId, u32)>,
 ) -> PreparedOutcome {
-    let authorised_lookup =
-        binding_has_lookup(state, req.binding, node, req.context, req.generation)
-            || binding_is_root(state, req.binding, node);
-    if !binding_holds(state, req.binding, node) || state.node_stale(node) || !authorised_lookup {
+    let via_lookup = binding_has_lookup(state, req.binding, node, req.context, req.generation);
+    if !binding_holds(state, req.binding, node)
+        || state.node_stale(node)
+        || !(via_lookup || binding_is_root(state, req.binding, node))
+    {
         return PreparedOutcome::Error(VfsError::Stale);
     }
     match state.tree.kind(node) {
@@ -436,7 +435,7 @@ fn prepare_open_directory(
         return PreparedOutcome::Error(VfsError::Access);
     }
     *require_held = Some(node);
-    *caller_right_check = Some((node, AccessMask::READ));
+    caller_right_checks.push((node, AccessMask::READ));
     PreparedOutcome::MintOnClaim(ClaimEffect::OpenDirectory {
         node,
         context: req.context,
@@ -449,7 +448,7 @@ pub(super) fn read_link(state: &mut State, envelope: Envelope, caller: &CallerCa
     let Some(req) = admit_caller(state, envelope, caller) else {
         return;
     };
-    let mut caller_right_check = None;
+    let mut caller_right_checks = Vec::new();
     let outcome = if !binding_holds(state, req.binding, node)
         || state.node_stale(node)
         || state.tree.kind(node).is_none()
@@ -462,7 +461,7 @@ pub(super) fn read_link(state: &mut State, envelope: Envelope, caller: &CallerCa
     } else {
         match state.tree.read_link(node) {
             Ok(target) => {
-                caller_right_check = Some((node, AccessMask::READ));
+                caller_right_checks.push((node, AccessMask::READ));
                 PreparedOutcome::Reply {
                     reply: Reply::LinkTarget(target),
                     effect: ClaimEffect::None,
@@ -478,7 +477,7 @@ pub(super) fn read_link(state: &mut State, envelope: Envelope, caller: &CallerCa
         lock_set: vec![(node, state.tree.break_counter(node))],
         require_held: None,
         refuse_unlinked: None,
-        caller_right_check,
+        caller_right_checks,
         outcome,
     };
     enqueue_or_submit(state, req.binding, req.request, entry);
@@ -510,7 +509,7 @@ pub(super) fn statistics(state: &mut State, envelope: Envelope, caller: &CallerC
         lock_set: vec![(node, state.tree.break_counter(node))],
         require_held: None,
         refuse_unlinked: None,
-        caller_right_check: None,
+        caller_right_checks: Vec::new(),
         outcome,
     };
     enqueue_or_submit(state, req.binding, req.request, entry);
@@ -538,7 +537,7 @@ pub(super) fn read(state: &mut State, envelope: Envelope, handle: &HandleCap, ra
         lock_set: vec![(info.node, state.tree.break_counter(info.node))],
         require_held: None,
         refuse_unlinked: None,
-        caller_right_check: None,
+        caller_right_checks: Vec::new(),
         outcome,
     };
     enqueue_or_submit(state, req.binding, req.request, entry);
@@ -620,7 +619,7 @@ pub(super) fn read_directory(
         lock_set: vec![(info.node, state.tree.break_counter(info.node))],
         require_held: None,
         refuse_unlinked: None,
-        caller_right_check: None,
+        caller_right_checks: Vec::new(),
         outcome,
     };
     enqueue_or_submit(state, req.binding, req.request, entry);
@@ -744,7 +743,7 @@ pub(super) fn get_information(state: &mut State, envelope: Envelope, handle: &Ha
         lock_set: vec![(info.node, state.tree.break_counter(info.node))],
         require_held: None,
         refuse_unlinked: None,
-        caller_right_check: None,
+        caller_right_checks: Vec::new(),
         outcome,
     };
     enqueue_or_submit(state, req.binding, req.request, entry);
@@ -927,12 +926,12 @@ fn fence_check(state: &State, binding: BindingId, entry: &OpenRequest) -> Result
             return Err(VfsError::Access);
         }
     }
-    if let Some((node, required_right)) = entry.caller_right_check
-        && required_right != 0
-    {
-        let current = state.tree.effective_access_bits(node, entry.auth.context());
-        if (current & required_right) != required_right {
-            return Err(VfsError::Access);
+    for &(node, required_right) in &entry.caller_right_checks {
+        if required_right != 0 {
+            let current = state.tree.effective_access_bits(node, entry.auth.context());
+            if (current & required_right) != required_right {
+                return Err(VfsError::Access);
+            }
         }
     }
     Ok(())
@@ -1028,7 +1027,7 @@ fn admit_caller(
 ) -> Option<AdmittedCaller> {
     let binding = envelope.binding;
     let request = envelope.ingress.request;
-    if !admit_envelope_slot(state, binding, request) {
+    if !check_ingress(state, binding, request) {
         return None;
     }
     let (context, generation) = match state.ledger.check_caller_full(binding, caller) {
@@ -1043,6 +1042,7 @@ fn admit_caller(
         complete_error(state, binding, request, VfsError::Interrupted, ignored);
         return None;
     }
+    let ignored = check_table_capacity(state, binding, request, ignored)?;
     Some(AdmittedCaller {
         binding,
         request,
@@ -1061,7 +1061,7 @@ fn admit_handle(
 ) -> Option<AdmittedHandle> {
     let binding = envelope.binding;
     let request = envelope.ingress.request;
-    if !admit_envelope_slot(state, binding, request) {
+    if !check_ingress(state, binding, request) {
         return None;
     }
     let checked = match state.ledger.check_handle_info(binding, handle) {
@@ -1076,6 +1076,7 @@ fn admit_handle(
         complete_error(state, binding, request, VfsError::Interrupted, ignored);
         return None;
     }
+    let ignored = check_table_capacity(state, binding, request, ignored)?;
     Some(AdmittedHandle {
         binding,
         request,
@@ -1085,32 +1086,45 @@ fn admit_handle(
     })
 }
 
-/// Checks that `binding` is attached, `request` is not already open
-/// (5.2, point 1), and the request table has room (5.8, point 8).
-fn admit_envelope_slot(state: &mut State, binding: BindingId, request: RequestId) -> bool {
+/// Checks that `binding` is attached and `request` is not already open
+/// (5.2, point 1).
+fn check_ingress(state: &mut State, binding: BindingId, request: RequestId) -> bool {
     if !state.ledger.attached(binding) {
         return false;
     }
-    let max_open = state.max_open_requests;
-    let Some(binding_state) = state.bindings.get_mut(&binding) else {
-        return false;
-    };
-    if binding_state.has_open(request) {
+    if state
+        .bindings
+        .get(&binding)
+        .is_some_and(|binding_state| binding_state.has_open(request))
+    {
         state.ledger.fault(binding);
         return false;
     }
+    true
+}
+
+/// Checks that the binding's request table has room (5.8, point 8),
+/// returning `ignored` when admitted or completing with `Busy`.
+fn check_table_capacity(
+    state: &mut State,
+    binding: BindingId,
+    request: RequestId,
+    ignored: IgnoredExtensions,
+) -> Option<IgnoredExtensions> {
+    let max_open = state.max_open_requests;
+    let binding_state = state.bindings.get_mut(&binding)?;
     if binding_state.open_count() >= max_open {
         binding_state.record_busy();
         binding_state.push_completion(
             request,
             Completion {
                 outcome: Err(VfsError::Busy),
-                ignored_extensions: IgnoredExtensions::default(),
+                ignored_extensions: ignored,
             },
         );
-        return false;
+        return None;
     }
-    true
+    Some(ignored)
 }
 
 fn check_extensions(

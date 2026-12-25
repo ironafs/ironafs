@@ -58,6 +58,7 @@ pub(super) struct Tree {
     access: BTreeMap<(NodeId, ContextId), AccessMask>,
     statistics: Option<FsStatistics>,
     break_counters: BTreeMap<NodeId, u64>,
+    next_dir_version: u64,
 }
 
 impl Tree {
@@ -67,7 +68,13 @@ impl Tree {
             access: BTreeMap::new(),
             statistics: None,
             break_counters: BTreeMap::new(),
+            next_dir_version: 0,
         }
+    }
+
+    fn next_dir_version(&mut self) -> u64 {
+        self.next_dir_version = self.next_dir_version.saturating_add(1);
+        self.next_dir_version
     }
 
     pub(super) fn add_directory(&mut self, attributes: Attributes) -> Result<(), VfsError> {
@@ -75,6 +82,7 @@ impl Tree {
             return Err(VfsError::NotADirectory);
         }
         let id = attributes.node;
+        let version = self.next_dir_version();
         self.nodes.insert(
             id,
             Node {
@@ -82,7 +90,7 @@ impl Tree {
                 data: NodeData::Directory {
                     parent: id,
                     entries: BTreeMap::new(),
-                    version: 1,
+                    version,
                 },
             },
         );
@@ -200,7 +208,8 @@ impl Tree {
                 entries, version, ..
             } => {
                 entries.insert(name, child);
-                *version = version.saturating_add(1);
+                self.next_dir_version = self.next_dir_version.saturating_add(1);
+                *version = self.next_dir_version;
             }
             NodeData::File { .. } | NodeData::SymbolicLink { .. } | NodeData::Special => {
                 return Err(VfsError::NotADirectory);
@@ -216,22 +225,6 @@ impl Tree {
             *child_parent = parent;
         }
         Ok(())
-    }
-
-    pub(super) fn unlink(&mut self, parent: NodeId, name: &Name) -> Result<NodeId, VfsError> {
-        let parent_node = self.nodes.get_mut(&parent).ok_or(VfsError::NotFound)?;
-        match &mut parent_node.data {
-            NodeData::Directory {
-                entries, version, ..
-            } => {
-                let removed = entries.remove(name).ok_or(VfsError::NotFound)?;
-                *version = version.saturating_add(1);
-                Ok(removed)
-            }
-            NodeData::File { .. } | NodeData::SymbolicLink { .. } | NodeData::Special => {
-                Err(VfsError::NotADirectory)
-            }
-        }
     }
 
     pub(super) fn set_access(&mut self, node: NodeId, context: ContextId, mask: AccessMask) {
