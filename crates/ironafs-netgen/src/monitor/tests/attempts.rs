@@ -12,8 +12,8 @@ use core::time::Duration;
 use ironafs_time::{ClockError, ClockKind};
 
 use super::{
-    Drive, Monitor, START, ack, current, done, dump_to_barrier, fresh, now, refusal, renew, sample,
-    started, up_link, v4_address,
+    Drive, INTERRUPTED, Monitor, START, ack, current, done, dump_to_barrier, fresh, now, refusal,
+    renew, sample, started, up_link, v4_address,
 };
 use crate::attempt::{BARRIER_DEADLINE, DUMP_DEADLINE, Dispatch, Kind, Sample, Side};
 use crate::consumer::probe::{change_code, loss_code, probes};
@@ -666,14 +666,21 @@ fn a_failed_wake_wait_adds_nothing_to_a_failure_already_counted() {
 }
 
 #[test]
-fn a_failed_wait_counts_after_a_loss_on_the_notify_socket_ended_the_dump() {
-    let (mut monitor, _reader, _) = recovering!();
-    commit(&mut monitor, Side::Request).unwrap();
-    monitor.receive(Side::Notify, Received::Overflow).unwrap();
-    assert!(monitor.request.attempt.is_none() && monitor.must_renew(Side::Request));
-    assert_eq!(monitor.failures, 0);
-    monitor.wait_failed(Side::Request).unwrap();
-    assert_eq!(monitor.failures, 1);
+fn a_failed_wait_counts_after_a_loss_that_ended_the_dump_uncounted() {
+    let interrupted = done(1, INTERRUPTED);
+    for (side, received) in [
+        (Side::Notify, Received::Overflow),
+        (Side::Request, Received::Datagram(&interrupted)),
+    ] {
+        let (mut monitor, _reader, _) = recovering!();
+        commit(&mut monitor, Side::Request).unwrap();
+        monitor.receive(side, received).unwrap();
+        assert!(monitor.request.attempt.is_none() && monitor.must_renew(Side::Request));
+        assert_eq!(monitor.failures, 0, "{side:?}");
+        monitor.wait_failed(Side::Request).unwrap();
+        assert_eq!(monitor.failures, 1, "{side:?}");
+        assert!(!monitor.must_pause(Side::Request), "{side:?}");
+    }
 }
 
 #[test]
