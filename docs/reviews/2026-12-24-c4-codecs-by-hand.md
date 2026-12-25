@@ -13,16 +13,18 @@ C4.
 
 ## The decision
 
-C4 said "generated codecs". No generator exists, no specification of one
-exists, and its notation is an open question of the XDR profile (section
-13, Q4). So every protocol codec waited for a tool nobody had designed.
+C4 said "generated codecs". For the codecs of `ironafs-proto` nobody has
+specified a generator, or the definitions it would read, so those codecs
+waited for a tool that was not designed. The local IPC specification
+describes the generator for the IPC definitions, which does not exist yet
+either; their notation is open (the XDR profile, section 13, Q4).
 
 | | By hand | Generated |
 |---|---|---|
 | Volume | M2a plans nine volume location and file service reads, the keepalive, and at most nine callback procedures; later phases add writes, locks, access lists and protection | Pays off as the count grows |
 | Order of arrival | Each codec waits for the captures its specification asks for. The nine reads wait for the same ones, so they cannot merge one by one before that | The same waits; also the notation and generator come first, for all |
 | Review | Each codec is read beside its cap table. Mistakes repeat by hand | The definitions are short; the generator is a second thing to review, once |
-| Caps and budgets | Compile-time assertions written by the author. A forgotten one is found by review only | A forgotten cap is refused, and a census finds a missing test |
+| Caps and budgets | Compile-time assertions written by the author. A forgotten assertion or test is found by review only | Once the generator and its census exist: a forgotten cap is refused, and a missing test is found |
 | ADR 0001 | No difference: both start from our specifications. Another project's interface files are the input of neither | The same |
 | Fuzzing | One target for each decoder. `check-fuzz-manifest` pairs the decoders that are declared with targets; an undeclared decoder, or a target that runs another one, is found by review | The same |
 | Golden vectors | Independent of the code | The same |
@@ -51,9 +53,13 @@ decoded types; the judgement on finding 57, below, says why that was wrong.
 
 **`xtask`, with the code** (the change that creates `ironafs-proto`):
 
-- `check-bans` refuses the crate without a `clippy.toml` of its own that
-  holds every allocation ban of `crates/ironafs-xdr/clippy.toml`, with a
-  planted case for a missing file and for a missing ban. Today it checks
+- `check-bans` verifies the configuration in effect for the crate, the one
+  file Clippy picks, against every allocation ban of
+  `crates/ironafs-xdr/clippy.toml`. Its planted cases: no file of the
+  crate's own; a method ban left out; a macro ban left out (`vec!`,
+  `format!`); and a `.clippy.toml` without the bans beside a complete
+  `clippy.toml`, since Clippy takes the first. Today it reads the lists of
+  methods and types only, not that of macros, and asks a crate's file for
   the bans of rule 7 and of the deadline constructors only (`bans.rs`);
 - the fuzz manifest gains a target for each decoder.
 
@@ -95,6 +101,10 @@ specification, which already follow coding standards rule 20.
   or to review; what is about the IPC and event codecs; the generator's
   own tests; and the panic text "nested deeper than xdr.depth_max", which
   is code.
+- **IPC stays generated:** in fix round 11, read each added line of this
+  change that names IPC, a handwritten codec or its author. C4, point 3,
+  and the XDR profile, section 2, give handwriting to `ironafs-proto`
+  alone, so none lets an IPC codec be written by hand (C44, point 1).
 - **Read in full,** as the ADR README asks for each file that stated the
   old rule. By the seat of the read at `c6d6241a`, by its own report: part
   1 of ADR 0004; the XDR and test strategy specifications; and `lib.rs`,
@@ -127,10 +137,13 @@ Commits named below that are not on this branch are the bundle's.
 | 7, fixes, and this whole change | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `4cb2616e`, base `96f9cf8a` | (this change alone) | S1 to S6 fixed. FAIL: 0, 2, 1: V1 to V3 |
 | 8, fixes, and this whole change | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `af53a34f`, base `96f9cf8a` | (this change alone) | V1 to V3 fixed. FAIL: 0, 3, 2: T1 to T5 |
 | 9, fixes, and this whole change | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `c6d6241a`, base `96f9cf8a` | (this change alone) | T2 to T4 fixed, T1 and T5 partly. FAIL: 0, 1, 1: U1 and U2 |
+| 10, fixes | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `ebc130c3`, base `96f9cf8a` | (this change alone) | U1 and U2 fixed. PASS: 0, 0, 3, all on the pull request text, fixed there |
+| 10, this whole change, joined with the amendment on the production clock | `codex`, `gpt-6.2-sol` (uncalibrated on IronAFS), xhigh, codex CLI, read-only, a new conversation | `ebc130c3`, base `96f9cf8a` | (this change alone) | FAIL: 0, 2, 3: Y1 to Y5 |
 
 Counts are blockers, majors and minors. Round 2 was not on the strongest
 row, which the [ADR README](../adr/README.md) asks for an amendment to an
-architecture ADR; round 4 was. No lane reported its quota headroom.
+architecture ADR; round 4 was, and the last read by `codex` was not. No
+lane reported its quota headroom.
 
 **Convergence of the bundle**, blockers and majors: Gemini 1 and 7, 0 and
 0, 0 and 3, 0 and 2, 0 and 5; `codex` 2 and 6, then 1 and 7. No steady
@@ -145,37 +158,39 @@ count of five.
 | 7 | `4cb2616e` | S1 to S6 |
 | 8 | `40e42569`, `af53a34f` | the judgement on 57; V1 to V3 |
 | 9 | `77a42802`, `e406776c` (rule text and comments) and the later commits (this record) | T1 to T5 |
-| 10 | `8e6113f1` (specification text and comments) and the commit after it (this record) | U1 and U2; not yet verified |
+| 10 | `8e6113f1` (specification text and comments) and the commit after it (this record) | U1 and U2 |
+| 11 | `e9eaa919` (rule text, specification text and a comment) and the commit after it (this record) | Y1 to Y5; not yet verified |
 
-**Permission.** MISSING for fix rounds 3 to 10. For none of 3 to 9 was the
-owner asked first, with the convergence note and a recommendation; for
-10 this record has no request. Rounds
-3 to 5 rest on general words of the owner, 2026-12-24: "you can run fixes
-more then twice, you can do it as many times as you think it's needed".
-The controller's check of the note came late for round 3; none is recorded
-before rounds 5 to 10.
+**Permission.** The owner approved fix rounds 3 to 10 on 2026-12-24, after
+they had run: "All fix rounds so far on the client branches". Fix round
+11, wording only, rests on the owner's words of the same day: "if it's
+wording and other stuff like that, you have my permission to do it".
+Before that, none of rounds 3 to 9 had been put to the owner first, with
+the convergence note and a recommendation, and no request is on record for
+10. The controller's check of the note came late for round 3; none is
+recorded before rounds 5 to 11.
 
 **Convergence of this part**, read by read (Gemini: the bundle's five, then
-`492d95a0`, `4cb2616e`, `af53a34f` and `c6d6241a`; `codex`: its two of the
-bundle):
+`492d95a0`, `4cb2616e`, `af53a34f`, `c6d6241a` and `ebc130c3`; `codex`: its
+two of the bundle, then `ebc130c3`):
 
 | | Gemini | `codex` |
 |---|---|---|
-| Blockers and majors | 2, 0, 1, 0, 1, 3, 2, 3, 1 | 1, 2 |
-| Correctness or contract findings, any severity | 1, 1, 1, 0, 1, 3, 2, 4, 1 | 1, 2 |
+| Blockers and majors | 2, 0, 1, 0, 1, 3, 2, 3, 1, 0 | 1, 2, 2 |
+| Correctness or contract findings, any severity | 1, 1, 1, 0, 1, 3, 2, 4, 1, 0 | 1, 2, 5 |
 
-- **Introduced by the last fix:** none at `c6d6241a`, where both findings
-  are what fix round 9 left of T1 and T5; parts of two of five at
-  `af53a34f` (T4
-  and T5); one of three, and parts of the two others, at `4cb2616e`; three
+- **Introduced by the last fix:** none at `ebc130c3`, where the five
+  findings are older (their origins are below); none at `c6d6241a`, where
+  both findings are what fix round 9 left of T1 and T5; parts of two of
+  five at `af53a34f` (T4 and T5); one of three, and parts of the two others, at `4cb2616e`; three
   of six at `492d95a0`, one of them in part, and the narrowed 64-byte rule.
   Not recorded for the bundle's fix round 5, but 57 came from it.
 - **Drift:** the three findings at `4cb2616e` were about this record and the
   three texts. Four of the five at `af53a34f` are about the rules and the
   comments again, most of them from the first text.
-- **What follows:** the last count is lower, after one that rose, so there
-  is still no steady fall. The workflow (§3, step 7) then
-  does not let the controller recommend another fix round.
+- **What follows:** Gemini's count has fallen to none, but that of `codex`
+  has not fallen, so there is no steady fall. The workflow (§3, step 7)
+  then does not let the controller recommend another fix round.
 
 **Whole-change reads** (workflow, §3, step 8). After the split, against the
 base `96f9cf8aede1902f33ba05e7954d511898602ec8`. Each head sits directly on
@@ -218,6 +233,20 @@ given the diffs, the earlier findings and the three texts.
   specifications; this record, as a diff; and files that only the clock
   amendment concerns. Searched: the rest of `docs/`, the skills, `crates/`
   and `fuzz/`.
+- `ebc130c300c2ac34c2d3bcc11c9a11b78789b99e`, tree
+  `5e863fe64c3c0dea2a9b9e83d1d7ad62739fc60c`, read by `codex` in a clone
+  joined with the amendment on the production clock, with the texts for the
+  owner and the issues. The log shows the files its commands named, not
+  whether each was read whole: in `ironafs-xdr`, `clippy.toml`,
+  `decode.rs`, `encode.rs`, `limits.rs` and `spec.rs`; in `xtask`,
+  `bans.rs`, `check.rs`, `deps.rs`, `deps/purpose.rs`, `metadata.rs`,
+  `seams.rs` and `main.rs`; `lib.rs` and `clock.rs` of `ironafs-os`;
+  `ironafs-time`, `ironafs-sim` and `ironafs-test-support` in part; ADR
+  0004 with its parts 1 and 4, ADR 0005 and the index; the coding
+  standards, the workflow, the `wire-format` skill and the CI workflow;
+  both records; and the local IPC, seams, test strategy, volume location
+  and file service, and XDR specifications. Its brief did not ask for a
+  security review. The Gemini read of the same head was of the fixes.
 
 The bundle, against `6f362e30` (tree `01975870`):
 
@@ -242,7 +271,7 @@ The bundle, against `6f362e30` (tree `01975870`):
   index, the coding standards, the bundle's record, nine specifications and
   the workflow.
 
-None is carried forward: fix round 10 changes specification text, and the
+None is carried forward: fix round 11 changes specification text, and the
 base is not `main` and will move.
 
 **The judgement on 57.** The workflow sends a lone major of one seat to the
@@ -285,7 +314,8 @@ text of fix round 9 was compared with the read at `af53a34f` only; three
 phrases taken over in `77a42802` were reworded in `e406776c`. The text of
 fix round 10 shares one such run with the read at `c6d6241a`, on the
 inline size of a held type; its words stood in the XDR profile, 10.6,
-before that read. So both
+before that read. The text of fix round 11 shares no run of six or more
+words with the report of `codex` on `ebc130c3`. So both
 families may hold a required seat, if the controller agrees.
 
 ## Findings on this part
@@ -350,12 +380,24 @@ found T1 and T5 fixed in part, the others fixed:
 | T4 | minor | The XDR profile, 10.6, overstated what the sizing pass refuses and had no review item for array elements of zero width; `limits.rs` did not say heap storage | fix rounds 1 to 6; `limits.rs`: fix round 8 | correctness | Fixed in both. One part differs from the finding: an empty array counts as a level too (`Sizer::array` in `encode.rs`), so the text says "in the value it visits" |
 | T5 | minor | The owner's text left out that 57 was fixed before its judgement, the controller's missing confirmation, the checks before fix rounds 3 and 5, and what fix round 7 brought in; the sweep did not say which files were read in full | fix rounds 7 and 8 | other | Fixed in that text. The sweep now says that the full read is MISSING |
 
-The read at `c6d6241a`; answered in fix round 10, not yet verified:
+The read at `c6d6241a`; answered in fix round 10, and found fixed by the
+read of Gemini at `ebc130c3`:
 
 | # | Severity | Finding | Origin | Kind | Disposition and evidence |
 |---|---|---|---|---|---|
 | U1 | major | The comment of `decode`, which `decode_traced` refers to, still said that a type nested too deep does not build, as did those of `profile_fit` and `proven` | pre-existing; missed in fix round 9 | correctness | Fixed in `decode.rs`: these comments, and those of `Decode::DEPTH`, `decode_traced` and `ProfileFit`, speak of the depth a type states and of its own inline size, which is all that `profile_fit` compares |
 | U2 | minor | Five sentences of the XDR profile (5.1, points 4 and 8, twice; 6, A8; 7, point 2) still took a generator for granted, and the full read of the sweep was MISSING here and in the ADR's Review entry | the first text; the sweep: fix round 9 | consistency | Fixed, with six more places in the profile (5.1, point 8, the descriptor; 5.2, points 1, 5, 9.3 and 9.5; 6, A12) and two comments of the test types. The read is under "Sweep" and in the Review entry |
+
+The read of `codex` at `ebc130c3`; answered in fix round 11, not yet
+verified:
+
+| # | Severity | Finding | Origin | Kind | Disposition and evidence |
+|---|---|---|---|---|---|
+| Y1 | major | The owner's text named only some of the duties that rest on review alone, and called a forgotten limit one of them though a D4 test can find it; the comment of `Decoder` stated as a fact that a secret-bearing message's codec copies nothing | the comment: pre-existing; the text: the split | contract | Fixed: the owner's text lists those duties, allocation and secrecy included, and the comment gives the codec's duty and says that the decoder does not check it. Evidence: `opaque_owned` and `fixed_opaque_inline` in `decode.rs` copy, and do not look at the secrecy flag |
+| Y2 | major | The planned step of `check-bans` asked for a file named `clippy.toml`. Clippy takes a `.clippy.toml` first, and the check does not read macro bans | fix round 9 | contract | Fixed in the XDR profile, section 2 and 10.6, and under "`xtask`, with the code": the configuration in effect, macros included, with a planted case for each. Evidence: `key` and `CONFIG_NAMES` in `bans.rs`; `disallowed-macros` in the `clippy.toml` of `ironafs-xdr` |
+| Y3 | minor | The test strategy, 10.5, step 2, promised that the failing test names the byte's offset, though a handwritten test may lack the case, and errors of a secret-bearing message carry no position | pre-existing; widened to handwritten tests by the first text | correctness | Fixed there |
+| Y4 | minor | The test strategy, 5.3, point 2, and the comparison above read as if CI ran the regeneration and the census already | pre-existing; the comparison: the first text | correctness | Fixed in both. Evidence: neither `ci.yml` nor `check.rs` of `xtask` has such a step |
+| Y5 | minor | The owner's text said that all AFS messages wait for a generator, and the Review entry gave Q4, which is about the IPC definitions, as evidence on the generator for `ironafs-proto` | the first text | correctness | Fixed in the owner's, issue and pull request texts, in the Review entry and in "The decision" above |
 
 The numbers and the "Amendment" column are the bundle's, continued.
 Findings 3, 4, 10 and 20 to 23 come from the first texts. The commits they
@@ -363,13 +405,13 @@ name are the bundle's; their fixes are in this change, some in other
 words. The other findings on all amendments (31, 35 to 38, 40, 45, 48, 55
 and 56, and 4, 6 and 7 of the bundle's last read) were about the bundle's
 record and its texts for the owner, which this change replaces. Of these,
-38 and 4 of that read, the missing permission, stay open above.
+38 and 4 of that read, the missing permission, are settled above.
 
 ## Consistency of the code
 
 `cargo xtask reuse-report` from the base: no definition to label; four
 manual rows (`encode.rs`, `lib.rs`, `limits.rs` and `tests/it/types.rs`)
-and two context rows (`decode.rs:333`, `ProfileFit`, and `spec.rs:53`,
+and two context rows (`decode.rs:335`, `ProfileFit`, and `spec.rs:53`,
 `Message`, both floor 40, cap 5, cut 0), all in `crates/ironafs-xdr/`,
 where only comments change. So no verdict line is due. The pass itself is:
 for class S, two families that wrote none of
@@ -389,6 +431,9 @@ All on macOS, 2026-12-24.
   again, all passed. In Rust only comments change. The reuse report of the
   round lists two manual rows, `decode.rs` and `tests/it/types.rs`, and no
   definition.
+- At `e9eaa919`: the same as at `8e6113f1`, all passed. In Rust one comment
+  changes. The reuse report of the round lists one manual row, `decode.rs`,
+  and no definition.
 - At `e406776c`: all of the first item again, all passed. In Rust only
   comments change. The reuse reports of the round list three manual rows,
   `decode.rs`, `lib.rs` and `limits.rs`, and no definition.
@@ -398,10 +443,9 @@ NOT RUN: the full `cargo xtask check`.
 ## Still owed
 
 - an issue, and the owner's decision;
-- the owner's ruling on fix rounds 3 to 10;
 - the controller's ruling whether the seat that judged 57 was eligible,
   and its own check of the facts the ruling rests on;
-- the verification of fix round 10, by the seat that found U1 and U2;
+- the verification of fix round 11, by the seat that found Y1 to Y5;
 - the verification by `codex` of the fixes of its findings 46, 47, 49 and
   50, which only Gemini has read;
 - the consistency pass on the six files, by two families that did not
