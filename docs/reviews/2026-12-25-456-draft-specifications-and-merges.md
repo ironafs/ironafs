@@ -39,7 +39,7 @@ The rule was not kept. After the plan's order of 2026-11-28 (#41), which repeate
 | 4 | `glm:glm-5.3` at max, as above | ca96e518, the fixes and the whole change, with a security review | PASS 0/0/4 |
 | 5 | `gemini:gemini-4-neon-high`, as above | 878241b7, the fixes of its round 4, with a security review | FAIL 0/2/2 |
 | 6 | `gemini:gemini-4-neon-high`, as above | d7034604, the fixes of rounds 4 and 5, with a security review | PASS 0/0/2 |
-| 6 | `glm:glm-5.3` at max, as above | the same | MISSING |
+| 6 | `glm:glm-5.3` at max, as above | the same | PASS 0/0/2 |
 
 Round 1 changed the rule: only reviewed sections may carry merged code. Its proposal to correct wrong code in the same pull request is in; its list of departures is in the section above.
 
@@ -54,20 +54,20 @@ Round 3. Fixed: a section changed after its review is read again by every seat, 
 
 Round 4. Fixed: whoever reviews the code reads a changed section again too, and the code against it; the wire-format skill no longer puts the specification under "in the same commit"; the record names the sections before the code's last review, so that somebody checks the list; two table rows in `directory-format.md` and `volume-incarnation.md` still tied the gate to the status `draft` and now name the sections; this record's list of changed texts, its labels and the convergence note, which said that round 3 asked about single words only.
 
-Round 6, Gemini. No finding in the rule. Two statements of this record about the rounds were wrong; both are corrected below.
+Round 6. No finding in the rule from either seat, and both pass the security question. Three statements of this record about the rounds were wrong, two found by Gemini and one by GLM; they are corrected below. GLM also asked for the request and the recommendation behind the later fix rounds; they are named below.
 
-Round 5. No finding in the rule. Fixed: the counts of origin below, and the wire-format skill says again that a change to a format updates the specification in the same pull request. The finding that the table lacked round 4 was already settled in the text that GLM's round 4 led to.
+Round 5. No finding in the rule. Fixed: the counts of origin below, and the wire-format skill says again that a change to a format updates the specification in the same pull request. The finding that the table lacked round 4 is settled by the same commit, which filled in its rows.
 
 **Convergence** (blockers, majors, minors; every finding but the ones named "not taken" was confirmed and is fixed):
 
-| Seat | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 |
-|---|---|---|---|---|---|
-| Gemini | 2/4/1 | 3/3/0 | 0/2/3 | 0/3/2 | 0/2/2 |
-| GLM | - | 1/1/4 | 0/0/2 | 0/0/4 | - |
+| Seat | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 | Round 6 |
+|---|---|---|---|---|---|---|
+| Gemini | 2/4/1 | 3/3/0 | 0/2/3 | 0/3/2 | 0/2/2 | 0/0/2 |
+| GLM | - | 1/1/4 | 0/0/2 | 0/0/4 | - | 0/0/2 |
 
-In the rule and the other texts, Gemini's blockers and majors went 6, 6, 2, 1, 0. The rest of its majors in rounds 4 and 5 are this record's statements about the rounds. Most findings since round 3 came from the fix before: three of its five in round 3, four of its five in round 4 (three of them in this record), and in round 5 two of four, the other two being points of round 4 that this record had settled only in part. They are defects of correctness (a commit that merged no code; wrong counts), of contract (who reads what, what counts as shipped) and of consistency between texts. No fix added a mechanism. The findings of rounds 1 to 5 carry no tag of origin and kind each, which is a departure from `docs/reviews/README.md`.
+In the rule and the other texts, Gemini's blockers and majors went 6, 6, 2, 1, 0, 0. The rest of its majors in rounds 4 and 5 are this record's statements about the rounds. Most findings since round 3 came from the fix before: three of its five in round 3, four of its five in round 4 (three of them in this record), and in round 5 two of four, the other two being points of round 4 that this record had settled only in part. They are defects of correctness (a commit that merged no code; wrong counts), of contract (who reads what, what counts as shipped) and of consistency between texts. No fix added a mechanism. The findings of rounds 1 to 5 carry no tag of origin and kind each, which is a departure from `docs/reviews/README.md`.
 
-The fixes after rounds 3, 4 and 5 are past the second. `docs/workflow.md`, section 3, step 7, wants the owner's permission for each change by name. On 2026-12-24 the owner left that decision to the controller for every change: "if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else". Using general words is a departure from the step. So the text shown to the owner for the merge names the three rounds, and the approval that covers them is logged on the pull request with its date; without it the change does not merge. The controller went on because no blocker was left after round 2, each fix was a sentence, and the rule itself settled. The effort of the Gemini seats is part of their model id; quota headroom was not reported.
+The fixes after rounds 3, 4 and 5 are past the second. `docs/workflow.md`, section 3, step 7, wants the owner's permission for each change by name. On 2026-12-24 the owner left that decision to the controller for every change: "if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else". Using general words is a departure from the step. So the text shown to the owner for the merge asks for the three rounds by name and recommends them, and the approval that covers them is logged on the pull request with its date; without it the change does not merge. The controller went on because no blocker was left after round 2, each fix was a sentence, and the rule itself settled. The effort of the Gemini seats is part of their model id; quota headroom was not reported.
 
 ## Checks
 
