@@ -4,19 +4,28 @@
 //! Git paths, regular working files and exact source blobs shared by
 //! the repository checks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::Error;
 use crate::fixture::{self, write_file};
-use crate::fuzz::git_in;
+use crate::fuzz::{git_in, git_ls_files_text};
 
 pub(crate) type Sources = BTreeMap<String, String>;
 
 pub(crate) fn git_text(dir: &Path, args: &[&str]) -> Result<String, Error> {
     crate::output_text(git_in(dir).args(args), "git")
+}
+
+/// The canonical root of the repository that holds the current directory.
+pub(crate) fn root() -> Result<PathBuf, Error> {
+    let root = PathBuf::from(
+        git_text(Path::new("."), &["rev-parse", "--show-toplevel"])?.trim_end_matches(['\r', '\n']),
+    );
+    root.canonicalize()
+        .map_err(Error::path_io("locate repository", &root))
 }
 
 /// Run a check at the repository root with private scratch space beside
@@ -30,15 +39,6 @@ pub(crate) fn with_scratch<T>(
     fixture::with_fresh_dir(fixture::build_dir_of(&executable)?, check, |scratch| {
         run(&root, scratch)
     })
-}
-
-/// The canonical root directory of the repository xtask runs in.
-pub(crate) fn root() -> Result<PathBuf, Error> {
-    let root = PathBuf::from(
-        git_text(Path::new("."), &["rev-parse", "--show-toplevel"])?.trim_end_matches(['\r', '\n']),
-    );
-    root.canonicalize()
-        .map_err(Error::path_io("locate repository", &root))
 }
 
 /// Git paths are slash separated, including on Windows. Never let a tree
@@ -66,6 +66,39 @@ pub(crate) fn records(text: &str) -> Result<impl Iterator<Item = &str>, Error> {
         return Err(Error::UnexpectedOutput("git path list"));
     }
     Ok(text.split_terminator('\0'))
+}
+
+/// The paths of a git listing that `keep` selects, each checked.
+pub(crate) fn paths(
+    check: &'static str,
+    text: &str,
+    keep: impl Fn(&str) -> bool,
+) -> Result<BTreeSet<String>, Error> {
+    records(text)?
+        .filter(|path| keep(path))
+        .map(|path| checked(check, path).map(str::to_owned))
+        .collect()
+}
+
+/// The working files under `root` that `keep` selects: every tracked file
+/// still present and every untracked one git does not ignore. The second
+/// set holds the untracked ones alone.
+pub(crate) fn working_paths(
+    check: &'static str,
+    root: &Path,
+    keep: impl Fn(&str) -> bool,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), Error> {
+    let list = |options: &[&str]| {
+        let text = git_ls_files_text(root, options, Path::new("."))?;
+        paths(check, &text, &keep)
+    };
+    let mut present = list(&["--cached"])?;
+    for deleted in list(&["--deleted"])? {
+        present.remove(&deleted);
+    }
+    let untracked = list(&["--others", "--exclude-standard"])?;
+    present.extend(untracked.iter().cloned());
+    Ok((present, untracked))
 }
 
 /// Resolve a checked path only within the canonical repository root.

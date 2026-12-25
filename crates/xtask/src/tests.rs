@@ -3,7 +3,7 @@
 
 //! Tests for xtask diagnostics.
 
-use super::Error::{self, Rules, SelfTest};
+use super::Error::{self, Rules, SelfTest, Unverified};
 
 #[test]
 fn self_test_failure_keeps_fields_and_renders_found_lines() {
@@ -80,4 +80,19 @@ fn rules_preserve_display_order() {
         assert_eq!(error.to_string(), rendered);
         assert_eq!(error.exit_code(), 1);
     }
+}
+
+#[test]
+fn unverified_keeps_its_reasons_and_exits_with_status_2() {
+    let error = Error::unverified("check-example", &["z", "a\nb"]);
+    let Unverified { check, reasons } = &error else {
+        panic!("expected a check that verified nothing, got {error:?}");
+    };
+    assert_eq!(*check, "check-example");
+    assert_eq!(reasons, &["z", "a\nb"]);
+    assert_eq!(
+        error.to_string(),
+        "check-example verified nothing, for 2 reasons:\n  z\n  a\nb"
+    );
+    assert_eq!(error.exit_code(), 2);
 }
