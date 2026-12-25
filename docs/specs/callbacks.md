@@ -1002,14 +1002,16 @@ point 7). The service never sends a datagram itself.
      location entry is private ([vl-fs-read.md](vl-fs-read.md), 5.6,
      point 3), and that lookup is an observation that makes the record
      and writes the epoch. So the first call to a volume has one. A
-     call is sent without an epoch in one case only: the evidence
-     record was evicted, or reclaimed, while the context still routes
-     by a kept location entry. That costs one fetch more, once for each
-     such eviction. Three other calls have no epoch and cost nothing: a
-     keepalive names no volume and records none; an unauthenticated
-     call, and a call to a volume left unrecorded, are never cached and
-     are fenced on the other five values (below). A callback is no call
-     of the client's and records nothing.
+     reply is discarded for want of an epoch in two cases only. The
+     evidence record was evicted, or reclaimed, while the context still
+     routes by a kept location entry: one fetch more, once for each such
+     eviction. Or the volume was left unrecorded when the call was sent
+     and can be recorded when its reply arrives: one fetch more, once.
+     Three other calls have no epoch and cost nothing: a keepalive names
+     no volume and records none; an unauthenticated call, and a call
+     whose volume is still unrecorded when its reply arrives, are never
+     cached and are fenced on the other five values (below). A callback
+     is no call of the client's and records nothing.
    - **It cannot loop.** If the record is evicted again before the retry
      is sent, the retry has no epoch either. Each retry is one of the
      same bounded attempts (the contract specification, 5.9, point 6),
