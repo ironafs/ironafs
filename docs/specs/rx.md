@@ -521,7 +521,7 @@ here changes by a pull request of class S.
 | `rx.drop_table_entries` | 256 sources | the per-source drop counter table (ADR 0006, item 7) | a fixed table; an aggregate counter beyond it |
 | `rx.unmatched_rate` | 100 packets per second per source | unmatched packets from one source counted as ordinary drops; beyond it they are counted as `over_rate` (ADR 0006, item 7) | separates a flood from stray traffic in diagnostics without extra work per packet |
 | `rx.drop_report_interval` | 60 s | how often the drop counts are handed to the user | one event per interval, never one per packet |
-| `rx.drop_report_bytes_max` | 98 304 bytes | One `DropCounts` event, including backing storage and queue bookkeeping, within `rx.event_queue_bytes` | Fits all 256 source rows and one aggregate with fixed-width counts and leaves room for layout overhead. Bounds in-process queue memory only, not OS log sink messages (5.11, points 4 and 5). `[OWN]` |
+| `rx.drop_report_bytes_max` | 98 304 bytes | One `DropCounts` event, including backing storage and queue bookkeeping, within `rx.event_queue_bytes` | Fits all 256 source rows and one aggregate with fixed-width counts and leaves room for layout overhead. `[OWN]` |
 | `rx.icmp_table_entries` | 64 peers | the per-peer ICMP and socket-error counter table (5.9, point 9) | a fixed table; an aggregate counter beyond it |
 | `rx.event_queue_bytes` | 262 144 bytes | events waiting for the user, beyond the reserved slots (5.11, "The event queue") | a fixed bound however fast a peer can make events; an event that does not fit is counted, never queued |
 | `rx.icmp_hint_interval` | 1 s | the least time between two `IcmpHint` events for one peer, or for the aggregate | a hint stays prompt, while an error stream costs at most one event per peer per second |
@@ -1696,17 +1696,15 @@ callbacks (C4, point 4).
 ### 5.11 Counters and events
 
 Rx hands these to its user, which emits them through the event catalogue
-(ADR 0004, O1) and shows them in diagnostics (O12). For `DropCounts`,
-the user emits a compact catalogue summary and serves the full redacted
-projection only through the authorised administrator detail channel
-(point 5). Rx writes no log itself. Catalogue ids are assigned in the
-catalogue, not here `[OWN]`.
+(ADR 0004, O1) and shows them in diagnostics (O12). A `DropCounts` is
+too large for one catalogue event, so point 5 splits it. Rx writes no log
+itself. Catalogue ids are assigned in the catalogue, not here `[OWN]`.
 No event carries a byte of a payload, a code from a packet other than an
 ABORT's, or any key material.
 
 | Event | Carries | When |
 |---|---|---|
-| `DropCounts` | In process, `sources` is a list of up to `rx.drop_table_entries` rows containing the private `source` address, `counts` and `flooding`, plus one `aggregate` with `counts` and `flooding`. The full redacted projection for the authorised administrator detail channel exports each row's one-based position in `sources`, `counts` and `flooding` (omitting `source`) plus `aggregate`; the event catalogue receives only the 7-field public summary of point 5. | At most one report attempt per `rx.drop_report_interval`, when at least one pending count is nonzero. An attempt can enqueue a new event, merge into the queued event or be deferred. |
+| `DropCounts` | In process, `sources` is a list of up to `rx.drop_table_entries` rows containing the private `source` address, `counts` and `flooding`. In the detail projection (point 5) each row carries its one-based position in `sources`, `counts` and `flooding`. Both forms carry one `aggregate` with `counts` and `flooding`. | At most one report attempt per `rx.drop_report_interval`, when at least one pending count is nonzero. An attempt can enqueue a new event, merge into the queued event or be deferred. |
 | `AbortReceived` | connection, call, first code, last code, `eligible`, `sent_any`, repeat count | a matching call-level ABORT (5.9, points 1 and 6) |
 | `AbortHint` | connection, first code, last code, `eligible`, repeat count | a matching call-0 ABORT on an outgoing connection (5.9, point 2) |
 | `BusyDeferred` | connection, latest call, its total deferral, repeat count | an accepted BUSY (5.9, point 7) |
@@ -1789,106 +1787,62 @@ none was.
    backing capacity, padding and queue bookkeeping, against
    `rx.drop_report_bytes_max` and `rx.event_queue_bytes` before
    allocating or enqueueing a fresh report. A merge keeps the queued
-   shape and charge. `rx.drop_report_bytes_max` and
-   `rx.event_queue_bytes` bound in-process queue memory only; they are
-   not log message size limits (ADR 0005, point 1.7;
-   [events.md](events.md), 5.8 to 5.10). `[OWN]`
+   shape and charge. This bounds memory in the process. It is not the
+   size limit of any log message (point 5). `[OWN]`
 
-5. **Observability and sink mapping.** Keep `source` inside the process
-   for counting and address matching. Do **not** publish the full
-   `DropCounts` report as a catalogue event: its in-process fields can
-   occupy 70 403 bytes across 256 source rows and an aggregate, and even
-   the aggregate alone holds 32 counts and a flooding flag, whereas the
-   event catalogue allows at most 8 scalar fields per entry
-   ([events.md](events.md), 5.1, point 1, and 5.2, point 1;
-   `crates/ironafs-events/src/catalogue.rs`). Instead, split export into
-   two bounded surfaces: a compact catalogue summary for log sinks and
-   an authorised administrator detail channel for the full redacted
-   projection. `[OWN]`
+5. **Observability.** Keep `source` inside the process for counting and
+   address matching. The user numbers the reports it takes from the
+   queue, from 1 at its start, and makes two projections of each. Neither
+   holds an address, port, hostname, cell name or connection identifier.
+   `[OWN]`
 
-   - **Full redacted projection (authorised administrator detail
-     channel).** When projecting `sources[i]` from zero-based position
-     `i`, export the one-based report-local row number `i + 1`, its
-     32-slot `counts` and its `flooding` Boolean. Omit the private
-     `source` field. The aggregate has no source or row number and keeps
-     its 32-slot `counts` and `flooding` Boolean. A merge preserves
-     queued row membership and positions, and each row number has
-     meaning only within its report, providing no cross-report source
-     identifier. Omit raw addresses, ports, hostnames, cell names and
-     connection identifiers from every exported surface. `[OWN]`
+   - **The summary** is one catalogue event per report taken,
+     `rx.drop_summary` ([events.md](events.md), 5.1, point 11). It is the
+     only form of a report that goes to a log or a trace. Sums saturate
+     as section 6, point 9, says.
 
-     The daemon retains the latest dequeued `DropCounts` report (or its
-     full redacted projection) in one bounded in-memory slot, replaced
-     on each delivered report and expiring with the daemon; no log store
-     is written (ADR 0004, O8, point 5, and O21, point 1).
-     Administrators obtain the full redacted projection on demand over
-     the authenticated local control endpoint
-     (`docs/specs/control-endpoint.md`, issue #70, built on
-     [local-ipc.md](local-ipc.md)), through the administrator projection
-     of `afs status` and `afs diagnose` (including `--json`, O12, points
-     1, 4 and 5) and through `afs support-bundle` (O14). For #70's
-     future `control-endpoint.md`: the daemon must attest the caller
-     from operating-system peer credentials (C43; C45, point 1) and
-     enforce administrator authorisation before serialising or sending
-     the full redacted projection (O16, point 4); no control operation
-     exports private `source` addresses. The full redacted XDR
-     projection (up to 256 rows of row number, 32 `u64` counts and
-     Boolean, plus the aggregate: 67 848 bytes before envelope, version
-     and extensions) fits in one control reply frame (`ipc.frame.reply`
-     = 1 048 576 bytes, [local-ipc.md](local-ipc.md), 5.2, point 2).
-     `[ADR 0004 C43, C45, O16: Firm]`
-     `[ADR 0004 O8, O12, O14, O21: Working]`
+     | Field | Value |
+     |---|---|
+     | `report` | the report's number |
+     | `drops` | the sum of all 32 slots over every row and the aggregate |
+     | `over_rate` | the sum of the `over_rate` slot over every row and the aggregate; part of `drops` |
+     | `sources` | the number of rows, at most 256 |
+     | `flood_sources` | the number of rows with `flooding` true |
+     | `agg_drops` | the sum of the aggregate's 32 slots; part of `drops` |
+     | `agg_flood` | the aggregate's `flooding` |
 
-   - **What ordinary users see.** `DropCounts` is machine-wide and
-     unattributed to any credential context. Ordinary users receive no
-     `DropCounts` detail projection, no report-local row numbers, no
-     aggregate counts and no drop summary counters in `afs status`,
-     `afs diagnose`, `afs support-bundle` or user captures; a direct
-     request to the administrator-only detail operation is refused as
-     unauthorised. `[ADR 0004 O12, points 1 and 5: Working]`
-     `[ADR 0004 O16, points 1 to 3: Firm]`
+     A `flooding` marker is never added to a count.
+   - **The detail** is the report's number and the whole report without
+     `source`: for `sources[i]`, from zero-based position `i`, the row
+     number `i + 1`, its counts and its `flooding`; then the aggregate,
+     which has no row number. A merge preserves positions, and a row
+     number has meaning only within its report, so it identifies no
+     source across reports.
 
-   - **Compact catalogue summary (log sinks).** For each delivered
-     `DropCounts` report (at most one per `rx.drop_report_interval`, and
-     none on an empty or deferred tick), the daemon emits **one**
-     compact catalogue summary event (`rx.drop_summary`, stream
-     `diagnostic`, severity `notice`, audience `admin`, subsystem `rx`,
-     producer daemon only; catalogue id assigned in the catalogue under
-     #94, not here) through the catalogue's typed fields and normal
-     ingress, redaction and sink-fitting path ([events.md](events.md),
-     5.1 to 5.10). It carries **seven** required `DataClass::Public`
-     scalar fields (within the 8-field catalogue limit):
+   The user keeps the detail of the last report it took, in one slot that
+   the next report replaces, with the instant it took it. An
+   administrator reads the slot through an operation of the control
+   endpoint (`docs/specs/control-endpoint.md`, issue #70), which
+   `afs diagnose` and an administrator's support bundle use. The reply is
+   "no report yet", or the detail and its age on the boot clock (unknown
+   if that clock cannot be read). The number ties it to its summary, and
+   the age shows that a report is old once the drops have stopped. Only
+   the last report's detail can be read; earlier ones leave their
+   summaries.
 
-     | Field | Kind (max) | Meaning |
-     |---|---|---|
-     | `drops` | unsigned (`u64::MAX`) | Saturating `u64` sum of all 32 reason slots across every row in `sources` and `aggregate`. `flooding` Booleans add zero. |
-     | `over_rate` | unsigned (`u64::MAX`) | Saturating `u64` sum of the `over_rate` slot across every row in `sources` and `aggregate`. |
-     | `agg_drops` | unsigned (`u64::MAX`) | Saturating `u64` sum of all 32 reason slots in `aggregate`. `aggregate.flooding` adds zero. |
-     | `sources` | unsigned (`256`) | Number of source rows in the report (`sources.len()`). |
-     | `flood_sources` | unsigned (`256`) | Number of rows in `sources` with `flooding == true` (counts flagged rows, never drops). |
-     | `agg_flood` | boolean | Equal to `aggregate.flooding` (`aggregate.counts.over_rate > 0`). |
-     | `reasons` | unsigned (`32`) | Number of distinct reason slots (of the 32 in point 1) with a nonzero count anywhere in the report (`1..=32`). |
+   These counts belong to the machine, not to one credential context. The
+   endpoint refuses the operation to an ordinary user before it reads the
+   body ([local-ipc.md](local-ipc.md), 5.4, points 1 and 10), and the
+   user projection of `afs status` and `afs diagnose` says nothing of
+   them. Who may read the summary in the operating system's log is that
+   log's access rule; the event's audience is `admin`.
+   `[ADR 0004 O1, O3, O6, O12: Working]`
+   `[ADR 0004 O5, O16: Firm]`
 
-     The message template is `rx drops: {drops} ({over_rate} over-rate,
-     {sources} sources, {flood_sources} flooding)`. Worst-case framed
-     lengths fit 480-octet RFC 5424 syslog, 16 KiB journald and
-     1 024-byte per-text macOS `OSLOG_MAX_TEXT` ([events.md](events.md),
-     10.5, point 4). One compact summary plus the authorised detail
-     channel is preferred to splitting a report into hundreds of
-     catalogue events per interval, which would exceed `rx`'s subsystem
-     rate-limiter burst ([events.md](events.md), 5.6) and flood OS logs.
-     Before publication, the O1 mapping decision across all OS sinks is
-     recorded in the catalogue; any multi-event alternative requires
-     equivalent bounded evidence (Q27; [events.md](events.md), 5.1,
-     point 11). `[ADR 0004 O1, O3, O6, O12: Working]`
-     `[ADR 0004 O5: Firm]` `[ADR 0005 1.7: Working]` `[OWN]`
-
-   - **Diagnostic isolation.** Failure, rate-limiting, deferral,
-     truncation or `OverSizeLimit` refusal when emitting the catalogue
-     summary or serving the detail channel affects only event and
-     diagnostic loss counters (`LossCounters`, `EventsDropped`), never
-     Rx packet handling, overload confirmation, pause generation,
-     suspect epochs or callback trust. `[OWN]`
+   A summary the rate limit refuses, or a sink does not take, is counted
+   as events.md, 5.6, points 5 and 6, says. The detail is stored first,
+   so it does not depend on the summary's delivery. Neither projection
+   changes transport or callback state. `[OWN]`
 
 **The event queue** (C39, point 3) `[OWN]`. Events wait for the user in
 one queue, bounded in bytes however fast a peer can make events. Call
@@ -2090,10 +2044,8 @@ Every value read from a packet is untrusted (coding standards rule 2).
 9. **Drop counts.** Increment and merge the `u64` counters of §5.11 with
    saturation at `u64::MAX`. A saturated value means at least that many
    drops. Saturation keeps prolonged deferral from wrapping a nonzero
-   count or clearing a marker. Compute the §5.11, point 5 summary totals
-   (`drops`, `over_rate`, `agg_drops`) by saturating `u64` addition as
-   well, with `flooding` Booleans contributing zero. Sizing and queue
-   charge calculations use checked arithmetic. `[OWN]`
+   count or clearing a marker. Sizing and queue charge calculations use
+   checked arithmetic. `[OWN]`
 
 ## 7. Errors and failure
 
@@ -2158,9 +2110,8 @@ anyone who can forge a source address (off the path) or see the traffic
 | Crashing the daemon | no panic, checked arithmetic (sections 6 and 7); fuzz targets (10.4) |
 | Using unauthenticated data where a credential applies | every outcome reports its class and level (5.8, point 1); C19 is enforced by the user |
 | A self-verified spoofed callback peer | the residual of 5.10, point 7: bounded by the caps; section 13, Q7 |
-| Using a spoofable drop source or diagnostic delivery failure to steer transport or callback state | `DropCounts`, its catalogue summary and its detail channel are diagnostic only. Matching, overload confirmation, suspect epochs, pause and callback trust follow §§5.6, 5.9 and 5.10 and the callback specification; log sink stalls, rate-limiting, `OverSizeLimit` refusals and control-endpoint query failures change only diagnostic loss counters. `[OWN]` |
-| Exposing source addresses or machine-wide drop counts to ordinary users | §5.11, point 5, keeps private `source` addresses in process. The catalogue carries only the 7-field public summary with no addresses or row details; the full redacted projection (report-local row numbers and aggregate, omitting `source`) is served only to OS-attested administrators over the control endpoint (#70) and administrator support bundles, and ordinary users receive none of it (ADR 0004, O12, O16). `[OWN]` |
-| Exceeding log sink caps or flooding logs with full drop reports | The bounded in-process report (`rx.drop_report_bytes_max` = 98 304 bytes, a queue memory limit, not a log message limit) is never published whole to the event catalogue. Only one 7-field public summary per delivered report enters the catalogue, fitting 480-octet syslog, 16 KiB journald and 1 024-byte per-text macOS `OSLOG_MAX_TEXT` (ADR 0005, point 1.7; [events.md](events.md), 10.5, point 4); full redacted detail is retrieved on demand by administrators over local IPC. `[OWN]` |
+| Using a spoofable drop source to steer transport or callback state | `DropCounts` is diagnostic, and so is the delivery of its two projections. Matching, overload confirmation, suspect epochs, pause and callback trust follow §§5.6, 5.9 and 5.10 and the callback specification. `[OWN]` |
+| Exposing source addresses through drop diagnostics | §5.11, point 5: neither projection holds an address; the log gets totals only, and report-local rows are read by administrators only. `[OWN]` |
 
 ## 9. How the invariants are kept
 
@@ -2199,22 +2150,8 @@ marks the source row if the report has that address. When a merge folds
 that address into the queued aggregate, it marks the aggregate.
 Unmatched packets from an untracked address while the table is full
 contribute only to `aggregate.unmatched` and cannot set the marker.
-§§5.9, point 4, 5.11 and 6, point 9 keep this invariant. A30 and
-`drop_summary_projection` check both aggregate cases alongside A10 and
-A26(c). `[OWN]`
-
-**Drop-report sink mapping and projection.** Full `DropCounts` reports
-stay bounded in process and are never published whole to the event
-catalogue. Each delivered report emits at most one 7-field public
-catalogue summary whose totals exclude `flooding` flags and fit all log
-sink caps (`events.md`, `drop_summary_fit`); the full redacted
-projection (report-local row numbers and aggregate, omitting `source`)
-is available only to OS-attested administrators through the control
-endpoint (#70) and administrator support bundles, ordinary users see
-none of it, and diagnostic delivery never affects callback trust. §5.11,
-point 5, §6, point 9, and §8 keep this invariant; `drop_summary_projection`
-(10.5) and `drop_summary_fit` ([events.md](events.md), 10.5, point 4)
-fail if it is broken. `[OWN]`
+§§5.9, point 4, 5.11 and 6, point 9 keep this invariant. A30 checks both
+aggregate cases alongside A10 and A26(c). `[OWN]`
 
 ADR 0006's specification items: item 1 is 5.4, 5.6, point 6, and 5.9,
 points 3 and 10; item 2 is 5.4, point 10; item 3 is 5.9, point 7; item 4
@@ -2425,8 +2362,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
 - **A10 Flood** (test 11). Non-matching packets from many sources at a
   high rate while calls run: the calls keep their latency bound in
   simulated time, memory stays within the fixed table, and `DropCounts`
-  is emitted at most once per interval (producing at most one compact
-  catalogue summary per interval, 5.11, point 5). The latency bound: on a
+  is emitted at most once per interval. The latency bound: on a
   simulated link with no loss, each call completes with the same outcome
   as in the same seeded run without the flood, and no later than
   `rx.rto_initial` after its completion time in that run.
@@ -2654,7 +2590,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | **A30.4 — Merge into a queued report.** At 10 s, deliver one unmatched packet from each of 256 fillers, including `A`. Leave the 60 s report queued through 240 s. After the quiet tick at 120 s, deliver 101 unmatched packets each from `A` and new address `C` at 130 s. | At 60 s each filler has `unmatched=1`, `flooding=false`, and the aggregate is zero and unmarked. At 180 s the merge gives `A` `unmatched=101`, `over_rate=1`, `flooding=true`. Each of the other 255 rows still has `unmatched=1`, `flooding=false`. `C` folds into the aggregate, which has `unmatched=100`, `over_rate=1`, `flooding=true`. | At 120 s the quiet table entries free. The 180 s merge keeps the same 256 queued addresses, row positions and byte charge, and clears the transferred counts. The empty 240 s tick emits no event and performs no merge. Taking the queued report then returns both markers. |
   | **A30.5 — Deferral and quiet release.** At 10 s, deliver one unmatched packet from each of 256 fillers, including `A`. Take their report at 60 s. Fill the ordinary queue with other events as in A26(c), leaving it unable to take `DropCounts` through 180 s. Deliver 101 unmatched packets from `A` at 70 s and one from new address `C` at 130 s. Drain the queue after 180 s. Deliver one more from `A` at 190 s. | At 60 s each filler has `unmatched=1`, `flooding=false`, and the aggregate is zero. The 120 s and 180 s attempts each defer, totaling two `DropCounts` deferrals in `EventsDropped`. At 240 s, `A` has `unmatched=101`, `over_rate=1`, `flooding=true`. `C` has its own row with `unmatched=1`, `flooding=false`. The aggregate is zero and unmarked. | At 120 s all 255 quiet entries free while `A` retains its pending counts. `C` takes a freed slot. At 180 s `A` still holds its earlier mark despite receiving nothing in that interval. Transfer clears the counts once at 240 s. Repeat with an independent `IcmpHint` deferral as in A26(c). |
   | **A30.6 — First failed check.** Deliver 101 type-`0x0d` drops from `A`. Separately, repeat A28’s empty non-final DATA case with a registered null service and exhausted admission capacity. | Under the current rate policy the respective source rows carry `unused_type=101` and `empty_data=1`, each with `flooding=false`. Both aggregates are zero and unmarked. | The first applicable reason wins. The DATA refusal takes no admission, overload, pause, mismatch, liveness, credit or send action. A valid DATA positive control takes its specified admission or cap-only path. |
-  | **A30.7 — Merge and projection through normal inputs.** Deliver 101 unmatched packets from `A` at 10 s. Leave the 60 s report queued. Deliver 102 more from `A` at 70 s. Take the merged report at 120 s and apply the administrator detail projection, catalogue summary projection (`drop_summary_projection`) and ordinary-user projection. | The administrator detail projection shows row 1 with `unmatched=200`, `over_rate=3`, `flooding=true`, and a zero, unmarked aggregate, omitting `source`. The compact catalogue summary carries `drops=203`, `over_rate=3`, `agg_drops=0`, `sources=1`, `flood_sources=1`, `agg_flood=false`, `reasons=2`. The ordinary user receives no machine-wide record. | The second report merges into the first by address. The queue holds one `DropCounts` until dequeue. The second transfer clears the pending counts, and dequeue consumes the queued report. |
+  | **A30.7 — Merge and projection through normal inputs.** Deliver 101 unmatched packets from `A` at 10 s. Leave the 60 s report queued. Deliver 102 more from `A` at 70 s. Take the merged report at 120 s and apply the administrator and ordinary-user projections. | The administrator sees row 1 with `unmatched=200`, `over_rate=3`, `flooding=true`, and a zero, unmarked aggregate. The exported row omits `source`. The ordinary user receives no machine-wide record. | The second report merges into the first by address. The queue holds one `DropCounts` until dequeue. The second transfer clears the pending counts, and dequeue consumes the queued report. |
 
   **Arithmetic boundary for A30.7.** In a unit test of the §5.11 merge,
   supply two synthetic `DropCounts` values directly as operands. Each
@@ -2667,21 +2603,32 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   exercises the receive, timer, queue and projection paths using
   ordinary inputs. `[OWN]`
 
-- **`drop_summary_projection`** (for #90 and #94; administrator-only
-  detail retrieval for #70's future `control-endpoint.md`). Exercises
-  the two-surface projection of §5.11, point 5, reconciles every summary
-  total and flag with A30, and verifies redaction, access control and
-  callback-trust isolation. Run in the simulator over A30's scenarios and
-  synthetic boundary inputs. `[OWN]`
+  **The two projections** (`drop_summary_projection`). Project the
+  reports of these cases, each taken as report 1 (§5.11, point 5). The
+  projections are checked with the machine (issue #90), the catalogue
+  event with its entry (issue #94), and the retrieval with the control
+  endpoint (issue #70). `[OWN]`
 
-  | Case | Expected catalogue summary (one event, 7 fields) | Expected detail projection and invariants |
-  |---|---|---|
-  | **Full table (reconciles A30.3).** 256 distinct fillers × 1 `unmatched`, then 101 `unmatched` from untracked `C`. | `drops=357`, `over_rate=0`, `agg_drops=101`, `sources=256`, `flood_sources=0`, `agg_flood=false`, `reasons=1`. | Administrator detail projection has 256 rows numbered `1..=256` (`unmatched=1`, `flooding=false`, `source` omitted) and `aggregate` (`unmatched=101`, `over_rate=0`, `flooding=false`). Totals reconcile: `256 × 1 + 101 = 357 = drops`. Untracked traffic cannot set `agg_flood`. |
-  | **Merge (reconciles A30.4 and A30.7).** A30.4's 180 s merged report (`A`: `unmatched=101`, `over_rate=1`, `flooding=true`; 255 fillers × `unmatched=1`; `aggregate` from `C`: `unmatched=100`, `over_rate=1`, `flooding=true`), and separately A30.7's 120 s merged report (`A`: `unmatched=200`, `over_rate=3`, `flooding=true`; zero aggregate). | A30.4: `drops=458`, `over_rate=2`, `agg_drops=101`, `sources=256`, `flood_sources=1`, `agg_flood=true`, `reasons=2`. A30.7: `drops=203`, `over_rate=3`, `agg_drops=0`, `sources=1`, `flood_sources=1`, `agg_flood=false`, `reasons=2`. | Detail projection preserves queued row membership and report-local row numbers `1..=256` (and row `1` for A30.7), omitting `source`. Neither `A.flooding` nor `aggregate.flooding` adds to `drops` or `agg_drops` (458, not 460; 101, not 102). |
-  | **Saturation (reconciles A30.7 boundary and cross-row sums).** (a) A30.7's synthetic merge (`A` with `over_rate=u64::MAX`, `flooding=true`; zero aggregate). (b) Synthetic report with row 1 (`unmatched=u64::MAX − 5`, `over_rate=10`, `flooding=true`), row 2 (`unmatched=10`, `over_rate=u64::MAX − 5`, `flooding=true`) and `aggregate` (`unmatched=u64::MAX`, `over_rate=1`, `flooding=true`). | (a) `drops=u64::MAX`, `over_rate=u64::MAX`, `agg_drops=0`, `sources=1`, `flood_sources=1`, `agg_flood=false`, `reasons=1`. (b) `drops=u64::MAX`, `over_rate=u64::MAX`, `agg_drops=u64::MAX`, `sources=2`, `flood_sources=2`, `agg_flood=true`, `reasons=2`. | Saturating `u64` summation never wraps and never clears a flooding flag. Detail projection preserves exact per-row and aggregate counts and row numbers `1` and `2`, omitting `source`. |
-  | **Deferral (reconciles A30.5 and A26(c)).** A30.5's run with ordinary queue full across the 120 s and 180 s ticks and drained before 240 s. | At 60 s: one summary (`drops=256`, `over_rate=0`, `agg_drops=0`, `sources=256`, `flood_sources=0`, `agg_flood=false`, `reasons=1`). At 120 s and 180 s: **zero** `rx.drop_summary` events emitted. At 240 s: one summary (`drops=103`, `over_rate=1`, `agg_drops=0`, `sources=2`, `flood_sources=1`, `agg_flood=false`, `reasons=2`). | `EventsDropped` counts two `DropCounts` deferrals across 120 s and 180 s while pending counts and `A`'s mark stay intact. At 240 s the detail projection shows rows `1` and `2` (`source` omitted) and a zero unmarked aggregate. Across the run, `256 + 103 = 359` accounts for every drop without loss or double-counting. |
-  | **Authorised retrieval and redaction (for #70's future `control-endpoint.md`).** Query the daemon's latest `DropCounts` detail projection as an OS-attested administrator and as an OS-attested ordinary user; inspect `afs status`, `afs diagnose`, `afs support-bundle` and the encoded summary. | Summary carries only the 7 public scalar fields and no source address, port, hostname, cell name or connection identifier. | The administrator retrieves the full redacted projection in one control reply frame (within `ipc.frame.reply`), with report-local row numbers and aggregate and zero private `source` bytes. The ordinary user's direct detail request is refused as unauthorised, and the user projection of `afs status`, `afs diagnose`, `afs support-bundle` and user captures omits all `DropCounts` rows, aggregate and summary counters. |
-  | **Diagnostic delivery isolation.** Repeat with summary rate-limiting, a stalled log sink, `OverSizeLimit` on a lowered cap, and a failed or timed-out control-endpoint query alongside live calls and callback trust state. | Loss or suppression is recorded only in `LossCounters` or `EventsDropped`. | Live call outcomes, callback trust, suspect epochs, pause generation and `Overload` confirmation order match the undisturbed control run exactly. |
+  | Report | `drops` | `over_rate` | `sources` | `flood_sources` | `agg_drops` | `agg_flood` |
+  |---|---|---|---|---|---|---|
+  | A30.3 at 60 s, a full table | 357 | 0 | 256 | 0 | 101 | false |
+  | A30.4, the merged report | 458 | 2 | 256 | 1 | 101 | true |
+  | A30.5 at 240 s, after two deferrals | 103 | 1 | 2 | 1 | 0 | false |
+  | A30.7, the merged report | 203 | 3 | 1 | 1 | 0 | false |
+  | Synthetic: one row with `over_rate=u64::MAX`, an aggregate with `unmatched=1` | `u64::MAX` | `u64::MAX` | 1 | 1 | 1 | false |
+
+  In every row the detail's rows and aggregate give the same totals and
+  flags, its row numbers run from 1 to `sources`, and neither projection
+  holds a fixture address. In A30.5 the two deferred attempts give no
+  summary and no detail. For the retrieval: before the first report an
+  administrator gets "no report yet"; after a second report, that
+  report's detail and number; after quiet intervals, the same report with
+  a greater age. An ordinary user is refused in each state. With the
+  summary refused by the rate limit, and with the sink stalled, the
+  detail is still readable, the loss is counted, and transport and
+  callback state equal the control run's. Mutations: a marker added to
+  `drops`; the aggregate left out of `drops`; a row number from zero;
+  `source` kept in the detail; a sum that wraps.
 
 - **A31 Sequence comparison and ACK classification.** Use fresh fixtures
   per row unless an input sequence is specified. Packets fully match a
@@ -2803,14 +2750,11 @@ This specification's own choices:
 |---|---|---|---|
 | X1 | SPECIFICATION | "Rx protocol specification draft", Nickolai Zeldovich, updated by Jeffrey Altman, 24 July 2026, register of editions row E5 ([README](README.md)), AFS Assigned Numbers Registry. Cited by heading: "Introduction", "Rx Connections", "Packet Types", "Call Layer" (with its parts "Round-trip time computation", "Packet retransmission", "Keepalive and Timeout" and "Flow Control"), "Jumbograms", "RPC Layer", "Packet Formats and Protocol Constants". Its section "Historical Implementation Notes" was not read and is not cited; it is excluded by name (README, "Sources and provenance", rule 12). The "Debugging" section's references to another implementation's files and structures, and the "References" entries that point at an implementation's source, are not used. A lead only (rule 14). Claims it supports on its own are UNVERIFIED. The OBSERVED claims draw on 12.1. Also claim record rows `[DRV-084]`, `[DES-056]`, `[ADR-002]` and `[ADR-006]` ([claim record](../reviews/2026-11-20-adr-0004-claims.md)), re-read against this edition. | 3, 4, 5, 6, 10 |
 | X2 | SPECIFICATION | RFC 4291, "IP Version 6 Addressing Architecture", R. Hinden and S. Deering, February 2006, register of editions row E6 ([README](README.md)), <https://www.rfc-editor.org/rfc/rfc4291>: §2.5.5.2, "IPv4-Mapped IPv6 Address" | 5.4 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C3, C4, C5, C6, C19, C20, C24, C28, C30, C31, C32, C34, C37, C39, C43, C45, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O3, O5, O6, O8, O12, O14, O15, O16, O21, O23, O47 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N7, N31, N45 ([part 4](../adr/0004-architecture-4-negotiation.md)); A12, A14 | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C3, C4, C5, C6, C19, C20, C24, C28, C30, C31, C32, C34, C37, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O3, O5, O6, O12, O15, O16, O23, O47 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N7, N31, N45 ([part 4](../adr/0004-architecture-4-negotiation.md)); A12, A14 | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), accepted 2026-11-21: decisions 1 and 2, "Specification items for the Rx specification" and its tests 1 to 14 | 1, 3, 5.6, 5.9, 5.10, 8, 9, 10, 11 |
 | D3 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy" and "Test tools and test data" | 10, 12 |
 | D4 | DECISION | [Coding standards](../coding-standards.md), rules 1 to 3, 7, 8, 15 and 20 | 5.2, 5.4, 6, 7, 10 |
 | D5 | DECISION | [xdr.md](xdr.md): the codec the RPC layer runs over Rx's delivered bytes | 2 |
-| D6 | DECISION | [events.md](events.md): catalogue field cap, redaction, rate limiting, sink encodings and `drop_summary_fit` (5.1, 5.2, 5.6, 5.8 to 5.10, 10.5) | 5.11, 8, 9, 13 |
-| D7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md): decision 1, point 7, and sheet 5 (`SYSLOG_FALLBACK_MAX`, `JOURNALD_MAX_DATAGRAM`, `OSLOG_MAX_TEXT`) | 5.11, 8, 13 |
-| D8 | DECISION | [local-ipc.md](local-ipc.md): control endpoint framing, OS peer attestation and `ipc.frame.reply` (5.2, point 2) | 5.11, 10.5, 13 |
 | SA1–SA28 | OBSERVED | Stage A black-box campaign, 2026-12-08. Venue, run and record locators in 12.1. | 3, 5, 9, 10, 13 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7, 8, 9, 10 |
 
@@ -3252,39 +3196,12 @@ offsets are decimal, zero-based from the start of the UDP payload.
   count, timeout recovery, trailer value actually used and effective
   size and window. The crate's transmit-window and retransmission work
   waits on this question. This revision can proceed.
-- **Q27. Catalogue sink mapping and detail retrieval.** Settled in
-  design by §5.11, point 5: the full in-process `DropCounts` report (up
-  to 70 403 bytes across 256 source rows and an aggregate) is not
-  published as a catalogue event. Instead, the daemon emits one compact
-  7-field public summary event (`rx.drop_summary`) per delivered report
-  to the event catalogue, and serves the full redacted projection
-  (report-local row numbers and aggregate, omitting `source`) only to
-  OS-attested administrators through the control endpoint (#70's future
-  `control-endpoint.md`, `afs status`, `afs diagnose`,
-  `afs support-bundle`), while ordinary users see none of it (O12, O16).
-  Remaining publication gates:
-  - **#94 (`ironafs-events`):** assign the catalogue id for
-    `rx.drop_summary`, record its O1 mapping decision across every OS
-    sink (journald, RFC 5424 syslog fallback, macOS unified logging with
-    public and private texts budgeted separately against
-    `OSLOG_MAX_TEXT`, and Windows Event Log) before publication, and
-    execute `drop_summary_fit` ([events.md](events.md), 10.5, point 4).
-  - **#90 (`ironafs-rx`) and #94:** execute `drop_summary_projection`
-    (10.5) against A30's cases.
-  - **#70 (`control-endpoint.md`):** define the administrator-only
-    retrieval operation, its peer-credential authorisation rule and its
-    XDR bounds for the full redacted projection.
-  - **Multi-event alternative bar:** any future proposal to replace the
-    compact summary and authorised detail channel with multiple
-    catalogue events per interval must supply equivalent bounded
-    evidence before publication: an exact upper bound on events per
-    `rx.drop_report_interval`, worst-case framed fit of every event
-    against 480 octets (syslog), 16 KiB (journald) and 1 024 bytes
-    NUL-included per macOS text separately (`OSLOG_MAX_TEXT`), at most
-    8 scalar fields per event, subsystem rate-limiter budget proof
-    ([events.md](events.md), 5.6) with no silent suppression, preserved
-    redaction, report-local row numbers, aggregate and administrator
-    visibility, and a recorded O1 mapping decision.
+- **Q27. Catalogue sink mapping.** The catalogue carries a summary, and
+  administrators read the detail (5.11, point 5). Still open, before the
+  entry `rx.drop_summary` is published: the mapping decision and the
+  sinks not yet specified ([events.md](events.md), 5.1, point 11, and
+  section 13, point 5). Issue #94. The operation's number, wire form and
+  reply cap are the control endpoint's. Issue #70.
 
 ## 14. Review
 

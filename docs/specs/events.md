@@ -125,12 +125,10 @@ ADR 0005, point 1.7 (**Working**), the part that falls to the encoder:
 > - a diagnostic event with its own catalogue id (O2, point 1), "event
 >   dropped: over the size limit", carrying the dropped event's id [...]
 
-and the three caps it names: `SYSLOG_FALLBACK_MAX` = 480 octets,
-`JOURNALD_MAX_DATAGRAM` = 16 KiB, and `OSLOG_MAX_TEXT` = 1,024 bytes
-for each of the macOS shim's two texts (public and private, NUL
-included; ADR 0004, O8, point 2; UNVERIFIED against unified logging's
-own truncation of dynamic strings until ADR 0005, point 1.7's macOS
-read-back qualification passes).
+and the two caps it names for these encoders, `SYSLOG_FALLBACK_MAX` = 480
+octets and `JOURNALD_MAX_DATAGRAM` = 16 KiB. Its third,
+`OSLOG_MAX_TEXT` = 1,024 bytes for each of the macOS shim's two texts,
+NUL included, binds the macOS format when it is specified (13, point 5).
 
 Section 9 shows where each is kept and which test fails if it is broken.
 
@@ -152,11 +150,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
      generator exists (issue #94, part (a)). The generator then writes
      that file and checks it in (coding standards rule 20);
    - the sinks' transport (the datagram writes, the journal socket's
-     absence, stalls, and the macOS shim transport in ADR 0005, sheet
-     5): `ironafs-os` (ADR 0005, point 1.7; issue #94, part (d)). Per-text
-     budgeting against `OSLOG_MAX_TEXT` (1,024 bytes each, NUL included)
-     still governs catalogue entries before publication (5.1, point 11;
-     10.5, point 4);
+     absence, stalls): `ironafs-os` (ADR 0005, point 1.7; issue #94,
+     part (d));
    - the audit stream's events beyond the gap event, the checkpoint and
      intents, and splitting a gap event whose ranges do not fit (ADR
      0005, point 1.7): the audit specification (issue #94 names the
@@ -316,36 +311,29 @@ Section 9 shows where each is kept and which test fails if it is broken.
     `possible-loss`, (`first`, `last`), set only by the daemon.
     `[ADR 0004 O9.1, O9.4, O10.9: Firm, Working]`,
     `[ADR 0005 1.7: Working]`, `[OWN]` for the mechanism.
-11. **Bounded summaries for large in-process reports.** A component
-    report whose in-process representation exceeds the 8-field scalar
-    cap (point 1; 5.2, point 1) or log sink message caps is not
-    published whole as a catalogue event; an in-process queue memory
-    limit is not a log message limit. For Rx drop reports
-    ([rx.md](rx.md), 5.11, point 5), whose in-process fields can occupy
-    70,403 bytes across 256 source rows and an aggregate (33 fields in
-    the aggregate alone), the catalogue carries one compact summary
-    entry per delivered report (`rx.drop_summary`, 7 required
-    `DataClass::Public` scalar fields: `drops`, `over_rate`,
-    `agg_drops`, `sources`, `flood_sources`, `agg_flood`, `reasons`;
-    stream `diagnostic`, severity `notice`, audience `admin`, subsystem
-    `rx`, producer daemon only; template `rx drops: {drops} ({over_rate}
-    over-rate, {sources} sources, {flood_sources} flooding)`), while the
-    full redacted projection stays on an authorised administrator detail
-    channel (ADR 0004, O12, O16; #70's future `control-endpoint.md`).
-    No catalogue id is assigned or frozen until #94 adds the entry and
-    records the O1 mapping decision across every OS sink (journald, RFC
-    5424 syslog fallback, macOS unified logging with public and private
-    texts budgeted separately against `OSLOG_MAX_TEXT`, and Windows
-    Event Log) and passes `drop_summary_fit` (10.5, point 4). Any
-    multi-event catalogue alternative to a compact summary requires
-    equivalent bounded evidence before publication: an exact upper bound
-    on events per interval, worst-case framed fit of every event against
-    480 octets (syslog), 16 KiB (journald) and 1,024 bytes NUL-included
-    per macOS text separately (`OSLOG_MAX_TEXT`), at most 8 scalar
-    fields per event, a subsystem rate-limiter budget proof under 5.6
-    showing no silent suppression, and a recorded O1 mapping decision.
-    `[ADR 0004 O1, O8, O12: Working]` `[ADR 0004 O5, O16: Firm]`
-    `[ADR 0005 1.7: Working]` `[OWN]`
+11. **A report larger than an event.** Rx's drop report has up to 256
+    source rows and an aggregate of 32 counts and a flag; an event has at
+    most 8 fields (point 1). The catalogue carries a summary of each
+    report, and the whole report without its addresses is read by
+    administrators through the control endpoint ([rx.md](rx.md), 5.11,
+    point 5). `[ADR 0004 O1.2: Working]`, `[OWN]` for the split.
+    The summary's entry, which issue #94 adds and gives its id:
+
+    - `rx.drop_summary`: stream diagnostic, version 1, severity notice,
+      audience admin, subsystem `rx`, producer the daemon;
+    - fields, all required and of class public: `report`, `drops`,
+      `over_rate` (unsigned), `sources`, `flood_sources` (unsigned at
+      most 256), `agg_drops` (unsigned), `agg_flood` (boolean);
+    - template `Rx drop report {report}: {drops} drops`.
+
+    No entry for it is published before the mapping of its seven values
+    to every sink of O8 is recorded here as the decision O1 asks for, and
+    `drop_summary_fit` (10.5, point 4) passes. The encoders of 5.8 and
+    5.9 already carry both kinds. An alternative that sends one report
+    as several events needs the same evidence first: a bound on events
+    per interval that the `rx` bucket (5.6) admits without suppression,
+    each event within 8 fields and every sink's cap, and the same
+    redaction, row numbers and aggregate.
 
 ### 5.2 Field values and secret types
 
@@ -673,9 +661,13 @@ Section 9 shows where each is kept and which test fails if it is broken.
    octets whole) is cut to 344, its derived value left out. At 275
    octets with the usual syslog header, the direct `server.unreachable`
    (282) and `server.reachable` (278) are refused. At journald's least
-   qualified cap no catalogue event is refused, but that `volume.offline`
-   (450 bytes whole) is cut. `[ADR 0005 1.7: Working]`, `[OWN]` for the
-   mechanism.
+   qualified cap no entry of 5.1, point 8, is refused, but that
+   `volume.offline` (450 bytes whole) is cut. The largest
+   `rx.drop_summary` (5.1, point 11) will be refused there, since all its
+   fields are required (10.5, point 4). The change that adds that entry
+   gives the cap property of `it::journald` the replacement branch
+   `it::syslog` has, in place of its no-refusal assertion.
+   `[ADR 0005 1.7: Working]`, `[OWN]` for the mechanism.
 
 ## 6. Arithmetic
 
@@ -806,8 +798,8 @@ encoding parses as 5.8, point 1, describes; every name meets 5.8, point
 truncated output is marked; which fields are written follows from the
 fields the generator set, the data classes and the policy, not from
 another encoding; a cap is refused only when it is below the qualifying
-size; a journald encoding of a qualified cap is never refused; and a
-syslog event's refusal has a replacement, delivered as the event was,
+size; a journald encoding of a qualified cap is never refused (until
+`rx.drop_summary` is added: 5.10, point 6); and a syslog event's refusal has a replacement, delivered as the event was,
 that the same encoder accepts. The generator follows 5.1, points 4 and 10.
 
 ### 10.3 Reject corpus
@@ -846,66 +838,20 @@ property tests over arbitrary bytes cover it.
    and fails unless exactly the reachable ones occur: an audit event
    meets no bucket, and a diagnostic event meets each bucket state,
    after each kind of time step.
-4. **`drop_summary_fit` (for #94).** Checks that the compact Rx drop
-   summary `rx.drop_summary` (5.1, point 11; [rx.md](rx.md), 5.11,
-   point 5) stays within the 8-field scalar limit and fits every log
-   sink cap at its worst-case values: `drops = u64::MAX`,
-   `over_rate = u64::MAX`, `agg_drops = u64::MAX`, `sources = 256`,
-   `flood_sources = 256`, `agg_flood = false` (5 bytes, longer than
-   `true`), `reasons = 32`, maximum 16-bit event id `65535`, direct
-   delivery (`direct=1`), `v = 1` (and separately `v = 255`). The
-   rendered message (`rx drops: 18446744073709551615 (18446744073709551615
-   over-rate, 256 sources, 256 flooding)`) is 90 bytes, printable ASCII
-   with no escaping expansion.
-   - **Field limit and redaction:** 7 required `DataClass::Public`
-     scalar fields (`<= 8`, `MAX_FIELDS`), zero `ServerText`,
-     `Identifier` or `Reference` fields, and no source address, port,
-     hostname, cell name or connection identifier in the definition or
-     any encoded output. `flooding` flags never contribute to `drops` or
-     `agg_drops`.
-   - **RFC 5424 syslog (`SYSLOG_FALLBACK_MAX` = 480 octets):** with the
-     largest header section 5.9 allows (64-byte host name, 48-byte
-     application name, 10-digit process id, `ironafs.diag.65535`,
-     `<29>`: 154 octets), fixed pairs (`event=rx.drop_summary v=1
-     subsystem=rx audience=admin direct=1`: 62 octets; 64 at `v = 255`),
-     the 7 field pairs (`29 + 33 + 33 + 14 + 20 + 18 + 13` = 160
-     octets), and `msg="..."` (`6 + 90 + 1` = 97 octets), the worst-case
-     framed length is **473 octets** (**475** at `v = 255`; **464**
-     ordinary; **370** direct and **361** ordinary with the usual origin
-     `client1`, `ironafsd`, `4242`), within **480 octets** whole and
-     untruncated.
-   - **journald native protocol (`JOURNALD_MAX_DATAGRAM` = 16,384 bytes
-     = 16 KiB):** with a 48-byte `SYSLOG_IDENTIFIER`, max 16-bit id
-     `65535`, `v = 1` and `IRONAFS_DIRECT=1`, standard fields take
-     `99 + 44 + 11 + 67 + 20 + 24 + 35 + 26 + 21 + 23 + 17` = 387 bytes
-     (347 with `ironafsd`) and the 7 `IRONAFS_F_*` fields take
-     `37 + 41 + 41 + 22 + 28 + 26 + 21` = 216 bytes, for a worst-case
-     framed length of **603 bytes** (**605** at `v = 255`; **563**
-     direct and **546** ordinary with `ironafsd`), within **16,384
-     bytes** whole and untruncated. On a sink configured with a lowered
-     qualified cap below the summary's length (5.10, point 6), the
-     encoder returns `EncodeError::OverSizeLimit` and `events.over_size`
-     fits the same cap; when #94 adds `rx.drop_summary` to
-     `catalogue::ALL`, `it::journald`'s cap property checks that
-     replacement branch rather than assuming every catalogue entry fits
-     journald's 434-byte least qualified cap.
-   - **macOS unified logging (`OSLOG_MAX_TEXT` = 1,024 bytes per text,
-     NUL included; ADR 0004, O8, point 2; ADR 0005, point 1.7 and sheet
-     5):** budget each of the shim's two texts **separately** against
-     1,024 bytes (at most 1,023 content bytes plus 1 NUL byte each;
-     never pooled). The **public text** (cleared metadata, 7 public
-     fields and message, matching the RFC 5424 `MSG` payload) is at most
-     **319 content bytes + 1 NUL = 320 bytes** (**322** at `v = 255`),
-     within **1,024 bytes**. The **private text** carries no non-public
-     fields and is **0 content bytes + 1 NUL = 1 byte**, within
-     **1,024 bytes**. Any future version adding a non-public field
-     budgets its private text separately against 1,024 bytes. Actual
-     unified-logging delivery remains gated by ADR 0005, point 1.7's
-     macOS read-back test.
-   - **Publication and multi-event gates:** assert that the O1 mapping
-     decision across all OS sinks is recorded before publication, and
-     that any multi-event alternative supplies equivalent bounded
-     evidence (5.1, point 11; [rx.md](rx.md), Q27).
+4. `drop_summary_fit`, added with the entry `rx.drop_summary` (5.1, point
+   11; issue #94). It has at most 8 fields. At the longest value of every
+   field (`false` for `agg_flood`), id 65,535, as a direct write, it
+   encodes whole, neither cut nor refused, in each encoder at its own
+   cap. Counted by hand from 5.8 and 5.9, and asserted exactly:
+   - syslog, with the largest header: 463 octets, within 480 (a 154-octet
+     header, 239 octets of pairs with ` direct=1`, and the 63-octet
+     message plus 7 for ` msg="` and its closing quote);
+   - journald, with a 48-byte application name: 593 bytes, within 16,384,
+     and 553 with `ironafsd`.
+
+   For macOS, the public and the private text are each checked against
+   `OSLOG_MAX_TEXT`, NUL included, and never as one sum, once their
+   format is specified (13, point 5). No field is private, so the private text carries no field.
 
 ### 10.6 Gaps
 
@@ -949,8 +895,8 @@ property tests over arbitrary bytes cover it.
 | J1 | DOCUMENTATION | systemd project, "Native Journal Protocol", register row E75, <https://systemd.io/JOURNAL_NATIVE_PROTOCOL/>, read 2026-11-21 (claim record `[DES-043]`) | 5.8 |
 | J2 | DOCUMENTATION | systemd project, systemd.journal-fields(7), register row E76, <https://www.freedesktop.org/software/systemd/man/latest/systemd.journal-fields.html>, read 2026-11-21 (claim record `[ADR-037]`) | 5.1, 5.8 |
 | R1 | SPECIFICATION | RFC 5424, "The Syslog Protocol", R. Gerhards, March 2009, register row E77, <https://www.rfc-editor.org/rfc/rfc5424.txt>, sections 6, 6.1, 6.2.1, 6.4 | 5.1, 5.9 |
-| D1 | DECISION | ADR 0004, parts 1 and 3 (C4, O1 to O12, O16); ADR 0005, point 1.7 and sheet 5 (`darwin-oslog`) | throughout |
-| D2 | DECISION | [rx.md](rx.md), 5.11, 8 and Q27 (`DropCounts` compact summary and authorised detail channel) | 5.1, 10.5, 13 |
+| D1 | DECISION | ADR 0004, parts 1 and 3 (C4, O1 to O11); ADR 0005, point 1.7 | throughout |
+| D2 | DECISION | [rx.md](rx.md), 5.11, point 5: the summary and the detail of a drop report | 5.1, 5.10, 10.5 |
 | O1 | OWN | Choices marked `[OWN]`, each with its reason | throughout |
 
 J1, J2 and R1 are rows E75, E76 and E77 of the register of editions
@@ -984,13 +930,13 @@ transport (2, point 2).
    volume location and file-service specification's error handling)
    and which of them an operator acts on. Until then the derived value
    of 5.3 stands. Issue #94.
-5. Assigning the catalogue id and recording the O1 mapping decision for
-   `rx.drop_summary` (5.1, point 11; [rx.md](rx.md), Q27), executing
-   `drop_summary_fit` (10.5, point 4) and `drop_summary_projection`
-   ([rx.md](rx.md), 10.5) when `rx.drop_summary` is added to
-   `crates/ironafs-events/src/catalogue/entries.rs`, and qualifying
-   `OSLOG_MAX_TEXT` on supported macOS releases under ADR 0005, point
-   1.7, before publication. Issue #94.
+5. The sinks this page does not encode for yet, macOS unified logging and
+   the Windows Event Log (O8, points 2 and 3): how each carries an
+   event's fields. `rx.drop_summary` needs the answer before it is
+   published (5.1, point 11), with its macOS texts measured in that
+   format. Whether unified logging itself keeps a text of
+   `OSLOG_MAX_TEXT` whole is UNVERIFIED: the read-back test of ADR 0005,
+   point 1.7, measures it. Issue #94.
 
 ## 14. Review
 
