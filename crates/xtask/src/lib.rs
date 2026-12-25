@@ -39,10 +39,10 @@ use std::process::ExitStatus;
 mod tests;
 
 /// The subprocess builder for repository automation: xtask runs cargo,
-/// git, rustup and the checks' tools. Coding standards rule 7 bans
-/// `std::process::Command` everywhere, since a subprocess can read the
-/// host's clock or randomness; xtask is never shipped, so it is exempt by
-/// this one alias, and every other ban still applies to it.
+/// git, rustup, and the checks' and the cell's tools. Coding standards rule
+/// 7 bans `std::process::Command` everywhere, since a subprocess can read
+/// the host's clock or randomness; xtask is never shipped, so it is exempt
+/// by this one alias, and every other ban still applies to it.
 #[expect(
     clippy::disallowed_types,
     reason = "rule 7: xtask is repository automation, never shipped; it runs tools as \

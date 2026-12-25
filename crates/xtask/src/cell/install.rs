@@ -32,10 +32,11 @@ use super::index::Index;
 use super::machine::BootId;
 use super::owned::Owned;
 use super::runtime::{Run, Step, checked_output, run_bytes, run_step};
+use super::services::within;
 use super::{Failure, is_plain};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// One way the downloads, the builder or the image differ from the pins, or
 /// the image from its base.
@@ -373,10 +374,7 @@ fn list_packages(
 ) -> Result<Vec<Row>, Failure> {
     let query = Step {
         limit: LISTING_LIMIT,
-        ..Step::new(
-            step,
-            ["exec", container, "dpkg-query", "-W", "-f", QUERY_FORMAT],
-        )
+        ..within(step, container, ["dpkg-query", "-W", "-f", QUERY_FORMAT])
     };
     parse_dpkg_query(step, &checked_output(run, &query)?)
 }
@@ -637,7 +635,7 @@ pub(crate) fn install(
     host: BootId,
     owned: &mut Owned,
 ) -> Result<String, Failure> {
-    let pins: Vec<&PackagePin> = def.packages.iter().filter(|pin| pin.arch == arch).collect();
+    let pins: Vec<&PackagePin> = def.packages_for(arch).collect();
     let (container, index) = prepare_owned(run, def, arch, host, owned)?;
     let expected = sizes(&pins, &index).map_err(Failure::Install)?;
     let base = list_packages(run, "list base packages", &container)?;

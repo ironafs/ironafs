@@ -7,7 +7,7 @@ Status: reviewed (2026-12-22). Raised in issue #269.
 
 Kind: behaviour. Class: S: it sets what the test cell may be trusted for.
 Implements ADR 0004, L40, point 1 (Working); section 12 quotes it. Read
-against `main` at `a38c34ae`. The command does not exist yet.
+against `main` at `a38c34ae`. The command is `cargo xtask cell smoke`.
 
 The sections follow the reviewed design, not the order of the
 [template](template.md): the design was written and reviewed as one
@@ -44,7 +44,7 @@ under #353, on the same rules.
 | The test result | A wrong package version; a server that is not ready or answers wrongly; our own mistakes | Pinned hashes, the check of the finished image, a fixed start order, answers that only this run can give (§5) |
 | A developer's computer: files, credentials, home network | A bad package running as root; our clean-up removing the wrong thing | The command refuses to run there (§3); it removes only what it can prove it made (§6) |
 | The hosted runner and its read-only token | The same bad package | The runner is destroyed after the job. The token can only read a public repository. The job has no secret |
-| Later jobs | Anything left behind | The command caches, uploads and reuses nothing, and no workflow restores a cache. A bad package could still write to the hosted cache service (§11) |
+| Later jobs | Anything left behind | The command caches and uploads nothing, and reuses only a base image that the engine already holds; no workflow restores a cache. A bad package could still write to the hosted cache service (§11) |
 
 Someone who can already run code on the machine, or who controls its
 container engine, is outside this design. The host, the engine, the running
@@ -134,8 +134,9 @@ configuration, and only now calls the engine:
    directory; the base image is not part of that clean-up, but `cell pin`
    still removes one that it pulled itself (#333). `cell pin` keeps its run
    directory if an object could not be removed; it then tries to delete the
-   keys in it, and to rewrite its record to name only what is left. Apart
-   from that, a step of the clean-up that fails stops none of the others. Each
+   keys in it, and to rewrite its record to name only what is left.
+   `cell smoke` tries to delete its run directory in every case. Apart from
+   that, a step of the clean-up that fails stops none of the others. Each
    failure is reported beside the refusal. `[OWN; local engine T1: OBSERVED; a container
    on a second machine Q5, T6: OBSERVED]`
 
@@ -164,10 +165,9 @@ owner.
    check 7. `[ADR 0004 L40, point 1: Working, for the pin; OWN]`
 3. Run the existing installer: the dated snapshot's release must match its
    pinned hash; every package must match its size in the signed index and
-   its pinned SHA-256; exactly those checked files are installed. The
-   installer no longer commits an image itself, as it does today from the
-   running builder, under a name. `[ADR 0004 L40, point 1: Working, for the
-   pins; OWN]`
+   its pinned SHA-256; exactly those checked files are installed. This step
+   makes no image: steps 4 and 5 do. `[ADR 0004 L40, point 1: Working, for
+   the pins; OWN]`
 4. Stop the builder. Check that the engine reports it stopped:
    `exited false 0` (step 41). Commit it, untagged, with the run id as a
    label. `[OWN; the state shown, T1: OBSERVED]`
@@ -194,8 +194,9 @@ owner.
    OBSERVED]`
 9. Remove what the run created (§6). Exit with success only if every check
    and every removal succeeded. **After any failure** past the first created
-   object, the command prints the diagnostics of §7 and removes every object
-   made so far. If that fails too, both failures are reported. `[OWN]`
+   object and before the clean-up, the command prints the diagnostics of §7
+   and removes every object made so far. If that fails too, both failures
+   are reported. `[OWN]`
 
 **Why the order matters.** A fileserver registers its address as it starts.
 When both containers' servers started together, that call failed and
@@ -238,8 +239,8 @@ the last answer took about 8 (steps 71 to 93).
 | Before install | Release hash, index signature, package sizes and hashes | Stop; nothing is installed |
 | Before commit | The builder is stopped (step 41) | Stop; no image |
 | After commit, before any service | In the committed image: each pinned package has exactly one row, with its pinned version and architecture and the status `install ok installed`; the base image's other packages are unchanged; nothing else is installed (steps 37 and 47: 78 packages, then 127) | Stop; no service starts |
-| Databases ready | `ptserver` and `vlserver` each answer with a non-empty `AFS version:` line, which is recorded; both coordinators are the sync site with recovery state 1f (steps 74 to 79) | Fail at the deadline; no file server starts |
-| File servers ready | `fileserver` and `volserver` answer the same way (steps 86 and 87); **the set of addresses in `vos listaddrs` is exactly this fileserver's** (step 89). An empty answer is asked again until the deadline | Fail at the deadline |
+| Databases ready | `ptserver` and `vlserver` each answer with a non-empty `AFS version:` line, which is recorded; both coordinators are the sync site with recovery state 1f (steps 74 to 79) | A question that ends without exit status 0 is asked again until the deadline, and so is a coordinator's answer that does not show this, if it is text with nothing on the error output. Anything else that goes wrong: fail at once. No file server starts |
+| File servers ready | `fileserver` and `volserver` answer the same way (steps 86 and 87); **`vos listaddrs` prints one line, this fileserver's address; blanks after it are ignored** (step 89) | A question that ends without exit status 0, or a `vos listaddrs` that exits with 0 and prints nothing at all, is asked again until the deadline. Anything else that goes wrong: fail at once |
 | Right answers | The client creates a volume whose name was drawn at random for this run, on this fileserver. The database then lists that name, and its site line names this fileserver, by the container's own name or its address; the rest of that answer is not compared. The fileserver lists the volume too (steps 90 to 92). A second random name, never created, must be reported as absent: `VLDB: no such entry` and exit 255 (step 93) | Fail: a server answered wrongly |
 | End | The engine no longer knows any recorded id | Fail, and list what remains |
 
@@ -268,28 +269,35 @@ answer, proves the version.
   is no such object. `[OWN; that answer, Q7, T7: OBSERVED]`
 - The base image is never removed. It is pinned by digest, so a copy left
   behind is the same bytes. If the process is killed, its objects stay.
-  There is no recovery command: destroy the machine.
+  Seen once: after a SIGKILL that followed the fileserver's registration,
+  the containers, the network and the image were still there
+  `[T8: OBSERVED]`. There is no recovery command: destroy the machine.
 
 ## 7. What each run records
 
-Each entry is printed to the job log **as it completes**, so a run that is
-cut short still shows how far it came. First come the date, source revision,
+Each entry is printed to the job log **as it completes**, so a run that is cut
+short still shows how far it came. First come the date, source revision,
 SHA-256 of the pin file, base image digest, snapshot date, operating system,
-kernel, architecture and engine version. Then come every installed package
-with version, architecture and SHA-256, and the image id. Then comes each
-question, its captured output, exit status and time, and the result of each
-removal.
+kernel, architecture and engine version. Then comes each pinned package,
+checked in the committed image, with version, architecture and SHA-256, and the
+image id. Then comes each question, its captured output, exit status and time,
+and the result of each removal. In text from the engine or a container, control
+characters and what a hosted runner would take for a command to itself are
+printed escaped, and at most the first 4096 bytes of a line are printed, cut
+between characters, which the line then says.
 
 **On a failure found before the clean-up starts**, and before anything is
-removed: each container's state and exit code, and the servers' logs. A
-removal that fails is only reported (§4, step 9): other containers may be
-gone by then. The first run's cause was visible only in
-such a log (first run, step 102). The logs of a container that has already
-stopped may be out of reach; its state and exit code then remain. The
-addresses shown belong to the run's own containers. The cell has no key, so
-none can be printed; servers with keys (#353) need their own rule first. A
-run used as evidence for a protocol fact has this record copied into the
-repository with the finding, because job logs expire.
+removed: each container's state and exit code, and at most the last 16 KiB
+of each of the servers' logs, under a line that says so. A removal that fails
+is only reported (§4, step 9): other containers may be gone by then. The
+first run's cause was visible only in such a log (first run, step 102). The
+logs of a container that has already stopped may be out of reach; its state
+and exit code then remain. The
+addresses shown belong to the run's own containers, but the printed answers
+and logs may hold others (R29). The cell has no key, so none can be printed;
+servers with keys (#353) need their own rule first. A run used as evidence for
+a protocol fact has this record copied into the repository with the finding,
+because job logs expire.
 
 **In a scheduled job** none of this is printed or copied. There
 [testing.md](testing.md) §5.5, point 2, decides what may leave the runner.
@@ -311,11 +319,11 @@ repository with the finding, because job logs expire.
   Ubuntu 26.04; hosted runners; another Docker version or package; the cell
   on Podman; a connection to a remote engine; the deadlines on engine calls;
   a real client, IronAFS's or any other; reading or writing file contents;
-  the refusals of §3 by `cell pin` on a real machine (T7 has one run of it,
-  which passed); and servers on a machine that has a default route, because
-  the measurement removed it first. Runs of the command itself are recorded
-  with the change that adds it. A venue on which it has not passed is
-  MISSING.
+  the refusals and failures of §10 on a real machine, except R1 and R14 by
+  `cell smoke` (T8); and servers on a machine that has a default route,
+  because each measurement removed it first. The command has passed on one
+  venue, Ubuntu 24.04 x86_64 with Ubuntu's Docker 29.1.3 (T8). A venue on
+  which it has not passed is MISSING.
 
 **Changing the pins.** The pull request shows the old and new snapshot date,
 release hash and image digests; the generated list and how it was
@@ -337,10 +345,9 @@ signed, is refused until its hash is reviewed.
 
 Each id is one refusal or failure that a test claims (testing.md §5.2.8,
 N1), by a line in `crates/xtask/tests/refusal-cases.txt`. R1 to R14 hold for
-`cell smoke` and for `cell pin`. Today `cell pin` alone claims them, since
-there is no `cell smoke` command yet; every other case is claimed with that
-command. For R1 to R11, and for the refused run of R14, their tests show that
-the engine was never called.
+`cell smoke` and for `cell pin`. For R1 to R11, and for the refused run of
+R14, their tests show that the engine was never called. On a real machine,
+`cell smoke` has shown R1, R14 and P1 (T8).
 
 | Id | Case | Required result |
 |---|---|---|
@@ -434,6 +441,7 @@ documented freshness bound changes." Also when any trigger of §11 fires.
 | T5 | OWN | The choices: the machine check, the order of the checks, ownership, the record, the limits. The platform facts they rest on are T1, T2 or Q1 to Q7 | §2 to §11 |
 | T6 | OBSERVED (EXECUTED) | Machine facts, 2026-12-23, one run: Ubuntu 24.04 x86_64, Docker 29.1.3 and Podman 4.9.3 from Ubuntu's own packages, on two virtual machines. [Entries](../reviews/evidence/269/cell-machine-facts.txt), [what was run](../reviews/evidence/269/README.md#machine-facts-of-the-test-cell) | §3, §13 |
 | T7 | OBSERVED (EXECUTED) | Machine facts and one run of `cell pin`, later on 2026-12-23, program at commit `c56ab950`, on two more machines of the same kind. [Entries](../reviews/evidence/269/cell-machine-facts-2.txt), [what was run](../reviews/evidence/269/README.md#second-measurement) | §3, §6, §8, §13 |
+| T8 | OBSERVED (EXECUTED) | `cell smoke` in four situations, five starts of the program, 2026-12-23, commit `c56ab950`, on the first machine of T7: no mark, clean, two at once (two starts), killed. [Entries](../reviews/evidence/269/cell-smoke.txt), [what was run](../reviews/evidence/269/README.md#runs-of-cell-smoke) | §6, §8, §10 |
 
 No other implementation's source was read for this.
 

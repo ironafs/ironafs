@@ -7,6 +7,14 @@ use std::ffi::OsString;
 
 use super::{CellCommand, Task, TrailerMode, UsageError, parse};
 
+/// Requires each case's arguments to be read as it says.
+#[track_caller]
+fn parses<const N: usize>(cases: [(&[&str], Result<Task, UsageError>); N]) {
+    for (args, expected) in cases {
+        assert_eq!(parse(args.iter().map(OsString::from)), expected, "{args:?}");
+    }
+}
+
 #[test]
 fn parse_rejects_unknown_command() {
     assert_eq!(
@@ -334,6 +342,17 @@ fn parse_cell_pin() {
 }
 
 #[test]
+fn parse_cell_smoke_takes_no_option() {
+    parses([
+        (&["cell", "smoke"], Ok(Task::Cell(CellCommand::Smoke))),
+        (
+            &["cell", "smoke", "--keep"],
+            Err(UsageError::UnexpectedArgument("--keep".into())),
+        ),
+    ]);
+}
+
+#[test]
 fn parse_cell_unknown_subcommand_reports_usage() {
     for (args, error) in [
         (&["cell"][..], UsageError::MissingCellSubcommand),
@@ -355,7 +374,7 @@ fn usage_names_the_cell_command() {
     let usage = UsageError::MissingCellSubcommand.to_string();
 
     assert_eq!(usage.lines().next(), Some("missing cell subcommand"));
-    assert!(usage.ends_with(" | cell pin"));
+    assert!(usage.ends_with(" | cell pin | cell smoke"));
 }
 
 #[test]
@@ -399,30 +418,28 @@ fn parse_workflow_lint_requires_both_tools_and_only_allows_self_test() {
 fn parse_routes_workflow_modes_and_rejects_mixed_options() {
     use crate::workflows::Mode;
 
-    for (arguments, expected) in [
+    parses([
         (
-            &["check-workflows"][..],
+            &["check-workflows"],
             Ok(Task::CheckWorkflows(Mode::Inspect)),
         ),
         (
-            &["check-workflows", "--self-test"][..],
+            &["check-workflows", "--self-test"],
             Ok(Task::CheckWorkflows(Mode::SelfTest)),
         ),
         (
-            &["check-workflows", "--manifest", "input.json"][..],
+            &["check-workflows", "--manifest", "input.json"],
             Ok(Task::CheckWorkflows(Mode::Admit("input.json".into()))),
         ),
         (
-            &["check-workflows", "--manifest"][..],
+            &["check-workflows", "--manifest"],
             Err(UsageError::MissingWorkflowManifest),
         ),
         (
-            &["check-workflows", "--self-test", "--manifest"][..],
+            &["check-workflows", "--self-test", "--manifest"],
             Err(UsageError::UnexpectedArgument("--manifest".into())),
         ),
-    ] {
-        assert_eq!(parse(arguments.iter().map(OsString::from)), expected);
-    }
+    ]);
 }
 
 #[test]
