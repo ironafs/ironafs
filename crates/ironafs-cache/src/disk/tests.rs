@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The `Disk` error's text is a fixed vocabulary, never a host's message
-//! (seams and scheduling specification, 5.6, point 11 (c)).
+//! (seams and scheduling specification, 5.6, point 11 (c)), and which
+//! plans are the root writer's (5.5, point 6).
 
 use alloc::string::ToString;
+use alloc::vec;
 
-use super::{DiskError, DiskOp};
+use super::{DiskError, DiskOp, Durability, Plan, PlanStep};
+use crate::{RootFamily, RootRecord, RootReplace, RootTemp, StoreDir, StoreName, StorePath};
 
 // Generate the sweep and the exhaustive match from the same rows.
 macro_rules! table {
@@ -84,4 +87,87 @@ fn disk_op_names_are_distinct() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), OPS.len());
+}
+
+fn temp() -> RootTemp {
+    RootTemp::new(RootFamily::Generation, [7; 16], 3)
+}
+
+fn replace() -> RootReplace {
+    RootReplace::new(temp(), RootRecord::GenerationEvidenceB).unwrap()
+}
+
+#[test]
+fn durable_root_replace_creates_renames_and_syncs_in_that_order() {
+    let plan = Plan::durable_root_replace(replace(), vec![1, 2, 3]);
+    assert_eq!(
+        plan.steps,
+        [
+            PlanStep::CreateRoot {
+                temp: temp(),
+                bytes: vec![1, 2, 3],
+            },
+            PlanStep::RenameRoot(replace()),
+            PlanStep::SyncRoot,
+        ]
+    );
+    assert!(plan.is_at_root());
+}
+
+#[test]
+fn step_is_at_root_for_each_root_call_and_each_directory_in_the_root() {
+    let top = StoreDir::parse("clean").unwrap();
+    for step in [
+        PlanStep::CreateRoot {
+            temp: temp(),
+            bytes: vec![],
+        },
+        PlanStep::RenameRoot(replace()),
+        PlanStep::SyncRoot,
+        PlanStep::RemoveRoot(temp()),
+        PlanStep::CreateDir(top.clone()),
+        PlanStep::RemoveDir(top),
+    ] {
+        assert!(step.is_at_root(), "{step:?}");
+    }
+}
+
+#[test]
+fn step_below_the_root_is_not_at_root() {
+    let top = StoreDir::parse("clean").unwrap();
+    let below = StoreDir::parse("clean/0f3a").unwrap();
+    let name = StoreName::new("chunk").unwrap();
+    let path = StorePath::new(top.clone(), name.clone());
+    let steps = vec![
+        PlanStep::Create {
+            path: path.clone(),
+            bytes: vec![],
+            durability: Durability::Synced,
+        },
+        PlanStep::Rename {
+            dir: top.clone(),
+            from: name.clone(),
+            to: name,
+        },
+        // The sync of a directory in the root covers changes inside that
+        // directory, none in the root.
+        PlanStep::SyncDir(top),
+        PlanStep::Remove(path),
+        PlanStep::CreateDir(below.clone()),
+        PlanStep::RemoveDir(below),
+    ];
+    for step in &steps {
+        assert!(!step.is_at_root(), "{step:?}");
+    }
+    assert!(!Plan { steps }.is_at_root());
+    assert!(!Plan::default().is_at_root());
+}
+
+#[test]
+fn plan_is_at_root_when_one_step_is() {
+    let top = StoreDir::parse("clean").unwrap();
+    let plan = Plan {
+        steps: vec![PlanStep::SyncDir(top.clone()), PlanStep::CreateDir(top)],
+    };
+    assert!(plan.is_at_root());
 }

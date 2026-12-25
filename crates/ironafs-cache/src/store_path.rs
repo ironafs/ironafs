@@ -1,17 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Paths in the state directory, relative to the root the `Disk` driver
-//! was opened on (seams and scheduling specification, 5.5, point 2).
+//! Paths below the state directory's root, relative to the root the
+//! `Disk` driver was opened on (seams and scheduling specification, 5.5,
+//! point 2).
 //!
 //! A name is one component from a restricted character set with one case,
 //! never `.` or `..`, so on-disk names are case-independent (ADR 0004,
 //! O41, point 4). A path has a bounded number of components. Validation
 //! checks only the names: the driver resolves every component relative to
 //! its root handle and refuses a link at each one.
+//!
+//! No type here names the root or a file in it: a [`StoreDir`] has at
+//! least one component, and a [`StorePath`] lies in a `StoreDir`. The
+//! root's own entries have the types of [`crate::RootRecord`]'s module.
 
 use alloc::string::String;
 use alloc::vec::Vec;
+
+use crate::root_name::is_reserved;
 
 #[cfg(test)]
 mod tests;
@@ -52,21 +59,24 @@ impl StoreName {
 
 /// A directory below the state directory's root: one or more
 /// [`StoreName`]s, at most [`MAX_COMPONENTS`] less one, so a file name
-/// still fits. The root itself is outside the `Disk` interface (5.5, point
-/// 6), so no `StoreDir` names it or its parent.
+/// still fits. No `StoreDir` names the root or its parent, so no `Disk`
+/// call creates or removes the root (5.5, point 6), and none has a name
+/// in the root that a record family reserved there (5.5, point 2).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StoreDir(Vec<StoreName>);
 
 impl StoreDir {
     /// The directory `dir`, its components separated by `/`, or `None` if
-    /// a component is not a valid [`StoreName`] or there are too many.
+    /// a component is not a valid [`StoreName`], there are too many, or
+    /// the first is a name reserved in the root.
     #[must_use]
     pub fn parse(dir: &str) -> Option<Self> {
         let names = dir
             .split('/')
             .map(StoreName::new)
             .collect::<Option<Vec<_>>>()?;
-        (names.len() < MAX_COMPONENTS).then_some(Self(names))
+        let in_root = names.first()?;
+        (names.len() < MAX_COMPONENTS && !is_reserved(in_root.as_str())).then_some(Self(names))
     }
 
     /// The components, from the root down.

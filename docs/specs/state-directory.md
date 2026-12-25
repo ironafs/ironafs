@@ -3,7 +3,9 @@
 
 # State directory
 
-Status: draft (2026-12-21). Raised in issue #61.
+Status: draft (2026-12-21). Raised in issue #61. Amended with the
+`Disk` calls that name the root (issue #71): G02, G03, G09, G16, T03,
+and section 13, Q1 (answered) and Q5 (new).
 
 Kind: format. Class: S. A wrong generation can reuse a credential or
 serve cached bytes under the wrong identity. Freezing a version is class R.
@@ -240,7 +242,7 @@ discipline and the boundary with whole-directory loss.
    them. Publish no marker until all four W3 steps succeed. After a
    cut with no marker, repeat from preflight. A valid marker and a
    missing generation file never invoke this hook.
-   No rule here decides who creates the root. [I03, I11, OWN]
+   No rule here decides who creates the root (§13 Q5). [I03, I11, OWN]
 
 ## 3. The design in short
 
@@ -281,8 +283,14 @@ The index cannot recreate any generation.
    zero-padded lower-case hex attempt number (58 bytes in all).
    Use validated, single-case names,
    no path from input, no links and no subdirectory. This is the
-   durable location required by [D §5.5.6 and Q18]. Root file support
-   is a prerequisite (§13). All unsigned integers are big-endian.
+   durable location required by [D §5.5.6 and Q18]. `Disk` names
+   these entries, and no others in the root, by the family
+   `Generation` of [D §5.5.2]: the four finals are the records
+   `GenerationA`, `GenerationB`, `GenerationEvidenceA` and
+   `GenerationEvidenceB`, and a temporary is a `RootTemp` of the
+   family, whose name [D §5.5.2] writes exactly so. No store's
+   directory can take one of these names. All unsigned integers are
+   big-endian.
    All offsets count bytes from zero. Concatenate fields exactly, with
    no alignment, terminators, padding, flags or reserved bytes. [OWN]
 
@@ -420,7 +428,8 @@ The index cannot recreate any generation.
 
 ### 5.4 Decoding
 
-1. **G09.** Read fixed final names only. Use `Disk::read` with
+1. **G09.** Read fixed final names only: `Disk::read_root` takes a
+   record and cannot be given a temporary. Use it with
    `ReadRange::Whole { max }` set to the corresponding byte cap. For
    preflight, request a six-byte `Part` at offset zero for each final
    file. Apply H1 immediately to every available prefix, including
@@ -543,20 +552,21 @@ The index cannot recreate any generation.
 
 1. **G16.** One operation owner serialises recovery, repair, admission,
    loss, change and reset across the whole table. Keep readers behind
-   the affected gate. No core lock spans a `Disk` call. Require the
-   common operation owner in §13 Q1 to run root mutations one plan
-   at a time across stores. A failed directory sync leaves every
+   the affected gate. No core lock spans a `Disk` call. The root's
+   writer [D §5.5.6] runs every plan with a step at the root one plan
+   at a time across families and stores, and this owner hands it each
+   `W(X)`. A failed root sync leaves every
    uncovered change uncertain, including earlier plans' changes. Use
-   only the following pure `Plan` for each replacement `W(X)`, executed
+   only the following pure `Plan` for each replacement `W(X)`, which
+   `Plan::durable_root_replace` builds, executed
    in order by operation code. [I07, D §5.5.3–7, OWN]
 
    | Step | Call and postcondition |
    |---|---|
-   | W1 | With a fresh name per attempt, `create(tmp, bytes, Synced)` exclusively writes a new daemon-only file and syncs the writing handle. A short or failed write or failed sync never proceeds. |
-   | W2 | `rename(dir, tmp, X)` replaces the binding in that same directory. |
-   | W3 | `sync_dir(dir)` on the held directory handle must succeed before the next replacement. |
+   | W1 | With a fresh `RootTemp` per attempt, `create_root(tmp, bytes)` exclusively writes a new daemon-only file and syncs the writing handle. A short or failed write or failed sync never proceeds. |
+   | W2 | `rename_root` of the `RootReplace` that joins `tmp` and the record X replaces the binding in the root. |
+   | W3 | `sync_root()` on the held root handle must succeed before the next replacement. |
 
-   Here `dir` denotes the required root location, subject to §13.
    Stop the plan on any error. A failed rename may have applied.
    Never retry a sync as proof. Ignore temporary files as evidence.
    Before preflight obtain the daemon's startup instance id [L].
@@ -567,13 +577,16 @@ The index cannot recreate any generation.
    run ids across starts. Stop on missing id, detected reuse, counter
    exhaustion or `Exists`. No generation draw supplies a name.
 
-   At startup after G08, page `list(dir, after, 64)` from the
-   beginning by last returned name to exhaustion. Match only G03's
-   exact temporary grammar. Inspect before cleanup, refusing a path
-   hazard or a name bearing this run's id. Never follow a link.
+   At startup after G08, page `list_root(page, 64)` from
+   `RootPage::First(Generation)` by `RootPage::After` of the last
+   returned temporary to exhaustion. The call returns only G03's
+   exact temporary grammar, and no other entry of the root. Inspect
+   before cleanup, refusing a path
+   hazard (a kind other than `File`) or a name bearing this run's id.
+   Never follow a link.
    Subject to G02 at bootstrap or G18 on open, sweep only regular
-   matches in a second paged pass under the writer, each by `remove`
-   then `sync_dir`. A failed cleanup stops the plan. A removed name
+   matches in a second paged pass under the writer, each by
+   `remove_root` then `sync_root`. A failed cleanup stops the plan. A removed name
    can reappear after a crash. No later create depends on its absence.
 
 2. **G17.** Start from a recovered table. Check the pending operation,
@@ -1194,7 +1207,7 @@ audit sequences and status. Confirm no unauthorised effect at its source.
 |---|---|---|
 | T01 | `both_copies_lost` | Commit X. Damage both payload files at startup and again on a fresh fixture while serving, then repeat with both missing, both I/O failures and mixed causes. Request X repeatedly across restarts, including a warm hit and anonymous request. Zero connections, sends or bytes, `TokenRequired`, failed health, one loss admission. Repeat with either evidence file missing. Only T06's successful reset restores eligibility. |
 | T02 | `new_beside_lost` | Commit X, never configure Y, lose both payloads. Resolve Y after recording X's loss. Y can take its first pair. X remains lost after Y commits and restarts. Remove either evidence copy after X is lost, then remove both payloads again. X stays lost with its original charge. Repeat from matching empty evidence with no payloads. No invented loss. Remove the external log before both runs. |
-| T03 | `every_replace_cut` | From empty and populated E run K0–K9, KB0–KB4, KD0–KD4 and KR0–KR6 × applicable K.a–K.e for first insertion, change, reset, fresh commit, repair, receipt and outcome. Run each as daemon restart and host crash, then daemon restart followed by host crash during recovery. Include file and directory sync failures, failed renames with either effect, no space, stale temporary and concurrent directory writers. Keep an old temporary create while dropping its rename or removal after a failed directory sync. Check fresh names across retries and restarts, paged selective cleanup, collision and exhaustion refusal, and no overlapping root mutations. Assert exact W order, no skipped barriers, selected state and audit outcome. Delete both payloads and either evidence file after each resolved decision. Check the provisional case separately by T20. Only committed names fail as lost. |
+| T03 | `every_replace_cut` | From empty and populated E run K0–K9, KB0–KB4, KD0–KD4 and KR0–KR6 × applicable K.a–K.e for first insertion, change, reset, fresh commit, repair, receipt and outcome. Run each as daemon restart and host crash, then daemon restart followed by host crash during recovery. Include file and directory sync failures, failed renames with either effect, no space, stale temporary and concurrent directory writers. Keep an old temporary create while dropping its rename or removal after a failed directory sync. Check fresh names across retries and restarts, paged selective cleanup beside a store's directory and a name no family reserved (both untouched), collision and exhaustion refusal, and no overlapping root mutations. Assert exact W order, no skipped barriers, selected state and audit outcome. Delete both payloads and either evidence file after each resolved decision. Check the provisional case separately by T20. Only committed names fail as lost. |
 | T04 | `higher_wins` | Combine old and proposed payloads in both directions under Er. Corrupt either peer, then make the higher unreadable with h above the survivor. Recover L, never install the put. Repair at equal or greater counter with degraded health. Under E1 require the put, refuse a lone stale base. Check maximum counter without wrap. Test a higher valid but ineligible peer as well as one hidden by a read error. |
 | T05 | `ties_and_mismatch` | Present identical payloads, then equally numbered different checksummed copies, swapping paths. First succeeds. Second reports conflict and closes the live set. Test an omitted live row, wrong stamp, extra name and t above selected h separately. The last is `EvidenceConflict`. No path-based winner or lower overwrite. |
 | T06 | `reset_requires_intent` | Lose X and Y. Deny privilege, then fail durable admission with a valid administrator. Observe no draw or table write, reason visible and both failed. Admit once, check durable intent before W4, both W7 directory syncs before outcome or pruning. Start the successful reset with all rows lost. Require unchanged `h` across W7, higher `c` and `z` falling from 1 to 0. Only X has a fresh pair. Y stays lost. Reconfigure or retry without a new authorised reset after a predecision crash. No recovery of Y. Remove either evidence file after the reset and verify both names and charges. |
@@ -1283,30 +1296,38 @@ and the public cell-list comparison remain evidence to collect.
 
 ## 13. Open questions
 
-- **Q1 (#71, #61).** How can `Disk` address root records and list and
-  sync the root itself without allowing creation or removal of the root? Who
-  serialises mutations of that directory in operation code across all
-  stores (G16)? Both answers are required before adoption. A
-  subdirectory or a driver bypass would change this contract.
-- **Q2 (#61).** Confirm the two empty evidence writes and the durable
-  receipt contract with their owning sections. Issue #61 settles coverage
-  of a transient double read error that vanishes after a crash before
-  **any** durable trace. Test that limit separately from a loss
-  visible in either slot or committed to both.
-  A separate limit arises at KD2. Ea alone holds a synced El.
-  If it stays unreadable across restart, Eb is live and payload
-  reads recover, ER2 can overwrite that sole durable trace and
-  recover live with no loss receipt. The two-file loss never
-  committed. This case cannot excuse ignoring an observed flag,
-  a same-writer fence or a loss already committed to both slots.
-- **Q3 (#93, #61).** Does the name rule accept the recorded public
-  lists? Do the caps and rewrite cost pass T19? Both block freezing.
-- **Q4 (#61, decided).** Two checksummed evidence copies are required.
-  Repair one from the survivor by G20. If neither is usable, all
-  cells stay closed. A and B cannot reconstruct names or charges.
-  No cell reset, blank index or directory removal is allowed. Only
-  an actual missing or markerless directory invokes G02.
+- **Q1 (#71, #61, decided).** `Disk` names the root's entries by a
+  closed list of records and temporaries, one family per owner, and
+  has six calls for them: read a record, create a synced temporary,
+  rename a temporary onto a record of its family, sync the root,
+  remove a temporary, and list one family's temporaries [D §5.5.1–2].
+  No value names the root itself or its parent, so no call creates,
+  removes or renames it. The root's writer, one operation owner in the
+  composition crate, runs every plan with a step at the root one at a
+  time across families and stores [D §5.5.6]. No subdirectory and no
+  driver bypass is used. Each further record of the root adds its
+  family to that list with its own section.
+- **Q5 (#61, the marker's section).** Who makes the root's own entry?
+  [D §5.5.6] says the root exists before the daemon starts and that
+  its entry is the installation's, and gives `Disk` no call that makes
+  it: the driver's construction opens the root, syncs its parent at
+  every start, and refuses the start if it cannot. I11 has the
+  initialisation "create the directory without its format marker", and
+  I03 has the daemon create a state directory only through an audited
+  initialisation. Two readings keep all three. (a) The entry is the
+  installation's or the service manager's, and "create" in I11 is the
+  first write into a directory found without its marker, which I11
+  already treats as missing. The daemon's account then needs no write
+  access to the parent, and a path whose volume is not mounted is
+  refused, never filled (ADR 0004 O41, point 2). (b) The driver's
+  construction makes a missing entry, one level only, before the
+  intent; [D §5.5.6] then changes. Recommended: (a), which is what
+  [D] states and how the driver of #99 is written. Decision needed:
+  the marker section's, with the startup probes of O41, point 3.
+  Blocks: the marker's code. It does not block the `Disk` calls, which
+  are the same under either answer.
 
 ## 14. Review
 
 [Review record](../reviews/2026-12-21-61-generation-record.md). This is a draft.
+The `Disk` calls that name the root: [their record](../reviews/2026-12-24-71-root-naming.md).
