@@ -289,7 +289,7 @@ the message, because every item is a whole number of units
    types amends this specification first, at class S.
 4. **No recursive types.** A type may not contain itself, directly or
    through other types. The definitions' type graph is acyclic, so every
-   message's nesting depth is fixed and known when its codec is generated
+   message's nesting depth is fixed by its definition, whatever the input
    `[OWN]`, for the reason in point 3. The elements of an array are decoded
    and encoded by a loop, never by recursion, so an element count never
    sets the stack's depth `[OWN]`.
@@ -358,7 +358,7 @@ the message, because every item is a whole number of units
      an encoder typed for the component's own type, so a parent cannot
      write it any other way, and a type that declares itself plain while
      writing a secret component does not build. A message's descriptor
-     is its cap table's message row as the generated code carries it for
+     is its cap table's message row as the codec carries it for
      the message's type: its cap name, message cap and memory budget
      only, with no secrecy of its own. The encoder's check of each
      component, the refusal by the entry point that returns the
@@ -404,9 +404,9 @@ the message, because every item is a whole number of units
      zeroing of the output buffer is best effort (5.5, point 3); the
      caller's wipe is what holds, and it reaches only the bytes written
      into the caller's allocation. The compiler checks secrecy only as
-     far as the types carry it, and these rest on the generator, its
-     tests and review: a type's own flag comes from its rows marked in
-     the cap table (5.2, point 5), and nothing checks it, since the
+     far as the types carry it, and these rest on the codec's
+     generator or author, its tests and review: a type's own flag comes
+     from its rows marked in the cap table (5.2, point 5), and nothing checks it, since the
      primitive writes take bytes and integers, which do not say whether
      they are secret, and that includes bytes a value reveals from a
      borrowed secret and writes as its own field; code that encodes a
@@ -414,9 +414,9 @@ the message, because every item is a whole number of units
      stopped by the types; structure is checked on encode only: on
      decode the entry point reads the message type's flag, and that the
      type of a secret-bearing message borrows every field from the
-     input, as the first item of this point requires, is the
-     generator's to carry and test; and a handwritten decoder that
-     starts a separate decode of bytes it holds (5.2, point 9.2, "One
+     input, as the first item of this point requires, is for the
+     codec's generator or author to carry and test; and a handwritten
+     decoder that starts a separate decode of bytes it holds (5.2, point 9.2, "One
      decode, one ledger") decodes them under that other type's secrecy,
      which may copy them, and nothing stops it; and a handwritten
      encoder that runs a decode and passes on its positioned error,
@@ -428,9 +428,9 @@ the message, because every item is a whole number of units
 
 1. **Every variable-length item has a cap.** Each variable-length opaque,
    string and variable-length array field in an IronAFS definition carries
-   a named cap. A definition with a variable-length item and no cap is
-   refused when its codec is generated `[OWN]`, from coding standards rule
-   3 and ADR 0004's constraint 4. An absent declared bound means 2³² − 1
+   a named cap. A variable-length item without one is refused, by the
+   generator or in the review of a handwritten codec `[OWN]`, from
+   coding standards rule 3 and ADR 0004's constraint 4. An absent declared bound means 2³² − 1
    `[X1 §4.10, §4.11, §4.13: CONFIRMED]`, so without a cap a peer could
    claim up to 4 GiB.
 2. **Every cap is in bytes** (coding standards rule 3):
@@ -519,7 +519,7 @@ the message, because every item is a whole number of units
    that named type's own flag and emits no cap constant; like a secret
    field's row with no cap, it records only the flag.
 
-   The generated codec carries each cap as a named constant derived from
+   The codec carries each cap as a named constant derived from
    the cap name, and the tests that check it cite the name. A cap name is
    never reused for another field. A message row's cap name, cap and
    memory budget are carried as the descriptor of the message's type.
@@ -654,8 +654,9 @@ the message, because every item is a whole number of units
       so it adds nothing. The worst case for a message is
       r(message type) × the message cap, in checked 64-bit arithmetic
       (section 6, A8). Slot sizes depend on the target, so the generator
-      emits this bound as a compile-time constant assertion that the
-      compiler evaluates on each target: a message whose worst case
+      emits this bound, or a handwritten codec's author writes it, as a
+      compile-time constant assertion that the compiler evaluates on
+      each target: a message whose worst case
       overflows, or is above its memory budget, does not build there.
       The assertion checks the message type against its own descriptor,
       the one the decode entry points use, so what is proven is what is
@@ -703,7 +704,8 @@ the message, because every item is a whole number of units
       2). Nested out-of-line values therefore each count,
       though they rest on the same encoded bytes. One decode makes at
       most q(message type) × message cap ÷ 4 reservations, and the
-      generator emits that count beside the heap bound. Every
+      generator, or a handwritten codec's author, states that count
+      beside the heap bound. Every
       reservation goes through the ledger and counts, including one of
       zero elements or of a zero-sized type, which requests 0 bytes. A
       deployment sizes its memory from the budgets and that count, not
@@ -1159,11 +1161,11 @@ and fallible conversions (coding standards rule 2); none of it saturates.
 | A5 | an array's limit (offset + 4 + cap), and an item's end offset against the tightest limit | offsets ≤ input length, cap < 2³² | `checked_add` in 64 bits; overflow is `CapExceeded` |
 | A6 | a 64-bit size or count to the platform's `usize`, on decode | any | `try_from`; failure is `CapExceeded` (no cap exceeds 32 bits). On encode the conversion is A10's |
 | A7 | a length to the 32-bit length word, on encode | any `usize` | `try_from`; failure is `LengthNotRepresentable` |
-| A8 | heap ratios and r × message cap, and reservation counts q and q × message cap ÷ 4, in the generator (5.2, points 9.3 and 9.5) | caps < 2³², slot sizes small | `checked_mul`, `checked_add` and a ceiling division in 64 bits; overflow refuses the definition |
+| A8 | heap ratios and r × message cap, and reservation counts q and q × message cap ÷ 4, in the generator or in a handwritten codec's constants (5.2, points 9.3 and 9.5) | caps < 2³², slot sizes small | `checked_mul`, `checked_add` and a ceiling division in 64 bits; overflow refuses the definition, or fails the build where the codec asserts the proof |
 | A9 | n × element slot size, the requested bytes of a reservation | n already checked under A4 | `checked_mul` in 64 bits; overflow is `BudgetExceeded` |
 | A10 | the sum of encoded sizes and, for encode admission, the final conversion to `usize` (5.5, point 2) | each charge fits in 64 bits | `checked_add` in 64 bits. Record overflow and continue item and array checks. With no immediate refusal, overflow gives `MessageTooLarge`, without a message name or limit in standalone sizing. At the encode entry points, overflow, a total above the message cap or a failed `try_from` gives `MessageTooLarge` naming the message |
 | A11 | the ledger's running total plus a request (5.2, point 9.2) | total ≤ memory budget, request from A9 | `checked_add` in 64 bits; overflow, or a sum above the budget, is `BudgetExceeded`, before anything is requested |
-| A12 | inline sizes and nesting depth, in the generator and the compile-time assertions (5.2, point 10) | sizes small, depth ≤ 16 | `checked_add` and `checked_mul`; overflow refuses the definition or fails the build |
+| A12 | inline sizes and nesting depth (in a handwritten decoder, the depth it states), in the generator and the compile-time assertions (5.2, point 10) | sizes small, depth ≤ 16 | `checked_add` and `checked_mul`; overflow refuses the definition or fails the build |
 | A13 | active array cap's remaining bytes less the charge (5.5, point 2) | remaining ≤ cap < 2³², charge fits in 64 bits | `checked_sub` in 64 bits; underflow is `CapExceeded` naming the first failing cap, innermost to outermost |
 | A14 | push an active array cap (5.5, point 2) | stack depth ≤ `xdr.depth_max` | checked slot access and depth increment; a full stack refuses with `MessageTooLarge` |
 
@@ -1216,7 +1218,7 @@ and fallible conversions (coding standards rule 2); none of it saturates.
    and not a claimed length or count. A misframed input can put a key's
    bytes where a length word or a boolean is expected, so any word read
    from the input may be secret. A field or cap name is a constant of the
-   generated codec. Its display text is lower case with no trailing
+   codec. Its display text is lower case with no trailing
    period, and the type is `Send + Sync + 'static` (coding standards rule
    4).
 

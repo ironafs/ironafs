@@ -66,7 +66,8 @@ const fn alone(name: &'static str) -> Message {
     }
 }
 
-/// Asserts at compile time what the generator asserts for every type.
+/// Asserts at compile time the inline size of every type, as a codec's
+/// generator or author does (docs/specs/xdr.md, 5.2, point 10.1).
 macro_rules! inline_fits {
     ($($type:ty),* $(,)?) => {
         $(const _: () = assert!(size_of::<$type>() <= INLINE_MAX);)*
@@ -892,8 +893,8 @@ inline_fits!(
     Every,
 );
 
-// What the generator proves for every message (docs/specs/xdr.md, 5.2,
-// points 9.3 and 10).
+// What a codec's generator or author proves for every decoded message
+// (docs/specs/xdr.md, 5.2, points 9.3 and 10), from the constants above.
 const _: () = assert!(proven::<Shade>());
 const _: () = assert!(proven::<Shaded>());
 const _: () = assert!(proven::<Flag>());

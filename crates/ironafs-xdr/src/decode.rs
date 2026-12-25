@@ -42,7 +42,9 @@ const UNIT: u64 = 4;
 pub trait Decode<'a>: Sized {
     /// `s_min`: the fewest bytes any value of the type encodes to.
     const S_MIN: u64;
-    /// The nesting depth, counted in structures, unions and arrays.
+    /// The nesting depth, counted in structures, unions and arrays. The
+    /// type states it; for a handwritten type nothing compares it with the
+    /// real nesting, so review does (10.6).
     const DEPTH: u32;
     /// `r(T)`: an upper bound on the bytes requested from the allocator
     /// per byte of encoding, or `None` where computing it overflowed,
@@ -126,8 +128,11 @@ impl fmt::Debug for Decoder<'_, '_> {
 /// budget and whether errors carry a position all come from `T`, so a
 /// type is never decoded under another message's.
 ///
-/// A type nested deeper than [`DEPTH_MAX`], or larger inline than
-/// [`INLINE_MAX`], does not build here.
+/// A message type that states a [`Decode::DEPTH`] above [`DEPTH_MAX`], or
+/// is itself larger inline than [`INLINE_MAX`], does not build here. The
+/// depth is taken as stated: whether a handwritten decoder nests deeper is
+/// for review to see (`docs/specs/xdr.md`, 10.6). The inline size of a
+/// type held in a `Vec` or out of line is not checked here either.
 ///
 /// A type exactly [`INLINE_MAX`] bytes inline builds:
 ///
@@ -204,8 +209,8 @@ pub fn decode<'a, T: Decode<'a> + MessageType>(input: &'a [u8]) -> Result<T, Err
 /// This is the test and fuzzing entry point (`docs/specs/xdr.md`, 5.2,
 /// point 9.2).
 ///
-/// It checks the same limits as [`decode`] when it is compiled for `T`.
-/// Sixteen levels of nesting build:
+/// It checks what [`decode`] checks when it is compiled for `T`: the depth
+/// `T` states, and `T`'s own inline size. A stated depth of sixteen builds:
 ///
 /// ```
 /// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, decode_traced};
@@ -328,19 +333,19 @@ pub fn decode_traced<'a, T: Decode<'a> + MessageType>(
 enum ProfileFit {
     /// Within both limits.
     Within,
-    /// Nested deeper than [`DEPTH_MAX`].
+    /// The stated depth is above [`DEPTH_MAX`].
     TooDeep,
     /// Larger inline than [`INLINE_MAX`].
     TooLarge,
 }
 
-/// Which profile limit `T` breaks: its nesting depth against
-/// [`DEPTH_MAX`], then its inline size against [`INLINE_MAX`]. The one
+/// Which profile limit `T` breaks: the depth it states against
+/// [`DEPTH_MAX`], then its own inline size against [`INLINE_MAX`]. The one
 /// statement of both limits, read by the entry points' build-time check
 /// ([`within_limits`]) and by [`proven`], so the three agree on which
-/// types break the depth or inline-size limit. `proven` also refuses a
-/// type whose heap or reservation bound does not fit its message, which
-/// the entry points do not check at build time.
+/// types break either check. `proven` also refuses a type whose heap or
+/// reservation bound does not fit its message, which the entry points do
+/// not check at build time.
 const fn profile_fit<'a, T: Decode<'a>>() -> ProfileFit {
     if T::DEPTH > DEPTH_MAX {
         ProfileFit::TooDeep
@@ -364,17 +369,19 @@ const fn within_limits<'a, T: Decode<'a>>() {
     }
 }
 
-/// Whether `T`'s worst case fits its message's descriptor: its nesting
-/// depth and inline size are within the profile's limits, its heap ratio
-/// times the message cap is within the memory budget, and its reservation
-/// count over the message cap is computable (5.2, points 9.3, 9.5 and 10).
+/// Whether `T`'s worst case fits its message's descriptor: the depth it
+/// states and its own inline size are within the profile's limits, its
+/// heap ratio times the message cap is within the memory budget, and its
+/// reservation count over the message cap is computable (5.2, points 9.3,
+/// 9.5 and 10).
 /// The protocol's codec asserts it in a constant for every message it
 /// decodes, so one that does not fit does not build on that target. A
 /// ratio whose computation overflowed, or a product that overflows, is not
 /// proven (section 6, A8). The descriptor is the type's own, the one [`decode`]
 /// uses, so what is proven is what is decoded.
 ///
-/// A message nested sixteen levels deep is proven, so its assertion builds:
+/// A message that states a depth of sixteen is proven, so its assertion
+/// builds:
 ///
 /// ```
 /// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, proven};

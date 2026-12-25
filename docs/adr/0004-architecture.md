@@ -640,6 +640,11 @@ invariant.
     command generates or checks these codecs, and `check-bans` gains the
     new crate's allocation bans with that crate. The record lists the
     files changed and the search for paraphrases.
+  - Read in full for a paraphrase, as each stated the old rule: part 1 of
+    this ADR; the XDR, test strategy, volume location and file service,
+    directory format and DNS client specifications; and `lib.rs`,
+    `decode.rs`, `encode.rs` and `spec.rs` of `ironafs-xdr`. The XDR
+    profile still had some, now changed. The record says who read which.
   - The comparison and the review rounds are in the
     [record](../reviews/2026-12-24-c4-codecs-by-hand.md).
 
