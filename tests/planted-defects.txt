@@ -90,8 +90,9 @@ change: if remaining >= 4 {
 package: ironafs-xdr
 test: decode::tests::decode_rejects_trailing_word_and_trailing_byte
 
-# ironafs-crypto: no key of another width, no input past the hash's limit
-# and no start without a working random source (ADR 0004, C5).
+# ironafs-crypto: no key of another width, redacted secret Debug output,
+# no input past the hash's limit and no start without a working random
+# source (ADR 0004, C5 and O5.1).
 
 guard: an installation key of another width is refused, not cut
 file: crates/ironafs-crypto/src/opaque_reference_hmac.rs
@@ -99,6 +100,13 @@ anchor: let Ok(input) = <&[u8; KEY_LEN]>::try_from(&*bytes) else {
 change: let Some(input) = bytes.first_chunk::<KEY_LEN>() else {
 package: ironafs-crypto
 test: hmac_vectors::rejects_and_erases_every_other_fixture_width
+
+guard: installation key and computation debug output prints only the redaction marker
+file: crates/ironafs-crypto/src/opaque_reference_hmac.rs
+anchor: const REDACTION_MARKER: &str = "[redacted]";
+change: const REDACTION_MARKER: &str = "Key { .. }";
+package: ironafs-crypto
+test: hmac_vectors::debug_redacts_secrets_and_hides_non_secret_fields
 
 guard: a message past the hash's length limit is refused
 file: crates/ironafs-crypto/src/sha256.rs
@@ -161,3 +169,13 @@ anchor: if bytes.contains(&b'/') {
 change: if bytes.starts_with(b"/") {
 package: ironafs-vfs
 test: name::tests::name_refuses_a_slash_anywhere
+
+# ironafs-os: `linux_dontdump::SecretBuffer`'s redaction guard
+# (`crates/ironafs-os/src/linux_dontdump.rs`, anchor
+# `formatter.write_str(REDACTION_MARKER)`, change
+# `formatter.debug_struct("SecretBuffer").finish_non_exhaustive()`, test
+# `linux_dontdump::tests::secret_buffer_debug_prints_only_the_redaction_marker`)
+# is not recorded as an entry here because `linux_dontdump` compiles only on
+# Linux (`#[cfg(target_os = "linux")]`) and `cargo xtask plant` runs every
+# entry unconditionally on the host target with no per-target filter, so a
+# Linux-only entry fails the baseline run on macOS and Windows.

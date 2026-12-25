@@ -345,12 +345,15 @@ Section 9 shows where each is kept and which test fails if it is broken.
    names, sizes or field names) visible to tests. Non-secret opaque
    handles — such as the public opaque reference and wipe callback of
    `opaque-reference-hmac.md` §5.7 — are classified separately and do
-   not use this marker. This crate cannot force the marker on a type it
-   does not own: each secret-bearing type's owner enforces it, and its
-   tests check exact equality for every implemented format (including
-   alternate `Debug`) and identical output across differing contents.
-   `[ADR 0004 O5.1: Firm]`, `[OWN]` for the local-literal rule,
-   non-secret classification boundary and exact-value test discipline.
+   not use this marker. The decoded types and borrowed wrappers of a
+   secret-bearing XDR message follow `xdr.md` 5.1, point 8, instead:
+   their `Debug` prints type and field names only, never a value, a
+   length or a count. This crate cannot force the marker on a type it
+   does not own: each other secret-bearing type's owner enforces it, and
+   its tests check exact equality for every implemented format
+   (including alternate `Debug`) and identical output across differing
+   contents. `[ADR 0004 O5.1: Firm]`, `[OWN]` for the local-literal
+   rule, classification boundaries and exact-value test discipline.
 6. The limit: the type system refuses secret *types*; it cannot know
    where a value's bytes came from. Code that copies a secret's bytes
    into an integer or into a `Reference` defeats it, and a pure crate
@@ -902,9 +905,13 @@ transport (2, point 2).
    opaque reference pseudonym, O6, point 2) and `Wipe` (the eraser
    callback handle) are classified separately as non-secret and keep
    non-exhaustive struct `Debug` output (`opaque-reference-hmac.md`
-   §5.7, point 1). Whether a shared canonical secret wrapper and its
-   zeroing are introduced remains open until the token- and key-holding
-   crates land. Issue #94.
+   §5.7, point 1); the decoded types of secret-bearing XDR messages and
+   the borrowed wrappers `BorrowedBytes`, `BorrowedWord` and
+   `BorrowedHyper` (`ironafs-xdr`) are classified separately under
+   `xdr.md` 5.1, point 8, and keep type- and field-name-only `Debug`
+   output with no `Display`. Whether a shared canonical secret wrapper
+   and its zeroing are introduced remains open until the token- and
+   key-holding crates land. Issue #94.
 4. A bounded classification of server conditions. Server text now
    reaches a log only as its length (5.3), which tells an operator that
    a server explained itself but not what it said. The larger mechanism
