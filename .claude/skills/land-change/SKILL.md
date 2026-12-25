@@ -29,10 +29,21 @@ contributor's agent follows its contributor's own approval, as in section 1
   record.
 - Once a commit is under review or pushed, it is frozen: fixes go on top as
   new commits. Never amend, rebase or force-push it.
-- Before every push, scan the commits that are not yet pushed, and their
-  messages, for secrets (`gitleaks git --log-opts="@{upstream}..HEAD" --redact .`,
-  or `origin/main..HEAD` before the first push). Do not push if it finds one
-  or cannot complete.
+- Before every push, run `cargo xtask hooks install`. It installs the
+  managed hooks, brings earlier ones up to date and leaves current ones as
+  they are. If it refuses because a hook is foreign or edited, stop:
+  `--force` is the human's decision. It does not see a hook that lost its
+  execute permission, which Git skips with only a hint: on Linux and macOS,
+  push only if `test -x "$(git rev-parse --git-path hooks/pre-push)"`
+  succeeds.
+- Push with `git push` and never with `--no-verify`. Git gives the
+  `pre-push` hook one line for each ref it updates, and the hook scans what
+  those lines say is leaving, commit messages included. A tracking branch
+  may be stale, and `cargo xtask pre-push` run by hand gets no lines and
+  scans nothing, so neither replaces it. The hook refuses the push if it
+  finds a secret, cannot complete a scan or fails a check: fix the cause
+  and never push around it. `CONTRIBUTING.md` ("Before you open a pull
+  request") says what the scans do not cover.
 - A secret found in a pushed commit: revoke it first; then replace the branch
   with a new one built from before that commit, delete the old branch, and
   record why. The frozen-commit rule does not stop this; nothing is pushed on
