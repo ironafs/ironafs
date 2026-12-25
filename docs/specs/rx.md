@@ -277,10 +277,9 @@ broken.
    CHALLENGE draws at most a bounded RESPONSE `[ADR 0006 D1: Firm]`.
 5. As acceptor (the callback service), Rx charges every byte of state to
    the sending peer and to a total, sends no more than twice what an
-   unverified source sent, and at a cap hands the overload to its user
-   before anything is dropped; when its fixed allowance for held excess
-   is full, the `rx` thread stops reading, after raising a pause
-   generation that the serve path compares (5.10).
+   unverified source sent, and reports overload at a cap. When the
+   held allowance fills, the driver pauses that socket (5.10, points
+   4 to 6). For the open ordering questions see vfs-contract.md, Q10.
 6. The machine is pure: datagrams, time and randomness in; datagrams to
    send, deliveries, outcomes and events out (C3, point 1). The driver
    owns the sockets and the pause generation, and checks each outgoing
@@ -1601,16 +1600,14 @@ callbacks (C4, point 4).
    `[OWN]`: it was held because a cap refused it, often that peer's own,
    and charging it there could only refuse it again. So one source can
    fill the held allowance and cause point 6's pause; the cost is the
-   fence that pause raises for every server. While paused,
-   the kernel may drop any server's datagrams, but none before that
-   server's suspect epoch has moved (point 6; section 8). While held,
+   fence that pause raises for every server. While held,
    the datagram is not processed further, acknowledged or answered.
    When the user **confirms** an
    event (the callback service confirms only after the suspect epoch of
    the affected servers has advanced, under its own specification),
-   every datagram held under it is dropped and counted (`overload_dropped`), and its
-   charge released. So the epoch moves before any work is dropped or
-   acknowledged (C31, the rate-limit row). A datagram that would not fit
+   Rx drops and counts the covered datagrams (`overload_dropped`)
+   and releases their charge. Which datagrams that covers must be
+   settled before callback registration. A datagram that would not fit
    `rx.in.held_bytes` is not held: it is point 6's. One that does fit
    `rx.in.held_bytes` always fits the total too, since the held
    allowance is kept free inside the total (point 2).
@@ -1629,10 +1626,9 @@ callbacks (C4, point 4).
    packet from any of them. A break lost so can concern data from any other
    server too, so the pause generation is part of the suspect epoch of
    every server, on both families, under the callback service's
-   specification, so raising it advances all those epochs at once,
-   before any datagram can be dropped by the kernel. No user action is
-   awaited for that: the fence holds before the first unread interval,
-   however late the user handles any event.
+   specification. The raise fences all those keys. Ordering it
+   against loss of the datagram that did not fit remains open
+   (vfs-contract.md, Q10).
    **Resume.** When confirmations leave at least half of
    `rx.in.held_bytes` free, the machine tells the driver to resume. The
    driver raises the pause generation by 1 again, itself, before its
@@ -2063,7 +2059,7 @@ anyone who can forge a source address (off the path) or see the traffic
 | Exhausting memory with new connections or calls | per-peer and total byte caps, a per-peer connection limit, all checked before state is made (5.10, points 2 and 3); the identity bound (5.6, point 1) |
 | Exhausting memory with large requests or replies | the per-call request and reply caps and the receive window (5.2; 5.7, points 5 and 8); on incoming calls, the service's caps under `rx.in.request_ceiling` and `rx.in.reply_ceiling`, every request and reply byte charged to the peer and the total (5.10, points 1 and 2), and a refused reply when its charge does not fit (5.7, point 14) |
 | Holding reply state by withholding ACKs | `rx.in.reply_deadline` ends the call, drops its queued sends and releases its charge (5.7, point 14; 5.12, point 4) |
-| Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), but none before that server's suspect epoch has moved, because the pause generation rises before reading stops (5.10, point 6) |
+| Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server, which the callback service sees and revalidates. The kernel may drop any server's datagrams during the pause (5.10, point 6). See vfs-contract.md, Q10 |
 | Flooding the user with events | a queue bounded by `rx.event_queue_bytes` plus fixed reserved slots; call-level events keyed by connection, not call; events past the bound counted, never queued (5.11, "The event queue"); ICMP and socket errors at most one event per entry per `rx.icmp_hint_interval` (5.9, point 9) |
 | Hiding dropped breaks from the callback service | the overload event and hold until confirmation (5.10, points 4 and 5); the pause generation, raised before reading stops (5.10, point 6) |
 | Breaks lost in the kernel during a flood, without a pause | not detected by Rx in this version: the operating system's own drop counters are not read (section 13, Q6). C32 bounds the effect: trust lapses when keepalive replies stop arriving |

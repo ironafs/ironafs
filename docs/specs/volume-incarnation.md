@@ -242,8 +242,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
    the chunk. Equal data version with other bytes, or a lower data
    version, is the reader's own observation of a different incarnation
    (point 3). So a restore that such an event could hide is never served
-   from the old bytes (subject to vfs-contract.md, Q10), and weak input
-   never destroys or re-epochs anything. A server reset therefore costs a
+   from the old bytes. Weak input alone never destroys data or
+   changes an epoch. A server reset therefore costs a
    refetch, not an epoch change, unless the refetch shows a lower data
    version, or other bytes under an equal one (5.6, point 12).
 6. The cost is stated in each place: a cold cache after every restart, a
@@ -423,7 +423,8 @@ Eviction and the full table `[OWN]`:
 1. A record with a holder is **pinned**: it is never evicted. The owner
    of each holder (the contract specification for handles and
    snapshots, the journal specification for records) raises and lowers
-   `holders`. Pinned records count against the caps like any other.
+   `holders`. The retry in 5.6, point 1 also pins the record.
+   All pins count against the caps.
 2. **The floor.** A context that holds a floor (`inc.records.floors_max`)
    keeps its first `inc.records.floor_per_context` records in it: they
    do not count against `inc.records.total_max`, and nothing but the
@@ -467,9 +468,8 @@ Eviction and the full table `[OWN]`:
    then on their recorded incarnation is treated as 5.8, point 3, treats
    a record from an earlier run: unconfirmed, and kept quarantined.
 5. **Unrecorded.** A context reaches it only when the shared part is full
-   or it is at its own cap, every record it holds is pinned (it holds a
-   holder on each volume it has a record for), and no idle context's
-   shared-part record can be reclaimed. The observation's values are
+   or it is at its own cap, every record it holds is pinned, and no idle
+   context's shared-part record can be reclaimed. The observation's values are
    compared with nothing, no `epoch` is taken, and nothing the request
    fetches is cached, as C20, point 1, treats unauthenticated data; its
    replies are fenced on the fence tuple's other five values (5.6, point
@@ -477,13 +477,12 @@ Eviction and the full table `[OWN]`:
    on an unrecorded volume (an open, a directory snapshot, a journal
    record) is refused with the retryable busy error, as a pin over budget
    is (C11, point 10), because a holder needs a record to pin. **Bound:**
-   the state ends as soon as the context releases one holder, or another
-   context's shared-part records go idle for
-   `inc.records.idle_reclaim_after`; a context with a floor that holds
-   holders on fewer than `inc.records.floor_per_context` volumes never
-   reaches it. The cost falls on that context alone. **Residual:** an
-   active context is never reclaimed, so other contexts that keep using
-   their records can hold the shared part full indefinitely; a context is
+   A released pin or an idle shared record can make room. A context
+   with a floor and fewer pinned volumes than
+   `inc.records.floor_per_context` always has room. The cost falls on
+   that context alone. **Residual:** an active context is never
+   reclaimed. Other active contexts can hold the shared part full
+   indefinitely. A context is
    then limited to its floor, and a context without a floor (more than
    `inc.records.floors_max` contexts in use) can be left with no record at
    all, reading uncached and refused busy for holders.
@@ -500,7 +499,8 @@ Eviction and the full table `[OWN]`:
    change sees another half done: two observations cannot both pass a
    cap check for one slot, and a reclaim never takes a record an
    observation or a holder change is using. `last_used` is updated at the
-   lookup, before the comparison, so a record in use is never idle.
+   lookup, after the ticket check of 5.6, point 1 and before comparison.
+   A rejected ticket never touches the record.
 
 ### 5.3 Versions
 
@@ -616,41 +616,31 @@ Not applicable: nothing is encoded or sent.
      evictable (5.2, point 1);
    - **unrecorded:** 5.2, point 5.
 
-   **The fence table's copy of the epoch** `[OWN, under ADR 0004 C25.3:
-   Working]`. The local volume epoch is the sixth value of the fence
-   tuple (the callback specification, 5.6, point 2), compared from a copy
-   the fence table keeps per context and volume (its 5.6, point 3):
-   - **Write.** Each outcome that sets, confirms or changes the epoch
-     writes the record's `epoch` into that copy, in the same step, under
-     the volume's lock, taking the fence table's lock inside it (the
-     table's lock is a leaf in C39, point 4's order; the callback
-     specification, 5.6, point 2): "new" its first epoch; "confirmed"
-     the same epoch, which puts back a copy the table evicted while the
-     record lived; "ambiguous" the new one (point 3, step 3). A write is
-     refused only when the fence table is exhausted, and then every check
-     already fails (the callback specification, 5.6, point 3); nothing
-     more is done here. An evicted record (5.2, point 4) leaves its last
-     copy in the table; the next "new" outcome replaces it, at the cost
-     of one failed install of a fetch recorded under the old copy.
-   - **Adoption.** A call sent while its context holds no copy for the
-     volume records no epoch, and its tuple fails its check, save at the
-     install whose own observation wrote or confirmed the epoch, which
-     may adopt it as the callback specification, 5.6, point 3, says.
-     That install makes its observation's write and the adoption one
-     step under the volume's lock, with no other write between: the
-     table does not check that the epoch it adopts is the one this
-     install wrote (the callback specification, section 13, Q11). A
-     refused adoption fails the fence, C16, point 2, applies, and the
-     retry records the epoch the observation wrote.
-   - **A reply that is never cached.** A reply on a volume left
-     unrecorded (5.2, point 5), or to an unauthenticated call (5.4,
-     point 1), is never cached and is handed only to the request that
-     sent it. Because it is never cached, its install is fenced on the
-     fence tuple's other five values, and a change of the local volume
-     epoch alone does not fail it (the callback specification, 5.6,
-     point 3, "A reply that is never cached"). That holds whether or not
-     the context holds a copy: an evicted record's last copy may remain
-     ("Write", above).
+   **Read observations and installs.** Take the volume lock, the
+   object's lock and the fence table's lock in order, each once. First
+   check the ticket (callbacks.md, 5.6, points 2 and 3). A stale reply
+   changes no evidence and triggers nothing. For this comparison only,
+   a recorded absence of an epoch matches a still absent copy on the
+   same volume record. Its break counter must match.
+
+   **The fence table's copy of the epoch.** In the observation's step,
+   write the epoch for that context and volume on new, confirmed or
+   ambiguous. Confirmation restores a missing copy. Evidence eviction
+   leaves the copy until a new outcome replaces it. Fence table
+   eviction and exhaustion follow callbacks.md, 5.6, point 2.
+
+   If the reply itself would move a ticket value, including by supplying
+   a missing epoch, record that change alone. Use point 3 for ambiguity.
+   The ticket now fails. Discard the reply and send again within the
+   read's budget. Keep the new evidence record pinned until the next
+   try records it or the request ends. Retiring the generation ends
+   that retry. A volume whose context has no epoch yet costs one extra
+   round trip on first use.
+
+   When no ticket value moves, compare and install in the same step
+   (callbacks.md, 5.6, point 3).
+
+   **A reply that is never cached** follows callbacks.md, 5.6, point 3.
 2. **Triggers of ambiguity,** each the observing context's own
    observation. Each is C25, point 3's ambiguity for that context
    `[ADR 0004 C25.3: Working]` unless it says `[OWN]`:
@@ -672,9 +662,8 @@ Not applicable: nothing is encoded or sent.
    off-line volume seen through aborts, point 12 for a server reset, and
    section 13, Q3, Q4 and Q10, what settles them.
 3. **An incarnation change,** in this order `[ADR 0004 C16.1: Firm]`.
-   Steps 1 to 3 change state in the core, in one step under the core's
-   lock for the volume; only when all three are done does step 4 queue
-   anything, so every later operation, in any context, sees all three:
+   Do steps 1 to 3 together under point 1's locks. Queue events only
+   after release.
    1. the record's `epoch` takes the counter's next value, so every later
       operation of the context sees it; a chunk key under the old epoch
       is unreachable in the context from that moment (C27, point 1), and
@@ -682,25 +671,9 @@ Not applicable: nothing is encoded or sent.
       evict by its own policy);
    2. the volume's break counter is raised, which is the weak input every
       other context gets (point 4);
-   3. the fence table's copy of the context's epoch for the volume takes
-      the new value, taking the fence table's lock inside the volume's
-      (point 1, "The fence table's copy of the epoch"). The epoch is a
-      value of the fence tuple (the callback specification, 5.6, point 2),
-      so every fetch of the context in flight for the volume whose reply
-      is to be cached, which recorded the old one, fails its fence when
-      its reply is installed (its 5.6, point 3), and C16, point 2,
-      applies. So does an epoch changed for any other cause, a record made
-      again after eviction among them (point 1, "Write"). A reply that is
-      never cached is checked on the other five values, and an epoch
-      change alone does not fail it (point 1, "A reply that is never
-      cached"). The one exception is the reply whose own check caused the
-      change (T7 or T8, points 6 and 8): it passed its fence check in this
-      same step (points 6 and 8), so no value moved while it was in
-      flight. If it carried data, its bytes are installed under the new
-      epoch as part of this step, with the fence tuple they were sent
-      under, in which only the volume's break counter and the local volume
-      epoch take the values steps 1 and 2 gave them, and are not fetched
-      again;
+   3. update the copy and set the gates (vfs-contract.md, 5.9,
+      point 3). This includes the change a reply itself shows. Apply
+      point 1 without taking any lock again.
    4. the incarnation change event names the context, its generation,
       the cell and the volume id, and is queued to the context's
       handles, directory snapshots and Windows identities, and to its
@@ -727,42 +700,21 @@ Not applicable: nothing is encoded or sent.
    change in a shared value of a chunk's fence tuple is a wide suspicion
    (section 4): point 6 applies. When a serve finds one, the record's
    `suspicion` field records it, with the instant, for display.
-6. **Revalidating a chunk under wide suspicion** `[OWN]`. The check and
-   the update below are part of the open fence step (vfs-contract.md,
-   Q10), and so is every claim here that no old bytes are served. A suspect
-   entry is revalidated by its reader under its own credentials (C24, point
-   2); for a clean data or directory chunk under wide suspicion, whatever
-   raised it (the callback service, a pause or suspend, or another
-   context's ambiguity, point 4), this specification sets what that
-   revalidation is:
-   - the reader fetches the chunk's byte range again, in its own context,
-     with a status in the same reply (vl-fs-read.md, 5.1.4, point 6), and
-     the reply passes vl-fs-read.md, 5.4, point 9;
-   - before any branch below, the reply is checked against the fence
-     tuple recorded when the refetch was sent, the local volume epoch
-     among its values, as any fetch is (the callback specification, 5.6,
-     points 2 and 3). If any value changed while it was in flight, it
-     fails its fence (C16, point 2): no branch below applies, it triggers
-     nothing, and the refetch is retried. The check and the branch it
-     leads to are one step under the core's lock for the volume, the
-     fence table's lock taken inside it for the check, so nothing changes
-     between them;
-   - if the reply's data version is higher than the chunk's, the chunk is
-     stale: the new bytes are installed under the new version, as for any
-     changed file;
-   - if the reply's data version is lower than the chunk's, that is T8:
-     point 3 applies in the reader's context, and the new bytes are
-     installed under the new epoch;
-   - if the data version is equal and the bytes are equal, the chunk is
-     kept, and records the fence tuple of the fetch;
-   - if the data version is equal and the bytes differ, that is T7: the
-     reader's context has observed a different incarnation, and point 3
-     applies in that context; the new bytes are installed under the new
-     epoch;
-   - a chunk under a narrow suspicion only (its object's own break
-     counter) is revalidated as the cache specifies (a status call in the
-     reader's context, with C25, point 4, for a lower data version); this
-     point does not apply to it.
+6. **Revalidating a chunk under wide suspicion** `[OWN]`. Fetch the
+   clean data or directory range again under the reader's credentials.
+   Require status in that reply and check it (vl-fs-read.md, 5.1.4,
+   point 6 and 5.4, point 9). In point 1's step, after the ticket
+   check, compare with the suspect chunk.
+   - Higher version means an ordinary change. Install the new bytes.
+   - Lower version means T8. Record the change and retry under point 1.
+   - Equal version and equal bytes keep the chunk. Stamp it as for
+     any install.
+   - Equal version and different bytes mean T7. As for T8, change
+     the incarnation in the reader's context and retry.
+
+   For narrow suspicion alone (the object's own break counter), the
+   cache revalidates by status in the reader's context. C25, point 4
+   covers a lower data version there.
 
    Why: a server reset, a whole-volume break, an Rx pause and a suspend
    of the client each open a window in which the client cannot know what
@@ -777,9 +729,8 @@ Not applicable: nothing is encoded or sent.
    restored in it lowers or repeats versions across the volume. The
    comparison costs reading the cached chunk once.
    The cost of the rule is that, after each wide suspicion, every cached
-   chunk of the affected server or volume is fetched once more, in each
-   context, on its next use: the cache saves latency but no bandwidth
-   across such an event.
+   chunk of the affected server or volume needs a fetch on next use
+   in each context.
 7. **Rx aborts change nothing here** `[ADR 0006 D1.5: Firm]`. An abort
    that says a volume is off line, moved, busy, being salvaged, or not on
    the server, or that the server is restarting
@@ -805,9 +756,9 @@ Not applicable: nothing is encoded or sent.
    others. Under a wide suspicion it is T8, whichever reply shows it: a
    verify by refetch (point 6), or a status reply in the context's own
    call that shows a version lower than that of a chunk of the file under
-   wide suspicion. The status reply is checked against its fence as
-   point 6's refetch is, before this point applies, and carries no bytes,
-   so point 3, step 3, installs none. So the order of status and fetch
+   wide suspicion. Apply point 1 to that status reply too. A stale
+   ticket cannot trigger T8. A current one that triggers T8 must be
+   retried. So the order of status and fetch
    calls ([vl-fs-read.md](vl-fs-read.md), 5.6, point 1) does not decide
    whether the volume's epoch changes.
 9. **Shared incarnation state.** None exists in this version. Before
@@ -985,7 +936,7 @@ the user's own key (N5, point 2).
 | A forged VL entry or volume sync record that makes a new incarnation look like the old one | under the null class, not stopped: such a forger can forge the data too (vl-fs-read.md, section 8), and nothing it sends is cached (C20). Under rxkad the forger needs the user's session key. No outcome of 5.4 is better for the forger than serving its own bytes |
 | A forged or changed value that makes the same incarnation look new | costs the observing context an incarnation change (5.6, point 3): a refetch of the volume, its handles, directory snapshots and Windows identities on the volume invalidated, and its pending journal records for the volume quarantined, recovered only by explicit recovery (C25, point 5; C28, point 3). That is a denial of service to that context by whoever can forge its replies: under the null class nothing is cached (C20), and under rxkad the forger needs the user's session key. It reaches no other context except as a suspicion (5.6, point 4) and never another context's epoch, handles or journal records (C24, points 3 and 6) |
 | Using one context's observation to move another's state | 5.6, points 4 and 5: weak input only marks suspect; every epoch change is the context's own observation |
-| Forged callback resets, breaks naming a volume, or overloads, to force refetches | each wide suspicion costs at most one refetch per cached chunk, on its next use. How often suspicion can be renewed is the callback specification's: a suspect epoch moves at most once per `cb.advance_interval`, for all servers together when a break may be lost (its 5.6, point 7; section 8), but a break naming a volume, of any type and from any source within its rate, raises that volume's break counter at once (its 5.4, point 6; 5.6, points 8 and 9, rows B1 and B2). So a forger who knows only the volume's number can keep renewing it: every read of the volume is a refetch, and a read whose fetch is hit in flight is tried at most 3 times in all, then fails with `Stale` (C16, point 2). The cache saves no bandwidth for that data while it lasts; integrity is unaffected |
+| Forged callback resets, breaks naming a volume, or overloads, to force refetches | each wide suspicion requires revalidation on next use (5.6, point 6). How often suspicion can be renewed is the callback specification's: a suspect epoch moves at most once per `cb.advance_interval`, for all servers together when a break may be lost (its 5.6, point 7; section 8), but a break naming a volume, of any type and from any source within its rate, raises that volume's break counter at once (its 5.4, point 6; 5.6, points 8 and 9, rows B1 and B2). So a forger who knows only the volume's number can keep renewing it: every read of the volume is a refetch, and a read whose fetch is hit in flight is tried at most 3 times in all, then fails with `Stale` (C16, point 2). The cache saves no bandwidth for that data while it lasts; integrity is unaffected |
 | A forged abort to retire a volume's handles or journal records | 5.6, point 7; ADR 0006, decision 1, point 5 |
 | Filling the record table | each context's floor is outside the shared cap and evicted only by its own activity; a context at the shared cap evicts its own unpinned records first, and reclaims only unpinned shared-part records of a context idle for `inc.records.idle_reclaim_after`, never a pinned or floor record (5.2, point 3). Another context needs only to keep its own records active (used within `inc.records.idle_reclaim_after`), not pinned, to hold the shared part full; the fairness bound is the floor: a victim with a floor keeps 32 records, and reaches "unrecorded" only when all its records are pinned. A context without a floor, past `inc.records.floors_max` contexts, can be starved entirely: the residual of 5.2, point 5 |
 | A restore made while the client was down, with equal data versions | no clean chunk survives a restart (5.8) |
@@ -1120,10 +1071,11 @@ able to restore a volume from a dump it holds:
 - **AC8. Server reset hides a restore.** A caches F; the server restores
   an older dump in place and sends a callback reset; A reads F. Result:
   the chunk is under wide suspicion; verify by refetch returns equal data
-  version and other bytes; T7; A's epoch changes; the new bytes are
-  served. Variant with equal bytes: the chunk is kept, A's epoch is
-  unchanged, and no handle or journal record of A is touched. Variant
-  with a break in flight: a break naming the volume arrives while A's
+  version and other bytes. T7 changes A's epoch. Two sends, one
+  install with the second ticket. Try to reclaim the record before
+  the second send. It stays pinned. With equal bytes the chunk
+  is kept, A's epoch is unchanged, and no handle or journal record
+  of A is touched. Repeat with a break naming the volume while A's
   refetch is in flight. Result: the refetch's reply fails its fence
   (5.6, point 6), triggers nothing, installs nothing, and is retried.
 - **AC9. Fetch in flight.** A starts a fetch of F; T2 is observed in A
@@ -1170,11 +1122,12 @@ able to restore a volume from a dump it holds:
   the server restores an older dump in which F has version v − 1, and
   sends a callback reset; A reads F. Result: wide suspicion; the refetch
   shows v − 1; T8; A's epoch changes and the incarnation change event
-  names A. Variant with a status first: A's first call after the reset
+  names A. Check both sends and the sole install as in AC8.
+  Variant with a status first: A's first call after the reset
   is a status call (a lookup or an attribute read before the read) that
   shows v − 1. Result: T8 on the status reply (5.6, point 8); A's epoch
-  changes; the read then fetches F under the new epoch. Variant with
-  v + 1: the new bytes are served as an ordinary
+  changes. Retry the status. The read fetches F under the new epoch.
+  Variant with v + 1: the new bytes are served as an ordinary
   change, with A's epoch unchanged (5.6, point 12's residual).
 - **AC17. Journal record across a restart.** A has a journal record for
   a file of V; the daemon restarts; A's first observation of V is
