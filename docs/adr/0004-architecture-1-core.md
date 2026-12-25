@@ -168,7 +168,7 @@ specification fixes (5.2, point 4).
    | `ironafs-xdr` | the XDR codec, with size caps |
    | `ironafs-rx` | the Rx state machine, the security-class interface, the null class |
    | `ironafs-rxkad`, `ironafs-rxgk` | the security classes |
-   | `ironafs-proto` | volume location, file service, callback and protection types and their generated codecs; the AFS directory format; wire time conversion (C38) |
+   | `ironafs-proto` | volume location, file service, callback and protection types and their codecs, written by hand (point 3); the AFS directory format; wire time conversion (C38) |
    | `ironafs-vfs` | the contract (C7), including the name codec (L24, L25, L29) |
    | `ironafs-cache` | pure state: coherency, fencing, rights, chunk map, location entries, lock table, node table, eviction, journal records |
    | `ironafs-auth` | token types and the token store; `aklog` logic behind a Kerberos interface |
@@ -214,12 +214,28 @@ specification fixes (5.2, point 4).
    | `ironafs-gss` | Kerberos and GSS through each system's own library |
    | `ironafs-os` | small operating-system bindings (C5), and the safe transport that carries encoded events to the operating system's log sinks (O8) |
    | `ironafs-disk` | the `Disk` driver over `std::fs` ([seams specification](../specs/seams-and-scheduling.md), 5.2, point 4), built in two phases (below) |
-   | `ironafsd`, `ironafs-cli` (the `afs` binary), `xtask` | the binaries and the repository's automation, including the generators for `ironafs-proto`, `ironafs-ipc` and `ironafs-events` |
+   | `ironafsd`, `ironafs-cli` (the `afs` binary), `xtask` | the binaries and the repository's automation, including the generators for `ironafs-ipc` and `ironafs-events` |
 
    The transport that carries encoded events to the operating system's
    log sinks (O8) is one small safe module in `ironafs-os`, shared by
    `ironafsd` and `afs` (O4, point 1); neither binary has a second
    transport. Encoding and redaction stay in `ironafs-events` (O1, O5).
+
+   The codecs of `ironafs-proto` are written by hand, each from its
+   specification in `docs/specs/` (C6, points 1 and 4), on the reader and
+   writer of `ironafs-xdr`. Each carries in its own source what the
+   [XDR profile](../specs/xdr.md) asks of a generated codec, by direction
+   (its section 2). Every type has its caps and a compile-time limit on
+   its inline size. A type the client decodes also states its memory
+   budget, its depth and the static proof. A type it only encodes states
+   none of these, and review counts its depth. The author also writes, in
+   the crate's integration tests, the tests that the
+   [test strategy](../specs/testing.md), 5.3, point 2, has a generator
+   emit. The IPC codecs stay generated (C44, point 1). Revisit if: a
+   merged codec of `ironafs-proto` is found without a cap, an assertion or
+   a test that a generator would have written, or the generator for
+   `ironafs-ipc` exists when a phase starts that adds more procedures to
+   `ironafs-proto` than it holds.
 
    `ironafs-disk` is the one home of the Cargo feature `fault`. The
    feature is defined in this package, and every fault and crash-point

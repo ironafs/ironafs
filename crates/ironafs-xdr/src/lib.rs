@@ -14,11 +14,11 @@
 //! undeclared enumeration value, a discriminant with no arm and trailing
 //! bytes are each rejected. It is pure: bytes in, values or errors out.
 //!
-//! A protocol's generated code implements [`Decode`] and [`Encode`] for
-//! each of its types, from the decoder's and encoder's primitives. Each
-//! type says once whether it can hold a secret ([`Classified`]), and each
-//! message's type carries its descriptor ([`MessageType`]), which the
-//! entry points take from the type:
+//! A protocol's codec, generated or handwritten, implements [`Decode`] for
+//! the types it reads and [`Encode`] for the types it writes, from the
+//! decoder's and encoder's primitives. Each type says once whether it
+//! can hold a secret ([`Classified`]), and each message's type carries its
+//! descriptor ([`MessageType`]), which the entry points take from the type:
 //!
 //! ```
 //! use ironafs_xdr::{
@@ -72,10 +72,11 @@
 //! assert_eq!(decode::<Greeting>(&bytes).unwrap(), greeting);
 //! ```
 //!
-//! A message nested deeper than [`limits::DEPTH_MAX`] does not build: the
-//! entry points check each type's depth when they are compiled for it, so
-//! no input is ever recursed into past the limit (5.2, point 10.3). Sixteen
-//! levels build:
+//! A decoder for a message nested deeper than [`limits::DEPTH_MAX`] does
+//! not build: [`decode`] and [`decode_traced`] check a type's depth and
+//! inline size when they are compiled for it, so no input is ever recursed
+//! into past the limit (5.2, point 10.3). [`encode`] and [`encode_into`]
+//! have no such check when they are compiled (10.6). Sixteen levels build:
 //!
 //! ```
 //! # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, decode};

@@ -7,13 +7,13 @@
 //! They hold for every message of every protocol. Changing one moves
 //! these constants only; the code that checks them reads them from here.
 
-/// `xdr.inline_max`: the most bytes a decoded type may occupy inline
+/// `xdr.inline_max`: the most bytes a codec's type may occupy inline
 /// (`size_of` on the target), on the stack or inside its parent.
 pub const INLINE_MAX: usize = 256;
 
-/// The longest fixed-length opaque held inline. Anything longer is held
-/// out of line, in a buffer reserved through the ledger, or borrowed from
-/// the input in a secret-bearing message.
+/// The longest fixed-length opaque a decoded type holds inline. A longer
+/// one is held out of line, in a buffer reserved through the ledger, or
+/// borrowed from the input in a secret-bearing message.
 pub const INLINE_OPAQUE_MAX: usize = 64;
 
 /// `xdr.depth_max`: the deepest nesting of a message, counted in

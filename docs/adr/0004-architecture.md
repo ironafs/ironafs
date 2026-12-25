@@ -616,6 +616,23 @@ invariant.
   expected values from two independent implementations outside the
   cargo graph. C5 stays Working.
 
+- **Proposed amendment, 2026-12-24: C4, points 1 and 3: the codecs of
+  `ironafs-proto` are written by hand.** C4 is Working and stays Working;
+  no firm decision changes.
+  - What changed. Point 1's row said "generated codecs", and point 3
+    counted a generator for `ironafs-proto` among `xtask`'s. The codecs
+    are now written by hand from the specifications, and carry the caps,
+    assertions and tests a generator would have emitted.
+  - Evidence. The generator's notation is undecided (the XDR profile,
+    section 13, Q4), and no specification of it exists. M2a plans nine
+    volume location and file service reads, the keepalive, and at most nine
+    callback procedures. Each codec still waits for the captures its own
+    specification asks for.
+  - Unchanged: C44, point 1 (Firm), which has `xtask` generate the IPC
+    codecs; C6 and N31 (Firm), which decide where a wire fact comes from.
+  - The comparison, the sweep and the review rounds are in the
+    [record](../reviews/2026-12-24-c4-codecs-by-hand.md).
+
 - **Proposed amendment, 2026-12-14 (#394): C5, point 5.** Adds the
   Linux role ID and group transition, capability clearance and
   user-namespace probe in ADR 0005. The clock, random, peer and dump

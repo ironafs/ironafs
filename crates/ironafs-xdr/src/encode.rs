@@ -19,7 +19,7 @@ use crate::{Cap, Classified, Error, ErrorKind, Message, MessageType};
 #[cfg(test)]
 mod tests;
 
-/// A type the codec can encode, as a protocol's generated code defines it.
+/// A type the codec can encode, as a protocol's codec defines it.
 ///
 /// Whether a value of it can hold a secret is its one flag
 /// ([`Classified::SECRET`]), which [`Encoder::put`] checks against each

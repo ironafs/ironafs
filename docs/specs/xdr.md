@@ -36,6 +36,17 @@ ADR 0004, C4, point 1 (**Working**), the sentence and the table row:
 >
 > | `ironafs-xdr` | the XDR codec, with size caps |
 
+ADR 0004, C4, point 3 (**Working**), on the codecs that use this one:
+
+> The codecs of `ironafs-proto` are written by hand, each from its
+> specification in `docs/specs/` (C6, points 1 and 4), on the reader and
+> writer of `ironafs-xdr`. Each carries in its own source what the
+> [XDR profile](../specs/xdr.md) asks of a generated codec, by direction
+> (its section 2). Every type has its caps and a compile-time limit on
+> its inline size. A type the client decodes also states its memory
+> budget, its depth and the static proof. A type it only encodes states
+> none of these, and review counts its depth.
+
 ADR 0004, C4, point 4, first item (**Working**):
 
 > no pure crate depends on a driver or on `ironafs-client`;
@@ -103,6 +114,25 @@ Section 9 shows where each is kept and which test fails if it is broken.
      generator that turns them into codecs: the generator's
      specification. This specification states only the rules the
      definitions must meet (5.1, points 4 and 5; 5.2, points 1, 6, 9 and 10).
+     The codecs of `ironafs-proto` have no such definitions: they are
+     written by hand (ADR 0004, C4, point 3). For them, each duty this page
+     gives the generator is the author's. What the generator would emit
+     stands in the codec's source, as it does in the test types of section
+     10, by direction:
+     - **every type:** its cap constants, the assertion on its inline size
+       (5.2, point 10.1) and, if it is a whole message, its descriptor;
+     - **a type that is decoded,** also: `s_min`, the depth, the heap ratio
+       and the reservation count, and out-of-line storage where 5.2,
+       point 10.2, asks for it. A whole message also has its memory budget
+       and the proofs of 5.2, points 9.3, 9.5 and 10 (`proven`);
+     - **a type that is only encoded:** none of those. It has no ledger, so
+       5.2, points 9 and 10.2, do not apply, and its descriptor gives the
+       budget as 0. The depth limit holds for it too (5.2, point 10.3), but
+       the `Encode` trait has no depth to assert, so review counts it.
+
+     Whatever else 5.1 and 5.2 have the generator refuse or keep right is
+     a named item of the codec's review, checked against its cap table.
+     10.6 says what no check covers.
 3. **Not part of the profile:** the types in 5.1, point 3.
 
 ## 3. The design in short
@@ -120,9 +150,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
    through a cursor that stops at the tightest of those limits. An
    array's element count is checked against the bytes actually present,
    so a claimed count can never reserve memory the input does not back.
-   Every message has a memory budget on the bytes the decoder asks the
-   allocator for, counted by the decoder itself and checked before each
-   request; the generator also proves from the caps, before any input
+   Every decoded message has a memory budget on the bytes the decoder
+   asks the allocator for, counted by the decoder itself and checked
+   before each request; a compile-time assertion, from the generator or a
+   handwritten codec's author, also proves from the caps, before any input
    arrives, that no input can reach it. Inline storage and nesting depth
    have limits of their own.
 4. The decoder is strict by default: non-zero padding, a boolean other
@@ -424,7 +455,7 @@ the message, because every item is a whole number of units
    | Declared bound | m, its unit (bytes or elements) and its source, or "none" |
    | Cap | the value, in bytes, or "none" for a secret field or a secret named type with no cap; the Declared bound is then "none" too |
    | Direction | in (decoded by IronAFS), out (encoded by IronAFS), or both |
-   | Memory budget | message rows only: the memory budget in bytes (point 9) |
+   | Memory budget | message rows only: the memory budget in bytes (point 9); none for a message that is only encoded |
    | Secret | yes for a secret field (5.1, point 8), or, on a named type's row (below, "An item that is no field" and "A secret named type with no cap"), for a named type whose values are secret; otherwise empty |
    | Why | the reason for the value |
 
@@ -545,8 +576,8 @@ the message, because every item is a whole number of units
    may give more `[R1: CONFIRMED]`; a `Vec` of a zero-sized type reports a
    capacity of `usize::MAX` and allocates nothing `[R1: CONFIRMED]`. So
    neither capacity nor any claim about the allocator enters the budget.
-   1. Each message's specification sets its memory budget in bytes (the
-      cap table's "Memory budget" column).
+   1. Each decoded message's specification sets its memory budget in
+      bytes (the cap table's "Memory budget" column).
    2. **The ledger.** Every heap request the decoder makes goes through
       one reservation routine, which keeps a running total of requested
       bytes for the decode. Before each request, it computes the
@@ -674,14 +705,14 @@ the message, because every item is a whole number of units
     only memory a short input can make the decoder use: a fixed-length
     opaque or a union arm is held inline, and a Rust enum for a union is
     as large as its largest arm whichever arm the input selects. So:
-    1. every generated type's inline size is at most `xdr.inline_max`,
-       256 bytes. The generator emits a compile-time constant assertion
-       per type, evaluated on each target; a type above the limit does
-       not build there;
-    2. a fixed-length opaque longer than 64 bytes is always held out of
-       line, in a buffer reserved through the ledger and boxed only at
-       exactly its count (points 9.2 and 9.4), or, in a
-       secret-bearing message, borrowed from the input (5.1, point 8); a
+    1. every type's inline size is at most `xdr.inline_max`, 256 bytes.
+       Each type has a compile-time constant assertion, emitted by the
+       generator or written by a handwritten codec's author, evaluated on
+       each target; a type above the limit does not build there;
+    2. in a type that is decoded, a fixed-length opaque longer than 64
+       bytes is always held out of line, in a buffer reserved through the
+       ledger and boxed only at exactly its count (points 9.2 and 9.4), or,
+       in a secret-bearing message, borrowed from the input (5.1, point 8); a
        definition may also mark a union arm or a structure component
        out of line, held in a one-element buffer reserved the same way.
        That is how a type with a large arm meets point 1. The generator
@@ -1230,7 +1261,7 @@ integrity, anyone on the network path (ADR 0004, A13). They can try:
 
 | Threat | What stops it |
 |---|---|
-| Exhausting memory with a huge length or count | caps checked before allocation (5.2, points 1 to 3; 5.4, points 3 and 4); counts backed by input (5.2, point 6); enclosing limits checked before a child allocates, and every read bounded by the cursor (5.2, point 7; 5.4, point 5); the memory budget over requested bytes, checked by the ledger before each request and proved by the generator, with fallible reservations that never grow (5.2, point 9), per decode: a separate decode a handwritten decoder starts has its own ledger and budget, and the generator and review keep decoders from starting one (5.2, point 9.2); the caller enforces the message cap while buffering (5.2, point 9.6) |
+| Exhausting memory with a huge length or count | caps checked before allocation (5.2, points 1 to 3; 5.4, points 3 and 4); counts backed by input (5.2, point 6); enclosing limits checked before a child allocates, and every read bounded by the cursor (5.2, point 7; 5.4, point 5); the memory budget over requested bytes, checked by the ledger before each request and proved at compile time from the codec's constants (section 2; 10.6), with fallible reservations that never grow (5.2, point 9), per decode: a separate decode a handwritten decoder starts has its own ledger and budget, and the generator and review keep decoders from starting one (5.2, point 9.2); the caller enforces the message cap while buffering (5.2, point 9.6) |
 | Exhausting CPU with many tiny elements | byte caps on arrays, not element counts (5.2, point 2); no zero-width array elements (5.1, point 5); the message cap |
 | Exhausting the stack with deep nesting, a long array or a large inline value | no optional data and no recursive types (5.1, points 3 and 4) `[X1 §8: CONFIRMED]`; array elements decoded by a loop (5.1, point 4); limits on inline size and nesting depth, large values held out of line, and `decode_fits_small_stack` (5.2, point 10) |
 | Crashing the daemon | no panics, checked arithmetic (section 6; 7, point 3); the fuzz target (10.4) |
@@ -1247,6 +1278,7 @@ integrity, anyone on the network path (ADR 0004, A13). They can try:
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 3 | fuzz target `ironafs-xdr_decode` (10.4); reject corpus (10.3), cases R2 to R4, R5, R5b and R12; the workspace lints (coding standards rule 1) |
 | C3, point 1: pure, no socket, clock or randomness | the crate has no I/O and declares no normal or build dependencies (section 3, point 6) | `cargo xtask check-pure` checks the standard library restriction. `cargo xtask check-deps` rejects normal and build dependency declarations, including target-specific, optional and renamed ones. |
 | C4, point 1: no I/O, no `unsafe`, fuzzed, size caps | as C3; `unsafe_code = "forbid"`; 5.2 | the compiler (workspace lint); fuzz target (10.4); reject corpus (10.3), cases R2 to R4 |
+| C4, point 3: what a handwritten codec carries, by direction | section 2; 5.2, points 9.3, 9.5 and 10; the codec's review for what 10.6 says no check covers | the build, where a constant the codec asserts breaks a limit; the codec's per-message tests ([testing.md](testing.md), 5.3, point 2) |
 | C4, point 4: no pure crate depends on a driver or the client | no normal or build dependency path from XDR reaches a driver or `ironafs-client`. Development-only edges are outside this graph rule. | the graph rules in `cargo xtask check-deps` |
 | C6, points 1, 2 and 4: written from a specification with named sources; nothing coded from an unverified fact | this document; every point labelled; section 12 | review of this specification (section 14); a point without a label is a review finding |
 | N31, points 1 and 2: wire facts only from an allowlisted specification passage or an independent fixture | every wire fact here cites a section of X1 that register row E1 allowlists; golden vectors use IronAFS's own test types and values, derived by hand (10.1); no capture is used (12.1) | review; each vector's derivation comment |
@@ -1788,6 +1820,28 @@ are its tests.
   types are written by hand, and what 5.1 and 5.2 require of the generator
   (reading cap tables, refusing tables that disagree, emitting the
   assertions) is not run by any test here.
+- The handwritten codecs of `ironafs-proto` (section 2). The compiler
+  checks only the constants the author typed. A type past a limit of 5.2,
+  point 10, does not build in `decode` or `decode_traced`. `encode` and
+  `encode_into` have no such check: the inline size of a type that is only
+  encoded is checked only where the codec asserts it, and of its depth
+  the sizing pass refuses only arrays nested past the limit. 5.2, points
+  9.3 and 9.5, are checked only where the codec asserts them. Nothing
+  checks, so review does:
+  - the depth of a type that is only encoded (5.2, point 10.3);
+  - that a cap, a message cap, a memory budget or a cap name equals its
+    row of the cap table (a budget of 0 where the message is only
+    encoded), that a variable-length item has a row at all, and that no
+    cap is above its declared bound;
+  - that `s_min`, the depth, the heap ratio and the reservation count
+    follow from the type's components;
+  - that every decoded message has its proofs, and every type the
+    assertion on its inline size;
+  - that a type's own secrecy flag follows its rows marked Secret, that
+    the tables agree on a mark, that a secret-bearing message's type
+    borrows every field, and that its `Debug` prints names only and it
+    has no `Display` (5.1, point 8);
+  - that no decoder starts a separate decode (5.2, point 9.2).
 
 ## 11. Revisit if
 
@@ -1796,6 +1850,10 @@ From the working decisions this rests on:
 - ADR 0004, C3: "the M2a simulator cannot replay a failing schedule from
   its seed, or a measured workload needs more concurrent waits than a
   bounded pool of threads can hold."
+- ADR 0004, C4, point 3: "a merged codec of `ironafs-proto` is found
+  without a cap, an assertion or a test that a generator would have
+  written, or the generator for `ironafs-ipc` exists when a phase starts
+  that adds more procedures to `ironafs-proto` than it holds."
 - ADR 0004, C4: "a boundary below forces a dependency that point 4
   forbids, or the first implementation of a crate shows it has no content
   of its own."
@@ -1860,11 +1918,14 @@ observations, under section 11.
   without passing through it. If they need incremental decoding, this
   specification changes first.
 - **Q3.** Closed: the decoded-memory bound is now set before coding, by
-  each message's memory budget and the generator's heap ratio (5.2,
+  each message's memory budget and its type's heap ratio (5.2,
   point 9).
-- **Q4. The notation of IronAFS's interface definitions.** Whether they
-  are written in RFC 4506's §6 language, restricted to this profile with
-  a cap on every variable-length item, or in another form, is the
+- **Q4. The notation of IronAFS's interface definitions.** It concerns
+  the IPC definitions only (ADR 0004, C44, point 1), since the codecs of
+  `ironafs-proto` are written by hand (C4, point 3), so it blocks no
+  protocol codec. Whether those definitions are written in RFC 4506's §6
+  language, restricted to this profile with a cap on every
+  variable-length item, or in another form, is the
   generator's specification's choice. This specification only sets
   the rules a definition must meet.
 - **Q5. The fuzz directory's place** rests on ADR 0004's assumption A12,
@@ -1877,7 +1938,7 @@ observations, under section 11.
   needed.
 
 - **Q7. The inline and depth limits.** Closed by the owner:
-  profile-wide values. `xdr.inline_max` is 256 bytes per generated type,
+  profile-wide values. `xdr.inline_max` is 256 bytes per type,
   fixed-length opaque data longer than 64 bytes is held out of line, and
   `xdr.depth_max` is 16 levels, with `decode_fits_small_stack` run on a
   64 KiB stack (5.2, point 10). One profile-wide pair is the simplest to

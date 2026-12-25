@@ -180,8 +180,9 @@ it is broken.
    section 10 names its tests; this page says which kinds each must have,
    as checklists with stable ids (5.2).
 2. **Volume comes from tables and generators,** not from hand-written
-   cases: vector tables derived from specifications, tests generated per
-   message from the codec definitions, and a simulator matrix of
+   cases: vector tables derived from specifications, the same tests for
+   each message (generated from the codec definitions, or run by one shared
+   helper where the codec is handwritten), and a simulator matrix of
    scenario, topology, profile and seed (5.3).
 3. **Every category of test shows it can fail:** a planted defect, a
    mutation, an exercise count, a generator label or a paired control
@@ -592,19 +593,19 @@ Everything in 5.2.1, plus:
    are tables. One test loops over the table, runs every row, reports each
    row by its id, and then fails listing every failing id.
 2. **Generated per-message tests.** The `xtask` generator that emits the
-   codecs of `ironafs-proto`, `ironafs-ipc` and `ironafs-events` also
-   emits, for every message it generates a decoder for: D3 both ways
-   when it also generates that message's encoder (a decode-only message
-   has no round trip); D4 for every variable-length field at its cap and
-   the cap plus one; D5 over its prefixes; D6 over every padding and reserved
-   byte and every discriminant; the memory budget check; and D10. For a
-   message it
+   codecs of `ironafs-ipc` and `ironafs-events` also emits, for every
+   message it generates a decoder for: D3 both ways when it also generates
+   that message's encoder (a decode-only message has no round trip); D4 for
+   every variable-length field at its cap and the cap plus one; D5 over its
+   prefixes; D6 over every padding and reserved byte and every
+   discriminant; the memory budget check; and D10. For a message it
    generates only an encoder for (an event carried to a log sink, for
    example), it emits D4 on the encoder (a field at its cap encodes, the
-   cap plus one is refused) and, for a secret-bearing message, D8. The generated files are checked in, and CI
-   regenerates them and fails on any difference. The generator's own tests
-   plant codec defects (a padding byte not checked, a cap off by one) and
-   show the generated tests turn red. A census check, with its own walker
+   cap plus one is refused) and, for a secret-bearing message, D8. The
+   generated files are checked in, and CI regenerates them and fails
+   on any difference. The generator's own tests plant codec defects (a
+   padding byte not checked, a cap off by one) and show the generated tests
+   turn red. A census check, with its own walker
    of the codec definitions rather than the generator's code, lists every
    obligation above by id (message, field, check) and reconciles it with
    the generated tests that ran; a missing one fails, shown by a planted
@@ -612,6 +613,29 @@ Everything in 5.2.1, plus:
    whether each message has a decoder, an encoder or both, so an
    encode-only message is not counted as missing its decoder tests. Golden vectors are never generated: their
    bytes must be independent of the code.
+   The codecs of `ironafs-proto` are written by hand (ADR 0004, C4,
+   point 3), and so are these tests for them, by direction:
+   - a message with a decoder: D4, D5, D6 for each padding or reserved
+     byte and discriminant it has, the memory budget check and D10; D3
+     in both directions when the message has an encoder too; and D8 when it
+     is secret-bearing;
+   - a message with an encoder only: D4 on the encoder and, if it is
+     secret-bearing, D8.
+
+   The crate's shared test helpers (`tests/it/support.rs`, coding
+   standards rule 20) hold one function that runs D5, D6, the memory
+   budget check and D10 for any decoded message, and D3 where there is an
+   encoder too, so that every codec gets the same ones. A D4 test types
+   its expected limit itself and never reads it from the codec.
+   Where the limit depends on the request, the test works it out from the
+   cap table's rule and the numbers it put in that request. The pull
+   request that adds a codec plants in it those of the two defects above
+   that it can have, and shows its tests red.
+
+   No census reads handwritten tests, and CI has nothing to regenerate. So
+   a message that never calls the helper, or a field without its D4 case,
+   is found by review only, which compares the tests with the cap table,
+   message by message and field by field.
 3. **The simulator matrix.** A run is a scenario, a topology, a profile
    and a seed.
    - Scenario families cover reads, callback breaks, forged callbacks,
@@ -664,7 +688,7 @@ Everything in 5.2.1, plus:
    | Category | Evidence |
    |---|---|
    | Golden and reject tables | a row with a wrong expected value fails, in the table runner's own test; D2 asserts exact kinds |
-   | Generated tests | the generator's planted codec defects (5.3, point 2) |
+   | Generated tests, and the handwritten per-message tests of `ironafs-proto` | the planted codec defects (5.3, point 2) |
    | Property tests | a planted failing property shrinks to its known minimum; required labels (point 2) |
    | Model tests | a planted divergence in the model is caught within the case budget |
    | Simulator invariants | one test-only mutation switch per invariant, caught within the pull-request seeds; exercise counts above zero |
@@ -1048,7 +1072,7 @@ by nature.
    | Failure | Class |
    |---|---|
    | a fuzz crash | restricted |
-   | a failure of a decoder property, or of a decoder's generated test | restricted |
+   | a failure of a decoder property, or of a decoder's per-message test, generated or handwritten | restricted |
    | a simulator invariant of authorisation or cache consistency (O22; O45, point 3) | restricted |
    | a test of a guard on class S or R code (N2) | restricted |
    | a panic, abort or other failure the runner cannot classify | restricted |
@@ -1288,8 +1312,9 @@ How each step of the procedure is checked:
 1. **Start:** a pull request deletes a test, adds none, and adds no line
    for it to `tests/inventory/removed.txt`. **Result:** the inventory job
    fails and names the test.
-2. **Start:** a codec change stops checking a padding byte. **Result:** a
-   generated D6 test fails at that byte's offset.
+2. **Start:** a codec change stops checking a padding byte. **Result:** the
+   message's D6 test, generated or handwritten, fails at that byte's
+   offset.
 3. **Start:** a new refusal error variant with no test. **Result:** the
    refusal-coverage check fails and names it.
 4. **Start:** a race scenario whose seeds never bring its meeting events
@@ -1344,6 +1369,10 @@ From the working decisions this page rests on:
   shared by the drivers is reconsidered), the `Disk` driver needs an edge
   point 3 does not list, or #99 closes with the crate still in its
   gate-only phase."
+- **C4, point 3:** "a merged codec of `ironafs-proto` is found without a
+  cap, an assertion or a test that a generator would have written, or the
+  generator for `ironafs-ipc` exists when a phase starts that adds more
+  procedures to `ironafs-proto` than it holds."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour
   costs more than the tests return."

@@ -561,7 +561,8 @@ Every message's reply cap is passed to Rx as `rx.call.reply_max`, and its
 request cap as `rx.call.request_max`, so Rx never buffers more
 ([rx.md](rx.md), 5.7, point 1; xdr.md, 5.2, point 9.6).
 
-The memory budgets assume the generator's proof (xdr.md, 5.2, point 9.3)
+The memory budgets assume that the static proof (xdr.md, 5.2, point 9.3),
+a compile-time assertion in the codec of whatever the client decodes,
 holds with these values; if it fails on a target once the layouts are
 known, this table is amended at class S before the codec merges.
 
@@ -1161,10 +1162,10 @@ ADR 0006). They can try:
 
 ## 10. Tests
 
-Paths: `crates/ironafs-proto/tests/vl.rs`, `crates/ironafs-proto/tests/fs.rs`,
-`crates/ironafs-proto/tests/grants.rs`; fixtures under
+Paths: the modules `vl.rs`, `fs.rs` and `grants.rs` of
+`crates/ironafs-proto/tests/it/`; fixtures under
 `crates/ironafs-proto/tests/fixtures/vl/` and `.../fs/` (coding standards
-rule 15).
+rules 15 and 20).
 
 ### 10.1 Golden vectors
 

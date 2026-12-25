@@ -690,8 +690,8 @@ read passes it `[OWN]`. The checks run in this order.
    and the location service (C4, point 2) and consults the negative cache
    for the dynamic root (C12, point 3) `[ADR 0004 C4.2: Working]`.
 4. Why a crate of its own rather than a module of `ironafs-proto` `[OWN]`:
-   DNS shares nothing with the AFS codecs (its own encoding, no XDR, no
-   generated code); `ironafs-proto` keeps one subject; the fuzz targets
+   DNS shares nothing with the AFS codecs (its own encoding, no XDR);
+   `ironafs-proto` keeps one subject; the fuzz targets
    take the crate's name (coding standards rule 20); and the dependency
    check (C4, point 4) can hold `ironafs-dns` to `ironafs-time` alone.
    ADR 0004's crate table (C4, point 1) and the dependency check's list

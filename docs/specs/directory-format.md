@@ -38,7 +38,7 @@ ADR 0004, C4, point 1 (**Working**), the sentence and the table row:
 > **Pure crates** have no I/O and no `unsafe`, and are fuzzed where they
 > decode:
 >
-> | `ironafs-proto` | volume location, file service, callback and protection types and their generated codecs; the AFS directory format; wire time conversion (C38) |
+> | `ironafs-proto` | volume location, file service, callback and protection types and their codecs, written by hand (point 3); the AFS directory format; wire time conversion (C38) |
 
 ADR 0004, C6, point 1 (**Firm**):
 

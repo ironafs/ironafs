@@ -28,7 +28,7 @@ pub struct Cap {
 }
 
 /// A message's cap on its total encoded size, and its memory budget: its
-/// row of the cap table, as the generated code sets it for the message's
+/// row of the cap table, as the protocol's codec sets it for the message's
 /// type ([`MessageType`]).
 ///
 /// Whether the message is secret-bearing is not here. It is the one flag
@@ -56,7 +56,8 @@ pub struct Message {
     /// The cap on the encoded message, in bytes.
     pub cap: u32,
     /// The most bytes the decoder may request from the allocator while
-    /// decoding one input (5.2, point 9).
+    /// decoding one input (5.2, point 9); zero for a message that is only
+    /// encoded.
     pub budget: u64,
 }
 
@@ -78,7 +79,7 @@ pub struct Message {
 /// # Limits
 ///
 /// The compiler checks the flag only as far as the types carry it. These
-/// rest on the generator, its tests and review:
+/// rest on the codec's generator or author, its tests and review:
 ///
 /// - **A leaf's own flag.** A type with a secret field of its own, by its
 ///   cap table's Secret column, must say so here. Nothing checks it: the
@@ -116,8 +117,8 @@ macro_rules! plain {
 // with a secret integer field says so itself.
 plain!(i32, u32, i64, u64, ());
 
-/// A type that is one whole message, with the descriptor the generated code
-/// sets for it. The entry points take the descriptor and the secrecy from
+/// A type that is one whole message, with the descriptor the protocol's
+/// codec sets for it. The entry points take the descriptor and the secrecy from
 /// the type, so a message's type and its caps, budget and secrecy cannot
 /// be paired wrongly, in either direction.
 pub trait MessageType: Classified {

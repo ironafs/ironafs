@@ -32,11 +32,13 @@ pub use ledger::Reservation;
 /// The size of one XDR unit, in bytes.
 const UNIT: u64 = 4;
 
-/// A type the codec can decode, as a protocol's generated code defines it.
+/// A type the codec can decode, as a protocol's codec defines it.
 ///
-/// The constants are what the generator computes from the definitions
-/// (`docs/specs/xdr.md`, 5.1, point 5, and 5.2, points 9 and 10); the
-/// entry points and [`proven`] check them at compile time.
+/// The constants follow from the type's definition and its caps; a generator
+/// computes them, or a handwritten codec's author does
+/// (`docs/specs/xdr.md`, 5.1, point 5, and 5.2, points 9 and 10).
+/// The decode entry points check the depth at compile time; [`proven`]
+/// checks the depth, the heap ratio and the reservation count.
 pub trait Decode<'a>: Sized {
     /// `s_min`: the fewest bytes any value of the type encodes to.
     const S_MIN: u64;
@@ -90,14 +92,14 @@ struct Limit {
     cap: &'static Cap,
 }
 
-/// A position in the input, for an error the generated code raises after
+/// A position in the input, for an error a protocol's codec raises after
 /// reading a word, such as a discriminant with no arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mark(usize);
 
 /// The decoder's state for one input: the bounded cursor and the ledger.
 ///
-/// In a secret-bearing message the generated code borrows every opaque,
+/// In a secret-bearing message the protocol's codec borrows every opaque,
 /// string and integer from the input ([`Decoder::opaque`],
 /// [`Decoder::fixed_opaque`], [`Decoder::word`], [`Decoder::hyper_word`])
 /// and copies nothing (5.1, point 8); the decoder then builds every error
@@ -366,10 +368,10 @@ const fn within_limits<'a, T: Decode<'a>>() {
 /// depth and inline size are within the profile's limits, its heap ratio
 /// times the message cap is within the memory budget, and its reservation
 /// count over the message cap is computable (5.2, points 9.3, 9.5 and 10).
-/// The generated code asserts it in a constant for each message, so a
-/// message that does not fit does not build on that target. A ratio whose
-/// computation overflowed, or a product that overflows, is not proven
-/// (section 6, A8). The descriptor is the type's own, the one [`decode`]
+/// The protocol's codec asserts it in a constant for every message it
+/// decodes, so one that does not fit does not build on that target. A
+/// ratio whose computation overflowed, or a product that overflows, is not
+/// proven (section 6, A8). The descriptor is the type's own, the one [`decode`]
 /// uses, so what is proven is what is decoded.
 ///
 /// A message nested sixteen levels deep is proven, so its assertion builds:
@@ -561,7 +563,7 @@ const fn slot_ratio<'a, T: Decode<'a>>(inner: Option<u64>) -> Option<u64> {
     }
 }
 
-/// The larger of two ratios, for the generated code's `r` and `q` of
+/// The larger of two ratios, for the `r` and `q` a codec states of
 /// structures and unions; `None` if either is.
 #[must_use]
 pub const fn max(a: Option<u64>, b: Option<u64>) -> Option<u64> {
@@ -878,10 +880,9 @@ impl<'a> Decoder<'a, '_> {
     /// ledger, named `field`, decodes the elements into them by a loop that
     /// stops at the first error, and moves them into the array, which is
     /// held inline. No element is ever made up, so any element type will
-    /// do. The slots count against the memory budget, so the generated `r`
-    /// and `q` of a fixed-length array come from [`fixed_array_heap_ratio`]
-    /// and [`fixed_array_reservations`]. An array of no elements reserves
-    /// nothing.
+    /// do. The slots count against the memory budget, so the `r` and `q`
+    /// of a fixed-length array come from [`fixed_array_heap_ratio`] and
+    /// [`fixed_array_reservations`]. An array of no elements reserves nothing.
     ///
     /// # Errors
     ///
