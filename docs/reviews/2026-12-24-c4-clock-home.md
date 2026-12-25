@@ -73,15 +73,13 @@ NOT RUN: the three checks with the new crate listed.
   crate reaches a test-only one (`ShippedOnTestOnly`) already stops it from
   reaching `ironafs-sim` by a normal or build path, so such a case would pass
   without the new code. Nothing refuses the other edges until then;
-- a check that a simulated run, its tests included, gets only simulated
-  time. MISSING, and not designed: the rule of point 4 is about named
-  edges and cannot show it. Two routes stay open: a development dependency
-  of `ironafs-sim` or `ironafs-test-support` on a crate that itself depends
-  on `ironafs-clock`, since `check-deps` follows no development edge; and
-  a call of `read_clock` of `ironafs-os`, on which a test-only crate may
-  depend. The clock crate's tests need `ironafs-test-support`, so that
-  development edge has to stay allowed. Until there is a check,
-  review looks for both;
+- what shows that a simulated run gets only simulated time. MISSING, and
+  not designed: Q20 of the seams specification, to be settled before the
+  change that creates the crate. Point 4's rule refuses its named edges and
+  no others, so it is no proof of this. Three examples of what it does not
+  refuse: a development dependency on a crate that itself depends on
+  `ironafs-clock`; a test of another crate that uses both `ironafs-clock`
+  and `ironafs-sim`; a clock read through `ironafs-os`;
 - also in `deps.rs`, point 3's paragraph on crates known by their names:
   `RESERVED` holds three of the four and needs `ironafs-clock`, as do the
   two messages that list the names, with planted cases for a namesake and
@@ -100,7 +98,7 @@ table gives something only to pure crates, so the row is documentation:
 
 **Sweep.** Changed: C4, point 3's table and its paragraph on names, and
 points 4 and 7; the seams
-specification (1, 5.2, 5.3, 5.7, 9, 10.5, 11) and the test strategy (1);
+specification (1, 5.2, 5.3, 5.7, 8, 9, 10.5, 10.6, 11, 13) and the test strategy (1);
 the quotation in the HMAC specification; the crate comment of
 `ironafs-time`; the `Clock` row in `crates/xtask/src/seams.rs`. Agree
 unchanged: C5's list of clock sites and ADR 0005's rows, which name reads
@@ -134,6 +132,7 @@ Commits named below that are not on this branch are the bundle's.
 | 8, fixes, and this whole change | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `e8b92f4e`, base `96f9cf8a` | (this change alone) | W1 to W3 fixed. PASS: 0, 0, 2: X1 and X2 |
 | 9, fixes | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `0b00d7c0`, base `96f9cf8a` | (this change alone) | X1 and X2 fixed. PASS: 0, 0, 0 |
 | 9, this whole change, joined with the amendment on handwritten codecs | `codex`, `gpt-6.2-sol` (uncalibrated on IronAFS), xhigh, codex CLI, read-only, a new conversation | `0b00d7c0`, base `96f9cf8a` | (this change alone) | FAIL: 0, 1, 1: Y1 and Y2 |
+| 10, fixes | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `8dbd10ed`, base `96f9cf8a` | (this change alone) | FAIL: 0, 2, 1: Z1 to Z3 |
 
 Counts are blockers, majors and minors. Round 2 was not on the strongest
 row, which the [ADR README](../adr/README.md) asks for an amendment to an
@@ -153,33 +152,36 @@ last changed there in round 2 (`2ee26003`).
 | 7 | `4f882536`, `fafca720` | V1 to V5 |
 | 8 | `37776365` (rule text) and the commit after it (this record) | W1 to W3 |
 | 9 | `2d5704c7` (rule text) and the commit after it (this record) | X1 and X2 |
-| 10 | `bfe88eba` (rule text) and the commit after it (this record) | Y1 and Y2; not yet verified |
+| 10 | `bfe88eba` (rule text) and the commit after it (this record) | Y1 and Y2 |
+| 11 | `19dfc3a3` (rule text) and the commit after it (this record) | Z1 to Z3; not yet verified |
 
 **Permission.** The owner approved fix rounds 3 to 9 on 2026-12-24, after
-they had run: "All fix rounds so far on the client branches". Fix round
-10, wording only, rests on the owner's words of the same day: "if it's
+they had run: "All fix rounds so far on the client branches". Fix rounds
+10 and 11, wording only, rest on the owner's words of the same day: "if it's
 wording and other stuff like that, you have my permission to do it".
 Before that, none of rounds 3 to 8 had been put to the owner first, with
 the convergence note and a recommendation, and no request is on record for
 9. The controller's check of the note came late for round 3; none is
-recorded before rounds 5 to 10.
+recorded before rounds 5 to 11.
 
 **Convergence of this part**, read by read (Gemini: the bundle's five, then
-`2308270a`, `aa93ede9`, `fafca720`, `e8b92f4e` and `0b00d7c0`; `codex`: its
-two of the bundle, then `0b00d7c0`):
+`2308270a`, `aa93ede9`, `fafca720`, `e8b92f4e`, `0b00d7c0` and `8dbd10ed`;
+`codex`: its two of the bundle, then `0b00d7c0`):
 
 | | Gemini | `codex` |
 |---|---|---|
-| Blockers and majors | 1, 0, 0, 0, 0, 3, 4, 1, 0, 0 | 2, 0, 1 |
-| Correctness or contract findings, any severity | 0, 0, 0, 0, 0, 3, 3, 1, 1, 0 | 1, 0, 2 |
+| Blockers and majors | 1, 0, 0, 0, 0, 3, 4, 1, 0, 0, 2 | 2, 0, 1 |
+| Correctness or contract findings, any severity | 0, 0, 0, 0, 0, 3, 3, 1, 1, 0, 3 | 1, 0, 2 |
 
-- **Introduced by the last fix:** none at `0b00d7c0`, where both findings
+- **Introduced by the last fix:** two of three (Z1 and Z2) at `8dbd10ed`;
+  none at `0b00d7c0`, where both findings
   come from fix round 8; X2 at `e8b92f4e`; one of three (W2) at
   `fafca720`; and four of five at `aa93ede9`. Not recorded for the bundle's fix round 5.
 - **Drift:** the ten findings at `2308270a` and `aa93ede9` were about this
   record, the Review entry and the three texts. W1 is about the rule
-  itself, and comes from the first text. X2, Y1 and Y2 are about the rule
-  that answered W1.
+  itself, and comes from the first text. X2, Y1, Y2 and Z1 to Z3 are
+  about the rule that answered W1. Gemini's count rose again at the last
+  read, so there is no steady fall.
 
 **Whole-change reads** (workflow, §3, step 8), against the base
 `96f9cf8aede1902f33ba05e7954d511898602ec8`. Each head sits directly on it,
@@ -243,7 +245,7 @@ given the diffs, the earlier findings and the three texts.
   files that only the codecs amendment concerns. Its brief did not ask for
   a security review. The Gemini read of the same head was of the fixes.
 
-None is carried forward: fix round 10 changes rule text, and the base is not
+None is carried forward: fix round 11 changes rule text, and the base is not
 `main` and will move.
 
 ## Findings on this part
@@ -304,13 +306,22 @@ read of Gemini at `0b00d7c0`:
 | X1 | minor | The owner's text called the change text only, though it also changes a crate comment and a table row in `xtask` | the split | other | Fixed in that text |
 | X2 | minor | The new rule in C4, point 4, was not carried through: its fifth item still pointed to one later rule, the seams specification cited the rule without quoting it, and point 3's paragraph on crates known by their names left out `ironafs-clock` | fix round 8 | contract | Fixed: the pointer, in C4 and its two quotations; the quotation; and the paragraph. The paragraph has to name the crate: the rule forbids a declaration of any kind, and only that paragraph has an unresolved one counted, and a package of the same name refused. C4 is Working, and no Firm line changes. `RESERVED` in `deps.rs` is owed with the crate, above |
 
-The read of `codex` at `0b00d7c0`; answered in fix round 10, not yet
-verified:
+The read of `codex` at `0b00d7c0`; answered in fix round 10. The read of
+Gemini at `8dbd10ed` found that answer to Y1 not enough (Z1 and Z2) and
+raised nothing on Y2; `codex` has not verified either:
 
 | # | Severity | Finding | Origin | Kind | Disposition and evidence |
 |---|---|---|---|---|---|
 | Y1 | major | The rule in C4, point 4, and the owner's text read as if a rule on dependency edges were enough to make a simulated run free of real time. A development dependency through another crate, or a clock read through `ironafs-os`, gets past it | fix round 8 | contract | Narrowed, not closed: the rule, its quotation, the seams specification, 5.2, point 5, the Review entry and the three texts say what the rule refuses and what it does not see. The missing check is under "`xtask`, with the code". Evidence: `walk` in `deps.rs` follows normal and build edges; `broken_rule` lets a test-only crate depend on a driver; `read_clock` is public in `lib.rs` of `ironafs-os`. C4 is Working, and no Firm line changes |
 | Y2 | minor | This record said that nothing refuses the edges of the new rule until its code comes, though an existing rule already covers what the clock's crate reaches in `ironafs-sim` by a normal or build edge | fix round 8 | correctness | Fixed under "`xtask`, with the code": that rule is named, and the planted case is a development dependency. Evidence: `broken_rule` in `deps.rs` |
+
+The read at `8dbd10ed`; answered in fix round 11, not yet verified:
+
+| # | Severity | Finding | Origin | Kind | Disposition and evidence |
+|---|---|---|---|---|---|
+| Z1 | major | That nothing shows a simulated run to get only simulated time stood in this record alone. The seams specification, 10.6, still named no gap, and neither it nor C4 asked for an answer before the clock's crate is made | fix round 10 | contract | Fixed: the gap is in 10.6, with Q20 in section 13, to be settled before the change that creates the crate; C4, point 4, refers to it. The specification's section 8, point 6, which said that such gaps are closed, names it too. No check is designed here |
+| Z2 | major | C4, point 4, the seams specification, the pull request text and this record gave two routes past the rule as if there were no more. There are others, such as a test in another crate that uses the real clock and the simulator together | fix round 10 | correctness | Fixed: each says which edges the rule refuses, that this is no proof, and gives three routes as examples. Evidence: `declared_edge_violations` in `deps.rs` reads only named pairs, and `walk` no development edge |
+| Z3 | minor | The seams specification read as if `check-deps` had the rule on `ironafs-clock` and its planted self-test already | fix round 8 | correctness | Fixed: 5.2, point 5, and section 9 say that both come with the change that creates the crate, and 10.6 lists the crate's tests among those still to be written |
 
 The last read of the bundle also notes that `ironafs-clock` will need a named local
 exception for the wall clock read, which the root `clippy.toml` forbids.
@@ -351,8 +362,8 @@ All on macOS, 2026-12-24.
   reuse report of the round lists no definition.
 - At `2d5704c7`, which changes no Rust file: the same five checks passed, and
   the reuse report of the round lists no definition.
-- At `bfe88eba`, which changes no Rust file: the same five checks passed, and
-  the reuse report of the round lists no definition.
+- At `bfe88eba` and at `19dfc3a3`, which change no Rust file: the same five
+  checks passed, and the reuse report of each round lists no definition.
 
 NOT RUN: the other tests of `xtask`, and the full `cargo xtask check`.
 
@@ -360,15 +371,18 @@ NOT RUN: the other tests of `xtask`, and the full `cargo xtask check`.
 and the comments were compared with the reports of the reads before it: no
 run of six or more words is shared but the name of this file. The same
 holds for the rule text of fix round 9 against the read at `e8b92f4e`, and
-for that of fix round 10 against the report of `codex` on `0b00d7c0`. NOT
+for that of fix round 10 against the report of `codex` on `0b00d7c0`.
+The rule text of fix round 11, against the read at `8dbd10ed`, shares only
+runs that stood in this change or on the base before that read. NOT
 RUN for fix round 8.
 
 ## Still owed
 
 - an issue, and the owner's decision;
-- the verification of fix round 10, by the seat that found Y1 and Y2;
-- the check on simulated time under "`xtask`, with the code", which is for
-  the code, not for this merge;
+- the verification of fix round 11, by the seat that found Z1 to Z3, and by
+  `codex` of the answers to its Y1 and Y2;
+- Q20 of the seams specification, before the change that creates the crate,
+  not before this merge;
 - the verification of the consistency pass, as above;
 - the review of this change by a second family that did not write it, on
   the strongest row. The read of `codex` at `0b00d7c0` was on another row,
