@@ -22,14 +22,23 @@ fn reviewed_blob_refuses_base_only_pr_blobs_for_candidate_and_merge() {
 }
 
 #[test]
-fn reviewed_blob_accepts_main_s_earlier_blob_only_where_main_is_read() {
+fn reviewed_blob_refuses_the_base_only_main_blob_for_candidate_and_merge() {
     assert_ne!(MAIN_BASE_BLOB, MAIN_BLOB);
-    for role in [Role::Base, Role::Default, Role::Prior] {
-        assert!(reviewed_blob(Classification::Main, role, MAIN_BASE_BLOB));
+    for (role, reviewed) in [
+        (Role::Prior, true),
+        (Role::Base, true),
+        (Role::Default, true),
+        (Role::Candidate, false),
+        (Role::Merge, false),
+        (Role::Other, false),
+    ] {
+        assert_eq!(
+            reviewed_blob(Classification::Main, role, MAIN_BASE_BLOB),
+            reviewed,
+            "{}",
+            role.name()
+        );
         assert!(!reviewed_blob(Classification::Pr, role, MAIN_BASE_BLOB));
-    }
-    for role in [Role::Candidate, Role::Merge, Role::Other] {
-        assert!(!reviewed_blob(Classification::Main, role, MAIN_BASE_BLOB));
     }
 }
 

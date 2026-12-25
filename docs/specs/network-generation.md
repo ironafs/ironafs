@@ -1430,8 +1430,8 @@ Not applicable: the monitor talks only to the local kernel.
 - **Q7. The deadline durations** (5.8, point 8): `DUMP_DEADLINE` and
   `BARRIER_DEADLINE` are provisional. Sheet 23 wants them "settled
   there before code"; the code exists with the provisional values, and
-  is not merged before the measurement settles them: on each supported kernel (the Arm64 guest
-  and the hosted Ubuntu runners, and the oldest supported kernel), in a
+  is not merged before the measurement settles them: on each supported kernel (Ubuntu 24.04
+  and 26.04, x86-64 and Arm64; section 13.1), in a
   network namespace holding the caps' worst case (1,024 links and 4,096
   addresses, 5.5, point 3), the time from registration to `NLMSG_DONE`
   of each dump, and to the barrier's acknowledgement behind a backlog
@@ -1557,8 +1557,10 @@ is the longest of all rounds. EXECUTED 2026-11-24 unless marked pending.
   disk, twice; that venue was not used.
 - **Hosted Ubuntu runners (24.04 and 26.04, x86_64 and Arm64):** the
   only Linux rows of the supported matrix (ADR 0004, L37, point 1; L38
-  has none), so Ubuntu 24.04's is the oldest supported kernel: pending
-  such a workflow. The oldest candidate, RHEL 7.9's
+  has none), so Ubuntu 24.04's is the oldest supported kernel. The
+  runs of November 2026 there, at `21e7723`, do not count: the measuring
+  tests have changed since. Runs of the present tests, once the pull request
+  is open, are to supply the evidence, by the workflow named above. The oldest candidate, RHEL 7.9's
   `3.10.0-1160` series (L39, point 3), is x86_64 only and was not
   measured: no x86_64 guest runs here.
 
@@ -1646,7 +1648,7 @@ kernels: pending.
 
 At the caps' worst case (1,024 links
 and 4,096 addresses, counted in each dump), 1,000 rounds of each, on
-`7.1.4-200.fc44.aarch64` (the hosted runners: pending). The barrier's backlog: 24 address additions
+`7.1.4-200.fc44.aarch64`, which is not a supported kernel. The barrier's backlog: 24 address additions
 and removals before each no-op, queuing 161,280 of the receive buffer's
 212,992 bytes; under churn, the churn itself, left unread until it
 queued three quarters of the buffer. A round with no answer within 10
@@ -1669,9 +1671,8 @@ seconds is a failed round.
   backlog was drained, and an overflow drops queued messages, the
   acknowledgement among them. That run counted overflows and failures per
   run, not per round, so that each failed round overflowed is a lead, not
-  yet shown for this kernel; on `6.8.0-147-generic` it is (above). Until a
-  run shows it here, the duration does not stand under churn on this kernel
-  by this question's rule. An overflow is a loss to the monitor either way
+  shown for this kernel. They stay recorded as that and are not run again:
+  the kernel is not a supported one, so the question does not rest on it. An overflow is a loss to the monitor either way
   (5.5, point 1), so no longer deadline would let such a barrier publish.
 
 **Q8. Error and hangup without a cause.** On `7.1.4-200.fc44.aarch64`,

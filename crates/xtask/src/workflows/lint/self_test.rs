@@ -9,7 +9,7 @@ use std::path::Path;
 use super::{CHECK, DIRECTORY, invoke};
 use crate::{Error, fixture};
 
-const CLEAN: &str = "on: push\njobs:\n  probe:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo \"$GITHUB_SHA\"\n";
+pub(super) const CLEAN: &str = "on: push\njobs:\n  probe:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo \"$GITHUB_SHA\"\n";
 
 pub(super) fn run(
     root: &Path,

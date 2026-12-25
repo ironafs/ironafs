@@ -10,7 +10,7 @@ use crate::Error;
 
 const PR: &str = include_str!("../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../.github/workflows/ci-main.yml");
-/// The approved PR definition without the route-socket tests.
+/// The approved base workflows, without the route-socket tests.
 const PR_BASE: &str = include_str!("../../tests/fixtures/workflows/prior-ci.yml");
 const MAIN_BASE: &str = include_str!("../../tests/fixtures/workflows/prior-ci-main.yml");
 const PARKED: &str = include_str!("../../tests/fixtures/workflows/stage-a.yml");
@@ -623,7 +623,60 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
     )
 }
 
+/// Where the compatibility job starts in the PR workflow.
+const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
+
+/// Each approved base workflow passes in the base, as at the parent commit
+/// of the change that moved the pins, and is refused as a candidate.
+fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(), Error> {
+    let [pr, main] = SPLIT;
+    let base_main = ("ci-main.yml", MAIN_BASE);
+    let (base_without_ci_ok, _) = PR_BASE
+        .split_once(COMPATIBILITY)
+        .ok_or_else(|| Error::self_test(CHECK, "approved PR base without ci-ok", Vec::new()))?;
+    for (contents, positive, refusal) in [
+        (
+            PR_BASE,
+            "approved PR base without the route-socket tests",
+            "approved PR base as a candidate",
+        ),
+        (
+            base_without_ci_ok,
+            "approved PR base without the route-socket tests or ci-ok",
+            "approved PR base without ci-ok as a candidate",
+        ),
+    ] {
+        let mut sources = admission_inventories(dest, &SPLIT)?;
+        for source in &mut sources {
+            if matches!(source.role, Role::Base | Role::Default) {
+                source.files = inventory(source.role, &[("ci.yml", contents), base_main])?.files;
+            }
+        }
+        check(
+            output,
+            positive,
+            &evaluate(Some(dest), &sources),
+            None,
+            Classification::Pr,
+        )?;
+        check(
+            output,
+            refusal,
+            &inspect(&[("ci.yml", contents), main])?,
+            Some("ci.yml: unreviewed workflow definition"),
+            Classification::Refused,
+        )?;
+    }
+    check(
+        output,
+        "approved main-push base as a candidate",
+        &inspect(&[pr, base_main])?,
+        Some("ci-main.yml: unreviewed workflow definition"),
+        Classification::Refused,
+    )?;
+    Ok(())
+}
 
 fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     let [pr, main] = SPLIT;
@@ -656,45 +709,7 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
         Classification::Refused,
     )?;
     check_cross_ref(output, &dest)?;
-    check_main_base(output, &dest)?;
-    // Vary only ci.yml to exercise the PR snapshot pins.
-    let marker = "\n  # Remove this compatibility job";
-    let (base_without_ci_ok, _) = PR_BASE
-        .split_once(marker)
-        .ok_or_else(|| Error::self_test(CHECK, "approved PR base without ci-ok", Vec::new()))?;
-    for (contents, positive, refusal) in [
-        (
-            PR_BASE,
-            "approved PR base without the route-socket tests",
-            "approved PR base as a candidate",
-        ),
-        (
-            base_without_ci_ok,
-            "approved PR base without the route-socket tests or ci-ok",
-            "approved PR base without ci-ok as a candidate",
-        ),
-    ] {
-        let mut sources = admission_inventories(&dest, &SPLIT)?;
-        for source in &mut sources {
-            if matches!(source.role, Role::Base | Role::Default) {
-                source.files = inventory(source.role, &[("ci.yml", contents), main])?.files;
-            }
-        }
-        check(
-            output,
-            positive,
-            &evaluate(Some(&dest), &sources),
-            None,
-            Classification::Pr,
-        )?;
-        check(
-            output,
-            refusal,
-            &inspect(&[("ci.yml", contents), main])?,
-            Some("ci.yml: unreviewed workflow definition"),
-            Classification::Refused,
-        )?;
-    }
+    check_approved_bases(output, &dest)?;
     let (before, rest) = PR
         .split_once("      - name: Require the consistency pass")
         .ok_or_else(|| Error::self_test(CHECK, "review step", Vec::new()))?;
@@ -712,7 +727,7 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     )?;
     // Validate the second exact PR pin by removing just the compatibility job.
     let (production, _) = PR
-        .split_once(marker)
+        .split_once(COMPATIBILITY)
         .ok_or_else(|| Error::self_test(CHECK, "PR without compatibility job", Vec::new()))?;
     check(
         output,
@@ -722,33 +737,6 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
         Classification::Pr,
     )?;
     Ok(())
-}
-
-/// Both of main's earlier definitions, as the change that replaces them
-/// finds them there.
-fn check_main_base(output: &mut impl Write, dest: &Destination) -> Result<(), Error> {
-    let [pr, _] = SPLIT;
-    let earlier = [("ci.yml", PR_BASE), ("ci-main.yml", MAIN_BASE)];
-    let mut sources = admission_inventories(dest, &SPLIT)?;
-    for source in &mut sources {
-        if matches!(source.role, Role::Base | Role::Default) {
-            source.files = inventory(source.role, &earlier)?.files;
-        }
-    }
-    check(
-        output,
-        "approved main definitions without the route-socket tests",
-        &evaluate(Some(dest), &sources),
-        None,
-        Classification::Pr,
-    )?;
-    check(
-        output,
-        "approved earlier main definition as a candidate",
-        &inspect(&[pr, ("ci-main.yml", MAIN_BASE)])?,
-        Some("ci-main.yml: unreviewed workflow definition"),
-        Classification::Refused,
-    )
 }
 
 fn check_cross_ref(output: &mut impl Write, dest: &Destination) -> Result<(), Error> {
