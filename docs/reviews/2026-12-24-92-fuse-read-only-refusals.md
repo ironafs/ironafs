@@ -1,9 +1,9 @@
 <!-- SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com> -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# Refusals of a read-only mount in the FUSE codec (#92)
+# Refusals of a read-only mount, NOTIFY_REPLY and READDIR in the FUSE codec (#92)
 
-Draft: fix round 2 is not verified yet, and the second family, the security seat and the consistency pass are open.
+Draft: fix round 2 is not verified yet, no seat has read the part "After the run on a mount", and the second family, the security seat and the consistency pass are open.
 
 Class S. Part of [#92](https://github.com/ironafs/ironafs/issues/92), which stays open.
 
@@ -18,6 +18,31 @@ Base: `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`. The change as fix round 2 leav
 - **An exception in vfs-contract 5.6, point 8.** The contract has the values of a reserved operation checked before its refusal. On a read-only mount only, a layer may now refuse a change by its kind alone, each request by itself. A rename with flags is then `ReadOnly`: the mount's refusal comes before the flag's.
 - **Tests.** The wire values of a decoded READDIR and of an opcode that is not decoded are compared with the bytes of the request, in the property test, the seed replay and the fuzz target. Two seeds are new.
 - **Open questions.** Q1 names what each missing part of the codec needs, and that parts 1 to 5 block the Linux layer. Q8, Q9 and Q10 are new.
+
+## After the run on a mount
+
+A run on a real FUSE mount gave the observations that the change had waited for. They are in fuse-codec.md 12.1 (FM1 to FM20): one kernel, 6.8.0-147 on x86-64, at protocol 7.39. Where this part differs from the sections above and below, this part holds.
+
+| Commit | Change |
+| --- | --- |
+| `f298390787448bbe53da02a4ebf4f75b65a6b445` | Specifications only: 12.1, the labels that rest on it, and section 13. Q3, Q4, Q8 and Q9 are settled for that kernel; Q1 and Q10 in part; Q2 is not touched. Q11 is new: the kernels still to be measured. vfs-contract 5.10, point 4, names the answer for an uncached entry |
+| `7be791a5506e5cc00261c644f3d5a3900a206e53` | NOTIFY_REPLY takes no reply token and no pending id. This closes the open part of round 2's finding 2 |
+| `46b6cc560c167e12d77dfb7c9a97a3fce95487ab`, tree `0a093a8147f4483f003992dbc5df6b9ba203349b` | READDIR's reply encoder, which round 1 had read and finding 1 had taken out. It differs from that one in the entry's kind, which it now takes and writes, and in what it says of cookies: any entry's cookie can come back, not only the last one's of a reply |
+
+EXECUTED on macOS, arm64, on 2026-12-24, at the third commit's tree: `cargo nextest run -p ironafs-fuse`, 110 passed; the doc-tests, 2 that compile and 8 that must not, passed; `cargo clippy -p ironafs-fuse --all-targets` and clippy on the fuzz crate, warnings denied, no warning; `cargo fmt --all --check`, `cargo xtask check-length`, `cargo xtask check-deps` and `reuse lint` passed. NOT EXECUTED: `cargo xtask check` as a whole, any test on Linux or Windows, and this encoder on a mount: the run wrote its replies by hand, and the tests compare the encoder with bytes from its log.
+
+Red runs. The two NOTIFY_REPLY tests failed on the code before the second commit: `no_reply_for_forgets_interrupt_and_notify_reply` and `a_notify_reply_takes_no_reply_and_no_id`. For the encoder, each with one planted fault:
+
+| Planted fault | Tests that failed |
+| --- | --- |
+| the types of a directory and a link swapped | 4, `a_recorded_readdir_is_answered_with_the_recorded_records` among them |
+| a later entry takes the place of one that does not fit | `a_later_entry_never_takes_the_place_of_one_that_does_not_fit`, `a_directory_reply_is_the_entries_that_fit_in_order` |
+| a first entry that does not fit makes an empty reply | 5, `a_first_entry_that_does_not_fit_is_not_an_end` among them |
+| one byte over the size asked for allowed | 6, `a_longest_name_is_one_record_of_280_bytes` among them |
+| the inode number sent as the cookie | 9, `a_cookie_comes_back_as_a_later_offset` among them |
+| the padding counted in the name's length | 6, `a_record_is_padded_to_a_multiple_of_8` among them |
+
+Author's reuse check, before each commit against `HEAD` and for the whole change against the base: no added item scores above 81. `Kind::record_type` stands beside `Kind::type_bits` (42), which gives another field's values. `put_dirent` is the one writer of a variable-size record; `encode` still makes the header. `recorded_readdir` in the session's tests was compared with `frame`, which fixes the node and leaves the process zero, and with `readdir` in `tests/it/directory.rs` (66), which an integration test keeps to itself. `Entry::generate` and `Listing::generate` (81 and 80) share only the shape of a generator with `Framed::generate`. `ReplyTo::directory` has no production caller yet.
 
 ## Re-check of what the issue rests on
 
