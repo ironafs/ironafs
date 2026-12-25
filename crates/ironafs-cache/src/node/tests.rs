@@ -15,7 +15,7 @@ use super::{
     PRESENTATION_BYTES, Payer, RECORD_BYTES,
 };
 use crate::identity::fixture::{CELL, file};
-use crate::{AccountId, CellIndex, FileId, PathKind, VolumeId};
+use crate::{AccountId, CellIndex, FileId, PathKind, Uniquifier, VolumeId};
 
 const ROOT_CELL: VolumeId = VolumeId(100);
 const MOUNTED: VolumeId = VolumeId(200);
@@ -58,7 +58,7 @@ fn entry_key(text: &str) -> NodeKey {
 }
 
 fn entry(table: &mut NodeTable) -> NodeId {
-    table.find_or_make(entry_key("c"), ALICE).unwrap()
+    table.find_or_make(entry_key("c"), ALICE, 0).unwrap()
 }
 
 /// A name in the root directory of the volume `root` is in, entered through
@@ -93,12 +93,14 @@ fn cell(table: &mut NodeTable) -> (NodeId, NodeId, NodeId) {
         .find_or_make(
             crossed(entry, "d", file(ROOT_CELL, 3), ObjectKind::Directory, root),
             ALICE,
+            0,
         )
         .unwrap();
     let mount = table
         .find_or_make(
             crossed(entry, "m", file(ROOT_CELL, 5), ObjectKind::MountPoint, root),
             ALICE,
+            0,
         )
         .unwrap();
     (entry, directory, mount)
@@ -120,6 +122,7 @@ fn nested_mount(table: &mut NodeTable, depth: u32) -> NodeId {
                     root_of(volume),
                 ),
                 ALICE,
+                0,
             )
             .unwrap();
     }
@@ -130,6 +133,7 @@ fn nested_mount(table: &mut NodeTable, depth: u32) -> NodeId {
 fn new_holds_only_the_dynamic_root_charged_to_the_pool() {
     let table = table();
     assert_eq!(table.len(), 1);
+    assert!(!table.is_empty());
     assert_eq!(table.key(DYNAMIC_ROOT), Some(&NodeKey::DynamicRoot));
     assert_eq!(table.parent(DYNAMIC_ROOT), Some(DYNAMIC_ROOT));
     assert_eq!(table.anchor(DYNAMIC_ROOT), None);
@@ -162,7 +166,7 @@ fn new_refuses_limits_out_of_range() {
 fn the_smallest_table_holds_one_node_of_any_name() {
     let mut table = table_of(MIN_NODE_BYTES, MIN_ACCOUNT_BYTES);
     let node = table
-        .find_or_make(entry_key(&"n".repeat(255)), ALICE)
+        .find_or_make(entry_key(&"n".repeat(255)), ALICE, 0)
         .unwrap();
     table.reference(LAYER, node, ALICE).unwrap();
     table
@@ -175,7 +179,11 @@ fn the_smallest_table_holds_one_node_of_any_name() {
 fn an_entry_differs_by_name_cell_and_path() {
     let mut table = table();
     let first = entry(&mut table);
-    assert_eq!(table.find_or_make(entry_key("c"), BOB), Ok(first));
+    assert_eq!(table.find_or_make(entry_key("c"), BOB, 0), Ok(first));
+    assert_eq!(
+        table.find_or_make(NodeKey::DynamicRoot, BOB, 0),
+        Ok(DYNAMIC_ROOT)
+    );
     for key in [
         entry_key("@cell"),
         NodeKey::Entry {
@@ -189,7 +197,7 @@ fn an_entry_differs_by_name_cell_and_path() {
             path: PathKind::ReadWrite,
         },
     ] {
-        let other = table.find_or_make(key.clone(), ALICE).unwrap();
+        let other = table.find_or_make(key.clone(), ALICE, 0).unwrap();
         assert_ne!(other, first, "{key:?}");
         assert_eq!(table.parent(other), Some(DYNAMIC_ROOT));
         assert_eq!(table.anchor(other), None);
@@ -203,8 +211,8 @@ fn an_object_node_differs_by_every_part_of_its_key() {
     let root = root_of(ROOT_CELL);
     let object = file(ROOT_CELL, 9);
     let key = crossed(entry, "f", object, ObjectKind::File, root);
-    let first = table.find_or_make(key.clone(), ALICE).unwrap();
-    assert_eq!(table.find_or_make(key.clone(), BOB), Ok(first));
+    let first = table.find_or_make(key.clone(), ALICE, 0).unwrap();
+    assert_eq!(table.find_or_make(key.clone(), BOB, 0), Ok(first));
     assert_eq!(table.find(&key), Some(first));
     let other_root = file(ROOT_CELL, 2);
     for key in [
@@ -213,7 +221,7 @@ fn an_object_node_differs_by_every_part_of_its_key() {
         crossed(entry, "f", object, ObjectKind::SymbolicLink, root),
         crossed(entry, "f", object, ObjectKind::File, other_root),
     ] {
-        let other = table.find_or_make(key.clone(), ALICE).unwrap();
+        let other = table.find_or_make(key.clone(), ALICE, 0).unwrap();
         assert_ne!(other, first, "{key:?}");
     }
 }
@@ -233,10 +241,15 @@ fn one_object_in_two_places_has_two_nodes_each_with_one_parent() {
                 root_of(ROOT_CELL),
             ),
             ALICE,
+            0,
         )
         .unwrap();
     let nested = table
-        .find_or_make(below(directory, "b", object, ObjectKind::Directory), ALICE)
+        .find_or_make(
+            below(directory, "b", object, ObjectKind::Directory),
+            ALICE,
+            0,
+        )
         .unwrap();
     assert_eq!(table.parent(top), Some(entry));
     assert_eq!(table.parent(nested), Some(directory));
@@ -257,12 +270,14 @@ fn the_anchor_is_the_node_the_volume_was_entered_through() {
                 root_of(MOUNTED),
             ),
             ALICE,
+            0,
         )
         .unwrap();
     let deeper = table
         .find_or_make(
             below(inside, "f", file(MOUNTED, 4), ObjectKind::File),
             ALICE,
+            0,
         )
         .unwrap();
     assert_eq!(table.anchor(directory), Some(entry));
@@ -280,6 +295,7 @@ fn a_key_that_cannot_be_is_refused() {
         .find_or_make(
             below(directory, "l", file(ROOT_CELL, 8), ObjectKind::SymbolicLink),
             ALICE,
+            0,
         )
         .unwrap();
     let object = file(ROOT_CELL, 9);
@@ -340,11 +356,28 @@ fn a_key_that_cannot_be_is_refused() {
             crossed(mount, "f", object, file_kind, root_of(MOUNTED)),
             NodeError::NotInVolume,
         ),
+        // The same volume id in another cell is another volume.
+        (
+            below(
+                directory,
+                "f",
+                FileId {
+                    cell: CellIndex(2),
+                    ..object
+                },
+                file_kind,
+            ),
+            NodeError::NotInVolume,
+        ),
+        (
+            crossed(mount, "f", object, file_kind, elsewhere),
+            NodeError::NotInVolume,
+        ),
     ];
     let len = table.len();
     for (key, error) in cases {
         assert_eq!(
-            table.find_or_make(key.clone(), ALICE),
+            table.find_or_make(key.clone(), ALICE, 0),
             Err(error),
             "{key:?}"
         );
@@ -365,7 +398,7 @@ fn a_mount_point_may_lead_to_another_cell() {
         ..file(MOUNTED, 9)
     };
     let key = crossed(mount, "f", object, ObjectKind::File, root);
-    assert!(table.find_or_make(key, ALICE).is_ok());
+    assert!(table.find_or_make(key, ALICE, 0).is_ok());
 }
 
 #[test]
@@ -374,7 +407,7 @@ fn a_directory_loop_is_refused() {
     let (_, a, _) = cell(&mut table);
     let directory = ObjectKind::Directory;
     let b = table
-        .find_or_make(below(a, "b", file(ROOT_CELL, 7), directory), ALICE)
+        .find_or_make(below(a, "b", file(ROOT_CELL, 7), directory), ALICE, 0)
         .unwrap();
     let len = table.len();
     for (object, case) in [
@@ -383,7 +416,7 @@ fn a_directory_loop_is_refused() {
         (root_of(ROOT_CELL), "the volume's root"),
     ] {
         assert_eq!(
-            table.find_or_make(below(b, "back", object, directory), ALICE),
+            table.find_or_make(below(b, "back", object, directory), ALICE, 0),
             Err(NodeError::DirectoryCycle),
             "{case}"
         );
@@ -391,7 +424,7 @@ fn a_directory_loop_is_refused() {
     let entry = table.anchor(a).unwrap();
     let root = root_of(ROOT_CELL);
     assert_eq!(
-        table.find_or_make(crossed(entry, "self", root, directory, root), ALICE),
+        table.find_or_make(crossed(entry, "self", root, directory, root), ALICE, 0),
         Err(NodeError::DirectoryCycle)
     );
     assert_eq!(table.len(), len);
@@ -411,7 +444,7 @@ fn a_loop_through_the_anchor_is_no_directory_loop() {
         ObjectKind::MountPoint,
         root,
     );
-    let again = table.find_or_make(key, ALICE).unwrap();
+    let again = table.find_or_make(key, ALICE, 0).unwrap();
     assert_eq!(table.check_crossing(mount), Ok(()));
     assert_eq!(table.check_crossing(again), Err(NodeError::MountCycle));
 }
@@ -431,32 +464,40 @@ fn crossing_32_is_allowed_and_33_is_refused() {
     let root = root_of(MOUNTED);
     let key = crossed(refused, "f", file(MOUNTED, 9), ObjectKind::File, root);
     assert_eq!(
-        table.find_or_make(key, ALICE),
+        table.find_or_make(key, ALICE, 0),
         Err(NodeError::MountDepthExceeded)
     );
 }
 
 #[test]
 fn depth_is_tested_before_a_repeat() {
+    // The outermost mount point again, at the deepest crossing allowed and
+    // at the one past it.
     let deepest = u32::try_from(MAX_MOUNT_DEPTH).unwrap();
-    let mut table = table();
-    let last = nested_mount(&mut table, deepest - 1);
-    let again = table
-        .find_or_make(
-            crossed(
-                last,
-                "again",
-                file(ROOT_CELL, 5),
-                ObjectKind::MountPoint,
-                root_of(ROOT_CELL),
-            ),
-            ALICE,
-        )
-        .unwrap();
-    assert_eq!(
-        table.check_crossing(again),
-        Err(NodeError::MountDepthExceeded)
-    );
+    for (mounts, refusal) in [
+        (deepest - 1, NodeError::MountCycle),
+        (deepest, NodeError::MountDepthExceeded),
+    ] {
+        let mut table = table();
+        let last = nested_mount(&mut table, mounts - 1);
+        let object = file(ROOT_CELL, 5);
+        let key = crossed(
+            last,
+            "again",
+            object,
+            ObjectKind::MountPoint,
+            root_of(ROOT_CELL),
+        );
+        let again = table.publish(LAYER, key, ALICE).unwrap();
+        assert_eq!(table.check_crossing(again), Err(refusal));
+        // No root can be shown through it either.
+        let bytes = table.bytes();
+        assert_eq!(
+            table.present(LAYER, again, root_of(MOUNTED), ALICE),
+            Err(refusal)
+        );
+        assert_eq!(table.bytes(), bytes);
+    }
 }
 
 #[test]
@@ -486,11 +527,11 @@ fn a_path_of_255_components_is_made_and_of_256_refused() {
             file(ROOT_CELL, 100 + component),
             ObjectKind::Directory,
         );
-        at = table.find_or_make(key, ALICE).unwrap();
+        at = table.find_or_make(key, ALICE, 0).unwrap();
     }
     let key = below(at, "f", file(ROOT_CELL, 99), ObjectKind::File);
     assert_eq!(
-        table.find_or_make(key, ALICE),
+        table.find_or_make(key, ALICE, 0),
         Err(NodeError::PathDepthExceeded)
     );
 }
@@ -509,6 +550,7 @@ fn volume_nodes_are_those_of_one_volume_of_one_cell() {
                 root_of(MOUNTED),
             ),
             ALICE,
+            0,
         )
         .unwrap();
     assert_eq!(table.volume_nodes(CELL, ROOT_CELL), [directory, mount]);
@@ -520,7 +562,7 @@ fn volume_nodes_are_those_of_one_volume_of_one_cell() {
 fn a_record_is_charged_once_to_who_first_made_it() {
     let mut table = table();
     let node = entry(&mut table);
-    assert_eq!(table.find_or_make(entry_key("c"), BOB), Ok(node));
+    assert_eq!(table.find_or_make(entry_key("c"), BOB, 0), Ok(node));
     assert_eq!(table.charged(ALICE), SMALL);
     assert_eq!(table.charged(BOB), 0);
     // The first account's own release does not move the charge while
@@ -543,7 +585,7 @@ fn an_account_at_its_budget_is_busy_and_another_is_not() {
     let mut table = table_of(MAX_NODE_BYTES, budget);
     let mut made = 0;
     let refused = loop {
-        match table.find_or_make(entry_key(&format!("{made:04}")), ALICE) {
+        match table.find_or_make(entry_key(&format!("{made:04}")), ALICE, 0) {
             Ok(node) => table.begin_work(node).unwrap(),
             Err(error) => break error,
         }
@@ -553,39 +595,102 @@ fn an_account_at_its_budget_is_busy_and_another_is_not() {
     assert_eq!(made, budget / (RECORD_BYTES + 4));
     let (len, bytes) = (table.len(), table.bytes());
     assert_eq!(
-        table.find_or_make(entry_key("more"), ALICE),
+        table.find_or_make(entry_key("more"), ALICE, 0),
         Err(NodeError::Busy)
     );
     assert_eq!((table.len(), table.bytes()), (len, bytes));
-    assert!(table.find_or_make(entry_key("more"), BOB).is_ok());
+    assert!(table.find_or_make(entry_key("more"), BOB, 0).is_ok());
 }
 
 #[test]
 fn a_full_table_removes_every_unheld_record_before_it_refuses() {
-    let mut table = table_of(MIN_NODE_BYTES, MIN_NODE_BYTES);
-    let room = (MIN_NODE_BYTES - RECORD_BYTES) / (RECORD_BYTES + 4);
-    let nodes: Vec<NodeId> = (0..room)
-        .map(|index| {
-            table
-                .find_or_make(entry_key(&format!("{index:04}")), ALICE)
-                .unwrap()
-        })
-        .collect();
-    let last = *nodes.last().unwrap();
-    for &node in &nodes {
-        table.begin_work(node).unwrap();
-    }
-    assert_eq!(
-        table.find_or_make(entry_key("more"), BOB),
-        Err(NodeError::Busy)
-    );
-    for &node in &nodes {
-        assert!(table.key(node).is_some(), "{node:?} was held");
-    }
-    assert!(table.end_work(last));
-    let made = table.find_or_make(entry_key("more"), BOB).unwrap();
-    assert!(table.key(last).is_none());
+    // Room for four names of one octet, one of them held; what is asked for
+    // takes the room of all four.
+    let bytes = RECORD_BYTES + MIN_ACCOUNT_BYTES.max(4 * SMALL);
+    let mut table = table_of(bytes, bytes);
+    let [held, _, last] = [("a", ALICE), ("b", BOB), ("c", ALICE)]
+        .map(|(text, payer)| table.find_or_make(entry_key(text), payer, 0).unwrap());
+    table.begin_work(held).unwrap();
+    let refused = table.find_or_make(entry_key("e"), BOB, bytes - RECORD_BYTES - SMALL);
+    assert_eq!(refused, Err(NodeError::Busy));
+    assert_eq!(table.len(), 2, "the dynamic root and the held node");
+    assert!(table.key(held).is_some());
+    let made = table.find_or_make(entry_key("e"), BOB, 0).unwrap();
     assert!(made > last, "an id is never reused");
+}
+
+#[test]
+fn an_account_at_its_budget_removes_no_other_accounts_records() {
+    let budget = MIN_ACCOUNT_BYTES;
+    let mut table = table_of(MAX_NODE_BYTES, budget);
+    let bobs = table.find_or_make(entry_key("b"), BOB, 0).unwrap();
+    // A branch of Bob's, with a leaf of Alice's below it.
+    let leaf = crossed(
+        bobs,
+        "f",
+        file(ROOT_CELL, 9),
+        ObjectKind::File,
+        root_of(ROOT_CELL),
+    );
+    let leaf = table.find_or_make(leaf, ALICE, 0).unwrap();
+    let other = table.find_or_make(entry_key("other"), BOB, 0).unwrap();
+    let refused = table.find_or_make(entry_key("a"), ALICE, budget);
+    assert_eq!(refused, Err(NodeError::Busy));
+    assert!(table.key(leaf).is_none(), "the account's own goes");
+    for node in [bobs, other] {
+        assert!(
+            table.key(node).is_some(),
+            "{node:?} would give Alice nothing"
+        );
+    }
+}
+
+#[test]
+fn a_branch_with_something_held_below_it_stays() {
+    // Alice has three entries, each with one leaf of Bob's: held, not
+    // held, and named for the next node.
+    let mut table = table_of(MAX_NODE_BYTES, MIN_ACCOUNT_BYTES.max(3 * SMALL));
+    let root = root_of(ROOT_CELL);
+    let mut branch = |text| {
+        let top = table.find_or_make(entry_key(text), ALICE, 0).unwrap();
+        let key = crossed(top, "f", file(ROOT_CELL, 9), ObjectKind::Directory, root);
+        (top, table.find_or_make(key, BOB, 0).unwrap())
+    };
+    let (held, free, parent) = (branch("h"), branch("f"), branch("p"));
+    table.begin_work(held.1).unwrap();
+    let key = below(parent.1, "n", file(ROOT_CELL, 10), ObjectKind::File);
+    let refused = table.find_or_make(key, ALICE, table.limits.account_bytes);
+    assert_eq!(refused, Err(NodeError::Busy));
+    for node in [held.0, held.1, parent.0, parent.1] {
+        assert!(table.key(node).is_some(), "{node:?}");
+    }
+    for node in [free.0, free.1] {
+        assert!(table.key(node).is_none(), "{node:?}");
+    }
+}
+
+#[test]
+fn publish_makes_a_node_with_its_reference_or_neither() {
+    let budget = 2 * MIN_ACCOUNT_BYTES;
+    let mut table = table_of(MAX_NODE_BYTES, budget);
+    let first = table.publish(LAYER, entry_key("a"), ALICE).unwrap();
+    assert!(table.holds(LAYER, first));
+    assert_eq!(table.charged(ALICE), SMALL + HOLD_BYTES);
+    // Room is left for a record of this name, one byte short of its hold.
+    table.charge(ALICE, budget - 2 * (SMALL + HOLD_BYTES) + 1);
+    let (next, bytes) = (table.next_id, table.bytes());
+    let refused = table.publish(LAYER, entry_key("b"), ALICE);
+    assert_eq!(refused, Err(NodeError::Busy));
+    assert_eq!(table.find(&entry_key("b")), None);
+    assert_eq!((table.next_id, table.bytes()), (next, bytes));
+    // Another account's is charged to it alone.
+    let bobs = table.publish(LAYER, entry_key("b"), BOB).unwrap();
+    assert!(table.holds(LAYER, bobs));
+    assert_eq!(table.charged(BOB), SMALL + HOLD_BYTES);
+    // A node that is there gets one reference more.
+    assert_eq!(table.publish(LAYER, entry_key("a"), BOB), Ok(first));
+    assert!(table.forget(LAYER, first, 2));
+    assert!(!table.holds(LAYER, first));
 }
 
 #[test]
@@ -593,11 +698,11 @@ fn an_accounts_own_unheld_records_go_first() {
     // The other account's record comes first in every order but this rule's.
     let budget = 2 * MIN_ACCOUNT_BYTES;
     let mut table = table_of(budget + RECORD_BYTES + SMALL, budget);
-    let alices = table.find_or_make(entry_key("a"), ALICE).unwrap();
-    let first = table.find_or_make(entry_key("0000"), BOB).unwrap();
+    let alices = table.find_or_make(entry_key("a"), ALICE, 0).unwrap();
+    let first = table.find_or_make(entry_key("0000"), BOB, 0).unwrap();
     for index in 1..=budget / (RECORD_BYTES + 4) {
         table
-            .find_or_make(entry_key(&format!("{index:04}")), BOB)
+            .find_or_make(entry_key(&format!("{index:04}")), BOB, 0)
             .unwrap();
     }
     assert!(table.key(first).is_none());
@@ -613,13 +718,14 @@ fn another_accounts_leaf_does_not_keep_an_unheld_parent() {
         .find_or_make(
             crossed(parent, "f", file(ROOT_CELL, 9), ObjectKind::File, root),
             BOB,
+            0,
         )
         .unwrap();
     let per_record = RECORD_BYTES + 4;
     let fit = (2 * MIN_ACCOUNT_BYTES) / per_record;
     for index in 0..fit {
         let node = table
-            .find_or_make(entry_key(&format!("{index:04}")), ALICE)
+            .find_or_make(entry_key(&format!("{index:04}")), ALICE, 0)
             .unwrap();
         table.begin_work(node).unwrap();
     }
@@ -632,7 +738,7 @@ fn a_new_node_does_not_push_out_its_own_parent() {
     let bytes = (RECORD_BYTES + SMALL).max(MIN_NODE_BYTES);
     let long = "n".repeat(200);
     let mut table = table_of(bytes, bytes);
-    let parent = table.find_or_make(entry_key(&long), ALICE).unwrap();
+    let parent = table.find_or_make(entry_key(&long), ALICE, 0).unwrap();
     let mut index = 0;
     // Fill the room that is left with nodes in the entry's root.
     let error = loop {
@@ -643,7 +749,7 @@ fn a_new_node_does_not_push_out_its_own_parent() {
             ObjectKind::File,
             root_of(ROOT_CELL),
         );
-        match table.find_or_make(key, ALICE) {
+        match table.find_or_make(key, ALICE, 0) {
             Ok(node) => table.begin_work(node).unwrap(),
             Err(error) => break error,
         }
@@ -676,10 +782,10 @@ fn opposite_orders_make_four_nodes_and_leave_none() {
     for (outer, inner) in [(p, q), (q, p)] {
         let kind = ObjectKind::Directory;
         let top = table
-            .find_or_make(crossed(entry, "x", outer, kind, root), ALICE)
+            .find_or_make(crossed(entry, "x", outer, kind, root), ALICE, 0)
             .unwrap();
         let nested = table
-            .find_or_make(below(top, "y", inner, kind), ALICE)
+            .find_or_make(below(top, "y", inner, kind), ALICE, 0)
             .unwrap();
         held.extend([top, nested]);
     }
@@ -750,7 +856,12 @@ fn a_release_of_what_is_not_held_changes_nothing() {
     assert!(!table.unpin(LAYER, node));
     assert!(!table.close_handle(LAYER, node));
     assert!(!table.end_work(node));
-    assert!(!table.forget(OTHER_LAYER, node, 1));
+    // A forget of none is refused too, for a node the binding does not hold.
+    for count in [0, 1] {
+        assert!(!table.forget(OTHER_LAYER, node, count));
+        assert!(!table.forget(LAYER, NodeId(99), count));
+    }
+    assert!(table.forget(LAYER, node, 0));
     assert!(table.holds(LAYER, node));
     assert!(
         table.forget(LAYER, node, 1),
@@ -800,7 +911,29 @@ fn a_count_at_its_maximum_is_busy() {
     table.holds.get_mut(&(node, LAYER)).unwrap().fill();
     table.records.get_mut(&node).unwrap().work = u32::MAX;
     assert_eq!(table.reference(LAYER, node, ALICE), Err(NodeError::Busy));
+    assert_eq!(table.open_handle(LAYER, node, ALICE), Err(NodeError::Busy));
+    assert_eq!(table.pin(LAYER, node), Err(NodeError::Busy));
     assert_eq!(table.begin_work(node), Err(NodeError::Busy));
+}
+
+#[test]
+fn a_full_count_is_refused_before_anything_is_removed() {
+    let budget = MIN_ACCOUNT_BYTES;
+    let mut table = table_of(MAX_NODE_BYTES, budget);
+    let node = table.find_or_make(entry_key("c"), BOB, 0).unwrap();
+    let unheld = table.find_or_make(entry_key("a"), ALICE, 0).unwrap();
+    let record = table.records.get_mut(&node).unwrap();
+    (record.named_by, record.bindings) = (u32::MAX, u32::MAX);
+    let object = file(ROOT_CELL, 9);
+    let key = crossed(node, "f", object, ObjectKind::File, root_of(ROOT_CELL));
+    // Each would need the room the unheld record takes.
+    assert_eq!(
+        table.find_or_make(key, ALICE, budget - SMALL),
+        Err(NodeError::Busy)
+    );
+    table.charge(ALICE, budget - SMALL);
+    assert_eq!(table.reference(LAYER, node, ALICE), Err(NodeError::Busy));
+    assert!(table.key(unheld).is_some());
 }
 
 #[test]
@@ -820,21 +953,60 @@ fn release_binding_ends_that_bindings_holds_alone() {
 
 #[test]
 fn a_hold_without_room_is_busy_and_keeps_the_node() {
-    let mut table = table_of(MAX_NODE_BYTES, 2 * MIN_ACCOUNT_BYTES);
+    let budget = MIN_ACCOUNT_BYTES;
+    let mut table = table_of(MAX_NODE_BYTES, budget);
     let node = entry(&mut table);
-    let mut binding = 10;
-    let error = loop {
-        match table.reference(BindingId(binding), node, BOB) {
-            Ok(()) => binding += 1,
-            Err(error) => break error,
-        }
-    };
-    assert_eq!(error, NodeError::Busy);
-    assert!(!table.holds(BindingId(binding), node));
-    assert_eq!(table.charged(BOB), (binding - 10) * HOLD_BYTES);
+    table.charge(ALICE, budget - SMALL);
+    // The node is the one record that could go, and it is what is held.
+    assert_eq!(table.reference(LAYER, node, ALICE), Err(NodeError::Busy));
+    assert_eq!(table.open_handle(LAYER, node, ALICE), Err(NodeError::Busy));
+    assert!(table.key(node).is_some());
+    assert!(!table.holds(LAYER, node));
+    table.discharge(ALICE, HOLD_BYTES);
+    table.reference(LAYER, node, ALICE).unwrap();
     // A release needs no room and makes some.
-    assert!(table.forget(BindingId(10), node, 1));
-    table.reference(BindingId(binding), node, BOB).unwrap();
+    assert_eq!(
+        table.reference(OTHER_LAYER, node, ALICE),
+        Err(NodeError::Busy)
+    );
+    assert!(table.forget(LAYER, node, 1));
+    table.reference(OTHER_LAYER, node, ALICE).unwrap();
+}
+
+#[test]
+fn a_presentation_without_room_is_busy() {
+    let budget = MIN_ACCOUNT_BYTES;
+    let mut table = table_of(MAX_NODE_BYTES, budget);
+    let node = table.publish(LAYER, entry_key("c"), ALICE).unwrap();
+    let root = root_of(ROOT_CELL);
+    table.charge(
+        ALICE,
+        budget - table.charged(ALICE) - PRESENTATION_BYTES + 1,
+    );
+    assert_eq!(
+        table.present(LAYER, node, root, ALICE),
+        Err(NodeError::Busy)
+    );
+    assert_eq!(table.showing(&root), NOT_SHOWN);
+    table.discharge(ALICE, 1);
+    table.present(LAYER, node, root, ALICE).unwrap();
+    assert_eq!(table.charged(ALICE), budget);
+}
+
+#[test]
+fn the_pool_is_bounded_by_the_table_alone() {
+    let mut table = table_of(MIN_NODE_BYTES, MIN_ACCOUNT_BYTES);
+    let node = table.publish(LAYER, entry_key("c"), Payer::Pool).unwrap();
+    // The pool's charge passes an account's budget before the table's.
+    let left = MIN_NODE_BYTES - table.bytes() - PRESENTATION_BYTES;
+    table.charge(Payer::Pool, left);
+    let root = root_of(ROOT_CELL);
+    table.present(LAYER, node, root, Payer::Pool).unwrap();
+    assert!(table.charged(Payer::Pool) > MIN_ACCOUNT_BYTES);
+    assert_eq!(
+        table.present(LAYER, node, root_of(MOUNTED), Payer::Pool),
+        Err(NodeError::Busy)
+    );
 }
 
 #[test]
@@ -854,6 +1026,28 @@ fn a_presentation_leads_from_the_root_and_the_volume_to_the_node() {
     assert_eq!(table.volume_showing(CELL, ROOT_CELL), [(entry, LAYER)]);
     assert_eq!(table.volume_showing(CellIndex(2), ROOT_CELL), NOT_SHOWN);
     assert_eq!(table.aliases(&root), NO_NODES, "a root has no node");
+}
+
+#[test]
+fn a_volumes_presentations_are_each_node_and_binding_once_in_order() {
+    // Two roots of one volume id, as after a restore: the later node shows
+    // both, the earlier one the greater.
+    let mut table = table();
+    let (entry, _, mount) = cell(&mut table);
+    let old = root_of(ROOT_CELL);
+    let new = FileId {
+        uniquifier: Uniquifier(2),
+        ..old
+    };
+    for (node, root) in [(mount, old), (entry, new), (mount, new)] {
+        table.reference(LAYER, node, ALICE).unwrap();
+        table.present(LAYER, node, root, ALICE).unwrap();
+    }
+    assert_eq!(
+        table.volume_showing(CELL, ROOT_CELL),
+        [(entry, LAYER), (mount, LAYER)]
+    );
+    assert_eq!(table.showing(&old), [(mount, LAYER)]);
 }
 
 #[test]
@@ -908,8 +1102,8 @@ fn ids_are_refused_once_exhausted() {
     let last = entry(&mut table);
     assert_eq!(last, NodeId(u64::MAX));
     assert_eq!(
-        table.find_or_make(entry_key("z"), ALICE),
+        table.find_or_make(entry_key("z"), ALICE, 0),
         Err(NodeError::IdsExhausted)
     );
-    assert_eq!(table.find_or_make(entry_key("c"), ALICE), Ok(last));
+    assert_eq!(table.find_or_make(entry_key("c"), ALICE, 0), Ok(last));
 }

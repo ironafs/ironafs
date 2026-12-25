@@ -13,16 +13,20 @@
 //!   passes a budget;
 //! - an id returned for a new key is larger than every id before it;
 //! - every node that something holds, and every node above it, is in the
-//!   table; after a refusal for want of room nothing else is;
-//! - the reverse index, the presentations, the parents, the anchors and
-//!   the charges are those of the nodes in the table.
+//!   table; after a refusal for want of room in the table nothing else is,
+//!   and after one for want of room in an account's budget, nothing else
+//!   that the account is charged for;
+//! - where the table has room, no account's need removes a record that is
+//!   neither charged to it nor below one that is;
+//! - the reverse index, the presentations, the parents, the anchors, the
+//!   crossings refused and the charges are those of the nodes in the table.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use ironafs_cache::{
     AccountId, CellIndex, DYNAMIC_ROOT, FileId, HOLD_BYTES, Limits, MIN_ACCOUNT_BYTES,
     MIN_NODE_BYTES, NodeError, NodeKey, NodeTable, ObjectKind, PRESENTATION_BYTES, PathKind, Payer,
-    RECORD_BYTES,
+    RECORD_BYTES, Uniquifier,
 };
 use ironafs_test_support::{Exhaustive, Property, Source};
 use ironafs_vfs::{BindingId, Name, NodeId};
@@ -35,20 +39,22 @@ const KINDS: usize = 13;
 /// One operation; indices pick among the nodes in the table when it runs.
 #[derive(Clone, Copy, Debug)]
 enum Op {
+    /// A reply that names an entry node.
     Entry {
+        binding: u64,
         name: u8,
         cell: u32,
         payer: u64,
     },
+    /// A reply that names an object found in the node picked.
     Object {
-        pick: usize,
+        found: Target,
         name: u8,
         vnode: u32,
         kind: ObjectKind,
-        /// The volume crossed into, where the parent is crossed.
-        volume: u32,
-        /// Whether the parent is crossed if and only if it cannot be.
-        wrong: bool,
+        /// The root crossed into, where the parent is crossed.
+        root: u32,
+        fault: Fault,
         payer: u64,
     },
     Reference(Target, u64),
@@ -68,6 +74,16 @@ enum Op {
         binding: u64,
     },
     RemoveUnheld,
+}
+
+/// What is wrong with an object's key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    None,
+    /// The parent is crossed if and only if it cannot be.
+    Crossing,
+    /// The object is in another volume than its directory.
+    Volume,
 }
 
 /// A binding and a node to pick.
@@ -90,21 +106,34 @@ struct Domain {
     bindings: u64,
     names: u64,
     vnodes: u64,
-    volumes: u64,
-    payers: u64,
+    roots: u64,
+    /// The payers drawn; 0 is the pool.
+    payers: (u64, u64),
     /// How many extra shares of the operations make an object.
     more_objects: usize,
-    /// One object in `wrong + 1` has its parent used wrongly.
-    wrong: u64,
+    /// How many draws of an object's key there are: from the second on, one
+    /// for each fault, and the rest right.
+    faults: u64,
 }
 
 fn small(source: &mut Source, greatest: u64) -> u32 {
     u32::try_from(source.u64_in(1..=greatest)).unwrap()
 }
 
+fn payer(source: &mut Source, domain: Domain) -> u64 {
+    source.u64_in(domain.payers.0..=domain.payers.1)
+}
+
+fn target(source: &mut Source, domain: Domain) -> Target {
+    Target {
+        binding: source.u64_in(1..=domain.bindings),
+        pick: source.usize_in(0..=domain.picks),
+    }
+}
+
 fn object(source: &mut Source, domain: Domain) -> Op {
     Op::Object {
-        pick: source.usize_in(0..=domain.picks),
+        found: target(source, domain),
         name: u8::try_from(small(source, domain.names)).unwrap(),
         vnode: small(source, domain.vnodes),
         kind: match source.usize_in(0..=2) {
@@ -112,27 +141,30 @@ fn object(source: &mut Source, domain: Domain) -> Op {
             1 => ObjectKind::MountPoint,
             _ => ObjectKind::File,
         },
-        volume: small(source, domain.volumes),
-        wrong: source.u64_in(0..=domain.wrong) == 1,
-        payer: source.u64_in(1..=domain.payers),
+        root: small(source, domain.roots),
+        fault: match source.u64_in(1..=domain.faults) {
+            2 => Fault::Crossing,
+            3 => Fault::Volume,
+            _ => Fault::None,
+        },
+        payer: payer(source, domain),
     }
 }
 
 fn op(source: &mut Source, domain: Domain) -> Op {
     let which = source.usize_in(0..=KINDS - 1 + domain.more_objects);
-    let target = |source: &mut Source| Target {
-        binding: source.u64_in(1..=domain.bindings),
-        pick: source.usize_in(0..=domain.picks),
-    };
+    let target = |source: &mut Source| target(source, domain);
+    let payer = |source: &mut Source| payer(source, domain);
     match which {
         0 => Op::Entry {
+            binding: source.u64_in(1..=domain.bindings),
             name: u8::try_from(small(source, domain.names)).unwrap(),
             cell: small(source, 2),
-            payer: source.u64_in(1..=domain.payers),
+            payer: payer(source),
         },
-        2 => Op::Reference(target(source), source.u64_in(1..=domain.payers)),
-        3 => Op::Forget(target(source), source.u64_in(1..=2)),
-        4 => Op::Open(target(source), source.u64_in(1..=domain.payers)),
+        2 => Op::Reference(target(source), payer(source)),
+        3 => Op::Forget(target(source), source.u64_in(0..=2)),
+        4 => Op::Open(target(source), payer(source)),
         5 => Op::Close(target(source)),
         6 => Op::Pin(target(source)),
         7 => Op::Unpin(target(source)),
@@ -142,11 +174,7 @@ fn op(source: &mut Source, domain: Domain) -> Op {
         9 => Op::EndWork {
             pick: source.usize_in(0..=domain.picks),
         },
-        10 => Op::Present(
-            target(source),
-            small(source, domain.volumes),
-            source.u64_in(1..=domain.payers),
-        ),
+        10 => Op::Present(target(source), small(source, domain.roots), payer(source)),
         11 => Op::Release {
             binding: source.u64_in(1..=domain.bindings),
         },
@@ -175,8 +203,12 @@ impl Op {
     }
 }
 
-fn account(id: u64) -> Payer {
-    Payer::Account(AccountId(id))
+fn payer_of(id: u64) -> Payer {
+    if id == 0 {
+        Payer::Pool
+    } else {
+        Payer::Account(AccountId(id))
+    }
 }
 
 /// A name whose length is its number.
@@ -184,9 +216,13 @@ fn name(number: u8) -> Name {
     Name::new(&vec![b'n'; usize::from(number)]).unwrap()
 }
 
-/// A volume's root directory.
-fn root_of(volume: u32) -> FileId {
-    file(volume, 1)
+/// The domain's volume roots: 1 in volume 1, 2 and 3 both in volume 2, as
+/// before and after a restore.
+fn root_of(number: u32) -> FileId {
+    FileId {
+        uniquifier: Uniquifier(1 + number / 3),
+        ..file(number.min(2), 1)
+    }
 }
 
 /// References, handles and pins of a binding on a node, and who pays.
@@ -262,8 +298,12 @@ impl Model {
         &self.nodes[index % self.nodes.len()]
     }
 
+    fn node(&self, id: NodeId) -> &Node {
+        self.nodes.iter().find(|node| node.id == id).unwrap()
+    }
+
     fn key(&self, id: NodeId) -> &NodeKey {
-        &self.nodes.iter().find(|node| node.id == id).unwrap().key
+        &self.node(id).key
     }
 
     /// The keys from `id` up to the dynamic root, `id` first.
@@ -290,6 +330,30 @@ impl Model {
             .filter(|(_, key)| crossed_root(key).is_some())
             .filter_map(|(_, key)| self.key(parent_of(key)?).object())
             .collect()
+    }
+
+    /// Why the volume behind `id` may not be entered, if so.
+    fn crossing(&self, id: NodeId) -> Result<(), NodeError> {
+        let key = self.key(id);
+        if matches!(key, NodeKey::Entry { .. }) {
+            return Ok(());
+        }
+        let mount = key.object();
+        match mount.filter(|_| is_kind(key, ObjectKind::MountPoint)) {
+            None => Err(NodeError::NotAnAnchor),
+            Some(mount) if self.chain(id).contains(&mount) => Err(NodeError::MountCycle),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Why `root` cannot be the root behind `id`, if so.
+    fn root_refusal(&self, id: NodeId, root: &FileId) -> Result<(), NodeError> {
+        match self.key(id) {
+            NodeKey::Entry { cell, .. } if *cell != root.cell => Err(NodeError::CellMismatch),
+            NodeKey::Entry { .. } => Ok(()),
+            key if is_kind(key, ObjectKind::MountPoint) => Ok(()),
+            _ => Err(NodeError::NotAnAnchor),
+        }
     }
 
     /// Why a node with `key` may not be, if so.
@@ -322,19 +386,14 @@ impl Model {
                 });
             return looped.then_some(NodeError::DirectoryCycle);
         };
-        match above {
-            NodeKey::Entry { cell, .. } if *cell != root.cell => {
-                return Some(NodeError::CellMismatch);
-            }
-            NodeKey::Entry { .. } => {}
-            _ if is_kind(above, ObjectKind::MountPoint) => {}
-            _ => return Some(NodeError::NotAnAnchor),
+        if let Err(error) = self.root_refusal(*parent, root) {
+            return Some(error);
         }
-        if above
-            .object()
-            .is_some_and(|mount| self.chain(*parent).contains(&mount))
-        {
-            return Some(NodeError::MountCycle);
+        if volume(object) != volume(root) {
+            return Some(NodeError::NotInVolume);
+        }
+        if let Err(error) = self.crossing(*parent) {
+            return Some(error);
         }
         (object == root).then_some(NodeError::DirectoryCycle)
     }
@@ -374,8 +433,14 @@ impl Model {
     /// Whether `cost` more fits once everything but what is held, and
     /// `also`, is gone.
     fn fits(&self, payer: Payer, cost: u64, also: Option<NodeId>) -> bool {
-        let (all, own) = self.charges(&self.kept(also), payer);
-        all + cost <= self.limits.bytes && own + cost <= self.limits.account_bytes
+        let (all, _) = self.charges(&self.kept(also), payer);
+        all + cost <= self.limits.bytes && self.fits_account(payer, cost, also)
+    }
+
+    /// The same for the budget of `payer` alone; the pool has none.
+    fn fits_account(&self, payer: Payer, cost: u64, also: Option<NodeId>) -> bool {
+        let (_, own) = self.charges(&self.kept(also), payer);
+        payer == Payer::Pool || own + cost <= self.limits.account_bytes
     }
 
     fn pins(&self) -> u64 {
@@ -393,6 +458,16 @@ impl Model {
         }
     }
 
+    /// What `binding` holds on `id`, charged to `payer` if it is new.
+    fn hold(&mut self, binding: BindingId, id: NodeId, payer: Payer) -> &mut Held {
+        self.held.entry((binding, id)).or_insert(Held {
+            references: 0,
+            handles: 0,
+            pins: 0,
+            payer,
+        })
+    }
+
     fn let_go(&mut self, binding: BindingId, id: NodeId) {
         self.held.remove(&(binding, id));
         self.shown
@@ -408,18 +483,37 @@ impl Model {
         Ok(())
     }
 
-    /// Checks that a refusal for want of room, of an operation on `about`,
-    /// came only once nothing unheld was left.
-    fn check_refusal(
+    /// Checks what an operation on `about` that needed `cost` bytes of
+    /// `payer`'s removed, before the model follows it: enough before a
+    /// refusal for want of room, and no other account's records for nothing.
+    fn check_removed(
         &self,
         table: &NodeTable,
         got: Result<(), NodeError>,
+        (payer, cost): (Payer, u64),
         about: Option<NodeId>,
     ) -> Result<(), String> {
+        let all_there = self.nodes.iter().all(|node| table.key(node.id).is_some());
+        if got != Err(NodeError::Busy) && all_there {
+            return Ok(());
+        }
         let kept = self.kept(about);
-        let left = |node: &Node| table.key(node.id).is_some() && !kept.contains(&node.id);
-        if got == Err(NodeError::Busy) && self.nodes.iter().any(left) {
-            return Err("refused for room with unheld records left".to_owned());
+        let own_fits = self.fits_account(payer, cost, about);
+        let ids = self.nodes.iter().map(|node| node.id).collect();
+        let had_room = self.charges(&ids, payer).0 + cost <= self.limits.bytes;
+        for node in &self.nodes {
+            let there = table.key(node.id).is_some();
+            let must_go = !kept.contains(&node.id) && (own_fits || node.payer == payer);
+            if got == Err(NodeError::Busy) && there && must_go {
+                return Err(format!("refused for room with {node:?} left"));
+            }
+            let concerns = self
+                .path(node.id)
+                .iter()
+                .any(|(id, _)| self.node(*id).payer == payer);
+            if !there && !concerns && (had_room || !own_fits) {
+                return Err(format!("{node:?} was removed for nothing"));
+            }
         }
         Ok(())
     }
@@ -448,6 +542,11 @@ impl Model {
                 .map(|&(binding, _)| binding)
                 .collect();
             same("holders", table.holders(id) == holders)?;
+            for binding in (1..=2).map(BindingId) {
+                let held = holders.contains(&binding);
+                same("holds", table.holds(binding, id) == held)?;
+            }
+            same("crossings", table.check_crossing(id) == self.crossing(id))?;
             if let Some(object) = node.key.object() {
                 let aliases: Vec<NodeId> = self
                     .nodes
@@ -458,8 +557,8 @@ impl Model {
                 same("aliases", table.aliases(&object) == aliases)?;
             }
         }
-        for volume in 1..=3 {
-            let root = root_of(volume);
+        for number in 1..=3 {
+            let root = root_of(number);
             let shown: Vec<(NodeId, BindingId)> = self
                 .shown
                 .keys()
@@ -467,16 +566,36 @@ impl Model {
                 .map(|&(_, node, binding)| (node, binding))
                 .collect();
             same("presentations", table.showing(&root) == shown)?;
+            // Each node and binding once, in order.
+            let in_volume = |id: &FileId| (id.cell, id.volume) == (root.cell, root.volume);
+            let shown: BTreeSet<(NodeId, BindingId)> = self
+                .shown
+                .keys()
+                .filter(|(shown, ..)| in_volume(shown))
+                .map(|&(_, node, binding)| (node, binding))
+                .collect();
             let volume_shown = table.volume_showing(root.cell, root.volume);
-            same("volume presentations", volume_shown == shown)?;
+            same("volume presentations", volume_shown.iter().eq(&shown))?;
+            let nodes: BTreeSet<(FileId, NodeId)> = self
+                .nodes
+                .iter()
+                .filter_map(|node| Some((node.key.object()?, node.id)))
+                .filter(|(object, _)| in_volume(object))
+                .collect();
+            let volume_nodes = table.volume_nodes(root.cell, root.volume);
+            same(
+                "volume nodes",
+                volume_nodes.iter().eq(nodes.iter().map(|(_, id)| id)),
+            )?;
         }
-        for payer in [Payer::Pool, account(1), account(2)] {
+        for payer in (0..=2).map(payer_of) {
             let (all, own) = self.charges(&ids, payer);
             same("bytes", table.bytes() == all)?;
             same("charges", table.charged(payer) == own)?;
             same(
                 "budgets",
-                all <= self.limits.bytes && own <= self.limits.account_bytes,
+                all <= self.limits.bytes
+                    && (payer == Payer::Pool || own <= self.limits.account_bytes),
             )?;
         }
         Ok(())
@@ -495,40 +614,52 @@ fn agree<T: PartialEq + std::fmt::Debug>(got: T, expected: T) -> Result<T, Strin
     }
 }
 
-/// Finds or makes `key`. Returns whether it was refused for room.
-fn make(
+/// Finds or makes `key`, with a reference of `binding`.
+fn publish(
     table: &mut NodeTable,
     model: &mut Model,
+    binding: BindingId,
     key: NodeKey,
     payer: Payer,
 ) -> Result<Result<(), NodeError>, String> {
     let known = model.nodes.iter().find(|node| node.key == key);
-    let expected = if let Some(node) = known {
-        Ok(Some(node.id))
-    } else if let Some(error) = model.refusal(&key) {
+    let id = known.map(|node| node.id);
+    let about = id.or(parent_of(&key));
+    let cost = HOLD_BYTES + if id.is_some() { 0 } else { record_cost(&key) };
+    let held = id.is_some_and(|id| model.held.contains_key(&(binding, id)));
+    let refusal = if id.is_some() {
+        None
+    } else {
+        model.refusal(&key)
+    };
+    let expected = if let Some(error) = refusal {
         Err(error)
-    } else if model.fits(payer, record_cost(&key), parent_of(&key)) {
-        Ok(None)
+    } else if held || model.fits(payer, cost, about) {
+        Ok(id)
     } else {
         Err(NodeError::Busy)
     };
-    match (table.find_or_make(key.clone(), payer), expected) {
+    let got = table.publish(binding, key.clone(), payer);
+    model.check_removed(table, got.map(|_| ()), (payer, cost), about)?;
+    match (got, expected) {
         (Ok(id), Ok(None)) => {
             if id <= model.largest {
                 return Err(format!("{id:?} is not fresh"));
             }
             model.largest = id;
-            // What made room is gone; the new node has no hold yet.
+            // What made room is gone.
             model.nodes.retain(|node| table.key(node.id).is_some());
             model.nodes.push(Node { id, key, payer });
-            Ok(Ok(()))
         }
         (got, expected) => {
-            let got = agree(got.map(Some), expected)?.map(|_| ());
-            model.check_refusal(table, got, parent_of(&key))?;
-            Ok(got)
+            if let Err(error) = agree(got.map(Some), expected)? {
+                return Ok(Err(error));
+            }
         }
     }
+    let id = got.map_err(|error| error.to_string())?;
+    model.hold(binding, id, payer).references += 1;
+    Ok(Ok(()))
 }
 
 /// Adds a reference or a handle.
@@ -552,14 +683,9 @@ fn hold(
         table.reference(binding, id, payer)
     };
     let got = agree(got, expected)?;
-    model.check_refusal(table, got, Some(id))?;
+    model.check_removed(table, got, (payer, HOLD_BYTES), Some(id))?;
     if got.is_ok() {
-        let held = model.held.entry((binding, id)).or_insert(Held {
-            references: 0,
-            handles: 0,
-            pins: 0,
-            payer,
-        });
+        let held = model.hold(binding, id, payer);
         if handle {
             held.handles += 1;
         } else {
@@ -601,6 +727,7 @@ fn apply(
     let done = |result: Result<(), NodeError>| result.map(|()| true);
     Ok(match op {
         Op::Entry {
+            binding,
             name: number,
             cell,
             payer,
@@ -610,33 +737,37 @@ fn apply(
                 cell: CellIndex(cell),
                 path: PathKind::ReadOnly,
             };
-            done(make(table, model, key, account(payer))?)
+            let binding = BindingId(binding);
+            done(publish(table, model, binding, key, payer_of(payer))?)
         }
         Op::Object {
-            pick,
+            found,
             name: number,
             vnode,
             kind,
-            volume,
-            wrong,
+            root,
+            fault,
             payer,
         } => {
-            let parent = model.pick(pick);
+            let parent = model.pick(found.pick);
             let anchor = matches!(parent.key, NodeKey::Entry { .. })
                 || is_kind(&parent.key, ObjectKind::MountPoint);
             let own_volume = parent.key.object().map_or(1, |object| object.volume.0);
-            let crossed = (anchor != wrong).then_some(volume);
+            let crossed = (anchor != (fault == Fault::Crossing)).then(|| root_of(root));
+            let volume = crossed.map_or(own_volume, |root| root.volume.0);
+            let elsewhere = u32::from(fault == Fault::Volume);
             let key = NodeKey::Object {
                 parent: parent.id,
                 name: name(number),
-                object: file(crossed.unwrap_or(own_volume), vnode),
+                object: file(volume + elsewhere, vnode),
                 kind,
-                crossed: crossed.map(root_of),
+                crossed,
             };
-            done(make(table, model, key, account(payer))?)
+            let binding = BindingId(found.binding);
+            done(publish(table, model, binding, key, payer_of(payer))?)
         }
-        Op::Reference(target, payer) => done(hold(table, model, target, account(payer), false)?),
-        Op::Open(target, payer) => done(hold(table, model, target, account(payer), true)?),
+        Op::Reference(target, payer) => done(hold(table, model, target, payer_of(payer), false)?),
+        Op::Open(target, payer) => done(hold(table, model, target, payer_of(payer), true)?),
         Op::Forget(target, count) => Ok(give_back(
             model,
             target,
@@ -685,15 +816,14 @@ fn apply(
             }
             Ok(agree(table.end_work(id), count > 0)?)
         }
-        Op::Present(target, volume, payer) => {
+        Op::Present(target, number, payer) => {
             let (binding, id) = (BindingId(target.binding), model.pick(target.pick).id);
-            let (root, payer) = (root_of(volume), account(payer));
-            let key = model.key(id);
-            let through_entry = matches!(key, NodeKey::Entry { cell, .. } if *cell == root.cell);
-            let expected = if !through_entry && matches!(key, NodeKey::Entry { .. }) {
-                Err(NodeError::CellMismatch)
-            } else if !through_entry && !is_kind(key, ObjectKind::MountPoint) {
-                Err(NodeError::NotAnAnchor)
+            let (root, payer) = (root_of(number), payer_of(payer));
+            let refusal = model
+                .root_refusal(id, &root)
+                .and_then(|()| model.crossing(id));
+            let expected = if refusal.is_err() {
+                refusal
             } else if !model.held.contains_key(&(binding, id)) {
                 Err(NodeError::NotHeld)
             } else if model.shown.contains_key(&(root, id, binding))
@@ -704,7 +834,7 @@ fn apply(
                 Err(NodeError::Busy)
             };
             let got = agree(table.present(binding, id, root, payer), expected)?;
-            model.check_refusal(table, got, None)?;
+            model.check_removed(table, got, (payer, PRESENTATION_BYTES), None)?;
             if got.is_ok() {
                 model.shown.entry((root, id, binding)).or_insert(payer);
             }
@@ -794,10 +924,10 @@ fn node_table_matches_its_reference_model() {
         bindings: 2,
         names: 3,
         vnodes: 4,
-        volumes: 3,
-        payers: 2,
+        roots: 3,
+        payers: (0, 2),
         more_objects: 7,
-        wrong: 7,
+        faults: 10,
     };
     Property::new("node table matches its reference model")
         .cases(2_048)
@@ -817,6 +947,7 @@ fn node_table_matches_its_reference_model() {
             NodeError::NotAnAnchor,
             NodeError::NotADirectory,
             NodeError::CellMismatch,
+            NodeError::NotInVolume,
             NodeError::NotHeld,
         ],
     );
@@ -825,20 +956,22 @@ fn node_table_matches_its_reference_model() {
 #[test]
 fn node_table_matches_its_reference_model_on_every_short_sequence() {
     // Every sequence of three operations over one binding, name, account
-    // and volume, two vnodes and two picks, below an entry node, in the
-    // smallest table; the sweep prints how many it ran and the bound.
+    // and volume, two vnodes and two picks, below an entry node, in a table
+    // with room for two nodes that are held; the sweep prints how many it
+    // ran and the bound.
     let mut seen = Seen::default();
     let domain = Domain {
         picks: 1,
         bindings: 1,
         names: 1,
         vnodes: 2,
-        volumes: 1,
-        payers: 1,
+        roots: 1,
+        payers: (1, 1),
         more_objects: 0,
-        wrong: 1,
+        faults: 1,
     };
     let entry = Op::Entry {
+        binding: 1,
         name: 1,
         cell: 1,
         payer: 1,
@@ -846,8 +979,8 @@ fn node_table_matches_its_reference_model_on_every_short_sequence() {
     Exhaustive::new("node table, every three-operation sequence", 500_000).check(
         |source| Case {
             limits: Limits {
-                bytes: MIN_NODE_BYTES,
-                account_bytes: MIN_ACCOUNT_BYTES,
+                bytes: MIN_NODE_BYTES + RECORD_BYTES + HOLD_BYTES,
+                account_bytes: MIN_ACCOUNT_BYTES + RECORD_BYTES + HOLD_BYTES,
                 pins: 1,
             },
             ops: std::iter::once(entry)

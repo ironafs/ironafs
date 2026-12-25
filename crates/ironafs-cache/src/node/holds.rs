@@ -95,7 +95,9 @@ impl NodeTable {
     }
 
     /// Takes `count` references of `binding` on `node` back. Returns
-    /// whether it held that many; if not, it now holds none.
+    /// whether the binding held the node with that many; if not, it now
+    /// holds none. A count of 0 takes nothing, and is refused like any other
+    /// for a node the binding does not hold.
     pub fn forget(&mut self, binding: BindingId, node: NodeId, count: u64) -> bool {
         self.subtract(binding, node, Count::References, count)
     }
@@ -207,7 +209,8 @@ impl NodeTable {
     ///
     /// [`NodeError::UnknownNode`]; [`NodeError::NotAnAnchor`],
     /// [`NodeError::VersionAbsent`] or [`NodeError::CellMismatch`] if no
-    /// such root can be behind the node; [`NodeError::NotHeld`];
+    /// such root can be behind the node; what
+    /// [`NodeTable::check_crossing`] refuses; [`NodeError::NotHeld`];
     /// [`NodeError::Busy`] without room.
     pub fn present(
         &mut self,
@@ -218,6 +221,7 @@ impl NodeTable {
     ) -> Result<(), NodeError> {
         let through = self.key(node).ok_or(NodeError::UnknownNode)?;
         Self::check_root(through, &root)?;
+        self.check_crossing(node)?;
         if !self.holds(binding, node) {
             return Err(NodeError::NotHeld);
         }
@@ -238,11 +242,15 @@ impl NodeTable {
         self.shown_between(*root, *root)
     }
 
-    /// The same for every root in `volume` of `cell`.
+    /// The same for every root in `volume` of `cell`: each node and binding
+    /// once, however many of the roots the node shows in it.
     #[must_use]
     pub fn volume_showing(&self, cell: CellIndex, volume: VolumeId) -> Vec<(NodeId, BindingId)> {
         let (first, last) = volume_range(cell, volume);
-        self.shown_between(first, last)
+        let mut shown = self.shown_between(first, last);
+        shown.sort_unstable();
+        shown.dedup();
+        shown
     }
 
     fn shown_between(&self, first: FileId, last: FileId) -> Vec<(NodeId, BindingId)> {
@@ -265,12 +273,12 @@ impl NodeTable {
             *value = value.checked_add(1).ok_or(NodeError::Busy)?;
             return Ok(());
         }
-        if self.key(node).is_none() {
-            return Err(NodeError::UnknownNode);
-        }
+        let record = self.records.get(&node).ok_or(NodeError::UnknownNode)?;
+        let bindings = record.bindings.checked_add(1).ok_or(NodeError::Busy)?;
         self.make_room(payer, HOLD_BYTES, Some(node))?;
-        let record = self.records.get_mut(&node).ok_or(NodeError::UnknownNode)?;
-        record.bindings = record.bindings.checked_add(1).ok_or(NodeError::Busy)?;
+        if let Some(record) = self.records.get_mut(&node) {
+            record.bindings = bindings;
+        }
         self.charge(payer, HOLD_BYTES);
         let mut hold = Hold::new(payer);
         *hold.count(count) = 1;
@@ -284,7 +292,7 @@ impl NodeTable {
     /// less, and returns whether it was not.
     fn subtract(&mut self, binding: BindingId, node: NodeId, count: Count, by: u64) -> bool {
         let Some(hold) = self.holds.get_mut(&(node, binding)) else {
-            return by == 0;
+            return false;
         };
         let value = hold.count(count);
         let before = *value;
