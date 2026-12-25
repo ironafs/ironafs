@@ -431,9 +431,7 @@ fn package_rules(
                 .iter()
                 .any(|package| !package.fuzz && package.manifest == path)
     };
-    let tracked = crate::fuzz::git_ls_files(&workspace.root, &["--cached"], Path::new("."))?;
-    let tracked =
-        std::str::from_utf8(&tracked).map_err(|_| Error::UnexpectedOutput("git ls-files"))?;
+    let tracked = crate::fuzz::git_ls_files_text(&workspace.root, &["--cached"], Path::new("."))?;
     let manifests: BTreeSet<_> = paths
         .iter()
         .cloned()

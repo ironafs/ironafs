@@ -831,20 +831,6 @@ fn next_wait_is_nothing_once_the_time_is_over() {
     assert_eq!(wait(Duration::ZERO), Duration::ZERO);
 }
 
-/// Runs the test `name` alone, in a process of its own that `configure`
-/// sets up, and requires it to have run and passed.
-#[track_caller]
-pub(in crate::cell) fn passes_alone(name: &str, configure: impl FnOnce(&mut crate::Command)) {
-    let mut child = crate::Command::new(std::env::current_exe().unwrap());
-    child.args(["--exact", name]);
-    configure(&mut child);
-    let ran = child.output().unwrap();
-
-    let shown = String::from_utf8_lossy(&ran.stdout);
-    assert!(ran.status.success(), "{shown}");
-    assert!(shown.contains("1 passed"), "{shown}");
-}
-
 /// The test runs itself again as a process of its own, in which no thread
 /// can start: each would need a stack larger than the address space of a
 /// process.
@@ -854,7 +840,7 @@ fn refused_thread_fails_the_step_and_ends_its_process() {
     const CHILD: &str = "IRONAFS_CELL_TEST_NO_THREADS";
     if std::env::var_os(CHILD).is_none() {
         let name = "cell::runtime::tests::refused_thread_fails_the_step_and_ends_its_process";
-        passes_alone(name, |child| {
+        crate::fixture::rerun_test(name, |child| {
             child
                 .arg("--test-threads=1")
                 .env(CHILD, "1")
