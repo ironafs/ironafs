@@ -1610,7 +1610,13 @@ unshare --net -- cargo test -p ironafs-os --lib --locked -- \
 | Q7, Q9 | `q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case` | `IRONAFS_MEASURE_ROUNDS=1000`; `IRONAFS_MEASURE_CHURN` unset, for both modes; `IRONAFS_MEASURE_RECEIVE_BUFFER`, see below |
 | A drained socket | `a_drained_socket_is_told_of_changes_again_after_an_overflow` | `IRONAFS_MEASURE_SECONDS=60` |
 | Q8 | `q8_every_report_is_explained_by_its_receive_over_overflows_and_churn` | `IRONAFS_MEASURE_SECONDS=3600` |
-| Q10 | `q10_what_a_notification_of_another_process_s_change_carries` | none |
+| Q10, but not its local senders | `q10_what_a_notification_of_another_process_s_change_carries` | none |
+
+Q10's last part, B4's local senders on each supported kernel, has no test
+here: row 23's site sends to the kernel only. It is a run of its own. Once as
+uid 0 with `CAP_NET_ADMIN` in the namespace and once as another uid without
+it, a separate program sends 0, 16 and 70,000 bytes to the port id of another
+route socket, and 16 bytes to group 1. For each it records what Q10 asks.
 
 Q7's backlog is three quarters of the notify socket's receive buffer,
 which is the size the kernel gives a new socket,

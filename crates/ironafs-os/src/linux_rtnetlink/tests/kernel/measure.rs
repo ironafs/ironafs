@@ -39,12 +39,12 @@ use std::time::Duration;
 use super::super::super::{RouteSocket, Wake};
 use super::{
     AF_INET, AF_INET6, Event, FRA_SRC, HEADER, IFA_ADDRESS, IFLA_MTU, NLM_F_REQUEST, NLMSG_DONE,
-    NLMSG_ERROR, PATIENCE, RTA_DST, RTM_GETADDR, RTM_GETLINK, RTM_NEWADDR, RTM_NEWLINK,
-    RTM_NEWROUTE, RTM_NEWRULE, batch, dump, events, ip, link_mtu, listed, messages, now, object,
-    overflow_burst, whole_messages,
+    NLMSG_ERROR, PATIENCE, RTA_DST, RTM_DELNEXTHOP, RTM_GETADDR, RTM_GETLINK, RTM_NEWADDR,
+    RTM_NEWLINK, RTM_NEWNEXTHOP, RTM_NEWROUTE, RTM_NEWRULE, batch, dump, events, ip, link_mtu,
+    listed, messages, nexthop, now, object, overflow_burst, whole_messages,
 };
 use crate::dump::harness::{Command, command, role, run};
-use crate::route::{Ready, Receipt, RouteError, Waited};
+use crate::route::{Ready, Receipt, RouteError, Sent, Waited};
 
 /// `NLMSG_NOOP`, and `NLM_F_ACK`: the barrier is a no-op that asks for an
 /// acknowledgement (`netlink(7)`).
@@ -161,6 +161,26 @@ fn waited_receive(socket: &RouteSocket, wake: &Wake, buffer: &mut [u8], limit: D
         Ok(_) => Got::Nothing,
         Err(error) => Got::Error(error),
     }
+}
+
+/// Sends `message`, again each time a signal interrupts it before anything
+/// is sent.
+fn send_whole(socket: &RouteSocket, message: &[u8]) -> Result<(), RouteError> {
+    while socket.send(message)? == Sent::Interrupted {}
+    Ok(())
+}
+
+/// Whether a datagram with `wanted` reaches `socket` within 5 seconds.
+fn arrives(socket: &RouteSocket, wake: &Wake, buffer: &mut [u8], wanted: &Event) -> bool {
+    let started = now();
+    while now() - started < 5_000_000_000 {
+        if let Got::Datagram(count) = waited_receive(socket, wake, buffer, Duration::from_secs(1))
+            && events(&buffer[..count]).contains(wanted)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The longest, median and 99th percentile of `samples`, in nanoseconds.
@@ -475,18 +495,14 @@ fn receive_buffer() -> u64 {
 }
 
 /// What a wait reported and the receive that followed show: `None` if the
-/// report is explained, or why it is not (ADR 0005, sheet 23: `POLLERR` is
-/// explained only by an error return of that receive, an overflow or
-/// another failed receive; `POLLHUP` by no receive outcome).
+/// report is explained, or why it is not (spec 5.8, point 7: `POLLERR` is
+/// explained only by an overflow, `POLLHUP` by no receive outcome).
 fn unexplained(ready: Ready, outcome: &Result<Receipt, RouteError>) -> Option<&'static str> {
     if ready.hangup {
         return Some("hangup");
     }
-    let error_return = matches!(
-        outcome,
-        Err(RouteError::Overflow(_) | RouteError::Receive(_))
-    );
-    (ready.error && !error_return).then_some("error with no error return")
+    let overflowed = matches!(outcome, Err(RouteError::Overflow(_)));
+    (ready.error && !overflowed).then_some("error with no overflow")
 }
 
 #[test]
@@ -505,24 +521,16 @@ fn the_q8_logger_finds_each_report_its_receive_does_not_explain() {
     };
     let overflow = || Err(RouteError::Overflow(std::io::Error::from_raw_os_error(105)));
     assert_eq!(unexplained(error, &overflow()), None);
-    assert_eq!(
-        unexplained(
-            error,
-            &Err(RouteError::Receive(std::io::Error::from_raw_os_error(9)))
-        ),
-        None
-    );
     assert_eq!(unexplained(readable, &Ok(Receipt::Datagram(20))), None);
     assert_eq!(unexplained(readable, &Ok(Receipt::NothingQueued)), None);
     for outcome in [
         Ok(Receipt::Datagram(20)),
         Ok(Receipt::NothingQueued),
         Err(RouteError::Empty),
+        Err(RouteError::NotKernel(7)),
+        Err(RouteError::Receive(std::io::Error::from_raw_os_error(9))),
     ] {
-        assert_eq!(
-            unexplained(error, &outcome),
-            Some("error with no error return")
-        );
+        assert_eq!(unexplained(error, &outcome), Some("error with no overflow"));
     }
     assert_eq!(unexplained(hangup, &overflow()), Some("hangup"));
     assert_eq!(
@@ -574,21 +582,13 @@ fn q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind() {
         ),
     ] {
         ip(add);
-        let started = now();
-        let mut seen = false;
-        while !seen && now() - started < 5_000_000_000 {
-            if let Got::Datagram(count) =
-                waited_receive(&socket, &wake, &mut buffer, Duration::from_secs(1))
-            {
-                seen = events(&buffer[..count]).contains(&wanted);
-            }
-        }
+        let seen = arrives(&socket, &wake, &mut buffer, &wanted);
         ip(delete);
         write!(line, " {name}={}", if seen { "seen" } else { "missed" }).unwrap();
     }
     // The barrier's acknowledgement on this kernel (spec, open items).
     let started = now();
-    socket.send(&request(NLMSG_NOOP, 7)).unwrap();
+    send_whole(&socket, &request(NLMSG_NOOP, 7)).unwrap();
     let mut acknowledged = false;
     while !acknowledged && now() - started < 5_000_000_000 {
         if let Got::Datagram(count) =
@@ -597,17 +597,26 @@ fn q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind() {
             acknowledged = answers(&buffer[..count]).contains(&(0, 7));
         }
     }
-    let nexthop = Command::new("ip")
+    let made = Command::new("ip")
         .args(["nexthop", "add", "id", "7", "dev", "lo"])
         .stderr(Stdio::null())
         .status()
         .unwrap()
         .success();
+    // A kernel or an `ip` without nexthop objects has no change to report.
+    let nexthops = if made {
+        let added = arrives(&socket, &wake, &mut buffer, &nexthop(RTM_NEWNEXTHOP, 7));
+        ip("nexthop del id 7");
+        let removed = arrives(&socket, &wake, &mut buffer, &nexthop(RTM_DELNEXTHOP, 7));
+        if added && removed { "seen" } else { "missed" }
+    } else {
+        "none"
+    };
     write!(
         line,
-        " noop_ack={} nexthop_objects={}",
+        " noop_ack={} nexthop_objects={} nexthops={nexthops}",
         if acknowledged { "yes" } else { "no" },
-        if nexthop { "yes" } else { "no" }
+        if made { "yes" } else { "no" }
     )
     .unwrap();
     println!("{line}");
@@ -625,7 +634,7 @@ fn dump_round(
 ) -> Option<(u64, u64, usize)> {
     let message = request(kind, sequence);
     let started = now();
-    if socket.send(&message).is_err() {
+    if send_whole(socket, &message).is_err() {
         return None;
     }
     let sent = now() - started;
@@ -662,6 +671,8 @@ enum BarrierOutcome {
     Overflowed,
     TimedOut,
     SendFailed,
+    /// The wait or a receive failed: the monitor ends its barrier there too.
+    ReceiveFailed(RouteError),
 }
 
 /// A barrier attempt with its send duration, and the queue's fill and the
@@ -738,7 +749,7 @@ fn barrier_round(
     let pre_send_overflows = drain_before_barrier(socket, buffer, sequence);
     let fill = refill_before_barrier(socket, churn, target, sequence);
     let started = now();
-    let sent = socket.send(&request(NLMSG_NOOP, sequence));
+    let sent = send_whole(socket, &request(NLMSG_NOOP, sequence));
     let send_time = now() - started;
     let outcome = if sent.is_err() {
         BarrierOutcome::SendFailed
@@ -754,7 +765,9 @@ fn barrier_round(
                     }
                 }
                 Got::Error(RouteError::Overflow(_)) => break BarrierOutcome::Overflowed,
-                Got::Error(_) | Got::Nothing => {}
+                // Another sender's datagram is ignored (spec 5.8, point 7).
+                Got::Error(RouteError::BadSender | RouteError::NotKernel(_)) | Got::Nothing => {}
+                Got::Error(error) => break BarrierOutcome::ReceiveFailed(error),
             }
         }
     };
@@ -888,6 +901,11 @@ fn report_barriers(kernel: &str, label: &str, records: Vec<(u32, BarrierRound)>)
                 failed += 1;
                 "send_failed"
             }
+            BarrierOutcome::ReceiveFailed(error) => {
+                failed += 1;
+                println!("measure q7-round sequence={sequence} error: {error}");
+                "receive_failed"
+            }
         };
         println!(
             "measure q7-round kernel={kernel} churn={label} sequence={sequence} \
@@ -979,8 +997,17 @@ fn q8_every_report_is_explained_by_its_receive_over_overflows_and_churn() {
             bursts += 1;
             next_burst += 60_000_000_000;
         }
-        let Ok(Waited::Ready(ready)) = socket.wait(&wake, Duration::from_secs(1)) else {
-            continue;
+        let ready = match socket.wait(&wake, Duration::from_secs(1)) {
+            Ok(Waited::Ready(ready)) => ready,
+            Ok(_) => continue,
+            // The monitor counts it as a failure (spec 5.8, point 7) and
+            // waits before the next one.
+            Err(error) => {
+                waits += 1;
+                unexplained_reports.push(format!("failed wait: {error}"));
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            }
         };
         waits += 1;
         errors += u64::from(ready.error);
@@ -1153,7 +1180,7 @@ fn q10_the_other_process_makes_its_changes() {
     // The harness has begun a line of its own.
     println!();
     for change in q10_changes() {
-        socket.send(&change.request).unwrap();
+        send_whole(&socket, &change.request).unwrap();
         let started = now();
         let mut answer = None;
         while answer.is_none() && now() - started < 5_000_000_000 {
@@ -1242,7 +1269,7 @@ fn q10_what_a_notification_of_another_process_s_change_carries() {
         .filter(|message| matches!(header(message).0, NLMSG_ERROR | NLMSG_DONE))
         .count();
     // This socket's own barrier, for the port id its acknowledgement carries.
-    socket.send(&request(NLMSG_NOOP, 7)).unwrap();
+    send_whole(&socket, &request(NLMSG_NOOP, 7)).unwrap();
     let own = received_until_quiet(&socket, &wake)
         .iter()
         .filter(|message| answers(message).contains(&(0, 7)))

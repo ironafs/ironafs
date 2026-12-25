@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::Stdio;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use ironafs_netgen::{Cause, Change, Consumer, Consumers, Loss, Move, NetworkGeneration, Reader};
 use ironafs_test_support::SeededClock;
@@ -261,20 +261,25 @@ fn a_hook_that_panics_on_the_stop_still_lets_both_threads_end() {
 }
 
 /// A hook that, told of the first snapshot, waits for the handle and drops
-/// it: on the notify worker, under the monitor's lock. The handle is sent
-/// as soon as `spawn` returns, with no lock held, so the wait ends.
+/// it: on the notify worker, under the monitor's lock. The test owns the
+/// slot and fills it as soon as `spawn` returns, with no lock of the monitor
+/// held, so the wait ends.
 struct Dropper {
-    handles: Receiver<MonitorHandle>,
+    slot: Weak<Mutex<Option<MonitorHandle>>>,
     reader: Reader,
     sender: Sender<Seen>,
 }
 
 impl Consumer for Dropper {
     fn moved(&mut self, change: Move) {
-        if let Move::To(_, Cause::Snapshot) = change {
-            let handle = self.handles.recv();
-            assert!(handle.is_ok(), "the hook received no handle");
-            drop(handle);
+        if let (Move::To(_, Cause::Snapshot), Some(slot)) = (change, self.slot.upgrade()) {
+            loop {
+                let handle = slot.lock().unwrap().take();
+                if handle.is_some() {
+                    break;
+                }
+                std::thread::yield_now();
+            }
         }
         let read = self.reader.current().ok();
         let _ = self.sender.send((0, change, read));
@@ -284,11 +289,11 @@ impl Consumer for Dropper {
 #[test]
 fn a_hook_that_drops_the_handle_stops_the_source_before_publishing() {
     let (sender, moves) = channel();
-    let (give, handles) = channel();
+    let slot = Arc::new(Mutex::new(None));
     let pause = Arc::new(Mutex::new(()));
     let (reader, handle) = spawn(|reader| Consumers {
         negative_cache: Box::new(Dropper {
-            handles,
+            slot: Arc::downgrade(&slot),
             reader: reader.clone(),
             sender: sender.clone(),
         }),
@@ -296,11 +301,13 @@ fn a_hook_that_drops_the_handle_stops_the_source_before_publishing() {
     })
     .unwrap();
     drop(sender);
-    give.send(handle).unwrap();
+    *slot.lock().unwrap() = Some(handle);
     // The first snapshot's move reaches every consumer, unpublished; then
-    // the stop; then both threads end, and the channel closes.
+    // the stop; then both threads end, and the channel closes. A source that
+    // stops earlier leaves the handle in the slot, and the channel open.
     let mut told = Vec::new();
-    while let Ok((place, change, read)) = moves.recv() {
+    while told.iter().filter(|(_, snapshot)| !snapshot).count() < 7 {
+        let (place, change, read) = moves.recv().unwrap();
         assert_eq!(read, None, "{place} read a generation");
         told.push((place, matches!(change, Move::To(_, Cause::Snapshot))));
     }
@@ -309,6 +316,8 @@ fn a_hook_that_drops_the_handle_stops_the_source_before_publishing() {
         .chain((0..7).map(|place| (place, false)))
         .collect();
     assert_eq!(told, expected);
+    assert!(slot.lock().unwrap().is_none());
+    assert!(moves.recv().is_err());
     assert!(reader.current().is_err());
 }
 
