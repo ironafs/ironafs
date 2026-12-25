@@ -672,11 +672,11 @@ The first failure ends the decode and nothing from the reply is used
      changed, or a reply that claims another length, is caught. A
      directory's `length` meets the directory format's length rule
      ([directory-format.md](directory-format.md), 5.4, point 2), else
-     `ReplyInvalid`: an empty directory has one page, and a length of 0
-     is never read as "no entries". A symbolic link's `length` is at most
-     `fs.symlink.target_max`, else `SymlinkTooLong`. The check on the
-     planning record comes after the grant check (5.6, point 1): a denied
-     operation fails with `access` whatever the length;
+     `ReplyInvalid`: a length of 0 is never read as "no entries". A
+     symbolic link's `length` is at most `fs.symlink.target_max`, else
+     `SymlinkTooLong`. The check on the planning record comes after the
+     grant check (5.6, point 1): a denied operation fails with `access`
+     whatever the length;
    - a symbolic link whose `length` is 0, on the planning record or on a
      fetch reply's record, is `ReplyInvalid`: a link with no target
      cannot be served, and no 0-byte fetch is ever asked for. A target
@@ -1099,7 +1099,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
 
    | Kind | When | Contract error (C46) |
    |---|---|---|
-   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error | `Protocol` ([vfs-contract.md](vfs-contract.md), 5.12, point 5) |
+   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error | `Protocol`, for the reason in [vfs-contract.md](vfs-contract.md), 5.12, point 5: the server, not the caller, sent the value |
    | `UnknownFileType` | 5.4, point 3 | `not supported` |
    | `FetchLengthMismatch` | 5.4, point 9 | the generic failure (Q11) |
    | `FetchObjectMismatch` | 5.4, point 9: the reply's file type is not the kind planned | `stale` |
@@ -1289,24 +1289,24 @@ decoder and site selection, and the others in the simulator (#96).
   link read and a listing each send a fresh fetch every time, deliver
   what the server returned to that caller once, and cache nothing; an
   `X_OK` answer is "not permitted". (C22, point 2.)
-- **G7 `empty_read_authority`.** A file whose status reports length 0,
-  and a read of 4 096 bytes at offset 0.
-  - `read` granted: end of file, no fetch. `read` denied: `access`, no
-    fetch.
-  - The known-bit table empty, as in G6: one fetch of 4 096 bytes and no
+- **G7 `empty_read_authority`.** The test gives the core the evaluator's
+  output (5.7): granted, denied or undecided.
+  - Denied: `access` and no fetch, for a read of a file of length 0 or
+    100, a listing of a directory of length 0 or 2 048, and a link read
+    at length 0, 10 or 4 096.
+  - A file of length 0 and a read of 4 096 bytes at offset 0. Granted:
+    end of file, no fetch. Undecided: one fetch of 4 096 bytes and no
     second status call. An abort with code 13 fails the read with
     `access`. A reply of length 0 and no bytes is end of file. A reply of
     length 100 with 100 bytes delivers all 100. A read of 4 096 bytes at
     offset 50 sends that offset and length, and delivers bytes 50 to 99
     of the grown file. A second read fetches again in each case: nothing
     was cached.
-  - Each length of R22 fails a listing with `Protocol`, and a directory
-    of length 0 never lists as empty. With `read_directory` denied, a
-    directory of length 0 fails with `access`, and so does a link of
-    length 0 or 4 096 with `read_link` denied; no fetch is sent.
-  - In [directory-format.md](directory-format.md), 0 octets given to the
-    decoder are `BadLength` (10.3, R1), and the valid empty page (10.1,
-    G1) lists no entries.
+  - Granted and undecided: each length of R22 fails a listing with
+    `Protocol`; a valid empty directory of 2 048 bytes lists no entries,
+    and a valid one of 2 095 104 bytes (`dir.object_max`) lists its own.
+    0 octets given to the directory decoder are `BadLength`
+    ([directory-format.md](directory-format.md), 10.3, R1).
   (C22, point 2; C46, point 4.)
 - **C1 64-bit default.** A server that answers `fs.fetch_data64` is
   never sent `fs.fetch_data`. (O40, point 1.)
@@ -1526,8 +1526,8 @@ otherwise. Q1 blocks all code written from this specification.
   fetches at offsets 0, 2³¹ − 1, 2³¹, 2³² − 1 and 2³², of files across
   those sizes (O40, point 1's boundaries), and by a fetch of 4 096 bytes
   at offset 0 of an empty file, by a caller who may read it and by one
-  who may not: 5.4, point 9 expects a reply with no bytes for the first
-  and an abort for the second.
+  who may not: 5.4, point 9 expects a reply with no bytes for the first,
+  and 5.9, R21 an abort with code 1 or 13 for the second.
 - **Q4. The 64-bit data version on the wire.** Whether, and how, the
   status record carries more than 32 bits of it. A version above 2³²
   cannot be reached by stores in a lab. Recommendation: craft a volume
