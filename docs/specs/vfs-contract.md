@@ -1095,8 +1095,8 @@ says how the step is made.
       - for each recorded tuple, the fence check of the callback
         specification, 5.6, point 2, under the fence table's lock (point
         3): it compares the clocks first (C32, point 5), then every value
-        of the tuple (for a reply that is never cached, every value but
-        the local volume epoch, its point 3), looked up with the context
+        of the tuple, whether the reply is cached or not ("no epoch"
+        equals only "no epoch", its point 3), looked up with the context
         and credential generation the entry was read under, so a
         credential change finds no record and fails it. For a cached
         object the store's own serve decision is made again (its 5.6,
@@ -1182,10 +1182,11 @@ says how the step is made.
    | Step | Server | Volume | Object, chunk | The one lock | Leaf |
    |---|---|---|---|---|---|
    | A submission (point 2) | every key of each server whose state the reply used | none | the lock set (point 1) | kept from before the comparison until after the claim | the fence table's, for each fence check; the tables that step 3 reads and step 4 writes |
-   | The recording of a call when it is sent, with its look-up of the epoch (the callback specification, 5.6, point 3) | every key of the call's server | the volume, for the look-up; none for a keepalive | none | yes | the fence table's |
+   | The recording of a call when it is sent, with its look-up of the epoch (the callback specification, 5.6, point 3) | every key of the call's server | the volume, for the look-up and the reservation of its record; none for a keepalive | none | yes | the fence table's |
    | A serve's decision outside a submission, and the fence check of `afs cache show` (the callback specification, 5.6, points 4 and 5; the incarnation specification, 5.6, point 11) | every key of the entry's server | none | the object served | yes | the fence table's |
-   | Every other step over a server's callback state: a lowering, an end and a raise of trust, an advance and the tick, a retirement, the start and the exit of a hold, a reset shown by a reply, and the effect of each row of the callback specification's 5.6, point 9 | every key of each server concerned | none | none | yes | the fence table's |
-   | The install of a reply with its observation, an incarnation change, a verify by refetch and a status reply under suspicion (the incarnation specification, 5.6, points 1, 3, 6 and 8) | none | the volume | the object and chunk it reads or changes | yes | the fence table's |
+   | Every other step over a server's callback state: a lowering, an end and a raise of trust, an advance and the tick, a retirement, the start and the exit of a hold, a reset shown by a reply, and the effect of each row of the callback specification's 5.6, point 9 | every key of each server concerned | none | none | yes | the fence table's; for a break, also the node table's, to find the nodes that show the object, and the slots of the bindings affected |
+   | The install of a reply with its observation, an incarnation change, a verify by refetch and a status reply under suspicion (the incarnation specification, 5.6, points 1, 3, 6 and 8) | none | the volume | the object and chunk it reads or changes | yes | the fence table's; the private store it writes; for an incarnation change, also the node table's and the slots of the bindings affected |
+   | A step on the table of evidence records alone: a reservation of a holder outside a call's recording, its return, a reclaim, a retirement (the incarnation specification, 5.2, points 4 and 7). The one lock guards that table in every row, so an eviction, in whichever step it falls, takes no lock of the volume evicted | none | none | none | yes | the fence table's, where a record is removed |
    | This page's own recorders: a gate, a stale mark, an overflow and an acknowledgement (5.10, point 11); the end of a caller record and a change of a caller's selection (5.3, point 8); the end, the revocation and the suspension of a handle, one on the dynamic root included | none | none | none | yes | the table it writes |
    | The other recorders: the replacement and the eviction of a private entry; a change of a credential or rights generation or of a grant; a change of the network generation or of the DNS client's generation pair; a configuration reload; a change of the dynamic root's list | none | none | the entry's object, where the store needs it | yes | the table it writes |
 

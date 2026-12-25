@@ -234,8 +234,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
    volume epoch, so no chunk cached under the old one is reachable in
    that context, and emits an incarnation change for its own handles,
    snapshots and journal records (C25, points 3 and 5; N38, point 8). A
-   volume with no record (never seen, evicted, or after a restart) gets a
-   new epoch, so nothing cached under an earlier one is reachable. A
+   volume with no record (never seen, evicted, or after a restart) gets
+   one, with a new epoch, only from a VL entry the context then fetches,
+   and nothing cached under an earlier one is reachable (5.6, point 1,
+   "The record rule"). A
    reply that cannot be decoded is not an observation: it serves nothing
    and changes no record. Fail safe: whenever the evidence cannot show
    the volume is the same, nothing cached under the old epoch is served.
@@ -306,8 +308,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
   refetch: the chunk is fetched anew. A change in the object's own break
   counter alone is **narrow**.
 - **Holder:** a handle, a directory snapshot or a journal record that the
-  context holds for the volume; a record with a holder is **pinned**
-  (5.2).
+  context holds for the volume, or the reservation of a request at work on
+  it (5.2, point 7); a record with a holder is **pinned** (5.2).
 - **Verify by refetch:** fetching a chunk's byte range again in the
   reader's own context and comparing the bytes with the cached chunk
   (5.6, point 6).
@@ -391,17 +393,17 @@ in the size bound of 5.2:
 |---|---|---|---|
 | key | context id and generation (`u64` each), cell index (`u32`), the cell's protocol identifier (`u32` code) and configuration generation (`u64`), volume id (`u32`) | 36 | the record's key (C40, point 3, and N27 put the protocol identifier beside the cell) |
 | `epoch` | `u64` | 8 | the local volume epoch, from N38, point 8's counter |
-| `vl_ids` | four optional `u32` (read/write, read-only, backup, release clone), each a state octet (absent, present, or not observed: 5.4, point 2) and a value | 20 | 5.1.1, row 2 |
-| `volume_type` | closed enumeration: read/write, read-only, backup, not observed (5.4, point 2) | 1 | 5.1.1, row 5 |
-| `site_server` | tagged: a server identity (16 octets) or an IPv4 address (4 octets), one tag octet; a third tag, "not observed" (5.4, point 2), covers `site_partition` too | 17 | 5.1.1, row 3 |
+| `vl_ids` | four optional `u32` (read/write, read-only, backup, release clone), each a state octet (absent or present) and a value | 20 | 5.1.1, row 2 |
+| `volume_type` | closed enumeration: read/write, read-only, backup | 1 | 5.1.1, row 5 |
+| `site_server` | tagged: a server identity (16 octets) or an IPv4 address (4 octets), one tag octet | 17 | 5.1.1, row 3 |
 | `site_partition` | `u32` | 4 | 5.1.1, row 3 |
-| `site_release` | closed enumeration: none, new release, old release, not released, not observed (5.4, point 2) | 1 | 5.1.1, row 4 |
+| `site_release` | closed enumeration: none, new release, old release, not released | 1 | 5.1.1, row 4 |
 | `entry_flags` | `u32`, raw, with a presence octet ("not kept" when no VL entry has set it under this `epoch`) | 5 | recorded only (5.4, point 5) |
 | `volsync` | at most `inc.volsync_keep_max` bytes, with a length octet, or "not kept" | 65 | recorded only (5.4, point 5) |
 | `provenance` | two entries: one for the values a VL entry carries (`vl_ids`, `volume_type`, the site fields, `entry_flags`), one for `volsync`. Each holds the procedure that carried them ([vl-fs-read.md](vl-fs-read.md), 5.1.4's IronAFS name, as a one-octet code), the connection's security profile (N39's class, level and suite: one, one and four octets; "null class" in M2a), the boot-clock instant of the reply (C37, `u64`), and the server's suspect epoch when the call was sent (the callback specification, 5.6, point 1, `u64`). Procedure code 0 means "none": no reply has set those values under this `epoch` | 2 × 23 = 46 | C25, point 1's "where each observation came from"; shown by O13 (5.6, point 11) |
 | `suspicion` | the last suspicion seen: closed enumeration (none; wide suspicion found at a serve) and the boot-clock instant it was found | 9 | for display only (5.6, point 11): it says when a serve last found one, not whether a chunk is suspect now. A chunk's own suspicion is its fence tuple (5.6, points 4 to 6), never this field |
 | `last_outcome` | closed enumeration (confirmed, ambiguous, new), the trigger id of 5.6, point 2 (one octet, 0 for none) and the boot-clock instant | 10 | for display (5.6, point 11) |
-| `holders` | `u32` count | 4 | the holders the context has on the volume; a record with a holder is pinned (5.2) |
+| `holders` | `u32` count | 4 | the holders the context has on the volume, a request's reservations included (5.2, point 7); a record with a holder is pinned (5.2) |
 | `last_used` | boot-clock instant, `u64` | 8 | for eviction (5.2) |
 | total | | 234 | at most `inc.record_max` |
 
@@ -460,9 +462,12 @@ Eviction and the full table `[OWN]`:
 4. **What eviction and reclaim do.** Evicting or reclaiming a record
    abandons its `epoch`: no later record of that context holds that value
    (N38, point 8's counter never repeats), so no chunk cached under it is
-   reachable again, and that context's next observation of the volume is
-   "new". Nothing else needs retiring, because an unpinned record has no
-   holder. Neither destroys bytes or journal records. Reclaim from an
+   reachable again. In the same step the fence table's record of that
+   context and volume is removed, so everything recorded under it fails
+   its fence from then on (5.6, point 1, "The record rule"), and the
+   context's next VL entry for the volume is "new". Nothing else needs
+   retiring, because an unpinned record has no holder and no request at
+   work. Neither destroys bytes or journal records. Reclaim from an
    idle context is C27, point 4's budget policy ("idle contexts are
    evicted first"), applied to a context's metadata as the store applies
    it to chunks; it is not evidence about the volume and infers nothing
@@ -476,12 +481,14 @@ Eviction and the full table `[OWN]`:
    then on their recorded incarnation is treated as 5.8, point 3, treats
    a record from an earlier run: unconfirmed, and kept quarantined.
 5. **Unrecorded.** A context reaches it only when the shared part is full or it
-   is at its own cap, every record it holds is pinned (it holds a holder on each
+   is at its own cap, every record it holds is pinned (it has a holder on each
    volume it has a record for), and no idle context's shared-part record can be
    reclaimed. The observation's values are compared with nothing, no `epoch` is
    taken, and nothing the request fetches is cached, as C20, point 1, treats
-   unauthenticated data; its replies are fenced on the fence tuple's other five
-   values (5.6, point 1, "A reply that is never cached"). A request that would
+   unauthenticated data; its calls are sent with no epoch (5.6, point 1, "The
+   record rule"). Each request for the volume makes a VL lookup of its own while
+   the state lasts, so the first one after a slot comes free makes the record. A
+   request that would
    make a holder on an unrecorded volume (an open, a directory snapshot, a
    journal record) is refused with the retryable busy error, as a new node
    record over budget is (C11, point 10), because a holder needs a record to
@@ -504,27 +511,40 @@ Eviction and the full table `[OWN]`:
    record update (5.4; 5.6, point 1), each making of room (point 3),
    each reclaim and each change of `holders` is one atomic step of the
    core on the table; for an ambiguous outcome that step includes 5.6,
-   point 3, steps 1 to 3. No observation, eviction, reclaim or holder
+   point 3, steps 1 to 3. Each is made under the one lock
+   ([vfs-contract.md](vfs-contract.md), 5.9, point 3), which guards the
+   whole table, so a step that makes room needs no volume lock of the
+   record it evicts. No observation, eviction, reclaim or holder
    change sees another half done: two observations cannot both pass a
    cap check for one slot, and a reclaim never takes a record an
    observation or a holder change is using. `last_used` is updated at the
    lookup, before the comparison, so a record in use is never idle.
 
    **A reserved holder** ([namespace.md](namespace.md), 5.6.4, point 3).
-   A request that needs the record to stay, an open or a directory
-   snapshot, reserves a holder before its reply is submitted. The
+   An attempt of a request reserves a holder in the step that records its
+   first file-service call for the volume, on the record whose `epoch` the
+   call records (5.6, point 1). So no record is evicted while a call made
+   under it, or the reply computed from it, is still at work. A request
+   that needs the record to stay and sent no such call, an open or a
+   directory snapshot answered from the cache, reserves one before its
+   reply is submitted. That
    reservation names the exact record and the `epoch` the request
    observed, and is one such step: it is refused if the record is gone or
    its `epoch` has changed since, and then the request's attempt ends and
-   is tried again. From that step the reservation counts as a holder, so
-   the record stays pinned (point 1). The winning claim of the request
-   moves the holder to the handle or the snapshot. The move changes no
+   is tried again. An attempt has one reservation for a volume, however
+   many calls it sends. From that step the reservation counts as a
+   holder, so the record stays pinned (point 1). The winning claim of an
+   open or a snapshot moves the holder to the handle or the snapshot. The
+   move changes no
    count, because the reserved holder becomes the handle's own, so the
    step that claims a reply takes no lock of the volume for it. Every
-   attempt that does not win (a failed comparison, a lost claim, the
-   deadline, a cancel, an error before submission) gives its own
-   reservation back before any retry starts, in a step of its own on the
-   table, outside any claim. Giving back a reservation whose record is
+   other attempt gives its own reservation back when it ends, whether it
+   won its claim or not (a failed comparison, a lost claim, the
+   deadline, a cancel, an error before submission), and before any retry
+   starts, in a step of its own on the
+   table, outside any claim. A fetch that no request waits for (a
+   read-ahead) is an attempt of its own here, and ends when its reply is
+   installed or dropped. Giving back a reservation whose record is
    gone, because its context's generation was retired meanwhile, changes
    nothing and is no fault. Neither step needs room. A reservation
    that would overflow `holders`, or that meets an unrecorded volume, is
@@ -547,23 +567,31 @@ in this order `[OWN]`:
    the observing context's own connection that passed every check of
    vl-fs-read.md, 5.4. An unauthenticated call is not an observation for
    cached data, because its data is never cached (C20, point 1); its
-   values are compared with nothing and kept nowhere, and its replies are
-   fenced on the fence tuple's other five values (5.6, point 1, "A reply
-   that is never cached"). What an open handle of a context without a
+   values are compared with nothing and kept nowhere, and it is sent with
+   no epoch (5.6, point 1, "The record rule").
+   **A file-service reply is checked against its fence first** (the
+   callback specification, 5.6, points 2 and 3). One that fails is not
+   compared here and changes no record. **A VL reply is taken in the order
+   of the lookups:** one whose lookup was sent no later than the instant
+   the last VL reply for the volume was taken in, in that context, is
+   dropped. That instant is the later of the one in the record's VL
+   provenance and the one of the context's kept location entry. The
+   dropped reply changes no record and no kept entry, and its request goes
+   on with what the later reply left, or looks up again within its
+   attempts if nothing is left. So an old entry that arrives late never
+   takes back a release flag or a site that a newer one showed. What an open handle of a context without a
    credential could be bound to is not settled, and no such handle is
    opened until it is ([namespace.md](namespace.md), 5.6.4, point 3 and
    Q15); this point stands as written until then.
 2. **Lookup.** The record of (context and generation, cell, volume id).
-   If none exists, the outcome is **new** if 5.2 lets a record be made,
-   and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
-   apply, and point 4's rule on caching does. A new record holds the
-   values the observation carries, with their provenance. What it does
-   not carry is "not observed" (the compared values, all of which only a
-   VL entry carries: a record made from a file-service observation, when
-   a record was evicted while the context's calls are still routed by a
-   cached VL entry), or "not kept" (`entry_flags`, `volsync`); a
-   provenance entry none of whose values the observation carries is
-   "none". "New" is
+   If none exists, a VL entry's outcome is **new** if 5.2 lets a record be
+   made, and **unrecorded** otherwise (5.2, point 5). A file-service
+   reply's outcome is then always **unrecorded**: it carries no compared
+   value (point 3), so it shows nothing of the site or the release the
+   record would stand for, and it never makes a record. Points 3, 5 and 6
+   do not apply. A new record holds every compared value, since a VL entry
+   carries them all, with their provenance; what the entry does not carry
+   (`volsync`) is "not kept", and its provenance entry is "none". "New" is
    safe whatever the context held before: an earlier record's epoch is
    never reused (5.2, point 4; 5.8), so nothing cached under it is
    reachable, and a record with a holder is never missing within a run
@@ -579,10 +607,7 @@ in this order `[OWN]`:
    the observation
    carries is compared for equality with the record's. A value the
    observation does not carry is not compared and keeps the record's
-   value. A value the record holds as "not observed" differs from every
-   value an observation carries: it is ambiguity, never filled in
-   silently, at the cost of one more incarnation change after an evicted
-   record (T1 to T4). Any difference is **ambiguous**. The comparison is
+   value. Any difference is **ambiguous**. The comparison is
    exact, field by field, in each value's decoded form
    ([vl-fs-read.md](vl-fs-read.md), 5.1.3): a server identity is compared
    as its 16 octets (vl-fs-read.md, 5.1.3, point 6), an address as its
@@ -594,10 +619,9 @@ in this order `[OWN]`:
    flag, for a "new" record too, nothing the context fetches from the
    volume is cached, as for an unrecorded volume (5.2, point 5); a record
    exists, so holders are not refused. An equal flag is not ambiguity
-   again (5.1.1, reason 4). "Not observed" is not a release flag: the
-   volume is cached as under "none", because the context's next own VL
-   observation is ambiguity whatever it shows (point 3), so nothing
-   cached under that `epoch` is reachable after it.
+   again (5.1.1, reason 4). The state is read in the step that installs
+   the reply, and it is always one the context's own VL entry showed
+   (point 2): no record exists whose release state is not known.
 5. **Recorded values.** `entry_flags` and `volsync`, when the
    observation carries them, replace the record's copy and its provenance
    entry; a value the observation does not carry keeps the record's copy,
@@ -653,41 +677,65 @@ Not applicable: nothing is encoded or sent.
    **The fence table's copy of the epoch** `[OWN, under ADR 0004 C25.3:
    Working]`. The local volume epoch is the sixth value of the fence
    tuple (the callback specification, 5.6, point 2), compared from a copy
-   the fence table keeps per context and volume (its 5.6, point 3):
-   - **Write.** Each outcome that sets, confirms or changes the epoch
-     writes the record's `epoch` into that copy, in the same step, under
-     the volume's lock, with the other locks of an install inside it, in
-     the order the contract specification gives
-     ([vfs-contract.md](vfs-contract.md), 5.9, point 3): the object and
-     chunk locks it needs, the one lock, then the fence table's. So an
-     epoch change is wholly before a reply's last comparison or wholly
-     after its claim. A step reads a chunk's bytes from disk before it
-     takes any lock (C39, point 4), and checks under the locks that the
-     chunk is still the one it read.
-     The outcomes write: "new" its first epoch; "confirmed"
-     the same epoch, which puts back a copy the table evicted while the
-     record lived; "ambiguous" the new one (point 3, step 3). A write is
-     refused only when the fence table is exhausted, and then every check
-     already fails (the callback specification, 5.6, point 3); nothing
-     more is done here. An evicted record (5.2, point 4) leaves its last
-     copy in the table; the next "new" outcome replaces it, at the cost
-     of one failed install of a fetch recorded under the old copy.
-   - **Before a call is sent.** The step that records a call's tuple
-     asks for the context's record of the volume, in a step under the
-     volume's lock, and writes the copy again if the record lives and
-     the table has lost it. A call sent while the context has no record
-     has no epoch, and its reply is never cached and never handed over:
-     the rule, its cost and its bound are the callback specification's
-     (its 5.6, point 3). No step adds an epoch to a tuple afterwards.
-   - **A reply that is never cached.** A reply on a volume left
-     unrecorded (5.2, point 5), or to an unauthenticated call (5.4,
-     point 1), is never cached and is handed only to the request that
-     sent it. Because it is never cached, its install is fenced on the
-     fence tuple's other five values, and a change of the local volume
-     epoch alone does not fail it (the callback specification, 5.6,
-     point 3, "A reply that is never cached"). That holds whether or not
-     the context holds a copy: an evicted record's last copy may remain
-     ("Write", above).
+   the fence table keeps in its record of the context and volume, beside
+   the volume's break counter (its 5.6, point 3). Each outcome that sets,
+   confirms or changes the epoch
+   writes the record's `epoch` into that copy, in the same step, under
+   the volume's lock, with the other locks of an install inside it, in
+   the order the contract specification gives
+   ([vfs-contract.md](vfs-contract.md), 5.9, point 3): the object and
+   chunk locks it needs, the one lock, then the fence table's. So an
+   epoch change is wholly before a reply's last comparison or wholly
+   after its claim. A step reads a chunk's bytes from disk before it
+   takes any lock (C39, point 4), and checks under the locks that the
+   chunk is still the one it read.
+   The outcomes write: "new" its first epoch; "confirmed"
+   the same epoch, which puts back a copy the table evicted while the
+   record lived; "ambiguous" the new one (point 3, step 3). A write is
+   refused only when the fence table is exhausted, and then every check
+   already fails (the callback specification, 5.6, point 3); nothing
+   more is done here.
+
+   **The record rule** `[OWN, under ADR 0004 C16.2: Firm; C25.2, C25.3:
+   Working]`. What a context fetches from a volume is tied to one evidence
+   record, from the sending of the call to the last serve:
+   1. **Only a VL entry makes a record,** and VL entries are taken in the
+      order of their lookups (5.4, points 1 and 2).
+   2. **No call without a look-up.** The step that records a file-service
+      call's tuple asks for the context's record of the volume. If it
+      lives, the call records its `epoch` (written again into the fence
+      table if the table had lost the copy) and the attempt reserves a
+      holder on it (5.2, point 7). If there is none, a kept location entry
+      does not route the call: the attempt first makes a VL lookup of its
+      own. Only a call that follows such a lookup in its own attempt, and
+      still finds no record, is sent, with **no epoch**: the volume is
+      unrecorded, the lookup was unauthenticated, or the record was
+      evicted again at once.
+   3. **The fence record goes with the evidence record.** The step that
+      removes an evidence record, by eviction, reclaim or retirement,
+      removes the fence table's record of that context and volume, break
+      counter and copy both. No counter value is ever used twice (the
+      callback specification, 5.6, point 2), so every tuple recorded
+      before that step fails from then on, one with no epoch included.
+   4. **Every reply is compared on all six values.** "No epoch" equals
+      only "no epoch". A reply sent with no epoch, or that finds the
+      record under a release flag (5.4, point 4), is never cached; it is
+      handed only to the request that sent it.
+   5. **A recorded tuple never changes.** Nothing adds an epoch to one,
+      and nothing moves one to a later epoch. A reply whose own check
+      changes the epoch (T7, T8) is discarded and fetched again (point 3,
+      step 3).
+
+   **Its cost:** after an eviction, one VL lookup and the refetch of what
+   was cached; while a volume is unrecorded, one VL lookup for each
+   request. **Its limit:** the evidence is as old as the VL reply it came
+   from. A release that starts after that reply is not seen until the
+   context's next one. The order of point 1 is known only while the
+   record or the kept entry lives: if both are gone, a late reply makes a
+   record as if the newer one had never been read. And an unrecorded
+   volume has nothing to compare: a move that a lookup shows while a call
+   with no epoch is in flight does not fail that call, whose reply goes
+   only to the request that was already at work, and is not kept.
 2. **Triggers of ambiguity,** each the observing context's own
    observation. Each is C25, point 3's ambiguity for that context
    `[ADR 0004 C25.3: Working]` unless it says `[OWN]`:
@@ -710,7 +758,8 @@ Not applicable: nothing is encoded or sent.
    section 13, Q3, Q4 and Q10, what settles them.
 3. **An incarnation change,** in this order `[ADR 0004 C16.1: Firm]`.
    Steps 1 to 3 change state in the core, in one step under the core's
-   lock for the volume, with the locks of point 1, "Write", inside it:
+   lock for the volume, with the locks of point 1, "The fence
+   table's copy of the epoch", inside it:
    the one lock for all three, and steps 2 and 3 under one hold of the
    fence table's lock; only when all three are done does step 4 queue
    anything, so every later operation, in any context, sees all three:
@@ -725,21 +774,16 @@ Not applicable: nothing is encoded or sent.
       the new value
       (point 1, "The fence table's copy of the epoch"). The epoch is a
       value of the fence tuple (the callback specification, 5.6, point 2),
-      so every fetch of the context in flight for the volume whose reply
-      is to be cached, which recorded the old one, fails its fence when
+      so every fetch of the context in flight for the volume, whether its
+      reply is to be cached or not, fails its fence when
       its reply is installed (its 5.6, point 3), and C16, point 2,
-      applies. So does an epoch changed for any other cause, a record made
-      again after eviction among them (point 1, "Write"). A reply that is
-      never cached is checked on the other five values, and an epoch
-      change alone does not fail it (point 1, "A reply that is never
-      cached"). The one exception is the reply whose own check caused the
-      change (T7 or T8, points 6 and 8): it passed its fence check in this
-      same step (points 6 and 8), so no value moved while it was in
-      flight. If it carried data, its bytes are installed under the new
-      epoch as part of this step, with the fence tuple they were sent
-      under, in which only the volume's break counter and the local volume
-      epoch take the values steps 1 and 2 gave them, and are not fetched
-      again;
+      applies. The reply whose own check caused the change (T7 or T8,
+      points 6 and 8) is no exception: the change stands, its bytes are
+      not installed and not handed over, and its request tries again
+      within C16, point 2's bound. No old chunk is reachable under the new
+      epoch, so the next attempt has nothing to verify: it is an ordinary
+      fetch, which records the new epoch and cannot raise T7 or T8 on the
+      old bytes again;
    4. the incarnation change event names the context, its generation,
       the cell and the volume id, and is queued to the context's
       handles, directory snapshots and Windows identities, and to its
@@ -782,7 +826,8 @@ Not applicable: nothing is encoded or sent.
      fails its fence (C16, point 2): no branch below applies, it triggers
      nothing, and the refetch is retried. The check and the branch it
      leads to are one step under the core's lock for the volume, with
-     the locks of point 1, "Write", inside it. So nothing changes
+     the locks of point 1, "The fence table's copy of the epoch",
+     inside it. So nothing changes
      between them. The cached chunk's bytes
      are read before the step, and the step checks that the chunk is
      still that one; if it is not, the refetch is tried again;
@@ -790,14 +835,14 @@ Not applicable: nothing is encoded or sent.
      stale: the new bytes are installed under the new version, as for any
      changed file;
    - if the reply's data version is lower than the chunk's, that is T8:
-     point 3 applies in the reader's context, and the new bytes are
-     installed under the new epoch;
+     point 3 applies in the reader's context, and the read is tried again
+     under the new epoch (point 3, step 3);
    - if the data version is equal and the bytes are equal, the chunk is
      kept, and records the fence tuple of the fetch;
    - if the data version is equal and the bytes differ, that is T7: the
      reader's context has observed a different incarnation, and point 3
-     applies in that context; the new bytes are installed under the new
-     epoch;
+     applies in that context, and the read is tried again under the new
+     epoch (point 3, step 3);
    - a chunk under a narrow suspicion only (its object's own break
      counter) is revalidated as the cache specifies (a status call in the
      reader's context, with C25, point 4, for a lower data version); this
@@ -846,8 +891,8 @@ Not applicable: nothing is encoded or sent.
    call that shows a version lower than that of a chunk of the file under
    wide suspicion. The status reply is checked against its fence as
    point 6's refetch is, under the same locks in the same order, before
-   this point applies, and carries no bytes,
-   so point 3, step 3, installs none. So the order of status and fetch
+   this point applies, and it is discarded and tried again like any other
+   (point 3, step 3). So the order of status and fetch
    calls ([vl-fs-read.md](vl-fs-read.md), 5.6, point 1) does not decide
    whether the volume's epoch changes.
 9. **Shared incarnation state.** None exists in this version. Before
@@ -952,7 +997,9 @@ are fetched again before they are served (5.6, points 6 and 12).
    volume's incarnation as it was recorded, C29, point 1; point 3 says
    what that value is worth after a restart.)
 2. After a restart, every volume's first observation in each context
-   finds no record. The context holds no chunk, handle or directory
+   finds no record, and that observation is a VL entry, since no
+   file-service call is sent before one (5.6, point 1, "The record
+   rule"). The context holds no chunk, handle or directory
    snapshot from the earlier run (C11, point 2, ends every binding at a
    restart; C26, point 4, keeps no clean chunk for reuse), so the outcome
    is **new**, with a fresh epoch from N38, point 8's counter, which
@@ -1043,7 +1090,7 @@ the user's own key (N5, point 2).
 | C6, point 3 (the gate) | this specification; 5.7; no cache code merges before its review (README, "Status") | review of this specification (section 14) |
 | C25, point 1 | 5.1.2 (per context, cell and volume, with the server as a compared value, and provenance) | AC1, AC12 (10.5) |
 | C25, point 2 | 5.4; 5.6, point 1 | AC2, AC3 |
-| C25, point 3 | 5.6, points 2, 3 and 12 (the server reset, with its departure in Q10) | AC3 to AC6, AC8, AC9, AC16 |
+| C25, point 3 | 5.6, points 1 (the record rule), 2, 3 and 12 (the server reset, with its departure in Q10) | AC3 to AC6, AC8, AC9, AC16, AC19 to AC21 |
 | C25, point 4 | 5.6, point 8 (the cache applies it) | AC11 |
 | C25, point 5 | 5.6, point 3, step 4 (the event and its scope) | AC4 (the event names only the observing context) |
 | C25, point 6 | 5.6, point 10 (vl-fs-read.md, 5.4, point 11) | vl-fs-read.md's acceptance cases |
@@ -1075,10 +1122,18 @@ None: nothing is encoded or decoded here.
 - **Comparison:** for random pairs of a record and an observation, VL
   entries and file-service replies both, the outcome is confirmed if and
   only if every compared value the observation carries equals the
-  record's and none of them is "not observed" in the record (5.4); a
+  record's (5.4); a
   change in any one compared value alone, the release state included, is
-  ambiguous; and while the record's release state is a release flag,
-  nothing is cached ("not observed" is not one).
+  ambiguous; while the record's release state is a release flag,
+  nothing is cached; and with no record, a file-service reply never makes
+  one.
+- **The record rule (model test):** over random orders of lookups, calls,
+  replies, evictions, releases and moves in one context: no reply is
+  handed over or cached if any VL reply taken in after its call was sent
+  changed or made the volume's record; nothing is cached unless the
+  record it was sent under still lives and shows no release flag; and no
+  lookup sent before the last VL reply taken in changes a record (5.4,
+  point 1; 5.6, point 1).
 - **Epochs never repeat:** over random sequences of observations, outcomes,
   evictions and restarts, no two records ever hold the same `epoch`, and
   no `epoch` is reused after its record is replaced or evicted (N38,
@@ -1150,10 +1205,11 @@ able to restore a volume from a dump it holds:
   used one, V, whose record is evicted while A still has chunks of V
   cached; A reads V again. Result: the outcome is "new", with an epoch
   that no earlier record held; V's old chunks are not reachable; the
-  data is fetched again. Variant: A's first observation of V after the
-  eviction is a file-service reply. Result: the new record holds every
-  compared value "not observed"; what A then fetches from V is cached;
-  A's next VL observation of V is ambiguity (T1 to T4). Variant: A is at
+  data is fetched again. Variant: A still keeps V's location entry, and
+  opens F instead, whose status and read grant it has cached. Result: the
+  cached status fails its fence at once; A looks V up again before it sends
+  any file-service call; the open succeeds in that same attempt, and a
+  second VL reply with equal values is confirmed. Variant: A is at
   `inc.records.per_context_max` with a handle on every volume it has a
   record for, and opens a file on one more. Result: no record is
   evicted; the open is refused as busy.
@@ -1170,8 +1226,11 @@ able to restore a volume from a dump it holds:
 - **AC8. Server reset hides a restore.** A caches F; the server restores
   an older dump in place and sends a callback reset; A reads F. Result:
   the chunk is under wide suspicion; verify by refetch returns equal data
-  version and other bytes; T7; A's epoch changes; the new bytes are
-  served. Variant with equal bytes: the chunk is kept, A's epoch is
+  version and other bytes; T7; A's epoch changes; the refetched bytes are
+  not installed; the next fetch of F records the new epoch, is
+  installed and is served. The change has ended A's handles on the volume
+  (C25, point 5): a read on one of them fails with `stale`, once, and a
+  new open and its read are served the new bytes. Variant with equal bytes: the chunk is kept, A's epoch is
   unchanged, and no handle or journal record of A is touched. Variant
   with a break in flight: a break naming the volume arrives while A's
   refetch is in flight. Result: the refetch's reply fails its fence
@@ -1204,7 +1263,7 @@ able to restore a volume from a dump it holds:
   Result: "unrecorded": a read of a file there fetches and caches
   nothing; an open of a file, and a directory listing that would make a
   directory snapshot, are each refused as busy. When C closes one
-  handle, its next observation gets a record. Variant 2: one other
+  handle, its next request's VL lookup makes a record. Variant 2: one other
   context D has used none of its records for
   `inc.records.idle_reclaim_after`. Result: C's next record reclaims
   D's least recently used unpinned shared-part record; D's floor and
@@ -1243,6 +1302,32 @@ able to restore a volume from a dump it holds:
   and `holders` is zero; A's generation is retired before the
   reservation is given back, and nothing faults. With `holders` at its
   most the reservation is refused with the busy error.
+- **AC19. Calls in flight and eviction.** C has no floor and room for one
+  unpinned record. Its reads of V and of W, two volumes, run at once,
+  each VL lookup completing while the other's fetch is in flight. Result:
+  neither evicts the other's record; the volume that finds the only slot
+  pinned is unrecorded, and its read is served, uncached; no read ends
+  with `Stale`. When both have ended, `holders` is zero in every record.
+- **AC20. A release in progress.** A's record of a read-only volume V
+  shows the new release flag, and nothing of V is cached. The record is
+  evicted, and A keeps its location entry. A reads a file of V. Result:
+  a VL lookup comes before the fetch; the new record shows the flag; the
+  bytes are handed to the read and not cached. When a lookup shows the
+  flag cleared, T3; a fetch sent under the flag fails its fence, and the
+  next one is cached.
+- **AC21. Replies across an epoch change.** In separate runs:
+  1. two fetches are in flight at epoch E0 when a VL entry shows a move:
+     both replies are discarded, whichever comes first, and both retries
+     record E1 and are installed;
+  2. a fetch is sent with no epoch while V is unrecorded; a slot comes
+     free, another request's lookup makes the record, and in a second run
+     that record is evicted again before the reply comes, with every slot
+     pinned: the reply is discarded in both, and never handed over;
+  3. lookup L1 is sent; a release starts; lookup L2 is sent, and its
+     reply, with the flag, comes first; L1's reply, without it, comes
+     last: L1's reply is dropped, the flag stays in the record and in the
+     kept entry, and nothing of V is cached. The same with a move: the
+     record keeps the new site.
 
 ### 10.6 Gaps
 
@@ -1258,7 +1343,7 @@ able to restore a volume from a dump it holds:
   the simulator's lock observer checks it once the cache's code exists
   ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 5).
 - A call sent without an epoch is tested in the callback specification
-  (its case C25), where the rule is stated.
+  too (its case C25), on the fence check alone.
 
 ## 11. Revisit if
 

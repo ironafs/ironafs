@@ -952,8 +952,8 @@ point 7). The service never sends a datagram itself.
    `[OWN]`; a lowering never fails a fence (point 5 says what it
    changes). Its reply is installed for an object only if the fence
    check (point 2) finds that object's fence tuple unchanged, every value
-   of it, when the reply is installed (for a reply that is never cached,
-   every value but the local volume epoch, below); otherwise it fails its fence and C16, point 2, applies
+   of it, when the reply is installed, whether the reply is then cached or
+   not; otherwise it fails its fence and C16, point 2, applies
    (discarded, retried a bounded number of times, then `Stale`, and
    never handed to the request that started it). So a break that names
    the object, or its volume, while the fetch is in flight fails the
@@ -962,79 +962,64 @@ point 7). The service never sends a datagram itself.
    break's raised counter is already in the recorded tuple of any later
    fetch, and an earlier one fails.
    **The local volume epoch** `[OWN, under ADR 0004 C25.3: Working]`.
-   - **Write path.** The incarnation specification (#78) writes a
-     context's copy into the fence table in the same step, under the
+   The rule is the incarnation specification's (#78, its 5.6, point 1,
+   "The record rule"); this is what it asks of the fence table.
+   - **One record for both values.** The table's record of a context and
+     volume holds the volume's break counter and the copy of the
+     context's epoch, or "no epoch". The incarnation specification writes
+     the copy in the same step, under the
      volume's lock, in which it sets, confirms or changes that context's
      epoch for the volume (its outcomes "new", "confirmed" and
      "ambiguous"). Inside the volume's lock that step takes the one lock,
-     and inside that the table's lock (point 2). A write on "confirmed" puts back a copy the table evicted while
-     the evidence record lived. A changed epoch fails every tuple
-     recorded under the old one, and a copy lost when the table evicts
-     its volume record fails every tuple recorded under it. An evidence
-     record evicted leaves its last copy in the table; the next "new"
-     outcome replaces it, and a tuple recorded under the old copy fails
-     once. Making the copy's record can evict another record. A write
+     and inside that the table's lock (point 2). Making the record can
+     evict another record. A write
      is refused only when the table is exhausted, and then every check
      already fails and no call is sent under a new tuple (point 2;
      section 6, point 3).
+   - **It goes with the evidence record.** The step that removes the
+     context's evidence record of the volume removes this record too,
+     counter and copy. A record made later has a counter value no tuple
+     holds (point 2, "Values never repeat"), so every tuple recorded
+     before the removal fails, whatever epoch it holds and whatever has
+     been written since. No copy outlives its evidence record, so nothing
+     cached under an evicted record passes a serve's check.
    - **The epoch is looked up before it is recorded.** The step that
      records a call's tuple first asks the incarnation specification for
      the context's evidence record of the volume, under the volume's
-     lock (its 5.6, point 1). If the record lives and the table has lost
+     lock. If the record lives and the table has lost
      its copy, that step writes the copy again, as a "confirmed" outcome
-     does, and then records it. So a call is sent without an epoch only
-     when the context holds no evidence record for the volume.
-   - **No epoch, no pass.** A tuple recorded without an epoch never
-     passes the check of a reply that could be cached, and nothing ever
-     adds an epoch to a recorded tuple. The reply of such a call fails
-     its fence and C16, point 2 applies: it is discarded, it is never
-     handed to the request that started it, and the fetch is sent again.
-     Its observation is still compared and written (the Write path), so
-     the context then has a record and a copy, and the retry records
-     that epoch. C16, point 2 and C25, point 3 ask for no more than
-     this: the first has a fetch record its values "when it is sent" and
-     has the reply discarded "if any changed while it was in flight";
-     the second has the observing context start "a fresh local epoch",
-     so that "fetches in flight are fenced". Neither lets a reply take
-     an epoch it was not sent under.
-   - **How often it costs a fetch.** A file-service call to a volume
-     follows a location lookup in the same context, since a kept
-     location entry is private ([vl-fs-read.md](vl-fs-read.md), 5.6,
-     point 3), and that lookup is an observation that makes the record
-     and writes the epoch. So the first call to a volume has one. A
-     reply is discarded for want of an epoch in two cases only. The
-     evidence record was evicted, or reclaimed, while the context still
-     routes by a kept location entry: one fetch more, once for each such
-     eviction. Or the volume was left unrecorded when the call was sent
-     and can be recorded when its reply arrives: one fetch more, once.
-     Three other calls have no epoch and cost nothing: a keepalive names
-     no volume and records none; an unauthenticated call, and a call
-     whose volume is still unrecorded when its reply arrives, are never
-     cached and are fenced on the other five values (below). A callback
-     is no call of the client's and records nothing.
-   - **It cannot loop.** If the record is evicted again before the retry
-     is sent, the retry has no epoch either. Each retry is one of the
-     same bounded attempts (the contract specification, 5.9, point 6),
-     after which the read fails with `Stale`. A record just made is the
-     most recently used of its context, so it is the last that an
-     eviction takes.
-   - **A change while the call is in flight changes what it recorded.**
+     does; then it records it, and reserves the record for the attempt. If
+     there is none, the call is sent only after a VL lookup in the same
+     attempt, and records "no epoch".
+   - **"No epoch" is a value like the others.** It equals only "no epoch".
+     A call that recorded none passes its fence only while the
+     context still has no epoch for the volume and the table's record is
+     the one the call recorded; its reply is never cached (C20, point 1,
+     for an unauthenticated call; the incarnation specification, 5.2,
+     point 5, for an unrecorded volume), so the check of a reply that is
+     to be cached, and of every serve, also fails any tuple without an
+     epoch. Nothing ever adds an epoch to a recorded tuple, or changes
+     one: C16, point 2 has a fetch record its values "when it is sent",
+     and C25, point 3 has the observing context start "a fresh local
+     epoch", so that "fetches in flight are fenced".
+   - **A change while the call is in flight fails it.**
      A move, a release or a restore that an observation of the context
      shows is an incarnation change, which gives the volume a new epoch
-     (the incarnation specification, 5.6, points 2 and 3). An evidence
-     record made again after an eviction has a new epoch too. Either
-     way the epoch the call recorded is no longer the current one, and
-     its reply fails. A change that no observation of the context shows
+     (the incarnation specification, 5.6, points 2 and 3). A first record,
+     made while a call with no epoch is in flight, gives it one too. A
+     change that no observation of the context shows
      is not seen by this rule or by any other (the incarnation
      specification, section 8).
-   - **A reply that is never cached** `[ADR 0004 C16.2: Firm; C20.1:
-     Working]`: data from an unauthenticated call, or from a volume the
-     incarnation specification leaves unrecorded, is handed only to the
-     request that sent it, and its context may hold no copy. Its install
-     is fenced on the other five values: the check names each value that
-     changed, and a change of the local volume epoch alone does not fail
-     it. No entry keeps its tuple, so no serve compares it again, and
-     no later reader can reach it under any epoch.
+   - **It cannot loop against a healthy server.** An eviction never fails
+     a call in flight, because the attempt's reservation pins the evidence
+     record. A call with no epoch fails on the epoch only when a record
+     has been made, and its retry finds that record or makes a lookup of
+     its own. So each failed attempt has a change behind it that a server
+     reported, or the loss of the table's own record (an eviction by
+     size), and the attempts are bounded (the contract specification,
+     5.9, point 6), after which the read fails with `Stale`.
+   - A keepalive names no volume and records no epoch. A callback
+     is no call of the client's and records nothing.
 4. **What the serve path compares** `[ADR 0004 C32.5: Working]`
    ([rx.md](rx.md), 5.12, point 5). On every serve of an entry from K,
    before the answer is given, the cache runs the fence check (point 2)
@@ -1235,9 +1220,12 @@ point 7). The service never sends a datagram itself.
     `lowerings` that chooses the branch) is one step over the records of
     K's server, with no RPC wait, disk write or kernel notification
     under it: the keepalive specification's 5.6, point 10. Its locks are
-    those of point 2: the record lock of every key of K's server, since
-    a serve reads `hold` of them all (point 12), then the one lock, then
-    the fence table's; it holds them until the step ends. So a call
+    those the contract specification lists for the step (5.9, point 3):
+    the record lock of every key of K's server first, since
+    a serve reads `hold` of them all (point 12), and the fence table's
+    last; between them a call's recording also takes the volume's lock,
+    and a serve's decision the object's, before the one lock. It holds
+    them until the step ends. So a call
     records its tuple and K's `lowerings` together, before it is handed
     to the transport, and a lowering is wholly before or wholly after
     that recording; a serve's fence check and its choice of branch see
@@ -1507,7 +1495,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | C16, point 1: record first | 5.6, points 9 and 13 | C2 |
 | C16, point 2: fence on the object's, volume's and server's break counters | 5.6, points 2 and 3 | C2, C7, C13, C23 |
 | C16, point 3: the credential and rights generations are the ticket's, checked at submission | 5.6, point 2 ("What is not in the tuple") | the contract specification's (#67) |
-| C25, point 3: fetches in flight fenced by a new local epoch | 5.6, points 2 and 3 (the local volume epoch; no epoch, no pass) | C25 |
+| C25, point 3: fetches in flight fenced by a new local epoch | 5.6, points 2 and 3 (the local volume epoch) | C25 |
 | C39, point 4: lock order; no lock across a wait | 5.6, point 2 (the one lock, taken by every step that may record; the fence table's lock, a leaf; the check needs the table held exclusively, which the compiler enforces), with the contract specification's 5.9, point 3 for each step's locks | the simulator's lock-order check ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 5); the namespace's cases N12 and N27. No test of this page's own exercises the order (10.6) |
 | C24, points 2, 3 and 6: weak evidence only suspends | 5.6, point 9 | C2, C3, C4 |
 | C24, point 7, and C31, row 5: nothing received raises trust; a probe is never authority over any data | 5.6, point 8 and point 9 (rows I1, I2, I4) and point 11 | C11 |
@@ -1800,39 +1788,45 @@ with a callback state record on the family named.
   break.
 - **C25 The local volume epoch** (5.6, points 2 and 3; C25, point 3).
   A fetch is sent; the context's epoch for the volume then changes
-  without a break (its evidence record made again after eviction): the
+  without a break: the
   reply fails its fence on the local volume epoch, is not handed to its
   request, and a retry is installed. A copy evicted while its evidence
   record lives is written again by the next "confirmed" outcome, and by
   the next call's own send. An anonymous read, and a read of an
-  unrecorded volume, succeed with no epoch, and fail on a break of the
-  object.
+  unrecorded volume, succeed with no epoch, are not cached, and fail on a
+  break of the object.
   **No reply takes an epoch it was not sent under.** Each run has a
   positive control: the same fetch with nothing between its send and its
-  reply is installed. In every run the read is then served from a retry,
+  reply passes. In every run the read is then served from a retry,
   within the contract's bounded attempts.
   1. Fetch F is sent to the volume's old site while the context's table
      is full of pinned records, so the volume is unrecorded and F has no
      epoch. A slot comes free, and a second request gets a VL entry that
-     names a new site: outcome "new", epoch E1. F's reply arrives:
-     outcome "confirmed". It was sent without an epoch, so it is
+     names a new site: outcome "new", epoch E1. F's reply arrives and is
      discarded, and nothing of it is cached under E1.
-  2. As 1, and the evidence record E1 is evicted before F's reply,
-     leaving the copy E1: F's own outcome is "new", E2. F is discarded.
+  2. As 1, and the evidence record E1 is evicted before F's reply, and
+     its slot pinned: the table holds no record for the volume, or a later
+     one with no epoch. F recorded "no epoch" and finds "no epoch", and is
+     discarded on the volume's break counter.
   3. The context has a record for the volume at E0, made while a release
      flag was set, and the table has evicted its copy. F is sent: its
-     send writes the copy E0 again and records E0. While F is in flight
-     the evidence record is evicted. F's reply has the outcome "new",
-     E1: E0 is not E1, and F is discarded; no byte fetched during the
-     release is cached. The same when the first record was made at a
-     site the volume has since moved from.
+     send writes the copy E0 again, records E0 and reserves the record.
+     The context then makes records for as many volumes as its cap: E0 is
+     not evicted. F's reply passes, is handed to its request, and is not
+     cached. Once the request has ended the record is evicted. The next
+     read makes a VL lookup before its fetch, so its record shows whether
+     the release still runs, and neither F nor any later fetch caches a
+     byte while the flag is set.
   4. F is sent with epoch E0. A VL entry then shows a move, a release or
      a restore to the context: an incarnation change, E1. F is
-     discarded.
+     discarded. The same when the volume could not be cached at E0
+     because of a release flag.
   5. The evidence record is evicted between a location lookup and the
-     file call that follows it, and again before each retry: the read
-     ends with `Stale` after the last attempt, and no reply was handed
-     to it.
+     file call that follows it: the call is sent with no epoch, and its
+     reply is handed over and not cached.
+  6. An entry is cached at E0, and the evidence record is evicted with no
+     call in flight: the entry's next serve fails its check, and does not
+     pass again after the next record is made.
 - **C20 Rx's own drops.** Rx debug and version packets, and a call for an
   unregistered service id, from a known server's address: no packet in
   reply, no row reached (rx.md's tests carry the counters).
@@ -2054,8 +2048,8 @@ evidence label EXECUTED.
   The fence table once let an install take the volume record's current
   epoch into a tuple recorded without one. Every form of that rule could
   cache a reply under an epoch set while its call was in flight. 5.6,
-  point 3 now has no such step: a tuple recorded without an epoch never
-  passes, and the sending step looks the epoch up first. Case C25
+  point 3 now has no such step: a tuple recorded without an epoch is
+  never cached, and the sending step looks the epoch up first. Case C25
   (10.5) runs the orders that broke the earlier forms.
 
 ## 14. Review

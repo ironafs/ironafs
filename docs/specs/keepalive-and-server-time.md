@@ -935,10 +935,12 @@ point 7). Then, in order; the first failure decides `[OWN]`:
     `lowerings` (point 4; callbacks.md, 5.6, point 3); and a serve's
     decision, of any end that is due, the fence check and the branch
     from `trust`, `hold` and `lowerings` (callbacks.md, 5.6, points 4
-    and 5). Inside those locks a K step takes the one lock under which a
-    reply is last compared and claimed, and then the fence table's lock.
-    The contract specification says which locks every step takes
-    ([vfs-contract.md](vfs-contract.md), 5.9, point 3); this page adds
+    and 5). Inside those locks a K step takes the others of its row in the
+    contract specification's table
+    ([vfs-contract.md](vfs-contract.md), 5.9, point 3), in that table's
+    order: a call's recording takes the volume's lock and a serve's
+    decision the object's, before the one lock under which a
+    reply is last compared and claimed. This page adds
     nothing to it. A K step is
     the same kind of single step as the callback service's tick
     (callbacks.md, 5.6, point 14). The fence check's clock comparison

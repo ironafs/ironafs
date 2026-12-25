@@ -927,7 +927,13 @@ The first failure ends the decode and nothing from the reply is used
    authentication never enters the location cache of a context that has
    a credential, and is not used for its requests (C19, point 1; ADR
    0012, decision 5, point 1; [namespace.md](namespace.md), 5.6.2, point
-   10). A VL entry replaces the cached
+   10). A kept entry routes a file-service call only while its
+   context has an evidence record of the volume; without one the client
+   asks the VL service again first
+   ([volume-incarnation.md](volume-incarnation.md), 5.6, point 1, "The
+   record rule"). It keeps the boot-clock instant its reply was taken in,
+   and a reply to a lookup sent no later than that instant does not
+   replace it (that page's 5.4, point 1). A VL entry replaces the cached
    entry for that volume, in that context, only when it passes 5.4,
    points 11 and 12, the consistency rule of point 11 first. An abort
    code that asks for a fresh location (5.9) makes the client ask the VL

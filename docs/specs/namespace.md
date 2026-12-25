@@ -904,8 +904,12 @@ cell as before (Q1, Q2). Nothing here lifts them.
    before it, and never changes. So the records form a tree below the
    dynamic root, whatever any context was told: once the last hold on a
    leaf is gone the leaf can be removed, then its parent. The table may
-   remove such records when it likes, and it removes every one of them
-   before it refuses a reservation for want of room. Two contexts
+   remove such records when it likes. Before it refuses a reservation for
+   want of room in the table it removes every one of them. Before it
+   refuses one for want of room in an account's budget it removes every
+   one charged to that account that can go, with the unheld records of
+   others below it that keep it. No other record of another account is
+   removed for that account's budget (C27, point 4). Two contexts
    that were shown the same two directories in opposite orders made four
    records (5.6.2, point 6), not a ring.
 
@@ -1767,7 +1771,8 @@ follows is the table, `[OWN]` where a row says so.
 
    **The handle's holder is reserved first** `[OWN]`. An open, or a
    snapshot, that needs the volume's evidence record reserves a holder on
-   the exact record and epoch it observed, in that record's own step
+   the exact record and epoch it observed, when it sends its first call
+   under that record or, if it sends none, in a step of its own
    ([volume-incarnation.md](volume-incarnation.md), 5.2, point 7), before
    its reply is submitted. If the record is gone or its epoch has changed,
    the attempt ends and the open is tried again within its attempts; an open
@@ -1962,8 +1967,8 @@ existed whatever this specification said.
 | L2 | vl-fs-read.md, 5.7, point 7 and its case G6 | the reader's own fetch decides a lookup, a link read, a target read and a step of a path whose right is undecided. A read and a listing come only through a handle, and an open under an undecided right is refused (5.6.2, point 8) | carried, as ADR 0012, decision 4 decided |
 | K1 | [callbacks.md](callbacks.md), 5.4, point 6 and 5.6, point 9, rows B1 and B2 | 5.6.2, point 6, "Where a change is sent"; the other volume cases unchanged | carried |
 | K2 | callbacks.md, 5.6, points 2, 11 and 12; [keepalive-and-server-time.md](keepalive-and-server-time.md), 5.6, point 10; vfs-contract.md, 5.9, point 3 | every step that records, or may record, a value a reply is checked against takes the one lock, and a step over a server's callback state takes every key of the server. The contract's 5.9, point 3 lists each step and its locks, and the other pages point there | carried |
-| I1 | [volume-incarnation.md](volume-incarnation.md), 5.2, point 7 | the reservation of 5.6.4, point 3: a holder on a named record and epoch, refused if either is gone, moved or given back by the request | carried |
-| I2 | volume-incarnation.md, 5.6, points 1, 3, 6, 8 and 11; vfs-contract.md, 5.9, point 3 | each of these steps takes the one lock, in the order the contract's 5.9, point 3 gives. Nothing else: its 5.6, point 1 already has an evicted record leave "its last copy in the table" until "the next 'new' outcome replaces it", and a cached read is served under that rule as it is today; an open does not rely on the copy (5.6.4, point 3) | carried |
+| I1 | [volume-incarnation.md](volume-incarnation.md), 5.2, point 7 | the reservation of 5.6.4, point 3: a holder on a named record and epoch, refused if either is gone, moved or given back by the request. Every attempt that sends a file-service call holds one until it ends | carried |
+| I2 | volume-incarnation.md, 5.6, points 1, 3, 6, 8 and 11; vfs-contract.md, 5.9, point 3 | each of these steps takes the one lock, in the order the contract's 5.9, point 3 gives. An evicted record takes the fence table's copy of its epoch with it (its 5.6, point 1, "The record rule"), so what was cached under it is not served, and an open that finds the record gone (5.6.4, point 3) finds the cached status fenced too and fetches | carried |
 | I3 | volume-incarnation.md, 5.4, point 3 and 13, Q11; vl-fs-read.md, 5.6, point 3. Apart: it said the location cache "is not said to be per context", and C18, point 1 makes location data private | a kept location entry belongs to the context and generation that fetched it; a file-service observation still carries no compared value | carried |
 | I4 | volume-incarnation.md, 5.4, point 1 | Q15's answer | **Open:** it waits for the ADR on opens without a login |
 | S1 | [seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 5 | a level for the one lock, below chunk, and a leaf level | carried |
