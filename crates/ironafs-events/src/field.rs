@@ -24,7 +24,8 @@ mod tests;
 /// [`write_redacted`]. Crates whose dependency rules forbid that edge write
 /// the exact literal `"[redacted]"` locally instead of adding a dependency,
 /// and secret-bearing types do not add formatting traits just to satisfy
-/// this rule.
+/// this rule. The decoded types and borrowed wrappers of a secret-bearing
+/// XDR message follow `docs/specs/xdr.md` §5.1, point 8, instead.
 pub const REDACTION_MARKER: &str = "[redacted]";
 
 /// What follows a server text value that was left out to fit, or of which
@@ -43,7 +44,9 @@ pub const SERVER_TEXT_MAX: usize = 256;
 /// Crates whose dependency rules forbid depending on `ironafs-events` write
 /// the exact literal `"[redacted]"` locally instead of calling this helper.
 /// Secret-bearing types do not implement extra formatting traits (such as
-/// `Display`) just to satisfy this rule.
+/// `Display`) just to satisfy this rule. The decoded types and borrowed
+/// wrappers of a secret-bearing XDR message follow `docs/specs/xdr.md`
+/// §5.1, point 8, instead.
 ///
 /// ```
 /// use core::fmt;
