@@ -16,8 +16,15 @@ use crate::sink::{Count, Sink};
 #[cfg(test)]
 mod tests;
 
-/// What a secret type's `Debug` and `Display` print (ADR 0004, O5, point
-/// 1).
+/// What every formatting trait implemented by a secret-bearing type prints,
+/// including alternate `Debug` (ADR 0004, O5, point 1;
+/// `docs/specs/events.md` §5.2, point 5).
+///
+/// Crates that may depend on `ironafs-events` write this marker through
+/// [`write_redacted`]. Crates whose dependency rules forbid that edge write
+/// the exact literal `"[redacted]"` locally instead of adding a dependency,
+/// and secret-bearing types do not add formatting traits just to satisfy
+/// this rule.
 pub const REDACTION_MARKER: &str = "[redacted]";
 
 /// What follows a server text value that was left out to fit, or of which
@@ -29,8 +36,14 @@ pub const TRUNCATION_MARKER: &str = "[truncated]";
 /// point 1).
 pub const SERVER_TEXT_MAX: usize = 256;
 
-/// Writes [`REDACTION_MARKER`]: the whole of a secret type's `Debug` and
-/// `Display` (`docs/specs/events.md` §5.2, point 5).
+/// Writes [`REDACTION_MARKER`]: the whole output of every formatting trait a
+/// secret-bearing type implements, including alternate `Debug`
+/// (`docs/specs/events.md` §5.2, point 5).
+///
+/// Crates whose dependency rules forbid depending on `ironafs-events` write
+/// the exact literal `"[redacted]"` locally instead of calling this helper.
+/// Secret-bearing types do not implement extra formatting traits (such as
+/// `Display`) just to satisfy this rule.
 ///
 /// ```
 /// use core::fmt;
@@ -43,7 +56,12 @@ pub const SERVER_TEXT_MAX: usize = 256;
 ///     }
 /// }
 ///
-/// assert_eq!(format!("{:?}", SessionKey([7; 16])), "[redacted]");
+/// let first = SessionKey([7; 16]);
+/// let second = SessionKey([0xa5; 16]);
+/// assert_eq!(format!("{first:?}"), "[redacted]");
+/// assert_eq!(format!("{first:#?}"), "[redacted]");
+/// assert_eq!(format!("{second:?}"), format!("{first:?}"));
+/// assert_eq!(format!("{second:#?}"), format!("{first:#?}"));
 /// ```
 ///
 /// # Errors

@@ -54,6 +54,13 @@ for other operations alone does not end it. C5.1 also requires
 independent SHA vectors and individually named RFC 4231 cases before
 shipping.
 
+[ADR 0004, O5](../adr/0004-architecture-3-operations.md#o5-no-secret-in-a-log-a-capture-or-a-support-bundle),
+point 1 (**Firm**):
+
+> Secret types (tokens, keys, session keys, Kerberos tickets) cannot
+> become event fields. The type system refuses them, and formatting a
+> secret type prints a redaction marker.
+
 [ADR 0004, O6](../adr/0004-architecture-3-operations.md#o6-default-redaction-and-opaque-references),
 points 2 and 3 (**Working**), the parts that apply:
 
@@ -214,11 +221,29 @@ before handover. This component supplies only the reference bytes.
 
 1. The `opaque_reference_hmac` module exposes `KEY_LEN` and `LEN` (both 32),
    `Wipe`, `Key`, `Computation`, `Reference`, `WrongKeyLength` and
-   `TooLong`. The four value types have private fields and diagnostics
-   show only their type names in non-exhaustive struct form, including
-   alternate Debug. The two unit errors implement Copy, Clone, Debug,
+   `TooLong`. The four value types have private fields, implement
+   `Debug` and implement no `Display` or other formatting trait:
+   - `Key` and `Computation` are secret-bearing types (holding the
+     installation key and keyed HMAC-SHA-256 state). Every formatting
+     trait they implement (`Debug`, including alternate `Debug`
+     `{:#?}`) prints only the exact literal redaction marker
+     `[redacted]`, with identical output across differing contents
+     ([events.md](events.md) §5.2, point 5). Because `ironafs-crypto`
+     may not depend on `ironafs-events` (point 5), the literal is
+     written locally rather than through `ironafs_events::write_redacted`.
+     Neither type can become an event field (sealed `FieldSource` in
+     `ironafs-events`). `[ADR 0004 O5.1: Firm]`
+   - `Reference` (the public opaque reference pseudonym, O6, point 2,
+     outside the key wipe in §8, point 1) and `Wipe` (the eraser
+     callback handle) are classified separately as non-secret types.
+     Their `Debug` (including alternate `Debug` `{:#?}`) shows only
+     their type name in non-exhaustive struct form (`Reference { .. }`
+     and `Wipe { .. }`), hiding output bytes and function addresses
+     (§8, point 1). `[OWN]`
+
+   The two unit errors implement Copy, Clone, Debug,
    PartialEq, Eq, Display and core::error::Error, and are Send, Sync
-   and `'static`. [OWN]
+   and `'static`. `[OWN]`
 2. `Wipe::new` is a const constructor for a `fn(&mut [u8])`. Wipe
    implements Copy and Clone. The function must wipe all bytes even
    when the slice is empty, retain no bytes or borrow, log no contents
@@ -335,6 +360,7 @@ the two pad bytes and the inner and outer hash steps.
 | C4.1, C4.4, C4.7 | §5.7 keeps the pure closure and injection boundary | `check-pure`, `check-deps` and their self-tests, B01–B13. The production composition proof belongs to its first caller. |
 | C5.1 | §§2, 5.7–5.8 and 8 confine the purpose, keep the algorithm private and limit the surface | B01–B13, compiler refusal probes, both independent and published vector layers, and review of the first caller and sunset. |
 | C5.5, ADR 0005 row and sheet 24 | §§5.6 and 8 use only the supplied eraser on the named slices | W01–W13, including release read-back, and per-target release-assembly evidence. |
+| O5.1 | §5.7, point 1 prints only `[redacted]` for `Key` and `Computation` (`Debug` and `{:#?}`), with identical output across differing contents, and keeps both unusable as event fields | `tests/it/hmac_vectors.rs` (`debug_redacts_secrets_and_hides_non_secret_fields`); `ironafs-events` sealed `FieldSource` `compile_fail` doc-tests |
 | O6.2–3 | §§2, 5.7 and 8 restrict the input and output contract | Independent reference outputs and compiler probes. Canonical encoding and event policy are checked at the daemon caller. |
 | O28.2–3 | §§5.6–5.8 and 7 bind the wipes to the owners and exit paths | W01–W13, both ordered traces and private field identities, plus source review for unlisted copies. |
 
@@ -464,7 +490,7 @@ and reconcile exact run and skip ids, not just counts, to the manifest.
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
 | D1 | DECISION | ADR 0004, C4 points 1, 4 and 7 and C5 points 1 and 5, including the dated #77 exception | §§1–3, 5.6–5.8, 8–11 |
-| D2 | DECISION | ADR 0004, O6 points 2 and 3, O28 points 2 and 3, and O31 point 4 | §§1–3, 5.6, 8–9, 11 |
+| D2 | DECISION | ADR 0004, O5 point 1, O6 points 2 and 3, O28 points 2 and 3, and O31 point 4; [events.md](events.md) §5.2 point 5 | §§1–3, 5.6–5.7, 8–9, 11 |
 | D3 | DECISION | ADR 0005, row and sheet 24, `mem-wipe` | §§1, 5.6, 8–11, 13 |
 | D4 | DECISION | #77, owner decisions of 2026-11-22 and 2026-12-21 on transcription, wipers, rule 21, vectors, assembly and test placement | §§1, 5.7, 9–10, 13 |
 | O | OWN | This specification's API, state and place contracts | §§3–10 |

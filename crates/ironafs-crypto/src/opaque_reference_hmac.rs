@@ -12,6 +12,11 @@ pub const KEY_LEN: usize = 32;
 /// The reference length in bytes.
 pub const LEN: usize = 32;
 
+/// Exact literal marker for secret-bearing types (ADR 0004, O5, point 1;
+/// `docs/specs/events.md` §5.2, point 5). Written locally because this crate
+/// may not depend on `ironafs-events`.
+const REDACTION_MARKER: &str = "[redacted]";
+
 /// A synchronous eraser for an exclusive slice of bytes.
 #[derive(Clone, Copy)]
 pub struct Wipe {
@@ -138,15 +143,13 @@ impl fmt::Debug for Wipe {
 
 impl fmt::Debug for Key {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Key").finish_non_exhaustive()
+        formatter.write_str(REDACTION_MARKER)
     }
 }
 
 impl fmt::Debug for Computation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Computation")
-            .finish_non_exhaustive()
+        formatter.write_str(REDACTION_MARKER)
     }
 }
 

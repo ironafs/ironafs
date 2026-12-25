@@ -75,8 +75,20 @@ fn secret_buffer_starts_zeroed_and_clear_zeroes_every_byte() {
 }
 
 #[test]
-fn secret_buffer_debug_shows_its_size_and_none_of_its_bytes() {
-    let mut buffer = exclude_with(|_| Ok(())).unwrap();
-    buffer.as_mut_slice().fill(0xA5);
-    assert_eq!(format!("{buffer:?}"), "SecretBuffer { size: 65536, .. }");
+fn secret_buffer_debug_prints_only_the_redaction_marker() {
+    let mut first = exclude_with(|_| Ok(())).unwrap();
+    assert_eq!(format!("{first:?}"), "[redacted]");
+    assert_eq!(format!("{first:#?}"), "[redacted]");
+    first.as_mut_slice().fill(0xA5);
+
+    let mut second = exclude_with(|_| Ok(())).unwrap();
+    second.as_mut_slice().fill(0x5A);
+    assert_ne!(first.as_slice(), second.as_slice());
+
+    for buffer in [&first, &second] {
+        assert_eq!(format!("{buffer:?}"), "[redacted]");
+        assert_eq!(format!("{buffer:#?}"), "[redacted]");
+    }
+    assert_eq!(format!("{first:?}"), format!("{second:?}"));
+    assert_eq!(format!("{first:#?}"), format!("{second:#?}"));
 }

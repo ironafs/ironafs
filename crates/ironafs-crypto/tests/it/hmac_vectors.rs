@@ -325,22 +325,46 @@ fn runner_refuses_one_changed_expected_byte() {
     );
 }
 
+fn erase_alt(bytes: &mut [u8]) {
+    erase(bytes);
+}
+
 #[test]
-fn debug_names_expose_no_contents_even_with_alternate_formatting() {
-    let wipe = Wipe::new(erase);
-    let key = Key::new(&mut [0x6b; KEY_LEN], wipe).unwrap();
-    let computation = Computation::new(&key).unwrap();
-    let reference = computation.finish().unwrap();
-    assert_eq!(reference.as_bytes().len(), LEN);
-    let cases: [(&dyn core::fmt::Debug, &str); 4] = [
-        (&wipe, "Wipe"),
-        (&key, "Key"),
-        (&Computation::new(&key).unwrap(), "Computation"),
-        (&reference, "Reference"),
+fn debug_redacts_secrets_and_hides_non_secret_fields() {
+    let wipe_a = Wipe::new(erase);
+    let wipe_b = Wipe::new(erase_alt);
+    let key_a = Key::new(&mut [0x6b; KEY_LEN], wipe_a).unwrap();
+    let key_b = Key::new(&mut [0x14; KEY_LEN], wipe_b).unwrap();
+
+    let mut comp_a = Computation::new(&key_a).unwrap();
+    comp_a.update(b"first message").unwrap();
+    let mut comp_b = Computation::new(&key_b).unwrap();
+    comp_b.update(b"different payload").unwrap();
+    let fresh = Computation::new(&key_a).unwrap();
+
+    let secrets: [&dyn core::fmt::Debug; 5] = [&key_a, &key_b, &fresh, &comp_a, &comp_b];
+    for value in secrets {
+        assert_eq!(format!("{value:?}"), "[redacted]");
+        assert_eq!(format!("{value:#?}"), "[redacted]");
+    }
+    assert_eq!(format!("{key_a:?}"), format!("{key_b:?}"));
+    assert_eq!(format!("{key_a:#?}"), format!("{key_b:#?}"));
+    assert_eq!(format!("{comp_a:?}"), format!("{comp_b:?}"));
+    assert_eq!(format!("{comp_a:#?}"), format!("{comp_b:#?}"));
+
+    let reference_a = comp_a.finish().unwrap();
+    let reference_b = comp_b.finish().unwrap();
+    assert_eq!(reference_a.as_bytes().len(), LEN);
+    assert_ne!(reference_a.as_bytes(), reference_b.as_bytes());
+    let non_secrets: [(&dyn core::fmt::Debug, &str); 4] = [
+        (&wipe_a, "Wipe { .. }"),
+        (&wipe_b, "Wipe { .. }"),
+        (&reference_a, "Reference { .. }"),
+        (&reference_b, "Reference { .. }"),
     ];
-    for (value, name) in cases {
-        assert_eq!(format!("{value:?}"), format!("{name} {{ .. }}"));
-        assert_eq!(format!("{value:#?}"), format!("{name} {{ .. }}"));
+    for (value, expected) in non_secrets {
+        assert_eq!(format!("{value:?}"), expected);
+        assert_eq!(format!("{value:#?}"), expected);
     }
 }
 

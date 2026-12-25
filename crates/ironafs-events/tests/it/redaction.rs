@@ -13,8 +13,9 @@ use ironafs_events::{
 
 use crate::support::{field, journald_encoder, parse_journald, parse_syslog, syslog_encoder};
 
-/// A stand-in for a secret type: its owner writes both formats with the
-/// marker, as section 5.2, point 5, asks.
+/// A stand-in for a secret-bearing type that implements both `Debug` and
+/// `Display`, writing the marker through `write_redacted` as section 5.2,
+/// point 5, requires for every implemented format.
 struct SessionKey([u8; 16]);
 
 impl fmt::Debug for SessionKey {
@@ -31,11 +32,18 @@ impl fmt::Display for SessionKey {
 
 #[test]
 fn formatting_a_secret_prints_the_marker() {
-    let key = SessionKey([0x5a; 16]);
-    assert_eq!(key.0.len(), 16);
-    assert_eq!(format!("{key:?}"), REDACTION_MARKER);
-    assert_eq!(format!("{key}"), "[redacted]");
-    assert_eq!(format!("{:?}", Some(&key)), "Some([redacted])");
+    let first = SessionKey([0x5a; 16]);
+    let second = SessionKey([0xa5; 16]);
+    assert_ne!(first.0, second.0);
+    for key in [&first, &second] {
+        assert_eq!(format!("{key:?}"), REDACTION_MARKER);
+        assert_eq!(format!("{key:#?}"), REDACTION_MARKER);
+        assert_eq!(format!("{key}"), "[redacted]");
+        assert_eq!(format!("{:?}", Some(key)), "Some([redacted])");
+    }
+    assert_eq!(format!("{first:?}"), format!("{second:?}"));
+    assert_eq!(format!("{first:#?}"), format!("{second:#?}"));
+    assert_eq!(format!("{first}"), format!("{second}"));
 }
 
 fn volume_offline() -> Event {

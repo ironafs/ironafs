@@ -39,6 +39,11 @@ mod tests;
 /// The size and alignment of a secret buffer: 64 KiB.
 const BLOCK: usize = 64 * 1024;
 
+/// Exact literal marker for secret-bearing types (ADR 0004, O5, point 1;
+/// `docs/specs/events.md` §5.2, point 5). Written locally because this crate
+/// has no dependencies (ADR 0005, point 1.4).
+const REDACTION_MARKER: &str = "[redacted]";
+
 /// One block: 64 KiB in size and in alignment.
 #[repr(C, align(65536))]
 struct Block([u8; BLOCK]);
@@ -101,10 +106,7 @@ impl Drop for SecretBuffer {
 
 impl fmt::Debug for SecretBuffer {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SecretBuffer")
-            .field("size", &Self::SIZE)
-            .finish_non_exhaustive()
+        formatter.write_str(REDACTION_MARKER)
     }
 }
 

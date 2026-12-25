@@ -331,11 +331,26 @@ Section 9 shows where each is kept and which test fails if it is broken.
    its choices, a value for a field the event does not have, a second
    value for one field, and a missing required field are each refused
    (7). `[OWN]`
-5. `REDACTION_MARKER` is the text `[redacted]`. A secret type's `Debug`
-   and `Display` print only the marker, written through
-   `write_redacted`. This crate cannot force that on a type it does not
-   own: each secret type's owner does it, and its tests check it.
-   `[ADR 0004 O5.1: Firm]`
+5. `REDACTION_MARKER` is the exact literal `[redacted]`. Every
+   formatting trait a secret-bearing type implements (`Debug`, alternate
+   `Debug` `{:#?}`, `Display` if implemented, and any other `core::fmt`
+   trait it implements) prints only that exact literal marker, with
+   identical output across differing contents. A secret-bearing type
+   does not implement an additional formatting trait just to satisfy
+   this rule. Crates that may depend on `ironafs-events` write the
+   marker through `write_redacted`; crates whose dependency rules forbid
+   depending on `ironafs-events` (such as `ironafs-crypto` and
+   `ironafs-os`) write the exact literal `[redacted]` locally instead of
+   adding a dependency. One exact value makes accidental additions (type
+   names, sizes or field names) visible to tests. Non-secret opaque
+   handles — such as the public opaque reference and wipe callback of
+   `opaque-reference-hmac.md` §5.7 — are classified separately and do
+   not use this marker. This crate cannot force the marker on a type it
+   does not own: each secret-bearing type's owner enforces it, and its
+   tests check exact equality for every implemented format (including
+   alternate `Debug`) and identical output across differing contents.
+   `[ADR 0004 O5.1: Firm]`, `[OWN]` for the local-literal rule,
+   non-secret classification boundary and exact-value test discipline.
 6. The limit: the type system refuses secret *types*; it cannot know
    where a value's bytes came from. Code that copies a secret's bytes
    into an integer or into a `Reference` defeats it, and a pure crate
@@ -727,7 +742,7 @@ Section 9 shows where each is kept and which test fails if it is broken.
 | O4.5: a direct write is never audit | 5.5, point 2 | `event::tests::direct_audit_is_refused`, `event::tests::direct_fallback_of_audit_is_refused` |
 | O4.4: a direct writer that cannot reach the policy or the reference service omits the affected fields; ordinary writes keep every required-field check | 5.4, point 7; 5.5, points 2 and 3 | `event::tests::a_fallback_direct_write_may_leave_an_unreachable_field_unset`, `event::tests::ordinary_and_plain_direct_writes_still_require_every_required_field`, `event::tests::a_fallback_omits_only_the_class_it_cannot_reach`, `event::tests::a_second_fallback_declaration_adds_to_the_first`, `it::redaction::a_second_fallback_declaration_keeps_identifiers_out_of_both_encodings`, `it::redaction::a_fallback_direct_write_omits_the_unreachable_reference_from_both_encodings`, `it::redaction::a_fallback_without_the_policy_omits_identifiers_under_every_policy` |
 | O9.4: a gap's range is in order where sequences were assigned, and absent for unsequenced possible loss | 5.1, points 8 and 10; 5.5, point 3 | `event::tests::audit_gap_refuses_a_reversed_range`, `event::tests::a_possible_loss_gap_refuses_a_range`, `event::tests::a_sequenced_gap_requires_both_ends`, `catalogue::tests::every_condition_names_a_choice_and_required_unsigned_fields`, `it::journald::a_possible_loss_gap_writes_no_range`, `it::syslog::a_possible_loss_gap_writes_no_range` |
-| O5.1: no secret type as a field; marker | 5.2 | the two `compile_fail` doc-tests on `FieldSource`; `it::redaction::formatting_a_secret_prints_the_marker` |
+| O5.1: no secret type as a field; marker | 5.2 | the two `compile_fail` doc-tests on `FieldSource`; the `write_redacted` doc-test; `it::redaction::formatting_a_secret_prints_the_marker`; and each secret-bearing owner's exact-marker tests (`ironafs-crypto` `it::hmac_vectors::debug_redacts_secrets_and_hides_non_secret_fields`, `ironafs-os` `linux_dontdump::tests::secret_buffer_debug_prints_only_the_redaction_marker`) |
 | O5.2, O5.3, O6.1: no byte of server text reaches a payload, a message or `Debug`, in any form, under either policy, in either stream | 5.3 | `field::tests::server_text_renders_only_its_length`, `it::server_text::no_printable_run_of_server_text_reaches_any_output`, `it::server_text::the_outputs_depend_on_server_text_only_through_its_length`, `it::server_text::credential_and_path_text_reaches_no_output` and `it::server_text::a_newline_in_server_text_cannot_add_a_journal_field` (each shown failing on a planted pass-through that escapes the arrived bytes); `it::server_text::a_planted_pass_through_is_found`; `it::server_text::text_holding_ironafs_own_words_is_not_taken_for_a_leak` (a run that IronAFS's own output for text of the same length holds is not evidence) |
 | O5.4, O6.1: no policy changes server text's derived value; identifiers omitted | 5.4 | `redaction::tests::*`, `it::redaction::routine_logs_omit_identifiers_from_both_encodings`, `it::redaction::both_policies_yield_the_same_derived_value` |
 | O7.2: per-subsystem limit | 5.6 | `limit::tests::subsystems_have_separate_buckets`, `it::limit::a_flood_admits_the_burst_and_counts_the_rest` |
@@ -872,9 +887,24 @@ transport (2, point 2).
    equal. That test lands with the transport. Issue #94, part (d).
 2. Whether `/dev/log` accepts RFC 5424 input (ADR 0005, point 1.7:
    UNVERIFIED). Issue #94, part (d).
-3. The canonical secret wrapper, its zeroing, and where the redaction
-   marker's text lives for it belong to the crates that hold secrets
-   (5.2, point 5), decided when the first of them lands. Issue #94.
+3. **Marker decided (reported to #94):** the redaction marker for
+   secret-bearing types is the single exact literal `[redacted]` for
+   every formatting trait a secret-bearing type implements, including
+   alternate `Debug` (5.2, point 5). Crates that may depend on
+   `ironafs-events` call `write_redacted`; crates whose dependency rules
+   forbid that edge (`ironafs-crypto` under C5.1 and `check-deps`;
+   `ironafs-os` under ADR 0005, point 1.4) write the exact literal
+   `[redacted]` locally, with no new dependency and no added formatting
+   trait. Decisions for existing types: `Key`, `Computation`
+   (`ironafs-crypto`) and `SecretBuffer` (`ironafs-os`) are
+   secret-bearing and print only `[redacted]` for `Debug` and `{:#?}`,
+   while remaining unusable as event fields; `Reference` (the public
+   opaque reference pseudonym, O6, point 2) and `Wipe` (the eraser
+   callback handle) are classified separately as non-secret and keep
+   non-exhaustive struct `Debug` output (`opaque-reference-hmac.md`
+   §5.7, point 1). Whether a shared canonical secret wrapper and its
+   zeroing are introduced remains open until the token- and key-holding
+   crates land. Issue #94.
 4. A bounded classification of server conditions. Server text now
    reaches a log only as its length (5.3), which tells an operator that
    a server explained itself but not what it said. The larger mechanism
