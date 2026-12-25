@@ -123,13 +123,14 @@ Each gate is **closed unless its full evidence is recorded and reviewed.**
 "Reachable" means that a host other than the project's simulator, lab or test
 cell can reach an open admission. To gather evidence, and only for that, code
 may pass every gate inside the simulator, and gates 3, 4, 5, 6b and 7 in a
-build for the lab or the test cell that is cut off from all other hosts.
+build for the lab or the test cell that is cut off from all other hosts. Such
+a build uses a host UUID made for the test and thrown away after it.
 Letters name follow-up issues, not filed yet.
 
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
 | 1 | Points 1 to 6 hold in every order of opening, change of policy or credential, closing and reply; point 3's last line at the start, at a reopening and after a rebind; point 6's second line for every such call that gets a success reply or meets a limit. Each has a simulator test that fails on a planted fault | D: [seams](../specs/seams-and-scheduling.md), 5.4; [rx.md](../specs/rx.md), 5.10 and 5.12; config-schema.md, reload. D and A: callbacks.md, 5.1.1 and 5.6. G: when a change of the host's FIPS switch takes effect (O31, point 4) | any code that opens admission (so also any success reply), opens an rxkad connection to any server, or checks the host's FIPS switch |
-| 1a | A permit given before a change of the policy or of a credential opens nothing after it. Once the change is in force, nothing is handed to the transport on a connection it forbids: no queued or repeated packet and no RESPONSE, also while another cell keeps admission open, and for servers of every kind | D: seams, 5.4 (its allowance for a hand-off before `close` returns goes); rx.md | any code that changes the policy in force, or a context's credential, while the daemon runs |
+| 1a | This holds whichever input of N7's function changes: the policy, a credential, a learned pin, the host's FIPS switch. A permit given before the change opens nothing after it. Once the change is in force, nothing is handed to the transport on a connection it forbids: no queued or repeated packet and no RESPONSE, also while another cell keeps admission open, and for servers of every kind | D: seams, 5.4 (its allowance for a hand-off before `close` returns goes); rx.md | any code that changes such an input while the daemon runs |
 | 2 | A closing always ends, within a stated bound. If its progress fails, nothing new is permitted or sent | D | any code that opens admission |
 | 3 | The work, packets and bytes that incoming peers can cause are bounded in total: strangers, peers that Rx has verified, known servers and local ones. Under a stated load from strangers, and beside one hostile known server, the breaks of other servers and the replies to our own calls still arrive in time | C: rx.md, 5.10, and its load test | reachable admission |
 | 4 | The first call to a fileserver completes when the server calls back first, at the start, after a rebind and after a reopening on the same endpoint, on every path the build can take. A path it cannot tell apart, such as NAT64, counts | B: [callbacks.md](../specs/callbacks.md), TC1, TC3 and TC5 (#47). D: what rx.md does with a packet whose connection is from before a closing. If B needs the host UUID sent to an address the client cannot match, the owner decides that first | reachable admission |
@@ -138,8 +139,9 @@ Letters name follow-up issues, not filed yet.
 | 6b | A released fileserver answers keepalives in this mode: a security profile, or anonymous | F: its TK1 (#47; with keys, #353) | callback trust for that server release in that mode |
 | 7 | How long another client's write waits for a silent client is known for each supported server, in every silent state and after an address change, and is accepted by the owner | E: two clients in the test cell (#47; with keys, #353) | release |
 
-A release needs every row for what it ships. If row 5 refutes A14, C32 is
-reopened, as A14 says. If row 7 is not accepted, "Admit from the start" below
+A release needs every row for what it ships. If row 5 refutes A14 for any
+server release, mode or path that a release supports, trust without a cap stays
+out of that release altogether and C32 is reopened, as A14 says. If row 7 is not accepted, "Admit from the start" below
 is taken up again.
 
 ### What it supersedes
@@ -329,11 +331,12 @@ stays closed until then. A redesign starts a new count of rounds
 | 1 | `gemini:gemini-4-neon-high` | FAIL 0/6/1 | points 3, 5 and 6; the definition of "policy in force"; rows 1, 5 and 6 |
 | 2 | the same | PASS 0/0/0 | |
 | 2 | `codex:gpt-6.2-sol` | FAIL 1/4/0 | point 6: a break or a reset is never answered as done, or dropped for a limit of ours, before what it covers is suspect; N1, point 3, named; row 4 |
-| 3 | `codex:gpt-6.2-sol` | FAIL 1/1/2 | row 1 also holds back every success reply; the time at which the host's FIPS switch is read is left open. The two minors were on the draft of follow-up D and on the note for the owner, and were fixed there |
+| 3 | `codex:gpt-6.2-sol` | FAIL 1/1/2 | row 1 also holds back every success reply; the time at which the host's FIPS switch is read is left open. The two minors were outside this text. The draft of follow-up D still named the old steps: rewritten in the points and rows of this text. The note for the owner did not say that a binding can still write a reply it holds: it says so now |
 | 4 | `gemini:gemini-4-neon-high` | FAIL 0/1/1 | the ADR names no moment for the FIPS switch; row 1 waits for that decision |
 | 5 | the same | FAIL 0/1/2 | row 1 also holds back an rxkad connection to any server and any check of the FIPS switch |
-| 6 | the same | FAIL 0/0/1 | none here: the minor was on the note for the owner, and was fixed there |
-| 7, at `04da023b` | `codex:gpt-6.2-sol` | FAIL 2/6/1 | row 1a; rows 3, 4 and 5; what the simulator may run; point 6 on old packets; two consequences; this table |
+| 6 | the same | FAIL 0/0/1 | none here. The note for the owner said that all answers on their way are thrown away: it now names file server answers still inside the core |
+| 7, at `04da023b` | `codex:gpt-6.2-sol` | FAIL 2/6/1 | all nine confirmed. Proof per server release, and two results for a reset and an error: row 5. Outgoing permits: row 1a. Gates that barred their own tests: the paragraph before the table. Reopening on one endpoint: point 6 and row 4. Hostile known servers: row 3 and the consequences. Who gets the host UUID, and who can open admission: row 4 and the consequences. FIPS delay: the note for the owner. This table |
+| 8, the fixes of round 7, at `366520077ce320979f5254acde7890c1353deaa6` | the same | FAIL 2/4/1 | all confirmed. Learned pins and the FIPS switch are inputs too: row 1a. A refuted A14 keeps the uncapped branch out of the whole release: the paragraph after the table. A test's host UUID: the paragraph before it. Three were on the drafts and the note. This table |
 
 One finding of round 1 was refuted in part. The callback epoch need not always
 rise in a closing: it stays only when no call has recorded it since the last
@@ -342,7 +345,8 @@ rise, and then every entry is suspect already and no reply can pass.
 **Fix rounds past the second.** The maintainer left them to the session on
 2026-12-24: "if we need more then 2, you can decide if you think a few more
 rounds might get us there or we need to do something else". The session decided
-for them because the blockers and majors fell from 6 to 5, 2, 1, 1 and 0. Round
-7 raised them to 8. They are on what a gate holds back, what its proof must
-contain, and the note for the owner. The rule stayed the same, and each had a
-short repair.
+for them on the counts of blockers and majors: `gemini:gemini-4-neon-high` 6, 0,
+1, 1 and 0; `codex:gpt-6.2-sol` 5, 2, 8 and 6. The last two readings of
+`codex:gpt-6.2-sol` found no fault in points 1 to 5 and one unclear sentence in
+point 6. Their findings are on what a gate holds back, what its proof must
+contain, the drafts of the follow-ups and the note for the owner.
