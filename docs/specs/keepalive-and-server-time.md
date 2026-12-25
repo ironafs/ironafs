@@ -870,10 +870,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      Rx refuses to open, start or encode, for which the seams
      specification names no cause (`IdentityExhausted`, `StartRefused`,
      `DeadlineInvalid` and `ProtocolViolation`, [rx.md](rx.md), section
-     7). A network change and a
-     clock failure each end trust by themselves (point 7, "End"); the
-     others say nothing about the server.
-   For a failed keepalive:
+     7). A network change and a clock failure each end trust by
+     themselves (point 7, "End"); the others say nothing about the
+     server. For a failed keepalive:
    - K's trust is lowered as callbacks.md, 5.6, point 11, says for a call
      that ends without a valid reply, with its one exception, an ABORT
      on a connection that fails ADR 0006 D1.9's condition, which changes
@@ -1443,11 +1442,11 @@ bounded revalidation.
   clock.
 - **KA21 Raise against a racing lowering.** Under the simulator's
   interleaving search, a keepalive's reply is handled while a status
-  call to the same server ends with `Timeout` on another thread, in
-  every order the scheduler can produce. In no run does K end trusted
-  with `lowerings` raised by the `Timeout` and `trust` set by that
-  keepalive; an entry validated after the `Timeout` is never served
-  under a trust that keepalive set.
+  call to the same server ends with `NoReply(PeerLost)` on another
+  thread, in every order the scheduler can produce. In no run does K end
+  trusted with `lowerings` raised by the `NoReply(PeerLost)` and `trust`
+  set by that keepalive; an entry validated after the
+  `NoReply(PeerLost)` is never served under a trust that keepalive set.
 - **KA22 Local outcomes.** A keepalive start refused (`StartRefused`),
   an open with no identity slot, a `NotSent(Admission)` and a
   connection retired by Rx before the next keepalive: trust is not
@@ -1457,7 +1456,7 @@ bounded revalidation.
   failed opens in a row leave the table's free slots as they were; a
   `Completed` reply whose send stamp is missing raises nothing, is not a
   failure, and the next keepalive is due `ka.min_gap` after the step
-  that handled it; a `Timeout` after the request was
+  that handled it; a `NoReply(PeerLost)` after the request was
   sent is a failed keepalive and lowers trust.
 - **KA20 Hostile replies.** Every reply of the reject corpus, in turn:
   no panic, the outcomes of 10.3.
