@@ -241,8 +241,8 @@ pub fn attributes_to_statx(ino: u64, attributes: &Attributes) -> Result<StatxVal
 /// an existing node.
 ///
 /// `O_RDONLY | O_CREAT` (without `O_EXCL`) is accepted because the kernel
-/// sends OPEN, not CREATE, when `open(path, O_RDONLY | O_CREAT)` finds an
-/// existing file (fuse-codec.md 12.1, FM16; section 13, Q8).
+/// sends OPEN, not CREATE, for an `open(2)` with these flags of a file that
+/// exists (fuse-codec.md 12.1, FM16; section 13, Q8).
 fn check_read_only_open_flags(flags: u32) -> Result<(), Errno> {
     match flags & LINUX_O_ACCMODE {
         LINUX_O_RDONLY => {}
