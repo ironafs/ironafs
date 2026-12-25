@@ -30,6 +30,8 @@ mod reader;
 mod channel_tests;
 #[cfg(test)]
 mod driver_support;
+#[cfg(all(test, target_os = "linux"))]
+mod mount_tests;
 #[cfg(test)]
 mod tests;
 

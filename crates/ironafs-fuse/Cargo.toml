@@ -21,5 +21,8 @@ ironafs-vfs.workspace = true
 ironafs-test-support.workspace = true
 ironafs-time.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ironafs-os.workspace = true
+
 [lints]
 workspace = true
