@@ -78,6 +78,11 @@ ADR 0004, C16, points 1 to 3 (**Firm**):
 >    reply's context, generation, grant and node state in the same step that
 >    writes it to the kernel or to the SMB connection. […]
 
+ADR 0004, C20, point 1 (**Working**):
+
+> 1. Data from an unauthenticated call lives only in that request's buffers:
+>    no cache entry, no shared fetch, no reuse.
+
 ADR 0004, C25, point 3 (**Working**):
 
 > 3. When it is ambiguous (after the volume is seen offline, a server
@@ -360,10 +365,12 @@ is broken.
      specification (#65), which hands the promise words to this service
      unread (its 5.1.3, point 3). This specification gives them their
      meaning (5.1.3, point 3);
-   - the node table, the break counters, entry validation and the serve
-     path that compares this specification's tuple: the cache (C16, C26;
-     #91). This specification states what the cache must compare and
-     when (5.6, points 3 to 5);
+   - the node table, the fence table's storage and eviction caps, entry
+     validation and the serve path that compares this specification's
+     tuple: the cache (C16, C26; #91). This specification states the
+     fence table's break-lookup indices and work bounds (5.2; 5.4,
+     point 6; 5.6, point 2) and what the cache must compare and when
+     (5.6, points 3 to 5);
    - the invalidation stream to the layers (C17): the contract
      specification (#67). A break records its counters in the core and
      never waits on a layer (C31, point 1);
@@ -389,24 +396,28 @@ is broken.
    probe, is pending the test cell and refused until then. Every other
    procedure number, the diagnostic ones included, is refused with one
    abort code, within a refusal budget, and changes nothing.
-3. Breaks only lower trust. A break naming files suspends those files'
-   promises in every context; a reset, a break naming no file, a
+3. Breaks only lower trust. A break naming files raises every matching
+   indexed fence counter and suspends matching promises in every context
+   and credential generation; a reset, a break naming no file, a
    malformed break from a known server, and break work over the rate
-   limit move the server to a new suspect epoch. Probes never do. The effect is recorded in the core before the reply leaves, and
-   stands whatever happens to the reply.
+   limit move the server to a new suspect epoch. Probes never do. The
+   effect is recorded in the core before any notification is queued and
+   before the reply leaves, and stands whatever happens to the reply.
 4. The client keeps, per server, address family and local endpoint
    generation, a suspect epoch (from one client-wide counter that never
-   repeats), a trust state, a lowering count and a hold. A cached entry
-   records its fence tuple when its validating call is sent: the
-   object's and volume's break counters, the server's suspect epoch, the
-   socket's pause generation, a resume generation and the context's
-   local volume epoch; beside it, the server's lowering count, which
-   decides only whether the entry may be served under trust. The serve
-   path compares the C37 clocks, then every value of the tuple, on every
-   serve, so a break during a fetch, an Rx pause, a sleep or a new volume
-   incarnation fences the entry before anything stale is served. The
-   credential and rights generations are the request's ticket's, checked
-   at submission, not the fence's.
+   repeats), a trust state, a lowering count and a hold. Every fetching
+   or validating call records its fence tuple when it is sent (even for
+   a cold, anonymous or unrecorded-volume read that caches no entry):
+   the object's and volume's break counters, the server's suspect epoch,
+   the socket's pause generation, a resume generation and (except for
+   replies never cached) the context's local volume epoch; beside it,
+   the server's lowering count, which decides only whether a cached
+   entry may be served under trust. The serve path compares the C37
+   clocks, then every value of the tuple, on every serve, so a break
+   during a fetch, an Rx pause, a sleep or a new volume incarnation
+   fences the entry before anything stale is served. The credential and
+   rights generations are the request's ticket's, checked at submission,
+   not the fence's.
 5. Work the service cannot do now (Rx's overload events, breaks over a
    server's rate limit) waits for one **advance tick**: at most once per
    second, the service advances every affected suspect epoch, and only
@@ -459,9 +470,12 @@ is broken.
   suspect epoch of K, the pause generation of K's family's socket, the
   resume generation, the context's local volume epoch for the object's
   volume). The local endpoint generation is part of K itself.
-- **Fence table:** the cache's table of each context's object and
-  volume break counters and local volume epoch copies, with the resume
-  generation, behind one lock (5.6, point 2).
+- **Fence table:** the cache's bounded table of each context and
+  credential generation's object and volume break counters and local
+  volume epoch copies, with the resume generation and secondary
+  break-lookup indices by `(cell, file id)` and `(cell, volume id)`,
+  behind one lock (5.6, point 2). It is the lookup authority for named
+  breaks (5.4, point 6).
 - **Ticket:** what a request carries to submission: the recorded tuple,
   the credential and rights generations, and the grant (C16, point 3;
   the contract specification, #67).
@@ -484,8 +498,10 @@ is broken.
   suspect epochs and then confirms and acknowledges the work waiting on
   them.
 - **Work unit:** the cost the rate limits count: one per call, plus one
-  for each file id the call names in each cell it is looked up in (5.2;
-  5.4, point 6).
+  per break-index lookup performed (at most two per file id and cell),
+  plus one per live `(context, credential generation)` fence record
+  updated by that lookup (5.2; 5.4, point 6; 5.6, point 8; section 6,
+  point 1).
 - **Hint:** an input that may lower trust and is counted, never evidence
   (N5, point 2).
 
@@ -696,11 +712,11 @@ Other limits `[OWN]`:
 |---|---|---|---|
 | `cb.request_max` | 65 536 bytes | the request cap the service registers with Rx | `rx.in.request_ceiling` ([rx.md](rx.md), 5.2): the largest break a server sends is MISSING (Q1), and a break above the cap costs the whole server's suspect epoch, so the cap is as high as Rx allows; Rx's per-peer and total caps bound the memory |
 | `cb.reply_max` | 1 024 bytes | the reply cap the service registers with Rx | the largest reply is `cb.identity.reply`; a small reply cap leaves Rx's per-peer budget to requests |
-| `cb.rate.key_units` | 4 096 work units per second | the rate at which one server key's break-class calls are processed at once; identity-class calls are not charged (5.6, point 8) | a work unit is one file id applied in one cell: one indexed lookup of that file id in the node table, and one counter change per context that holds it, so its work is bounded by the cache's count of contexts (#91); the genuine rate of a server's breaks is MISSING (Q4) |
-| `cb.rate.key_burst` | 8 192 work units | the bucket size for one server key | holds one break at `cb.callback.request`'s largest from a source whose servers are in one cell (2 731 units if a file id is 12 bytes) with room for more; a largest break looked up in four or more cells (1 + 2 730 × 4 = 10 921 units; three cells is 8 191, within the burst), rare, passes the burst and goes to the over-limit path (row B3), which covers it with a server-wide advance and never discards it |
-| `cb.rate.total_units` | 32 768 work units per second, burst 65 536 | all break-class calls from known servers together | bounds the callback thread's time per second, so breaks from one server cannot starve the others or the service's other work |
+| `cb.rate.key_units` | 4 096 work units per second | the rate at which one server key's break-class calls are processed at once; identity-class calls are not charged (5.6, point 8) | work units count the call (1), each fence-table break-index lookup (1 for volume scope, 2 for object scope per file id and cell), and each matching live `(context, credential generation)` fence record updated (5.4, point 6; 5.6, point 8); work per `(file id, cell)` is bounded by at most 2 indexed lookups plus at most `M` counter updates (where `M` is the bounded count of matching live `(context, credential generation)` records, capped by the fence table's record caps, #91), and total work per second is bounded by the bucket even when many contexts or generations share one file or volume; the genuine rate of a server's breaks is MISSING (Q4) |
+| `cb.rate.key_burst` | 8 192 work units | the bucket size for one server key | holds one break at `cb.callback.request`'s largest from a source whose servers are in one cell with one matching `(context, credential generation)` record per file id (at 12 bytes per file id, at most 2 730 file ids: 1 + 2 730 × 3 = 8 191 units for object scope, 5 461 on misses or volume scope); a largest break matching more contexts or generations (for two per file id, 1 + 2 730 × 4 = 10 921 units) or looked up across multiple cells passes the burst and goes to the over-limit path (row B3), which covers it with a server-wide advance and never discards it |
+| `cb.rate.total_units` | 32 768 work units per second, burst 65 536 | all break-class calls from known servers together | bounds the callback thread's break-index lookups and fence-record updates per second across all known servers, so breaks from one server (even on files shared by many contexts or generations) cannot starve the others or the service's other work |
 | `cb.unmatched.table_entries` | 256 sources | the per-source table for sources that match no known server | a fixed table, as Rx's drop table ([rx.md](rx.md), 5.9, point 4); one aggregate entry beyond it |
-| `cb.unmatched.units` | 1 024 work units per second per source, burst 4 096; 4 096 per second in total, burst 8 192 | break-class calls from sources that match no known server | such a break only suspends the files it names (5.6, point 9, row B2), so a low rate costs little; beyond it, the call is discarded (row B4) |
+| `cb.unmatched.units` | 1 024 work units per second per source, burst 4 096; 4 096 per second in total, burst 8 192 | break-class calls from sources that match no known server | such a break only suspends the files it names (5.6, point 9, row B2), so a low rate costs little; charging both break-index lookups and matching-record updates keeps a break naming a widely shared file within the budget, and beyond it the call is discarded (row B4) |
 | `cb.refuse.table_entries` | 256 sources | the per-source table for refusals | a fixed table; one aggregate entry beyond it |
 | `cb.refuse.rate` | 10 aborts per second per source, burst 20; 100 per second in total, burst 200 | the unsupported-operation aborts the service sends (5.7, point 1) | a refusal is 32 bytes, no larger than the smallest request that can carry a procedure number, so it is no amplifier; the rate makes the client a negligible reflector even then |
 | `cb.fair_batch` | 16 calls | break-class calls the callback thread takes before it takes one waiting identity-class call (5.6, point 14) | a break flood cannot starve identity replies, while breaks keep almost all of the thread |
@@ -721,6 +737,26 @@ Derived bounds:
 - **Fixed tables.** `cb.unmatched.table_entries` and
   `cb.refuse.table_entries`, each fixed at start, plus their aggregate
   entries.
+- **Fence-table break indices and per-`(file id, cell)` work bound.**
+  The fence table maintains two secondary break-lookup indices in
+  lockstep with its bounded primary object and volume fence records
+  (5.6, point 2): one keyed by `(cell, file id)` over live object fence
+  records, and one keyed by `(cell, volume id)` over live volume fence
+  records (which also tracks whether any live record holds a
+  whole-volume promise). Each live primary record appears in at most one
+  secondary index entry, so the indices' memory is bounded by the fence
+  table's own record caps (#91), and a break never allocates into either
+  index or into the node table. Per `(file id, cell)`, a break performs
+  at most 2 indexed lookups (1 volume-index lookup, plus 1 object-index
+  lookup only when `vnode != 0` and no whole-volume promise is held for
+  that volume) and at most `M` counter updates (one per matching live
+  `(context, credential generation)` record, where `M` is bounded by the
+  cache's cap on live `(context, credential generation)` pairs and by
+  the fence table's record caps, #91). Reading `M` from the index entry
+  is O(1) before any update loop runs, and every lookup and every update
+  is charged against the applicable rate bucket before the updates run
+  (5.6, point 8), so total work per call never exceeds the available
+  bucket and total work per second never exceeds the rate limit.
 
 ### 5.3 Versions
 
@@ -757,18 +793,51 @@ and nothing from the request is used beyond what the outcome names
    any field (xdr.md, 5.4, point 11): none has a source that shows a
    supported peer needs one. A CallBack that fails is malformed (rows M1
    and M2). Trailing bytes are a failure (xdr.md, 5.4, point 10).
-6. **File ids in a break.** Each named file id costs one work unit per
-   cell it is looked up in (5.2). Each is looked up in the
-   cache's node table of every context, in the cell of each server the
-   source could be; for a source that matches no known server, in every
-   cell `[OWN]`, since such a break can only suspend (C31's table, row
-   2) and a file id names no cell. A file id whose volume the client
-   holds a whole-volume promise for (5.1.3, point 3) breaks that volume
-   `[OWN]`. A file id whose vnode number is 0 breaks its volume `[OWN]`:
-   it can name no file the client holds, and reading it as the widest
-   scope can only lower trust; whether servers send such ids is MISSING
-   (Q1). A file id that matches no node and no volume changes nothing
-   and is counted (`break_unknown_fid`); nothing is created for it.
+6. **File ids in a break.** The indexed live records of the fence table
+   (5.6, point 2) are the lookup authority for every named file id, not
+   the node table `[OWN]`: a cold read, an anonymous read (C20, point 1,
+   which allocates no cached node or cache entry), an unrecorded-volume
+   read ([volume-incarnation.md](volume-incarnation.md), 5.2, point 5),
+   and live records from multiple credential generations of one context
+   all hold live fence records without needing a cached node. Direct
+   lookup in the fence table covers all of them without allocating a
+   cached node for uncached reads.
+
+   Each named file id is looked up in the cell of each server the source
+   could be; for a source that matches no known server, in every cell
+   `[OWN]`, since such a break can only suspend (C31's table, row 2) and
+   a file id names no cell. For each `(file id, cell)`, in order:
+   1. Look up `(cell, volume id)` in the fence table's **volume break
+      index** (1 work unit).
+   2. **Volume scope:** if the file id's vnode number is 0 `[OWN]` (it
+      can name no file the client holds, and reading it as the widest
+      scope can only lower trust; whether servers send such ids is
+      MISSING, Q1), or if the volume break index records an active
+      whole-volume promise for `(cell, volume id)` (5.1.3, point 3)
+      `[OWN]`, every live volume fence record indexed under `(cell,
+      volume id)` across every context and credential generation
+      matches. No object-index lookup is needed.
+   3. **Object scope:** otherwise (`vnode != 0` and no whole-volume
+      promise is held for `(cell, volume id)`), look up `(cell, file id)`
+      in the fence table's **object break index** (1 additional work
+      unit). Every live object fence record indexed under `(cell, file
+      id)` across every context and credential generation matches.
+
+   The matching count `M` is read in O(1) from the index entry and
+   charged (1 work unit per matching `(context, credential generation)`
+   record) against the applicable rate buckets before the update loop
+   runs (5.2; 5.6, point 8): work per `(file id, cell)` is at most 2
+   indexed lookups plus `M` updates, bounded by the fence table's live
+   `(context, credential generation)` capacity and by the remaining rate
+   bucket. Every matching counter is raised under the fence table's lock,
+   and every matching held cache entry and promise is marked suspect and
+   suspended before any notification is queued or any reply is submitted
+   (5.6, points 2 and 9; C16, point 1; C24, point 2; C31, point 1). A
+   file id whose lookup completes across all of its target cells and
+   matches no live fence record (neither volume nor object) in any of
+   them changes nothing and is counted (`break_unknown_fid`); nothing is
+   created or allocated for it (no fence record, no index entry and no
+   cached node).
 7. **No allocation for a refused or discarded call** beyond the record
    Rx's call already has `[OWN]`: points 1 to 4 read the request in
    place.
@@ -845,15 +914,38 @@ point 7). The service never sends a datagram itself.
    K, the pause generation of K's family's socket, the resume generation,
    the context's local volume epoch for the object's volume) `[ADR 0004
    C16.2: Firm; C25.3: Working]`. The object's and volume's break
-   counters are the cache's (#91), held per context and raised by rows
-   B1 and B2 in every context that holds them; the suspect epoch is this
-   record's; the pause generation is the driver's ([rx.md](rx.md), 5.12,
-   point 5); the resume generation is the fence check's (below); the
-   local volume epoch is the incarnation specification's (#78), which
-   this specification only compares (point 3). The local endpoint
-   generation is part of K: a rebinding makes a new K, whose record
-   starts with no trust and no promise ([rx.md](rx.md), 5.12, point 7)
-   `[OWN]`.
+   counters are the cache's (#91), held per context and credential
+   generation in the fence table and raised by rows B1 and B2 across
+   every context and credential generation that holds a matching live
+   record; the suspect epoch is this record's; the pause generation is
+   the driver's ([rx.md](rx.md), 5.12, point 5); the resume generation
+   is the fence check's (below); the local volume epoch is the
+   incarnation specification's (#78), which this specification only
+   compares (point 3). The local endpoint generation is part of K: a
+   rebinding makes a new K, whose record starts with no trust and no
+   promise ([rx.md](rx.md), 5.12, point 7) `[OWN]`.
+   **Break-lookup indices** `[OWN]`. The fence table holds live object
+   fence records keyed by `(context, credential generation, cell, file
+   id)` and live volume fence records keyed by `(context, credential
+   generation, cell, volume id)`, and keeps two secondary break-lookup
+   indices in lockstep under the fence table's lock:
+   - an **object break index** mapping `(cell, file id)` to every live
+     `(context, credential generation)` holding an object fence record
+     for that file, with its count `M` readable in O(1);
+   - a **volume break index** mapping `(cell, volume id)` to every live
+     `(context, credential generation)` holding a volume fence record
+     for that volume, with its count `M` and whether any live record
+     holds a whole-volume promise (5.1.3, point 3) readable in O(1).
+
+   Every creation, eviction or retirement of a primary fence record
+   updates its secondary index in the same lock step, and every grant,
+   expiry, suspension or removal of a whole-volume promise updates the
+   volume break index in the same lock step. These indices are the
+   lookup authority for named breaks (5.4, point 6): a break finds live
+   counters for cold, anonymous and unrecorded-volume reads and for
+   multiple credential generations of one context directly, without
+   looking up or allocating a cached node. A break lookup never
+   allocates a fence record, an index entry or a cached node.
    **What is not in the tuple** `[OWN]`. The tuple is the cache's part
    of a request's ticket; the ticket adds the credential and rights
    generations and the grant, which submission checks (C16, point 3; the
@@ -873,10 +965,11 @@ point 7). The service never sends a datagram itself.
    recorded value equals a current one only if that record has existed,
    unbroken, since the tuple was recorded. A counter record the table
    evicts or does not hold reads as no value, which matches nothing, so
-   the tuples recorded under it fail; eviction only ever causes a
-   revalidation, never a stale serve. A sequence that runs out exhausts
-   the table: every check fails and no new tuple is recorded, so no call
-   is sent under it (as section 6, point 3, for the suspect epoch).
+   a missing counter cannot pass the fence check and every tuple
+   recorded under it fails; eviction only ever causes a revalidation or
+   retry, never a stale serve. A sequence that runs out exhausts the
+   table: every check fails and no new tuple is recorded, so no call is
+   sent under it (as section 6, point 3, for the suspect epoch).
    **The fence check** is one function used both where a reply is
    installed and where an entry is served (points 3 and 4) `[OWN]`: it
    first compares the C37 clocks, as C32, point 5, requires, and raises
@@ -895,38 +988,59 @@ point 7). The service never sends a datagram itself.
    held for one operation, and no lock is taken while it is held. A
    clock sample through the clock seam, whose state the `Clock`
    implementation keeps (the seams specification, #71, its 5.3, point
-   2), is not a lock of C39, point 4's order. The
-   serve path and submission hold it for their check: the check needs
-   the table held exclusively, so no caller can check without it. A
-   break, an advance or an epoch change is recorded under it before any
-   event is queued (C16, point 1), so every later check sees it. The
-   comparison is edge-triggered: a
-   suspend or jump raises the resume generation once, and the same check
-   moves the comparison's baseline to the current clocks, so later
-   checks do not raise it again (the detection rule and its baseline are
-   C37's and the keepalive specification's, #81). Every install,
-   including a keepalive's (point 11), and every serve runs it, so a
-   call in flight across a suspend fails its fence even when no serve
-   comes between.
+   2), is not a lock of C39, point 4's order. The serve path and
+   submission hold it for their check: the check needs the table held
+   exclusively, so no caller can check without it. A break raises every
+   matching counter under this lock first (making every later install
+   check and serve check see the raised counter at once), releases this
+   lock, and marks any held cache entries suspect and suspends held
+   promises under their cache locks in C39, point 4's order — all before
+   any layer event is queued and before any reply is submitted (C16,
+   point 1; C31, point 1). For volume scope, raising the volume break
+   counter already fences every cached entry and in-flight fetch of that
+   volume in that `(context, credential generation)` without scanning
+   per-file cache entries under the fence table's lock. An advance or an
+   epoch change is likewise recorded under this lock before any event is
+   queued (C16, point 1), so every later check sees it. The comparison
+   is edge-triggered: a suspend or jump raises the resume generation
+   once, and the same check moves the comparison's baseline to the
+   current clocks, so later checks do not raise it again (the detection
+   rule and its baseline are C37's and the keepalive specification's,
+   #81). Every install, including a keepalive's (point 11), and every
+   serve runs it, so a call in flight across a suspend fails its fence
+   even when no serve comes between.
 3. **What a call records.** Every call the client sends to a server that
    can validate an entry or grant a promise (a status or data fetch, a
    bulk status, a keepalive) records, when it is sent, the fence tuple of
    each object it names (a keepalive, which names none, records K's
    three shared values), records K's `lowerings` beside it, and sets K's
-   `recorded_since_advance` `[ADR 0004 C16.2: Firm]`. An entry it
-   installs keeps the recorded lowering count with its recorded tuple
+   `recorded_since_advance` `[ADR 0004 C16.2: Firm]`. Recording an
+   object's fence tuple creates or reuses live object and volume fence
+   records for `(context, credential generation, cell, file id)` and
+   `(context, credential generation, cell, volume id)` in the fence
+   table and its break-lookup indices (point 2) even when no cached node
+   or cache entry exists yet — including cold authenticated reads,
+   anonymous reads (C20, point 1) and reads on unrecorded volumes
+   ([volume-incarnation.md](volume-incarnation.md), 5.2, point 5) — and
+   never allocates a cached node for an uncached read `[OWN]`. An entry
+   it installs keeps the recorded lowering count with its recorded tuple
    `[OWN]`; a lowering never fails a fence (point 5 says what it
-   changes). Its reply is installed for an object only if the fence
-   check (point 2) finds that object's fence tuple unchanged, every value
-   of it, when the reply is installed (for a reply that is never cached,
-   every value but the local volume epoch, below); otherwise it fails its fence and C16, point 2, applies
-   (discarded, retried a bounded number of times, then `Stale`, and
-   never handed to the request that started it). So a break that names
-   the object, or its volume, while the fetch is in flight fails the
-   fetch, as a server-wide advance or a pause does. The entry it installs
-   keeps the recorded tuple, and installing it never clears a break: the
-   break's raised counter is already in the recorded tuple of any later
-   fetch, and an earlier one fails.
+   changes). Its reply is installed (or, for a reply never cached,
+   handed to the request) only if the fence check (point 2) finds that
+   object's fence tuple present and unchanged, every value of it (for a
+   reply that is never cached, every value but the local volume epoch,
+   below); if any counter changed or is missing (including after
+   eviction from the fence table), the reply fails its fence and C16,
+   point 2, applies: the reply is discarded and never handed to the
+   request that started it, the fetch is retried a bounded number of
+   times (at most 3 retries, [vfs-contract.md](vfs-contract.md), 5.9,
+   point 6), and repeated breaks or evictions past that bound fail the
+   read with `Stale`. So a break that names the object, or its volume,
+   while the fetch is in flight fails the fetch, as a server-wide
+   advance or a pause does. The entry it installs keeps the recorded
+   tuple, and installing it never clears a break: the break's raised
+   counter is already in the recorded tuple of any later fetch, and an
+   earlier one fails.
    **The local volume epoch** `[OWN, under ADR 0004 C25.3: Working]`.
    - **Write path.** The incarnation specification (#78) writes a
      context's copy into the fence table in the same step, under the
@@ -967,11 +1081,19 @@ point 7). The service never sends a datagram itself.
    - **A reply that is never cached** `[ADR 0004 C16.2: Firm; C20.1:
      Working]`: data from an unauthenticated call, or from a volume the
      incarnation specification leaves unrecorded, is handed only to the
-     request that sent it, and its context may hold no copy. Its install
-     is fenced on the other five values: the check names each value that
-     changed, and a change of the local volume epoch alone does not fail
-     it. No entry keeps its tuple, so no serve compares it again, and
-     no later reader can reach it under any epoch.
+     request that sent it, and its context may hold no copy. Its call
+     still records live object and volume break counters in the fence
+     table when sent, with no cached node allocated. At install, **only
+     the local volume epoch may be skipped**: the check still requires
+     the other five values (the object's break counter, its volume's
+     break counter, `suspect_epoch` of K, the pause generation and the
+     resume generation) to be present and unchanged, and a missing
+     counter cannot pass the check. The check names each value that
+     changed or is missing, and a change or absence of the local volume
+     epoch alone does not fail it. If any of the five values changed or
+     is missing, C16, point 2, applies (discard, bounded retry, then
+     `Stale`). No entry keeps its tuple, so no serve compares it again,
+     and no later reader can reach it under any epoch.
 4. **What the serve path compares** `[ADR 0004 C32.5: Working]`
    ([rx.md](rx.md), 5.12, point 5). On every serve of an entry from K,
    before the answer is given, the cache runs the fence check (point 2)
@@ -1047,31 +1169,59 @@ point 7). The service never sends a datagram itself.
    loses only its reply: its key's advance stays pending and runs at the
    tick (point 9, row A1).
 8. **The rate limit** `[ADR 0004 C31.2: Working]`. Each break-class call
-   from a known server costs its work units against its key's bucket and
-   the total bucket (5.2). A call whose units are available is processed
-   at once (point 9). A call whose units are not is an over-limit call:
-   it is not processed per file, and the keys of the servers its source
-   could be wait for the tick (point 7; row B3). Identity-class calls
-   are not charged, never wait for the tick and are never dropped for
-   load `[OWN]`: each is answered from a prebuilt reply in O(1) (5.5,
-   point 7), so none is ever more than the service can process. One from
-   a source that matches no known server, or over its message cap, is
-   discarded by rows I2 and I4, for what it is, not for load. Their
-   only wait is their queue's (point 14), which C24 bounds. So the
-   service itself never moves an epoch for a probe (C31's probe row).
-   What a probe flood can still do is what any flood of packets can:
-   fill Rx's per-peer or total caps. Rx then hands `Overload` events,
-   and rows O1 to O3 advance the affected keys at the tick, at most once
-   per `cb.advance_interval` and only if a call recorded the current
-   epoch (point 6). That advance is C31's rate-limit row, which applies
-   to whatever traffic reaches the cap, because Rx cannot tell a held
-   probe from a held break.
+   costs its work units — the call itself, every break-index lookup
+   performed, and every matching live `(context, credential generation)`
+   fence record updated (5.2; 5.4, point 6; section 6, point 1) —
+   against its applicable buckets: for a known server, the bucket of
+   every key of every server the source could be and the total bucket;
+   for a source that matches no known server, that source's entry in the
+   unmatched table (the aggregate entry once the table is full) and the
+   unmatched total. Before touching the fence table, the call's minimum
+   lookup cost (`1` plus `1` per `(file id, cell)` to look up, in
+   checked `u64` arithmetic) is checked against those buckets. If the
+   minimum cost is unavailable or overflows, the call does not probe the
+   fence table: a known server's call goes to row B3 (its servers' keys
+   wait for the tick, point 7), and an unmatched source's call is
+   discarded (row B4). Otherwise the call debits `1` for the call and,
+   for each `(file id, cell)` in turn:
+   - debits `1` unit for the volume-index lookup (checking availability
+     first);
+   - under object scope (`vnode != 0` and no whole-volume promise),
+     debits `1` additional unit for the object-index lookup (checking
+     availability first);
+   - reads the matching count `M` from the index entry in O(1), checks
+     whether `M` update units remain in the buckets, and only then
+     debits `M` and raises all `M` counters (point 9).
+
+   If any lookup or `M`-update check exceeds a bucket's remaining units
+   (or overflows), per-file processing stops at once before running that
+   update loop `[OWN]`: counters already raised for earlier `(file id,
+   cell)` pairs stand (raising a counter only suspends, C24, point 2), a
+   known server's call moves to row B3 so every remaining file id is
+   covered by a server-wide advance at the tick before the reply, and an
+   unmatched source's call is discarded as row B4. The callback thread
+   tracks the remaining allowance of the tightest applicable bucket
+   while holding the fence table's leaf lock and applies the consumed
+   units to each checked bucket without taking any other lock inside the
+   fence table's lock (point 2; C39, point 4). So no call ever runs
+   more lookups or fence-record updates than its bucket allows, even on
+   a file or volume shared across many contexts or credential
+   generations. Identity-class calls are not charged, never wait for the
+   tick and are never dropped for load `[OWN]`: each is answered from a
+   prebuilt reply in O(1) (5.5, point 7), so none is ever more than the
+   service can process. One from a source that matches no known server,
+   or over its message cap, is discarded by rows I2 and I4, for what it
+   is, not for load. Their only wait is their queue's (point 14), which
+   C24 bounds. So the service itself never moves an epoch for a probe
+   (C31's probe row). What a probe flood can still do is what any flood
+   of packets can: fill Rx's per-peer or total caps. Rx then hands
+   `Overload` events, and rows O1 to O3 advance the affected keys at the
+   tick, at most once per `cb.advance_interval` and only if a call
+   recorded the current epoch (point 6). That advance is C31's
+   rate-limit row, which applies to whatever traffic reaches the cap,
+   because Rx cannot tell a held probe from a held break.
    A break from a known server is so never discarded: it is either
    applied per file or covered by a server-wide advance before its reply.
-   A call from a source that matches no known server costs its units
-   against that source's entry in the unmatched table (an aggregate entry
-   once the table is full) and against the unmatched total; one whose
-   units are not available is discarded (point 9, row B4).
 9. **C31's table, restated.** Each row says what is received, what it
    does, and what is sent. "Record first" means the change is made in
    the core before the reply is submitted and before any event is queued,
@@ -1081,11 +1231,11 @@ point 7). The service never sends a datagram itself.
 
    | Row | Received | Effect | Reply |
    |---|---|---|---|
-   | B1 | CallBack from a known server, within the rate limit | record first: for each named file, the object's break counter rises in every context that holds it, its promise is suspended and its entry is suspect (C24, point 2); a volume read as 5.4, point 6, says: that volume's break counter rises the same way | empty result (5.5, point 1) |
+   | B1 | CallBack from a known server, within the rate limit | record first: for each named file id in the cell of each server the source could be, look up the fence table's break indices (5.4, point 6): raise every matching live object break counter — or, for volume scope (vnode 0 or a volume with a whole-volume promise), every matching live volume break counter — across every context and credential generation, including uncached fetches in flight; suspend matching promises and mark held entries suspect (C24, point 2) before queuing any notification or submitting the reply. If lookups and updates exhaust the bucket mid-call, any raises already made stand and the call continues as B3 (point 8). A file id matching no live fence record in any looked-up cell is counted (`break_unknown_fid`) with no allocation | empty result (5.5, point 1) |
    | B0 | CallBack from a known server naming no file, within the rate limit | as R1: every key of each server the source could be waits for the tick and advances there, before the reply `[ADR 0004 C31, row 3: Working]` | empty result, after the advance |
-   | B2 | CallBack from a source that matches no known server, within its rate | as B1, for the named files only, in every cell (5.4, point 6) `[ADR 0004 C31, row 2; C34.6: Working]` | empty result |
-   | B3 | CallBack from a known server, over the rate limit | waits for the tick: every key of the servers the source could be advances, then the reply (point 7) | empty result, after the advance |
-   | B4 | CallBack from a source that matches no known server, over its rate | discarded (5.7, point 3), counted | none |
+   | B2 | CallBack from a source that matches no known server, within its rate | as B1, for the named file ids only, looked up in every cell (5.4, point 6) `[ADR 0004 C31, row 2; C34.6: Working]`; if lookups and updates exhaust its bucket mid-call, any raises already made stand and the call is discarded as B4 (point 8) | empty result |
+   | B3 | CallBack from a known server, over the rate limit (at pre-check or during lookup and update accounting, point 8) | waits for the tick: every key of the servers the source could be advances, then the reply (point 7); any counters already raised before the limit was hit stand | empty result, after the advance |
+   | B4 | CallBack from a source that matches no known server, over its rate (at pre-check or during lookup and update accounting, point 8) | discarded (5.7, point 3), counted; any counters already raised before the limit was hit stand | none |
    | B5 | CallBack naming no file, from a source that matches no known server | counted; nothing else changes, as R2 | empty result |
    | X1 | ExtendedCallBack from a known server | a plain break (N22, point 7): until its layout is captured, as B0 (the widest plain break its source allows, 5.1.2, note 2); its extension part is never used. Over the rate limit, as B3 | empty result, after the advance (5.5, point 1) |
    | X2 | ExtendedCallBack from a source that matches no known server | counted; nothing else changes until its layout is captured, since no file id can be read (C34, point 6's residual, section 8); then as B2 | empty result |
@@ -1338,11 +1488,16 @@ of a break, or the host UUID.
 
 Every value read from a request is untrusted (coding standards rule 2).
 
-1. **Work units.** 1 plus the count of file ids times the count of cells
-   they are looked up in (5.4, point 6), in checked `u64` arithmetic; the
-   count is already bounded by the array's cap (xdr.md, 5.2, point 6) and
-   the cells by the configuration, so the result fits, and an overflow
-   is treated as over every bucket.
+1. **Work units.** Minimum pre-check cost: 1 plus the count of file ids
+   times the count of cells they are looked up in (5.4, point 6), in
+   checked `u64` arithmetic; the count is already bounded by the array's
+   cap (xdr.md, 5.2, point 6) and the cells by the configuration, and an
+   overflow is treated as over every bucket. During processing (5.6,
+   point 8), each additional object-index lookup adds 1 and each matched
+   live `(context, credential generation)` record batch adds its count
+   `M` in checked `u64` arithmetic before updating; any overflow or
+   excess over a bucket's remaining units ends per-file processing as
+   over-limit (row B3 or B4).
 2. **Buckets.** Each bucket holds a `u64` count of units and refills by
    the elapsed monotonic time times its rate, in checked arithmetic,
    capped at its burst; an overflow is treated as a full bucket.
@@ -1423,7 +1578,8 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | Reusing an old entry after its record retired and a new one was made | suspect epochs come from one client-wide counter that never repeats a value (5.6, point 1) |
 | Learning the client's state remotely | diagnostic procedures are refused like any unknown number (5.1.2, note 4); identity replies carry the host UUID, no address and no capability bit, and only to known servers (5.5, points 3 and 4) |
 | Steering the client by its capability reply | the reply is constant and the same to every server (5.5, point 4; N21, point 1) |
-| Exhausting memory | Rx's per-peer and total caps bound every request; the service keeps one fixed record per live call, fixed tables and fields of records the cache already holds (5.2) |
+| Exhausting memory | Rx's per-peer and total caps bound every request; the service keeps one fixed record per live call, fixed tables and fields of records the cache already holds (5.2); a break never allocates a fence record, index entry or cached node (5.4, point 6) |
+| Amplifying callback-thread work with breaks naming a file or volume shared by many contexts or credential generations | bounded: every break-index lookup (at most 2 per file id and cell) and every matching `(context, credential generation)` counter update (`M`, read in O(1) from the index before looping) is charged against the rate buckets (5.2; 5.6, point 8); excess from a known server moves to one O(1) server-wide advance at the tick (row B3), and excess from an unmatched source is discarded (row B4) |
 | Starving breaks with diagnostic calls | separate buckets, queues and budgets; refusals and identity answers cost O(1) (5.6, point 14; 5.7, point 4) |
 | Forged extended callbacks or extension calls | an extended callback is only a plain break, its extension part never used (row X1; N22, point 7), and from a known server's address costs at most a server-wide advance per tick, the same as a forged reset; other extension calls are refused before any argument is read; nothing advertised invites them (5.1.2, notes 2 and 4; N22) |
 | An ABORT on the client's reply undoing a break | effects are recorded before the reply and stand (row A1; ADR 0006 D1.8) |
@@ -1439,17 +1595,18 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 |---|---|---|
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 2 | fuzz targets (10.4); reject corpus (10.3) |
 | C6, points 1 and 4; N31, points 1 and 2 | every point labelled; layouts MISSING; nothing coded from an UNVERIFIED wire fact | review of this specification; the capture-backed revision (Q1) |
-| C16, point 1: record first | 5.6, points 9 and 13 | C2 |
-| C16, point 2: fence on the object's, volume's and server's break counters | 5.6, points 2 and 3 | C2, C7, C13, C23 |
+| C16, point 1: record first | 5.6, points 2, 9 and 13 | C2, C17 |
+| C16, point 2: fence on the object's, volume's and server's break counters | 5.4, point 6; 5.6, points 2 and 3 | C2, C7, C13, C17, C23, C25 |
 | C16, point 3: the credential and rights generations are the ticket's, checked at submission | 5.6, point 2 ("What is not in the tuple") | the contract specification's (#67) |
+| C20, point 1: unauthenticated data is not cached, no cached node allocated | 5.4, point 6; 5.6, points 2 and 3 (direct fence-table lookup, skipping only the local volume epoch) | C2, C17, C25 |
 | C25, point 3: fetches in flight fenced by a new local epoch | 5.6, points 2 and 3 (the local volume epoch) | C25 |
 | C39, point 4: lock order; no lock across a wait | 5.6, point 2 (the fence table's lock, a leaf; the check needs the table held exclusively, which the compiler enforces) | none yet: no test exercises the lock order (10.6) |
-| C24, points 2, 3 and 6: weak evidence only suspends | 5.6, point 9 | C2, C3, C4 |
+| C24, points 2, 3 and 6: weak evidence only suspends | 5.6, point 9 | C2, C3, C4, C17 |
 | C24, point 7, and C31, row 5: nothing received raises trust; a probe is never authority over any data | 5.6, point 8 and point 9 (rows I1, I2, I4) and point 11 | C11 |
 | C26, points 2 and 3: expiry from send; no persistence | 5.1.4; 5.6, point 1 | C16 |
 | C30, point 1, and C34, point 2: both families, port 7001 | 5.1.1, point 2 | C1 |
-| C31, rows 1 to 3 | 5.6, point 9 (B0 to B2, B5, R1, R2, X1, X2) | C2, C3, C4, C21 |
-| C31, rate-limit row, and point 2 | 5.6, points 7 and 8 (R1, B0, B3, X1, M1, O1, O3); not claimed across Rx yet (5.1.1, point 2) | C4, C5, C6, C15, C21 |
+| C31, rows 1 to 3 | 5.6, point 9 (B0 to B2, B5, R1, R2, X1, X2) | C2, C3, C4, C17, C21 |
+| C31, rate-limit row, and point 2 | 5.2; 5.4, point 6; 5.6, points 7 and 8 (R1, B0, B3, X1, M1, O1, O3); not claimed across Rx yet (5.1.1, point 2) | C2, C4, C5, C6, C15, C21 |
 | C31, point 1: counters before reply, never waiting on a layer | 5.6, point 13 | C2 |
 | C31, point 3: source matched by address | 5.4, point 3 | C3 |
 | C31, point 4, and O15, point 2: closed allowlist | 5.1.2; 5.7, point 1 | C1, C19 |
@@ -1563,17 +1720,43 @@ with a callback state record on the family named.
   counted; no state other than counters changes. A call for service id
   409 or 2501, or with security index 2, reaches no row and draws no
   packet.
-- **C2 Break naming files** (row B1). Two contexts hold a file under one
-  promise, and a third file is being fetched: a CallBack naming both
-  files from the server's address; the object counters rise in both
-  contexts before the reply is submitted (the test observes the counters
-  at the Rx seam when the reply is handed over); both entries are suspect
-  and are revalidated by each reader under its own credential; the
-  fetch's reply fails its fence on the object's break counter alone (the
-  server's epoch and the pause generation unchanged), is not handed to
-  its request, and a retry sent after the break is installed; the same
-  with a break that names the fetched file's volume; nothing is evicted; a layer that never
-  acknowledges its invalidation does not delay the reply.
+- **C2 Break naming files** (rows B1, B2; 5.4, point 6; 5.6, points 2,
+  3, 8 and 9). Two contexts hold a file under one promise, and a third
+  file is being fetched: a CallBack naming both files from the server's
+  address; the object counters rise in both contexts and held entries
+  are marked suspect before any notification is queued and before the
+  reply is submitted (the test observes the counters and suspect state
+  at the Rx seam when the reply is handed over); both entries are
+  suspect and are revalidated by each reader under its own credential;
+  the fetch's reply fails its fence on the object's break counter alone
+  (the server's epoch and the pause generation unchanged), is discarded
+  and never handed to its request, and a retry sent after the break is
+  installed; the same with a break that names the fetched file's volume;
+  nothing is evicted; a layer that never acknowledges its invalidation
+  does not delay the reply.
+
+  Extend C2 (with C17 for the volume-scope rows and C25 for the
+  uncached local-volume-epoch rows) across every row of the order table
+  below. In every fenced row, assert that the fenced reply is discarded
+  and never handed to its request, that the fetch is retried up to the
+  bounded retry limit (at most 3 retries, [vfs-contract.md](vfs-contract.md),
+  5.9, point 6), that a retry sent after the break succeeds when no
+  further break arrives, and that repeated breaks (or repeated
+  evictions) exhausting the retry bound fail the read with `Stale`.
+
+  | Case | Read / state before break | Break source and target | Event order | Required outcome |
+  |---|---|---|---|---|
+  | C2.1 | warm authenticated entry + in-flight fetch | known (B1) and unmatched (B2); named file id (`vnode != 0`) | record tuple → break → reply | counters raised and held entries marked suspect before notification or reply; reply discarded, bounded retry succeeds; repeated breaks → `Stale` |
+  | C2.2 | cold authenticated read (no cached node or entry yet) | known (B1) and unmatched (B2); named file id (`vnode != 0`) | record tuple → break → reply | live object fence record matched directly without a cached node; counter raised before reply; reply discarded, bounded retry succeeds; repeated breaks → `Stale` |
+  | C2.3 | anonymous read (C20, point 1: no cached node, no cache entry, no local volume epoch) | known (B1) and unmatched (B2); named file id (`vnode != 0`) | record tuple → break → reply | live object fence record matched directly, zero cached nodes allocated; counter raised before reply; reply discarded, bounded retry succeeds; repeated breaks → `Stale` |
+  | C2.4 | unrecorded-volume read ([volume-incarnation.md](volume-incarnation.md), 5.2, point 5: no evidence record, no local volume epoch) | known (B1) and unmatched (B2); named file id (`vnode != 0`) | record tuple → break → reply | live object fence record matched directly, zero cached nodes allocated; counter raised before reply; reply discarded, bounded retry succeeds; repeated breaks → `Stale` |
+  | C2.5 | two credential generations of one context both holding live fence records (held entries and in-flight fetches) | known (B1) and unmatched (B2); named file id (`vnode != 0`) | record tuples → break → replies | both generations' counters raised and held entries marked suspect before notification or reply; neither fenced reply passes; bounded retry under current generation succeeds, repeated breaks → `Stale` |
+  | C2.6 | cold, anonymous, unrecorded-volume and two-generation reads on one volume (with and without cached nodes or whole-volume promises) | known (B1) and unmatched (B2); `vnode == 0` (C17) | record tuples → break → replies | volume break index matches every live volume fence record across all contexts and both generations; all counters raised and held entries marked suspect before notification or reply; every fenced reply discarded, bounded retry, then `Stale` on repeated breaks |
+  | C2.7 | volume holding a whole-volume promise in one context + warm entries, two generations, and uncached (cold, anonymous, unrecorded) fetches of another file in that volume | known (B1) and unmatched (B2); another `vnode != 0` in that volume (C17) | record tuples → break → replies | volume break index selects volume scope; every live volume counter across all contexts and both generations raised, whole-volume promise suspended and held entries marked suspect before notification or reply; every fenced reply discarded, bounded retry, then `Stale` on repeated breaks |
+  | C2.8 | positive control: cold, anonymous and unrecorded-volume reads | known (B1) and unmatched (B2); named file id or `vnode == 0` | break → record tuple → reply | fetch records post-break counters; reply passes fence (only local volume epoch skipped for uncached replies, C25) and is delivered |
+  | C2.9 | evicted fence record (object or volume counter evicted while fetch is in flight; cold, anonymous and unrecorded-volume reads) | none, and separately a named break (known B1 and unmatched B2) arriving after eviction and before reply | record tuple → evict counter → [break] → reply | missing counter cannot pass fence check; reply discarded, bounded retry succeeds, repeated eviction/breaks → `Stale`; intervening break allocates no fence record, index entry or node (and increments `break_unknown_fid` if no other record matched in any looked-up cell) |
+  | C2.10 | genuine miss (no live object or volume fence record in any looked-up cell) | known (B1) and unmatched (B2); `vnode != 0` and `vnode == 0` | break alone | no counter changed; zero fence records, index entries or cached nodes allocated; `break_unknown_fid` incremented |
+  | C2.11 | file or volume shared by more live `(context, credential generation)` records `M` than remaining bucket units | known (B1 → B3) and unmatched (B2 → B4); `vnode != 0` and `vnode == 0` | record tuples → break → replies | index count `M` checked before updating; update loop does not exceed bucket; known server moves to B3 (advances at tick before reply, fencing every context and generation); unmatched source discards as B4 after charging probes |
 - **C3 Unmatched source** (rows B2, R2, O2). A CallBack naming a file
   from an address matching no known server: the file is suspect in every
   cell that holds that file id; a reset and an `Overload` naming that
@@ -1670,11 +1853,26 @@ with a callback state record on the family named.
   signed, Q1), 3 600 s, 7 201 s and the field's maximum: none, none,
   3 600 s, 7 200 s and 7 200 s, counted from the send instant on the boot
   clock; across a simulated restart, no promise survives.
-- **C17 Volume scope** (5.4, point 6). A break naming a file of a
+- **C17 Volume scope** (5.4, point 6; 5.6, points 2, 3 and 9; C2 table
+  rows C2.6, C2.7, C2.9 and C2.10). Run with both known (row B1) and
+  unmatched (row B2) sources: a break naming a nonzero file id of a
   read-only volume the client holds a whole-volume promise for, and one
-  naming vnode 0 of a read/write volume: every entry of that volume is
-  suspect, in every context; a break naming an unknown file id creates
-  nothing.
+  naming vnode 0 of a read/write or read-only volume (including when no
+  cached node and no whole-volume promise exist yet). Every live volume
+  break counter for that volume in the fence table's volume break index
+  rises across every context and both credential generations of a
+  context — covering warm cached entries as well as in-flight cold,
+  anonymous and unrecorded-volume reads of other files in that volume —
+  and every held entry is marked suspect and every whole-volume promise
+  suspended before notification or reply; zero cached nodes are
+  allocated for uncached reads; every fenced reply is discarded and
+  retried within the bounded retry count, then fails with `Stale` on
+  repeated breaks. Evicting a volume counter record while a fetch is in
+  flight causes the missing counter to fail the fence check (discard,
+  bounded retry, then `Stale` on repeat). A genuine miss (vnode 0 or a
+  nonzero file id on a volume with no live fence record in any looked-up
+  cell) changes no counter, allocates no fence record, index entry or
+  cached node, and increments `break_unknown_fid`.
 - **C18 Bounds.** Requests from more sources than
   `cb.unmatched.table_entries` and `cb.refuse.table_entries`: the tables
   stay fixed and the aggregate entries count the rest; the service's
@@ -1733,19 +1931,33 @@ with a callback state record on the family named.
   after at most `cb.fair_batch` breaks' work per identity call ahead of
   it, whatever the refusal backlog; the refusal backlog never delays a
   break.
-- **C25 The local volume epoch** (5.6, points 2 and 3; C25, point 3).
+- **C25 The local volume epoch** (5.6, points 2 and 3; C20, point 1;
+  C25, point 3; C2 table rows C2.3, C2.4, C2.6, C2.7, C2.8 and C2.9).
   A fetch is sent; the context's epoch for the volume then changes
   without a break (its evidence record made again after eviction): the
-  reply fails its fence on the local volume epoch, is not handed to its
-  request, and a retry is installed. A fetch sent while the context held
-  no copy: its install adopts the epoch its own observation wrote; the
-  same after the table has evicted a record holding a copy, or after the
-  volume's counter rose meanwhile, refuses the adoption and the fetch is
-  retried. A copy evicted while its evidence record lives is written
-  again by the next "confirmed" outcome. An anonymous read, and a read
-  of an unrecorded volume, succeed with no copy, and fail on a break of
-  the object. Another observation writing an epoch with no break between
-  a fetch's send and its install is open (section 13, Q11).
+  reply fails its fence on the local volume epoch, is discarded and
+  never handed to its request, and a retry is installed (and repeated
+  epoch changes past the retry bound fail with `Stale`). A fetch sent
+  while the context held no copy: its install adopts the epoch its own
+  observation wrote; the same after the table has evicted a record
+  holding a copy, or after the volume's counter rose meanwhile, refuses
+  the adoption and the fetch is retried. A copy evicted while its
+  evidence record lives is written again by the next "confirmed"
+  outcome. For an uncached reply — an anonymous read (C20, point 1) or
+  a read of an unrecorded volume ([volume-incarnation.md](volume-incarnation.md),
+  5.2, point 5) — **only the local volume epoch may be skipped**: with
+  no break and no counter eviction, both succeed with no copy (and even
+  if a local volume epoch copy is written or changed for that volume)
+  without allocating a cached node; with a named object break, a volume
+  break (vnode 0 or whole-volume promise), from either a known (B1) or
+  an unmatched (B2) source, or with eviction of its object or volume
+  counter record (a missing counter cannot pass the check), the reply
+  fails its fence, is discarded and retried within the bounded retry
+  count, and fails with `Stale` on repeated breaks or evictions. Verify
+  the same across two credential generations on the volume (one cached
+  with an epoch copy and one uncached or in another generation). Another
+  observation writing an epoch with no break between a fetch's send and
+  its install is open (section 13, Q11).
 - **C20 Rx's own drops.** Rx debug and version packets, and a call for an
   unregistered service id, from a known server's address: no packet in
   reply, no row reached (rx.md's tests carry the counters).
@@ -1783,6 +1995,9 @@ in the test cell's harness, each recorded under the venue rules of
 
 From the working decisions this rests on:
 
+- ADR 0004, C20: "measurements of anonymous reads of public cells show
+  the refetch cost matters to users, and a design is shown that keeps
+  C19."
 - ADR 0004, C26: "the specification gate of C25 shows a restore
   discriminator."
 - ADR 0004, C30: "the M2 tests show a NAT or firewall that maps the
@@ -1842,9 +2057,9 @@ This specification's own choices:
 | K3 | SPECIFICATION | M. Benjamin, "AFS Callback Extensions", draft-benjamin-extendedcallbackinfo-02, register of editions row E54: §1, §2, §3 (3.1 and 3.2), §4.1, §4.2.1, §4.5's prose before §4.5.1, and §5 to §7. Excluded by name: §4.2.2 to §4.4, §4.5.1, §4.5.2 and Appendix A (the draft's type definitions and constants). A lead only | 5.1, 5.8 |
 | X1 | SPECIFICATION | "Rx protocol specification draft", N. Zeldovich, updated by J. Altman, 24 July 2026, register of editions row E5. Cited by heading: "RPC Layer"; also read: "Introduction". Read only as the mechanically excerpted copy; its section "Historical Implementation Notes" was not read and is not cited (README, "Sources and provenance", rule 12). A lead only | 5.1.1, 5.8 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]` and `[DES-058]`, re-read against their sources' rows on 2026-11-21 (the service list, and the VL database's addresses) | 5.1, 5.4 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A11, A14; C4, C6, C16, C17, C23, C24, C25, C26, C30, C31, C32, C34, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O15, O23, O42 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N21, N22, N23, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A11, A14; C4, C6, C16, C17, C20, C23, C24, C25, C26, C30, C31, C32, C34, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O15, O23, O42 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N21, N22, N23, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md): decision 1, points 5, 6, 8 and 9; decision 2, points 3 and 5; tests 3 and 10 | 1, 5.6, 8, 9, 10 |
-| D3 | DECISION | [rx.md](rx.md): 5.2, 5.4, 5.6, 5.7, 5.9 to 5.12 and section 7; [xdr.md](xdr.md): 5.1, 5.2 and 5.4 | 2, 5, 6, 10 |
+| D3 | DECISION | [rx.md](rx.md): 5.2, 5.4, 5.6, 5.7, 5.9 to 5.12 and section 7; [xdr.md](xdr.md): 5.1, 5.2 and 5.4; [volume-incarnation.md](volume-incarnation.md): 5.2, point 5, and 5.6, point 1 (unrecorded volumes and replies never cached); [vfs-contract.md](vfs-contract.md): 5.9, point 6 (bounded fence retries) | 2, 5, 6, 10 |
 | D4 | DECISION | the VL and FS read specification (#65): its 5.1.3, points 1, 3 and 6 (the file id, the promise words handed here, the UUID's encoding) | 5.1.3, 5.5 |
 | D5 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
