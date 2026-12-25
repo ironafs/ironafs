@@ -1141,6 +1141,7 @@ fn nested_cap_tie_prefers_the_innermost_cap() {
         bytes: 4,
     };
 
+    #[derive(Debug)]
     struct Inner<'a>(&'a [u64]);
     impl Classified for Inner<'_> {
         const SECRET: bool = false;
@@ -1156,6 +1157,7 @@ fn nested_cap_tie_prefers_the_innermost_cap() {
         }
     }
 
+    #[derive(Debug)]
     struct Nested<'a>(&'a [Inner<'a>]);
     sizing_message!(Nested<'_>, "nested", 16);
 

@@ -81,9 +81,8 @@ impl AggregateCounters {
                         },
                     ));
                 }
-                Some(_) => {}
                 None if free.is_none() => free = Some(cell),
-                None => {}
+                Some(_) | None => {}
             }
         }
         let cell = free.ok_or_else(|| Error::new(ErrorKind::MessageTooLarge))?;
