@@ -30,10 +30,12 @@ of the first text remains, and wrote the later fixes and this record.
 | 7 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/3/0 |
 | 8, after fix round 7 | `6e97901097c5abca8da0701e6d2cd87a86ad8132` | The first seat, in a new session | FAIL 0/1/0 (uncalibrated on IronAFS) |
 | 8 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/3/0 |
+| 9, after fix round 8 | `5246c1b710cf1e3b46225cc5ecb30b260602b840` | The first seat, in a new session | FAIL 0/0/2 (uncalibrated on IronAFS) |
+| 9 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/2/1 |
 
 The pin is calibrated for the design review of a class S change
 ([workflow](../workflow.md) §2, "Model routing"), and not for the
-verification of fixes, rounds 2 to 8. The seat read the repository and ran
+verification of fixes, rounds 2 to 9. The seat read the repository and ran
 no build. Its lane reports no quota headroom.
 
 ## Round 1
@@ -175,6 +177,21 @@ which measured the reader that leaves test code out, is taken from section
 12. A module for one system inside `entry`, which the first form allowed, is
 now refused; a function may still have such a condition.
 
+## Round 9
+
+Two seats read the same revision, and neither ran a build. Both gave the
+closed set of files and the reading by path as fixed (H1, H2).
+
+| Id | Severity | Seat | Origin | Kind | Finding | Disposition |
+|---|---|---|---|---|---|---|
+| I1 | Major | Second | Fix round 8 | Correctness | 5.3 names `include!` only. An import under another name in `src/gate/tests.rs` brings in a file that no rule reads | Fixed: 5.3, point 6, refuses the name `include` in every file, test code included, as `check-seams` does in the files it reads. The self-test plants the import |
+| I2 | Major (first seat: minor) | Both | Fix round 8 | Contract | 5.1 says more than the compiler ensures, since a re-export in `gate.rs` can expose an entry point; and 5.5 still limits the review to `gate.rs` | Fixed: 5.1, point 2, says once what the compiler ensures and what class S review has. 5.5, 9 and the draft of #260 agree with it |
+| I3 | Minor | Both | Fix round 8 | Consistency between parts | Section 12 gives the measured packages the form of the present 5.1, and O9's further module is now refused | Fixed: section 12 calls the layout earlier, and O9 is cited for the attributes alone |
+
+The second family also says what the code must mind: the order of the
+passes, directory entries and links, and dependency names equal to their
+package's. The draft of #260 has one sentence on it.
+
 ## Evidence of the fix rounds
 
 EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain,
@@ -200,9 +217,12 @@ gives the commands and results.
 - **Fix round 7** (`6e97901097c5abca8da0701e6d2cd87a86ad8132`): nothing was run. G1 and
   G2 were checked by reading `project_architecture` and `workspace_files` in
   `seams.rs`.
-- **Fix round 8** (the commit that adds this line): nothing was run. That a
+- **Fix round 8** (`5246c1b710cf1e3b46225cc5ecb30b260602b840`): nothing was run. That a
   reading by path is possible was checked by reading `files` and
   `read_with_source` in `rust_source.rs`.
+- **Fix round 9** (the commit that adds this line): nothing was run. That
+  the check for `include` looks for the name was checked by reading `check`
+  in `seams.rs`.
 
 MISSING: what Cargo's messages show when a compiler flag sets the predicate
 (Q2); how `cargo metadata` names a dependency on a package named `core`
@@ -210,32 +230,34 @@ MISSING: what Cargo's messages show when a compiler flag sets the predicate
 5.2, which need code, and any run on
 Linux or Windows.
 
-## Convergence note, after round 8
+## Convergence note, after round 9
 
-- **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3, 2, 1. The
-  second family: 5, 4, 3, 3. Open confirmed findings of correctness or
-  contract at the end of round 8: three, all fixed in fix round 8 and not
+- **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3, 2, 1, 0.
+  The second family: 5, 4, 3, 3, 2. Open confirmed findings of correctness
+  or contract at the end of round 9: two, both fixed in fix round 9 and not
   yet verified.
-- **Introduced by the last fix:** all three, by the text on reached files
-  and on calls within `gate.rs`.
-- **Kinds:** no drift: which files the source rule covers. Nothing else is
-  open in either seat's reading.
-- **For convergence:** one subject is left, and fix round 8 answers it by
-  taking a mechanism out. **Against:** the second family's count did not
-  fall, and 5.3 is written anew. The next verification should read it whole.
+- **Introduced by the last fix:** all three, by the text that fix round 8
+  wrote anew.
+- **Kinds:** narrower: one name in one rule, and the wording of what the
+  compiler ensures and of old measurements. No seat questions the design.
+- **For convergence:** both counts fell, and the closed set of files holds.
+  **Against:** each fix round has brought in a finding. Fix round 9 adds no
+  mechanism.
 
 ## Permission for the fix rounds
 
-Fix rounds 3 to 8 are past the second ([workflow](../workflow.md) §3, step
+Fix rounds 3 to 9 are past the second ([workflow](../workflow.md) §3, step
 7). The owner, 2026-12-24, for rounds 3 to 6: "All fix rounds so far on the
 client branches are approved, plus one more each for ADR 0013, callbacks,
-outgoing Rx, operations and the fault gate." Then, the same day, for round 7
-and, as the small one, round 8: "Callbacks, FUSE codec, fault gate and
-outgoing Rx: one more round each, plus one more if small".
+outgoing Rx, operations and the fault gate." Then, the same day: "Callbacks,
+FUSE codec, fault gate and outgoing Rx: one more round each, plus one more
+if small". The controller applied this second permission to rounds 7, 8 and
+9; its words name one round and one more small one.
 
 ## What is still open
 
-- The verification of fix round 8 by both seats.
+- Whether the owner's second permission covers fix round 9.
+- The verification of fix round 9 by both seats.
 - The approval of the new text of #260 (A2).
 - Q3, before the code of #260 merges.
 - For #238: its text must take over 5.4 and Q2 (E4, F5, G3).

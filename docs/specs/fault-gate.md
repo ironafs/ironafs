@@ -66,9 +66,11 @@ declaration. The class S review of `ironafs-disk` holds that (S4).
    is exactly three files: `src/gate.rs`, which `src/lib.rs` declares
    without a condition; `src/gate/entry.rs`, with the entry points; and
    `src/gate/tests.rs`, with the gate's tests.
-2. `gate.rs` declares the other two with these lines, so the compiler lets
-   nothing outside the three files name an entry point. That calls within
-   them go through `gate::check` is for class S review:
+2. `gate.rs` declares the other two with the lines below. The modules are
+   private, so code outside the three files cannot name an entry point
+   directly. The compiler ensures no more than that: re-exports, other
+   exposure and calls past `gate::check` in any of the three files are for
+   class S review.
 
    ```rust
    #[cfg(feature = "fault")]
@@ -185,7 +187,7 @@ target directory is `[O12]`. It refuses:
 
    So the feature in `any(...)`, `all(...)`, `cfg!`, `cfg_attr` or an
    inner attribute is refused, and the driver cannot put code behind this
-   feature or another one. The two are enough for 5.1 and 5.2 `[O9]`;
+   feature or another one. The gate and its tests need no other form `[O9]`;
 3. a `gate.rs` without the two declarations of 5.1, point 2, or an
    `entry.rs` without the guard of 5.1, point 3, each exactly as written
    there, once and at the file's top level, with no visibility or other
@@ -199,8 +201,9 @@ target directory is `[O12]`. It refuses:
    and a dependency of any kind that Cargo exposes to Rust as `core`, by its
    package's name, a rename or its library's name: its macro could take the
    guard's place `[O11; Q3]`;
-6. `#[path]` and `include!` in any file. `check-seams` refuses both today,
-   but not in the files that it skips.
+6. `#[path]` and the name `include` in any file, so also an import that
+   renames the macro. `check-seams` refuses both today, but not in test
+   code or in the files that it skips; here its check runs on all of it.
 
 No rule needs an exception for test files. A test that needs `fault` goes in
 `src/gate/tests.rs`, or in the package's `tests/`, which is no part of the
@@ -211,9 +214,9 @@ directory and skips only what its caller names, and
 `check-seams --self-test` accepts one package in the form of 5.1 that also
 has a driver module and an ordinary `#[cfg(test)] mod tests;` with its
 `src/tests.rs`. It plants each refusal above once, every alternative in a
-point included, and a feature predicate in a target directory below `src`.
-Four more plants are mistakes that the two builds of 5.2, point 4, did not show on
-macOS `[O7]`: a guard narrowed to macOS; a `mod entry;` with no condition,
+point included, a feature predicate in a target directory below `src`, and
+`use std::include as cases;` in `src/gate/tests.rs`. Four more plants are
+mistakes that the two builds of 5.2, point 4, did not show on macOS `[O7]`: a guard narrowed to macOS; a `mod entry;` with no condition,
 whose feature has moved to the guard; a function under
 `#[cfg(any(feature = "fault", target_os = "macos"))]`; and one called behind
 `cfg!(feature = "fault")`.
@@ -255,9 +258,9 @@ other feature predicate stands below `src`.
   that turns debug assertions off for `release` can hide a commit that turns
   them on; one that turns them on fails the test on a good checkout `[O4]`;
 - fault code with no feature predicate, or under
-  `#[cfg(not(feature = "fault"))]` in the gate; an entry point that
-  `gate.rs` re-exports, or calls elsewhere than in `check`; a predicate that
-  a macro makes or drops; and a `cfg` that committed compiler flags set.
+  `#[cfg(not(feature = "fault"))]` in the gate; an entry point exposed or
+  called past `gate::check` in the gate's files (5.1, point 2); a predicate
+  that a macro makes or drops; and a `cfg` that committed compiler flags set.
   Class S review holds these (S4), and the check of the shipped binary.
 
 ## 6. Arithmetic
@@ -282,7 +285,7 @@ section 3.
 | "an allowed build that reaches an entry point through the gate" | 5.1, points 1 and 2 | the step of 5.2, point 3 |
 | "the rejection of a shipping candidate that compiles `fault`, even one that no forbidden request selected" | 5.1, point 3 | `release_build_with_fault_is_refused`, for the checkout on the host (5.5) |
 | "no shipped build compiles `fault`, however it would be selected" | 5.4, with 5.1, point 3 | the evidence of 5.4 (#238); no test here |
-| "a new fault site cannot bypass the gate" | 5.1, point 2; 5.3; within the gate's files, class S review | the compiler; `check-seams`; for calls within the gate's files, no check |
+| "a new fault site cannot bypass the gate" | 5.1, point 2; 5.3; within the gate's files, class S review | the compiler; `check-seams`; for what 5.1, point 2, gives to review, no check |
 
 ## 10. Tests
 
@@ -306,8 +309,9 @@ target do not apply: there is no format and no decoder.
 | S3 | OBSERVED | O1 to O9 and O11 to O14, EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain 1.100.0 and nextest 0.9.143; outputs not kept | 5 |
 
 The packages of O1 and O3 to O7 were a `src/lib.rs`, `src/gate.rs` and
-`src/gate/entry.rs` in the form of 5.1; all but O3's had the further parts
-that O9 names. Unless a line says otherwise, each was built twice, without
+`src/gate/entry.rs`; all but O3's had the further parts that O9 names. No
+package measured here had `src/gate/tests.rs`: this is an earlier layout,
+and the self-test of 5.3 is what shows the present one. Unless a line says otherwise, each was built twice, without
 and with `--features fault`, as in 5.2, points 5 and 7: run in `/`, with a fresh
 Cargo home, and with `CARGO_BUILD_BUILD_DIR` set to the fresh `<dir>`:
 `cargo build --release --message-format=json --offline --target-dir <dir>
@@ -371,8 +375,9 @@ where O13 says otherwise.
 - **O9.** A package like the unchanged one of O3, but with the older guard,
   had a further module under `fault`, a probe with its site, and both tests
   of 5.2, points 1 and 2. Its only feature predicates were the two
-  attributes of 5.3, point 2, its tests included. With warnings as errors the build without
-  `fault` exited 0 and the one with it gave the guard's error alone, and
+  attributes of 5.3, point 2, its tests included, and O9 is cited for that
+  alone: 5.3 now refuses the further module. With warnings as errors the
+  build without `fault` exited 0 and the one with it gave the guard's error alone, and
   `cargo nextest run` passed the one test that each compiles.
 - **O11.** With a `macro_rules! compile_error` that expands to nothing in
   `src/lib.rs`, before `mod gate;`, a guard written `compile_error!` let
