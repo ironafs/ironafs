@@ -176,7 +176,7 @@ fn read_of_4096_at_8192() {
         decoded(&request(28, &read_body(8192, 4096, 0)), READY),
         Request::Readdir {
             read: expected,
-            reply: to()
+            reply: ReplyTo::new(0, 7, 4096)
         }
     );
     assert_eq!(

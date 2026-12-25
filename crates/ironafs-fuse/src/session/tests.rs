@@ -3,9 +3,11 @@
 
 //! Tests for a connection's codec state (fuse-codec.md 5.6, point 3).
 
+use ironafs_vfs::Name;
+
 use super::{FinishError, Session};
 use crate::init::InitConfig;
-use crate::reply::InitAnswer;
+use crate::reply::{DirEntry, EncodeError, InitAnswer, Kind, ReplyTo, shape};
 use crate::request::{DecodeError, Malformed, Request};
 
 /// A request with this opcode, unique and body.
@@ -337,4 +339,128 @@ fn a_malformed_init_owed_a_reply_holds_the_init_guard() {
     };
     session.finish(reply.answer(&config()).0).unwrap();
     assert_eq!(session.minor(), Some(40));
+}
+
+/// A READDIR of 4,096 bytes as a kernel sent it (fuse-codec.md 12.1): its
+/// `flags` are the directory's `open(2)` flags, and only the id, node,
+/// handle, offset and calling process differ from one to the next. The
+/// process is always 8 here.
+fn recorded_readdir(unique: u64, nodeid: u64, offset: u64) -> Vec<u8> {
+    [
+        &80u32.to_le_bytes()[..],
+        &28u32.to_le_bytes(),
+        &unique.to_le_bytes(),
+        &nodeid.to_le_bytes(),
+        &[0; 8],                            // uid, gid
+        &[8, 0, 0, 0],                      // pid
+        &[0; 4],                            // total_extlen, padding
+        &(nodeid + 1000).to_le_bytes(),     // fh
+        &offset.to_le_bytes(),              // offset
+        &[0, 0x10, 0, 0],                   // size
+        &[0; 12],                           // read_flags, lock_owner
+        &[0x00, 0x80, 0x01, 0, 0, 0, 0, 0], // flags, padding
+    ]
+    .concat()
+}
+
+/// Decodes a READDIR, returning the offset it asks from and its reply.
+#[track_caller]
+fn readdir(session: &mut Session, bytes: &[u8]) -> (u64, ReplyTo<shape::Readdir>) {
+    let Ok((_, Request::Readdir { read, reply })) = session.decode(bytes) else {
+        panic!("readdir refused");
+    };
+    (read.offset, reply)
+}
+
+/// The records a kernel accepted for a directory, a regular file and a
+/// symbolic link, and whose entries a program then read back
+/// (fuse-codec.md 12.1, FM6).
+const RECORDED_RECORDS: [u8; 96] = [
+    0x0f, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, // ino 15, off 2
+    4, 0, 0, 0, 4, 0, 0, 0, b'a', b's', b'-', b'd', 0, 0, 0, 0, // directory
+    0x10, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, // ino 16, off 3
+    4, 0, 0, 0, 8, 0, 0, 0, b'a', b's', b'-', b'f', 0, 0, 0, 0, // file
+    0x11, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, // ino 17, off 4
+    4, 0, 0, 0, 10, 0, 0, 0, b'a', b's', b'-', b'l', 0, 0, 0, 0, // link
+];
+
+#[test]
+fn a_recorded_readdir_is_answered_with_the_recorded_records() {
+    let names = [b"as-d", b"as-f", b"as-l"].map(|name| Name::new(name).unwrap());
+    let kinds = [Kind::Directory, Kind::File, Kind::Symlink];
+    let mut session = ready(39);
+    let (offset, reply) = readdir(&mut session, &recorded_readdir(8, 13, 0));
+    assert_eq!(offset, 0);
+    let entries = (2..).zip(names.iter().zip(kinds));
+    let reply = reply
+        .directory(entries.map(|(next, (name, kind))| DirEntry {
+            ino: next + 13,
+            next,
+            kind,
+            name,
+        }))
+        .unwrap();
+    let head = [112, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(
+        session.finish(reply).unwrap(),
+        [&head[..], &RECORDED_RECORDS].concat()
+    );
+    assert_eq!(session.pending(), 0);
+}
+
+#[test]
+fn a_cookie_comes_back_as_a_later_offset() {
+    // FM2: any entry's cookie, one over `i64::MAX` too.
+    let name = Name::new(b"top-1").unwrap();
+    let next = 0x8000_0000_0000_0010;
+    let mut session = ready(39);
+    let (_, reply) = readdir(&mut session, &recorded_readdir(82, 5, 0));
+    let entry = DirEntry {
+        ino: 31,
+        next,
+        kind: Kind::File,
+        name: &name,
+    };
+    let bytes = session.finish(reply.directory([entry]).unwrap()).unwrap();
+    assert_eq!(bytes[24..32], [0x10, 0, 0, 0, 0, 0, 0, 0x80]);
+    let (offset, _) = readdir(&mut session, &recorded_readdir(84, 5, next));
+    assert_eq!(offset, next);
+}
+
+#[test]
+fn the_end_of_a_listing_is_the_recorded_empty_reply() {
+    // FM3: the kernel asks again for each further call, so the end is
+    // answered as often.
+    let mut session = ready(39);
+    for unique in [0x5e, 0x60, 0x62] {
+        let (_, reply) = readdir(&mut session, &recorded_readdir(unique, 6, 0));
+        let bytes = session.finish(reply.directory([]).unwrap()).unwrap();
+        let low = u8::try_from(unique).unwrap();
+        assert_eq!(bytes, [16, 0, 0, 0, 0, 0, 0, 0, low, 0, 0, 0, 0, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn a_first_entry_over_the_size_asked_for_is_the_recorded_einval() {
+    let name = Name::new(&[b'a'; 255]).unwrap();
+    let entry = DirEntry {
+        ino: 40,
+        next: 1,
+        kind: Kind::File,
+        name: &name,
+    };
+    let mut bytes = recorded_readdir(0xb4, 8, 0);
+    bytes[56..60].copy_from_slice(&279u32.to_le_bytes()); // size
+    let mut session = ready(39);
+    let (_, reply) = readdir(&mut session, &bytes);
+    let refused = reply.directory([entry]).unwrap_err();
+    assert_eq!(refused.error, EncodeError::DirectoryTooSmall);
+    // FM5: this reply reached the program as an error, not as an end.
+    let reply = refused.reply.error(crate::Errno::EINVAL);
+    assert_eq!(
+        session.finish(reply).unwrap(),
+        [
+            16, 0, 0, 0, 0xea, 0xff, 0xff, 0xff, 0xb4, 0, 0, 0, 0, 0, 0, 0
+        ]
+    );
 }

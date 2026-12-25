@@ -114,17 +114,16 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
    and the reply; decoding of the requests a read-only mount needs
    (LOOKUP, FORGET, BATCH_FORGET, GETATTR, STATX, READLINK, OPEN, OPENDIR,
    READ, READDIR, RELEASE, RELEASEDIR, FLUSH, STATFS, ACCESS, INTERRUPT,
-   DESTROY); the replies to them except READDIR's, each reachable only
+   DESTROY); the replies to them, each reachable only
    through its request's reply token; the mapping of the contract's errors
    to Linux error numbers; and the error a read-only mount answers each
    opcode of 5.4, point 12.
 2. **Not covered yet, and still this specification's** (section 13,
-   Q1): the READDIR reply's records (a READDIR is decoded, and its token
-   carries only an error), the invalidation notifications,
+   Q1): the invalidation notifications,
    GETXATTR, LISTXATTR, FSYNC, FSYNCDIR, SYNCFS and LSEEK, the requests that
    change a volume, and the reserved operations (contract 5.6, point 8).
-   Until they are written, the codec returns each of these opcodes but
-   READDIR as "known, not decoded" (5.4, point 9).
+   Until they are written, the codec returns each of these opcodes
+   as "known, not decoded" (5.4, point 9).
 3. **Not covered here:** reading and writing `/dev/fuse`, the mount and its
    options, and which contract operation each request becomes: the Linux
    layer's (issues M2a-30 and M2a-31, planned). The codec is pure: bytes in,
@@ -293,7 +292,7 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
 | BATCH_FORGET `count` | the body: `8 + 16 × count` must equal its length (6, point 4) | `EIO`, but no reply (5.6) | [OWN] |
 | INIT `max_write` replied | 1,048,576 bytes | refused when the configuration is built | [vfs-contract 5.2, point 3] |
 | READ reply data | 1,048,576 bytes | refused by the encoder | [vfs-contract 5.2, point 3] |
-| READDIR reply (no encoder yet: section 13, Q1, part 1) | whole records, padding included, in at most the request's `size` | the listing is to stop before the record; if it is the first, the encoder is to refuse (5.5, point 12) | [vfs-contract 5.5, point 3]; [OBSERVED: 12.1, FM2 and FM4] |
+| READDIR reply | whole records, padding included, in at most the request's `size` | the reply stops before the record; if it is the first, the encoder refuses (5.5, point 12) | [vfs-contract 5.5, point 3]; [OBSERVED: 12.1, FM2 and FM4] |
 | READLINK reply | 1 to 4,095 bytes, no NUL | refused by the encoder | [vfs-contract 5.2, link target] |
 
 READDIR's `offset` is the layer's own cookie, not a byte offset, so it
@@ -301,8 +300,8 @@ has no cap [OWN]. Nothing is allocated from a decoded length but one
 thing: a LOOKUP's name is copied into its `Name`, only after its 255-byte
 cap is checked. Every other part of a decoded request borrows the read
 buffer, and BATCH_FORGET's records are walked in place. A reply's buffer
-is sized by its payload, which its encoder caps first (for READ, at the
-size the request asked for).
+is sized by its payload, which its encoder caps first (for READ and
+READDIR, at the size the request asked for).
 
 ### 5.3 Versions
 
@@ -581,8 +580,8 @@ In this order; the first failure is the result.
     request that takes no reply (5.6, point 1). A token cannot be built
     from a request id, cloned or copied, and each encoder consumes it, so
     a request is answered at most once and only in its shapes; every
-    token can also answer with an error. READ's token carries the size the
-    request asked for, and its data encoder refuses more. An encoder's
+    token can also answer with an error. READ's and READDIR's tokens carry
+    the size the request asked for, and their encoders write no more. An encoder's
     refusal hands the token back, so the layer can still answer with an
     error. Encoders return a `Reply`, which the layer can neither build
     nor read; its bytes come only from the issuing session's `finish`.
@@ -590,8 +589,8 @@ In this order; the first failure is the result.
     (the compile-fail examples of `reply.rs`) [OWN: a layer that could
     write its own bytes, or reuse a request id, could skip L3, L5 and the
     allowlist].
-12. **A directory listing** has no encoder yet. This is what one is to do.
-    It is one call with the entries in order. Each entry has an inode
+12. **A directory listing** is one call with the entries in order. Each
+    entry has an inode
     number, the cookie of the position after it, its kind, and a `Name`.
     What it says of the kernel was observed on one kernel (12.1); section
     13, Q11, names the others.
@@ -781,7 +780,9 @@ Section 13, Q1, part 2, says what is missing.
    Each record's two fields are read from its own array, never with a
    default.
 5. Replies: each length is a sum of constants and one payload length
-   capped at 1 MiB, converted to u32 by `try_from`.
+   capped at 1 MiB, converted to u32 by `try_from`. A directory record's
+   end is a checked sum of the bytes before it, 24, the name's length and
+   the padding, compared with the size asked for before a byte is written.
 6. The negated error number: positive values below 4,096, negated by
    `checked_neg` (5.5, point 9).
 
@@ -801,7 +802,9 @@ Section 13, Q1, part 2, says what is missing.
    too.
 4. **Encoder refusals** (data over 1 MiB, a link target outside its cap,
    a configuration over its cap) are errors returned to the layer, which
-   answers `EIO` instead (vfs-contract 5.12, `Protocol`) [OWN].
+   answers `EIO` instead (vfs-contract 5.12, `Protocol`) [OWN]. For a
+   listing whose first entry does not fit it answers `EINVAL` (5.5,
+   point 12).
 5. No path panics; the crate inherits the workspace lints that deny
    `unwrap`, `expect`, `panic!` and indexing.
 
@@ -840,7 +843,8 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L2, point 3 (flags checked against their minor) | 5.3, point 2 | `init::tests::decode_init_refuses_flags_before_their_minor`, `decode_init_refuses_bodies_of_other_sizes`, `decode_init_other_major_reads_only_the_major`, `negotiated_flags_are_defined_at_the_negotiated_minor` |
 | L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
 | One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `requests_without_a_reply_take_no_id`, `a_notify_reply_takes_no_reply_and_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
-| vfs-contract 5.5, point 3; C46, point 4; L1, point 2: whole entries, never a false end | 5.5, point 12 | none: there is no encoder yet. A READDIR's token carries only an error |
+| vfs-contract 5.5, point 3; C46, point 4; L1, point 2: whole entries, never a false end | 5.5, point 12 | `reply::tests::directory_reply_layout`, `directory_reply_holds_whole_records_only`, `a_later_entry_never_takes_the_place_of_one_that_does_not_fit`, `a_first_entry_that_does_not_fit_is_not_an_end`, `no_entries_make_an_empty_directory_reply`; `session::tests::a_cookie_comes_back_as_a_later_offset`, `a_first_entry_over_the_size_asked_for_is_the_recorded_einval`; `tests/it/directory.rs` |
+| L1, point 2: no made-up kind | 5.5, point 12 | `session::tests::a_recorded_readdir_is_answered_with_the_recorded_records` |
 | INIT answered from its own offer, in its major's shape | 5.3, point 1 | `session::tests::init_answers_in_the_shape_its_major_allows`; `reply::tests::init_major_only_reply_for_a_newer_major`, `init_refusal_is_eproto` |
 | L2, point 4; N43; N46, point 1; O50, point 1: a request that is not decoded | 5.4, point 12 | `errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause`; `request::tests::each_opcode_not_decoded_is_answered_by_its_cause`, `an_opcode_is_decoded_or_listed_as_not_decoded` |
 | N43 for an opcode above the minor | 5.4, point 11 | `session::tests::statx_needs_7_39` |
@@ -860,6 +864,10 @@ bytes with `flags2`), a STATX with and without `FUSE_GETATTR_FH`, and
 one reply of each kind in 5.1, point 5, STATX's with and without a birth
 time.
 
+`src/session/tests.rs` also holds bytes of the run in 12.1: a
+NOTIFY_REPLY (FM12), and READDIRs with the records, the empty reply and the
+`EINVAL` that the kernel accepted for them (FM3, FM5 and FM6).
+
 ### 10.2 Round-trip properties
 
 The codec decodes requests and encodes replies, which are different
@@ -874,7 +882,10 @@ answered `EROFS` or `EOPNOTSUPP`
 (`decode_reports_framed_requests_faithfully`, which requires a least number
 of READDIRs and of opcodes that are not decoded); the
 selection for every 64-bit offer is `offer & ALLOWED`
-(`init::tests::select_is_offer_and_allowed`).
+(`init::tests::select_is_offer_and_allowed`); and a directory reply is the
+entries that fit, in order and whole, or a refusal if the first does not
+(`tests/it/directory.rs`,
+`a_directory_reply_is_the_entries_that_fit_in_order`).
 
 ### 10.3 Reject corpus
 
@@ -1020,11 +1031,11 @@ matter. Section 13, Q11, lists the kernels still to be measured.
 
 - **Q1. The rest of the codec.** Each opcode a kernel may send at the
   negotiated minor must be decoded and answered, or refused per operation,
-  before the Linux layer ships (5.4, point 10). STATX is done. On a
+  before the Linux layer ships (5.4, point 10). STATX and READDIR are done. On a
   read-only mount 5.4, point 12, refuses the rest, parts 3 to 5 for now only.
   What each remaining part needs, in the order the mount needs it:
   1. **READDIR's reply.** Observed (12.1, FM1 to FM7) and specified in 5.5,
-     point 12, so its encoder can be written. Open, and not blocking it:
+     point 12, and encoded. Open, and not blocking it:
      what a program sees when a READDIR after the first is answered with an
      error, and whether any kernel asks for less than 280 bytes (Q11).
   2. **The invalidation notifications**, for an inode and for an entry.
@@ -1064,7 +1075,7 @@ matter. Section 13, Q11, lists the kernels still to be measured.
      wait for the first writable mount (M3). Until then 5.4, point 12,
      refuses them.
 
-  Parts 1 to 5 block shipping the Linux layer (M2a-30): the contract asks
+  Parts 2 to 5 block shipping the Linux layer (M2a-30): the contract asks
   for each of them on a read-only mount too, and `EOPNOTSUPP` is not its
   answer. Part 6 does not block it.
 - **Q2. Export below 7.40.** On a kernel that does not offer
