@@ -14,8 +14,8 @@ pub const INLINE_MAX: usize = 256;
 /// The longest fixed-length opaque held inline, in either direction.
 /// Anything longer is held out of line. A decoder reserves its buffer
 /// through the ledger, or borrows it from the input in a secret-bearing
-/// message. A type that is only encoded borrows it, or owns heap storage
-/// that already holds it.
+/// message. A type that is only encoded borrows it, or takes over a heap
+/// buffer that has it.
 pub const INLINE_OPAQUE_MAX: usize = 64;
 
 /// `xdr.depth_max`: the deepest nesting of a message, counted in

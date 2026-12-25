@@ -1859,8 +1859,9 @@ are its tests.
     that was not reserved;
   - that no type contains itself, and that array elements are decoded and
     encoded by a loop (5.1, point 4);
-  - that no array element type has zero width (5.1, point 5), also in a
-    type that is only encoded, where only sizing a value refuses one;
+  - that the elements of every array take at least one unit each (5.1,
+    point 5). When a message is only encoded, nothing but the sizing of a
+    value refuses an empty element;
   - that every type, also one that is only encoded, holds a fixed-length
     opaque longer than 64 bytes out of line, in one of the ways 5.2, point
     10.2, gives for its direction;
@@ -1883,9 +1884,9 @@ are its tests.
   - that booleans, enumerations and discriminants are refused as 5.4,
     points 7 and 9, say, before an arm is decoded;
   - that sizing refuses a default arm whose discriminant selects an
-    explicit arm, and that decoding, sizing and writing follow the same
-    layout, caps, declared bounds, enumeration values and discriminants
-    (5.5, point 2);
+    explicit arm, and that the decoder, the sizing pass and the writer
+    agree on the layout, the caps, the bounds and the values an
+    enumeration or a discriminant may have (5.5, point 2);
   - that no decoder starts a separate decode (5.2, point 9.2).
 
 ## 11. Revisit if
