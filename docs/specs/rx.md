@@ -1824,11 +1824,12 @@ none was.
    administrator reads the slot through an operation of the control
    endpoint (`docs/specs/control-endpoint.md`, issue #70), which
    `afs diagnose` and an administrator's support bundle use. The reply is
-   "no report yet", or the detail and its age on the boot clock (unknown
-   if that clock cannot be read). The number ties it to its summary, and
-   the age shows that a report is old once the drops have stopped. Only
-   the last report's detail can be read; earlier ones leave their
-   summaries.
+   "no report yet", or the detail and its age on the boot clock. The age
+   is unknown, never zero, if that clock could not be read when the
+   report was taken or cannot be read now, or went backwards in between.
+   The number ties the detail to its summary, and the age shows that a
+   report is old once the drops have stopped. Only the last report's
+   detail can be read; earlier ones leave their summaries.
 
    These counts belong to the machine, not to one credential context. The
    endpoint refuses the operation to an ordinary user before it reads the
@@ -2604,7 +2605,8 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   ordinary inputs. `[OWN]`
 
   **The two projections** (`drop_summary_projection`). Project the
-  reports of these cases, each taken as report 1 (§5.11, point 5). The
+  reports of these cases (§5.11, point 5). Each is report 1, but the
+  A30.5 row is report 2, after the full table taken at 60 s. The
   projections are checked with the machine (issue #90), the catalogue
   event with its entry (issue #94), and the retrieval with the control
   endpoint (issue #70). `[OWN]`
@@ -2615,20 +2617,25 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | A30.4, the merged report | 458 | 2 | 256 | 1 | 101 | true |
   | A30.5 at 240 s, after two deferrals | 103 | 1 | 2 | 1 | 0 | false |
   | A30.7, the merged report | 203 | 3 | 1 | 1 | 0 | false |
-  | Synthetic: one row with `over_rate=u64::MAX`, an aggregate with `unmatched=1` | `u64::MAX` | `u64::MAX` | 1 | 1 | 1 | false |
+  | Synthetic, every slot: one row and an aggregate, each with slot `n` of the 32 counting `n` | 1,056 | 60 | 1 | 1 | 528 | true |
+  | Synthetic, saturation: rows with `over_rate=u64::MAX` and `over_rate=1`, an aggregate with `unmatched=u64::MAX` and `request_expired=1` | `u64::MAX` | `u64::MAX` | 2 | 2 | `u64::MAX` | false |
 
-  In every row the detail's rows and aggregate give the same totals and
-  flags, its row numbers run from 1 to `sources`, and neither projection
+  In every row the detail's counts and flags equal the report's, slot by
+  slot, its row numbers run from 1 to `sources`, and neither projection
   holds a fixture address. In A30.5 the two deferred attempts give no
-  summary and no detail. For the retrieval: before the first report an
-  administrator gets "no report yet"; after a second report, that
-  report's detail and number; after quiet intervals, the same report with
-  a greater age. An ordinary user is refused in each state. With the
-  summary refused by the rate limit, and with the sink stalled, the
-  detail is still readable, the loss is counted, and transport and
-  callback state equal the control run's. Mutations: a marker added to
+  summary, leave report 1's detail in the slot and use no report number.
+  For the retrieval: before the first report an administrator gets "no
+  report yet"; after a second report, that report's detail and number;
+  after quiet intervals, the same report with a greater age; with the
+  boot clock unreadable at either instant, and after it went backwards,
+  the detail with its age unknown. An ordinary user is refused in each
+  state. With the summary refused by the rate limit, and with the sink
+  stalled, the detail is still readable, the loss is counted, and
+  transport and callback state equal the control run's. Mutations: a marker added to
   `drops`; the aggregate left out of `drops`; a row number from zero;
-  `source` kept in the detail; a sum that wraps.
+  `source` kept in the detail; a sum that wraps; a sum that leaves out a
+  slot; `flood_sources` as 0 or 1; a number used by a deferral; an age of
+  zero after the clock went backwards.
 
 - **A31 Sequence comparison and ACK classification.** Use fresh fixtures
   per row unless an input sequence is specified. Packets fully match a

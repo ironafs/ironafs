@@ -839,19 +839,23 @@ property tests over arbitrary bytes cover it.
    meets no bucket, and a diagnostic event meets each bucket state,
    after each kind of time step.
 4. `drop_summary_fit`, added with the entry `rx.drop_summary` (5.1, point
-   11; issue #94). It has at most 8 fields. At the longest value of every
-   field (`false` for `agg_flood`), id 65,535, as a direct write, it
-   encodes whole, neither cut nor refused, in each encoder at its own
-   cap. Counted by hand from 5.8 and 5.9, and asserted exactly:
-   - syslog, with the largest header: 463 octets, within 480 (a 154-octet
-     header, 239 octets of pairs with ` direct=1`, and the 63-octet
-     message plus 7 for ` msg="` and its closing quote);
-   - journald, with a 48-byte application name: 593 bytes, within 16,384,
-     and 553 with `ironafsd`.
+   11; issue #94) and run on that entry. It has at most 8 fields, and
+   `sources` and `flood_sources` each refuse 257 (`ValueNotAllowed`).
+   With every unsigned field at the maximum its definition declares and
+   `agg_flood` `false`, as a direct write, it encodes whole, neither cut
+   nor refused, in each encoder at its own cap. The lengths, with `d` for
+   the number of decimal digits of the entry's id, are asserted exactly:
+   - syslog, with the largest header: 458 + `d` octets (a header of
+     149 + `d`, 239 of pairs with ` direct=1`, and the 63-octet message
+     plus 7 for ` msg="` and its closing quote). Any id fits: at 5 digits
+     it is 463, within 480;
+   - journald: 588 + `d` bytes with a 48-byte application name and
+     548 + `d` with `ironafsd`, within 16,384.
 
    For macOS, the public and the private text are each checked against
    `OSLOG_MAX_TEXT`, NUL included, and never as one sum, once their
-   format is specified (13, point 5). No field is private, so the private text carries no field.
+   format is specified (13, point 5). No field is private, so the private
+   text carries no field.
 
 ### 10.6 Gaps
 
