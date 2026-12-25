@@ -38,7 +38,8 @@ follows this skill. Coding standards rules 1–3 and 9 apply too.
 It rests on **the spec** in `docs/specs/`, reviewed before the code is
 written from it: layout, field types and order, caps, tolerance decisions,
 and the sources it rests on (ADRs 0001 and 0007: facts only, in IronAFS's
-own words). The code carries, in the same commit:
+own words). A change to an existing format updates the spec in the same pull
+request. The code carries, in the same commit:
 
 1. **Round-trip property tests**, where an encoder exists: decode(encode(x))
    == x for every value the encoder accepts, and encode(decode(b)) == b for

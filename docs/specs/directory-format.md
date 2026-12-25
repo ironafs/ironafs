@@ -627,7 +627,7 @@ refused.
 |---|---|---|
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2, 5.4, 6, 7; the compile-time assertions of 5.2, point 4 | the fuzz target (10.4); `decode_rejects_*` cases of 10.3 |
 | C4, point 1: `ironafs-proto` is pure, has no I/O and no `unsafe`, and is fuzzed | the decoder is a function of bytes, the own identifier and `is_volume_root` (5.4) | the pure-crate check of `cargo xtask check` (#46); the fuzz target (10.4) |
-| C6, points 1 and 3: no code before this specification is reviewed | Status line; ADR 0004, C6, point 3 | review: no decoder merges while the status is `draft` |
+| C6, points 1 and 3: no code before the text it rests on is reviewed | Status line; ADR 0004, C6, point 3 | review: no decoder merges before the sections it rests on are reviewed |
 | C6, point 4, and N31, points 1 to 3: nothing coded from an unconfirmed fact | 5.1, points 1 to 14 UNVERIFIED, point 15 not to be coded from (12.1); section 13, Q1 | review of the capture-backed revision: each constant in 5.1 cites a fixture or an allowlisted passage before code uses it |
 | L1, point 2, and L25, point 2: no empty or short listing in place of an error | 5.4, points 13 to 15; 5.6, point 4; 7, point 4 | `decode_rejects_whole_object_on_one_bad_entry` (10.3, R23) |
 | L1, point 5, and L29, point 1: raw octets, never normalised | 5.4, point 10; 5.6, point 3 | `decode_keeps_name_octets_exactly` (10.1, G6) |
