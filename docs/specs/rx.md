@@ -576,7 +576,8 @@ here changes by a pull request of class S.
 Derived values:
 
 - **R**, the identity reservation window, is `rx.call.deadline_max` +
-  `rx.peer_linger` + `rx.identity_margin` = 1980 s (ADR 0006, item 8).
+  `rx.peer_linger` + `rx.identity_margin` = 1980 s (ADR 0006, item 8),
+  on the boot clock (5.6, point 2).
 - An outgoing call holds at most `rx.call.reply_max` bytes of payload, in
   order and beyond a gap together (5.7, point 16, rule 4). What an
   incoming call holds is charged under 5.10, points 2 and 3.
@@ -931,11 +932,16 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
 2. **Retirement.** An outgoing connection retires when its user closes
    it, or when it has had no live call for the time its user set when
    opening it. On retirement its epoch and connection id pair is
-   reserved for R (5.2; 5.12, point 6), and longer while an ABORT event
-   of the connection waits untaken in its reserved slot (5.11, "The event
-   queue"); its connection id alone is not reserved, so it may be drawn
-   again at once under another epoch (ADR 0006 D2.1). A packet for a
-   retired identity matches nothing and is dropped as `unmatched`.
+   reserved for R (5.2) on the boot clock `[OWN]`: R covers the time a
+   peer may go on sending, and the peer does not sleep when this machine
+   does. The pair is free at the first stamp whose boot instant is R or
+   more past that of the retirement (5.12, point 6). A failed sample or
+   a boot clock that goes back never frees it early (ADR 0006 D2.1). It
+   stays reserved longer while an ABORT event of the connection waits
+   untaken in its reserved slot (5.11, "The event queue"); its
+   connection id alone is not reserved, so it may be drawn again at once
+   under another epoch (ADR 0006 D2.1). A packet for a retired identity
+   matches nothing and is dropped as `unmatched`.
 3. **Channels and call numbers.** Within each observed identity the
    call starts increase by one
    `[X1 "Rx Connections": OBSERVED (12.1 SA4)]`. The low
@@ -1330,16 +1336,17 @@ wire fact, since it governs only what IronAFS sends.
       and again from the read time of each datagram that counts as
       hearing;
     - **time comes first on outgoing calls** `[OWN]`. Every input to the
-      machine has a stamp (5.12, points 3 and 6). Before the machine does
-      anything else with an input, it ends every outgoing call whose
-      deadline is at or before that stamp with `DeadlineExceeded`, a
-      start that still waits for a channel and one that this input asks
-      for included, and then every one whose T has run out by then with
-      `Timeout`. So a tie is `DeadlineExceeded`, a datagram read too late
-      finds no call and is `unmatched`, and a start whose time is up
-      takes no channel, call number or serial. The return of a send
-      attempt (5.12, point 4) is not an input and ends no call; what it
-      reports is recorded before the next input.
+      machine has a stamp, or says that there is none (5.12, points 3
+      and 6). Before the machine does anything else with an input, it
+      ends every outgoing call whose deadline has come by that stamp
+      with `DeadlineExceeded`, a start that still waits for a channel
+      and one that this input asks for included, and then every one
+      whose T has run out by then with `Timeout`. So a tie is
+      `DeadlineExceeded`, a datagram read too late finds no call and is
+      `unmatched`, and a start whose time is up takes no channel, call
+      number or serial. The return of a send attempt (5.12, point 4) is
+      not an input and ends no call; what it reports is recorded before
+      the next input.
 13. **Rx never retries a call** `[OWN]`, from N45, point 4, and ADR 0006
     D1.5. A failed call reports `sent_any`: whether any request DATA
     packet of it was handed to the driver; a packet the call-end purge
@@ -2058,7 +2065,8 @@ call, so an event the queue does not hold never loses an outcome.
 2. **Receive.** The driver reads each datagram into a buffer of
    `rx.packet_max` + 1 bytes and hands the machine the bytes, the
    receiving local endpoint, the peer endpoint and a stamp (point 6)
-   taken when it was read.
+   taken when it was read. A datagram whose stamp failed is not handed
+   over: point 6 says what is.
 3. **Loop.** The `rx` thread repeats: read at most `rx.read_batch`
    datagrams that are ready, without waiting past the machine's next
    timer; hand each to the machine; run the machine's timers; perform
@@ -2066,8 +2074,9 @@ call, so an event the queue does not hold never loses an outcome.
    The inputs are datagrams, the user's actions and timer steps; the last
    two are stamped as they are handed over. The machine takes one input
    at a time, from whichever socket or user, in the order in which their
-   stamps were taken `[OWN]`. A deadline does not wait for the timer
-   step: each input's stamp ends first what it ends (5.7, point 12).
+   stamps were taken, or failed `[OWN]`. A deadline does not wait for
+   the timer step: each input's stamp ends first what it ends (5.7,
+   point 12).
 4. **Sends and the permit generation** (N7, point 5). Every send action
    names its connection, its call where the packet belongs to one, and
    that connection's permit generation when the machine built it. The
@@ -2077,34 +2086,38 @@ call, so an event the queue does not hold never loses an outcome.
    applies to the connection changes (N7, points 2 and 5; ADR 0006 D1.3:
    Firm). Immediately before each send system call, the driver compares
    the action's generation with the current one and discards the
-   datagram if they differ. When the user fences a connection, the
-   machine also drops every queued send on it. So no packet leaves on a
-   connection after the user withdrew its permission, including a
-   RESPONSE (5.9, point 3) and a retransmission. First DATA send
-   attempts reach the socket in sequence order without gaps. After the
-   permit check, count a first send when the driver presents its
-   datagram to the socket for a send attempt. On the `rx` thread, the
-   return from performing that first-DATA send action tells the machine
-   whether the socket call was attempted. On an attempt the machine
-   advances `S` to the action’s sequence plus one before processing
-   another received packet. Queued or permit-discarded actions leave `S`
-   unchanged. An attempt that returns a socket error still counts as an
-   attempt. The error remains a hint under 5.9, point 9. This gives the
-   machine a definite sent prefix even when reads and queued sends share
-   a batch `[OWN]`. **A call's queued sends end with it** `[OWN]`. The
-   machine's actions wait in its queue until the driver performs them at
-   the end of a loop (point 3), so a send built earlier in a batch could
-   otherwise leave after a later datagram of the same batch ended its
-   call. When a call ends, by any outcome or by an incoming ABORT (5.9,
-   point 6), the machine removes every queued DATA packet and PING of
-   that call, first sends and retransmissions alike, before it returns;
-   and it never builds one for a call that has ended. For an outgoing
-   call 5.7, point 16, rules 5, 7 and 8 say what else is removed and
-   what may still leave. For an incoming call (Q28) only an ABORT of
-   5.7, point 15, is built as it ends or after. So no request DATA of a
-   call leaves after the call ended with `Aborted` or `Timeout` (ADR
-   0006 D1.5: Firm), and no reply DATA after a matching incoming ABORT
-   (ADR 0006 D1.8: Firm).
+   datagram if they differ. Before it hands over a call's first packet
+   it also checks the call's deadline and its other ends on a fresh
+   sample, by the [seams specification](seams-and-scheduling.md), 5.4,
+   point 4 ("Margin before" and "Arbitration"). A call that ends there
+   is not sent: the driver cancels it in the machine, so `sent_any` is
+   false. When the user fences a connection, the machine also drops
+   every queued send on it. So no packet leaves on a connection after
+   the user withdrew its permission, including a RESPONSE (5.9, point 3)
+   and a retransmission. First DATA send attempts reach the socket in
+   sequence order without gaps. After the permit check, count a first
+   send when the driver presents its datagram to the socket for a send
+   attempt. On the `rx` thread, the return from performing that
+   first-DATA send action tells the machine whether the socket call was
+   attempted. On an attempt the machine advances `S` to the action’s
+   sequence plus one before processing another received packet. Queued
+   or permit-discarded actions leave `S` unchanged. An attempt that
+   returns a socket error still counts as an attempt. The error remains
+   a hint under 5.9, point 9. This gives the machine a definite sent
+   prefix even when reads and queued sends share a batch `[OWN]`. **A
+   call's queued sends end with it** `[OWN]`. The machine's actions wait
+   in its queue until the driver performs them at the end of a loop
+   (point 3), so a send built earlier in a batch could otherwise leave
+   after a later datagram of the same batch ended its call. When a call
+   ends, by any outcome or by an incoming ABORT (5.9, point 6), the
+   machine removes every queued DATA packet and PING of that call, first
+   sends and retransmissions alike, before it returns; and it never
+   builds one for a call that has ended. For an outgoing call 5.7, point
+   16, rules 5, 7 and 8 say what else is removed and what may still
+   leave. For an incoming call (Q28) only an ABORT of 5.7, point 15, is
+   built as it ends or after. So no request DATA of a call leaves after
+   the call ended with `Aborted` or `Timeout` (ADR 0006 D1.5: Firm), and
+   no reply DATA after a matching incoming ABORT (ADR 0006 D1.8: Firm).
 5. **The pause generation** of each socket is a 64-bit counter in the
    driver, readable by any thread with no lock, written only by the `rx`
    thread. A raise is a sequentially consistent store, made before the
@@ -2112,15 +2125,35 @@ call, so an event the queue does not hold never loses an outcome.
    value means "paused". The callback service's serve path reads it on
    every serve (its specification).
 6. **Time and randomness** reach the machine only as inputs: with each
-   input a stamp, one sample of both monotonic clocks of C37, point 1,
-   and an `Rng` for identity draws and keepalive call numbers (C3, point
-   1; coding standards rule 7). **Which clock.** A call's deadline is on
-   the clock on which its user set it. Every other time on this page is
-   on the awake clock, as the
-   [seams specification](seams-and-scheduling.md), 5.4, point 3, has it
-   for Rx's timers `[OWN]`. That page's 5.4, point 4, also says how a
-   call ends when its deadline's clock fails or goes back. The machine
+   input a stamp, or a note that there is none, and an `Rng` for
+   identity draws and keepalive call numbers (C3, point 1; coding
+   standards rule 7). The stamp and a call's deadline are the `Stamp`
+   and the `Deadline` of the [seams
+   specification](seams-and-scheduling.md), 5.3, point 1. The machine
    reports the next instant it waits for on each clock.
+   - **Which clock.** A call's deadline is on the clock on which its
+     user set it, and R is on the boot clock (5.6, point 2). Every other
+     time on this page is on the awake clock, as the seams
+     specification, 5.4, point 3, has it for Rx's timers `[OWN]`.
+   - **When a deadline has come.** When its instant is at or before the
+     stamp's on its clock, or when the stamp's doubt count for that
+     clock is above the one the deadline latched (seams specification,
+     5.3, points 2 and 4). So a failed read between two inputs ends
+     every call started before it, and a monotonic clock that went back
+     ends those whose deadline is on the boot clock.
+   - **No stamp** `[OWN]`, from C37, point 5. When `Clock::sample`
+     fails, the driver hands over an input that says so: alone, in place
+     of a datagram or a timer step, or with a user's action. The machine
+     takes every deadline as come, so every outgoing call ends as 5.7,
+     point 12 says, a start that this input asks for included. The rest
+     of a user's action acts as always, a close or a cancel too. No
+     timer runs, and a time that would count from this input, such as R,
+     counts from the next stamp. The datagram is lost, as on the
+     network. Incoming calls wait for Q28.
+   - **The cause.** So `DeadlineExceeded` also covers a clock that
+     failed or went back. The driver has the clock and reports that
+     cause, `ClockFailed`, to the caller (seams specification, 5.4,
+     points 2 and 4).
 7. **Local endpoint generation.** When the driver binds a family's socket
    again, it raises that family's local endpoint generation and tells the
    machine; every connection on the old generation stops matching
@@ -2496,6 +2529,11 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   redrawn; past R the same pair is
   accepted; a retired connection id under a new epoch inside R is
   accepted.
+  - The clock of R: the machine sleeps for R after a retirement, and the
+    pair is accepted at the first stamp after it. With the boot clock
+    set back 100 s inside R, the pair is redrawn until that clock shows
+    R past the retirement. With a close that has no stamp, R runs from
+    the next stamp.
   - Delayed packets: on the same local endpoint, a packet for a retired
     identity inside R is dropped as `unmatched`. Across a rebinding of
     the socket (5.12, point 7), a delayed packet for a connection of the
@@ -2829,6 +2867,9 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | The attempt to send DATA 1 begins before the deadline and returns after it; then a timer step | The timer step ends the call: `DeadlineExceeded`, `sent_any` true. |
   | The completing DATA, read on one socket before the deadline. Before it is handed over, a datagram is read on the other socket, and a user starts another call, both after the deadline | The completing DATA is handed over first: `Completed`. |
   | T = 60 s, the peer last heard 5 s ago; the machine sleeps for 300 s. The deadline is on the boot clock, 120 s away. Repeat with 600 s | `DeadlineExceeded` at the first timer step after waking. In the repeat that step sends nothing; the first PING comes when the awake clock shows KT since the peer was heard, and `Timeout` when it shows T. |
+  | One live call, one waiting for a channel, first DATA queued for a third. A datagram's stamp fails | All three end `DeadlineExceeded`; the third has `sent_any` false and is not sent. The datagram changes nothing. |
+  | The same, then a start and a `close` with no stamp, then a stamp and a start with a new deadline on another connection | The start ends `DeadlineExceeded`; the close acts. The last start is sent. |
+  | Two live calls, one deadline on the boot clock and one on the awake clock. The next stamp has a higher boot doubt count only. Repeat with both counts higher | The first call ends `DeadlineExceeded`, the second goes on. In the repeat both end. |
   | In one read batch: a ping, then an ABORT for the call. The next call of the connection gets a ping 100 ms later | Nothing is sent for the first. The second ping is not answered: `rx.ping_reply_interval` runs from the removed response. |
   | A cancelled call, before and after its first send attempt; then two more packets of it | No ABORT before; one after. The later packets are `unmatched` and draw nothing. |
 
@@ -2930,7 +2971,7 @@ This specification's own choices:
 | D3 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy" and "Test tools and test data" | 10, 12 |
 | D4 | DECISION | [Coding standards](../coding-standards.md), rules 1 to 3, 7, 8, 15 and 20 | 5.2, 5.4, 6, 7, 10 |
 | D5 | DECISION | [xdr.md](xdr.md): the codec the RPC layer runs over Rx's delivered bytes | 2 |
-| D6 | DECISION | [seams-and-scheduling.md](seams-and-scheduling.md), 5.4, points 3 and 4: the clocks of Rx's timers and of a call's deadline | 5.12 |
+| D6 | DECISION | [seams-and-scheduling.md](seams-and-scheduling.md), 5.3, points 1, 2 and 4: the stamp, the deadline and the doubt counts; 5.4, points 2 to 4: the clocks, and the call owner's checks | 5.7, 5.12 |
 | SA1–SA28 | OBSERVED | Stage A black-box campaign, 2026-12-08. Venue, run and record locators in 12.1. | 3, 5, 9, 10, 13 |
 | SB1–SB8 | OBSERVED | Five recorded runs of an unshipped lab prototype against released servers, 2026-12-22 and the night after. Records and limits in 12.1. | 5.6, 13 |
 | SC1–SC23 | OBSERVED | Second stage A black-box campaign, 2026-12-12. Run, windows and method in 12.1. | 5, 13 |
