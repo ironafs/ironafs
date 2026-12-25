@@ -9,16 +9,12 @@
 
 use std::path::{Path, PathBuf};
 
-use super::super::inventory::{ADR, Status, parse, problems};
+use super::super::inventory::{Status, fixtures::pending_route, parse, problems};
 use super::super::self_test::clauses::{SETTLED, empty_code, fixture, historical, record_of};
 use super::super::self_test::{Edit, add, replace};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn repository(path: &str) -> String {
-    std::fs::read_to_string(root().join(path)).unwrap()
 }
 
 fn settled(plants: &[Edit]) -> Vec<String> {
@@ -31,10 +27,10 @@ fn a_conforming_route_monitor_meets_the_settled_row() {
 }
 
 #[test]
-fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
+fn a_pending_group_set_refuses_the_same_source() {
     let files = fixture(&root(), "rtnetlink-settled", SETTLED, &[]).unwrap();
-    let adr = repository(ADR);
-    let mut inventory = parse(&repository("crates/ironafs-os/sites.json")).unwrap();
+    let pending = pending_route(&root()).unwrap();
+    let mut inventory = parse(&pending.copy).unwrap();
     let row = inventory
         .rows
         .iter_mut()
@@ -43,14 +39,10 @@ fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
     for status in row.status.values_mut() {
         *status = Status::Implemented;
     }
-    let code = empty_code("linux_rtnetlink");
-    let row = inventory
-        .rows
-        .iter_mut()
-        .find(|row| row.id == "linux-rtnetlink")
-        .unwrap();
+    let mut code = empty_code("linux_rtnetlink");
+    code.headers = row.approved_headers.take().unwrap();
     row.code = Some(record_of("linux-rtnetlink", &code, &files));
-    let found = problems(&inventory, &adr);
+    let found = problems(&inventory, &pending.adr);
     assert!(
         found.iter().any(|problem| problem.contains(
             "linux-rtnetlink: implemented on x86_64-unknown-linux-gnu, but \

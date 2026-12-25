@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use super::super::inventory::tests::{Table, complete_rows, replace_once};
-use super::super::inventory::{AdrRow, adr_row_cells, problems};
+use super::super::inventory::{AdrRow, adr_row_cells, adr_rows, fixtures, problems};
 use super::{Column, Contract};
 
 fn row_cells(id: &str) -> [String; 5] {
@@ -124,8 +124,11 @@ fn on_limits_a_clause_to_its_group() {
 #[test]
 fn pending_names_the_prerequisites_that_refuse_implementation() {
     let target = "x86_64-unknown-linux-gnu";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pending = fixtures::pending_route(&root).unwrap();
+    let rows = adr_rows(&pending.adr).unwrap();
     assert_eq!(
-        contract("linux-rtnetlink").pending(target),
+        Contract::read(&rows[0].columns).unwrap().pending(target),
         ["netlink_group_set"]
     );
     assert_eq!(

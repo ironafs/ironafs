@@ -32,13 +32,30 @@ fn the_repository_copy_matches_the_adr_table_and_its_own_rules() {
     assert_eq!(problems_of(&inventory_text()), [] as [String; 0]);
 }
 
-#[test]
-fn approved_linux_row_accepts_its_staged_headers() {
+/// Exercise both the absent mirror and the single-header fixture on row 23.
+fn route_inputs(stage_headers: bool) -> (String, String) {
+    let copy = inventory_text();
+    let (_, rest) = split_unique(&copy, r#""id": "linux-rtnetlink""#);
+    let (row, _) = rest.split_once("\n    }").unwrap();
+    let (status, _) = split_unique(row, ",\n      \"approved_headers\": ");
+    let copy = replace_once(&copy, row, status);
+    if !stage_headers {
+        return (
+            with_adr_headers(&adr_text(), "linux-rtnetlink", "`none`"),
+            copy,
+        );
+    }
     let fixture = include_str!("../../../tests/fixtures/os-inventory/rtnetlink-staged.json.in");
     let (_, member) = fixture.split_once("\n\n").unwrap();
     let id = "      \"id\": \"linux-rtnetlink\",\n";
-    let copy = replace_once(&inventory_text(), id, &format!("{id}{member}"));
+    let copy = replace_once(&copy, id, &format!("{id}{member}"));
     let adr = with_adr_headers(&adr_text(), "linux-rtnetlink", "`linux/rtnetlink.h`");
+    (adr, copy)
+}
+
+#[test]
+fn approved_linux_row_accepts_its_staged_headers() {
+    let (adr, copy) = route_inputs(true);
     let inventory = parse(&copy).unwrap();
     let rows = complete_rows(&adr, &inventory, EXPECTED).unwrap();
     let position = EXPECTED
@@ -166,26 +183,17 @@ impl Table {
 
     #[track_caller]
     pub(in crate::os) fn extended() -> Self {
-        Self::extended_inputs(false).0
+        Self::extended_inputs((adr_text(), inventory_text())).0
     }
 
     #[track_caller]
     pub(in crate::os) fn extended_with_staged_headers() -> Self {
-        Self::extended_inputs(true).0
+        Self::extended_inputs(route_inputs(true)).0
     }
 
     #[track_caller]
-    fn extended_inputs(stage_headers: bool) -> (Self, String) {
-        let (mut adr, _) = append_row(&adr_text(), EXTRA);
-        let mut text = inventory_text();
-        if stage_headers {
-            adr = with_adr_headers(&adr, "linux-rtnetlink", "`linux/rtnetlink.h`");
-            let fixture =
-                include_str!("../../../tests/fixtures/os-inventory/rtnetlink-staged.json.in");
-            let (_, member) = fixture.split_once("\n\n").unwrap();
-            let id = "      \"id\": \"linux-rtnetlink\",\n";
-            text = replace_once(&text, id, &format!("{id}{member}"));
-        }
+    fn extended_inputs((adr, text): (String, String)) -> (Self, String) {
+        let (adr, _) = append_row(&adr, EXTRA);
         let (rows, end) = text.rsplit_once(']').unwrap();
         let extra = r#"{
             "row": 9001,
@@ -1257,7 +1265,7 @@ fn extended_tables_preserve_rendered_rows_and_lookup_cells() {
         "`call(fixture_call, 1)`",
     ];
     for staged in [false, true] {
-        let (table, copy) = Table::extended_inputs(staged);
+        let (table, copy) = Table::extended_inputs(route_inputs(staged));
         let mut expected = EXPECTED.to_vec();
         expected.push(("9001", "fixture-call"));
         let rows = complete_rows(&table.adr, &table.inventory, &expected).unwrap();
@@ -1996,8 +2004,8 @@ fn both_header_lists_are_validated_independently() {
 
 #[test]
 fn none_omits_the_staged_mirror_and_keeps_an_implemented_empty_array() {
-    let mut inventory = parse(&inventory_text()).unwrap();
-    let adr = adr_text();
+    let (adr, copy) = route_inputs(false);
+    let mut inventory = parse(&copy).unwrap();
     let route = inventory
         .rows
         .iter()

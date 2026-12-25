@@ -1034,6 +1034,17 @@ pub(crate) fn staged_fdpass(root: &Path) -> Result<Pair, Error> {
     Ok(pair)
 }
 
+const STAGED_ROUTE: &str = "row 23 staged pending its group amendment";
+
+/// Reopen the group prerequisite in both copies of the approved row.
+pub(in crate::os) fn pending_route(root: &Path) -> Result<Pair, Error> {
+    live_row(root, "23", "linux-rtnetlink")?.both_edit(
+        STAGED_ROUTE,
+        "`targets(linux)`",
+        "`targets(linux)`, `pending(netlink_group_set)`",
+    )
+}
+
 fn live_cases(root: &Path) -> Result<Vec<Case>, Error> {
     let fdpass = live_row(root, "14", "linux-fdpass")?;
     let name = "row 14 implemented on withheld musl triples";
@@ -1045,19 +1056,18 @@ fn live_cases(root: &Path) -> Result<Vec<Case>, Error> {
             &format!(r#""{target}": "implemented""#),
         )?;
     }
-    let route = live_row(root, "23", "linux-rtnetlink")?;
-    let name = "row 23 staged pending its group amendment";
-    let mut staged = route.copy_edit(
-        name,
-        "\n      }\n    }",
-        "\n      },\n      \"approved_headers\": [\"linux/rtnetlink.h\"]\n    }",
-    )?;
-    staged.adr = plant(&staged.adr, "| `none` |", "| `linux/rtnetlink.h` |", name)?;
+    let staged = pending_route(root)?;
     let pending_label = "row 23 implemented with the group prerequisite open";
+    let member = ",\n      \"approved_headers\": ";
+    let (headers, _) = staged
+        .copy
+        .split_once(member)
+        .and_then(|(_, rest)| rest.split_once("\n    }"))
+        .ok_or(Error::UnexpectedOutput("route fixture headers"))?;
     let mut pending = staged.copy_edit(
         pending_label,
-        ",\n      \"approved_headers\": [\"linux/rtnetlink.h\"]",
-        &CODE.replace(HEADERS, "[\"linux/rtnetlink.h\"]"),
+        &format!("{member}{headers}"),
+        &CODE.replace(HEADERS, headers),
     )?;
     for target in LINUX {
         pending = pending.copy_edit(
@@ -1073,7 +1083,7 @@ fn live_cases(root: &Path) -> Result<Vec<Case>, Error> {
             "linux-fdpass: implemented on aarch64-unknown-linux-musl, which the ADR's row withholds under sheet14",
             "linux-fdpass: implemented on x86_64-unknown-linux-musl, which the ADR's row withholds under sheet14",
         ]),
-        Case::new(name, staged, [] as [&str; 0]),
+        Case::new(STAGED_ROUTE, staged, [] as [&str; 0]),
         Case::new(pending_label, pending, LINUX.iter().map(|target| {
             format!("linux-rtnetlink: implemented on {target}, but `pending(netlink_group_set)` leaves a prerequisite open, so it cannot be implemented until a change settles it (points 2 and 6.7)")
         })),

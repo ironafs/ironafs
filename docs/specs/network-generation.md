@@ -120,11 +120,11 @@ Not covered, and where it is:
    route change moves it `[OWN]`. Narrowing would need the route answer
    (section 2) and a list of servers; the cost is more moves on a host
    whose routes change often (C23's "Revisit if").
-3. **Nexthop objects** `[OWN]`. ADR 0005's row 23 and sheet 23 are to hold
-   the group set, by an amendment that comes with the driver (5.8, point 9);
-   this point gives the reason for its nexthop group. A route can refer to
-   a nexthop object by id `[E96 RTA_NH_ID, E100 NHA_ID: CONFIRMED]`.
-   A change to that object can redirect the route. Disabling
+3. **Nexthop objects** `[OWN]`. The proposed amendment of ADR 0005's
+   row 23 and sheet 23 includes the nexthop group (5.8, point 9).
+   A route can refer to a nexthop object by id `[E96 RTA_NH_ID,
+   E100 NHA_ID: CONFIRMED]`. A change to that object can redirect the
+   route. Disabling
    `nexthop_compat_mode` suppresses the extra notifications for the
    routes using it `[E101 nexthop_compat_mode: CONFIRMED]`. So the notify
    socket joins `RTNLGRP_NEXTHOP` too, group 32, mask bit `1 << 31` in
@@ -437,10 +437,10 @@ Status: the attempts and their deadlines are built in `ironafs-netgen`;
 the driver is not, and the two durations of point 8 are provisional. This
 subsection is the design of the monitor's driver under ADR 0005, sheet
 23, as amended on 2026-11-22 (row 23: the bounded wait, the wake
-descriptor and non-blocking sends and receives) and by an amendment that
-comes with the driver (the group set of point 9 and the wait on a wake
-alone, point 4, step 9). Where a point applies sheet 23, it quotes the
-text it applies.
+descriptor and non-blocking sends and receives). The amendment proposed
+on 2026-12-24 (#97) covers the wait on a wake alone (point 4, step 9),
+the measurements required before use (point 8) and the group set (point
+9). Those changes depend on the owner's acceptance under point 7.1.
 
 1. **The parts** `[OWN]`.
    - **Two workers,** each a thread of `ironafs-net` that owns one route
@@ -1042,9 +1042,12 @@ text it applies.
 
 8. **Deadline durations,** named constants of `ironafs-netgen`
    `[OWN]`, provisional until section 13, Q7, is measured on every
-   supported kernel, which is before the change that adds the driver is
-   merged. No driver runs the monitor before that change, and it may
-   change both values:
+   supported kernel. Under the proposed amendment, the driver may
+   land with provisional values. No shipped program may start the
+   monitor until section 13.1 records the measurements for Q5 and
+   Q7 to Q10, including the hour of churn, for every kernel that
+   program supports. For row 23, `implemented` in `sites.json` means
+   only that the calls exist and are checked.
    - `DUMP_DEADLINE`, 10 seconds, for each link and address dump: from
      the request's registration to its `NLMSG_DONE`.
    - `BARRIER_DEADLINE`, 10 seconds, from the barrier's registration to
@@ -1061,10 +1064,10 @@ text it applies.
    - Each must stay above `ROUTE_WAIT_HORIZON`, so that a worker checks
      an attempt at least once before it expires.
 
-9. **The group set and the nexthops.** The group set is the one ADR 0005
-   is to state in row 23 and in sheet 23's first obligation, by the
-   amendment that comes with the driver (#97): the eight groups of 5.1, points 1 and 3,
-   as the constant mask `0x8004_05d1`. It is final once the owner accepts
+9. **The group set and the nexthops.** The amendment proposed on
+   2026-12-24 (#97) to ADR 0005, row 23 and sheet 23's first obligation,
+   specifies the eight groups of 5.1, points 1 and 3, as the constant
+   mask `0x8004_05d1`. It is final once the owner accepts
    that amendment (ADR 0005, point 7.1). The bind with the nexthop bit
    was measured on a kernel before 5.3; section 13, Q5, says which
    kernels remain.
@@ -1494,11 +1497,9 @@ addresses and routes, and no control message at all.
 - **Q6.** Closed: every wait is finite and every request has a deadline
   (5.8, points 5 and 6).
 - **Q7. The deadline durations** (5.8, point 8): `DUMP_DEADLINE` and
-  `BARRIER_DEADLINE` are provisional. Sheet 23 wants them "settled
-  there before code"; `ironafs-netgen` holds provisional values, which no
-  driver uses yet, and the change that adds the driver is not merged
-  before the measurement settles them: on each supported kernel (Ubuntu 24.04
-  and 26.04, x86-64 and Arm64; section 13.1), in a
+  `BARRIER_DEADLINE` are provisional. Under the proposal, measure before
+  a shipped program starts the monitor (5.8, point 8). Measure on each
+  supported kernel (Ubuntu 24.04 and 26.04, x86-64 and Arm64), in a
   network namespace holding the caps' worst case (1,024 links and 4,096
   addresses, 5.5, point 3), the time from registration to `NLMSG_DONE`
   of each dump, and to the barrier's acknowledgement behind a backlog
@@ -1517,11 +1518,12 @@ addresses and routes, and no control message at all.
   route churn, logging every wait's `revents` with the receive that
   followed; a flag that no receive explained, or none ever, is
   recorded with its kernel. It does not block the code, which fails
-  closed either way (5.8, point 7). It blocks marking row 23
-  implemented: a kernel that raised such flags often would keep the
-  generation unavailable (a loss each time on the notify socket) or
-  stop the source (8 failed dumps on the request socket), and only the
-  measurement can rule that out.
+  closed either way (5.8, point 7). Under the proposed amendment the
+  hour is required before a shipped program starts the monitor (5.8,
+  point 8). Row 23 may be marked `implemented` with Q8 pending. Frequent
+  unexplained flags could keep the generation unavailable (a loss each
+  time on the notify socket) or stop the source (8 failed dumps on the
+  request socket).
 - **Q9. A send that waits inside the kernel** (5.8, point 3): whether
   `sendto` with `MSG_DONTWAIT` on a route socket can still wait inside
   the kernel, for a lock the kernel's own handler takes (ADR 0005,
@@ -1556,11 +1558,48 @@ addresses and routes, and no control message at all.
 
 ### 13.1 Measurements
 
-The tests that measure use the socket site, which is not built yet. They
-come with the driver, and so do their results and how each was obtained.
-Until then, what this page says was measured in 5.1, point 3, 5.8, point 9,
-and Q5 has its evidence outside this repository. No code here rests on it:
-it is about the site and the driver. What the code here rests on is in 12.1.
+These results come from the separate draft of the socket site and
+driver. The measuring tests belong with that implementation. The
+measurements below were made in private network namespaces. A result
+on one kernel or architecture does not settle another. No code here
+rests on them: they are about the site and the driver. What the code
+here rests on is in 12.1.
+
+- **Q5, 2026-11-24.** On `4.19.0-27-arm64` without nexthop objects,
+  binding with bit 31 set succeeded. The socket received link, address,
+  route and rule changes and the kernel acknowledged the barrier's no-op.
+  The same held on `7.1.4-200.fc44.aarch64` with nexthop objects present.
+  Neither kernel is in the supported matrix.
+- **Ubuntu 24.04 x86-64, `6.8.0-147-generic`, 2026-12-24.** The draft
+  recorded the following results.
+  - **Q5.** The bind and no-op succeeded and every kind of change
+    arrived, including addition and removal of a nexthop object
+    (`4a6c1798`, `68a4e32f`).
+  - **Q7.** At 1,024 links and 4,096 addresses, 1,000 rounds each for
+    link dumps, address dumps and barriers, first without route churn
+    (`3badc252`), then with it (`68a4e32f`). The test aimed for a backlog
+    of three quarters of the 212,992-byte receive buffer. No dump failed.
+    Of the barriers, all passed without churn and 288 failed under
+    churn, each explained by a receive overflow. The longest completed
+    round trip took 21.89 ms. The draft retained both 10-second
+    deadlines. The backlog target alone does not establish that the
+    buffer was full as Q7 specifies.
+  - **Q9.** In those runs the longest send took 252 µs without churn
+    and 8.83 ms with it. The test cannot distinguish waiting inside the
+    kernel from time off the processor. The maxima give no upper bound.
+  - **Q10.** In `3badc252` a link change carried zeros. Address, route
+    and rule changes carried the other process's sequence and port id.
+    None of seven messages was a control reply to the other process.
+    The barrier acknowledgement carried the socket's own port id.
+- **Q8.** The hour of address and route churn with overflow checks is
+  pending on **all four supported kernels**, including Ubuntu 24.04
+  x86-64. A run on `7.1.4-200.fc44.aarch64` found no unexplained flag
+  but did not verify that churn continued for the full hour.
+
+Q5, Q7, Q9 and Q10 remain to be measured on Ubuntu 24.04 Arm64 and
+Ubuntu 26.04 x86-64 and Arm64. The proposed rule in 5.8, point 8,
+requires the results here before any shipped program starts the
+monitor on its supported kernels.
 
 ## 14. Review
 

@@ -1002,8 +1002,8 @@
     {
       "row": 23,
       "id": "linux-rtnetlink",
-      "targets": "`targets(linux)`, `pending(netlink_group_set)`",
-      "foreign_item": "`decl(socket)`, `decl(bind)`, `decl(sendto, \"ssize_t(int, const void *, size_t, int, const struct sockaddr *, socklen_t)\")`, `decl(recvmsg, \"ssize_t(int, struct msghdr *, int)\")`, `decl(eventfd, \"int(unsigned int, int)\")`, `decl(poll, \"int(struct pollfd *, nfds_t, int)\")`, `arg(socket, 0, eq(AF_NETLINK))`, `arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))`, `arg(socket, 2, eq(NETLINK_ROUTE))`, `arg(sendto, 3, eq(MSG_DONTWAIT))`, `pointee(sendto, 4, type(sockaddr_nl))`, `pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))`, `arg(sendto, 5, eq(size_of(sockaddr_nl)))`, `arg(recvmsg, 2, eq(MSG_DONTWAIT))`, `arg(eventfd, 0, eq(0))`, `arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))`, `arg(poll, 1, eq(2))`, `arg(poll, 2, at_least(0))`, `pointee(poll, 0, length(2))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(bind, 1, type(sockaddr_nl))`, `pointee(bind, 1, fields(nl_family, AF_NETLINK))`, `arg(bind, 2, eq(size_of(sockaddr_nl)))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(netlink_bind_groups)`, `abi_names(MSG_TRUNC)`, `proof(netlink_receive_and_truncation)`, `proof(netlink_poll_roles)`, `proof(netlink_descriptor_adoption)`",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(socket, \"int(int, int, int)\")`, `decl(bind, \"int(int, const struct sockaddr *, socklen_t)\")`, `decl(sendto, \"ssize_t(int, const void *, size_t, int, const struct sockaddr *, socklen_t)\")`, `decl(recvmsg, \"ssize_t(int, struct msghdr *, int)\")`, `decl(eventfd, \"int(unsigned int, int)\")`, `decl(poll, \"int(struct pollfd *, nfds_t, int)\")`, `arg(socket, 0, eq(AF_NETLINK))`, `arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))`, `arg(socket, 2, eq(NETLINK_ROUTE))`, `arg(sendto, 3, eq(MSG_DONTWAIT))`, `pointee(sendto, 4, type(sockaddr_nl))`, `pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))`, `arg(sendto, 5, eq(size_of(sockaddr_nl)))`, `arg(recvmsg, 2, eq(MSG_DONTWAIT))`, `arg(eventfd, 0, eq(0))`, `arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))`, `arg(poll, 1, eq(2))`, `arg(poll, 2, at_least(0))`, `pointee(poll, 0, length(2))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(bind, 1, type(sockaddr_nl))`, `pointee(bind, 1, fields(nl_family, AF_NETLINK, nl_groups, one_of(0, 2147747281)))`, `arg(bind, 2, eq(size_of(sockaddr_nl)))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(netlink_bind_groups)`, `abi_names(MSG_TRUNC, ENOBUFS, EAGAIN, EINTR, POLLERR, POLLHUP, POLLNVAL, RTMGRP_LINK, RTMGRP_IPV4_IFADDR, RTMGRP_IPV4_ROUTE, RTMGRP_IPV4_RULE, RTMGRP_IPV6_IFADDR, RTMGRP_IPV6_ROUTE, RTNLGRP_IPV6_RULE, RTNLGRP_NEXTHOP)`, `proof(netlink_receive_and_truncation)`, `proof(netlink_poll_roles)`, `proof(netlink_descriptor_adoption)`",
       "linked_from": "`items(c_library)`",
       "declared": "`items(C, unsafe)`",
       "blocks": "`call(socket, 1)`, `call(bind, 1)`, `call(sendto, 1)`, `call(recvmsg, 1)`, `call(eventfd, 1)`, `call(poll, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)`",
@@ -1012,7 +1012,16 @@
         "aarch64-unknown-linux-gnu": "approved",
         "x86_64-unknown-linux-musl": "approved",
         "aarch64-unknown-linux-musl": "approved"
-      }
+      },
+      "approved_headers": [
+        "errno.h",
+        "poll.h",
+        "sys/eventfd.h",
+        "sys/socket.h",
+        "sys/uio.h",
+        "linux/netlink.h",
+        "linux/rtnetlink.h"
+      ]
     },
     {
       "row": 24,
