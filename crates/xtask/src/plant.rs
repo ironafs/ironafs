@@ -77,43 +77,13 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 /// or self-test without an error of its own, why its scratch directory could
 /// not be removed. A report that cannot be written is an error too.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    let mut ended = None;
-    let scratch = repository::with_scratch(CHECK, |root, scratch| {
-        ended = Some(if self_test {
-            self_test::run(scratch, output)
-        } else {
-            recorded(root)
-                .map_err(could_not_run)
-                .and_then(|plants| probe_copy(root, scratch, &plants, TIME_LIMIT, output))
-        });
-        Ok(())
-    });
-    settle(ended, scratch)
-}
-
-/// The result of a run that `ended` so, or never started, in a scratch
-/// directory whose making and removal gave `scratch`. An error of the run
-/// itself comes first.
-///
-/// # Errors
-///
-/// Returns the error of the run; if it had none, that of the removal; and if
-/// it never started, [`Error::Unverified`].
-fn settle(ended: Option<Result<(), Error>>, scratch: Result<(), Error>) -> Result<(), Error> {
-    match (ended, scratch) {
-        (Some(result), scratch) => result.and(scratch),
-        (None, Err(error)) => Err(could_not_run(error)),
-        (None, Ok(())) => Err(Error::unverified(CHECK, &["the run did not start"])),
-    }
-}
-
-/// `error` as the reason nothing was verified, unless it says already what
-/// the probe or its self-test found.
-fn could_not_run(error: Error) -> Error {
-    match error {
-        Error::Rules { .. } | Error::SelfTest { .. } | Error::Unverified { .. } => error,
-        other => Error::unverified(CHECK, &[other]),
-    }
+    repository::with_scratch_settled(CHECK, |root, scratch| {
+        if self_test {
+            return self_test::run(scratch, output);
+        }
+        let plants = recorded(root).map_err(Error::could_not_run(CHECK))?;
+        probe_copy(root, scratch, &plants, TIME_LIMIT, output)
+    })
 }
 
 /// Reads the plants recorded in the repository at `root`.
@@ -159,7 +129,7 @@ fn probe_copy(
             nextest::run(&tree, &build, &packages, tests)
         })
     };
-    report(probed().map_err(could_not_run)?, output)
+    report(probed().map_err(Error::could_not_run(CHECK))?, output)
 }
 
 /// Copies the tracked files, and the untracked ones git does not ignore,

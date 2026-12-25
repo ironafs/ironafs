@@ -12,9 +12,9 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::record::Plant;
-use super::{CHECK, RECORD, could_not_run, probe_copy};
-use crate::fixture::{Fixture, git, write_file};
-use crate::{Command, Error, refusals};
+use super::{CHECK, RECORD, probe_copy};
+use crate::fixture::{Fixture, expect_exit, git, write_file, xtask_command};
+use crate::{Error, refusals};
 
 const CRATE: &str = "guarded";
 /// Depends on [`CRATE`] and turns on its feature.
@@ -342,14 +342,8 @@ fn exit_status(root: &Path, case: &Exit) -> Result<(), Error> {
     } else {
         fs::remove_file(&record).map_err(Error::path_io("remove fixture record", &record))?;
     }
-    let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
-    let mut command = Command::new(executable);
-    command
-        .arg("plant")
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut command = xtask_command(root, &["plant"])?;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     if case.self_test {
         command.arg("--self-test");
     }
@@ -365,13 +359,7 @@ fn exit_status(root: &Path, case: &Exit) -> Result<(), Error> {
     let output = child
         .wait_with_output()
         .map_err(Error::io("run xtask plant"))?;
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    if output.status.code() != Some(case.status) || !text.contains(case.says) {
-        let found = vec![output.status.to_string(), text];
-        return Err(Error::self_test(CHECK, case.name, found));
-    }
-    Ok(())
+    expect_exit(CHECK, case.name, &output, case.status, case.says)
 }
 
 impl Case {
@@ -428,13 +416,13 @@ fn planted_repository(scratch: &Path) -> Result<PathBuf, Error> {
 /// [`Error::Unverified`] if a case could not be set up or run, or why the
 /// report could not be written.
 pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let root = planted_repository(scratch).map_err(could_not_run)?;
+    let root = planted_repository(scratch).map_err(Error::could_not_run(CHECK))?;
     let path = root.join(FILE);
     let last_written = || {
         fs::metadata(&path)
             .and_then(|data| data.modified())
             .map_err(Error::path_io("inspect fixture file", &path))
-            .map_err(could_not_run)
+            .map_err(Error::could_not_run(CHECK))
     };
     let written = last_written()?;
     let mut pass = |line: String| {
@@ -497,10 +485,10 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
 
     let outside = scratch.join("outside");
     // Git stops at a `.git` that leads nowhere, and looks no further up.
-    write_file(&outside.join(".git"), "gitdir: missing\n").map_err(could_not_run)?;
+    write_file(&outside.join(".git"), "gitdir: missing\n").map_err(Error::could_not_run(CHECK))?;
     let exits = EXITS.iter().map(|case| (root.as_path(), case));
     for (dir, case) in exits.chain(OUTSIDE.iter().map(|case| (outside.as_path(), case))) {
-        exit_status(dir, case).map_err(could_not_run)?;
+        exit_status(dir, case).map_err(Error::could_not_run(CHECK))?;
         pass(format!("{}: exit status {}", case.name, case.status))?;
     }
 
@@ -523,8 +511,9 @@ pub(super) fn holds(path: &Path, text: &str) -> Result<bool, Error> {
     match fs::read(path) {
         Ok(found) => Ok(found == text.as_bytes()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(could_not_run(Error::path_io("read fixture file", path)(
-            error,
-        ))),
+        Err(error) => {
+            let unread = Error::path_io("read fixture file", path)(error);
+            Err(Error::could_not_run(CHECK)(unread))
+        }
     }
 }

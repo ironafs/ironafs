@@ -118,3 +118,22 @@ fn refusals_are_the_violations_of_the_named_check_alone() {
         "{other:?}"
     );
 }
+
+#[test]
+fn could_not_run_keeps_what_a_check_found_and_wraps_the_rest() {
+    for (error, status) in [
+        (Error::rule("check-example", "found"), 1),
+        (Error::self_test("check-example", "a case", Vec::new()), 1),
+        (Error::unverified("check-example", &["no fixture"]), 2),
+    ] {
+        let text = error.to_string();
+        let kept = Error::could_not_run("check-other")(error);
+        assert_eq!((kept.exit_code(), kept.to_string()), (status, text));
+    }
+    let wrapped = Error::could_not_run("check-example")(Error::UnexpectedOutput("git"));
+    assert_eq!(wrapped.exit_code(), 2);
+    assert_eq!(
+        wrapped.to_string(),
+        "check-example verified nothing, for 1 reasons:\n  unexpected output from git"
+    );
+}

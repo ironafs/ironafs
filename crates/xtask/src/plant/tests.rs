@@ -6,7 +6,6 @@
 //! scripted; `plant --self-test` covers the real one.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -14,10 +13,7 @@ use super::nextest::Ended;
 #[cfg(unix)]
 use super::probe_copy;
 use super::record::Plant;
-use super::{
-    CHECK, RECORD, YEAR_2100, copy_working_files, could_not_run, probe, recorded, report,
-    self_test, settle,
-};
+use super::{CHECK, RECORD, YEAR_2100, copy_working_files, probe, recorded, report, self_test};
 use crate::files::tests::entries;
 use crate::fixture::{git, remove_dir, test_dir, write_file};
 use crate::{Error, finding_lines, refusals, repository};
@@ -220,37 +216,6 @@ fn report_that_cannot_be_written_hides_no_plant_that_was_not_caught() {
 }
 
 #[test]
-fn settle_puts_the_error_of_the_run_before_that_of_the_scratch_directory() {
-    let scratch = || Err(Error::rule("scratch", "not removed"));
-    let nothing = || Error::unverified(CHECK, &["no result"]);
-    let survived = || Error::rule(CHECK, "survived");
-
-    settle(Some(Ok(())), Ok(())).unwrap();
-    for removed in [Ok(()), scratch()] {
-        assert_unverified(settle(Some(Err(nothing())), removed), &["no result"]);
-    }
-    assert_refused(settle(Some(Err(survived())), scratch()), &["survived"]);
-    let kept = settle(Some(Ok(())), scratch()).unwrap_err();
-    assert!(
-        matches!(
-            kept,
-            Error::Rules {
-                check: "scratch",
-                ..
-            }
-        ),
-        "{kept:?}"
-    );
-
-    let unmade = Error::io("make scratch")(ErrorKind::PermissionDenied.into());
-    assert_unverified(
-        settle(None, Err(unmade)),
-        &["make scratch: permission denied"],
-    );
-    assert_unverified(settle(None, Ok(())), &["the run did not start"]);
-}
-
-#[test]
 fn probe_names_the_failed_runner_and_restores_the_file_if_it_can() {
     for writable in [true, false] {
         let tree = test_dir("plant-runner").unwrap();
@@ -327,9 +292,6 @@ fn self_test_verifies_nothing_if_it_cannot_write_its_fixture() {
     );
     assert_eq!(error.exit_code(), 2);
     remove_dir(&dir).unwrap();
-
-    let failed = could_not_run(Error::self_test(CHECK, "a case", Vec::new()));
-    assert_eq!(failed.exit_code(), 1, "a case that failed is a result");
 }
 
 #[test]
@@ -464,12 +426,12 @@ fn recorded_refuses_text_that_is_not_utf_8_but_not_a_missing_record() {
     let root = test_dir("plant-encoding").unwrap().canonicalize().unwrap();
     let missing = recorded(&root).unwrap_err();
     assert!(matches!(missing, Error::PathIo { .. }), "{missing:?}");
-    assert_eq!(could_not_run(missing).exit_code(), 2);
+    assert_eq!(Error::could_not_run(CHECK)(missing).exit_code(), 2);
 
     let record = root.join(RECORD);
     write_file(&record, "").unwrap();
     fs::write(&record, b"# don\x92t\n").unwrap();
-    let malformed = could_not_run(recorded(&root).unwrap_err());
+    let malformed = Error::could_not_run(CHECK)(recorded(&root).unwrap_err());
     assert_eq!(malformed.exit_code(), 1);
     assert_refused(
         Err(malformed),

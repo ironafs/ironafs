@@ -13,6 +13,9 @@ use crate::Error;
 use crate::fixture::{self, write_file};
 use crate::fuzz::{git_in, git_ls_files_text};
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) type Sources = BTreeMap<String, String>;
 
 pub(crate) fn git_text(dir: &Path, args: &[&str]) -> Result<String, Error> {
@@ -39,6 +42,43 @@ pub(crate) fn with_scratch<T>(
     fixture::with_fresh_dir(fixture::build_dir_of(&executable)?, check, |scratch| {
         run(&root, scratch)
     })
+}
+
+/// [`with_scratch`] for a check that tells what it found from what kept it
+/// from running. An error of `run` comes before that of the removal.
+///
+/// # Errors
+///
+/// Returns the error of `run`; that of the removal if `run` had none; or
+/// [`Error::Unverified`] if `run` never started.
+pub(crate) fn with_scratch_settled(
+    check: &'static str,
+    run: impl FnOnce(&Path, &Path) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut ended = None;
+    let scratch = with_scratch(check, |root, scratch| {
+        ended = Some(run(root, scratch));
+        Ok(())
+    });
+    settle(check, ended, scratch)
+}
+
+/// The result of a run of `check` that `ended` so, or never started, in a
+/// scratch directory whose making and removal gave `scratch`.
+///
+/// # Errors
+///
+/// As [`with_scratch_settled`].
+fn settle(
+    check: &'static str,
+    ended: Option<Result<(), Error>>,
+    scratch: Result<(), Error>,
+) -> Result<(), Error> {
+    match (ended, scratch) {
+        (Some(result), scratch) => result.and(scratch),
+        (None, Err(error)) => Err(Error::could_not_run(check)(error)),
+        (None, Ok(())) => Err(Error::unverified(check, &["the run did not start"])),
+    }
 }
 
 /// Git paths are slash separated, including on Windows. Never let a tree

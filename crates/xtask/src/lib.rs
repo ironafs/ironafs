@@ -141,6 +141,15 @@ impl Error {
         }
     }
 
+    /// Turns an error into the reason why `check` verified nothing, unless it
+    /// says already what the check or its self-test found.
+    fn could_not_run(check: &'static str) -> impl FnOnce(Self) -> Self {
+        move |error| match error {
+            Self::Rules { .. } | Self::SelfTest { .. } | Self::Unverified { .. } => error,
+            other => Self::unverified(check, &[other]),
+        }
+    }
+
     fn io(operation: &'static str) -> impl FnOnce(io::Error) -> Self {
         move |source| Self::Io { operation, source }
     }
