@@ -1594,7 +1594,8 @@ callbacks (C4, point 4).
    overload joins it. An overload of an incoming call that a peer had
    already been admitted for is the same event, and the call keeps the
    bytes it was admitted with.
-5. **Hold until confirmed.** The datagram is not discarded when the
+5. **Hold until confirmed** (which work a confirmation may drop is open:
+   vfs-contract.md, Q10). The datagram is not discarded when the
    overload is recorded. It is held, charged to `rx.in.held_bytes` and
    the total, under its event's id. It is not charged to its peer
    `[OWN]`: it was held because a cap refused it, often that peer's own,
@@ -2622,7 +2623,8 @@ From the working decisions this rests on:
 - ADR 0004, C30: "the M2 tests show a NAT or firewall that maps the
   callback port differently from the calling port, or one `rx` thread
   limits measured throughput."
-- ADR 0004, C31: "a fileserver offers rxgk-protected callbacks to
+- ADR 0004, C31 (in the words of the amendment proposed on 2026-12-24,
+  not accepted yet): "a fileserver offers rxgk-protected callbacks to
   clients (then a protected break is authoritative evidence under C24),
   the test cell shows a callback procedure this table lacks, or a capture
   shows servers granting promises for single files of read-only volumes."

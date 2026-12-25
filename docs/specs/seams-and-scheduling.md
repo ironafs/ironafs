@@ -1340,10 +1340,11 @@ encoding is the simulator's specification's.
    depend on `ironafs-client` (5.2, points 2 and 5), so that code lives in
    a crate both may use; which one is section 13, Q2's.
 
-   **Callback overload** (C31; C16, points 1 and 6). An incoming call for
-   the callback service that the endpoint has received but cannot hand
-   to `accept` (the service's accept queue is full in bytes, or the
-   source is over its rate limit) is dropped by the loop, never
+   **Callback overload** (C31; C16, points 1 and 6). This rule and that of
+   callbacks.md, 5.6, point 7, disagree: open, vfs-contract.md, Q10. An
+   incoming call for the callback service that the endpoint has received but
+   cannot hand to `accept` (the service's accept queue is full in bytes, or
+   the source is over its rate limit) is dropped by the loop, never
    acknowledged as accepted. Before the drop, in the same transition, the
    loop records the overload in a shared overload record (an
    `ironafs-sync` primitive, so no core `Lock`): a counter and the bounded
@@ -2264,7 +2265,8 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    `binding.submit`. Between them, other tasks and world events run in an
    order drawn from the seed, breaks included.
 
-2. **The fence goes to the binding.** `Fenced<T>` carries the ticket: the
+2. **The fence goes to the binding.** This step is open (vfs-contract.md,
+   Q10). `Fenced<T>` carries the ticket: the
    break counters of object, volume and server, the overload record's
    counter, and the credential and rights generations (C16, point 3).
    Nothing before submission is the fence; an earlier check is only a
@@ -2378,7 +2380,9 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    point 7).
 4. An off-path sender cannot raise callback trust: trust is earned only
    through a keepalive reply's evidence (5.4, point 1), and a callback
-   overload fences what it might have hidden (5.4, point 7).
+   overload fences what it might have hidden (5.4, point 7), save from an
+   address that matches no known server (C31), and subject to
+   vfs-contract.md, Q10.
 5. The baton, the observer, the supervisor, the crash marker and the
    fault entry points are in no shipped artefact (C4, points 3 and 7;
    5.9, point 3).
@@ -2767,14 +2771,14 @@ Mutations listed with a case are each run and must be caught.
    a regression that also fails awake deadlines; a wall jump not counted
    as an episode; trust compared on doubt counts only.
 
-9. **Callback overload.** A flood of callback calls from one known server
-   and from unknown sources, past the accept queue's cap and the rate
-   limit, with a real break among those dropped: no queue exceeds its
-   cap; no dropped call is acknowledged as accepted; the overload record
-   moves before the drop's step ends; no read reply that relies on the
-   affected servers' callbacks starts after that step without
-   revalidation. A fetch whose ticket predates the drop fails at its
-   install. For a binding in its own process, a fence-epoch advance is
+9. **Callback overload** (subject to vfs-contract.md, Q10). A flood of
+   callback calls from one known server and from unknown sources, past the
+   accept queue's cap and the rate limit, with a real break among those
+   dropped: no queue exceeds its cap; no dropped call is acknowledged as
+   accepted; the overload record moves before the drop's step ends; no read
+   reply that relies on the affected servers' callbacks starts after that
+   step without revalidation. A fetch whose ticket predates the drop fails
+   at its install. For a binding in its own process, a fence-epoch advance is
    pushed on its stream, and a reply sent before the drop and not yet
    started is discarded. A read admitted, and its ticket taken, in the
    step after the drop and before the core's scheduled fold revalidates.
@@ -2825,8 +2829,9 @@ From the working decisions this page rests on:
 - **C30:** "the M2 tests show a NAT or firewall that maps the callback
   port differently from the calling port, or one `rx` thread limits
   measured throughput."
-- **C31:** "a fileserver offers rxgk-protected callbacks to clients (then
-  a protected break is authoritative evidence under C24), the test cell
+- **C31** (in the words of the amendment proposed on 2026-12-24, not
+  accepted yet): "a fileserver offers rxgk-protected callbacks to clients
+  (then a protected break is authoritative evidence under C24), the test cell
   shows a callback procedure this table lacks, or a capture shows servers
   granting promises for single files of read-only volumes."
 - **C32:** "M2 measurements against the test cell and through NAT show

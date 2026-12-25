@@ -242,10 +242,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
    the chunk. Equal data version with other bytes, or a lower data
    version, is the reader's own observation of a different incarnation
    (point 3). So a restore that such an event could hide is never served
-   from the old bytes, and weak input never destroys or re-epochs
-   anything. A server reset therefore costs a refetch, not an epoch
-   change, unless the refetch shows a lower data version, or other bytes
-   under an equal one (5.6, point 12).
+   from the old bytes (subject to vfs-contract.md, Q10), and weak input
+   never destroys or re-epochs anything. A server reset therefore costs a
+   refetch, not an epoch change, unless the refetch shows a lower data
+   version, or other bytes under an equal one (5.6, point 12).
 6. The cost is stated in each place: a cold cache after every restart, a
    refetch of a whole volume after a move, a release, a replica switch
    the context's own VL entry shows (a failover with no new VL reply is
@@ -727,9 +727,11 @@ Not applicable: nothing is encoded or sent.
    change in a shared value of a chunk's fence tuple is a wide suspicion
    (section 4): point 6 applies. When a serve finds one, the record's
    `suspicion` field records it, with the instant, for display.
-6. **Revalidating a chunk under wide suspicion** `[OWN]`. A suspect entry
-   is revalidated by its reader under its own credentials (C24, point 2);
-   for a clean data or directory chunk under wide suspicion, whatever
+6. **Revalidating a chunk under wide suspicion** `[OWN]`. The check and
+   the update below are part of the open fence step (vfs-contract.md,
+   Q10), and so is every claim here that no old bytes are served. A suspect
+   entry is revalidated by its reader under its own credentials (C24, point
+   2); for a clean data or directory chunk under wide suspicion, whatever
    raised it (the callback service, a pause or suspend, or another
    context's ambiguity, point 4), this specification sets what that
    revalidation is:
@@ -849,9 +851,9 @@ Not applicable: nothing is encoded or sent.
     the server's suspect epoch, every chunk of that server is under wide
     suspicion, and point 6 revalidates each by refetch: an epoch changes
     only when a reader's own refetch shows a lower version or other
-    bytes (T7, T8). This keeps C24 and serves no old bytes; what it does
-    not do is invalidate a context's handles and journal records on the
-    reset alone. A restore hidden by a reset that raised every data
+    bytes (T7, T8). This keeps C24 and serves no old bytes (point 6); what
+    it does not do is invalidate a context's handles and journal records on
+    the reset alone. A restore hidden by a reset that raised every data
     version it touched is read as ordinary changes. Section 13, Q10,
     records the departure from C25, point 3's wording for the owner.
 
@@ -983,7 +985,7 @@ the user's own key (N5, point 2).
 | A forged VL entry or volume sync record that makes a new incarnation look like the old one | under the null class, not stopped: such a forger can forge the data too (vl-fs-read.md, section 8), and nothing it sends is cached (C20). Under rxkad the forger needs the user's session key. No outcome of 5.4 is better for the forger than serving its own bytes |
 | A forged or changed value that makes the same incarnation look new | costs the observing context an incarnation change (5.6, point 3): a refetch of the volume, its handles, directory snapshots and Windows identities on the volume invalidated, and its pending journal records for the volume quarantined, recovered only by explicit recovery (C25, point 5; C28, point 3). That is a denial of service to that context by whoever can forge its replies: under the null class nothing is cached (C20), and under rxkad the forger needs the user's session key. It reaches no other context except as a suspicion (5.6, point 4) and never another context's epoch, handles or journal records (C24, points 3 and 6) |
 | Using one context's observation to move another's state | 5.6, points 4 and 5: weak input only marks suspect; every epoch change is the context's own observation |
-| Forged callback resets, breaks naming a volume, or overloads, to force refetches | each wide suspicion costs at most one refetch per cached chunk, on its next use. How often suspicion can be renewed is the callback specification's: a server's suspect epoch moves at most once per `cb.advance_interval` (its 5.6, point 7), but a break naming a volume, of any type and from any source within its rate, raises that volume's break counter at once (its 5.4, point 6; 5.6, points 8 and 9, rows B1 and B2). So a forger who knows only the volume's number can keep renewing it: every read of the volume is a refetch, and a read whose fetch is hit in flight is tried at most 3 times in all, then fails with `Stale` (C16, point 2). The cache saves no bandwidth for that data while it lasts; integrity is unaffected |
+| Forged callback resets, breaks naming a volume, or overloads, to force refetches | each wide suspicion costs at most one refetch per cached chunk, on its next use. How often suspicion can be renewed is the callback specification's: a suspect epoch moves at most once per `cb.advance_interval`, for all known servers of a cell together if one packet a second names one of them (its 5.6, point 7; section 8), but a break naming a volume, of any type and from any source within its rate, raises that volume's break counter at once (its 5.4, point 6; 5.6, points 8 and 9, rows B1 and B2). So a forger who knows only the volume's number can keep renewing it: every read of the volume is a refetch, and a read whose fetch is hit in flight is tried at most 3 times in all, then fails with `Stale` (C16, point 2). The cache saves no bandwidth for that data while it lasts; integrity is unaffected |
 | A forged abort to retire a volume's handles or journal records | 5.6, point 7; ADR 0006, decision 1, point 5 |
 | Filling the record table | each context's floor is outside the shared cap and evicted only by its own activity; a context at the shared cap evicts its own unpinned records first, and reclaims only unpinned shared-part records of a context idle for `inc.records.idle_reclaim_after`, never a pinned or floor record (5.2, point 3). Another context needs only to keep its own records active (used within `inc.records.idle_reclaim_after`), not pinned, to hold the shared part full; the fairness bound is the floor: a victim with a floor keeps 32 records, and reaches "unrecorded" only when all its records are pinned. A context without a floor, past `inc.records.floors_max` contexts, can be starved entirely: the residual of 5.2, point 5 |
 | A restore made while the client was down, with equal data versions | no clean chunk survives a restart (5.8) |

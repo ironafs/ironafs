@@ -5,7 +5,7 @@
 
 Part of #66, class S. The change repairs [callbacks.md](../specs/callbacks.md) and proposes an amendment of ADR 0004, C31 (Working): rows 1, 2 and 4 of its table, its "Why" and its "Revisit if". It is text only; no crate implements the callback service yet.
 
-`claude-code:claude-opus-5-6` wrote the change and this record. **Draft:** the first design was read seven times and failed six times. It was then cut down ("Redesign" below), and a new count of rounds starts. The redesigned text has had no review. The tables of rounds 1 to 4 are history: many of the fixes they name are gone. The maintainer permitted the third fix round on 2026-12-24, in these words: "All fix rounds so far on the client branches are approved, plus one more each for ADR 0013, callbacks, outgoing Rx, operations and the fault gate." The maintainer permitted the fourth on the same day: "Callbacks, FUSE codec, fault gate and outgoing Rx: one more round each, plus one more if small".
+`claude-code:claude-opus-5-6` wrote the change and this record. **Draft:** the first design was read seven times and failed six times. It was then cut down ("Redesign" below), and a new count of rounds starts. The redesigned text was read once and failed; the fixes have had no review. The tables of rounds 1 to 4 are history: many of the fixes they name are gone. The maintainer permitted the third fix round on 2026-12-24, in these words: "All fix rounds so far on the client branches are approved, plus one more each for ADR 0013, callbacks, outgoing Rx, operations and the fault gate." The maintainer permitted the fourth on the same day: "Callbacks, FUSE codec, fault gate and outgoing Rx: one more round each, plus one more if small".
 
 ## The gap
 
@@ -111,17 +111,30 @@ So the change is cut, not fixed again. It keeps one decision: what a break that 
 
 **Back to the text of `main`:** all of vfs-contract.md but one paragraph of 5.9 and Q10; all of seams-and-scheduling.md but the quoted trigger of C31; in callbacks.md, the lock text of 5.6, point 2, the mark and its count (5.6, point 3; section 6), and their tests.
 
-**This opens two older faults again,** both found in round 4: a break of another file can come between the check and the claim, and the seams specification has a second overload rule. Both are listed in Q10.
+**This opens older faults again.** Q10 covers each: between the check and the claim, a break of another file, an epoch's advance, a change of credential or rights, the end of a handle, an eviction or a retirement can come; the seams specification has a second overload rule, and a second description of submission with other ticket values, another lock order and the wrong instant for a binding in its own process.
 
-**What the volume rule needs** is stated as one property without a mechanism (callbacks.md, 5.6, point 3): from the time a call records its tuple until its reply can no longer be delivered, and while an entry it installed is cached, the context's volume record shows whether the volume is read-only or backup. Without it the rule would again depend on a held promise.
+**What the volume rule needs** is stated as one property without a mechanism (callbacks.md, 5.6, point 3): from the time a call records its tuple until its reply can no longer be delivered, and while an entry it installed is cached, the context's volume record shows what that context itself observed of the volume's kind. Without it the rule would again depend on a held promise.
 
-Until Q10 is settled the pages do not claim that no old data is delivered after a break. It blocks the service's registration and every delivery of cached data that relies on a break.
+Until Q10 is settled the pages do not claim that no old data is delivered after a break. It blocks everything that depends on the step.
+
+## Round 1 of the redesign
+
+`gemini:gemini-4-neon-high`, Antigravity CLI, read-only, read `b4156b0b`: FAIL, one blocker, four majors, one minor. Each was checked at the lines it cites; all hold.
+
+| # | Severity | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | blocker | Pending advances were flags on the keys of the moment, so a key made before the tick was skipped and its break dropped | fixed: a pending scope, resolved at the tick (callbacks.md, 5.6, point 7). An event's source is matched again there: a server can become known while its event waits. C6 has the cases |
+| 2 | major | A volume's kind came from the entry that routed the call, which may be another context's | fixed: only the context's own observation counts. A kind it has not observed is treated as read-only for breaks; without that, a break would be missed. How long a forged kind lasts is a line of Q10 |
+| 3 | major | C8 contradicted the scope of cells, and the texts spoke of a flood where one packet a second is enough | fixed, in the texts for the maintainer too |
+| 4 | major | Q10 left out reopened faults, and blocked too little | fixed: one line for every value and writer; wider Blocks; pointers from the other pages |
+| 5 | major | Several sentences still claimed that nothing old is served | fixed by reference to Q10 |
+| 6 | minor | The quoted trigger was not marked as proposed | fixed in all three pages |
 
 ## Choices the text makes
 
 - **The promise rule is per context.** The old rule widened a break in every context if any context held a promise. What this gives up: a context that was shown a read-only volume as read/write is no longer helped by another context's promise (callbacks.md, section 8).
 - **A forged break costs reads.** It needs only a volume's number, from any address, to make reads of a volume repeat or fail. The budget for unmatched addresses is unchanged, but one unit reached one file before and reaches a whole volume now. By arithmetic, not measurement: at a round trip of 50 ms one source can hold about 50 volumes, and all sources about 200, if each call names many volumes and the client knows one cell.
-- **A flood in one server's name reaches its cells.** All known servers of those cells are suspected, at most once per `cb.advance_interval`; before, only that server was.
+- **Forged traffic in one server's name reaches its cells.** One packet a second is enough (section 8 of callbacks.md); before, only that server was suspected. A narrower scope for malformed and extended breaks was considered: it would lose a genuine one whose volume was read from another replica.
 - **What the budget still discards.** A break from an unmatched address over its budget, or in an overload, is lost, a genuine one too (rows B4 and O2); a reset from one moves nothing (row R2). These rules are older than this change.
 
 ## Decisions touched

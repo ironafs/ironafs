@@ -148,13 +148,13 @@ The invariants this page must keep, word for word:
 5. **Deadlines are on the boot clock,** counted from arrival. A suspend
    that crosses a deadline completes the request at resume (pending the
    amendments of section 13, Q1).
-6. **The fence check ends in the claim.** For a binding in the daemon's
-   process, submission registers a sequence number, takes the object locks
-   of every node the reply depends on in one order, compares the reply's
-   ticket with the core's counters and gates, claims the request's entry,
-   releases the locks, then writes to the kernel. A break recorded after
-   the claim finds the reply delivered; the notifier drains every
-   registered submission before it purges.
+6. **The fence check ends in the claim** (open: section 13, Q10). For a
+   binding in the daemon's process, submission registers a sequence number,
+   takes the object locks of every node the reply depends on in one order,
+   compares the reply's ticket with the core's counters and gates, claims
+   the request's entry, releases the locks, then writes to the kernel. A
+   break recorded after the claim finds the reply delivered; the notifier
+   drains every registered submission before it purges.
 7. **Invalidations are coalesced per node and acknowledged by revision**
    after the operating system's purge. A purge that fails is reported, never
    acknowledged.
@@ -1570,12 +1570,10 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   its request, installing it, publishing a change and tearing a binding
   down need one design, together with the volume rule of the callback
   specification (its 5.4, point 6). These must never happen:
-  - a claim succeeds although a suspend, a change of the grant's network
-    generation, or a failed advance of a suspect epoch came after the
-    check it rests on;
-  - a server key's record retires between a check and its claim;
-  - a break that names another file of the volume is recorded between a
-    check and its claim, and the reply is still delivered;
+  - a value that a ticket compares, or must (the grant's network
+    generation), changes during the check or between it and the claim, and
+    the claim succeeds, whoever changes it; retirement and eviction are
+    changes;
   - a refetch with an unchanged data version installs bytes from before a
     break as if they were read after it, or waits for a lock that its own
     step holds;
@@ -1590,14 +1588,24 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   - replies whose end a front end never reports use memory without a
     bound, or a missing or repeated report changes what the client knows
     of another reply;
+  - a forged VL entry that shows a volume as read-only widens breaks in
+    its context without an end;
   - an overload is handled by two rules that disagree: the seams
     specification, 5.4, point 7, drops at once and keeps its own counter,
     while the Rx specification, 5.10, points 4 to 6, and the callback
-    specification, 5.6, point 7, hold the work until the epoch has moved.
+    specification, 5.6, point 7, hold the work until the epoch has moved;
+  - submission is described in two ways that disagree: the seams
+    specification, 5.8, point 2, and its test 9 name other ticket values,
+    release the lock before the claim, and for a binding in its own
+    process count a break from its record, not from the applied advance
+    (C16, point 6).
 
   Until then the promise that no old data is delivered after a break is
-  not made. Blocks: the callback service's registration with Rx, and
-  every delivery of cached data that relies on a break to end it.
+  not made. Blocks: everything that depends on the step, for
+  cached and uncached replies: submission (5.9), teardown (5.8, point 9),
+  revalidation by refetch, the confirmation of overloads and so the
+  callback service's registration with Rx, and the order of replies and
+  advances out of process.
 
 ## 14. Review
 

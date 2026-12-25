@@ -1197,9 +1197,10 @@ The full record, with every finding and its disposition, is
     C32's T.
   - Price. Anyone who knows or guesses a volume's number can make reads of
     it repeat or fail, from any address, within the rate limits
-    (callbacks.md, section 8 and Q10). A flood in the name of one known
-    server makes the client revalidate the data of all known servers in
-    its cells, at most once per `cb.advance_interval`.
+    (callbacks.md, section 8 and Q10). One forged packet a second in a
+    known server's name keeps all known servers of its cells revalidating
+    for as long as it goes on, and a read whose every try is in flight at
+    a tick fails.
   - Not decided here. Whether a break that is recorded also stops every
     reply is the fence step, open in
     [vfs-contract.md](../specs/vfs-contract.md), Q10.
@@ -1213,9 +1214,9 @@ The full record, with every finding and its disposition, is
     - Rewritten: callbacks.md, its quotations, sections 3 and 4, 5.1.2,
       5.1.3, 5.2, 5.4, 5.6, 8, 9, 11 and 12, the tests C5, C6, C15,
       C17 and C19, and Q10; volume-incarnation.md, section 8's row on forged
-      breaks; rx.md, its quotations, 5.10, point 5, and section 9; the
-      quoted trigger in seams-and-scheduling.md; vfs-contract.md, 5.9's
-      first paragraph and Q10.
+      breaks and three pointers to Q10; rx.md, its quotations, 5.10, point 5, and section 9; the
+      quoted trigger in seams-and-scheduling.md and its pointers to Q10;
+      vfs-contract.md, section 1, 5.9's first paragraph and Q10.
     - Disagrees and is left: seams-and-scheduling.md, 5.4, point 7, has an
       overload rule of its own (vfs-contract.md, Q10).
     - Agree, unchanged: C31, points 1 to 4; C34, point 6; C16, C17, C23,
