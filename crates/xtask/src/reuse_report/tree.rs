@@ -19,7 +19,7 @@ pub(super) fn checked(path: &str) -> Result<&str, Error> {
     repository::checked(CHECK, path)
 }
 
-pub(super) fn resolve(root: &Path, revision: &str) -> Result<String, Error> {
+pub(crate) fn resolve(root: &Path, revision: &str) -> Result<String, Error> {
     let output = git_text(
         root,
         &[

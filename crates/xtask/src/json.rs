@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A small JSON reader for the output of `cargo metadata`.
+//! A small JSON reader for the output of `cargo metadata` and nextest's
+//! test list.
 
 use std::fmt;
 
 #[cfg(test)]
 mod tests;
 
-/// Deepest nesting of arrays and objects accepted.
-const MAX_DEPTH: usize = 64;
+/// Deepest nesting accepted: of arrays and objects here, of elements in a
+/// `JUnit` report.
+pub(crate) const MAX_DEPTH: usize = 64;
 
 /// A parsed JSON value. Numbers keep their text: no caller needs arithmetic.
 #[derive(Debug, PartialEq, Eq)]
@@ -22,11 +24,12 @@ pub(crate) enum Value {
     Object(Vec<(String, Value)>),
 }
 
-/// Where and why the input is not JSON.
+/// Where and why an input is not what its reader accepts: JSON here, a
+/// `JUnit` report in `junit`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ParseError {
-    offset: usize,
-    reason: &'static str,
+    pub(crate) offset: usize,
+    pub(crate) reason: &'static str,
 }
 
 impl fmt::Display for ParseError {

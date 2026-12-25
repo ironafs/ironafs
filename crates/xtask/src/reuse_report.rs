@@ -68,6 +68,7 @@ use items::{Entry, Site};
 pub(crate) use require::heading as atx_heading;
 use score::{CAP, FLOOR, Index, STRONG};
 use tree::report;
+pub(crate) use tree::resolve;
 
 #[cfg(test)]
 mod tests;

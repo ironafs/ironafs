@@ -15,7 +15,9 @@ mod fuzz;
 mod fuzz_deny;
 mod grants;
 mod hooks;
+mod inventory;
 mod json;
+mod junit;
 mod length;
 mod metadata;
 mod os;
@@ -74,6 +76,11 @@ enum Error {
     Rules {
         check: &'static str,
         violations: Vec<String>,
+    },
+    /// A check could not run, so it verified nothing (exit status 2).
+    CouldNotRun {
+        check: &'static str,
+        reason: String,
     },
     /// A self-test case did not end as planted.
     SelfTest {
@@ -144,7 +151,7 @@ impl Error {
 
     fn exit_code(&self) -> i32 {
         match self {
-            Self::Usage(_) => 2,
+            Self::Usage(_) | Self::CouldNotRun { .. } => 2,
             Self::Failed { status, .. } => {
                 #[cfg(unix)]
                 {
@@ -192,6 +199,10 @@ impl fmt::Display for Error {
                     .iter()
                     .try_for_each(|violation| write!(formatter, "\n  {violation}"))
             }
+            Self::CouldNotRun { check, reason } => write!(
+                formatter,
+                "{check} could not run, so it verified nothing: {reason}"
+            ),
             Self::SelfTest { check, case, found } => {
                 write!(
                     formatter,
@@ -235,6 +246,7 @@ fn run_task(
         } => abi::run(self_test, target.as_deref(), mode, output),
         args::Task::CheckSeams { self_test } => seams::run(self_test, output),
         args::Task::CheckWipe { self_test } => wipe::run(self_test, output),
+        args::Task::Inventory(mode) => inventory::run(&mode, output),
         args::Task::InstallHook { force } => hooks::install(force, output),
         args::Task::UninstallHook => hooks::uninstall(),
         args::Task::Trailers(mode) => trailers::run(mode, output),

@@ -21,6 +21,10 @@ retries = 0
 slow-timeout = { period = "30s", terminate-after = 2 }
 fail-fast = false
 
+# cargo xtask inventory reads this report to see which tests ran and passed.
+[profile.ci.junit]
+path = "junit.xml"
+
 # linux-udp6's kernel tests bind ports the system chooses and then bind the
 # other family to the same port; run beside each other, one test's chosen
 # port can be taken by another's before its second bind. They run one at a
