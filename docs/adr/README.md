@@ -22,7 +22,7 @@ decides anything that is hard to change later.
 | [0010](0010-linux-role-id-and-capability-validators.md) | Fuzz the Linux role ID and capability read-back validators | accepted 2026-12-14 by the owner (#403) |
 | [0011](0011-linux-abi-headers-before-implementation.md) | Mirror approved Linux ABI headers before implementation | accepted 2026-12-14 by the owner (#401); partly supersedes [0005](0005-ironafs-os.md), points 2 and 6.7 |
 | [0012](0012-authority-on-a-path-under-afs.md) | Whose authority a path under `/afs` uses | accepted 2026-12-24 (#80); partly supersedes [0004](0004-architecture.md) |
-| [0013](0013-opens-without-a-login.md) | Opening files and directories without a login | proposed 2026-12-24 (#80); if accepted, partly supersedes [0004](0004-architecture.md) and [0012](0012-authority-on-a-path-under-afs.md), and amends four working points of 0004 (point 5 of C9, C20, point 5 of C25, point 6 of O41) |
+| [0013](0013-opens-without-a-login.md) | Opening files and directories without a login | proposed 2026-12-24 (#80); if accepted, partly supersedes [0004](0004-architecture.md) and [0012](0012-authority-on-a-path-under-afs.md), and amends six working points of 0004 (point 5 of C9, points 1 and 2 of C14, point 1 of C20, point 5 of C25, point 6 of O41) |
 
 ## How an ADR is made
 
