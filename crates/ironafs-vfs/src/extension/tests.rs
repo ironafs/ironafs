@@ -4,6 +4,7 @@
 //! Tests for the bounds of an extension list and for finding the
 //! extensions a receiver does not know.
 
+use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -112,12 +113,18 @@ fn list_reports_the_count_then_the_sizes_then_the_tag() {
         list.push(0, false, &[0; 1025]),
         Err(ExtensionError::TooMany)
     );
+    assert_eq!(list.push(2, false, &[]), Err(ExtensionError::TooMany));
     let mut list = full();
     assert_eq!(
         list.push(0, false, &[0; 1025]),
         Err(ExtensionError::ItemTooLarge)
     );
+    assert_eq!(
+        list.push(2, false, &[0; 1025]),
+        Err(ExtensionError::ItemTooLarge)
+    );
     assert_eq!(list.push(0, false, &[0]), Err(ExtensionError::TooLarge));
+    assert_eq!(list.push(2, false, &[0]), Err(ExtensionError::TooLarge));
     assert_eq!(list.push(0, false, &[]), Err(ExtensionError::ZeroTag));
     // Tag 2 is both held and below the last.
     assert_eq!(list.push(2, false, &[]), Err(ExtensionError::Duplicate));
@@ -130,6 +137,7 @@ fn first_unknown_critical_finds_the_first_one_not_known() {
         list.push(tag, true, &[]).unwrap();
     }
     assert_eq!(list.first_unknown_critical(&[1, 2]), Some(3));
+    assert_eq!(list.first_unknown_critical(&[2, 1]), Some(3));
 }
 
 #[test]
@@ -145,4 +153,43 @@ fn ignored_tags_names_unknown_plain_extensions_and_no_critical_one() {
     let mut list = plain([5, 6, 7]);
     list.push(8, true, &[]).unwrap();
     assert_eq!(list.ignored_tags(&[6]).collect::<Vec<_>>(), vec![5, 7]);
+    assert_eq!(list.ignored_tags(&[7, 6]).collect::<Vec<_>>(), vec![5]);
+
+    let mut list = Extensions::new();
+    list.push(4, true, &[]).unwrap();
+    for tag in [5, 6, 7] {
+        list.push(tag, false, &[]).unwrap();
+    }
+    assert_eq!(list.ignored_tags(&[6]).collect::<Vec<_>>(), vec![5, 7]);
+    assert_eq!(list.ignored_tags(&[4, 6]).collect::<Vec<_>>(), vec![5, 7]);
+}
+
+#[test]
+fn extension_error_messages_are_lowercase_distinct_and_name_each_refusal() {
+    let all = [
+        ExtensionError::TooMany,
+        ExtensionError::ItemTooLarge,
+        ExtensionError::TooLarge,
+        ExtensionError::ZeroTag,
+        ExtensionError::Duplicate,
+        ExtensionError::DescendingTag,
+    ];
+    for (index, error) in all.iter().copied().enumerate() {
+        let expected = match error {
+            ExtensionError::TooMany => "too many extensions",
+            ExtensionError::ItemTooLarge => "an extension's payload is too large",
+            ExtensionError::TooLarge => "the extensions' payload is too large",
+            ExtensionError::ZeroTag => "an extension's tag is zero",
+            ExtensionError::Duplicate => "an extension's tag appears twice",
+            ExtensionError::DescendingTag => "an extension's tag is out of order",
+        };
+        let message = error.to_string();
+        assert_eq!(message, expected, "{error:?}");
+        assert!(!message.is_empty(), "{error:?}");
+        assert_eq!(message, message.to_lowercase(), "{error:?}");
+        assert!(!message.ends_with('.'), "{error:?}");
+        for other in all.iter().copied().skip(index + 1) {
+            assert_ne!(message, other.to_string(), "{error:?} {other:?}");
+        }
+    }
 }

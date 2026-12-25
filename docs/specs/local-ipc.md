@@ -1755,9 +1755,10 @@ cap in force:
   an `Extensions` list of `ironafs-vfs` encodes, decodes and converts
   back to an equal list: empty; 16 empty extensions; four full values;
   and 15 values of 257 bytes with one of 241, the longest encoding
-  (4,336 bytes). The extension vectors of 10.1 give the results stated
-  there. A list that breaks a rule of 5.2, point 5, fails the connection
-  before an `Extensions` is built, and the encoder refuses it.
+  (4,336 bytes and its count word). The extension vectors of 10.1 give
+  the results stated there. A list that breaks a rule of 5.2, point 5,
+  fails the connection before an `Extensions` is built, and the encoder
+  refuses it.
 - `hello_reply_checks`: a client against a stand-in daemon that answers
   `ACCEPTED` with each bad reply of 10.3; every one fails the handshake
   and no request is sent. A 1.1 client against a stand-in that claims
