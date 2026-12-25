@@ -63,6 +63,9 @@ pub(super) enum Task {
     Fuzz {
         self_test: bool,
     },
+    Plant {
+        self_test: bool,
+    },
     InstallHook {
         force: bool,
     },
@@ -136,7 +139,7 @@ impl fmt::Display for UsageError {
         }?;
         write!(
             formatter,
-            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | lint-workflows <actionlint> <shellcheck> [--self-test] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-length [--self-test] | check-pure [--self-test] | check-retries [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | reuse-report <base>..<head> | reuse-report --worktree [<base>] | reuse-report --require <base> <head> | reuse-report --self-test | hooks install [--force] | hooks uninstall | pre-push | trailers pr | trailers commit <file> | trailers main [file] | cell pin | cell smoke"
+            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | lint-workflows <actionlint> <shellcheck> [--self-test] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-length [--self-test] | check-pure [--self-test] | check-retries [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | plant [--self-test] | reuse-report <base>..<head> | reuse-report --worktree [<base>] | reuse-report --require <base> <head> | reuse-report --self-test | hooks install [--force] | hooks uninstall | pre-push | trailers pr | trailers commit <file> | trailers main [file] | cell pin | cell smoke"
         )
     }
 }
@@ -201,6 +204,9 @@ pub(super) fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Tas
             self_test: parse_self_test(&mut arguments)?,
         },
         Some("fuzz") => Task::Fuzz {
+            self_test: parse_self_test(&mut arguments)?,
+        },
+        Some("plant") => Task::Plant {
             self_test: parse_self_test(&mut arguments)?,
         },
         Some("hooks") => parse_hooks(&mut arguments)?,
