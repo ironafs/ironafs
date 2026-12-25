@@ -27,11 +27,12 @@ pub(crate) enum Decision {
 
 /// What a worker hands to `spawn`, once: the side of its wake that others
 /// signal, or why it has none.
-type Handoff<S> = Result<WakeSignal<<S as Site>::Wake>, RouteError>;
+pub(crate) type Handoff<S> = Result<WakeSignal<<S as Site>::Wake>, RouteError>;
 
 /// Workers that have started and wait for the decision. Until "start" it,
 /// and no handle, owns their threads: dropped before that, it decides
-/// "abort", which every worker reaches, and only then joins them.
+/// "abort", which every worker reaches, only then joins them, and stops the
+/// source.
 pub(crate) struct Startup<S: Site> {
     shared: Arc<Shared<S>>,
     decision: Arc<OnceLock<Decision>>,
@@ -52,12 +53,7 @@ impl<S: Site> Startup<S> {
             decision: Arc::new(OnceLock::new()),
             workers: Pair::default(),
         };
-        let begun = startup.workers();
-        if let Err(error) = begun {
-            drop(startup);
-            shared.stop(None);
-            return Err(error);
-        }
+        startup.workers()?;
         Ok(startup)
     }
 
@@ -112,9 +108,18 @@ impl<S: Site> Startup<S> {
 
 impl<S: Site> Drop for Startup<S> {
     fn drop(&mut self) {
-        // Refused, and nothing is left to join, after "start".
-        let _ = self.decision.set(Decision::Abort);
+        // Refused after "start": the threads and the source are then the
+        // running monitor's.
+        if self.decision.set(Decision::Abort).is_err() {
+            return;
+        }
         join(&mut self.workers);
+        // A worker that took its first step has stopped it already.
+        if thread::panicking() {
+            self.shared.halt();
+        } else {
+            self.shared.stop(None);
+        }
     }
 }
 
@@ -125,8 +130,17 @@ fn join(workers: &mut Pair<Option<JoinHandle<()>>>) {
     }
 }
 
+/// Joins the workers when dropped.
+struct Join<'a>(&'a mut Pair<Option<JoinHandle<()>>>);
+
+impl Drop for Join<'_> {
+    fn drop(&mut self) {
+        join(self.0);
+    }
+}
+
 /// A worker's thread, from its wake to its end.
-fn enter<S: Site>(
+pub(crate) fn enter<S: Site>(
     side: Side,
     shared: Arc<Shared<S>>,
     handoff: &SyncSender<Handoff<S>>,
@@ -187,7 +201,8 @@ impl<S: Site> Drop for Running<S> {
             self.shared.ask_to_stop();
             return;
         }
+        // Even if a hook unwinds while told of the stop.
+        let _join = Join(&mut self.workers);
         self.shared.stop(None);
-        join(&mut self.workers);
     }
 }

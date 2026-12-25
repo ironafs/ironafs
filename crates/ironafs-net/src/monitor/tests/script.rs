@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
-use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use ironafs_netgen::Side;
 use ironafs_os::{Ready, Receipt, RouteError, Sent, Waited};
 
 use crate::monitor::site::{Body, Site};
-use crate::monitor::state::{Pair, is_any_held_here};
+use crate::monitor::state::{Pair, is_number_held_here};
 use crate::monitor::worker::ROUTE_WAIT_HORIZON;
 
 /// `NLMSG_NOOP`, `NLMSG_ERROR`, `NLMSG_DONE`, `RTM_NEWROUTE`,
@@ -132,10 +132,29 @@ pub(super) enum ThreadFault {
 
 /// The scripted site. Clones share one script.
 #[derive(Clone, Default)]
-pub(super) struct Scripted(Arc<(Mutex<Script>, Condvar)>);
+pub(super) struct Scripted {
+    shared: Arc<(Mutex<Script>, Condvar)>,
+    state: StateNumber,
+}
+
+/// The number of the state this site serves, once it is made: only that
+/// state's lock is refused during a call.
+#[derive(Clone, Default)]
+struct StateNumber(Arc<OnceLock<u64>>);
+
+impl StateNumber {
+    fn is_held_here(&self) -> bool {
+        self.0.get().copied().is_some_and(is_number_held_here)
+    }
+}
+
+/// How long a test waits for a thread to end: long past what any host
+/// needs, so only a thread that never ends reaches it.
+const THREAD_END: Duration = Duration::from_secs(30);
 
 /// A scripted socket.
 pub(super) struct Socket {
+    state: StateNumber,
     side: Side,
     number: u32,
     closed: Arc<Mutex<Pair<u32>>>,
@@ -145,7 +164,7 @@ impl Drop for Socket {
     fn drop(&mut self) {
         // Not while unwinding, where a second panic would abort.
         assert!(
-            thread::panicking() || !is_any_held_here(),
+            thread::panicking() || !self.state.is_held_here(),
             "a socket closed under the state lock"
         );
         let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -169,21 +188,30 @@ fn broken() -> io::Error {
 
 impl Scripted {
     fn script(&self) -> MutexGuard<'_, Script> {
-        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shared.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn changed(&self) {
-        self.0.1.notify_all();
+        self.shared.1.notify_all();
     }
 
     /// Runs the event a test put at one call, without the script's lock.
     fn happen(&self, event: impl Fn(&mut Script) -> &mut Option<Event>) {
-        assert!(!is_any_held_here(), "a call made under the state lock");
+        assert!(
+            !self.state.is_held_here(),
+            "a call made under the state lock"
+        );
         let taken = event(&mut self.script()).take();
         if let Some(mut taken) = taken {
             taken();
             event(&mut self.script()).get_or_insert(taken);
         }
+    }
+
+    /// Refuses, from now on, a call made under the lock of the state of
+    /// `number`.
+    pub(super) fn serves(&self, number: u64) {
+        assert!(self.state.0.set(number).is_ok());
     }
 
     /// Leaves requests unanswered from now on, or answers them.
@@ -272,7 +300,11 @@ impl Scripted {
     pub(super) fn threads_ended(&self) -> usize {
         let ended = std::mem::take(&mut self.script().ended);
         for thread in &ended {
-            assert!(thread.recv().is_err());
+            assert_eq!(
+                thread.recv_timeout(THREAD_END),
+                Err(RecvTimeoutError::Disconnected),
+                "a thread that does not end"
+            );
         }
         ended.len()
     }
@@ -283,13 +315,17 @@ impl Site for Scripted {
     type Wake = Wake;
 
     fn socket(&self, side: Side) -> Result<Socket, RouteError> {
-        assert!(!is_any_held_here(), "a socket made under the state lock");
+        assert!(
+            !self.state.is_held_here(),
+            "a socket made under the state lock"
+        );
         let mut script = self.script();
         if *script.faults.sockets.of(side) {
             return Err(RouteError::Open(broken()));
         }
         *script.made.of_mut(side) += 1;
         Ok(Socket {
+            state: self.state.clone(),
             side,
             number: *script.made.of(side),
             closed: Arc::clone(&script.closed),
@@ -399,7 +435,7 @@ impl Site for Scripted {
                 return Ok(Waited::TimedOut);
             }
             script = self
-                .0
+                .shared
                 .1
                 .wait(script)
                 .unwrap_or_else(PoisonError::into_inner);
@@ -407,7 +443,10 @@ impl Site for Scripted {
     }
 
     fn signal(&self, wake: &Wake) -> Result<(), RouteError> {
-        assert!(!is_any_held_here(), "a signal made under the state lock");
+        assert!(
+            !self.state.is_held_here(),
+            "a signal made under the state lock"
+        );
         let mut script = self.script();
         let failing = *script.faults.signals.of(wake.side);
         if failing {

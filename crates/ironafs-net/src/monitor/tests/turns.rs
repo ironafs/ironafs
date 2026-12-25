@@ -4,6 +4,7 @@
 //! The workers' turns, one step or one turn at a time.
 
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,7 +17,7 @@ use super::Rig;
 use super::script::{Reply, SentRequest, ack, refusal, route};
 use crate::monitor::startup::Running;
 use crate::monitor::state::Pair;
-use crate::monitor::worker::{Checked, RECEIVE_BATCH, ROUTE_WAIT_HORIZON};
+use crate::monitor::worker::{Checked, Dispatched, Look, RECEIVE_BATCH, ROUTE_WAIT_HORIZON};
 
 const SIDES: [Side; 2] = [Side::Notify, Side::Request];
 
@@ -145,8 +146,9 @@ fn a_late_attempt_ends_before_the_datagram_that_answers_it_is_read() {
     rig.notify.clear().unwrap();
     let look = rig.notify.look().unwrap();
     // The send queues the acknowledgement.
-    let due = rig.notify.dispatch(&look).unwrap();
-    assert!(due.is_some());
+    let sent = rig.notify.dispatch(&look).unwrap();
+    assert_eq!(sent, Dispatched::Made(look.due));
+    assert!(look.due.is_some());
     rig.advance(10);
     let receives = rig.script.receives(Side::Notify);
     assert_eq!(rig.notify.act(&Ok(Waited::Ready(BOTH))), Ok(true));
@@ -204,6 +206,55 @@ fn an_interrupted_send_is_made_again_until_its_deadline_and_not_after() {
     // At 4 and 8 seconds the deadline was still ahead; at 12 it was not.
     assert_eq!(sends.len(), 3);
     assert!(sends.iter().all(|sent| *sent == sends[0]));
+    assert!(!rig.is_live(Side::Request));
+    // Nothing failed to be sent: the socket is made again with no wait.
+    assert_eq!(rig.script.timeouts(Side::Request), []);
+    assert_eq!(rig.script.made(Side::Request), 2);
+}
+
+#[test]
+fn an_interrupted_send_whose_attempt_was_abandoned_is_followed_by_no_wait() {
+    let mut rig = Rig::started();
+    rig.resumed();
+    let shared = Arc::clone(&rig.shared);
+    rig.script.at_send(Side::Request, move || {
+        shared.hold(None, |state| state.monitor.resumed()).unwrap();
+    });
+    rig.script
+        .send_returns(Side::Request, Ok(Sent::Interrupted));
+    let (sends, waits) = (
+        rig.script.sends().len(),
+        rig.script.timeouts(Side::Request).len(),
+    );
+    rig.request.turn().unwrap();
+    assert_eq!(rig.script.sends().len(), sends + 1);
+    assert_eq!(rig.script.timeouts(Side::Request).len(), waits);
+    assert_eq!(rig.script.made(Side::Request), 2);
+}
+
+#[test]
+fn an_interrupted_receive_starts_the_turn_again_with_the_time_then_left() {
+    let mut rig = Rig::new();
+    rig.script.set_silent(true);
+    let clock = Arc::clone(&rig.clock);
+    rig.script.at_receive(Side::Request, move || {
+        clock.advance(Duration::from_millis(3_200)).unwrap();
+    });
+    for _ in 0..4 {
+        rig.script.reply(Side::Request, Reply::Interrupted);
+    }
+    for turn in 1..=4 {
+        rig.request.turn().unwrap();
+        assert_eq!(rig.script.receives(Side::Request), turn);
+    }
+    let second = ROUTE_WAIT_HORIZON;
+    // 10, 6.8, 3.6 and 0.4 seconds were left.
+    assert_eq!(
+        rig.script.timeouts(Side::Request),
+        [second, second, second, Duration::from_millis(400)]
+    );
+    assert_eq!(rig.script.sends().len(), 1);
+    // The last one came back after the deadline.
     assert!(!rig.is_live(Side::Request));
 }
 
@@ -295,6 +346,36 @@ fn a_failing_clock_ends_the_attempt_once_then_leaves_one_horizon_per_turn() {
 }
 
 #[test]
+fn a_clock_that_failed_and_returned_ends_the_attempt_once_before_the_wait() {
+    for side in SIDES {
+        let mut rig = Rig::started();
+        rig.resumed();
+        if side == Side::Notify {
+            rig.dumps();
+        }
+        let look = rig.worker(side).look().unwrap();
+        let due = look.due;
+        assert!(due.is_some());
+        rig.worker(side).dispatch(&look).unwrap();
+        let losses = rig.told.losses().len();
+        rig.clock.set_failing(ClockKind::Awake, true);
+        assert!(ironafs_time::Clock::sample(&*rig.clock).is_err());
+        rig.clock.set_failing(ClockKind::Awake, false);
+        assert!(ironafs_time::Clock::sample(&*rig.clock).is_ok());
+        // A late barrier leaves its socket in place.
+        let expected = match side {
+            Side::Notify => Checked::Wait(ROUTE_WAIT_HORIZON),
+            Side::Request => Checked::Renew,
+        };
+        assert_eq!(rig.worker(side).check(due), Ok(expected));
+        assert!(!rig.is_live(side));
+        assert_eq!(rig.worker(side).check(due), Ok(expected));
+        assert_eq!(rig.told.losses().len(), losses + 1);
+        rig.recover();
+    }
+}
+
+#[test]
 fn an_unexplained_error_or_hangup_drops_the_datagram_and_renews_the_socket() {
     for side in SIDES {
         for ready in [ERROR, HANGUP] {
@@ -329,6 +410,114 @@ fn an_unexplained_error_or_hangup_drops_the_datagram_and_renews_the_socket() {
                 );
             }
         }
+    }
+}
+
+/// A rig recovering from a resume whose `side` has just sent its request,
+/// which goes unanswered: what the worker read before that send.
+fn outstanding(side: Side) -> (Rig, Look<super::Scripted>) {
+    let mut rig = Rig::started();
+    rig.resumed();
+    if side == Side::Notify {
+        rig.dumps();
+    }
+    rig.script.set_silent(true);
+    let look = rig.worker(side).look().unwrap();
+    rig.worker(side).dispatch(&look).unwrap();
+    assert!(rig.is_live(side));
+    rig.script.set_silent(false);
+    (rig, look)
+}
+
+#[test]
+fn an_unexplained_flag_or_a_failed_wait_ends_the_live_attempt_and_renews_the_socket() {
+    for side in SIDES {
+        for ready in [Some(ERROR), Some(HANGUP), None] {
+            for reply in [
+                None,
+                Some(Reply::Interrupted),
+                Some(Reply::Datagram(route())),
+            ] {
+                let (mut rig, look) = outstanding(side);
+                let context = format!("{side:?} {ready:?} {}", reply.is_some());
+                if let Some(reply) = reply {
+                    rig.script.reply(side, reply);
+                    rig.script.reply(side, Reply::Interrupted);
+                }
+                let receives = rig.script.receives(side);
+                let waited = ready.map_or_else(
+                    || Err(RouteError::Wait(io::Error::other("scripted"))),
+                    |ready| Ok(Waited::Ready(ready)),
+                );
+                let read = rig.worker(side).act(&waited).unwrap();
+                assert_eq!(read, ready.is_some(), "{context}");
+                if read {
+                    rig.worker(side).receive(&look).unwrap();
+                }
+                assert_eq!(rig.script.receives(side), receives + usize::from(read));
+                assert!(!rig.is_live(side), "{context}");
+                assert_eq!(rig.told.losses(), [Loss::Resumed, Loss::Failed]);
+                assert!(rig.reader.current().is_err());
+                let made = rig.script.made(side);
+                rig.worker(side).turn().unwrap();
+                assert_eq!(rig.script.made(side), made + 1, "{context}");
+                rig.recover();
+            }
+        }
+    }
+}
+
+#[test]
+fn an_idle_request_socket_s_losses_never_add_up_to_a_stop() {
+    // Each abandons a snapshot whose dumps are both answered, so no dump is
+    // live and none completes between them.
+    let mut rig = Rig::started();
+    rig.resumed();
+    for _ in 0..10 {
+        rig.dumps();
+        let idle = rig.request.look().unwrap();
+        assert!(idle.send.is_none() && !rig.is_live(Side::Request));
+        rig.script.reply(Side::Request, Reply::Error(overflow()));
+        assert_eq!(rig.request.act(&Ok(Waited::Ready(ERROR))), Ok(true));
+        rig.request.receive(&idle).unwrap();
+        assert!(rig.reader.current().is_err());
+        assert_eq!(rig.told.losses().last(), Some(&Loss::Overflow));
+        let made = rig.script.made(Side::Request);
+        rig.request.turn().unwrap();
+        assert_eq!(rig.script.made(Side::Request), made + 1);
+    }
+    assert_eq!(rig.told.losses().len(), 11);
+    rig.recover();
+}
+
+#[test]
+fn a_request_socket_s_overflow_abandons_the_live_barrier_uncounted() {
+    for answered_first in [true, false] {
+        let (mut rig, look) = outstanding(Side::Notify);
+        let idle = rig.request.look().unwrap();
+        rig.script.reply(Side::Notify, Reply::Datagram(ack(2)));
+        rig.script.reply(Side::Request, Reply::Error(overflow()));
+        assert_eq!(rig.request.act(&Ok(Waited::Ready(ERROR))), Ok(true));
+        if answered_first {
+            rig.notify.receive(&look).unwrap();
+        }
+        rig.request.receive(&idle).unwrap();
+        assert!(!rig.is_live(Side::Notify));
+        if !answered_first {
+            rig.notify.receive(&look).unwrap();
+        }
+        assert!(rig.reader.current().is_err(), "{answered_first}");
+        assert_eq!(rig.told.losses(), [Loss::Resumed, Loss::Overflow]);
+        let made = rig.script.made(Side::Request);
+        rig.request.turn().unwrap();
+        assert_eq!(rig.script.made(Side::Request), made + 1);
+        assert_eq!(rig.script.made(Side::Notify), 1);
+        rig.recover();
+        assert_eq!(
+            rig.told.causes().last(),
+            Some(&Cause::Snapshot),
+            "{answered_first}"
+        );
     }
 }
 
@@ -518,6 +707,37 @@ fn a_failed_send_or_socket_waits_before_the_next_try() {
 }
 
 #[test]
+fn a_hook_that_panics_on_the_stop_of_a_failed_signal_leaves_no_worker_unsignalled() {
+    for from_clear in [true, false] {
+        let rig = Rig::with(|change| {
+            assert_ne!(change, Move::Stopped, "a planted panic");
+        });
+        rig.notify.clear().unwrap();
+        let before = rig.script.signals(Side::Notify);
+        rig.script.fail(|faults| {
+            faults.signals.request = !from_clear;
+            faults.clears.request = from_clear;
+        });
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            if from_clear {
+                rig.request.clear()
+            } else {
+                // The healthy worker's signal for the resume goes out first.
+                rig.shared.hold(None, |state| state.monitor.resumed())
+            }
+        }));
+        assert!(unwound.is_err());
+        // One more after the stop was decided.
+        assert_eq!(
+            rig.script.signals(Side::Notify),
+            before + 1 + usize::from(!from_clear)
+        );
+        assert!(rig.reader.current().is_err());
+        assert!(rig.notify.look().is_err());
+    }
+}
+
+#[test]
 fn a_notify_socket_that_cannot_be_made_again_stops_the_source() {
     let mut rig = Rig::started();
     rig.script.reply(Side::Notify, Reply::Error(overflow()));
@@ -652,18 +872,22 @@ fn a_handle_dropped_under_another_state_s_lock_takes_its_own_and_stops_at_once()
         shared: Arc::clone(&inner.shared),
         workers: Pair::default(),
     };
-    // Off the site's calls: only the marks are compared here.
+    let signals = inner.script.signals(Side::Notify);
     outer
         .shared
         .hold(None, |_| {
             assert!(outer.shared.is_held_here());
             assert!(!inner.shared.is_held_here());
+            drop(running);
+            // Stopped and signalled by the drop itself, not left to a hold
+            // of the other state.
+            assert_eq!(inner.told.stops(), 1);
+            assert!(inner.reader.current().is_err());
+            assert_eq!(inner.script.signals(Side::Notify), signals + 1);
+            assert!(outer.shared.is_held_here());
             Ok(())
         })
         .unwrap();
     assert!(!outer.shared.is_held_here());
-    drop(running);
-    assert_eq!(inner.told.stops(), 1);
-    assert!(inner.reader.current().is_err());
     assert!(outer.reader.current().is_ok());
 }

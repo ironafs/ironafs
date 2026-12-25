@@ -91,18 +91,18 @@ thread_local! {
     static HELD: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Whether this thread holds any state's lock: nothing may enter the
-/// kernel for a descriptor then.
+/// Whether this thread holds the lock of the state of `number`: nothing
+/// may enter the kernel for one of its descriptors then.
 #[cfg(test)]
-pub(crate) fn is_any_held_here() -> bool {
-    HELD.get() != 0
+pub(crate) fn is_number_held_here(number: u64) -> bool {
+    HELD.get() == number
 }
 
 /// What the workers, the handle and the resume input share.
 pub(crate) struct Shared<S: Site> {
     pub(crate) site: S,
     pub(crate) clock: Arc<dyn Clock>,
-    number: u64,
+    pub(crate) number: u64,
     state: Mutex<State<S>>,
     /// Each worker's wake, installed before either worker's first turn.
     pub(crate) signals: Pair<OnceLock<WakeSignal<S::Wake>>>,
@@ -244,8 +244,10 @@ impl<S: Site> Shared<S> {
     /// 0005, sheet 23). The wakes that still work are signalled; a worker
     /// the signal does not reach finds the stop when its wait times out.
     pub(crate) fn wake_failed(&self) {
+        // Armed before the lock is taken: a hook that unwinds while told of
+        // the stop does not skip the signals.
+        let _signals = SignalBoth(self);
         self.lock().monitor.stop();
-        self.signal_both();
     }
 
     /// Signals both workers, whatever fails: the source has stopped.
@@ -288,6 +290,16 @@ impl<S: Site> DerefMut for Held<'_, S> {
 impl<S: Site> Drop for Held<'_, S> {
     fn drop(&mut self) {
         HELD.set(self.outer);
+    }
+}
+
+/// Signals both workers when dropped: made before the lock is taken, so
+/// that is after it is released.
+struct SignalBoth<'a, S: Site>(&'a Shared<S>);
+
+impl<S: Site> Drop for SignalBoth<'_, S> {
+    fn drop(&mut self) {
+        self.0.signal_both();
     }
 }
 

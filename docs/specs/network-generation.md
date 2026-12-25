@@ -437,8 +437,11 @@ fills a gap in these points or differs from them.
      guard, never to the handle.** The guard holds the cell and the join
      handle of each worker started so far. `spawn` sets "start" only
      after both handoffs have succeeded and both signal sides are
-     installed in the locked state, so each worker has its peer's
-     signal side before its first turn; in that one step the guard sets
+     installed, so each worker has its peer's signal side before its
+     first turn. They are installed beside the locked state, not in it,
+     since they are used only once the lock is released (point 2; sheet
+     23: a stop "is decided under the caller's state lock and then
+     signals that worker's wake"); in that one step the guard sets
      "start" and moves both join handles into the handle, a move that
      cannot fail or unwind (no allocation, no call that can panic). On
      every exit before that step (a failure returned, or an unwind) the
@@ -1165,14 +1168,17 @@ fills a gap in these points or differs from them.
       source. A request socket that cannot be made counts as one failed
       snapshot; a notify socket that cannot be made again stops the
       source (section 7).
+    - **An interrupted send whose attempt has ended meanwhile waits for
+      nothing:** the worker goes on as after step 5's hold.
+    - **An unwind in `spawn` before "start" halts the source** in place
+      of stopping it (5.2, point 4): a thread that unwinds calls no hook.
+      A worker that had started has by then told the stop through its exit
+      guard.
     - **A socket marked to be made again is not received on** once an
       expiry in step 7 marks it, unless a flag is pending, which its
       receive must resolve.
     - **A replaced socket is closed after the lock is released,** as
       every other call on a descriptor is made without it.
-    - **The wakes' signal sides are beside the locked state, not in it**
-      (point 1 puts them in it): each is set once, before "start", and is
-      only ever used without the lock.
     - **The check that a wake's owner side is not `Send`** (test 18) is a
       unit test that does not compile if it becomes `Send`, in place of a
       compile-fail doc-test, which could not name a private type.

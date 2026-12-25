@@ -9,7 +9,7 @@ use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ironafs_netgen::{Dispatch, Due, Instance, Received, Side, Stopped};
+use ironafs_netgen::{Dispatch, Due, Instance, Received, Sample, Side, Stopped};
 use ironafs_os::{Receipt, RouteError, Sent, Waited};
 
 use super::site::{Site, WakeOwner};
@@ -46,6 +46,18 @@ pub(crate) struct Look<S: Site> {
     pub(crate) send: Option<Dispatch>,
     /// When its live attempt ends unanswered.
     pub(crate) due: Option<Due>,
+}
+
+/// What became of the send a look committed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dispatched {
+    /// Made, or there was none to make: when the worker's live attempt ends
+    /// unanswered, if one is left.
+    Made(Option<Due>),
+    /// Interrupted, and its attempt ended before it could be made again.
+    Ended,
+    /// It failed.
+    Failed,
 }
 
 /// What a worker does after its last look at the clock before its wait.
@@ -85,13 +97,17 @@ impl<S: Site> Worker<S> {
         let checked = if look.renew {
             Checked::Renew
         } else {
-            let due = self.dispatch(&look)?;
-            self.check(due)?
+            match self.dispatch(&look)? {
+                Dispatched::Made(due) => self.check(due)?,
+                Dispatched::Ended => self.next(&self.shared.clock.sample())?,
+                // The next try is a horizon away, unless a signal comes
+                // first.
+                Dispatched::Failed => Checked::Wait(ROUTE_WAIT_HORIZON),
+            }
         };
         let timeout = match checked {
             Checked::Renew if self.renew()? => return Ok(()),
-            // No socket could be made: the next try is a horizon away,
-            // unless a signal comes first.
+            // No socket could be made: the next try is a horizon away too.
             Checked::Renew => ROUTE_WAIT_HORIZON,
             Checked::Again => return Ok(()),
             Checked::Wait(timeout) => timeout,
@@ -157,15 +173,14 @@ impl<S: Site> Worker<S> {
         Ok(true)
     }
 
-    /// Makes the send `look` committed, if any: when the worker's live
-    /// attempt is due, if one is left.
-    pub(crate) fn dispatch(&self, look: &Look<S>) -> Result<Option<Due>, Stopped> {
+    /// Makes the send `look` committed, if any.
+    pub(crate) fn dispatch(&self, look: &Look<S>) -> Result<Dispatched, Stopped> {
         let Some(mut dispatch) = look.send else {
-            return Ok(look.due);
+            return Ok(Dispatched::Made(look.due));
         };
         loop {
             match self.shared.site.send(&look.socket, dispatch.bytes()) {
-                Ok(Sent::All) => return Ok(look.due),
+                Ok(Sent::All) => return Ok(Dispatched::Made(look.due)),
                 Ok(Sent::Interrupted) => {
                     let again = self.shared.hold(Some(self.side), |state| {
                         let now = self.shared.clock.sample();
@@ -173,14 +188,14 @@ impl<S: Site> Worker<S> {
                     })?;
                     match again {
                         Some(again) => dispatch = again,
-                        None => return Ok(None),
+                        None => return Ok(Dispatched::Ended),
                     }
                 }
                 Err(_) => {
                     self.shared.hold(Some(self.side), |state| {
                         state.monitor.send_failed(dispatch.id())
                     })?;
-                    return Ok(None);
+                    return Ok(Dispatched::Failed);
                 }
             }
         }
@@ -197,8 +212,14 @@ impl<S: Site> Worker<S> {
                 .map_or(ROUTE_WAIT_HORIZON, |(now, due)| due.remaining(&now));
             return Ok(Checked::Wait(left.min(ROUTE_WAIT_HORIZON)));
         }
+        self.next(&now)
+    }
+
+    /// What the worker does next, read under the lock at `now`, which ends
+    /// its attempt if it is late.
+    fn next(&self, now: &Sample) -> Result<Checked, Stopped> {
         self.shared.hold(Some(self.side), |state| {
-            state.monitor.expire(self.side, &now)?;
+            state.monitor.expire(self.side, now)?;
             Ok(if state.monitor.must_renew(self.side) {
                 Checked::Renew
             } else if now.is_ok() && state.monitor.is_wanted(self.side) {

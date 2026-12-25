@@ -19,7 +19,7 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::Stdio;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ironafs_net::{MonitorError, MonitorHandle};
@@ -240,10 +240,13 @@ fn a_hook_that_panics_on_the_stop_still_lets_both_threads_end() {
     wait_for(&moves, &reader, Cause::Snapshot);
     let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(handle)));
     assert!(dropped.is_err());
-    // Both threads end, which drops the monitor and its hooks: the channel
-    // then closes. A thread left blocked in its receive keeps it open.
-    while moves.recv().is_ok() {}
+    // Both threads had ended when the unwind left the drop, which dropped
+    // the monitor and its hooks: the channel is closed already, and another
+    // monitor may run at once.
+    let left = moves.try_iter().count();
+    assert_eq!(moves.try_recv(), Err(TryRecvError::Disconnected), "{left}");
     assert!(reader.current().is_err());
+    let (_handle, _reader, _moves, _pause) = started();
 }
 
 /// A hook that, told of the first snapshot, waits for the handle and drops

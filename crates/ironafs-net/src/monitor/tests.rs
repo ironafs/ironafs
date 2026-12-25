@@ -102,7 +102,9 @@ fn made(
     told: &Told,
     act: impl FnMut(Move) + Send + 'static,
 ) -> Result<(Reader, Arc<Shared<Scripted>>), MonitorError> {
-    Shared::new(script.clone(), clock.clone(), claim, |_| told.hooks(act))
+    let (reader, shared) = Shared::new(script.clone(), clock.clone(), claim, |_| told.hooks(act))?;
+    script.serves(shared.number);
+    Ok((reader, shared))
 }
 
 /// A monitor whose workers the test drives itself.
@@ -126,8 +128,7 @@ impl Rig {
         let script = Scripted::default();
         let clock = Arc::new(SeededClock::from_seed(7));
         let told = Told::default();
-        let (reader, shared) =
-            Shared::new(script.clone(), clock.clone(), claim(), |_| told.hooks(act)).unwrap();
+        let (reader, shared) = made(&script, &clock, claim(), &told, act).unwrap();
         let worker = |side| {
             let (owner, signal) = split(super::site::Site::wake(&script, side).unwrap());
             assert!(shared.signals.of(side).set(signal).is_ok());
