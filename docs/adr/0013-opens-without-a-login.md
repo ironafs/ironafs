@@ -379,6 +379,7 @@ IronAFS for this kind of seat.
 | 8 | the same two seats, on the six repairs of round 7 | FAIL 0/1/1 and 0/1/1 | an open for attributes that can be mapped; this section; "at one version" for a listing in two parts |
 | 8 | `gemini:gemini-4-neon-high`, a second session | PASS 0/0/0 | the same text |
 | 9, the whole text in a new session, at `a8ea0c99` | `glm:glm-5.3` at max | FAIL 0/1/2 | C14.3 was not among the amendments; the sweep list; which opens a released build refuses. All fixed |
+| 10, the three repairs of round 9, at `79f2dc6b` | the same seat | PASS 0/0/0 | Its first answer misquoted the check code and was void. The same session, resumed, gave the same verdict with the right code |
 
 **What changed the design.** Rounds 5 and 6 found no rule for mapped pages
 that holds on every system. So this ADR decides none. Released builds refuse
