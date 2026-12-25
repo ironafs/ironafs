@@ -376,6 +376,27 @@ The rule text of fix round 11, against the read at `8dbd10ed`, shares only
 runs that stood in this change or on the base before that read. NOT
 RUN for fix round 8.
 
+## The read after the join with main
+
+`glm:glm-5.3`, max (uncalibrated on IronAFS), read the whole change at
+`e1deb720`, base `ab44cd8c`, on 2026-12-25: PASS, 0 blockers, 0 majors, 4
+minors. It ran no check. It found the one verdict line of the consistency
+pass right in its label, reason and position. The four are fixed in fix round
+12, by `claude-code:claude-opus-5-6`:
+
+- the Review entry said that no edge may join the new crate and
+  `ironafs-test-support`, against C4, point 7: it names the edges now;
+- the entry said that `check-deps` refuses the crate until its rules come:
+  the checker refuses only a crate it does not know, and the entry says so;
+- the row in C4, point 3, cited point 7 for a read of the standard library,
+  which that point does not name: the words are gone;
+- point 7 left other development dependencies open:
+  `ironafs-test-support` is now the only one.
+
+The owner's general permission of 2026-12-24 covers fix rounds 11 and 12: "if
+we need more then 2, you can decide if you think a few more rounds might get us
+there or we need to do something else".
+
 ## Still owed
 
 - an issue, and the owner's decision;
@@ -383,10 +404,7 @@ RUN for fix round 8.
   `codex` of the answers to its Y1 and Y2;
 - Q20 of the seams specification, before the change that creates the crate,
   not before this merge;
-- the verification of the consistency pass, as above;
-- the review of this change by a second family that did not write it, on
-  the strongest row. The read of `codex` at `0b00d7c0` was on another row,
-  and failed the change;
+- a check of fix round 12;
 - a whole-change read of the final head, against the base it will land on;
 - the full check on the final head;
 - at acceptance: the ADR's status line and the ADR index, and the word

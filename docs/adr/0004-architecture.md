@@ -617,8 +617,9 @@ invariant.
   - What changed. The production `Clock` with its `Waker` moves from
     `ironafs-os` to a new driver crate, `ironafs-clock`, over
     `ironafs-time` and `ironafs-os`. `ironafs-os` keeps the reads.
-    Point 4 forbids named dependency edges between the new crate and the
-    simulator and `ironafs-test-support`, says that this is no proof that
+    Point 4 forbids any dependency of the simulator or
+    `ironafs-test-support` on the new crate, and of the new crate on the
+    simulator. It says that this is no proof that
     a simulated run gets only simulated time, and leaves that proof to
     Q20 of the seams specification. Point 3 counts the crate among those
     known by their names, so that rule also sees a declaration Cargo has
@@ -644,8 +645,8 @@ invariant.
     writes the production `Clock` now does it in `ironafs-clock`.
     `AGENTS.md`, `CONTRIBUTING.md`, `AI.md`, the workflow, the coding
     standards and the skills do not say where it lives, so none changes.
-    Bots: `check-deps` refuses the new crate until its rules come with
-    its code; the CI jobs for clock reads and bans keep their scope.
+    Bots: `check-deps` refuses a crate it does not know, and its rules
+    for this one are owed with the code; the CI jobs for clock reads and bans keep their scope.
   - The alternatives, what `xtask` must change with the code and the
     review rounds are in the
     [record](../reviews/2026-12-24-c4-clock-home.md).
