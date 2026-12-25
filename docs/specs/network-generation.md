@@ -420,7 +420,7 @@ any byte it covers is read, and every sum uses checked arithmetic.
    point 4).
 8. **Where it lives** `[OWN]`, checked against ADR 0004, C4. The counter,
    the hooks, the decoder and the state machine are a new pure crate,
-   `ironafs-netgen` (its only dependency is `ironafs-time`, 5.8, point 1;
+   `ironafs-netgen` (its only normal or build dependency is `ironafs-time`, 5.8, point 1;
    its consumers, pure crates among them, read the counter's type). The
    workers are in the driver
    `ironafs-net`, which C4, point 3, gives the UDP driver and these
@@ -536,7 +536,7 @@ text it applies.
      threads.
    - **Two new dependency edges,** both on `ironafs-time` (pure,
      `no_std` with `alloc`): `ironafs-netgen`, for the sample and
-     deadline types, which makes it its only dependency, and
+     deadline types, which makes it its only normal or build dependency, and
      `ironafs-net`, for the `Clock` interface. `check-deps` permits both
      edges. C4, points 1 and 3, have both crates (section 13, Q4).
 
