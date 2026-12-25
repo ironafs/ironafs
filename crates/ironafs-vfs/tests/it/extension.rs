@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The bounds of an extension list against an independent statement of
-//! them, over random lists around both caps.
+//! them, over random lists around every cap.
 
 use ironafs_test_support::{Property, Source};
 use ironafs_vfs::Extensions;

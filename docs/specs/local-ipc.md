@@ -663,7 +663,7 @@ typedef Extension ExtensionList<16>;
    - when it has read a tag, and before it reads the rest of that
      extension, the tag must be nonzero and above the tag before it in
      the list: `ExtensionOrder` (section 7);
-   - after step 3 of xdr.md 5.4, point 3, for a value, the list's running
+   - between steps 3 and 4 of xdr.md 5.4, point 3, for a value, the list's running
      value bytes plus the value's length must be at most 4,096, then the
      message's at most 16,384: `CapExceeded` naming
      `ipc.extension_list.bytes` or `ipc.message.extension_bytes`.
@@ -1002,7 +1002,9 @@ free.
       fatal `[OWN]`: a body that does not decode means the client is
       broken or hostile.
 12. **Walk every extension list** in the body, all of them to the end,
-    before anything is decided `[ADR 0004 N41.4: Firm]`:
+    before anything is decided `[ADR 0004 N41.4: Firm]`. A list whose
+    tags are zero, out of order or repeated never gets here: the decoder
+    refused it as `ExtensionOrder`, fatal (5.2, point 5):
     - a known tag (5.1.7, point 5) with the wrong critical bit:
       `ExtensionFlagMismatch`, fatal;
     - a known tag's value is decoded as its registered type (5.1.7,
