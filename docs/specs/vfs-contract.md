@@ -315,10 +315,15 @@ named, and nothing else happens.
    the handle as 5.6, point 2, says, because the call consumed the
    capability and the layer cannot repeat it [ADR 0004 C9.4: Working].
    For an out-of-process binding, S1 says whether the fault tears the
-   binding down. A
-   `NodeId` the binding does not hold, and a capability the core did not
-   record for this binding, are refused as 5.3 says. No id from a layer is
-   an index: each is looked up, and a miss is an error.
+   binding down. A capability the core did not record for this binding is
+   refused as 5.3 says. A binding **holds** a node by a reference, a pin or
+   a handle. An operation with a completion that names a `NodeId` the
+   binding does not hold is refused with `Stale` before any other check of
+   the node, as a capability with no record is, and like that it is no
+   layer fault: a `forget` may have ended the hold while the request was on
+   its way [OWN]. `forget` and the reports have rules of their own (5.6,
+   point 4; 5.10, point 6). No id from a layer is an index: each is looked
+   up, and a miss is an error.
 2. **The name cap: 255 bytes** (proposal). It is `MAX_NAME_BYTES` in
    `ironafs-vfs`. Reasons: macOS's `NAME_MAX` is 255 bytes `[E63: CONFIRMED]`
    (`sys/syslimits.h`); FSKit lets a volume declare its longest component and
@@ -377,17 +382,17 @@ named, and nothing else happens.
    request is refused with `Busy` [OWN: both are core memory a layer could
    otherwise grow without limit; the figures are generous for one desktop
    and are revisited with C27's budgets].
-10. **What a pin costs.** A node is charged for one pin per binding,
-    whatever the number of pins, to the account that pays for that
-    binding's hold on the node. The charge ends with the binding's last
-    pin on it. Further pins on the same binding only raise a counter and
-    cost nothing; only a counter at its maximum refuses one, with `Busy`.
-    A pin on the dynamic root, held like any other node, succeeds and is
-    never charged: that node stays without pins [OWN, following the
-    amendment of ADR 0004 C11, point 10, in issue #80]. An `unpin` where
-    the counter is zero is a layer fault: it is counted, changes nothing,
-    and completes with `OutOfRange`, the error that reaches applications
-    as an invalid argument (5.12) [OWN].
+10. **What a pin costs.** The core counts each binding's pins on each
+    node. While the count is above zero, the node is charged once,
+    whatever the count, to the account that pays for that binding's hold
+    on it. A pin on the dynamic root is counted like any other and never
+    charged. A `pin` is refused with `Busy` if the count is at its maximum,
+    or if a charge it needs has no room [OWN, following the amendment of
+    ADR 0004 C11, point 10, in issue #80]. An `unpin` lowers the count by
+    one. Where the count is zero on a node the binding holds, it is a layer
+    fault: it is counted, changes nothing, and completes with `OutOfRange`,
+    the error that reaches applications as an invalid argument (5.12)
+    [OWN].
 
 ### 5.3 Capabilities
 
@@ -594,14 +599,15 @@ C13.2, C13.3: Firm].
    | `reclaim` | node | nothing |
    | `cancel` | `RequestId` | none: it has no reply |
    | `volume_sync` | node (any node of the volume), or the whole binding | nothing, or the commit errors of 5.12, point 6 |
-   | `pin`, `unpin` | node | nothing; `pin` may fail with `Busy` (C11, point 10), `unpin` with `OutOfRange` (5.2, point 10) |
+   | `pin`, `unpin` | node | nothing; `pin` may fail with `Busy`, `unpin` with `OutOfRange` (5.2, point 10) |
    | `acknowledge` | `Ack` (5.10) | none |
    | `purge_failed` | `PurgeFailed` (5.10, point 5): a node and the revision delivered, or a node the binding holds and the overflow's revision | none |
 
    `acknowledge` and `purge_failed` answer the invalidation stream; they
    release state the binding holds, as C7, point 4, requires, and are
    listed here so that every call a layer makes is in one of the three
-   kinds [OWN].
+   kinds [OWN]. `reclaim`, `volume_sync`, `pin` and `unpin` on a node the
+   binding does not hold complete with `Stale` (5.2, point 1).
 2. **Release never fails, and holds no wait.** `release` and
    `release_directory` end the handle in the core's table at once, and a
    commit they need (L6, point 5) continues on its own under the handle's
@@ -627,12 +633,16 @@ C13.2, C13.3: Firm].
    the commit path, only what the binding's handles already hold dirty,
    and is the one binding operation that waits: it has a request-table
    entry and a deadline as a commit has (5.8, point 3). `pin` has both
-   too, since it takes budget and can be refused (C11, point 10). A pin
-   that took effect is undone whenever its completion is not the
-   success: a claim lost to a deadline, a cancel or shutdown (5.8, points
-   4 and 9), or a failed fence (5.9). A worker that finds its claim lost
-   undoes the pin it applied itself, whether or not the entry is still
-   there [OWN].
+   too, since it takes budget and can be refused (C11, point 10).
+   **A pin takes effect only in the claim it wins.** In one step, under
+   the locks that guard the binding's pins and the account's budget, its
+   worker checks that the binding holds the node and that 5.2, point 10,
+   allows the pin, and attempts the claim (5.8, point 4) with success, or
+   with the error of the check that failed. Only a claim won with success
+   raises the count and takes the charge, before the locks are released.
+   So a pin that completes with anything but success has changed nothing,
+   and there is nothing to undo. An `unpin` checks and lowers the count
+   under the same locks [OWN].
    `reclaim` and `forget` drop the binding's references; `pin` and `unpin`
    move the binding's pins. None names a caller, so none can act for one
    [ADR 0004 C7.4: Working].
@@ -764,12 +774,13 @@ C13.2, C13.3: Firm].
    `acknowledge`, `purge_failed`) waits on nothing: it completes, or ends
    with no reply, without a deadline wait and without a table entry. So a
    full executor or a full table refuses none of them (point 8), and no
-   claim of a deadline, a cancel or shutdown can complete one. The
-   completion of `release`, `release_directory`, `reclaim` and `unpin`
-   carries no node's state, so it needs no fence check (5.9). The request
-   is counted in the binding's writing set from the moment the core takes
-   it until its completion is written, so teardown waits for it (point 9)
-   [OWN].
+   claim of a deadline, a cancel or shutdown can complete one. A
+   request for `release`, `release_directory`, `reclaim` or `unpin` is
+   counted in the binding's writing set from the moment the core takes it
+   until its completion is written, so teardown waits for it (point 9). No
+   binding operation's completion carries a node's state, so none has a
+   fence check (5.9): the worker of a `volume_sync` or a `pin` attempts
+   the claim itself (point 4) [OWN].
 
    **The calling thread completes these four.** In the daemon's process
    that is the layer's reader thread, which C39, point 2, gives cleanup
@@ -788,8 +799,9 @@ C13.2, C13.3: Firm].
    C39.4: Working; OWN: the thread].
 4. **The claim.** An entry moves from open to claimed once, by an atomic
    compare-and-set on its state, which never blocks. Whoever attempts it
-   (the worker at submission, 5.9; the completion owner, point 6; a
-   `cancel`'s worker, point 7; shutdown, point 9) first takes one fresh
+   (the worker, for a caller or handle operation's success at submission,
+   5.9; the completion owner, point 6; a `cancel`'s worker, point 7;
+   shutdown, point 9) first takes one fresh
    `Clock::sample` and evaluates the deadline, doubt included (the seams
    specification, 5.3, point 4), then attempts the compare-and-set with
    the completion it will write:
@@ -861,17 +873,20 @@ C13.2, C13.3: Firm].
    the binding has ended, has no effect and gets no completion, and is no
    layer fault: its operating system's request ends with the binding [OWN].
    So a release that arrives after teardown began gets no completion, and
-   the teardown ends its handle. The teardown then attempts the claim on
-   every open entry with `Interrupted` (point 4 still turns a passed
+   the teardown ends its handle. The mark also revokes the binding's
+   handles [ADR 0004 C14.3: Working]. The teardown then attempts the claim
+   on every open entry with `Interrupted` (point 4 still turns a passed
    deadline into the deadline's error), so each open request is completed
    once, never with a success. Then it waits until the
    binding's writing set is empty, so a completion another party claimed is
    written before the binding closes; that wait is bounded by the kernel's
    acceptance of a reply, and a write that fails empties its place (point
    5) [the seams specification, 5.7, point 4; OWN: the writing set].
-   Teardown also revokes the binding's handles [ADR 0004 C14.3: Working],
-   and ends with each its share-access reservation, byte-range locks and
-   subscription.
+   Only then does it remove what the binding still has: the handle records,
+   each with its share-access reservation, byte-range locks and
+   subscription; the pins, with their charges (5.2, point 10); and every
+   other hold on a node. So a release or an `unpin` that was admitted finds
+   what it ends, and nothing of the binding stays charged or held [OWN].
 10. **Suspend.** A suspend that crosses an open request's boot-clock
     deadline completes the request at the first instant the host runs
     after it, with the deadline's error [the seams specification, 5.6,
@@ -902,7 +917,7 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
    | `unlink`, `remove_directory` | the parent and the removed node |
    | `read_directory` | the directory |
    | `copy_range` | both files |
-   | every other operation with a table entry (5.8, point 3) | the node it names, or its handle's node |
+   | every other caller or handle operation | the node it names, or its handle's node |
 
 2. **The submission step.** `Binding::submit(request, Fenced<Answered>)`
    takes a success, the only outcome a ticket fences. It does, in order,
@@ -1113,8 +1128,9 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    For an in-process binding, a late `OverflowNode` for a node the binding
    holds now but did not hold at the overflow's delivery is a repeat once
    that overflow is acknowledged, and a fault while it is open. While an
-   overflow is open every in-process reply is fenced (5.9, point 2, step
-   3), so that binding can come to hold no new node [OWN]. For
+   overflow is open every in-process reply to a caller or handle operation
+   is fenced (5.9, point 2, step 3), so that binding can come to hold no
+   new node [OWN]. For
    out-of-process bindings, S1 must specify the daemon-side checks against
    current overflow and node state before a reply is sent or such a
    report can be counted as an overflow fault (13, Q9).
@@ -1532,6 +1548,10 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     binding closes only after that write; every other open request gets
     `Interrupted` once. A release and a `lookup` that arrive after teardown
     began have no effect and get no completion, and do not delay the close.
+    The same with an `unpin` that was admitted and not yet run when
+    teardown began: it completes with success and counts no fault. After
+    the close, the binding holds no node, and the budget of the account
+    that paid for its pins is what it was before them.
 16. **An id reused at once.** Start: a request claimed and being written.
     Events: the kernel sends a new request with the same id before the
     write returns. Result: the new request enters the table (the id was
@@ -1556,14 +1576,25 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     the completion names the tag. The same with an unknown critical
     extension beside it is `NotSupported`, and one that reaches its
     deadline is `TimedOut`; both name the tag.
-20. **A pin that is late.** Start: a `pin` that took effect and has not
-    been submitted. Events: its deadline passes; separately, a cancel;
-    separately, its fence check fails until the retries end; separately,
-    the deadline's completion is written and the entry gone before the
-    worker applies the pin. Result: it completes once, with `TimedOut`,
-    `Interrupted`, `Stale` and `TimedOut`; once its worker has finished,
-    the binding holds no pin from it and the paying account's budget
-    is what it was.
+20. **A pin that does not succeed changes nothing.** Start: a held node
+    with no pin, and a `pin` whose worker has not attempted its claim.
+    Events: its deadline passes and the completion owner writes the
+    completion before the worker runs; separately, the worker runs first
+    after the deadline; separately, teardown claims it; separately, the
+    account's budget is full; separately, a `forget` ends the hold.
+    Result: it completes once, with `TimedOut`, `TimedOut`, `Interrupted`,
+    `Busy` and `Stale`. At every instant, before and after its worker
+    runs, the count and the budget are what they were, and in the first
+    two an `unpin` completes with `OutOfRange`. A cancel before the
+    claim leaves either `Interrupted` and no pin, or success and one pin.
+    A break of the node before the claim does not fail the pin.
+21. **Counting pins.** Start: the dynamic root and a file, both held.
+    Events: on each, two pins, two unpins and a third `unpin`; then an
+    `unpin` of a node the binding does not hold. Result: the pins and the
+    first two unpins of each succeed; the file is charged once, from its
+    first pin to its second `unpin`, and the dynamic root never; each
+    third `unpin` completes with `OutOfRange` and counts one fault; the
+    last one completes with `Stale` and counts none.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
