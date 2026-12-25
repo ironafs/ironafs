@@ -417,7 +417,7 @@ pub(super) fn classify(
         if word == "-o" || word.starts_with("-o") && !word.starts_with("--") {
             return Err("explicit rustc output file can change the codegen-unit count");
         }
-        if !word.starts_with('-') && Path::new(word).extension().is_some_and(|ext| ext == "rs") {
+        if !word.starts_with('-') && crate::repository::rust(word) {
             once(&mut found.source, PathBuf::from(word))?;
         } else {
             let (key, attached) = split_option(word);

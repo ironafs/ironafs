@@ -6,9 +6,10 @@
 
 use std::path::Path;
 
-use super::super::inventory::tests::{Table, complete_rows, replace_once};
+use super::super::inventory::tests::{Table, complete_rows};
 use super::super::inventory::{AdrRow, adr_row_cells, adr_rows, fixtures, problems};
 use super::{Column, Contract};
+use crate::fixture::replace_once;
 
 fn row_cells(id: &str) -> [String; 5] {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
