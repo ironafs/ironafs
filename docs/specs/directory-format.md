@@ -515,7 +515,9 @@ every implementation. No octet is read before the checks that guard it.
     that a client looking it up by hash would not find, so a listing and a
     lookup would disagree. A computed bucket outside 0 to
     `dir.buckets` − 1 is `WrongBucket` too. This check rests on the hash
-    of 5.1, point 12, which section 13, Q5 must settle first.
+    of 5.1, point 12, which the recorded pages bear out for names of
+    octets below 128 (5.1, point 16); section 13, Q1, row 5 refuses
+    the rest.
 12. **Names are unique.** A name, compared as raw octets, that appears in
     two entries is `DuplicateName` `[OWN]`: lookup could not choose, and
     the exact-match rules of ADR 0004, L25, point 4 and L29, point 4 rest
