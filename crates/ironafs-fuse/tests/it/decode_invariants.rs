@@ -19,8 +19,8 @@ type Decoded<'a> = Result<(Header, Request<'a>), DecodeError>;
 
 /// Decodes inputs within the harness budget twice in each phase, checks
 /// that the outcomes agree, and checks what was accepted against the wire
-/// bytes ([`assert_wire_values`]). Returns the phase outcomes for stable replay, or `None`
-/// for an input over the budget.
+/// bytes ([`assert_wire_values`]). Returns the phase outcomes for stable
+/// replay, or `None` for an input over the budget.
 ///
 /// # Panics
 ///
