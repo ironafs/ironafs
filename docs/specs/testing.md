@@ -36,8 +36,8 @@ ADR 0004, C3 (**Working**), points 2 and 6:
 >    interfaces. It is a deliverable of M2a (O45).
 
 ADR 0004, C4 (**Working**), point 3, the first sentence of its
-`ironafs-disk` paragraph; point 4, its fifth item; point 7, its third
-sentence:
+`ironafs-disk` paragraph; point 4, its fifth item; point 7, the
+sentence that starts "The simulator is":
 
 > `ironafs-disk` is the one home of the Cargo feature `fault`.
 

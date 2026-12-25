@@ -48,8 +48,8 @@ Points 1 and 3 to 6:
 
 ADR 0004, C4 (**Working**), point 1, its first sentence; point 3, the
 first sentence of its `ironafs-disk` paragraph; point 4, its first, third,
-fifth and sixth items, the sixth's first sentence; point 7, its third
-sentence:
+fifth and sixth items, the sixth's first sentence; point 7, the
+sentence that starts "The simulator is":
 
 > **Pure crates** have no I/O and no `unsafe`, and are fuzzed where they
 > decode:
@@ -384,7 +384,7 @@ encoding is the simulator's specification's.
 
    | Seam | Production | Simulator |
    |---|---|---|
-   | `Clock` (with its `Waker`) | `ironafs-os` (C37) | `ironafs-sim` |
+   | `Clock` (with its `Waker`) | `ironafs-clock`, over the clock reads of `ironafs-os` (C4, point 7; C37) | `ironafs-sim` |
    | `Rng` | the cryptographic random source behind `ironafs-crypto` (C5, point 1) | `ironafs-sim` |
    | `Rpc` | `RxRpc` in `ironafs-client`, over the `rx` thread in `ironafs-net` | the same `RxRpc`, over the simulated `rx` task |
    | `Disk` | `ironafs-disk` (point 4) | `ironafs-sim`'s simulated disk |
@@ -858,7 +858,7 @@ encoding is the simulator's specification's.
 
    So, while samples fail, the code has no new `now` and builds no
    deadline. This rests on the check, not on a type: any crate may
-   implement `Clock` (`ironafs-os`, `ironafs-sim`,
+   implement `Clock` (`ironafs-clock`, `ironafs-sim`,
    `ironafs-test-support`), so a "fresh stamp" or "arrival stamp" type
    would need a public constructor that any crate could call, and would
    add nothing the check does not give. A way past the check (one of the
@@ -890,7 +890,7 @@ encoding is the simulator's specification's.
 3. **The wait protocol.** A `Watch` holds a flag and a bounded list of
    registered `Waker`s under its own internal mutex. The `Clock`
    implementation supplies one `Waker` per waiting task: a condition
-   variable in `ironafs-os`, a task record in `ironafs-sim`.
+   variable in `ironafs-clock`, a task record in `ironafs-sim`.
    - **The waker's latch.** Each `Waker` holds a wake generation, a
      counter under the waker's own mutex. A wake increments it and
      notifies, both under that mutex.
@@ -2140,7 +2140,7 @@ encoding is the simulator's specification's.
 
 ### 5.7 Production mapping
 
-1. **`Clock::wait`** follows 5.3, points 3 and 4, with `ironafs-os`'s
+1. **`Clock::wait`** follows 5.3, points 3 and 4, with `ironafs-clock`'s
    waker (a condition variable per waiting thread). Each block lasts at
    most the smaller of the time left on the deadline's clock and one
    slice (an initial setting of one second, measured on resume and under
@@ -2407,7 +2407,7 @@ listed with its crate.
 | C32, points 1 and 4 | 5.4, point 1; 5.3, point 2 | `ironafs-sim`: `clock::keepalive_across_suspend_earns_no_trust`, `clock::keepalive_across_wall_jump_earns_no_trust`, `clock::trust_lapses_at_e_after_received` |
 | C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
 | C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
-| C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-os`: `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
+| C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-clock`: `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
 | C39, point 4 | 5.3, point 6; 5.6, point 9 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails` |
 | C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |
 | C46, point 4 | 5.4, point 4; 5.5, point 1; 7, point 3 | `ironafs-client`: `rpc::verdict_wait_failure_is_no_reply`; the `Disk` conformance body's `part_inside_is_exact`, `part_past_end` and `whole_over_max` |
@@ -2472,7 +2472,7 @@ Mutations listed with a case are each run and must be caught.
      `IsLink` at lookup and at every mutation: `create`, `create_dir`,
      `rename`, `remove`, `remove_dir`, `sync_dir` and `list`.
 
-   On `ironafs-os`'s waker, through a test hook: a raise
+   On `ironafs-clock`'s waker, through a test hook: a raise
    injected just after the evaluation and before the block, and one just
    after the block starts, both ending `Signalled` well inside one slice;
    a failed clock sample ends a wait on each clock as `ClockFailed`; a
@@ -2806,6 +2806,8 @@ From the working decisions this page rests on:
   shared by the drivers is reconsidered), the `Disk` driver needs an edge
   point 3 does not list, or #99 closes with the crate still in its
   gate-only phase."
+- **C4, point 7:** "ADR 0005 lets `ironafs-os` depend on `ironafs-time`,
+  or only one shipped program turns out to need that clock."
 - **C39:** "M2 load tests show the fixed set starves a class of work, or
   lock-order checks find an RPC wait under a lock that cannot be
   restructured."

@@ -213,6 +213,7 @@ specification fixes (5.2, point 4).
    | `ironafs-cloudfiles` | the Windows replica, later and optional (L27) |
    | `ironafs-gss` | Kerberos and GSS through each system's own library |
    | `ironafs-os` | small operating-system bindings (C5), and the safe transport that carries encoded events to the operating system's log sinks (O8) |
+   | `ironafs-clock` | the production `Clock` with its `Waker` (C37), over the clock reads of `ironafs-os` and the standard library (point 7) |
    | `ironafs-disk` | the `Disk` driver over `std::fs` ([seams specification](../specs/seams-and-scheduling.md), 5.2, point 4), built in two phases (below) |
    | `ironafsd`, `ironafs-cli` (the `afs` binary), `xtask` | the binaries and the repository's automation, including the generators for `ironafs-proto`, `ironafs-ipc` and `ironafs-events` |
 
@@ -369,12 +370,19 @@ specification fixes (5.2, point 4).
    specification; we propose a pure codec beside `ironafs-proto` and its
    socket in `ironafs-net`.
 7. The `Clock` and `Rng` interfaces and the time types are in
-   `ironafs-time` (point 1). The production clocks are in `ironafs-os`
-   (C37), and the production `Rng` is the cryptographic random source
-   behind `ironafs-crypto` (C5, point 1). The simulator is a test-only
-   workspace crate, `ironafs-sim`, which is never shipped. The state
-   directory's format marker (N8) is in `ironafs-cache`, beside the
-   journal record formats (N32).
+   `ironafs-time` (point 1). `ironafs-os` holds the reads of the
+   monotonic clocks (C37, point 2), and the production `Clock` over them
+   is in `ironafs-clock` (point 3), whose normal and build dependencies
+   are `ironafs-time` and `ironafs-os` only; `ironafs-test-support` is a
+   development dependency, for the shared `Clock` conformance body. The
+   production `Rng` is the cryptographic random source behind
+   `ironafs-crypto` (C5, point 1). The simulator is a test-only workspace
+   crate, `ironafs-sim`, which is never shipped. The state directory's
+   format marker (N8) is in `ironafs-cache`, beside the journal record
+   formats (N32).
+   Revisit the home of the production `Clock` if: ADR 0005 lets
+   `ironafs-os` depend on `ironafs-time`, or only one shipped program
+   turns out to need that clock.
 
 Why: point 4 makes "a layer cannot bypass the core" a property the build
 checks, not a convention. The layout follows coding standards rule 20.

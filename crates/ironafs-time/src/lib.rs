@@ -8,9 +8,10 @@
 //! [`Clock`] and [`Rng`] interfaces here (coding standards rule 7), so the
 //! simulator can drive the client from one seed and timers can be tested
 //! without waiting. This crate holds the interfaces and value types only:
-//! the production clocks live in the operating-system bindings, the
-//! production random source behind the cryptography interface, and the
-//! seeded implementations in the test support crate.
+//! the production clock belongs in `ironafs-clock`, over the clock reads of
+//! the operating-system bindings; the production random source is behind the
+//! cryptography interface, and the seeded implementations are in the test
+//! support crate.
 //!
 //! There are three clocks (ADR 0004, C37, point 1):
 //!

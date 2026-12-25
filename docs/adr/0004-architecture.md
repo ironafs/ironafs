@@ -611,6 +611,22 @@ invariant.
 
 ## Review
 
+- **Proposed amendment, 2026-12-24: C4, point 7, and one row in point 3:
+  the home of the production `Clock`.** C4 is Working and stays Working;
+  no firm decision changes.
+  - What changed. The production `Clock` with its `Waker` moves from
+    `ironafs-os` to a new driver crate, `ironafs-clock`, over
+    `ironafs-time` and `ironafs-os`. `ironafs-os` keeps the reads.
+  - Evidence. Two Working rules excluded each other. Point 7 put the
+    production clocks in `ironafs-os`, and ADR 0005, point 1.4, gives that
+    crate no dependency, so it cannot name the `Clock` trait of
+    `ironafs-time`. ADR 0005, point 1.3, also leaves what a clock jump
+    means to the crate's callers, while the seams specification (5.3,
+    point 2) has the `Clock` implementation count it.
+  - ADR 0005 is unchanged.
+  - The sweep, the alternatives, what `xtask` must change with the code
+    and the review rounds are in the
+    [record](../reviews/2026-12-24-c4-clock-home.md).
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
   2026-11-21 decision that SHA-256 uses IronAFS's own vectors with
   expected values from two independent implementations outside the

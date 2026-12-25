@@ -25,9 +25,10 @@ points 1, 4 and 7 (**Working**), the parts that apply:
 >   crates.
 
 > The `Clock` and `Rng` interfaces and the time types are in
-> `ironafs-time` (point 1). The production clocks are in `ironafs-os`
-> (C37), and the production `Rng` is the cryptographic random source
-> behind `ironafs-crypto` (C5, point 1).
+> `ironafs-time` (point 1).
+
+> The production `Rng` is the cryptographic random source behind
+> `ironafs-crypto` (C5, point 1).
 
 [ADR 0004, C5](../adr/0004-architecture-1-core.md#c5-the-cryptography-boundary-and-the-operating-system-bindings),
 points 1 and 5 (**Working**), the parts that apply:

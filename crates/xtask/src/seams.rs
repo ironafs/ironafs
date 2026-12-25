@@ -93,7 +93,7 @@ const SEAMS: &[(&str, &str)] = &[
 /// may appear in a private `use` of the trait from its home crate, not
 /// renamed, and as the trait of an `impl Seam for Type` item.
 const IMPLEMENTERS: &[(&str, &str)] = &[
-    ("Clock", "ironafs-os"),
+    ("Clock", "ironafs-clock"),
     ("Rng", "ironafs-crypto"),
     ("Rpc", "ironafs-client"),
     ("Disk", "ironafs-disk"),
