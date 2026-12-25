@@ -1495,7 +1495,7 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
 | Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.9 point 7, 13 Q9 |
 | IPC | DECISION | The local IPC specification, draft, issue #62: its request cap and its numbering of contract errors | 2, 5.2 |
-| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.4, point 12; 12.1, FM11 (OBSERVED) | 5.6 point 8, 5.10 point 4, 10.5 point 13, 13 Q10 |
+| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.4, point 12; 5.5, point 12; 12.1, FM8 and FM11 (OBSERVED); 13, Q11 | 5.5 point 3, 5.6 point 8, 5.10 point 4, 10.5 point 13, 12.1, 13 Q10 |
 | E60 | DOCUMENTATION | errno(3), Linux man-pages 6.19, page dated 2026-05-28; register row E60 | 5.12 |
 | E61 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, page dated 2026-02-08; register row E61: DESCRIPTION, the request and reply headers, FUSE_INTERRUPT | 5.3, 5.6, 5.8 |
 | E62 | DOCUMENTATION | The Linux kernel documentation, "FUSE", page for 7.4.0-rc3; register row E62: "Interrupting filesystem operations" | 5.8 |
