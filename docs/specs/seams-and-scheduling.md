@@ -15,8 +15,10 @@ point 2 (the call-site check now covering
 function found by its full path, the exact fresh-sample form and its
 `Clock` parameter test, the second net's two configuration files, and
 which plants are judged by line), and section 9's plants. Amended with
-the logic of the `Disk` driver (issue #99): 5.5, points 1, 3, 6 and 10,
-10.5, point 1, section 12's sources, and section 13, Q16. Amended with
+the logic of the `Disk` driver and one handle for every change of the
+root (issue #99): 5.2, points 1 and 5, 5.5, 5.6, point 3, 5.7, point 2,
+sections 8 and 9, 10.3, 10.5, points 1 and 4, section 12's sources, and
+section 13, Q16 and Q18. Amended with
 the names of the state directory's root (issue #71, with the state
 directory specification's Q1): 5.2, point 1's table, 5.5, points 1 to 3,
 6 and 7, sections 8 to 10, and section 13, Q16.
@@ -319,7 +321,8 @@ if it is broken.
 - **Watch:** a flag that a wait reads, with a list of registered wakers.
   A **signal** is a watch that a producer raises; a **cancel token** is a
   watch that an owner fires.
-- **Plan:** a pure value listing `Disk` steps in order.
+- **Plan:** a pure value listing `Disk` steps, or steps at the root, in
+  order.
 - **Incarnation:** one life of the daemon under test, from start to crash
   or stop.
 - **Daemon restart:** the daemon's process ends while the operating
@@ -351,7 +354,7 @@ encoding is the simulator's specification's.
    |---|---|---|
    | `Clock` (with `sample` and `wait`), `Rng`, instants, deadlines, `Deadline`, `Waited`, `Stamp`, `Doubt`, the `Watch` and `Waker` traits, `WatchRef`, `Registration`, `WatchFull` | `ironafs-time` | C4, points 1 and 7. Traits and values only, so the crate stays pure, `no_std` and free of dependencies [ADR 0004 C4.1: Working] |
    | `Rpc`, `RpcError`, `Reply`, `ReplyEvidence`, `Incoming`, `Response`, `Peer`, `ServiceId`, `ConnId`, `AddrFamily`, `EndpointGeneration`, `SecurityObject` | `ironafs-rx` | its vocabulary is peers, services, connections, security objects and bytes, so "`ironafs-rx` knows nothing of AFS" holds [ADR 0004 C4.4: Working] |
-   | `Disk`, `DiskError`, `DiskOp`, `EntryKind`, `StorePath`, `StoreDir`, `StoreName`, `RootFamily`, `RootRecord`, `RootTemp`, `RootReplace`, `RootPage`, `ReadRange`, `Durability`, `Space`, `Plan` | `ironafs-cache` | the state directory's owner (C4, point 7), beside the plans that use it [ADR 0004 C4.7: Working] |
+   | `Disk`, `RootWriter`, `DiskError`, `DiskOp`, `EntryKind`, `StorePath`, `StoreDir`, `StoreName`, `RootFamily`, `RootRecord`, `RootTemp`, `RootReplace`, `RootPage`, `ReadRange`, `Space`, `Plan`, `RootPlan` | `ironafs-cache` | the state directory's owner (C4, point 7), beside the plans that use it [ADR 0004 C4.7: Working] |
 
    A trait in a pure crate is a definition, not a call: `Clock` already
    sits in `ironafs-time` the same way. C46, point 3's classification of
@@ -438,7 +441,7 @@ encoding is the simulator's specification's.
      sites, separately from the pure-crate build, by `xtask`'s
      `seams::pure_crate_calls_no_seam`, on each pure crate's non-test
      library source as tokens. A seam's name (`Clock`, `Rng`, `Rpc`,
-     `Disk`) may appear only:
+     `Disk`, `RootWriter`) may appear only:
      - after `trait` in its home crate (its definition), and that trait's
        body holds no block, so it provides no method and calls nothing;
      - in a `pub use` item of its home crate's library root, not
@@ -1475,46 +1478,45 @@ encoding is the simulator's specification's.
    ```rust
    /// In `ironafs-cache`.
    pub enum ReadRange { Whole { max: u64 }, Part { offset: u64, len: u64 } }
-   pub enum Durability { Unsynced, Synced }
    /// `Other` is a link or any entry that is neither a file nor a directory.
    pub enum EntryKind { File, Dir, Other }
 
+   /// The clean tree (point 2), and reading the root. Shared.
    pub trait Disk: Send + Sync {
        fn read(&self, path: &StorePath, range: ReadRange) -> Result<Vec<u8>, DiskError>;
        /// Creates exclusively, readable only by the daemon's account, and
-       /// writes all of `bytes`. `Synced` syncs on the same handle before
-       /// closing. Never replaces a file.
-       fn create(&self, path: &StorePath, bytes: &[u8], d: Durability) -> Result<(), DiskError>;
-       /// Creates a directory exclusively. Durable only after its parent's
-       /// `sync_dir`, or `sync_root` where the parent is the root.
+       /// writes all of `bytes`. Never synced, never replaces a file.
+       fn create(&self, path: &StorePath, bytes: &[u8]) -> Result<(), DiskError>;
        fn create_dir(&self, dir: &StoreDir) -> Result<(), DiskError>;
-       /// Replaces `to` with `from`, both in `dir`. Durable only after `sync_dir(dir)`.
+       /// Replaces `to` with `from`, both in `dir`.
        fn rename(&self, dir: &StoreDir, from: &StoreName, to: &StoreName) -> Result<(), DiskError>;
-       fn sync_dir(&self, dir: &StoreDir) -> Result<(), DiskError>;
-       /// Removes a file. Durable only after `sync_dir`.
        fn remove(&self, path: &StorePath) -> Result<(), DiskError>;
-       /// Removes an empty directory. Durable only after its parent's
-       /// `sync_dir`, or `sync_root` where the parent is the root.
+       /// Removes an empty directory.
        fn remove_dir(&self, dir: &StoreDir) -> Result<(), DiskError>;
-       /// At most `max` entries after `after`, in byte order of their names.
-       fn list(&self, dir: &StoreDir, after: Option<&StoreName>, max: u32)
+       /// At most `max` entries after `after`, in byte order of their
+       /// names, of `dir` or, without one, of the clean tree's top.
+       fn list(&self, dir: Option<&StoreDir>, after: Option<&StoreName>, max: u32)
            -> Result<Vec<(StoreName, EntryKind)>, DiskError>;
-       /// The calls in the root itself (point 2). A record is read.
        fn read_root(&self, record: RootRecord, range: ReadRange) -> Result<Vec<u8>, DiskError>;
-       /// Creates a temporary exclusively, as `create` does, and always
-       /// syncs it on the same handle before closing.
-       fn create_root(&self, temp: RootTemp, bytes: &[u8]) -> Result<(), DiskError>;
-       /// Replaces a record with a temporary of its family. Durable only
-       /// after `sync_root`.
-       fn rename_root(&self, replace: RootReplace) -> Result<(), DiskError>;
-       fn sync_root(&self) -> Result<(), DiskError>;
-       /// Removes a temporary. Durable only after `sync_root`.
-       fn remove_root(&self, temp: RootTemp) -> Result<(), DiskError>;
        /// At most `max` temporaries of the page's family, in byte order of
        /// their names, and no other entry of the root.
        fn list_root(&self, page: RootPage, max: u32)
            -> Result<Vec<(RootTemp, EntryKind)>, DiskError>;
        fn space(&self) -> Result<Space, DiskError>;
+   }
+
+   /// Every call that changes or syncs the root. The driver's construction
+   /// gives one, and it cannot be copied (point 3).
+   pub trait RootWriter: Send {
+       /// Creates a temporary exclusively, as `create` does, and syncs it
+       /// on the same handle before closing.
+       fn create_root(&mut self, temp: RootTemp, bytes: &[u8]) -> Result<(), DiskError>;
+       /// Replaces a record with a temporary of its family. Durable only
+       /// after `sync_root`.
+       fn rename_root(&mut self, replace: RootReplace) -> Result<(), DiskError>;
+       fn sync_root(&mut self) -> Result<(), DiskError>;
+       /// Removes a temporary. Durable only after `sync_root`.
+       fn remove_root(&mut self, temp: RootTemp) -> Result<(), DiskError>;
    }
 
    /// The bytes an unprivileged account can still write (point 10).
@@ -1528,6 +1530,7 @@ encoding is the simulator's specification's.
    }
    ```
 
+   - Elsewhere on this page "a `Disk` call" is a call of either trait.
    - **`read`:** `Whole { max }` returns the whole file, or `TooLarge`
      and nothing if it is longer than `max`. `Part` returns the bytes
      from `offset` to the smaller of `offset + len` and the file's end:
@@ -1547,7 +1550,7 @@ encoding is the simulator's specification's.
    - **The root's calls** are the six named `_root`. They are the only
      calls that reach an entry of the root that is not a directory, and
      they take the root's names (point 2), never a `StorePath`. They do
-     less than the calls below the root:
+     less than the calls on the clean tree:
      - a record is only read (`read_root`, with `read`'s ranges) and
        replaced (`rename_root`). No call creates one in place or removes
        one: the signatures hold that. That a record's bytes are a whole
@@ -1568,23 +1571,19 @@ encoding is the simulator's specification's.
        is the driver's contract, checked by the conformance body (10.5),
        not by the return type; and any caller can name any family. A
        caller refuses a temporary whose kind is not `File` as a path
-       hazard and removes none it has not listed;
-     - `sync_root` syncs the root through the handle held on it since
-       construction (point 3).
+       hazard and removes none it has not listed.
 
-     Each `_root` call fails as its counterpart below the root does:
-     `read_root` as `read`, `create_root` as `create(.., Synced)`,
-     `rename_root` as `rename`, `remove_root` as `remove`, `list_root` as
-     `list`, and `sync_root` as `sync_dir`, with the same `DiskOp` in
-     `Io`. `sync_root` and `list_root` return neither `NotFound` nor
-     `IsLink`: the root is held, not looked up. `IsLink` from the others
-     means the named entry is itself a link.
-   - **Which errors each call returns** (a `_root` call as its
-     counterpart named here): `NotFound` from `read`, `rename` (its
-     source), `remove`, `remove_dir`, `list` and `sync_dir`; `Exists`
-     from `create` and `create_dir`; `NoSpace` from `create`,
-     `create_dir` and `create_root` only (a no-space condition in any
-     other call is that call's `Io`, with an uncertain effect, point 4);
+     `read_root` fails as `read`, `create_root` as `create` and also with
+     `Io { op: Sync }`, `rename_root` as `rename`, `remove_root` as
+     `remove` and `list_root` as `list`, but `list_root` returns neither
+     `NotFound` nor `IsLink`: the root is held, not looked up. `sync_root`
+     returns only `Io { op: SyncDir }`. `IsLink` from the others means the
+     named entry is itself a link.
+   - **Which errors each call returns:** `NotFound` from `read`, `rename`
+     (its source), `remove`, `remove_dir` and `list`; `Exists` from
+     `create` and `create_dir`; `NoSpace` from `create`, `create_dir` and
+     `create_root` only (a no-space condition in any other call is that
+     call's `Io`, with an uncertain effect, point 4);
      `TooLarge` from `read`; `IsLink` from any call whose path meets a
      link (point 2); `IsDir` from `read`, `rename` and `remove` when a
      named entry is a directory; `NotEmpty` from `remove_dir`;
@@ -1594,9 +1593,12 @@ encoding is the simulator's specification's.
      (section 13, Q4).
 
 2. **Paths and confinement.** A `StorePath` is a `StoreDir` and a
-   `StoreName`, relative to the root the driver was opened on: a bounded
-   number of components from a restricted character set with one case,
-   no `.` or `..`, so on-disk names are case-independent (O41, point 4).
+   `StoreName`: a bounded number of components from a restricted character
+   set with one case, no `.` or `..`, so on-disk names are
+   case-independent (O41, point 4). Both are relative to the **clean
+   tree**, the directory `clean` in the root, which holds the clean cache
+   and nothing durable. No value of either names `clean` itself or
+   anything else in the root.
    It is validated when built; that checks only the name. The driver
    also holds an open handle on the root and resolves every component of
    every path relative to it, refusing a symbolic link or other
@@ -1612,19 +1614,16 @@ encoding is the simulator's specification's.
    A `StoreName` can end in a dot, or be a name that Windows may reserve
    for a device (`con`, `nul`, `com1`, with or without an extension). The
    driver's calls must take each name as it is written: a call that
-   dropped a final dot would let the directory `cfggen-a.` stand for the
-   record `cfggen-a`, and one that opened a device would leave the state
-   directory. Which Windows calls take names so is UNVERIFIED (section
-   13, Q16). A Windows driver without such calls needs `StoreName` to
-   refuse these names first.
+   dropped a final dot would let two names stand for one entry, and one
+   that opened a device would leave the state directory. Which Windows
+   calls take names so is UNVERIFIED (section 13, Q16). A Windows driver
+   without such calls needs `StoreName` to refuse these names first.
 
    **The root's names.** The root holds the state directory's own
    records, which every start must find at a fixed place (section 13,
-   Q18), and the directories the stores make. No `StorePath` or
-   `StoreDir` names the root, its parent or a file in the root: a
-   `StoreDir` has at least one component. An entry of the root that is
-   not a directory has one of two types, and their values are a closed
-   list in `ironafs-cache`:
+   Q18), and the directory `clean`. An entry of the root that is not a
+   directory has one of two types, and their values are a closed list in
+   `ironafs-cache`:
    - a **`RootRecord`** is a fixed record. Its family (`RootFamily`)
      owns it, and its name is fixed by the specification of that
      family;
@@ -1645,68 +1644,89 @@ encoding is the simulator's specification's.
    |---|---|---|---|
    | `Generation` | `GenerationA` `cfggen-a`, `GenerationB` `cfggen-b`, `GenerationEvidenceA` `cfggen-e`, `GenerationEvidenceB` `cfggen-e2` | `cfggen-t-` | [state directory](state-directory.md), G03 |
 
-   The specification of each further record of the root (the format
-   marker, the host identity, the audit checkpoint, the last good
-   policy) adds its family's row here and its values to the list, in the
-   change that specifies the record; the daemon puts a file in the
-   root only so. The names of the stores' directories in the root are
-   not in the list: `create_dir` takes any that no family reserved, and
-   that two stores never choose one name is the layout's rule (point 6).
-   The rules the
-   list keeps, each by a test over the whole list: it holds every family
-   and every record there is; every name is a `StoreName` (so one case,
-   O41, point 4); no two records share a name; no record's name starts
-   with a temporary prefix; no prefix starts another. A name a family
-   reserved (a record's name, or any name starting with a temporary
-   prefix) is refused as the first component of a `StoreDir`, so no
-   store's directory takes one. A root's name is not a `StoreName`, so
-   it is not given for one by mistake; its text makes a valid
-   `StoreName`, which in a store's directory names another file, never
-   the record [OWN: the root is the one directory every family and every
-   store shares, so there the names are an interface, not a convention;
-   a closed list is what lets `list_root` leave out what is not the
-   caller's, and a start pass over a root that holds an entry the daemon
-   did not make, such as a volume's `lost+found`].
+   The specification of each further record of the root (point 8) adds its
+   family's row here and its values to the list, in the change that
+   specifies the record; the daemon puts a file in the root only so. The
+   rules the list keeps, each by a test over the whole list: it holds
+   every family and every record there is; every name is a `StoreName`
+   (so one case, O41, point 4); no two records share a name; no record's
+   name starts with a temporary prefix; no prefix starts another; `clean`
+   is no record's name and starts with no prefix. A root's name is not a
+   `StoreName`, so it is not given for one by mistake [OWN: the root is
+   the one directory every family shares, so there the names are an
+   interface, not a convention; a closed list is what lets `list_root`
+   leave out what is not the caller's, and a start pass over a root that
+   holds an entry the daemon did not make, such as a volume's
+   `lost+found`].
 
-3. **Sync on the same handle.** There is no "sync this path" call.
-   `create(.., Synced)` syncs on the handle that wrote. Each `StoreDir`
-   holds one directory handle for the whole incarnation, opened when the
-   store opens the directory, and every `sync_dir` of that directory goes
-   through it, never through a handle opened afresh [OWN: where an
-   operating system reports writeback errors per open handle, a handle
-   opened after the error may never be told of it; UNVERIFIED per
-   platform, checked in O41, point 4's qualification]. On Linux most
-   local filesystems report a writeback error to every descriptor that
-   was open on the file when the error was recorded [S8: fsync(2), since
-   Linux 4.13; that it holds for a directory is UNVERIFIED]. The report
-   does not say which write failed or how many [UNVERIFIED], so a
-   failed `sync_dir` marks every namespace change in the directory that
-   no earlier successful `sync_dir` covered, never one change (points 4
-   and 7). The root's handle is the one the driver's construction
-   opened, and `sync_root` goes through it and no other. The held
-   handle also keeps the directory confined. On macOS a
-   plain directory sync is not a write barrier; the macOS driver uses the
-   full-flush control on directories as on files [UNVERIFIED until O41,
+3. **What can be synced.** A sync names an open object, never a path.
+   `create_root` syncs on the handle that wrote. `sync_root` syncs the
+   root through the one handle the driver's construction opened, which
+   stays open for the driver's life. There is no other directory sync but
+   the construction's own, of the root's parent (point 6). A call that
+   takes a `StoreDir` or a `StorePath` promises nothing about a host
+   crash.
+
+   **One writer handle.** The construction gives one `RootWriter`, an
+   implementation of it has no way to copy it, and its calls take
+   `&mut self`. So only its holder can sync the root, and no second caller
+   can take the error that was another's [OWN: a handle that has reported
+   an error can report success at its next sync]. The holder's own order
+   is point 6's.
+
+   **The driver keeps no handle but the root's.** Each call by path
+   resolves its path from the root (point 2) and closes every handle it
+   opened before it returns. So two calls on one path can reach two
+   different directories, which the clean tree tolerates: each chunk has
+   its own header and checksum.
+
+   The root's handle is open before any change the daemon makes in the
+   root [OWN: a handle opened after a writeback error may never be told of
+   it]. On Linux most local filesystems report a writeback error to every
+   descriptor that was open on the file when the error was recorded [S8:
+   fsync(2), since Linux 4.13; that it holds for a directory is
+   UNVERIFIED, checked in O41, point 4's qualification]. The report does
+   not say which write failed or how many [UNVERIFIED], so a failed
+   `sync_root` marks every change in the root that no earlier successful
+   one covered, never one change (points 4 and 7). On macOS a plain
+   directory sync is not a write barrier; the macOS driver uses the
+   full-flush control on the root as on files [UNVERIFIED until O41,
    point 4's tests run there].
+
+   **A durable directory below the root** has no call yet: every durable
+   record of M2a is in the root (point 8). The specification that first
+   needs one adds it under these rules [OWN]:
+   - It is an object with its own trait, beside `Disk`, so `&dyn Disk`
+     stays usable. The object owns one open handle, opened before the
+     first change in the directory, cannot be copied, and makes every
+     change and every sync there by an entry's name through `&mut self`.
+   - Its plans are a type of their own, of entry names; `Plan` and
+     `RootPlan` stay as they are, and a change and the sync that covers it
+     are in one plan.
+   - Its directory is never in the clean tree, so no `StoreDir` names it.
+     It is made, and removed only after its object is given up, by calls
+     that the specification adds.
+   - The simulated disk keeps one log per directory from the start
+     (point 7), so the object needs no new model.
 
 4. **After a failure,** per call. "Uncertain" means the simulated disk
    draws the effect (point 7), and the caller treats both outcomes as
    possible. `Disk` can therefore report as failed an operation that took
    effect.
-   - `create` failed: where it failed decides what is left, and the
-     error does not say where (`NoSpace` can come from the exclusive open
-     or from a write). At the open: the entry is absent. At a write: the
-     entry exists, empty or holding any prefix of `bytes`. The caller
-     handles all three: the temporary name is never renamed into place;
-     the caller removes it, taking `NotFound` as done, or leaves it to
-     the startup sweep of temporary names.
-   - `Io { op: Sync }` from `create(.., Synced)`: the contents'
-     durability is uncertain.
+   - `create` or `create_root` failed: where it failed decides what is
+     left, and the error does not say where (`NoSpace` can come from the
+     exclusive open or from a write). At the open: the entry is absent. At
+     a write: the entry exists, empty or holding any prefix of `bytes`.
+     The caller handles all three: the temporary name is never renamed
+     into place; the caller removes it, taking `NotFound` as done, or
+     leaves it to the startup sweep of temporary names.
+   - `Io { op: Sync }` from `create_root`: the contents' durability is
+     uncertain.
    - `Io { op: Rename }` or `Io { op: Remove }`: whether it was applied
      is uncertain; if applied, its durability is as for a success.
-   - `Io { op: SyncDir }`: the durability of every namespace change in
-     that directory not covered by an earlier successful `sync_dir` is
-     uncertain. A change an earlier successful `sync_dir` covered stays
+   - `Io { op: SyncDir }` from `sync_root`: the durability of every
+     namespace change in the root not covered by an earlier successful
+     `sync_root` is uncertain. A change an earlier one covered stays
      durable.
    - **A failed sync means the data is not durable,** and it is never
      trusted as durable afterwards: not after a later successful sync of
@@ -1734,41 +1754,38 @@ encoding is the simulator's specification's.
    owner (5.7, point 4); the daemon watchdog (C39, point 5) covers a
    hang. No `Lock` is held across a `Disk` call (5.3, point 6).
 
-6. **Plans.** A pure crate expresses each multi-step change as a `Plan`;
-   operation code runs it step by step through `Disk` and stops at the
-   first error. Fixed here:
-   - **clean chunk** (C27, point 2): `create(dir/tmp, Unsynced)`,
+6. **Plans.** A pure crate expresses each multi-step change as a `Plan`
+   (steps of `Disk`) or a `RootPlan` (steps of `RootWriter`); operation
+   code runs it step by step and stops at the first error. Fixed here:
+   - **clean chunk** (C27, point 2): `create(dir/tmp)`,
      `rename(dir, tmp, final)`;
-   - **durable replace** (C29, point 9; per copy where a record keeps
-     two): `create(dir/tmp, Synced)`, `rename(dir, tmp, final)`,
-     `sync_dir(dir)`. **Durable removal:** `remove`, then `sync_dir`;
-   - **durable replace in the root:** `create_root(tmp)`,
+   - **durable replace** (C29, point 9): `create_root(tmp)`,
      `rename_root(tmp onto record)`, `sync_root()`, which
-     `Plan::durable_root_replace` builds from a `RootReplace` and the
-     image. The removal of a stale temporary is `remove_root`, then
-     `sync_root` (`Plan::durable_root_remove`). The root has no durable
-     removal of a record;
-   - **directories** a store uses are created by that store at startup:
-     `create_dir`, then `sync_dir` of the parent, or `sync_root` where
-     the parent is the root (`Plan::durable_create_dir`), before any
-     plan writes in them. A directory sync comes after the change it
-     covers.
+     `RootPlan::durable_replace` builds from a `RootReplace` and the
+     image. A record that keeps two copies takes one plan per copy;
+   - **durable removal** of a stale temporary: `remove_root`, then
+     `sync_root` (`RootPlan::durable_remove`). The root has no removal of
+     a record;
+   - **directories** of the clean tree are made with `create_dir` and need
+     no sync: after a host crash a lost one is not missed, and one that
+     comes back is excluded by its name (point 9). The driver's
+     construction makes `clean` if it is not there. If it cannot, the
+     start goes on, and each call on the clean tree fails as for a
+     missing directory [OWN: the clean cache is optional];
    - **the root** is the state directory itself, and **the daemon never
      creates it.** The installer or the service manager does, before the
      daemon starts: owned by the daemon's account, open to no other, on
      the volume of O41, point 1, and with its entry made durable [OWN;
      the state directory specification's section 13, Q5]. No call
-     creates, removes or renames the root, and none names its parent:
-     the calls that make and remove directories take a `StoreDir`, which
-     the root is not.
+     creates, removes or renames the root, and none names its parent.
 
      The driver's construction, in `ironafs-disk` and in the simulated
      disk alike, takes the state directory's lock, opens the root, and
      syncs the root's parent, at every start. If the root is not there,
      the construction creates nothing and the start is refused. A
      symbolic link at the state directory's own path is refused: its
-     entry can be in another directory, which that sync does not reach. If the
-     parent's sync fails, the start is refused.
+     entry can be in another directory, which that sync does not reach.
+     If the parent's sync fails, the start is refused.
 
      **What the maker must do** [OWN]. It opens a handle on the parent
      before it makes the directory, makes the directory through that
@@ -1800,21 +1817,15 @@ encoding is the simulator's specification's.
      The simulated disk starts each run from a durable root: it assumes
      the maker's duty kept. A scenario that loses the directory gives
      the next start a new, empty one, as the maker does.
-   - **where a durable record may live.** A failed `sync_dir`, or
-     `sync_root`, of the parent after a `create_dir` leaves the
-     directory's creation marked (point 7): no later successful sync, in
-     this incarnation or the next, makes it durable, and every change
-     inside it needs it. A later incarnation cannot tell such a
-     directory from a durable one. So a durable record is acknowledged
-     only in the root, or in a directory whose `create_dir` and parent
-     sync (`sync_dir`, or `sync_root` where the parent is the root) both
-     succeeded in this incarnation. Within an incarnation, a failed
-     parent sync after a `create_dir` takes that directory out of use
-     for durable records: the store draws a new name where its layout
-     allows one (as point 9 does), or refuses durable writes for the
-     incarnation with an event. Which layout keeps this is section 13,
-     Q18's [OWN: the fresh-commit rule below, applied to a directory's
-     own name].
+   - **where a durable record may live.** In M2a, only in the root. A
+     specification that places one in a directory below it (point 3) must
+     also have that directory's creation, and that of each directory
+     above it, synced in its parent in this incarnation: a later
+     incarnation cannot tell a directory whose creation was never made
+     durable from one that was. After a failed sync of the creation the
+     directory is not used for durable records: the store takes a new
+     name, or refuses durable writes, with an event [OWN: the
+     fresh-commit rule below, applied to a directory's own name].
 
    **Serialisation.** Running a plan does not serialise. Plans of one
    store run one at a time, under that store's one-writer rule; plans of
@@ -1823,39 +1834,25 @@ encoding is the simulator's specification's.
 
    **The root's writer.** The root is one directory with one log
    (point 7), so a failed `sync_root` marks every change in it that no
-   earlier sync covered, whichever family or store made it. A plan that
-   interleaved with another could then be acknowledged over a change a
-   sync it never saw had marked. So the root has one writer for all
-   families and stores: one operation owner in `ironafs-client` that
-   runs every plan with a step at the root, one plan at a time, from its
-   first step to its last or to its first error. A step is at the root
-   when it is a `_root` call that changes or syncs, or a `create_dir`
-   or `remove_dir` of a directory with one component
-   (`PlanStep::is_at_root`); `Plan::is_at_root` says whether a plan has
-   one, and operation code refuses to run such a plan anywhere else.
-
-   One plan at a time is not enough alone. **A change in the root that
-   must be durable and the `sync_root` that covers it are steps of one
-   plan,** and no caller relies on a later plan's `sync_root` for an
-   earlier plan's change. Split over two plans, another plan's failed
-   `sync_root` between them marks the change, and the second plan's own
-   then succeeds without covering it. If the change made a directory, a
-   host crash could then lose a record acknowledged inside it. The three constructors
-   `Plan::durable_root_replace`, `Plan::durable_root_remove` and
-   `Plan::durable_create_dir` build whole plans. No type holds the rule,
-   since a `Plan`'s steps are public; the core's test checks it (10.5). A
-   change that need not be durable, such as the removal of an old clean
-   directory (point 9), needs no sync.
+   earlier sync covered, whichever family made it. So one operation owner
+   in `ironafs-client` holds the `RootWriter` and runs the `RootPlan`s of
+   every family, one at a time, each from its first step to its last or
+   to its first error. The types hold two parts of this: no second caller
+   has the handle (point 3), and every `RootPlan` ends in the `sync_root`
+   that covers it, since its steps are private and only its two
+   constructors build it. **No type holds the third:** the owner makes
+   changes in the root only by whole plans and never interleaves two. If
+   it did, another plan's failed `sync_root` could mark a change, and the
+   next one succeed without covering it; the core's test checks it
+   (10.5). With it, the changes a failed `sync_root` marks are the running
+   plan's own and those of plans that had already failed, and none of
+   them is acknowledged [OWN].
 
    A family's own one-writer rule orders what it asks of the root's
    writer and does not replace it. The owner is no `Lock` held across a
-   `Disk` call (5.3, point 6): it is a queue of plans with one worker,
-   or a turn the plan's runner takes before its first step, and which of
-   the two is the composition crate's to choose [OWN: with one plan at a
-   time, and each durable change synced in its own plan, the changes a
-   failed `sync_root` marks are the running plan's own, those of plans
-   that had already failed, and those that were never to be durable.
-   None of them is acknowledged as durable]. `read_root` and `list_root`
+   `Disk` call (5.3, point 6): it is a queue of plans with one worker, or
+   a turn the plan's runner takes before its first step, and which of the
+   two is the composition crate's to choose. `read_root` and `list_root`
    are not serialised by this rule; a family orders its reads with its
    own writer.
 
@@ -1882,16 +1879,17 @@ encoding is the simulator's specification's.
      in the same log that touches one of its names or its identity: for
      example, `rename(dir, tmp, final)` depends on the `create(dir/tmp)`
      before it.
-   - **Coverage.** A successful `sync_dir(dir)` covers every unmarked
-     change logged in `dir` before it; a successful sync on a file's
-     handle makes its unmarked bytes durable. Covered changes always
-     survive a host crash.
+   - **Coverage.** Below, a directory's sync is `sync_root` for the root;
+     no other directory has one yet (point 3). A successful one covers
+     every unmarked change logged in the directory before it; a successful
+     sync on a file's handle makes its unmarked bytes durable. Covered
+     changes always survive a host crash.
    - **What the log keeps.** Every change not yet resolved, in log order.
-     A successful `sync_dir` folds into the durable namespace, and drops
+     A successful directory sync folds into the durable namespace, and drops
      from the log, only the covered changes that come before every
      unresolved change (every marked change and every change not
      covered), applied in log order. So with no marked change the log is
-     emptied by each successful `sync_dir`; while a marked change is
+     emptied by each successful sync; while a marked change is
      unresolved, the durable namespace is the checkpoint just before the
      oldest unresolved change, and the log keeps the whole ordered suffix
      from it, covered changes flagged as covered. Its length is bounded
@@ -1913,10 +1911,10 @@ encoding is the simulator's specification's.
 
    | Situation at the crash | Legal outcomes |
    |---|---|
-   | a file's unsynced bytes (`create(.., Unsynced)`, or `Synced` whose sync failed) | empty, a prefix, any subset of its sectors, or whole, under whatever name survives |
-   | a create or `create_dir` no `sync_dir` of its directory covered | the name present or absent |
-   | `rename(dir, a, b)` that `sync_dir(dir)` did not cover | applied (`b` names the file, `a` absent) or not (`a` and `b` as the kept earlier changes leave them); never both names. The file is under neither name only if its own create was not kept, so a first install may lose both the temporary name and the rename: nothing was acknowledged, because the acknowledgement follows the `sync_dir` (point 6) |
-   | `remove` or `remove_dir` that `sync_dir` did not cover | applied or not, subject to dependency |
+   | a file's unsynced bytes (`create`, or `create_root` whose sync failed) | empty, a prefix, any subset of its sectors, or whole, under whatever name survives |
+   | a create or `create_dir` that no sync of its directory covered | the name present or absent |
+   | a rename of `a` onto `b` that no sync of its directory covered | applied (`b` names the file, `a` absent) or not (`a` and `b` as the kept earlier changes leave them); never both names. The file is under neither name only if its own create was not kept, so a first install may lose both the temporary name and the rename: nothing was acknowledged, because the acknowledgement follows `sync_root` (point 6) |
+   | a removal that no sync of its directory covered | applied or not, subject to dependency |
 
    **A daemon restart** resolves nothing. Every namespace change and
    every byte the old incarnation wrote stays exactly as volatile state
@@ -1925,8 +1923,8 @@ encoding is the simulator's specification's.
    - bytes and changes never synced stay unsynced, and a host crash
      later in the run still resolves them by the table;
    - **bytes whose sync failed stay readable,** and so do changes logged
-     before a `sync_dir` that failed and not covered by an earlier
-     successful `sync_dir`. The model marks them **sync-failed**. A failed
+     before a directory sync that failed and not covered by an earlier
+     successful one. The model marks them **sync-failed**. A failed
      sync marks only what was not yet durable: bytes an earlier
      successful sync made durable, and covered changes the log still
      keeps, are never marked. **The mark survives every daemon restart,**
@@ -1951,7 +1949,7 @@ encoding is the simulator's specification's.
    marks, and after a daemon restart a record on disk looks the same
    whether its syncs succeeded or failed. A matching checksum proves the
    bytes are whole, never that they are durable, and a commit boundary
-   found on disk is no proof either (its own `sync_dir` may have failed).
+   found on disk is no proof either (its own `sync_root` may have failed).
    So the next incarnation relies on no record it did not commit itself:
    before it acknowledges anything that rests on such a record, or
    publishes it, it makes a **fresh commit** of the record's content: the
@@ -1985,31 +1983,33 @@ encoding is the simulator's specification's.
 8. **What M2a enables.** Which disk faults each phase enables is the
    simulator's specification's, under O45, point 2, and O50, point 11. By
    the owner's decision, M2a enables: a read error and no space on the
-   read path; the daemon restart over unsynced bytes; and every cut of
-   the durable replace plan (its write, sync and rename steps) for the
-   state directory's records written in M2a (the format marker, the
-   generation record, the host identity, the audit checkpoint and the
-   last good policy), with every legal outcome, each run as both a daemon
-   restart and a host crash, and including the variants after an injected
-   sync failure (a failed file sync before the rename, a failed directory
-   sync after it). The rest of the disk-fault gate is M3's: injected write
-   and sync errors, torn writes and lost unsynced data anywhere else, and
+   read path; the daemon restart over unsynced bytes; and every cut of the
+   durable replace plan (its write, sync and rename steps) for the state
+   directory's records written in M2a (the format marker, the generation
+   record, the host identity, the audit checkpoint, the last good policy,
+   the installation key where it is kept in the state directory (O22,
+   point 6), and the daemon-wide counter of volume incarnations (N38,
+   point 8)), with every legal outcome, each run as both a daemon restart
+   and a host crash, and including the variants after an injected sync
+   failure (a failed file sync before the rename, a failed directory sync
+   after it). The rest of the disk-fault gate is M3's: injected write and
+   sync errors, torn writes and lost unsynced data anywhere else, and
    crashes at other `Disk` calls. Outside those cuts an M2a crash applies
    every volatile change as if it had been synced.
 
-9. **Restart and the clean store** (C26, point 4). Before any clean
-   chunk is read in an incarnation, every chunk written by an earlier
-   incarnation is excluded: the cache keeps clean chunks under a
-   directory named for the incarnation (a name of at least 128 bits drawn
-   from `Rng`), created as point 6 says. `Exists` from that `create_dir`
-   means an older incarnation's directory has the name, and a new name is
-   drawn, a bounded number of times; after that the clean cache stays off
-   for the incarnation and an event is logged. An older directory is
-   never adopted. A paged sweep (point 1) removes older ones: each one's
-   files with `remove`, then the emptied directory with `remove_dir`; no
-   sync is needed, since the clean tree is never durable. Records outside
-   the clean tree (C27, point 7) are untouched. The exact layout
-   is the cache format specification's; this page requires only the
+9. **Restart and the clean store** (C26, point 4). Before any clean chunk
+   is read in an incarnation, every chunk written by an earlier
+   incarnation is excluded: the cache keeps clean chunks under a directory
+   of the clean tree named for the incarnation (a name of at least 128
+   bits drawn from `Rng`), created as point 6 says. `Exists` from that
+   `create_dir` means an older incarnation's directory has the name, and a
+   new name is drawn, a bounded number of times; after that the clean
+   cache stays off for the incarnation and an event is logged. An older
+   directory is never adopted. A paged sweep (point 1) removes older ones:
+   each one's files with `remove`, then the emptied directory with
+   `remove_dir`; no sync is needed, since the clean tree is never durable.
+   Records outside the clean tree (C27, point 7) are untouched. The exact
+   layout is the cache format specification's; this page requires only the
    exclusion.
 
 10. **One volume, and its free space.** The state directory and
@@ -2058,7 +2058,7 @@ encoding is the simulator's specification's.
    |---|---|
    | a wait on a reply slot | `OneShot::take`, so `Rpc::call` and `Rpc::accept` |
    | a wait on a deadline or a timer | every other `Clock::wait`, `Queue::pop` included |
-   | a `Disk` call | every `Disk` method |
+   | a `Disk` call | every `Disk` and `RootWriter` method |
    | a hand-off to the bounded executor | a reader's `push` onto the executor's queue: the push never blocks, and the yield follows it |
    | a submission to a binding | the binding's `submit` (5.8): the yield precedes the check |
 
@@ -2402,7 +2402,7 @@ encoding is the simulator's specification's.
 2. `Rpc` is the same `RxRpc` as under the simulator (5.4, point 7).
    `Disk` is `ironafs-disk`, opened once on the state directory's root
    after the state directory's lock is held; taking the lock belongs to
-   the driver's construction.
+   the driver's construction, which gives the one `RootWriter` with it.
 
 3. `ironafsd` spawns every thread of C39, point 1, and runs on each a loop
    the core exposes. The core spawns none (O45, point 5).
@@ -2611,12 +2611,11 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    3), and so are the names `list` and `list_root` find (10.4).
 2. A path built from server data cannot escape the state directory:
    `StorePath` validation checks the name, and the driver's root-relative,
-   no-follow resolution checks every component at every call (5.5,
-   point 2). No path reaches a file in the root: the root's names are a
-   closed list that no input extends, and a store's directory cannot
-   take one of them. A name found in the root is only ever compared
-   with that list; it is not opened, read or removed unless it is one of
-   the caller's own family.
+   no-follow resolution checks every component at every call (5.5, point
+   2). No path reaches the root: every one starts in the clean tree, and
+   the root's names are a closed list that no input extends. A name found
+   in the root is only ever compared with that list; it is not opened,
+   read or removed unless it is one of the caller's own family.
 3. `create` and `create_root` make files readable only by the daemon's
    account (C27, point 7).
 4. An off-path sender cannot raise callback trust: trust is earned only
@@ -2646,7 +2645,7 @@ listed with its crate.
 | C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
 | C27, point 2 | 5.5, points 4 and 6 | `ironafs-client`: `read::bad_chunk_is_a_miss` (read errors on), `read::any_clean_read_error_is_a_miss` (each `DiskError` kind) |
 | C28, points 3 and 4 | 5.4, points 2 and 4 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |
-| C28, point 6; C29, point 9; N32, point 6 | 5.5, points 4, 6 and 7 | `ironafs-sim`: `disk::durable_replace_crash_at_every_cut`, `disk::one_ack_after_record_and_boundary`, `disk::restart_never_trusts_failed_sync`, `disk::marked_log_keeps_covered_suffix`, `disk::failed_sync_never_marks_covered`, `disk::no_ack_in_a_directory_not_made_this_incarnation`, `disk::root_parent_synced_at_construction`, `disk::failed_root_sync_marks_every_family`; `ironafs-client`: `root::plans_run_one_at_a_time`; `ironafs-cache`: `step_is_at_root_for_each_root_call_and_each_directory_in_the_root`, `durable_root_replace_creates_renames_and_syncs_in_that_order`, `durable_root_remove_syncs_the_root_in_the_same_plan`, `durable_create_dir_syncs_the_parent_in_the_same_plan`, and the compile-fail doc-tests of `disk` and `root_name` (a record created in place, a record removed, a temporary read, the root given to `remove_dir`, a root record as a `StorePath`'s name, a `RootTemp` and a `RootReplace` written as literals) |
+| C28, point 6; C29, point 9; N32, point 6 | 5.5, points 4, 6 and 7 | `ironafs-sim`: `disk::durable_replace_crash_at_every_cut`, `disk::one_ack_after_record_and_boundary`, `disk::restart_never_trusts_failed_sync`, `disk::marked_log_keeps_covered_suffix`, `disk::failed_sync_never_marks_covered`, `disk::root_parent_synced_at_construction`, `disk::failed_root_sync_marks_every_family`; `ironafs-client`: `root::plans_run_one_at_a_time`; `ironafs-cache`: `durable_replace_creates_renames_and_syncs_in_that_order`, `durable_remove_syncs_the_root_in_the_same_plan`, and the compile-fail doc-tests of `disk` and `root_name` (a record created in place, a record removed, a temporary read, the root changed through a `Disk` or a shared `RootWriter`, a `RootPlan` built from steps, a root record as a `StorePath`'s name, a `RootTemp` and a `RootReplace` written as literals) |
 | C32, points 1 and 4 | 5.4, point 1; 5.3, point 2 | `ironafs-sim`: `clock::keepalive_across_suspend_earns_no_trust`, `clock::keepalive_across_wall_jump_earns_no_trust`, `clock::trust_lapses_at_e_after_received` |
 | C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
 | C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
@@ -2691,7 +2690,7 @@ them, and an accepted name keeps its bytes.
 
 `StorePath` has a table test of refused names (a `.` or
 `..` component, a character outside the set, an empty component, one
-component too many, a first component a family reserved in the root).
+component too many).
 `RootTemp::parse` has one too: a record's name; the bare prefix; upper
 case in each part; one digit short and one over in each part; a
 missing, doubled, trailing and misplaced hyphen; a sign, a space and a
@@ -2736,13 +2735,13 @@ Mutations listed with a case are each run and must be caught.
 1. **`Disk` conformance,** on `ironafs-disk` and the simulated disk,
    each call's every error of 5.5, point 1, by its exact variant:
    - `create` and `create_dir` exclusive, `Exists` on a second one;
-     `create_dir` then its parent's `sync_dir`;
    - a replacing rename within a directory; `NotFound` for a missing
      source; `IsDir` when a name is a directory;
    - `remove` of a file; `IsDir` on a directory; `remove_dir` of an empty
      directory, `NotEmpty` on one holding an entry;
-   - `NotFound` from `read`, `rename`, `remove`, `remove_dir`, `list` and
-     `sync_dir` on a missing name or directory;
+   - `NotFound` from `read`, `rename`, `remove`, `remove_dir` and `list`
+     on a missing name or directory, and from `list` where `clean` is
+     missing;
    - `read`: `part_inside_is_exact` (`Part { offset: 0, len: 4096 }` on an
      8192-byte file returns exactly 4096 bytes, and a range ending exactly
      at the end returns all of it); `part_past_end` (fewer bytes only past
@@ -2759,11 +2758,13 @@ Mutations listed with a case are each run and must be caught.
      holds no link, removed; the link and its directory left in place,
      with the event;
    - `NoSpace` on a full small volume both at the open (the name is then
-     absent) and at a write (the name is present, empty or a prefix),
-     each followed by the caller's cleanup; an injected sync failure;
+     absent) and at a write (the name is present, empty or a prefix), each
+     followed by the caller's cleanup, for `create` and `create_root`; an
+     injected failure of each of `create_root`'s and `sync_root`'s syncs;
    - a symbolic link planted at each component of a path, refused with
      `IsLink` at lookup and at every mutation: `create`, `create_dir`,
-     `rename`, `remove`, `remove_dir`, `sync_dir` and `list`;
+     `rename`, `remove`, `remove_dir` and `list`, `clean` itself among the
+     components;
    - **the root's calls:** `create_root` exclusive, `Exists` on a second
      one, its bytes synced; `rename_root` onto an absent record and onto
      a present one, `NotFound` for a missing temporary; `read_root` with
@@ -2771,19 +2772,19 @@ Mutations listed with a case are each run and must be caught.
      one; `sync_root`; `IsDir` and `IsLink` from `read_root`,
      `rename_root` (at either name) and `remove_root` for a directory and
      a link planted under the name, and `IsLink` from `create_root` for a
-     link under the temporary's name, with the link's target untouched;
-     `create_dir` of a directory in the root, then `sync_root`;
-   - **`list_root`** over a root that holds the family's four records, a
-     store's directory, temporaries of two instance ids, a link and a
-     directory under two more temporary names, a name one character away
-     from a temporary's, a name that is no `StoreName` (`lost+found`)
-     and, where the filesystem takes one, a name that is not valid text
-     (on Unix, a temporary's name with one byte `0xff`): exactly the
-     temporaries, in byte order, paged to the end with `max` of 1 and of
-     64, the link as `Other` and never followed, the directory as `Dir`;
-     with no temporary, no entries. Mutations: a listing that fails on
-     either foreign name; one that returns a record; one that orders by
-     attempt before instance id.
+     link under the temporary's name, with the link's target untouched; a
+     pipe under each name refused as that call's `Io`, without waiting;
+   - **`list_root`** over a root that holds the family's four records,
+     `clean`, temporaries of two instance ids, a link and a directory
+     under two more temporary names, a name one character away from a
+     temporary's, a name that is no `StoreName` (`lost+found`) and, where
+     the filesystem takes one, a name that is not valid text (on Unix, a
+     temporary's name with one byte `0xff`): exactly the temporaries, in
+     byte order, paged to the end with `max` of 1 and of 64, the link as
+     `Other` and never followed, the directory as `Dir`; with no
+     temporary, no entries. Mutations: a listing that fails on either
+     foreign name; one that returns a record; one that orders by attempt
+     before instance id.
 
    On `ironafs-os`'s waker, through a test hook: a raise
    injected just after the evaluation and before the block, and one just
@@ -2880,7 +2881,7 @@ Mutations listed with a case are each run and must be caught.
      neither the temporary name nor the rename: no record, and none was
      acknowledged;
    - in the run with no fault, exactly one acknowledgement, at a step
-     after the last successful `sync_dir` of both the record and its
+     after the last successful `sync_root` of both the record and its
      commit boundary; a sync failure acknowledges nothing (the count is
      zero). Mutations: skip the file sync; skip the directory sync;
      acknowledge before the directory sync; skip the commit boundary's
@@ -2895,11 +2896,11 @@ Mutations listed with a case are each run and must be caught.
      M2a; every other `Disk` user with M3's gate): after a daemon restart
      the sync-failed bytes are readable and match, a later successful
      sync of that file does not clear the mark, and a host crash may
-     still lose them. A `sync_dir` that fails after the rename, a daemon
+     still lose them. A `sync_root` that fails after the rename, a daemon
      restart, the restarted daemon's fresh commit to a new identity with
      every sync succeeding, then a host crash at each cut after it: the
      reader finds the fresh commit's record; with the host crash before
-     the fresh commit's `sync_dir`, the earlier acknowledged record, the
+     the fresh commit's `sync_root`, the earlier acknowledged record, the
      marked rename's record or the fresh one, whole, never a mixture.
      Nothing was acknowledged or published from the marked rename.
      Mutations: the restarted daemon re-syncs the old identity and
@@ -2907,50 +2908,40 @@ Mutations listed with a case are each run and must be caught.
      boundary found on disk as proof;
    - **the model's own rules** (M3's gate): a marked replacing rename onto
      a name, a later covered replacing rename onto it, then a newer
-     replacing rename onto it that a second failed `sync_dir` marks, then
+     replacing rename onto it that a second failed `sync_root` marks, then
      a host crash, every legal subset enumerated: the name's images are
      exactly the covered rename's and the newer marked rename's, never the
      older marked one's. A marked rename, a covered rename of the same
-     name, an unrelated create and a second failed `sync_dir`, then a host
+     name, an unrelated create and a second failed `sync_root`, then a host
      crash: the covered image in every outcome. Each also runs with a
      daemon restart in between, with the same images. Mutations of the
      model: a daemon restart resolved as a host crash; a later successful
      sync that clears a mark; covered changes applied after the kept
      marked ones instead of in log order; a covered change dropped by the
-     crash; a successful `sync_dir` that folds a covered change logged
-     after an unresolved marked one; a failed `sync_dir` that marks
+     crash; a successful `sync_root` that folds a covered change logged
+     after an unresolved marked one; a failed `sync_root` that marks
      covered changes;
    - **handles, root and lost sectors:** a driver construction syncs
      the state directory's parent at every start, and one whose parent
      sync fails refuses the start; one that finds no state directory
      refuses the start and creates nothing; torn outcomes read lost
-     sectors as zeros and as junk. Mutations: a `sync_dir` through a
+     sectors as zeros and as junk. Mutations: a `sync_root` through a
      handle opened afresh; a construction that skips the parent's sync at
      a later start; a construction that creates a missing directory;
    - **the root's one log** (`disk::failed_root_sync_marks_every_family`
-     in the model, `root::plans_run_one_at_a_time` in the core): a
-     record's rename and a store's `create_dir` in the root, both
-     unsynced, then a failed `sync_root`: both are marked, and a later
-     successful `sync_root` makes neither durable. Two plans at the root
-     submitted together run one after the other, each from its first
-     step to its last, in every schedule. Mutations: a model that keeps
-     a log per family; a runner that lets a second plan's step in before
-     the first plan's `sync_root`, with the first plan's sync failing
-     and the second's succeeding (the second is then acknowledged over a
-     marked rename, and a host crash loses an acknowledged record); a
-     plan with a `create_dir` in the root run outside the root's writer;
-     a store that makes its directory in one plan and syncs the root in a
-     second, with another family's failed `sync_root` between them (the
-     directory is then used for a record a host crash can lose);
-   - **a directory whose creation was not made durable**
-     (`disk::no_ack_in_a_directory_not_made_this_incarnation`): a
-     `create_dir` whose parent `sync_dir` fails; in the same incarnation,
-     no durable record is acknowledged in it, and the store uses a fresh
-     name or refuses durable writes; then a daemon restart, and the next
-     incarnation, finding the directory, acknowledges no durable record
-     in it; then a host crash at each cut, with the directory kept and
-     lost: no acknowledged record is lost. Mutation: a store that
-     acknowledges a record in a directory it found at start.
+     in the model, `root::plans_run_one_at_a_time` in the core): the
+     renames of two records, both unsynced, then a failed `sync_root`:
+     both are marked, and a later successful `sync_root` makes neither
+     durable. Two plans submitted together run one after the other, each
+     from its first step to its last, in every schedule. Mutations: a
+     model that keeps a log per family; a runner that lets a second plan's
+     step in before the first plan's `sync_root`; a caller that makes a
+     `rename_root` in one turn and its `sync_root` in a second, with
+     another family's failed `sync_root` between them (in both, a record
+     is acknowledged over a marked rename, and a host crash loses it).
+
+   A directory whose creation was not made durable gets its case with
+   M3's gate (5.5, point 3).
 
    The exclusion of clean chunks across a restart (5.5, point 9) is
    checked by its own case, with the mutation "reuse the older clean
@@ -3374,16 +3365,16 @@ real platforms.
   created by the fault-feature pull request of issue #156) calls no
   site. Tracked in issue #99.
 - **Q18. Where durable records live.** 5.5, point 6, acknowledges a
-  durable record only in the root or in a directory created, with its
-  parent synced, in this incarnation. The state directory's layout must
-  place each durable record so: the M2a records (the format marker, the
-  generation record, the host identity, the audit checkpoint and the last
-  good policy) in the root, and M3's journal in the root or in
-  per-incarnation directories into which each start's fresh commit
-  writes. Decision needed: the layout of each record family, by its
-  specification. Blocks: the first durable record's layout. Tracked in
-  issue #61 (the generation record) for M2a, and in issue #71 until the
-  journal's specification issue is filed.
+  durable record of M2a only in the root, and point 8 lists them. Each
+  record's specification adds its names (5.5, point 2). Still open: M2b's
+  store of authenticated intents and reacquisition authorisations (N4,
+  point 3; C42, point 7) is in the root too, or brings the durable
+  directory of 5.5, point 3, forward to M2b; and M3's journal is in the
+  root or in per-incarnation directories into which each start's fresh
+  commit writes. Decision needed: the layout of each record family, by
+  its specification. Blocks: the first durable record's layout. Tracked
+  in issue #61 (the generation record) for M2a, and in issue #71 until
+  the journal's specification issue is filed.
 - **Q19. Measuring the wake bound** (5.4, point 9). Open. Issue #263
   (part of #71) holds it; the `ironafs-net` production-loop issue, not
   yet filed, uses its protocol to choose Q14's mechanism. It must

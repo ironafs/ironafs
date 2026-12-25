@@ -294,8 +294,8 @@ The index cannot recreate any generation.
    `Generation` of [D §5.5.2]: the four finals are the records
    `GenerationA`, `GenerationB`, `GenerationEvidenceA` and
    `GenerationEvidenceB`, and a temporary is a `RootTemp` of the
-   family, whose name [D §5.5.2] writes exactly so. No store's
-   directory can take one of these names. All unsigned integers are
+   family, whose name [D §5.5.2] writes exactly so. No path of
+   the clean tree reaches them. All unsigned integers are
    big-endian.
    All offsets count bytes from zero. Concatenate fields exactly, with
    no alignment, terminators, padding, flags or reserved bytes. [OWN]
@@ -559,12 +559,12 @@ The index cannot recreate any generation.
 1. **G16.** One operation owner serialises recovery, repair, admission,
    loss, change and reset across the whole table. Keep readers behind
    the affected gate. No core lock spans a `Disk` call. The root's
-   writer [D §5.5.6] runs every plan with a step at the root one plan
-   at a time across families and stores, and this owner hands it each
+   writer [D §5.5.6] holds the one `RootWriter` and runs every plan at
+   the root one at a time across families, and this owner hands it each
    `W(X)`. A failed root sync leaves every
    uncovered change uncertain, including earlier plans' changes. Use
-   only the following pure `Plan` for each replacement `W(X)`, which
-   `Plan::durable_root_replace` builds, executed
+   only the following pure `RootPlan` for each replacement `W(X)`, which
+   `RootPlan::durable_replace` builds, executed
    in order by operation code. [I07, D §5.5.3–7, OWN]
 
    | Step | Call and postcondition |
@@ -1213,7 +1213,7 @@ audit sequences and status. Confirm no unauthorised effect at its source.
 |---|---|---|
 | T01 | `both_copies_lost` | Commit X. Damage both payload files at startup and again on a fresh fixture while serving, then repeat with both missing, both I/O failures and mixed causes. Request X repeatedly across restarts, including a warm hit and anonymous request. Zero connections, sends or bytes, `TokenRequired`, failed health, one loss admission. Repeat with either evidence file missing. Only T06's successful reset restores eligibility. |
 | T02 | `new_beside_lost` | Commit X, never configure Y, lose both payloads. Resolve Y after recording X's loss. Y can take its first pair. X remains lost after Y commits and restarts. Remove either evidence copy after X is lost, then remove both payloads again. X stays lost with its original charge. Repeat from matching empty evidence with no payloads. No invented loss. Remove the external log before both runs. |
-| T03 | `every_replace_cut` | From empty and populated E run K0–K9, KB0–KB4, KD0–KD4 and KR0–KR6 × applicable K.a–K.e for first insertion, change, reset, fresh commit, repair, receipt and outcome. Run each as daemon restart and host crash, then daemon restart followed by host crash during recovery. Include file and directory sync failures, failed renames with either effect, no space, stale temporary and concurrent directory writers. Keep an old temporary create while dropping its rename or removal after a failed directory sync. Check fresh names across retries and restarts, paged selective cleanup beside a store's directory and a name no family reserved (both untouched), collision and exhaustion refusal, and no overlapping root mutations. Assert exact W order, no skipped barriers, selected state and audit outcome. Delete both payloads and either evidence file after each resolved decision. Check the provisional case separately by T20. Only committed names fail as lost. |
+| T03 | `every_replace_cut` | From empty and populated E run K0–K9, KB0–KB4, KD0–KD4 and KR0–KR6 × applicable K.a–K.e for first insertion, change, reset, fresh commit, repair, receipt and outcome. Run each as daemon restart and host crash, then daemon restart followed by host crash during recovery. Include file and directory sync failures, failed renames with either effect, no space, stale temporary and concurrent directory writers. Keep an old temporary create while dropping its rename or removal after a failed directory sync. Check fresh names across retries and restarts, paged selective cleanup beside the directory `clean` and a name no family reserved (both untouched), collision and exhaustion refusal, and no overlapping root mutations. Assert exact W order, no skipped barriers, selected state and audit outcome. Delete both payloads and either evidence file after each resolved decision. Check the provisional case separately by T20. Only committed names fail as lost. |
 | T04 | `higher_wins` | Combine old and proposed payloads in both directions under Er. Corrupt either peer, then make the higher unreadable with h above the survivor. Recover L, never install the put. Repair at equal or greater counter with degraded health. Under E1 require the put, refuse a lone stale base. Check maximum counter without wrap. Test a higher valid but ineligible peer as well as one hidden by a read error. |
 | T05 | `ties_and_mismatch` | Present identical payloads, then equally numbered different checksummed copies, swapping paths. First succeeds. Second reports conflict and closes the live set. Test an omitted live row, wrong stamp, extra name and t above selected h separately. The last is `EvidenceConflict`. No path-based winner or lower overwrite. |
 | T06 | `reset_requires_intent` | Lose X and Y. Deny privilege, then fail durable admission with a valid administrator. Observe no draw or table write, reason visible and both failed. Admit once, check durable intent before W4, both W7 directory syncs before outcome or pruning. Start the successful reset with all rows lost. Require unchanged `h` across W7, higher `c` and `z` falling from 1 to 0. Only X has a fresh pair. Y stays lost. Reconfigure or retry without a new authorised reset after a predecision crash. No recovery of Y. Remove either evidence file after the reset and verify both names and charges. |
@@ -1310,8 +1310,9 @@ and the public cell-list comparison remain evidence to collect.
   remove a temporary, and list one family's temporaries [D §5.5.1–2].
   No value names the root itself or its parent, so no call creates,
   removes or renames it. The root's writer, one operation owner in the
-  composition crate, runs every plan with a step at the root one at a
-  time across families and stores [D §5.5.6]. No subdirectory and no
+  composition crate, holds the one handle that changes or syncs the
+  root and runs every plan there one at a time across families
+  [D §5.5.3 and 5.5.6]. No subdirectory and no
   driver bypass is used. Each further record of the root adds its
   family to that list with its own section.
 - **Q2 (#61).** Confirm the two empty evidence writes and the durable
