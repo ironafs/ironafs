@@ -414,6 +414,8 @@ stays closed until then. A redesign starts a new count of rounds
 | 16, the same | `codex:gpt-6.3-astra` | FAIL 2/2/2 | one major refuted; see "Round 16" |
 | 17, the fixes of round 16, at `e8d5254c08dd9a515e6e854ab873c4ec7ddad774` | `gemini:gemini-4-neon-high` | FAIL 0/1/1 | both confirmed; see "Round 17" |
 | 17, the same | `codex:gpt-6.3-astra` | FAIL 0/1/2 | all confirmed; see "Round 17" |
+| 18, the fixes of round 17, at `15f7130c67a4bc1b2acd22504ba4397591491dbb` | the same | FAIL 0/1/3 | the points and gates hold. The major is on the draft of a follow-up, the minors on the note for the owner and this record; all corrected as the seat proposed |
+| 18, the same | `gemini:gemini-4-neon-high` | FAIL 0/0/4 | the points and gates hold. The minors are on the note for the owner and this record; corrected |
 
 Rounds 1 to 6 read drafts that were not committed, so they have no commit.
 `codex:gpt-6.2-sol` ran through the codex CLI at effort xhigh. That is the pin
@@ -560,20 +562,19 @@ thirteen findings hold.
 | A closing could end while a forbidden connection to another kind of server was still open | Gemini; major | correctness | round 15 | point 5 |
 | A reset received after a call that ended in an error waits for the advance tick, and until then old data within T is served | Codex; major | correctness | before | **Refuted.** O45, point 3, allows a stale read within T until an entry is suspect (C32, point 2), and C31 asks that the epoch advances before the answer, which point 6 holds |
 | The follow-up still asked for the joint proof that round 15 took out | Codex; major | contract | round 15 | the follow-up |
-| Row 4 asked that a call completes which a closing must end, and named only connections from before a closing | one minor each | contract | round 15 and before | row 4; one sentence of "Why this is safe" is gone |
+| Row 4 asked that a call completes which a closing must end, and named only connections from before a closing | one minor each, Codex on the first, Gemini on the second | contract | before (Codex), round 15 (Gemini) | row 4; one sentence of "Why this is safe" is gone |
 | Five statements of this record were wrong | both; minor | other | round 15 | above and below |
 
-**Round 17.** Both seats read the fixes of round 16 only. Every one holds but
-the clause of row 5 and the note on convergence. Codex, which had raised the
-refuted finding, agrees that it breaks no rule; Gemini, asked to check the
-refutation, counts the finding as not confirmed.
+**Round 17.** Both seats read the fixes of round 16 only. Codex, which had
+raised the refuted finding, agrees that it breaks no rule; Gemini, asked to
+check the refutation, counts the finding as not confirmed.
 
 | Finding | Seat; severity | Kind | Origin | Repair |
 |---|---|---|---|---|
 | Row 5's new clause stopped a reply that a binding in its own process already holds, which C16, point 6, lets it write until it applies the advance | Gemini; major | contract | round 16 | the clause follows C16, points 3 and 6 |
 | The note on convergence asked for the tests of row 5 before any code opens admission; the table holds back less | Codex; major | contract | round 16 | the sentence is gone |
-| The note on convergence did not say how many findings the fixes had brought in | both; minor | other | rounds 15 and 16 | below |
-| The refutation in round 16 said "at any time", and the note for the owner promised a check before the next use as soon as a reset has arrived | Codex; minor | correctness | round 16 | both sentences |
+| The note on convergence did not say how many findings the fixes had brought in | both; minor | other | round 15, and again round 16 | below |
+| The refutation in round 16 said "at any time", and the note for the owner promised a check before the next use as soon as a reset has arrived | Codex; minor | correctness | round 16; for the note not known | both sentences |
 
 **Convergence, after round 17.** Blockers and majors by seat:
 `gemini:gemini-4-neon-high` 6, 0, 1, 1, 0, 7, 4, 6, 4, 2 and 1 (rounds 1, 2, 4,
@@ -587,13 +588,14 @@ and 1 in rounds 6, 11 and 13 to 17; Sol 7, 6, 4 and 0 in rounds 7 to 10; Astra
 Findings that the fixes before had brought in, from the tables above. Round 15:
 eight of thirteen (Gemini five of seven, Astra three of six), and two more in
 part. Round 16: five of the nine confirmed (Gemini three of four, Astra two of
-five), and two more in part. Round 17: all five. The kinds changed as well.
-Round 14 found conditions that the shorter table had lost; rounds 15 and 16 the
-order of single steps in and around a closing, a rule that two texts gave
+five), and two more in part. Round 17: two of five, one of each seat's; the
+other three in part, or not known. The kinds changed as well. Round 15 found
+conditions lost when the table was shortened after round 14; rounds 15 and 16
+the order of single steps in and around a closing, a rule that two texts gave
 differently, and errors in this record; round 17 one clause of row 5 and four
 sentences of this record and the note.
 
 **Permission.** docs/workflow.md, section 3, step 7, asks for a new request when
-the counts stop falling. None was made for the fixes of rounds 11 to 17: the
+the counts stop falling. None was made for the fixes of rounds 11 to 18: the
 session went on under the owner's words quoted above. **Open:** the owner's
 answer to that, asked for with the merge.
