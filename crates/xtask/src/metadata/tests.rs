@@ -3,10 +3,15 @@
 
 //! Tests for reading the workspace graph from `cargo metadata` output.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
-use super::{Declaration, Member, Package, Target, Workspace, parse_source_roots, parse_workspace};
-use crate::Error;
+use super::{
+    Declaration, Member, Package, Target, Workspace, output_text_with_limit, parse_source_roots,
+    parse_workspace,
+};
+use crate::{Command, Error};
 
 const METADATA: &str = r#"{
   "packages": [
@@ -346,4 +351,160 @@ fn shown_preserves_non_utf8_components_inside_and_outside_the_workspace() {
             OsStr::from_bytes(expected)
         );
     }
+}
+
+/// Emits scripted bytes to stdout for the cross-platform `output_text` tests.
+const EMITTER: &str = r#"
+use std::io::{self, Read, Write};
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mode = args.next().unwrap();
+    let mut out = io::stdout().lock();
+    match mode.as_str() {
+        "bytes" => {
+            let count: usize = args.next().unwrap().parse().unwrap();
+            let code: i32 = args.next().unwrap().parse().unwrap();
+            let _ = out.write_all(&vec![b'a'; count]);
+            let _ = out.flush();
+            std::process::exit(code);
+        }
+        "invalid-utf8" => {
+            let _ = out.write_all(b"ok\xff");
+            let _ = out.flush();
+        }
+        "endless" => {
+            let chunk = [b'x'; 4096];
+            loop {
+                // Keep running even after the pipe closes, so only stopping the
+                // child ends it.
+                let _ = out.write_all(&chunk);
+                let _ = out.flush();
+            }
+        }
+        "hang-after" => {
+            let count: usize = args.next().unwrap().parse().unwrap();
+            let _ = out.write_all(&vec![b'a'; count]);
+            let _ = out.flush();
+            let mut byte = [0_u8; 1];
+            let _ = io::stdin().read(&mut byte);
+        }
+        other => panic!("unknown mode {other}"),
+    }
+}
+"#;
+
+/// Compiles [`EMITTER`] into a private scratch directory, runs `check` with
+/// the executable path, and removes the scratch directory afterwards.
+#[track_caller]
+fn with_emitter(case: &str, check: impl FnOnce(&Path)) {
+    let dir = crate::fixture::test_dir(case).unwrap();
+    let source = dir.join("emitter.rs");
+    crate::fixture::write_file(&source, EMITTER).unwrap();
+    let tool = dir.join(format!("emitter{}", std::env::consts::EXE_SUFFIX));
+    let built = Command::new("rustc")
+        .args(["--edition", "2024", "-o"])
+        .arg(&tool)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    check(&tool);
+    crate::fixture::remove_dir(&dir).unwrap();
+}
+
+#[track_caller]
+fn assert_output_limit(result: &Result<String, Error>, expected: usize) {
+    let Err(error) = result else {
+        panic!("expected output limit error, got {result:?}");
+    };
+    let Error::OutputLimit { command, limit } = error else {
+        panic!("expected OutputLimit, got {error:?}");
+    };
+    assert_eq!(*command, "cargo metadata");
+    assert_eq!(*limit, expected);
+    assert_eq!(
+        error.to_string(),
+        format!("cargo metadata printed more than {expected} bytes")
+    );
+}
+
+#[test]
+fn output_text_refuses_report_one_byte_over_the_limit() {
+    with_emitter("metadata-over-limit", |tool| {
+        let mut command = Command::new(tool);
+        command.args(["bytes", "17", "0"]).stdin(Stdio::null());
+        assert_output_limit(&output_text_with_limit(&mut command, 16), 16);
+    });
+}
+
+#[test]
+fn output_text_stops_and_reaps_endless_and_open_pipe_reports() {
+    with_emitter("metadata-endless", |tool| {
+        for args in [["endless"].as_slice(), ["hang-after", "17"].as_slice()] {
+            let (child_in, mut held_in) = io::pipe().unwrap();
+            let result = {
+                let mut command = Command::new(tool);
+                command.args(args).stdin(child_in);
+                output_text_with_limit(&mut command, 16)
+            };
+            assert_output_limit(&result, 16);
+            // Only the child held the read end; BrokenPipe proves it was
+            // stopped and reaped before output_text_with_limit returned.
+            let error = held_in.write(&[0]).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{args:?}");
+        }
+    });
+}
+
+#[test]
+fn output_text_accepts_report_at_the_limit() {
+    with_emitter("metadata-at-limit", |tool| {
+        let mut command = Command::new(tool);
+        command.args(["bytes", "16", "0"]).stdin(Stdio::null());
+        let text = output_text_with_limit(&mut command, 16).unwrap();
+        assert_eq!(text, "a".repeat(16));
+
+        let mut empty = Command::new(tool);
+        empty.args(["bytes", "0", "0"]).stdin(Stdio::null());
+        assert_eq!(output_text_with_limit(&mut empty, 0).unwrap(), "");
+    });
+}
+
+#[test]
+fn output_text_reports_failed_within_limit_and_limit_over_limit() {
+    with_emitter("metadata-failed-child", |tool| {
+        let mut within = Command::new(tool);
+        within.args(["bytes", "16", "7"]).stdin(Stdio::null());
+        let result = output_text_with_limit(&mut within, 16);
+        let Err(Error::Failed { command, status }) = result else {
+            panic!("expected Error::Failed, got {result:?}");
+        };
+        assert_eq!(command, "cargo metadata");
+        assert_eq!(status.code(), Some(7));
+
+        let mut over = Command::new(tool);
+        over.args(["bytes", "17", "7"]).stdin(Stdio::null());
+        assert_output_limit(&output_text_with_limit(&mut over, 16), 16);
+    });
+}
+
+#[test]
+fn output_text_refuses_non_utf8_within_limit_as_unexpected_output() {
+    with_emitter("metadata-non-utf8", |tool| {
+        let mut within = Command::new(tool);
+        within.arg("invalid-utf8").stdin(Stdio::null());
+        assert!(matches!(
+            output_text_with_limit(&mut within, 16),
+            Err(Error::UnexpectedOutput("cargo metadata"))
+        ));
+
+        let mut over = Command::new(tool);
+        over.arg("invalid-utf8").stdin(Stdio::null());
+        assert_output_limit(&output_text_with_limit(&mut over, 2), 2);
+    });
 }

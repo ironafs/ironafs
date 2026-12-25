@@ -137,3 +137,22 @@ fn could_not_run_keeps_what_a_check_found_and_wraps_the_rest() {
         "check-example verified nothing, for 1 reasons:\n  unexpected output from git"
     );
 }
+
+#[test]
+fn output_limit_names_command_and_limit_and_exits_with_status_1() {
+    let error = Error::OutputLimit {
+        command: "cargo metadata",
+        limit: 16,
+    };
+    assert_eq!(
+        error.to_string(),
+        "cargo metadata printed more than 16 bytes"
+    );
+    assert_eq!(error.exit_code(), 1);
+    let wrapped = Error::could_not_run("check-deps")(error);
+    assert_eq!(wrapped.exit_code(), 2);
+    assert_eq!(
+        wrapped.to_string(),
+        "check-deps verified nothing, for 1 reasons:\n  cargo metadata printed more than 16 bytes"
+    );
+}

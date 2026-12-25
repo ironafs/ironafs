@@ -63,6 +63,10 @@ enum Error {
         command: &'static str,
         status: ExitStatus,
     },
+    OutputLimit {
+        command: &'static str,
+        limit: usize,
+    },
     UnexpectedOutput(&'static str),
     ForeignHook(PathBuf),
     PathIo {
@@ -207,6 +211,9 @@ impl fmt::Display for Error {
             Self::Usage(error) => write!(formatter, "{error}"),
             Self::Io { operation, source } => write!(formatter, "{operation}: {source}"),
             Self::Failed { command, status } => write!(formatter, "{command} failed with {status}"),
+            Self::OutputLimit { command, limit } => {
+                write!(formatter, "{command} printed more than {limit} bytes")
+            }
             Self::UnexpectedOutput(command) => {
                 write!(formatter, "unexpected output from {command}")
             }

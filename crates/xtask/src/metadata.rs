@@ -4,8 +4,9 @@
 //! The workspace's resolved dependency graph, read from `cargo metadata`.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 
+use crate::cell::read_capped;
 use crate::json::{self, Value};
 use crate::{Command, Error};
 
@@ -135,6 +136,10 @@ pub(crate) struct Package {
 
 const COMMAND: &str = "cargo metadata";
 
+/// Maximum bytes read from `cargo metadata` before stopping the child and
+/// refusing the report (coding standards rule 3).
+const REPORT_LIMIT: usize = 16 << 20;
+
 /// Runs `cargo metadata` with every feature on and for every platform, and
 /// reads the resolved graph. With no manifest it reads this repository,
 /// with its lock file held fixed. Each `config` value is passed as a
@@ -142,7 +147,8 @@ const COMMAND: &str = "cargo metadata";
 ///
 /// # Errors
 ///
-/// Returns an error if cargo fails or its output is not the expected graph.
+/// Returns an error if cargo fails, its report exceeds the byte limit, or its
+/// output is not the expected graph.
 pub(crate) fn load(manifest: Option<&Path>, config: &[String]) -> Result<Workspace, Error> {
     load_in(manifest, config, |_| {})
 }
@@ -171,7 +177,8 @@ pub(crate) fn command(manifest: Option<&Path>, config: &[String]) -> Command {
 ///
 /// # Errors
 ///
-/// Returns an error if cargo fails or its output is not the expected graph.
+/// Returns an error if cargo fails, its report exceeds the byte limit, or its
+/// output is not the expected graph.
 pub(crate) fn load_in(
     manifest: Option<&Path>,
     config: &[String],
@@ -183,7 +190,37 @@ pub(crate) fn load_in(
 }
 
 fn output_text(command: &mut Command) -> Result<String, Error> {
-    crate::output_text(command.stderr(Stdio::inherit()), COMMAND)
+    output_text_with_limit(command.stdin(Stdio::null()), REPORT_LIMIT)
+}
+
+/// Captures UTF-8 stdout up to `limit` bytes, stopping and reaping the child
+/// if its report passes the limit or cannot be read.
+fn output_text_with_limit(command: &mut Command, limit: usize) -> Result<String, Error> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(Error::io(COMMAND))?;
+    let stdout = child.stdout.take();
+    let capped = read_capped(stdout, limit, || stop_child(&mut child));
+    let read = capped.map_err(|error| {
+        stop_child(&mut child);
+        Error::io(COMMAND)(error)
+    })?;
+    let Some(bytes) = read else {
+        return Err(Error::OutputLimit {
+            command: COMMAND,
+            limit,
+        });
+    };
+    let status = child.wait().map_err(Error::io(COMMAND))?;
+    Error::check_status(COMMAND, status)?;
+    String::from_utf8(bytes).map_err(|_| Error::UnexpectedOutput(COMMAND))
+}
+
+fn stop_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Member manifests and target sources without resolving dependencies.
@@ -192,7 +229,8 @@ fn output_text(command: &mut Command) -> Result<String, Error> {
 ///
 /// # Errors
 ///
-/// Returns an error on a missing member, target or malformed Cargo output.
+/// Returns an error if cargo fails, its report exceeds the byte limit, or on
+/// a missing member, target or malformed Cargo output.
 pub(crate) fn source_roots(manifest: &Path) -> Result<Vec<SourcePackage>, Error> {
     let text = output_text(command(Some(manifest), &[]).arg("--no-deps"))?;
     parse_source_roots(&text)
