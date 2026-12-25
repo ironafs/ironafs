@@ -1045,13 +1045,14 @@ the measurements required before use (point 8) and the group set (point
    Row 23's `implemented` in `sites.json` means only that the calls
    exist and are checked.
 
-   Until section 13.1 records Q5 and Q7 to Q10 on the merged code for
-   all four kernels in ADR 0004, L37, point 1, only tests inside
-   `ironafs-net` may start the monitor. No other code, in any crate,
-   may call its `spawn` or open the socket of row 23 itself. `spawn`
-   stays private to `ironafs-net`. The change that first lets other
-   code do either must show that evidence. No automated check enforces
-   this, so reviewers must.
+   Section 13.1 must first record reviewed results that meet Q5 and Q7
+   to Q10, on the merged code, for all four kernels in ADR 0004, L37,
+   point 1. Until then only tests inside `ironafs-net` may start the
+   monitor, and only they and the tests of row 23 in `ironafs-os` may
+   open its socket. No other code, in any crate, may call `spawn` or
+   open that socket. `spawn` stays private to `ironafs-net`. The change
+   that first lets other code do either must show that evidence. No
+   automated check enforces this, so reviewers must.
 
    Q7 determines whether these two constants in `ironafs-netgen` stand.
    - `DUMP_DEADLINE`, 10 seconds, for each link and address dump: from
@@ -1356,8 +1357,7 @@ published before it is trusted after it.
   the network namespace could send to another socket or to group 1.
   Its sender port id was nonzero (12.1, B4). Other kernels are open
   (Q10). A privileged process can change routes or fill the receive
-  queue. Overflow or an unexplained error can keep the generation
-  unavailable. This can deny service, but cannot make the monitor
+  queue. Overflow or an unexplained error can keep the generation unavailable or, after eight counted failures, stop the source until restart. This can deny service, but cannot make the monitor
   accept that process's datagram as the kernel's or trust stale state.
 - A hook that panics leaves nothing readable: a loss withholds the
   generation before any hook runs, and the driver halts the source when a
@@ -1611,4 +1611,5 @@ matrix. Ubuntu's generic kernel is only a candidate.
 
 ## 14. Review
 
-Not yet reviewed.
+The reviews of the parts that changed for ADR 0005, row 23, are in the
+[review record](../reviews/2026-12-25-97-monitor-socket.md).

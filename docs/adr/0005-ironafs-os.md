@@ -3826,7 +3826,7 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
       2. Fixed. The owner note explains each measurement and failure cost.
       3. Fixed. Dropped the list of shipped programs with the restriction.
       4. Fixed. Removed the broad rule and its incomplete test cases.
-      5. Fixed. The ADRs give each disposition, the record each finding.
+      5. Fixed. This ADR gives each disposition, ADR 0014 points here, the record gives each finding.
     - **Round 2, GLM, PASS (0 blockers, 0 major, 1 minor).** Upheld the mask refutation.
       1. Fixed. Dropped the extra restriction on development use under C4.
     - **Round 3, Gemini, FAIL (0 blockers, 3 major, 2 minor).**
@@ -3835,6 +3835,12 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
       3. Fixed. The owner note names the other stops, the lost caches, the idle cost and the unmeasured senders.
       4. Fixed. The mask refutation cites E96.
       5. Fixed. The record names the commits, the files and each finding.
+    - **Round 4, whole read and security of `4c9b0396`.** GLM PASS (0
+      blockers, 0 major, 3 minor), Gemini FAIL (0 blockers, 3 major, 4
+      minor). All ten are fixed: the start rule allows the site's own
+      tests and asks for reviewed results, a local sender can stop the
+      monitor until restart, and the rest corrects the record, the note
+      and this section.
   - **Supersession sweep.** Searched the tracked tree for `0005`,
     row and sheet 23, `linux-rtnetlink`, the group set and pending
     clause, `RTNLGRP_NEXTHOP`, the wake and finite wait wording,
