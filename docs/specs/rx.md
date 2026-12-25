@@ -672,7 +672,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    report it under 5.11’s `Diagnostic` rule. On refusal, discard the
    remembered differences. For an ACK, an unmatched call or a refusal by
    either check contributes only its drop count. For other packet types,
-   count the mismatch on the found connection.
+   remember each mismatch too, and count it only when the type's rule in
+   5.9 acts on the packet; a refusal discards it.
    The service-correlated slice and the null-class index are
    `[X1 "Rx Connections": OBSERVED (12.1 SA16, SA18)]`.
    X1 says peers cache a connection's service and ignore later values

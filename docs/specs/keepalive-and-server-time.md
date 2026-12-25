@@ -756,8 +756,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
 6. **The one input that raises trust** `[ADR 0004 C24.7: Firm; C32.1:
    Working; ADR 0006 D2.4: Working]`. A keepalive's outcome raises K's
    trust if, and only if, every one of these holds when it is handled:
-   1. the outcome is `Completed` ([rx.md](rx.md), section 7), on K's
-      keepalive connection, for the call this specification started
+   1. the outcome is `Completed` ([rx.md](rx.md), section 7), and the
+      driver settled it so (#71, its 5.4, point 4), on K's keepalive
+      connection, for the call this specification started
       marked as a keepalive. Rx has matched it by the full call
       identity: the receiving local endpoint, the peer endpoint, the
       direction, the epoch, the connection id, the channel and the call
@@ -856,7 +857,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    end above (its 5.6, point 11).
 8. **A failed keepalive, and a local outcome** `[ADR 0004 C32.4:
    Working; OWN for the split]`. The outcomes of a keepalive fall in two
-   sets, by whether the server could have been asked:
+   sets, by whether the server could have been asked. The driver's
+   settled outcome decides (#71, its 5.4, point 4), also where the
+   machine returned another one, `Completed` included:
    - **A failed keepalive:** a call that was handed to the transport and
      ended without a valid reply: `Completed` with a reply that fails to
      decode (5.4, point 2); `Aborted`; `Timeout`; `DeadlineExceeded` and

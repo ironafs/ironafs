@@ -1111,7 +1111,11 @@ conversions throughout (coding standards rule 2); nothing saturates.
 1. **One closed error set for this layer** `[OWN]`; tests assert the
    exact kind (coding standards rule 15). Each carries the procedure's
    IronAFS name and the cap or field name; none carries a value read
-   from the reply (xdr.md, section 7, point 2):
+   from the reply (xdr.md, section 7, point 2). For a call's outcome,
+   the driver's settled outcome decides (#71, its 5.4, point 4), also
+   where the machine returned another one: `NoReply(Deadline)` and
+   `NotSent(Deadline)` are `timed out`, `Cancelled` is `interrupted`, and
+   every other cause is the generic failure:
 
    | Kind | When | Contract error (C46) |
    |---|---|---|
