@@ -818,34 +818,16 @@ pub(crate) fn adr_cells(root: &Path) -> Result<[String; 5], Error> {
         .ok_or_else(|| Error::self_test(CHECK, "row 23", vec!["not in the ADR".to_owned()]))
 }
 
-/// The fixture contract: the ADR's row 23 with the notify group set
-/// settled (no `pending`; the bound socket's groups zero or the exact
-/// union).
+/// Use the two groups declared by the settled fixture for the bind union.
 pub(crate) fn settled_cells(root: &Path) -> Result<[String; 5], Error> {
-    const PENDING: &str = ", `pending(netlink_group_set)`";
-    const BIND: &str = "`pointee(bind, 1, fields(nl_family, AF_NETLINK))`";
     let [targets, foreign, link, declared, counts] = adr_cells(root)?;
-    // Both anchors must be in the row: a reworded row would otherwise
-    // leave the fixture contract unsettled without a word.
-    if !targets.contains(PENDING) || !foreign.contains(BIND) {
-        return Err(Error::self_test(
-            CHECK,
-            "row 23's settled contract",
-            vec![format!("the row no longer holds `{PENDING}` and `{BIND}`")],
-        ));
-    }
-    Ok([
-        targets.replacen(PENDING, "", 1),
-        foreign.replacen(
-            BIND,
-            "`pointee(bind, 1, fields(nl_family, AF_NETLINK, nl_groups, one_of(0, bits(RTMGRP_LINK, \
-             RTMGRP_IPV4_IFADDR))))`",
-            1,
-        ),
-        link,
-        declared,
-        counts,
-    ])
+    let foreign = super::plant(
+        &foreign,
+        "nl_groups, one_of(0, 2147747281)",
+        "nl_groups, one_of(0, bits(RTMGRP_LINK, RTMGRP_IPV4_IFADDR))",
+        "row 23's settled contract",
+    )?;
+    Ok([targets, foreign, link, declared, counts])
 }
 
 /// The clause problems the comparison finds for row 23 implemented on
@@ -866,6 +848,18 @@ fn compare_row23(cells: [String; 5], files: &[CrateFile]) -> Comparison {
         "POLLIN",
         "RTMGRP_LINK",
         "RTMGRP_IPV4_IFADDR",
+        "RTMGRP_IPV4_ROUTE",
+        "RTMGRP_IPV4_RULE",
+        "RTMGRP_IPV6_IFADDR",
+        "RTMGRP_IPV6_ROUTE",
+        "RTNLGRP_IPV6_RULE",
+        "RTNLGRP_NEXTHOP",
+        "ENOBUFS",
+        "EAGAIN",
+        "EINTR",
+        "POLLERR",
+        "POLLHUP",
+        "POLLNVAL",
     ]
     .map(str::to_owned)
     .to_vec();
