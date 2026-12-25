@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use ironafs_sim::model::cell::{Cell, serve_in};
 use ironafs_sim::model::codes::{
-    SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY, VOLUME_BUSY, VOLUME_MOVED,
+    NOT_ON_SERVER, SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY, VOLUME_BUSY, VOLUME_MOVED,
 };
-use ironafs_sim::model::fs::{BulkFault, FileServer};
+use ironafs_sim::model::fs::{BulkFault, FileServer, FileSpec};
 use ironafs_sim::model::types::{
     Addr, Answer, Busy, ClientId, Fid, FileKind, ProcName, Procedure, Release, Results, Service,
     Site, SiteServer, Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
@@ -130,6 +130,23 @@ fn data(answer: &Result<Answer, Waited>) -> Vec<u8> {
 }
 
 #[track_caller]
+fn vl_entry(answer: &Result<Answer, Waited>) -> VlEntry {
+    match answer {
+        Ok(Answer::Result(Results::VlEntry(entry))) => entry.clone(),
+        other => panic!("no entry: {other:?}"),
+    }
+}
+
+fn site(server: Addr, holds: VolumeKind) -> Site {
+    Site {
+        server: SiteServer::Addr(server),
+        partition: 0,
+        holds,
+        release: Release::Released,
+    }
+}
+
+#[track_caller]
 fn sites(answer: &Result<Answer, Waited>) -> Vec<SiteServer> {
     match answer {
         Ok(Answer::Result(Results::VlEntry(entry))) => {
@@ -195,6 +212,67 @@ fn vl_lookups_follow_a_move_and_an_offline_server_drops_its_calls() {
     assert_eq!(log[8], Err(Waited::DeadlinePassed));
     assert_eq!(log[9], Ok(Answer::Abort(UNKNOWN_PROCEDURE)));
     assert_eq!(log.len(), 10);
+}
+
+#[test]
+fn moving_writable_volume_keeps_read_only_sibling_at_source() {
+    let (logs, _) = deterministic(
+        "models-move-sibling",
+        &[|cx, cell, log| {
+            let ro = VolumeId(101);
+            let ro_fid = Fid::new(101, 2, 1);
+            {
+                let mut cell = cell.lock().unwrap();
+                cell.vldb().add_volume(VlEntry {
+                    name: b"user.a".to_vec(),
+                    ids: VolumeIds {
+                        read_write: Some(VolumeId(100)),
+                        read_only: Some(ro),
+                        backup: None,
+                    },
+                    sites: vec![
+                        site(FS1, VolumeKind::ReadWrite),
+                        site(FS1, VolumeKind::ReadOnly),
+                    ],
+                });
+                let one = cell.file_server(FS1).unwrap();
+                one.add_volume(ro, b"user.a.readonly");
+                assert!(one.add_file(ro_fid, FileSpec::file(20)));
+            }
+            vl(cx, log, lookup()).unwrap();
+            cx.op("move", "user.a", None);
+            assert!(
+                cell.lock()
+                    .unwrap()
+                    .move_volume(b"user.a", VolumeId(100), FS2)
+            );
+            let _ = fs(cx, log, FS1, status_call());
+            let _ = fs(cx, log, FS2, status_call());
+            let _ = vl(cx, log, lookup());
+            let _ = fs(cx, log, FS1, Procedure::FsFetchStatus { fid: ro_fid });
+            let _ = fs(cx, log, FS2, Procedure::FsFetchStatus { fid: ro_fid });
+            let _ = vl(
+                cx,
+                log,
+                Procedure::VlGetEntryById {
+                    volume: ro,
+                    kind: VolumeKind::ReadOnly,
+                },
+            );
+        }],
+    );
+    let log = &logs[0];
+    let ro_site = site(FS1, VolumeKind::ReadOnly);
+    let before_sites = [site(FS1, VolumeKind::ReadWrite), ro_site];
+    let moved_sites = [site(FS2, VolumeKind::ReadWrite), ro_site];
+    assert_eq!(vl_entry(&log[0]).sites, before_sites);
+    assert_eq!(log[1], Ok(Answer::Abort(VOLUME_MOVED)));
+    assert_eq!(status(&log[2]).length, 10);
+    assert_eq!(vl_entry(&log[3]).sites, moved_sites);
+    assert_eq!(status(&log[4]).length, 20);
+    assert_eq!(log[5], Ok(Answer::Abort(NOT_ON_SERVER)));
+    assert_eq!(vl_entry(&log[6]).sites, moved_sites);
+    assert_eq!(log.len(), 7);
 }
 
 #[test]

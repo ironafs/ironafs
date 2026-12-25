@@ -86,11 +86,13 @@ impl Cell {
         }
     }
 
-    /// Moves volume `volume`, named `name` in the VL database, from the
-    /// fileserver holding it to the one at `to`. The old server answers
-    /// "moved" for it, and sites naming its address now name `to`.
-    /// Returns `false` without moving if the volume, entry or target is
-    /// unknown or any site for `volume` names its server by UUID.
+    /// Moves volume `volume`, named `name` in the VL database, from a
+    /// fileserver listed for it in that entry and holding it on line to
+    /// the one at `to`. The old server answers "moved" for it, and sites
+    /// for `volume` naming its address now name `to`. Returns `false`
+    /// without moving if the entry or target is absent, no listed address
+    /// site for `volume` holds it on line, or any site for `volume` names
+    /// its server by UUID.
     pub fn move_volume(&mut self, name: &[u8], volume: VolumeId, to: Addr) -> bool {
         let Some(entry) = self.vldb.entry(name) else {
             return false;
@@ -103,28 +105,40 @@ impl Cell {
         if !self.file_servers.contains_key(&to) {
             return false;
         }
-        let Some(from) = self
-            .file_servers
-            .values_mut()
-            .find(|server| server.holds(volume))
-        else {
+        let from = entry.sites.iter().find_map(|site| {
+            let SiteServer::Addr(addr) = site.server else {
+                return None;
+            };
+            if entry.ids.of(site.holds) != Some(volume) {
+                return None;
+            }
+            let server = self.file_servers.get(&addr)?;
+            server.holds(volume).then_some(addr)
+        });
+        let Some(from) = from else {
             return false;
         };
-        let Some(moved) = from.export_volume(volume) else {
-            return false;
-        };
-        let from = from.addr();
         let sites = entry
             .sites
             .iter()
-            .map(|site| match site.server {
-                SiteServer::Addr(addr) if addr == from => Site {
-                    server: SiteServer::Addr(to),
-                    ..*site
-                },
-                _ => *site,
+            .map(|site| {
+                let matches = entry.ids.of(site.holds) == Some(volume);
+                if matches && site.server == SiteServer::Addr(from) {
+                    Site {
+                        server: SiteServer::Addr(to),
+                        ..*site
+                    }
+                } else {
+                    *site
+                }
             })
             .collect();
+        let Some(source) = self.file_servers.get_mut(&from) else {
+            return false;
+        };
+        let Some(moved) = source.export_volume(volume) else {
+            return false;
+        };
         self.vldb.set_sites(name, sites);
         if let Some(target) = self.file_servers.get_mut(&to) {
             target.import_volume(moved);
