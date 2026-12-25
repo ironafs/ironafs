@@ -896,8 +896,8 @@ specification's proposal.
    `[S13 §6.2.2: CONFIRMED]`. It is not kept beyond the query `[OWN]`.
 6. **Unmatched replies and forgery.** On UDP, an `Unmatched` reply
    (5.4, point 2) is counted and dropped, and the try keeps waiting (TCP:
-   point 9). If a UDP try sees a `CaseMismatch`, or more than 4 other unmatched replies, the
-   UDP try is abandoned and the query is sent to the same server over
+   point 9). If a UDP try sees a `CaseMismatch`, or more than 4 other
+   unmatched replies, the UDP try is abandoned and the query is sent to the same server over
    TCP `[S9 §9.3: CONFIRMED]` `[S19 §5.5: CONFIRMED]`; the threshold of 4
    is `[OWN]`. This is also how a server that does not keep the random
    case is served: through TCP, which needs no random case, so the
@@ -927,7 +927,8 @@ specification's proposal.
    5.4 says); `Timeout`; `Unreachable` (the operating system reports the
    port or host unreachable on the connected socket, or the TCP connection
    is refused or reset) `[S4 §7.2: CONFIRMED]`; `NoSourcePort`; on TCP,
-   `Unmatched` (point 9); or a local error. Then:
+   `Unmatched` (point 9); or a local error. A clock failure ends the
+   whole lookup instead (point 11). Then:
    - Records, Not offered or a conclusive negative end the query with
      that outcome;
    - `Inconclusive`, a server failure, `Unusable`, a decode error, or the
@@ -956,8 +957,7 @@ specification's proposal.
     later sample shows a higher boot doubt count than the sample its
     lookup deadline was set from
     ([seams-and-scheduling.md](seams-and-scheduling.md), 5.2 and 5.3,
-    point 2) `[ADR 0004 C37.4: Working]`, and one for which a deadline or
-    a try timer overflows (section 6, A8).
+    point 2) `[ADR 0004 C37.4: Working]`.
 
 #### 5.6.6 A cell lookup
 
@@ -1083,10 +1083,10 @@ so. Caches, the hold-down and coalescing are keyed by cell and service
 
    Starting again never moves the lookup deadline `[OWN]`. If that
    deadline has passed when a check finds a move, the lookup ends
-   `Failed` (`NetworkChanged`). If it passes later, in a lookup that has
-   started again, a `Failed` outcome of any kind but `ClockFailed` ends
-   as `NetworkChanged` instead: the time left after the move was too
-   short to blame the resolver.
+   `Failed` (`NetworkChanged`). If it later cuts a query short in a lookup
+   that has started again, an outcome that would be `Failed` is
+   `NetworkChanged` instead: the time left after the move was too short
+   to blame the resolver.
 5. **Caps on lifetimes** `[OWN]`: a positive lifetime is at most
    86,400 seconds (`dns.positive_ttl_max`), or 30 seconds
    (`dns.unresolved_ttl_max`) when any target is unresolved (5.6.6,
@@ -1195,7 +1195,7 @@ untrusted. All of this uses checked arithmetic and fallible conversions
 | A5 | a pointer's 14-bit target, against the current run's start | both ≤ reply length | integer comparison; no arithmetic |
 | A6 | the extended RCODE: (OPT's 8 bits) × 16 + header's 4 bits | ≤ 4,095 | in `u16`; cannot overflow |
 | A7 | a TTL to boot-clock nanoseconds | TTL ≤ 2³¹ − 1 after 5.1, point 4, then capped to 86,400 | `checked_mul` by 10⁹ in `u64`; cannot overflow after the cap |
-| A8 | now + lifetime, an expiry on the boot clock; now + a deadline or try timer of 5.6.5, point 7, on its clock | 64-bit nanoseconds | `checked_add`; overflow of an expiry expires the entry, ranking or hold-down now, so it is not stored; overflow of a deadline or timer ends the lookup `ClockFailed` (both fail closed) |
+| A8 | now + lifetime, an expiry on the boot clock | 64-bit nanoseconds | `checked_add`; overflow expires the entry, ranking or hold-down now, so it is not stored (fails closed) |
 | A9 | the lower of two TTLs, or of an SOA TTL and MINIMUM | 32-bit | `min`; no arithmetic |
 | A10 | a source port draw | a 16-bit draw | values below 1,024 are drawn again, within the try's 16 draws (5.5, point 5); no arithmetic, no bias |
 | A11 | the TCP length prefix to `usize`, and + 2 for framing | < 2¹⁶ | `from`; checked against `dns.tcp_reply_max` before reserving |
@@ -1300,16 +1300,21 @@ Who can send or change the inputs:
   is not configured, is resolved on the host's path, which may send its
   name out of the default route. The documentation tells administrators
   of such cells to mark them, or to configure their servers.
+- **R5. A change at the moment of sending.** The driver sends after the
+  state machine's check (5.6.1; 5.6.7, point 4), so a query already handed
+  to it can still leave just after a change: at most one for each query in
+  flight. Its reply is discarded. Checking and storing an outcome are one
+  step of the state machine, with nothing between them.
 
 ## 9. How the invariants are kept
 
 | Invariant (section 1) | Kept by | Test that fails if it is broken |
 |---|---|---|
-| Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 4 | fuzz targets `ironafs-dns_reply` and `ironafs-dns_resolv_conf` (10.4); reject corpus (10.3) |
+| Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 4 | fuzz targets `ironafs-dns_reply` and `ironafs-dns_resolv_conf` (10.4); reject corpus (10.3); T41 (10.5) |
 | C3, point 1: protocol code is pure | 5.6.1, points 1 and 2 | `cargo xtask check-pure` and the dependency check, with `ironafs-dns` listed as pure (section 13, Q3) |
 | C4, point 6: where the client lives | 5.6.1 | the dependency check: `ironafs-dns` depends on `ironafs-time` only |
 | C6, point 1: written from a specification with named sources | this document; every point labelled; section 12 | review of this specification (section 14) |
-| C12, point 3: negative cache only from a conclusive negative, no longer than its TTL, never from a timeout or error, cleared on a network change | 5.4, points 2 and 8.3; 5.6.6, points 4 and 7; 5.6.7, points 3, 5, 6 and 8 | acceptance cases T5, T6, T7, T8, T9, T17, T31, T35 and T38 (10.5); reject R4, R46 and R48 |
+| C12, point 3: negative cache only from a conclusive negative, no longer than its TTL, never from a timeout or error, cleared on a network change | 5.4, points 2 and 8.3; 5.6.6, points 4 and 7; 5.6.7, points 3, 5, 6 and 8 | acceptance cases T5, T6, T7, T8, T9, T17, T26, T31, T35 and T38 (10.5); reject R46 and R48 |
 | C33, point 1: configuration, then SRV, then AFSDB; priority first; sole "." means not offered | 5.6.6, points 2, 3 and 8; 5.6.7, point 6 | T2, T3, T4 and T18 (10.5); reject R27 (10.3) |
 | C33, point 3: only the local resolver; detected at run time; none required | 5.6.2; 5.6.3, point 3 | parser cases V1 to V15 (10.3); T1 and T10 |
 | C33, point 4: flat list only after confirmation; in order; documented timeouts; rechecked on change | 5.6.3, points 4 and 6; 5.6.4, point 3; 5.6.5, points 1 and 7 | T11, T12, T13, T14 and T17; parser cases V13 and V15 |
@@ -1318,7 +1323,7 @@ Who can send or change the inputs:
 | C33, point 8: switches; status of origin and of validation | 5.6.3, point 1; 5.6.4, points 1 and 2; 5.6.8 | T21 and T22 |
 | C34, point 3: IPv6 first, IPv4 fallback | 5.6.6, point 5 | T3 |
 | C37, point 1: boot clock for lifetimes, awake clock for retransmission | 5.6.5, point 7; 5.6.7, point 1 | T23 and T24 |
-| C37, points 4 and 5: doubt expires every deadline and lifetime | 5.6.5, point 11; 5.6.7, points 1, 2 and 4; section 6, A8 | T40 and T41 |
+| C37, points 4 and 5: doubt expires every deadline and lifetime | 5.6.5, point 11; 5.6.7, points 1, 2 and 4 | T40 |
 | N5, points 2 and 3: DNS answers are hints | 5.6.8, point 2; section 8 | T22; review |
 | O17, point 2, with C33, points 4 and 8: keys a local user cannot set | 5.6.4, point 6 | T25 (in `ironafs-config`'s tests, #93) |
 | O47, point 3: DNS replies fuzzed | 10.4 | the fuzz targets build and run on the Linux runner |
@@ -1441,7 +1446,7 @@ offset. Each is G3 or G5 changed as stated.
 | R2a | on a try without OPT, a matched UDP reply of 513 bytes | `MessageTooLarge` | 5.4, point 2.6 |
 | R2b | G3 cut inside its question name, as a UDP datagram | `Unmatched` (question), the try waits on | 5.4, point 2.5 |
 | R3 | a TCP length prefix of 16,385 | `MessageTooLarge`, no buffer reserved | 5.6.5, point 9 |
-| R4 | ID 0x1235, as a UDP datagram and framed on TCP; R2b and R5 to R8 framed on TCP too | `Unmatched` with its reason; on UDP the try waits on, on TCP the connection is closed and the try ends; the negative cache stays empty | 5.4, points 2.2 to 2.5; 5.6.5, point 9 |
+| R4 | ID 0x1235, as a UDP datagram and framed on TCP; R2b and R5 to R8 framed on TCP too | `Unmatched` with its reason on both (what the try then does: T26) | 5.4, points 2.2 to 2.5 |
 | R5 | QR 0 | `Unmatched` (not a response) | 5.4, point 2.3 |
 | R6 | opcode 2 | `Unmatched` (opcode) | 5.4, point 2.3 |
 | R7 | QDCOUNT 0, and QDCOUNT 2 | `Unmatched` (question count) | 5.4, point 2.4 |
@@ -1603,9 +1608,12 @@ Each: start state, events in order, result.
     cached from it, and a second caller that had joined the lookup gets
     the new outcome too.
 
-  One run more, with a confirmed flat list and no explicit servers: the
-  confirmation is withdrawn between two tries, which moves the view
-  generation. No datagram is sent after it; Failed (`NoServer`).
+  Two runs more. One with a confirmed flat list and no explicit servers:
+  the confirmation is withdrawn between two tries, which moves the view
+  generation. No datagram is sent after it; Failed (`NoServer`). And one
+  from T1's view: `/etc/resolv.conf` is replaced (new inode) to list
+  `127.0.0.54` only while the SRV try is in flight. The reply is discarded,
+  and every later query goes to `127.0.0.54`.
 - **T18.** `cell.test` is in the negative cache; configuration then adds
   it. The next lookup of `cell.test` uses the configuration; no query.
 - **T19.** Servers with lifetime 60 from T1. At boot-clock 59 s the
@@ -1630,7 +1638,9 @@ Each: start state, events in order, result.
   locks the key.
 - **T26.** Four unmatched replies (wrong ID) during one UDP try: the try
   goes on. A fifth: the query moves to TCP. A `CaseMismatch`: it moves at
-  once.
+  once. The reply over TCP then has a wrong ID: the connection is closed
+  at once, not after 4 s, the try ends `Unmatched`, the second round's UDP
+  try follows, and the negative cache stays empty.
 - **T27.** OPT query answered with RCODE 1 and no OPT: one more try to the
   same server without OPT, ARCOUNT 0.
 - **T28.** The `Rng` fails: no datagram is sent; Failed (`RandomFailed`).
@@ -1666,8 +1676,8 @@ Each: start state, events in order, result.
   Failed (`NetworkChanged`); no hold-down is set, and the next lookup
   sends queries.
 
-  Again with three explicit servers that never answer, and moves at 7 s
-  and at 15 s. Tries last 2 s, so the checks before the tries due at 8 s
+  Again with view none and three explicit servers that never answer, and
+  moves at 7 s and at 15 s. Tries last 2 s, so the checks before the tries due at 8 s
   and at 16 s find the moves and the lookup starts again there. It ends,
   joined callers included, at 20 s, not later, Failed (`NetworkChanged`),
   with no hold-down.
@@ -1693,32 +1703,36 @@ Each: start state, events in order, result.
   network change. The next lookup finds the identity "missing", reads the
   view as none, moves the view generation and empties the caches; with no
   explicit servers it ends `NoServer` and sends nothing.
-- **T40.** One positive entry, one negative entry, one hold-down and one
-  ranking, each with lifetime left. In separate runs the awake clock goes
-  back, the boot clock goes back, and one clock read fails and the next
-  succeeds. After each, all four are expired, also at the first valid
+- **T40.** One positive entry, one negative entry and one hold-down, each
+  with lifetime left; the location service was handed the positive entry's
+  own expiry and doubt count (5.6.7, point 2). In separate runs the
+  awake clock goes back, the boot clock goes back, and one clock read fails and the next
+  succeeds. After each, all three are expired, also at the first valid
   sample, and the next lookup sends queries. Control: with no fault each
   lasts until its expiry and is gone at it. A lookup in progress over each
   fault, with an address query in flight and just before publication, ends
   `Failed` (`ClockFailed`), with nothing cached and no hold-down.
 - **T41.** A lookup starts 22 s before the end of the boot clock's range,
   so its deadline, at 20 s, does not overflow. Answered at once as in T1
-  (with lifetime 60) and as in T2, the caller gets the outcome, and no
-  positive entry, ranking or negative entry is kept. With three explicit
-  servers, SRV answered G5 at 9 s and AFSDB never answered, the AFSDB
+  (with lifetime 60) and as in T2, the caller gets the outcome, no
+  positive or negative entry is kept, and no expiry is handed over for a
+  ranking. With view none and three explicit servers, SRV answered G5 at 9 s and AFSDB never answered, the AFSDB
   query ends at 19 s, Failed (`Timeout`); the hold-down would end at 24 s,
-  so none is kept. Where the lookup
-  deadline, a query deadline or a try timer overflows, the lookup ends
-  `Failed` (`ClockFailed`).
-- **T42.** Explicit servers `192.0.2.60:53` and `192.0.2.60:5353`; every
-  UDP reply has TC set and every TCP reply has RCODE 2. `192.0.2.60` gets
-  three tries over UDP and three over TCP, no more. Again with every OPT
+  so none is kept.
+- **T42.** View none; explicit servers `192.0.2.60:53` and
+  `192.0.2.60:5353`. Every UDP reply has TC set; over TCP a query with OPT
+  is answered with RCODE 1 and no OPT, one without OPT not at all.
+  `192.0.2.60` gets three tries over UDP and three over TCP, no more: the
+  TCP fallback to port 5353 is skipped. Again with no TC and every OPT
   query answered with RCODE 1 and no OPT, and no query without OPT
   answered: port 53 gets one try with OPT and one without, port 5353 one
   with OPT, and nothing more is sent, the fallback to port 5353 included.
 
 ### 10.6 Gaps
 
+- That the location service drops a ranking by the expiry and doubt count
+  handed to it (T40, T41) is tested where rankings are: MISSING until its
+  specification is written.
 - T16's route answer depends on the network-generation source (#97),
   MISSING until specified there (section 13, Q4).
 - The production driver's tests (real sockets on loopback, a local test
