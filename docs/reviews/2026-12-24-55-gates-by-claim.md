@@ -372,8 +372,21 @@ calls 213 and 214 came.
 No definition in code was added or changed, so there is no consistency
 pass.
 
-The reuse reports and `cargo xtask check` are run once on the commit
-before this record's last, and that last commit, which changes only
-this record, puts their results here.
+All EXECUTED on 2026-12-24 at `4d6b30226d9892729912ce756707c82f16843ae5`,
+the commit before this record's last. That last commit changes only
+this record.
+
+- `cargo xtask reuse-report --worktree HEAD` and
+  `cargo xtask reuse-report 5d946ba8..HEAD`, on macOS arm64: both exit
+  0. The range report lists no added or changed definition.
+- `reuse lint`, on macOS arm64: exit 0, 1067 of 1067 files with licence
+  information.
+- `cargo xtask check`, on a Linux x86-64 build machine: exit 0, 2664
+  tests run, 2664 passed, 18 skipped. There it skipped its `reuse` and
+  `cargo-deny` steps, which are not installed on that machine. `reuse
+  lint` ran on macOS as above. `cargo deny check` was not run for this
+  head: MISSING. The change touches no manifest and no lock file.
+- The full check was not run on macOS for this head. Two earlier runs
+  there were stopped while they waited for a build slot.
 
 Written by claude-code:claude-mythos-5-2 for the maintainer.
