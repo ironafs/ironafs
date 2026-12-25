@@ -3,7 +3,7 @@
 
 # Refusals of a read-only mount, NOTIFY_REPLY and READDIR in the FUSE codec (#92)
 
-Draft: fix round 3 is not verified yet, no seat has read the part "After the run on a mount", and the second family, the security seat and the consistency pass are open.
+Draft: round 4 read the whole change and passed it with three minors. Their fixes are not verified yet. The second family and the consistency pass are open.
 
 Class S. Part of [#92](https://github.com/ironafs/ironafs/issues/92), which stays open.
 
@@ -68,8 +68,9 @@ MISSING, because the specification does not state the layouts: the invalidation 
 | 1, whole change, which then had an encoder for READDIR's reply | 2026-12-24 | `gemini:gemini-4-neon-high`, with the repository, read-only; it ran no build or test | `094608f66d81b438d53bca2f240adf66bb989e83` | FAIL 1/8/1 |
 | 2, whole change | 2026-12-24 | the same seat and limits | `5a633aa8a61394c53b0465b71a3af1a8ca2d78f0` | FAIL 0/3/2 |
 | 3, verification of fix round 2 and a fresh security read | 2026-12-24 | the same seat and limits | `dc90275f07272db3867123eeca77323eb9cc4698` | PASS 0/0/3 |
+| 4, whole change with the part "After the run on a mount", and a security read | 2026-12-24 | the same seat and limits | `7d5a70f73a80d633d1e00b7674ac875a31a9868e` | PASS 0/0/3 |
 
-Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Open: the verification of fix round 3, a second family, the security seat, and both consistency seats. Claude wrote the change, so no Claude seat may review it.
+Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Round 4 was asked to verify fix round 3; it returned no finding on it and no separate verdict for each. It could not read the run's log, which is not in this repository. Open: the verification of fix round 4, a second family, and both consistency seats. Claude wrote the change, so no Claude seat may review it.
 
 ## Findings of round 1
 
@@ -111,6 +112,18 @@ Each was checked at its source; none is refuted. The dispositions are the author
 | 3 | minor, introduced by fix round 1 (READDIR) and pre-existing (the lasting refusal), consistency between parts | 5.1, point 5, and 10.1 still counted READDIR's reply as encoded, and 5.4, point 9, stated as fact what point 12 marks UNVERIFIED | Fixed in the three places |
 
 Fix round 3 changes words of the two specifications only, no code and no test. It is a round past the second. The owner had said of rounds of wording, on 2026-12-24: "if it's wording and other stuff like that, you have my permission to do it? and smaller ones...". That names no change, so the confirmation for this one is still to be had.
+
+## Findings of round 4
+
+Each was checked at its source; none is refuted. The fixes are in `d410ecb711bcb3d3527e636de67753c53505b6fe`, tree `6708e428087ec94a39146b5a6dcc54caac7578ec`: words of fuse-codec.md and one doc comment, no code. They are not verified yet.
+
+| # | Severity, origin, kind | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | minor, introduced with the run's results, contract | 5.4, point 12, and Q10 said that a request came again after `EOPNOTSUPP` to FSYNC and to FSYNCDIR, while FM15 did not say which error came before the second request, nor for which of the two; and they did not say that this is one kernel | Fixed. The run's log settles it: on each of the two mounts, FSYNC and FSYNCDIR each came again after `EOPNOTSUPP`, and after `EIO`. FM15 now says so, and both places name Q11 |
+| 2 | minor, introduced with the run's results, contract | Q8 tied the CREATE case to "a writable mount", though the run varied only the mount's read-only option; and Q11 left out FM11, on which vfs-contract 5.10, point 4, rests | Fixed in both places |
+| 3 | minor, introduced by the NOTIFY_REPLY commit, consistency between parts | The doc comment of `Request` counted three requests that take no reply | Fixed: four |
+
+EXECUTED on macOS, arm64, on 2026-12-24, at that tree: `cargo nextest run -p ironafs-fuse --retries 0 --no-tests fail`, 110 passed; its doc-tests, passed; `cargo clippy -p ironafs-fuse --all-targets`, warnings denied, no warning; `cargo fmt --all --check`, `cargo xtask check-length` and `reuse lint`, passed. `cargo xtask reuse-report --worktree HEAD` before the commit ranked no item: no function or type changed.
 
 ## Evidence
 
