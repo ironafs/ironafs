@@ -671,9 +671,9 @@ Not applicable: nothing is encoded or sent.
       evict by its own policy);
    2. the volume's break counter is raised, which is the weak input every
       other context gets (point 4);
-   3. update the copy and set the gates (vfs-contract.md, 5.9,
-      point 3). This includes the change a reply itself shows. Apply
-      point 1 without taking any lock again.
+   3. update the copy and set gates without relocking, including
+      for a change the reply shows. This fences old handles at once
+      (vfs-contract.md, 5.9, points 2 and 3). Step 4 cleans up.
    4. the incarnation change event names the context, its generation,
       the cell and the volume id, and is queued to the context's
       handles, directory snapshots and Windows identities, and to its
@@ -1073,11 +1073,13 @@ able to restore a volume from a dump it holds:
   the chunk is under wide suspicion; verify by refetch returns equal data
   version and other bytes. T7 changes A's epoch. Two sends, one
   install with the second ticket. Try to reclaim the record before
-  the second send. It stays pinned. With equal bytes the chunk
-  is kept, A's epoch is unchanged, and no handle or journal record
-  of A is touched. Repeat with a break naming the volume while A's
-  refetch is in flight. Result: the refetch's reply fails its fence
-  (5.6, point 6), triggers nothing, installs nothing, and is retried.
+  the second send. It stays pinned. Delay step 4 of 5.6, point 3
+  past purge acknowledgement. Even with a fresh ticket an old
+  handle fails. A read through a new open serves the new bytes.
+  With equal bytes the chunk is kept, A's epoch is unchanged, and
+  no handle or journal record of A is touched. Repeat with a volume
+  break while A's refetch is in flight. The reply fails its fence
+  (5.6, point 6), triggers nothing and installs nothing. Retry.
 - **AC9. Fetch in flight.** A starts a fetch of F; T2 is observed in A
   before the reply is installed. Result: the reply fails its fence (C16,
   point 2) and is never served.
@@ -1122,7 +1124,8 @@ able to restore a volume from a dump it holds:
   the server restores an older dump in which F has version v − 1, and
   sends a callback reset; A reads F. Result: wide suspicion; the refetch
   shows v − 1; T8; A's epoch changes and the incarnation change event
-  names A. Check both sends and the sole install as in AC8.
+  names A. Check both sends, the sole install and the old handle's
+  failure against a new open's success as in AC8.
   Variant with a status first: A's first call after the reset
   is a status call (a lookup or an attribute read before the read) that
   shows v − 1. Result: T8 on the status reply (5.6, point 8); A's epoch

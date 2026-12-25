@@ -843,11 +843,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      a lowering: `trust` becomes none and
      `lowerings` rises `[OWN]`, so a lapse, which may hide a dropped
      break, needs every entry revalidated as any other lowering does.
-     The first K step that sees the end records it. Every serve
-     of an entry of K, every keepalive send to K and every handling of a
-     keepalive's outcome checks it first, so no keepalive records a count
-     that a lapse already passed, and nothing is served under a trust
-     that has ended.
+     The first K step that sees the end records it. Check first at
+     every keepalive send and outcome. Serves follow callbacks.md,
+     5.6, points 4 and 11.
    - **Every lowering** callbacks.md, 5.6, point 11, makes also raises
      `lowerings`, by one, before any event is queued (C16, point 1).
    callbacks.md carries this condition: it records `lowerings` with
@@ -920,14 +918,10 @@ point 7). Then, in order; the first failure decides `[OWN]`:
     record of `trust` and `lowerings` is one **K step**. It runs under K's record
     lock, the server level of C39, point 4's lock order, held for that
     step only, with no RPC wait, disk write or kernel notification
-    under it (C39, point 4). The K steps are: every lowering of
-    callbacks.md, 5.6, point 11, including point 7's ends; every raise;
-    a call's recording when it is sent, of its fence values and of
-    `lowerings` (point 4; callbacks.md, 5.6, point 3); and a serve's
-    decision, of any end that is due, the fence check and the branch
-    from `trust`, `hold` and `lowerings` (callbacks.md, 5.6, points 4
-    and 5). Each such step takes the fence table's lock inside K's
-    and publishes changes before releasing either lock (callbacks.md,
+    under it (C39, point 4). K steps include lowerings (callbacks.md,
+    5.6, point 11), raises and recording a call's fence values and
+    `lowerings` at send (callbacks.md, 5.6, point 3). Take the fence
+    lock inside K's. Publish before releasing either (callbacks.md,
     5.6, point 11). Use the single sample of vfs-contract.md, 5.9,
     point 3 for the end, the fence and condition 7 of point 6.
     A keepalive records its values in a K step at send (point 4).
