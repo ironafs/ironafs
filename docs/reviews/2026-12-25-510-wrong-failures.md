@@ -48,6 +48,11 @@ with the old tests and one with the new.
 
 - Without the scripted result, the old runner test passes and the new one fails at its first call.
 - `listed`, `judge`, `cargo_refusal` and `toolchain_targets` were made to return another refusal at one check at a time. The new tests fail at each of their 25 checks, each at its own assertion. The old tests pass at all 24 that they have; the raw refusal without hidden bytes is a new check.
+- Under Miri, with another error injected into `bind`, and with a scoped address refused as another variant, both old socket tests pass and both new ones fail at the new assertions.
+- Miri, the library tests of `ironafs-os` for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`: 112 passed for each, none ignored, the changed socket tests among them.
+- `cargo xtask check`: passed.
+- `cargo nextest run --workspace --retries 0 --no-tests fail`: 2,790 passed, two skipped.
+- `cargo test --doc --workspace`: passed.
 
 The kind that Linux returns for an IPv6 address on a Unix socket was not seen
 here. `bind(2)` documents `EINVAL` for it, and the hosted Linux run on the pull
