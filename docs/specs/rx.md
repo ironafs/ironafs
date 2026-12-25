@@ -2995,8 +2995,8 @@ test 14 or #236, and neither qualifies a sender.
    checks them.
 5. **SB5. Replies.** Every packet between the program and a server
    was DATA or ACK and belonged to a known call. Replies of one
-   packet and, for a 2,048-byte directory, of two packets were
-   complete at the packet with the last-packet flag.
+   packet and, in the reads by name, of two packets were complete
+   when every packet up to the last was there.
 6. **SB6. The acknowledgement of a complete reply.** The program
    acknowledged each complete reply at once with code 8 (program),
    and later calls on the same connection were served. Whether a
@@ -3267,3 +3267,4 @@ test 14 or #236, and neither qualifies a sender.
 - [First version review record](../reviews/2026-11-21-m2a-55-rx.md)
 - [Stage A review record](../reviews/2026-12-08-55-rx-stage-a.md)
 - [DATA validation and admission review record](../reviews/2026-12-10-55-data-admission.md)
+- [Gate by claim review record](../reviews/2026-12-24-55-gates-by-claim.md)
