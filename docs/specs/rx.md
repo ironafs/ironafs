@@ -1063,16 +1063,17 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
 5. **Completion.** The call completes when every reply packet up to and
    including the one with the last-packet flag is received. In every
    captured reply the flag is on the highest sequence and on no other,
-   and nothing of a reply to a client follows the client's last ACK
-   `[X1 "RPC Layer": OBSERVED (12.1 SA11, SC10)]`. IronAFS then sends an
-   ACK covering them at once (point 9; Q1, row 12a). The observed ACKs after final DATA use different codes
-   and report the final sequence in two forms
-   `[SA26: OBSERVED (12.1 SA26)]`, and a stock fileserver resent
-   nothing after either `[SC10: OBSERVED (12.1 SC10)]`. Reply bytes beyond `rx.call.reply_max`
-   fail the call with `ReplyTooLarge`. The RPC layer checks whether
-   the reply holds exactly the expected bytes (section 2). The outcome
-   reports the connection's security class and level and the receiving
-   local endpoint, so the user can apply C19 and C32, point 1.
+   and nothing of a reply to a client follows the client's last ACK `[X1
+   "RPC Layer": OBSERVED (12.1 SA11, SC10)]`. IronAFS then sends an ACK
+   covering them at once (point 9; Q1, row 12a). The observed ACKs after
+   final DATA use different codes and report the final sequence in two
+   forms `[SA26: OBSERVED (12.1 SA26)]`, and a stock fileserver resent
+   nothing after either `[SC10: OBSERVED (12.1 SC10)]`. Reply bytes
+   beyond `rx.call.reply_max` fail the call with `ReplyTooLarge`. The
+   RPC layer checks whether the reply holds exactly the expected bytes
+   (section 2). The outcome reports the connection's security class and
+   level and the receiving local endpoint, so the user can apply C19 and
+   C32, point 1.
 
 **Acknowledgements.**
 
@@ -3325,8 +3326,9 @@ planned start on the hop's clock.
     2, N 0) each, and no client ACK. In 17 of them a request of 32 bytes
     drew a reply of 468, and in 9 a request of 76 bytes a reply of 28.
     Each of the 8 new connections among them begins with a call of the
-    first kind, and its second call is of the second kind. Outside 004 the last ACK follows the final
-    DATA by 61 to 385 µs on C (66 calls); in 004 by up to 4.5 ms.
+    first kind, and its second call is of the second kind. Outside 004
+    the last ACK follows the final DATA by 61 to 385 µs on C (66 calls);
+    in 004 by up to 4.5 ms.
 11. **SC11. ACK bodies under loss.** In 004 the client's ACKs hold
     145,695 entry octets `01` and 1,399 entry octets `00` and no other
     value. 538 ACKs in 24 of the 175 calls hold a `00`. The six `00`
