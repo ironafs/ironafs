@@ -861,8 +861,8 @@ encoding is the simulator's specification's.
        before an operator, a run of bars (`||` then a closure's `|`) and
        a run of angles (`<<` then a qualified path)); and, for the
        verdict constructor and verdict helper, beside a verdict control
-       that passes: the proposed verdict helper planted under the
-       origin-only rule; `verdict_after` called inside an origin sampling
+       that passes: a verdict helper planted in an unauthorised crate;
+       `verdict_after` called inside an origin sampling
        function, outside any authorised verdict helper, in `ironafs-time`
        outside its definition, and in a non-canary crate; `boot_after`
        and `awake_after` called inside a verdict helper; a second allowed

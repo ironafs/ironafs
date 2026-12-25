@@ -152,6 +152,15 @@ fn overflow_is_refused_never_clamped() {
         Deadline::verdict_after(&at_end, SECOND),
         Err(DeadlineError::Overflow)
     );
+    let max = Deadline::verdict_after(&at_end, Duration::from_nanos(1)).unwrap();
+    assert_eq!(
+        max.awake_at(),
+        Some(AwakeDeadline::at(AwakeInstant::from_nanos(u64::MAX)))
+    );
+    assert_eq!(
+        Deadline::verdict_after(&at_end, Duration::from_nanos(2)),
+        Err(DeadlineError::Overflow)
+    );
     let origin = stamp(0, 0, 1, 1);
     assert_eq!(
         Deadline::verdict_after(&origin, Duration::MAX),

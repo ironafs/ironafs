@@ -467,6 +467,37 @@ fn authorised_verdict_helper_coexists_with_origin_sampling_and_rejects_misuse() 
 }
 
 #[test]
+fn verdict_helper_called_from_same_module_path_in_another_crate_is_refused() {
+    let origin = core_file(CONTROL);
+    let verdict = fixtures::core_at("core-crate", "src/rpc.rs", VERDICT_HELPER).unwrap();
+    let other_crate = fixtures::core_at(
+        "other-crate",
+        "src/rpc.rs",
+        "pub fn f(clock: &dyn Clock, d: Duration) { core_crate::rpc::verdict_deadline(clock, d); }\n",
+    )
+    .unwrap();
+    let found = check(&[origin, verdict, other_crate], SAMPLING_WITH_VERDICT);
+    assert_eq!(
+        found,
+        [Violation::VerdictCallerOutside {
+            file: PathBuf::from("src/rpc.rs"),
+            line: 1,
+            path: "core_crate::rpc::verdict_deadline",
+        }]
+    );
+}
+
+#[test]
+fn deadline_named_at_verdict_module_path_in_another_crate_passes() {
+    let origin = core_file(CONTROL);
+    let verdict = fixtures::core_at("core-crate", "src/rpc.rs", VERDICT_HELPER).unwrap();
+    let source = "pub fn f(d: Deadline) {}\n";
+    let other_crate = fixtures::core_at("other-crate", "src/rpc.rs", source).unwrap();
+    let found = check(&[origin, verdict, other_crate], SAMPLING_WITH_VERDICT);
+    assert_eq!(found, []);
+}
+
+#[test]
 fn seams_check_refuses_a_path_attribute() {
     let source = format!("{CONTROL}\n#[path = \"../elsewhere.rs\"]\nmod elsewhere;\n");
     let found = check(&[core_file(&source)], SAMPLING);

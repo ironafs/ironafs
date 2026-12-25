@@ -1068,7 +1068,7 @@ const CASES: &[Case] = &[
         at: Some("sampled"),
     },
     Case {
-        name: "the proposed verdict helper planted under the origin rule (unauthorised crate)",
+        name: "a verdict helper planted in an unauthorised crate",
         files: || core(&format!("{CONTROL}\n{VERDICT_CONTROL}")),
         kind: |found| {
             matches!(
@@ -1154,6 +1154,24 @@ const CASES: &[Case] = &[
             )
         },
         at: Some("other"),
+    },
+    Case {
+        name: "`Deadline::verdict_after` called before the authorised verdict helper",
+        files: || {
+            call_owner(&format!(
+                "pub fn before(now: &Stamp, budget: Duration) -> Result<Deadline, DeadlineError> {{ Deadline::verdict_after(now, budget) }}\n{VERDICT_CONTROL}"
+            ))
+        },
+        kind: |found| {
+            matches!(
+                found,
+                Violation::Outside {
+                    name: "verdict_after",
+                    ..
+                }
+            )
+        },
+        at: Some("before"),
     },
     Case {
         name: "a helper in `ironafs-time` calling `Deadline::verdict_after` outside its definition",
@@ -1257,6 +1275,16 @@ const CASES: &[Case] = &[
         at: Some("Horizon"),
     },
     Case {
+        name: "`Deadline` renamed on import before the verdict helper",
+        files: || {
+            call_owner(&format!(
+                "use ironafs_time::Deadline as Horizon;\n{VERDICT_CONTROL}"
+            ))
+        },
+        kind: |found| matches!(found, Violation::VerdictTypeNamed { .. }),
+        at: Some("Horizon"),
+    },
+    Case {
         name: "a verdict helper with a kept `now`",
         files: || {
             call_owner(&VERDICT_CONTROL.replace(
@@ -1266,6 +1294,17 @@ const CASES: &[Case] = &[
         },
         kind: |found| matches!(found, Violation::NowNotFresh { .. }),
         at: Some("kept"),
+    },
+    Case {
+        name: "a verdict helper passing an expression built from `&now`",
+        files: || {
+            call_owner(&VERDICT_CONTROL.replace(
+                "Deadline::verdict_after(&now, budget)",
+                "Deadline::verdict_after(&now.replace_with(kept), budget)",
+            ))
+        },
+        kind: |found| matches!(found, Violation::NowNotFresh { .. }),
+        at: Some("replace_with"),
     },
     Case {
         name: "a verdict helper with no fresh sample",
