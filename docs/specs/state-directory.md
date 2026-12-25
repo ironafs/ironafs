@@ -1337,8 +1337,8 @@ and the public cell-list comparison remain evidence to collect.
 - **Q5 (#61, decided).** The daemon never creates the state directory.
   The installer or the service manager creates it before the daemon
   starts: empty, owned by the daemon's account, open to no other, on
-  the available data volume (ADR 0004 O41, point 1), in the way [D
-  §5.5.6] requires of it. The daemon refuses to start without it
+  the available data volume (ADR 0004 O41, point 1), in a place and in
+  the way [D §5.5.6] requires. The daemon refuses to start without it
   (I11). It needs no write access to the parent, and never fills the
   path of a volume that is not mounted. While the volume is locked the
   daemon waits for it (O41, point 2) and does not take the directory
@@ -1361,9 +1361,11 @@ and the public cell-list comparison remain evidence to collect.
 
   The driver syncs the parent at every start, and a failed sync
   refuses the start. [D §5.5.6] says when that sync covers the
-  directory's entry, and names what is left. Which checks the start
-  makes of the directory's owner, access and volume is the marker
-  section's, with the startup probes of O41, point 3.
+  directory's entry, and names what is left. It also fixes what the
+  start checks on the directory's handle (owner, access, type and
+  volume) before it takes the lock through that handle. A directory
+  that fails a check is refused, never repaired, and is not taken as
+  missing: G02 does not run on it.
 
 ## 14. Review
 

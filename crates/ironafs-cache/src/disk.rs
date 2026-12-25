@@ -168,7 +168,8 @@ pub trait Disk: Send + Sync {
     /// where.
     fn create(&self, path: &StorePath, bytes: &[u8]) -> Result<(), DiskError>;
 
-    /// Creates a directory exclusively.
+    /// Creates a directory exclusively, open only to the daemon's account
+    /// from its creation, whatever its parent's rights.
     ///
     /// # Errors
     ///
