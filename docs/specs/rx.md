@@ -1318,29 +1318,28 @@ wire fact, since it governs only what IronAFS sends.
     one BUSY for that call number, sent within the unverified budget
     (5.10, point 7), and is dropped `[X1 "Packet Types": UNVERIFIED]`.
     The BUSY path opens no call. The dropped start can be a callback
-    break; when cached data is fenced after it is open
-    ([vfs-contract.md](vfs-contract.md), Q10). This rule is not coded
-    before section 13, Q28 is settled. The service submits the reply
-    whole; Rx takes it only if it is at most the service's reply cap and
-    its bytes can be charged (5.10, point 2), and otherwise refuses the
-    submission, counts it (`reply_refused`), sends no reply DATA, and
-    leaves the call to end as below `[OWN]`. A reply submitted after the
-    call ended (by the deadline below or by an ABORT, 5.9, point 6) is
-    refused the same way, and the service is told the call had ended.
-    The reply is sent as DATA with the last-packet flag on its final
-    packet. The observed replies include a header-only final DATA `[X1
-    "Call Layer": OBSERVED (12.1 SA11)]`. The call completes when the
-    peer acknowledges every reply packet, or in the same transition that
-    admits a higher call number on the channel under 5.10, point 3. The
-    admitted start acknowledges the previous reply `[OWN]`. It fails at
-    `rx.in.request_deadline` for an incomplete request (5.10, point 9),
-    and at `rx.in.reply_deadline` after the request was complete if by
-    then the reply is not submitted or not every reply packet is
-    acknowledged (`reply_expired`) `[OWN]`: the service's effects stand,
-    the reply and its retransmissions stop, its queued sends are dropped
-    (5.12, point 4), its charge is released, and no ABORT is sent (point
-    15). A peer that withholds its ACKs so holds reply state for at most
-    `rx.in.reply_deadline`.
+    break; how cached data is fenced after it is open (section 13, Q28).
+    This rule is not coded before Q28 is settled. The service submits
+    the reply whole; Rx takes it only if it is at most the service's
+    reply cap and its bytes can be charged (5.10, point 2), and
+    otherwise refuses the submission, counts it (`reply_refused`), sends
+    no reply DATA, and leaves the call to end as below `[OWN]`. A reply
+    submitted after the call ended (by the deadline below or by an
+    ABORT, 5.9, point 6) is refused the same way, and the service is
+    told the call had ended. The reply is sent as DATA with the
+    last-packet flag on its final packet. The observed replies include a
+    header-only final DATA `[X1 "Call Layer": OBSERVED (12.1 SA11)]`.
+    The call completes when the peer acknowledges every reply packet, or
+    in the same transition that admits a higher call number on the
+    channel under 5.10, point 3. The admitted start acknowledges the
+    previous reply `[OWN]`. It fails at `rx.in.request_deadline` for an
+    incomplete request (5.10, point 9), and at `rx.in.reply_deadline`
+    after the request was complete if by then the reply is not submitted
+    or not every reply packet is acknowledged (`reply_expired`) `[OWN]`:
+    the service's effects stand, the reply and its retransmissions stop,
+    its queued sends are dropped (5.12, point 4), its charge is
+    released, and no ABORT is sent (point 15). A peer that withholds its
+    ACKs so holds reply state for at most `rx.in.reply_deadline`.
 
 **Aborts IronAFS sends.**
 
@@ -2129,7 +2128,7 @@ anyone who can forge a source address (off the path) or see the traffic
 | Holding reply state by withholding ACKs | `rx.in.reply_deadline` ends the call, drops its queued sends and releases its charge (5.7, point 14; 5.12, point 4) |
 | Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server on the socket, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), but none before that server's suspect epoch has moved, because the pause generation rises before reading stops (5.10, point 6) |
 | Flooding the user with events | a queue bounded by `rx.event_queue_bytes` plus fixed reserved slots; call-level events keyed by connection, not call; events past the bound counted, never queued (5.11, "The event queue"); ICMP and socket errors at most one event per entry per `rx.icmp_hint_interval` (5.9, point 9) |
-| Hiding dropped breaks from the callback service | the overload event and hold until confirmation (5.10, points 4 and 5); the pause generation, raised before reading stops (5.10, point 6). A start dropped under 5.7, point 14 and a request that ends incomplete (5.10, point 9) raise no event. When cached data is fenced after a loss is open: [vfs-contract.md](vfs-contract.md), Q10 |
+| Hiding dropped breaks from the callback service | the overload event and hold until confirmation (5.10, points 4 and 5); the pause generation, raised before reading stops (5.10, point 6). A start dropped under 5.7, point 14 and a request that ends incomplete (5.10, point 9) raise no event. How cached data is fenced after a loss is open: section 13, Q28 |
 | Breaks lost in the kernel during a flood, without a pause | not detected by Rx in this version: the operating system's own drop counters are not read (section 13, Q6). C32 bounds the effect: trust lapses when keepalive replies stop arriving |
 | Starving live calls with unmatched traffic | bounded work per packet, no allocation, bounded reads per loop (5.9, point 4; 5.12, point 3) |
 | Evicting drop records with many sources | a fixed table that traffic never clears, and an aggregate counter (5.9, point 4) |
@@ -2153,7 +2152,7 @@ anyone who can forge a source address (off the path) or see the traffic
 | C19, point 1: null-class data never feeds an authenticated path | 5.8, points 1 and 10: outcomes report class and level | A17 |
 | C24, point 7, and C32, point 1: trust only from a reply matched by its random identity | 5.6, point 3 (keepalive call number from `Rng`); 5.7, point 5 (outcome carries the endpoint) | A18 |
 | C30, points 1 and 2: one socket per family, one `rx` thread, no cache lock | 5.12, points 1 and 3 | review of `ironafs-net` |
-| C31, rate-limit row, and point 2: epoch moves before work is dropped | 5.10, points 4 to 6. Not claimed yet: [vfs-contract.md](vfs-contract.md), Q10 is open | A12, A13, A14 |
+| C31, rate-limit row, and point 2: epoch moves before work is dropped | 5.10, points 4 to 6. Not claimed yet: section 13, Q28 | A12, A13, A14 |
 | DATA validation precedes admission, liveness and receive credit | 5.4, points 15 and 16; 5.7, points 12 and 14; 5.8, points 5 and 6; 5.10, points 3, 4 and 7 | R11, R14, A28 |
 | C32, point 5: checked at serve time | 5.10, point 6, and 5.12, point 5: a generation the serve path reads | A14 |
 | C39, point 3: queues bounded in bytes | 5.2; 5.10, point 2; 5.11, "The event queue"; 5.7, point 14 (`rx.in.reply_deadline`) | A11; A16; A22; A23; A26 |
@@ -3730,14 +3729,15 @@ after the window's planned start on the hop's clock.
 
 - **Q28. Incoming calls.** No production code of the acceptor role is
   written or merged, and no service is registered, until this question
-  and [vfs-contract.md](vfs-contract.md), Q10 are settled. That is every
-  part that serves an incoming call or connection, including 5.7, point
-  14, 5.10, and the incoming half of any rule or handler that serves
-  both roles, in 5.2, 5.4 to 5.9, 5.11, 5.12 and section 6.
-  - **Not decided here:** when cached data is fenced after a break is
-    lost. The contract's Q10 decides it. A higher start that 5.7, point
-    14 drops, and a request that ends incomplete (5.10, point 9), can
-    each be a break.
+  is settled. That is every part that serves an incoming call or
+  connection, including 5.7, point 14, 5.10, and the incoming half of
+  any rule or handler that serves both roles, in 5.2, 5.4 to 5.9, 5.11,
+  5.12 and section 6.
+  - **Not decided here:** how cached data is fenced after a lost or
+    incomplete callback is a design question that this page does not
+    settle, and it also holds back the callback service's production
+    code. A higher start that 5.7, point 14 drops, and a request that
+    ends incomplete (5.10, point 9), can each be a break.
   - **Seen:** each of the 16 new connections that a file server opened,
     8 to a stock client (SC10) and 8 to the prototype (SB7), began with
     a request of 32 bytes that was answered with 468. That is more than

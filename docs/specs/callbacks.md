@@ -27,12 +27,12 @@ argument and result layouts of the callback procedures (section 12,
 "What was not used"). So every layout point in 5.1 is MISSING or
 UNVERIFIED, and no codec is written from it until the capture-backed
 revision (section 13, Q1). No production code of the service is written
-or merged, and no service is registered, before the questions of 5.1.1,
-point 2 are settled. What this version fixes is everything that does not
-depend on the byte layout: which procedures are answered, which are
-refused and with what, what each does to the cache's trust, the caps,
-the hostile-input rule for every field, the order of the service's steps
-against Rx's overload and pause, and the tests.
+or merged, and no service is registered, before [rx.md](rx.md), Q28 is
+settled (5.1.1, point 2). What this version fixes is everything that
+does not depend on the byte layout: which procedures are answered, which
+are refused and with what, what each does to the cache's trust, the
+caps, the hostile-input rule for every field, the order of the service's
+steps against Rx's overload and pause, and the tests.
 
 ## 1. What this implements
 
@@ -512,15 +512,14 @@ is broken.
      any other index without a reply (`bad_security_index`);
    - request cap `cb.request_max` and reply cap `cb.reply_max` (5.2).
 
-   **The service waits for [rx.md](rx.md), Q28, and
-   [vfs-contract.md](vfs-contract.md), Q10.** Until both are settled, no
-   production code that receives, handles or answers these calls is
+   **The service waits for [rx.md](rx.md), Q28.** Until that is settled,
+   no production code that receives, handles or answers these calls is
    written or merged, this service is not registered, and this page does
    not claim that ADR 0004, C31, point 2 holds across Rx. Rx can drop a
    start while a call is live, and can end an incomplete request (row
-   E1). Either can be a break that never reaches the service. When
-   cached data is fenced after a loss is open: the contract's Q10
-   decides it, for the rest of this page too.
+   E1). Either can be a break that never reaches the service. How cached
+   data is fenced after a loss is open there, for the rest of this page
+   too.
 3. **What never reaches the service.** Rx drops, without a reply and
    counted under its own reasons ([rx.md](rx.md), 5.4 and 5.10, point 1):
    - a call for any service id the client does not register. Among them
@@ -1890,7 +1889,7 @@ evidence label EXECUTED.
   one input at a time: a break of one file, of many, on a read-only
   volume during a release, after a server restart. Blocks: every codec
   of this specification. All production code of the service, and its
-  registration, also wait for the questions of 5.1.1, point 2.
+  registration, also wait for [rx.md](rx.md), Q28 (5.1.1, point 2).
 - **Q2. The pending entries and the test cell** (#47). TC1 to TC5. Until
   then ProbeUuid's row is pending, and every "listed" row rests on leads.
   Recommendation: run TC1 first, since it settles whether the allowlist
@@ -1920,16 +1919,15 @@ evidence label EXECUTED.
 - **Q6. An incomplete break that expires.** Rx drops an incomplete
   request at its receive deadline without an event (row E1;
   [rx.md](rx.md), 5.10, point 9). If it was a genuine break from a known
-  server, the client never suspects that server for it. What fences
-  cached data then is open and blocks the service:
-  [vfs-contract.md](vfs-contract.md), Q10 (5.1.1, point 2). A14 only
-  assumes that the client learns of the loss no later than its next call
-  to that server, through a reset of its callback state or an error; it
-  does not close this. Recommendation: an rx.md amendment (class S) that
-  hands the service a notice, with the source, for each expired
-  incomplete request on a service that asks for it, so the service
-  advances the key afterwards. It cannot be "before", since the bytes
-  never arrived; it narrows A14's dependence.
+  server, the client never suspects that server for it. How cached data
+  is fenced then is open and blocks the service: [rx.md](rx.md), Q28
+  (5.1.1, point 2). A14 only assumes that the client learns of the loss
+  no later than its next call to that server, through a reset of its
+  callback state or an error; it does not close this. Recommendation: an
+  rx.md amendment (class S) that hands the service a notice, with the
+  source, for each expired incomplete request on a service that asks for
+  it, so the service advances the key afterwards. It cannot be "before",
+  since the bytes never arrived; it narrows A14's dependence.
 - **Q7. Which failures end trust.** 5.6, point 11, counts every failed
   call outcome and every abort code (except ADR 0006's ineligible
   ABORT) as a loss of callback continuity. That is the conservative
