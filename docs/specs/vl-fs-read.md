@@ -300,10 +300,12 @@ Section 9 shows where each is kept and which test fails if it is broken.
 
 1. **A request** is the procedure number as a 32-bit integer, then the
    procedure's arguments, XDR-encoded, carried as the Rx call's request
-   bytes `[X1 "RPC Layer": UNVERIFIED]`. Requests in this form were
-   served for four procedures `[B2, B3: OBSERVED (12.1)]`. Whether the
-   number is signed or unsigned on the wire does not matter for the
-   values used here, which are all below 2³¹ (5.1.2).
+   bytes `[X1 "RPC Layer": UNVERIFIED]`. Requests under four procedure
+   numbers were served, and 12.1 lists the argument bytes that the
+   recordings show `[B2, B3: OBSERVED (12.1)]`. The framing of all other
+   arguments is UNVERIFIED (Q1). Whether the number is signed or
+   unsigned on the wire does not matter for the values used here, which
+   are all below 2³¹ (5.1.2).
 2. **A reply** is the procedure's results, XDR-encoded, carried as the Rx
    call's reply bytes `[X1 "RPC Layer": UNVERIFIED]`. The receiver checks
    that the sender sent no more than expected `[X1 "RPC Layer":
@@ -338,13 +340,12 @@ Section 9 shows where each is kept and which test fails if it is broken.
 
 Numbers are from the registry's procedure-number tables. The registry is
 registered (row E7) but no passage of it is allowlisted yet (section 13,
-Q2), so a number is UNVERIFIED until an observation shows it. Four
-have been shown: a server answered a request under each of 132, 65537,
-527 and 533 with a reply that fits the procedure
-`[B2, B3: OBSERVED (12.1)]`. None is
-taken from an interface definition or a generated definition (ADR 0004,
-N31, point 2). The "Registry source" column is the registry's own note of
-where each number came from.
+Q2), so a number is UNVERIFIED until a capture shows it. The recordings
+of the prototype's runs show a server answering a request under each of
+132, 65537, 527 and 533 `[B2, B3: OBSERVED (12.1)]`. None is taken from
+an interface definition or a generated definition (ADR 0004, N31, point
+2). The "Registry source" column is the registry's own note of where
+each number came from.
 
 | IronAFS name | Registry name | Service | Number | Registry source | Purpose in M2a | Label |
 |---|---|---|---|---|---|---|
@@ -1502,7 +1503,7 @@ independent source or capture that would confirm the fact, and its state.
 
 | Item | Fact | Source and register | Corroboration | Label |
 |---|---|---|---|---|
-| Framing | procedure number, then XDR arguments | X1 "RPC Layer", E5; B2 and B3, 12.1 | stage C capture of any call (Q1) | OBSERVED for four procedures in one lab. MISSING: the client's distribution version for all four, the server's release for the two of the VL service |
+| Framing | procedure number, then XDR arguments | X1 "RPC Layer", E5; B2 and B3, 12.1 | stage C capture of any call (Q1) | OBSERVED in one lab: four numbers answered, and the argument bytes that 12.1 lists. The rest of the framing: UNVERIFIED. MISSING: the client's distribution version for all four, the server's release for the two of the VL service |
 | Framing | XDR results | X1 "RPC Layer", E5 | stage C capture of any call (Q1) | UNVERIFIED |
 | Framing | server errors positive, Rx errors negative | V1 errors.html, E7; `[DES-055]` | stage C error scenarios (Q10) | UNVERIFIED |
 | Services | file service 1 at 7000, VL service 52 at 7003 | V1 rxservice.txt, E7; `[DES-011]`; B2 and B3, 12.1 | stage C capture (Q1) | OBSERVED in one lab (the file service's id: program). MISSING: the client's distribution version, and the VL server's release |
