@@ -1861,19 +1861,16 @@ pub(super) fn run(
         });
     }
     let workspace = metadata::load(None, &[]).map_err(Error::could_not_run(CHECK))?;
-    let dir = crate::fixture::fresh_dir(&workspace.target_dir, CHECK)
-        .map_err(Error::could_not_run(CHECK))?;
-    let result = if self_test {
-        self_test::run(&dir, output).map_err(Error::could_not_run(CHECK))
-    } else {
+    crate::fixture::with_fresh_dir_settled(&workspace.target_dir, CHECK, |dir| {
+        if self_test {
+            return self_test::run(dir, output).map_err(Error::could_not_run(CHECK));
+        }
         let target = match target {
-            Some(target) => Ok(target.to_owned()),
-            None => host_target().map_err(Error::could_not_run(CHECK)),
+            Some(target) => target.to_owned(),
+            None => host_target().map_err(Error::could_not_run(CHECK))?,
         };
-        target.and_then(|target| check_target(&workspace, &target, mode, &dir, output))
-    };
-    crate::fixture::remove_dir(&dir)?;
-    result
+        check_target(&workspace, &target, mode, dir, output)
+    })
 }
 
 fn check_target(

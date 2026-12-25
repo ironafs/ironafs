@@ -101,23 +101,23 @@ pub(super) fn run(
             &["no Linux target's standard library is installed: nothing ran"],
         ));
     };
-    let dir = crate::fixture::fresh_dir(&workspace.target_dir, CHECK)?;
-    let result = run_in(
-        tools,
-        &workspace.root,
-        crate_dir,
-        profile,
-        &targets,
-        &dir,
-        output,
-    )
-    .and_then(|()| binary::run(tools, &dir.join("binary-fixtures"), target, output))
-    .and_then(|()| say(
-        output,
-        "check-wipe --self-test: the clean harness passed and every planted case failed as planted",
-    ));
-    crate::fixture::remove_dir(&dir)?;
-    result
+    crate::fixture::with_fresh_dir_settled(&workspace.target_dir, CHECK, |dir| {
+        run_in(
+            tools,
+            &workspace.root,
+            crate_dir,
+            profile,
+            &targets,
+            dir,
+            output,
+        )?;
+        binary::run(tools, &dir.join("binary-fixtures"), target, output)?;
+        say(
+            output,
+            "check-wipe --self-test: the clean harness passed and every planted case failed as \
+             planted",
+        )
+    })
 }
 
 fn run_in(

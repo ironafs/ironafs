@@ -465,6 +465,23 @@ pub(crate) fn with_fresh_dir<T>(
     result
 }
 
+/// [`with_fresh_dir`] for a check that tells what it found from what kept it
+/// from running. An error of `run` comes before that of the removal.
+///
+/// # Errors
+///
+/// Returns [`Error::Unverified`] if `run` could not start; the error of
+/// `run`; or that of the removal if `run` had none.
+pub(crate) fn with_fresh_dir_settled(
+    target_dir: &Path,
+    check: &'static str,
+    run: impl FnOnce(&Path) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let dir = fresh_dir(target_dir, check).map_err(Error::could_not_run(check))?;
+    let result = run(&dir);
+    result.and(remove_dir(&dir))
+}
+
 /// A fresh, empty directory for one unit test, named by `test` and private
 /// to this process: where [`fresh_dir`] puts it under the directory Cargo
 /// built the running test executable into.

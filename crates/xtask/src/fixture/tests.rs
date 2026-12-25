@@ -7,7 +7,10 @@ use std::fs;
 
 use std::path::Path;
 
-use super::{Fixture, build_dir_of, remove_dir, replace_one, test_dir, with_fresh_dir, write_file};
+use super::{
+    Fixture, build_dir_of, remove_dir, replace_one, test_dir, with_fresh_dir,
+    with_fresh_dir_settled, write_file,
+};
 use crate::Error;
 
 const FIXTURE_CHECK: &str = "check-fixture";
@@ -124,6 +127,37 @@ fn fresh_fixture_removal_errors_take_precedence() {
         assert_removal_error(result);
         fs::remove_file(&expected).unwrap();
     }
+    remove_dir(&root).unwrap();
+}
+
+#[test]
+fn a_settled_run_keeps_its_own_error_over_the_removal_s() {
+    let root = test_dir("fresh-fixture-settled").unwrap();
+    let expected = root
+        .join("xtask-self-test")
+        .join(format!("{FIXTURE_CHECK}-{}", std::process::id()));
+    // A file at the directory's path cannot be removed as one.
+    for (result, status) in [
+        (Ok(()), 1),
+        (Err(Error::rule(FIXTURE_CHECK, "found")), 1),
+        (Err(Error::unverified(FIXTURE_CHECK, &["unread"])), 2),
+    ] {
+        let own = result.as_ref().err().map(ToString::to_string);
+        let error = with_fresh_dir_settled(&root, FIXTURE_CHECK, |dir| {
+            write_file(dir, "blocks cleanup").unwrap();
+            result
+        })
+        .unwrap_err();
+        assert_eq!(error.exit_code(), status);
+        match own {
+            Some(own) => assert_eq!(error.to_string(), own),
+            None => assert!(matches!(error, Error::PathIo { .. }), "{error:?}"),
+        }
+        fs::remove_file(&expected).unwrap();
+    }
+    write_file(&expected, "blocks preparation").unwrap();
+    let error = with_fresh_dir_settled(&root, FIXTURE_CHECK, |_| Ok(())).unwrap_err();
+    assert_eq!(error.exit_code(), 2);
     remove_dir(&root).unwrap();
 }
 

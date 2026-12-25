@@ -301,6 +301,14 @@ fn run_lint_workflows_without_its_tools_verifies_nothing() {
             "xtask: lint-workflows verified nothing, for 1 reasons:\n  run shellcheck --version: ",
         );
     }
+    // A tool that starts and then fails: rustc refuses actionlint's flags.
+    expect_exit(
+        "tests::run_lint_workflows_without_its_tools_verifies_nothing",
+        &dir,
+        &["lint-workflows", "rustc", "rustc"],
+        2,
+        " failed with exit ",
+    );
     remove_dir(&dir).unwrap();
 }
 
@@ -320,6 +328,7 @@ fn run_each_check_outside_a_repository_and_a_workspace_verifies_nothing() {
         &["reuse-report", "--require", "HEAD", "HEAD"],
         &["reuse-report", "--self-test"],
         &["check-seams"],
+        &["check-seams", "--self-test"],
         &["fuzz"],
         &["fuzz", "--self-test"],
         &["check-fuzz-deny"],

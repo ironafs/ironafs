@@ -393,20 +393,18 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         return self_test::run(&tools, &workspace, &crate_dir, &profile, output)
             .map_err(Error::could_not_run(CHECK));
     }
-    let dir = crate::fixture::fresh_dir(&workspace.target_dir, CHECK)
-        .map_err(Error::could_not_run(CHECK))?;
-    let result = check_targets(
-        &tools,
-        &workspace.root,
-        &crate_dir,
-        &profile,
-        HARNESS_SOURCE,
-        &dir,
-        output,
-    )
-    .map_err(Error::could_not_run(CHECK));
-    crate::fixture::remove_dir(&dir)?;
-    result
+    crate::fixture::with_fresh_dir_settled(&workspace.target_dir, CHECK, |dir| {
+        check_targets(
+            &tools,
+            &workspace.root,
+            &crate_dir,
+            &profile,
+            HARNESS_SOURCE,
+            dir,
+            output,
+        )
+        .map_err(Error::could_not_run(CHECK))
+    })
 }
 
 /// The allowlisted Linux targets the pinned toolchain has here.

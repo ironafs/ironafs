@@ -661,12 +661,9 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     Error::check_status("cargo fuzz build in fuzz/", status)
         .map_err(Error::could_not_run(CHECK))?;
 
-    let artefacts =
-        fixture::fresh_dir(&workspace.target_dir, CHECK).map_err(Error::could_not_run(CHECK))?;
-    // Removed whatever the replay returned, an error included.
-    let result = replay_all(&fuzz_dir, &targets, &registry, &artefacts, output);
-    fixture::remove_dir(&artefacts)?;
-    result
+    fixture::with_fresh_dir_settled(&workspace.target_dir, CHECK, |artefacts| {
+        replay_all(&fuzz_dir, &targets, &registry, artefacts, output)
+    })
 }
 
 /// Reads the fuzz registry under `root`; a refused line fails the step.

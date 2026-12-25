@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::{DIRECTORY, inspect, matrix};
-use crate::{Command, Error, fixture, output_text};
+use crate::{Command, Error, fixture, output_text, repository};
 
 const CHECK: &str = "lint-workflows";
 
@@ -27,11 +27,15 @@ pub(crate) fn run(
     self_test: bool,
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    run_in_scratch(actionlint, shellcheck, self_test, output).map_err(Error::could_not_run(CHECK))
+    repository::in_scratch(CHECK, |scratch| {
+        run_in(scratch, actionlint, shellcheck, self_test, output)
+            .map_err(Error::could_not_run(CHECK))
+    })
 }
 
-/// As [`run`], with each error as it arose.
-fn run_in_scratch(
+/// As [`run`], in `scratch`, with each error as it arose.
+fn run_in(
+    scratch: &Path,
     actionlint: &Path,
     shellcheck: &Path,
     self_test: bool,
@@ -39,8 +43,6 @@ fn run_in_scratch(
 ) -> Result<(), Error> {
     let actionlint = tool_path(actionlint)?;
     let shellcheck = tool_path(shellcheck)?;
-    let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
-    let scratch = fixture::fresh_dir(fixture::build_dir_of(&executable)?, CHECK)?;
     // actionlint calls extra labels self-hosted even when they are hosted
     // images missing from its built-in list. Use only the measured labels.
     let config = scratch.join("actionlint.yaml");
@@ -51,13 +53,11 @@ fn run_in_scratch(
             matrix::LABELS.join(", ")
         ),
     )?;
-    let result = if self_test {
-        self_test::run(&scratch, &actionlint, &shellcheck, &config, output)
+    if self_test {
+        self_test::run(scratch, &actionlint, &shellcheck, &config, output)
     } else {
         invoke(Path::new("."), &actionlint, &shellcheck, &config, output)
-    };
-    fixture::remove_dir(&scratch)?;
-    result
+    }
 }
 
 // Keep bare commands on PATH and resolve relative paths before entering
