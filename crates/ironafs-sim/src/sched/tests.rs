@@ -992,13 +992,13 @@ fn run_shared(
 /// Runs [`caller_and_acceptor`] over a world that starts `push` and loses
 /// its first `lose` attempts, and checks that a replay repeats the run.
 /// The latency becomes unrepresentable after the step that makes `slow`
-/// true.
+/// true, if given.
 #[track_caller]
 fn run_push(
     config: &Config,
     lose: u32,
     push: &Push,
-    slow: fn(&State) -> bool,
+    slow: Option<fn(&State) -> bool>,
 ) -> (Outcome, Arc<Shared>, SharedWorld) {
     let once = |replay| {
         let world = SharedWorld::new(lose, Some(push.clone()));
@@ -1009,7 +1009,7 @@ fn run_push(
         let watched = Arc::clone(&shared);
         setup.check_each_step(move || {
             let mut state = watched.lock();
-            if slow(&state) {
+            if slow.is_some_and(|slow| slow(&state)) {
                 state.latency = (u64::MAX, u64::MAX);
             }
             Ok(())
@@ -1021,14 +1021,9 @@ fn run_push(
     first
 }
 
-/// No step makes the network slow.
-fn never(_: &State) -> bool {
-    false
-}
-
 #[track_caller]
 fn assert_retried_push_succeeds(config: &Config, push: &Push) -> Outcome {
-    let (outcome, _, world) = run_push(config, 1, push, never);
+    let (outcome, _, world) = run_push(config, 1, push, None);
     assert_eq!(outcome.failure, None, "{}", outcome.trace);
     assert!(outcome.trace.contains(" world lose p0 try 1\n"));
     assert!(outcome.trace.contains(" world arrive p0 try 2\n"));
@@ -1093,7 +1088,7 @@ fn push_expiry_overflow_fails_without_recording_or_queueing_push() {
             timeout,
             ..push_to_zero(7)
         };
-        let (outcome, shared, world) = run_push(&config, 0, &push, never);
+        let (outcome, shared, world) = run_push(&config, 0, &push, None);
         assert_time_overflowed(&outcome);
         assert_push_not_started(&outcome, &shared, &world);
     }
@@ -1105,7 +1100,7 @@ fn push_expiry_overflow_fails_without_recording_or_queueing_push() {
         timeout: Duration::ZERO,
         ..push_to_zero(7)
     };
-    let (outcome, _, world) = run_push(&zero_config, 0, &zero_expiry, never);
+    let (outcome, _, world) = run_push(&zero_config, 0, &zero_expiry, None);
     assert_push_only_expired(&outcome, &world);
 }
 
@@ -1117,7 +1112,7 @@ fn push_retry_interval_overflow_fails_without_queueing_retransmission() {
             interval,
             ..push_to_zero(7)
         };
-        let (outcome, shared, world) = run_push(&config, 1, &push, never);
+        let (outcome, shared, world) = run_push(&config, 1, &push, None);
         assert_time_overflowed(&outcome);
         assert!(outcome.trace.contains(" world lose p0 try 1\n"));
         assert!(!outcome.trace.contains(" try 2"), "{}", outcome.trace);
@@ -1132,7 +1127,7 @@ fn push_retry_interval_overflow_fails_without_queueing_retransmission() {
         interval: Duration::MAX,
         ..push_to_zero(7)
     };
-    let (outcome, _, world) = run_push(&config, 1, &single, never);
+    let (outcome, _, world) = run_push(&config, 1, &single, None);
     assert!(outcome.trace.contains(" world lose p0 try 1\n"));
     assert_push_only_expired(&outcome, &world);
 
@@ -1183,10 +1178,10 @@ fn task_delivery_and_answer_latency_overflow_fail_without_queueing_event() {
     assert_replays(&outcome, |replay| run(&config, None, replay, scenario));
 
     // The push is in the acceptor's inbox, so its answer meets the overflow.
+    let answerable: fn(&State) -> bool =
+        |state| state.inboxes.values().any(|(_, queue)| !queue.is_empty());
     let config = Config::new("answer-overflow", 3);
-    let (outcome, shared, world) = run_push(&config, 0, &push_to_zero(7), |state| {
-        state.inboxes.values().any(|(_, queue)| !queue.is_empty())
-    });
+    let (outcome, shared, world) = run_push(&config, 0, &push_to_zero(7), Some(answerable));
     assert_time_overflowed(&outcome);
     assert!(outcome.trace.contains(" respond p0 61636b\n"));
     assert!(!outcome.trace.contains("answer#"), "{}", outcome.trace);
@@ -1199,8 +1194,8 @@ fn task_delivery_and_answer_latency_overflow_fail_without_queueing_event() {
 fn push_first_arrival_latency_overflow_fails_and_zero_attempts_needs_no_arrival() {
     let config = Config::new("push-arrival-overflow", 3);
     // The call that starts the push is on its way before the network slows.
-    let called = |state: &State| queued(state, EventKind::Delivery);
-    let (outcome, shared, world) = run_push(&config, 0, &push_to_zero(7), called);
+    let called: fn(&State) -> bool = |state| queued(state, EventKind::Delivery);
+    let (outcome, shared, world) = run_push(&config, 0, &push_to_zero(7), Some(called));
     assert_time_overflowed(&outcome);
     assert!(outcome.trace.contains(" world reply c0 6f6b\n"));
     assert_push_not_started(&outcome, &shared, &world);
@@ -1211,7 +1206,7 @@ fn push_first_arrival_latency_overflow_fails_and_zero_attempts_needs_no_arrival(
         attempts: 0,
         ..push_to_zero(7)
     };
-    let (outcome, _, world) = run_push(&config, 0, &push, called);
+    let (outcome, _, world) = run_push(&config, 0, &push, Some(called));
     assert_push_only_expired(&outcome, &world);
     assert!(!outcome.trace.contains(" world lose "));
 }
