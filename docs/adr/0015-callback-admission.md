@@ -52,8 +52,10 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
 2. **Every connection the client opens is permitted at that moment.** A
    connection is opened only if N7's function permits it on the inputs in
    force when it is opened: the policy, the credential and all others that
-   N7, point 1, lists. An earlier answer does not count. With no policy in
-   force, nothing is opened.
+   N7, point 1, lists. An earlier answer does not count. A connection that
+   is no longer permitted ends, and nothing more is sent on it (N7, point 2),
+   whether admission is open or closed. With no policy in force, nothing is
+   opened and every connection ends.
 
 3. **Admission opens with the first permitted fileserver connection.**
    - A run starts with admission closed.
@@ -73,17 +75,21 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
    point 6. Nothing else closes admission: not the end of a promise, of a
    server's callback record, of a token or of a login.
 
-5. **Nothing old survives a closing.** Admission is closed only once all of
-   this holds; until then the client takes and answers breaks as before.
-   - Every connection the client opened that is no
-     longer permitted has ended, and nothing more is sent on it (N7, point 2).
-     With no policy in force, that is all of them.
-   - No server has callback trust. Every cached fileserver entry is suspect
-     (C24, point 2), every grant on one is revoked, and its invalidation is
-     recorded as for a break (C16; C17).
-   - A reply to a fileserver call made before the closing that had not left
-     the core installs nothing, answers no request and raises no trust.
-   - No later policy permits a connection before all of this holds.
+5. **A closing runs to its end before anything opens again.** It begins when
+   point 4's condition comes to hold while admission is open, and it ends when
+   admission is closed.
+   - From its beginning to its end no fileserver connection is opened, even if
+     a refusal ends or the policy changes again, and no later policy permits a
+     connection to any server.
+   - Until its end admission stays open, and breaks and resets are taken as
+     point 6 says.
+   - It ends only once every fileserver connection has ended (point 2), no
+     server has callback trust, every cached fileserver entry is suspect (C24,
+     point 2), every grant on one is revoked, and its invalidation is recorded
+     as for a break (C16; C17).
+   - A reply to a fileserver call made before its end that has not left the
+     core by then installs nothing, answers no request and raises no trust.
+   - Every incoming connection and call ends with it, whenever it was admitted.
    - What had already left the core is governed by C15 to C17, as for any
      break: a binding may still write a reply it holds until it applies the
      advance (C16, point 6). Volume location entries keep their own rules
@@ -97,9 +103,8 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
    - The client sends only the answers C31 allows, and the Rx packets that
      carry or end that call.
    - While admission is closed, no packet to the callback service is accepted
-     or answered. A connection or call admitted before a closing ends with it:
-     nothing is accepted or sent on it afterwards, even when admission has
-     opened again. This is about the client's own state; a later packet that
+     or answered. Nothing is accepted or sent on a connection or call that a
+     closing ended, even when admission has opened again. This is about the client's own state; a later packet that
      carries the old connection's numbers is rx.md's to judge (row 4).
 
 ### Why this is safe
@@ -138,17 +143,19 @@ planted fault.
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
 | 1 | Points 1 to 6 hold in every order of events | D: [seams](../specs/seams-and-scheduling.md), 5.4; [rx.md](../specs/rx.md), 5.10 and 5.12; config-schema.md, reload. D and A: callbacks.md, 5.1.1 and 5.6. G, for rxkad and the FIPS switch only: when a change of the host's FIPS switch takes effect (O31, point 4) | any code that opens admission (so also any success reply) or opens any fileserver connection. Until G is decided, also any code that opens an rxkad connection to any server or checks the host's FIPS switch |
-| 1a | Point 2 holds for servers of every kind, also while admission is closed. Once a change is in force, or no policy is, nothing is handed to the transport on a connection that is no longer permitted | D: seams, 5.4 (its allowance for a hand-off before `close` returns goes); rx.md; config-schema.md, reload. G, for the FIPS switch only | any code that opens an outgoing connection, or hands a packet to the transport on one. Until G is decided, also any code that checks the switch |
+| 1a | Point 2 holds for servers of every kind, also while admission is closed. Once a change is in force, or no policy is, every connection that is no longer permitted ends, and nothing is handed to the transport on it | D: seams, 5.4 (its allowance for a hand-off before `close` returns goes); rx.md; config-schema.md, reload. G, for the FIPS switch only | any code that opens an outgoing connection, or hands a packet to the transport on one. Until G is decided, also any code that checks the switch |
 | 2 | A closing always ends, within a stated bound. If its progress fails, nothing new is permitted or sent, and no cached fileserver entry is served | D | any code that opens admission |
-| 3 | The work, packets and bytes that incoming peers can cause are bounded in total: strangers, peers that Rx has verified, known servers and local ones. Under a stated load, other servers' breaks and the replies to our own calls still arrive in time. What a sender with a forged address can draw is bounded and stated | C: rx.md, 5.10 (its point 7 names this residual), and its load test | reachable admission |
-| 4 | The first call to a fileserver completes when the server calls back first, on every path the build can take | B: [callbacks.md](../specs/callbacks.md), TC1, TC3 and TC5 (#47). D: what rx.md does with a packet whose connection is from before a closing. If B needs the host UUID sent to an address the client cannot match, the owner decides that first | reachable admission |
-| 5 | For each supported server release (O39), mode and callback path: after a break that we dropped, and after one lost before Rx, the client's next completed call to that server shows the loss, whatever is delayed or lost on the way (A14). By the time that call completes (O45, point 3), trust without a cap has ended for all that the loss covers, and no later keepalive brings it back for older entries | A: callbacks.md, its simulator tests and TC2 (#47) | trust without a cap (C32, point 3) for that release, mode and path |
+| 3 | The work, packets and bytes that incoming peers can cause are bounded in total: strangers, peers that Rx has verified, known servers and local ones. Under a stated load from strangers and one hostile known server, other servers' breaks and the replies to our own calls still arrive in time. What a sender with a forged address can draw is bounded and stated | C: rx.md, 5.10 (its point 7 names this residual), and its load test | reachable admission |
+| 4 | The first call to a fileserver, at the start, after a rebind and after a reopening on the same endpoint, completes when the server calls back first, on every path the build can take | B: [callbacks.md](../specs/callbacks.md), TC1, TC3 and TC5 (#47). D: what rx.md does with a packet whose connection is from before a closing. If B needs the host UUID sent to an address the client cannot match, the owner decides that first | reachable admission |
+| 5 | For each supported server release (O39), mode and callback path: after a break that we dropped, and after one lost before Rx, the client's next completed call to that server shows the loss, whatever is delayed or lost on the way (A14). By the time that call completes (O45, point 3), all that a reset received by then covers is suspect, also while the reset still waits for its answer, trust without a cap has ended for all that the loss covers, and no later keepalive brings it back for older entries | A: callbacks.md, its simulator tests and TC2 (#47) | trust without a cap (C32, point 3) for that release, mode and path |
 | 6a | A keepalive runs in a credential context, on a connection N7 permits. Its reply raises trust only while that permit still stands, and only for contexts that N5, C19 and O22 allow | F: [keepalive-and-server-time.md](../specs/keepalive-and-server-time.md), 5.6 | any code that sends a keepalive |
 | 6b | A supported fileserver release (O39) answers keepalives in this mode: a security profile, or anonymous | F: its TK1 (#47; with keys, #353) | callback trust in that mode. A server that does not answer keepalives earns none |
 | 7 | How long another client's write waits for a silent client is known for each supported server, in every silent state and after an address change, and is accepted by the owner | E: two clients in the test cell (#47; with keys, #353) | release |
 
 **What the client cannot tell apart counts as one** in row 5, among the
-supported releases (O39), the modes and the paths the build can take: while one
+supported releases (O39), the modes and the paths the build can take. A release that
+answers no keepalive in a mode (row 6b) earns no trust there and is left out.
+Of the others, while one
 that it cannot distinguish from others is unproved, none of them is proved, and
 the client stays with bounded revalidation (C32, point 2). A version that a
 server reports decides nothing (O23, rule 2), so a server of an unsupported
@@ -523,18 +530,33 @@ supplies the row.
 | Two sentences of the note were too wide or too narrow | minor; correctness | not known | the note |
 | Five sentences were wrong or said nothing new | minor, twice; other | before | taken out |
 
-**Convergence, after round 14.** Blockers and majors by seat:
-`gemini:gemini-4-neon-high` 6, 0, 1, 1, 0, 7, 4 and 6 (rounds 1, 2, 4, 5, 6, 11,
-13 and 14, its two sessions counted together); `codex:gpt-6.2-sol` 5, 2, 8, 6, 4
-and 0 (rounds 2, 3 and 7 to 10); `codex:gpt-6.3-astra` 7 and 6 (rounds 12 and
-13). Open findings of correctness or contract, of any severity: Gemini 0, 5 and
-5 in rounds 6, 11 and 13; Sol 7, 6, 4 and 0 in rounds 7 to 10; Astra 7 and 4 in
-rounds 12 and 13. The fixes of round 12 brought in 9 of the 10 findings of round
-13; those of round 13 brought in three of round 14's. The counts do not
-converge, and most findings were on the tests in the table. The answer is to
-take the tests out, not to repair them again.
+**Round 15.** Both seats read the whole text again. All thirteen findings hold.
+
+| Finding | Seat; severity | Kind | Origin | Repair |
+|---|---|---|---|---|
+| During a closing, the end of a refusal or a second change of policy could let a fileserver connection open. Its reply or its trust could then outlive a lost break | both; blocker | correctness | before, and round 14 | point 5 is written anew: one closing, with a beginning and an end |
+| A connection admitted during a closing could survive it, and only breaks were named, not resets | both; major | correctness | round 14 | points 5 and 6 |
+| Row 5 had lost the limit for a reset that was received | both; major | correctness | round 14 | row 5 |
+| Row 4 had lost the rebind and the reopening | Gemini; major | contract | round 14 | row 4 |
+| While admission was closed already, nothing ended a connection that was no longer permitted | Codex; major | correctness | before | the rule moves to point 2; row 1a |
+| Row 5 asked for a proof of a server that can earn no trust | both; major for Codex, minor for Gemini | contract | round 12 | the paragraph after the table; the note |
+| Row 3 had lost the hostile known server | Gemini; minor | contract | round 14 | row 3 |
+| The note on convergence left out round 14, and said wrongly that most findings were on tests | both; minor | other | round 14 | below |
+
+**Convergence, after round 15.** Blockers and majors by seat:
+`gemini:gemini-4-neon-high` 6, 0, 1, 1, 0, 7, 4, 6 and 4 (rounds 1, 2, 4, 5, 6,
+11, 13, 14 and 15, its two sessions of round 14 counted together);
+`codex:gpt-6.2-sol` 5, 2, 8, 6, 4 and 0 (rounds 2, 3 and 7 to 10);
+`codex:gpt-6.3-astra` 7, 6 and 5 (rounds 12, 13 and 15). Open findings of
+correctness or contract, of any severity: Gemini 0, 5, 5, 9 and 6 in rounds 6,
+11, 13, 14 and 15; Sol 7, 6, 4 and 0 in rounds 7 to 10; Astra 7, 4 and 5 in
+rounds 12, 13 and 15. Most findings of round 13 came from the fixes of round 12,
+and most of round 15 from the cuts of round 14. The counts fall slowly at best.
+In round 15 both seats named the same three defects: the order of a closing, and
+two conditions that the cut had taken out of the table. So the closing is
+written anew as one sequence instead of repaired once more.
 
 **Permission.** docs/workflow.md, section 3, step 7, asks for a new request when
-the counts stop falling. None was made for the fixes of rounds 11 to 14: the
+the counts stop falling. None was made for the fixes of rounds 11 to 15: the
 session went on under the owner's words quoted above. **Open:** the owner's
 answer to that, asked for with the merge.
