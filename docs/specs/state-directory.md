@@ -564,7 +564,7 @@ The index cannot recreate any generation.
    | Step | Call and postcondition |
    |---|---|
    | W1 | With a fresh `RootTemp` per attempt, `create_root(tmp, bytes)` exclusively writes a new daemon-only file and syncs the writing handle. A short or failed write or failed sync never proceeds. |
-   | W2 | `rename_root` of the `RootReplace` that joins `tmp` and the record X replaces the binding in the root. |
+   | W2 | `rename_root` of the `RootReplace` built from the record X and `tmp`'s instance id and attempt replaces the binding in the root. |
    | W3 | `sync_root()` on the held root handle must succeed before the next replacement. |
 
    Stop the plan on any error. A failed rename may have applied.
@@ -1337,13 +1337,20 @@ and the public cell-list comparison remain evidence to collect.
   first write into a directory found without its marker, which I11
   already treats as missing. The daemon's account then needs no write
   access to the parent, and a path whose volume is not mounted is
-  refused, never filled (ADR 0004 O41, point 2). (b) The driver's
-  construction makes a missing entry, one level only, before the
-  intent; [D §5.5.6] then changes. Recommended: (a), which is what
-  [D] states and how the driver of #99 is written. Decision needed:
-  the marker section's, with the startup probes of O41, point 3.
-  Blocks: the marker's code. It does not block the `Disk` calls, which
-  are the same under either answer.
+  refused, never filled (ADR 0004 O41, point 2). Whoever makes the
+  entry makes it durable before the daemon starts. After the directory
+  is removed, no daemon starts until an empty one is made again, so
+  N11.6's test needs that step, by the service manager at each start
+  or by the test itself. (b) The driver's construction makes a missing
+  entry, one level only, before the intent. [D §5.5.6] then changes: a
+  failed sync of the parent after the entry was made leaves an entry
+  that a later start's sync does not cover, so the construction must
+  handle it, and the simulated disk must model a root whose creation
+  is not durable. Recommended: (a), which is what [D] is written for.
+  Decision needed: the marker section's, with the startup probes of
+  O41, point 3. Blocks: the marker's code, and under (b) a change to
+  the driver's construction and the simulated disk's root. It does not
+  block the methods of `Disk`, which are the same under either answer.
 
 ## 14. Review
 
