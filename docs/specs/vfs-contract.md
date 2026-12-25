@@ -597,16 +597,21 @@ C13.2, C13.3: Firm].
    refusal never follows an unchecked value. **One exception, on a
    read-only mount only:** a layer may refuse a change that it does not
    decode by its kind alone, with its values unread. It refuses each
-   request by itself, never the kind for the whole binding. A kind
-   reserved whole, or one that the contract does not name, stays
+   request by itself, never the kind for the whole binding. A kind of
+   request reserved whole, or one that the contract does not name, stays
    `NotSupported`: the contract offers no form of it, so the mount is not
    what refuses it. A rename with flags, or one that carries flags the
    layer did not read, stays `NotSupported` as well, shown as point 9 says; section
    13, Q10, asks whether it may be `ReadOnly`. Any
-   other change is `ReadOnly`. The reason: no value can make the change
+   other change is `ReadOnly`, and so is a create, whatever kind of node it
+   asks for. The reason: no value can make the change
    succeed there, and none reaches the core; a malformed request gets this
    refusal in place of its value's error [OWN; fuse-codec.md 5.4, point
-   12]. Copy-range, allocate and punch
+   12]. **A request that is no change,** and that the layer does not
+   decode, is refused by its kind alone too, with `NotSupported`, on any
+   mount. Where the contract offers its operation, the layer's
+   specification says what must be decoded before the layer ships [OWN].
+   Copy-range, allocate and punch
    are handle operations (two handles for a copy); extended-attribute
    writes and removals are caller operations (C7's rule) [OWN].
    A successful copy-range requires a reviewed enabling specification.
