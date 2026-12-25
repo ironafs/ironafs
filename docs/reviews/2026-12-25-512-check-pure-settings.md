@@ -47,7 +47,7 @@ EXECUTED on macOS Arm64, on the final content unless said otherwise:
 
 ## Consistency pass
 
-Commit: d7c67cae9589755748bc940a3efa659816c1fabb
+Commit: abb3a621a6e900d6e4a76a21c8539e7e6960fb76
 
 - [reuses] crates/xtask/src/pure.rs:1138 - check_command	fn	43844..44697 | Calls `Cargo::command` (`crates/xtask/src/pure.rs:378`, line 1146), `os::pin::without_wrappers` (`crates/xtask/src/os/pin.rs:157`, line 1150), `bans::plain_terminal` (`crates/xtask/src/bans.rs:1284`, line 1151), and `bans::isolated_build` (`crates/xtask/src/bans.rs:1321`, line 1152) before setting `CARGO_ENCODED_RUSTFLAGS`, `--target`, and `--release`. Compared with candidate `crates/xtask/src/plant/nextest.rs:109` (`command`, score 66), which calls the same three isolation helpers at lines 142-144 for `cargo nextest run` with nextest filters and libtest-json flags rather than `cargo check` with the pure-crate sysroot.
 - [reuses] crates/xtask/src/pure.rs:1175 - compile	fn	45010..46513 | Replaces its inline `CLEARED_ENVIRONMENT` loop and `--target-dir` setup with a call to `check_command` (`crates/xtask/src/pure.rs:1138`, line 1183), propagating `Error::PathIo` from `bans::isolated_build` to callers `build_violations` (`crates/xtask/src/pure.rs:1119`), `Build::check_with` (`crates/xtask/src/pure/self_test.rs:1131`), and `compile_refuses_a_build_directory_with_a_template_brace` (`crates/xtask/src/pure/tests.rs:704`). Compared with candidates `crates/xtask/src/abi.rs:1370` (`compile`), `crates/ironafs-fuse/src/reply.rs:690` (`InitReply::new`), `crates/ironafs-vfs/src/capability.rs:260` (`Mint::caller`) and `279` (`Mint::handle`), and `crates/xtask/src/os/self_test.rs:60` (`replace_compiled`; `cut=32`), none compiles pure crates via Cargo.
