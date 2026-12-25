@@ -513,12 +513,12 @@ fn poll_on(
 /// One `poll` call that asks for `POLLIN` on `wake` alone, for at most
 /// `limit`: the count it returned, and what it reported.
 fn poll_wake(wake: BorrowedFd<'_>, limit: Duration) -> io::Result<(c_int, c_short)> {
-    let mut entries = [pollfd {
+    let mut entry = pollfd {
         fd: wake.as_raw_fd(),
         events: POLLIN,
         revents: 0,
-    }];
-    let pointer: *mut pollfd = (&raw mut entries).cast();
+    };
+    let pointer: *mut pollfd = &raw mut entry;
     let timeout: c_int = milliseconds(limit);
     // `poll(2)` reads a negative timeout as no limit.
     if timeout < 0 {
@@ -526,7 +526,7 @@ fn poll_wake(wake: BorrowedFd<'_>, limit: Duration) -> io::Result<(c_int, c_shor
     }
     #[expect(unsafe_code, reason = "linux-rtnetlink")]
     // SAFETY: as `poll_on`'s call, for one entry. `pointer` points to
-    // `entries`, this function's own array, unused by anything else during
+    // `entry`, this function's own local, unused by anything else during
     // the call: exactly `WAKE_ENTRIES` (1) initialised `struct pollfd`, the
     // wake's descriptor with `POLLIN` asked, borrowed from its owner for
     // the whole call; so the call reads and writes only memory it may, and
@@ -539,6 +539,5 @@ fn poll_wake(wake: BorrowedFd<'_>, limit: Duration) -> io::Result<(c_int, c_shor
         // At once, with no call in between, on the thread that made it.
         return Err(abi::last_error());
     }
-    let [wake] = entries;
-    Ok((count, wake.revents))
+    Ok((count, entry.revents))
 }
