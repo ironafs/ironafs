@@ -278,8 +278,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
 - **Callback promise:** the record a file service returns with a status,
   promising to notify the client of a change (#66).
 - **Volume sync record:** a record returned with file-service results
-  that describes the volume (#78); that it is of fixed size is
-  UNVERIFIED (5.1.3, point 4).
+  that describes the volume (#78): 24 octets in every recorded reply
+  (5.1.3, point 4).
 - **VL entry:** the volume location service's record for one volume: its
   name, the ids of its versions, and its sites.
 - **Site:** one server and partition that holds a version of a volume
@@ -426,7 +426,7 @@ code that reads it merges.
    |---|---|---|
    | w1 | 1 for every file, 2 for every directory, 3 for every mount object | the object's kind. Whether an ordinary symbolic link is 3 is MISSING: none was recorded |
    | w3 | the object's length in octets, for twelve distinct lengths from 10 to 4,194,304 | the length, as far as 32 bits carry it |
-   | w9 | 0o600 for every file, as the client's listing showed; 0o777 for the directories, 0o644 for the mount objects | the mode bits, for these three values only: one value for each kind, never varied on one object, and no bit of 0o7000 seen (Q7). No kind bits were in this word |
+   | w9 | 0o600 for every file, as the client's listing showed; 0o777 for the directories, 0o644 for the mount objects | fits `mode`; one value for each kind, never varied on one object, and no bit of 0o7000 seen: UNVERIFIED (Q7). No kind bits were in this word |
    | w4 | 1 for every file, 0 for every mount object, and for a directory one more than the number of entries it held besides `.` and `..` | fits a count of the changes made to a directory. Its role as `data_version` for a file is UNVERIFIED: no file was written twice |
    | w2 | 2 for directories, 1 otherwise | fits `link_count`; never varied on one object: UNVERIFIED |
    | w13, w14 | two times in seconds, equal or one second apart, in the minute the listing showed | which is which is MISSING |
@@ -444,13 +444,13 @@ code that reads it merges.
    |---|---|---|---|
    | `file_type` | closed enumeration: file, directory, symbolic link | the object's kind; selects which grants apply (5.7) | w1: 1 a file, 2 a directory `[B4, B5: OBSERVED (12.1, L7)]`; 3 seen for mount objects only, so the value of an ordinary symbolic link is MISSING (Q1) |
    | `link_count` | `u32` | attribute only | carried: UNVERIFIED; layout MISSING (Q1) |
-   | `length` | `u64` | the object's size; bounds the data a fetch reply may hold (5.4, point 9; section 6, A3), never the length a request asks for, which is never 0 (5.5, point 2) | w3 for lengths below 2³² `[B4, B5: OBSERVED (12.1, L7)]`; an upper half MISSING (Q1, Q3) |
+   | `length` | `u64` | the object's size; bounds the data a fetch reply may hold (5.4, point 9; section 6, A3), never the length a request asks for, which is never 0 (5.5, point 2) | w3 for lengths below 2³¹ `[B4, B5: OBSERVED (12.1, L7)]`; its signedness UNVERIFIED and an upper half MISSING (Q1, Q3) |
    | `data_version` | `u64` | the version of the bytes; compared for equality only | `[ADR 0004 N38.1: Firm]`; wire carriage MISSING (Q4); a 64-bit data version appears in published extension material `[DES-057]` |
    | `author`, `owner` | protection id, `i32` | attribute only; mapped by the layer | `[ADR 0004 N38.3: Firm]` for the type; carried: UNVERIFIED; wire signedness MISSING (Q1, Q6) |
    | `group` | protection id, `i32` | attribute only | as `owner` |
    | `caller_access` | `u32`, raw | the caller's rights (5.7) | `[ADR 0004 C22.1: Firm]` that the reply carries the caller's mask; layout MISSING (Q1, Q7) |
    | `anonymous_access` | `u32`, raw | recorded; grants nothing (5.7, point 6) | carried: UNVERIFIED; layout MISSING (Q1) |
-   | `mode` | `u32`, raw; bits 0o7777 used | metadata, and the owner bits narrow a file's grants (5.7, point 5) | w9, for one value of each kind `[B4, B5: OBSERVED (12.1, L7)]`; a mode changed on one object, and the bits of 0o7000, UNVERIFIED (Q7); the rule for its bits `[V8 HDRWQ580: UNVERIFIED]` |
+   | `mode` | `u32`, raw; bits 0o7777 used | metadata, and the owner bits narrow a file's grants (5.7, point 5) | carried: UNVERIFIED; w9 fits (Q7); the rule for its bits `[V8 HDRWQ580: UNVERIFIED]` |
    | `parent_vnode`, `parent_unique` | `u32` each | recorded; grants nothing and identifies nothing (5.4, point 7) | carried: UNVERIFIED; layout MISSING (Q1) |
    | `client_mtime`, `server_mtime` | wire words, handed to the time table | modification times, converted by #82's table (C38) | carried: UNVERIFIED; layout MISSING (Q1; #82) |
    | any other word of the record | wire words | decoded, type-checked, not interpreted | MISSING (Q1) |
@@ -534,12 +534,9 @@ code that reads it merges.
    stock client sent each of the eight octets as a word from 0 to
    255, octets of 128 and more among them, and the VL server answered
    with the same identity, sign-extended, and that server's address
-   `[B4, B5: OBSERVED (12.1, L4)]`. Every identity a server sent, in
-   an entry or in that reply, had the eight octets sign-extended and
-   its second and third words below 65,536
-   `[B4, B5: OBSERVED (12.1, L3, L4)]`. The rules below choose one
-   form for requests in this
-   specification and one for server replies `[OWN]`. The callback
+   `[B4, B5: OBSERVED (12.1, L4)]`. Every site row held an identity
+   that such a reply repeated `[B4, B5: OBSERVED (12.1, L3)]`. The rules
+   below choose one form for requests in this specification and one for server replies `[OWN]`. The callback
    specification owns the client's reply form
    ([callbacks.md](callbacks.md), 5.5, point 3 and Q1).
 
@@ -556,7 +553,8 @@ code that reads it merges.
      is in −128 to 127 before taking its value modulo 256. This keeps
      the clock-sequence fields to one octet each (Q8).
 
-   In both directions each 16-bit time field is at most 65 535.
+   In both directions each 16-bit time field is at most 65 535 `[OWN]`,
+   from V4's widths: 12.1 does not record those words.
    Compare UUIDs by the 16 octets they denote, never by the eleven words.
 7. **Server address.** An IPv4 address, four octets `[DES-058]`. One
    address arrived as one word, most significant octet first
@@ -717,7 +715,7 @@ known, this table is amended at class S before the codec merges.
 | Cap name | Field | Kind | Declared bound | Cap | Direction | Memory budget | Secret | Why |
 |---|---|---|---|---|---|---|---|---|
 | `vl.get_entry_by_name.request` | message | message | MISSING | 128 bytes | out | — | | a number and one short name |
-| `vl.get_entry_by_name.request.name` | name | string or fixed (Q1) | MISSING | 64 bytes | out | — | | a read/write name is at most 22 characters `[V7 vos_create(1): UNVERIFIED]`; with a version suffix it stays far below 64 |
+| `vl.get_entry_by_name.request.name` | name | counted octets with zero fill (12.1, L2) | MISSING | 64 bytes | out | — | | a read/write name is at most 22 characters `[V7 vos_create(1): UNVERIFIED]`; with a version suffix it stays far below 64 |
 | `vl.get_entry_by_id.request` | message | message | MISSING | 64 bytes | out | — | | a number, an id and a selector |
 | `vl.get_entry.reply` | message | message | MISSING | 4 096 bytes | in | 8 192 bytes | | one entry with a bounded site table; the reply of both lookups |
 | `vl.get_entry.reply.name` | name | fixed: one octet a word, in at most 65 words (5.1.3, point 5) | MISSING | 64 bytes of name, in 260 on the wire | in | — | | as the request's name |
@@ -730,7 +728,7 @@ known, this table is amended at class S before the codec merges.
 | `fs.fetch_status.reply` | message | message | MISSING | 1 024 bytes | in | 2 048 bytes | | a status record of at most `fs.status_record_max`, a callback promise of at most `fs.callback_record_max`, and a volume sync record; the decoder rejects trailing bytes |
 | `fs.bulk_status.request`, `fs.inline_bulk_status.request` | message | message | MISSING | 512 bytes | out | — | | a number and the file id list |
 | `fs.bulk_status.request.fids`, `fs.inline_bulk_status.request.fids` | file ids | array | MISSING | 384 bytes | out | — | | `fs.bulk.fids_max` (32) file ids of 12 bytes |
-| `fs.bulk_status.reply`, `fs.inline_bulk_status.reply` | message | message | MISSING | 16 384 bytes | in | 32 768 bytes | | two lists of at most 32 items and one volume sync record (its fixed size UNVERIFIED, 5.1.3, point 4) |
+| `fs.bulk_status.reply`, `fs.inline_bulk_status.reply` | message | message | MISSING | 16 384 bytes | in | 32 768 bytes | | two lists of at most 32 items and one volume sync record (5.1.3, point 4) |
 | `fs.bulk_status.reply.statuses`, `fs.inline_bulk_status.reply.statuses` | status records | array | MISSING | 8 192 bytes, and no more items than file ids sent | in | — | | `fs.bulk.fids_max` × `fs.status_record_max`; the item count is checked against the request (5.4, point 10) |
 | `fs.bulk_status.reply.callbacks`, `fs.inline_bulk_status.reply.callbacks` | callback promises | array | MISSING | 2 048 bytes, and no more items than file ids sent | in | — | | `fs.bulk.fids_max` × `fs.callback_record_max` |
 | `fs.fetch_data.request`, `fs.fetch_data64.request` | message | message | MISSING | 64 bytes | out | — | | a number, a file id, an offset and a length |
@@ -930,7 +928,8 @@ The first failure ends the decode and nothing from the reply is used
     asked for, compared as 5.1.3, point 6 compares UUIDs; another is
     `ReplyInvalid`, and the site is unusable (point 11) `[OWN]`: an
     answer about another server must not give this one its address.
-    All 11 recorded replies carried the UUID asked for (12.1, L4). **Address lists** from `vl.get_addrs` follow point
+    All eight replies to the stock client carried
+    the UUID asked for (12.1, L4). **Address lists** from `vl.get_addrs` follow point
     11's address rule; an empty usable list makes the site unusable.
 14. **Volume status.** `[OWN]`, for `fs.get_volume_status`:
     - if the reply names a volume id, it equals the one asked; otherwise
@@ -1583,8 +1582,7 @@ zero-extended the eight UUID octets and the servers sign-extended them
 The offline test took its expected flags from the same recordings.
 The EXECUTED file reads of 2026-12-22 (B2) used one server release and
 did not exercise VL; those of the night after (B3) did. The flag
-meanings, and a server's acceptance in `vl.get_addrs` of a
-zero-extended octet of 128 or more, remain UNVERIFIED. B1 gives no
+meanings remain UNVERIFIED. B1 gives no
 verified release number, client system or capture tool for the earlier
 readings. The stage C fixtures are MISSING (Q1, Q8). So B1 is no fixture
 under README, rule 14, and nothing is coded from it.
@@ -1842,7 +1840,7 @@ independent source or capture that would confirm the fact, and its state.
 | Abort codes | every other code in 5.9 (Rx −1, −3, −5, −100; rxgen −450 to −457; volume 101 to 120; VL 363 520 to 363 552; system 1, 2, 13) | V1 errors.html and et/VL.html, E7; `[DES-055]` | stage C error scenarios (Q10) | UNVERIFIED |
 | 64-bit fetch | the 64-bit fetch exists beside the 32-bit one, with 64-bit offsets | V1 rx/RXAFS.txt, E7; V2 §4, E9; B4 and B5, 12.1, L10 | stage C capture of both calls, past 2³² (Q3) | OBSERVED: the request's and the reply's layout for offsets up to 3,932,160 and counts up to 262,144. The upper halves, the signedness and the 32-bit fetch UNVERIFIED |
 | File id | three unsigned 32-bit values | D1, N38.2 (decision); B2 to B5, 12.1 | Q1, Q6 | OBSERVED: three 32-bit words, the volume id first. Which of the other two is the vnode, and signedness: UNVERIFIED |
-| Status record | every field of 5.1.3, point 2 | B4 and B5, 12.1, L6 and L7 | Q1, Q4, Q6, Q7 | OBSERVED: 21 words; the kind in w1 for a file and a directory, the length in w3, the mode in w9 for one value of each kind. Every other role MISSING |
+| Status record | every field of 5.1.3, point 2 | B4 and B5, 12.1, L6 and L7 | Q1, Q4, Q6, Q7 | OBSERVED: 21 words; the kind in w1 for a file and a directory, the length in w3. The mode and the link count UNVERIFIED (w9 and w2 fit). Every other role MISSING |
 | Data version | 64-bit | D1, N38.1 (decision). `[DES-057]` is cited through the claim record only: its source draft is not cited for any fact here, so it has no register row | Q4 | UNVERIFIED (wire) |
 | Callback promise, volume sync | fixed-size records | B4 and B5, 12.1, L6 and L8 | Q1 | OBSERVED: 3 words and 6 words, after the status record. Meanings MISSING |
 | VL entry | the roles of 5.1.3, point 5; a 0 id means no version | V7 vos_examine(1), E10; `[ADR-008]`; B4 and B5, 12.1, L3 | Q1, Q8 | OBSERVED: 262 words; the name, the count of sites, the site rows by identity, the flag words and the read/write and read-only ids at the offsets of 5.1.3, point 5. A nonzero id for a version that did not exist: OBSERVED, against the lead. The other words MISSING |
@@ -1888,14 +1886,14 @@ otherwise.
 
   | Row | Claims | State | Evidence | Kept out | Opened by |
   |---|---|---|---|---|---|
-  | 1 | IronAFS's own rules, which read no layout: 5.2; 5.3; 5.4, points 1 to 9 and 12, as rules over decoded values; 5.5, points 1 and 2; 5.6, points 1 and 3; 5.7, but for points 1, 2 and 5; section 6, A2 to A7; section 7, but for `Aborted` | open | `[OWN]` and decisions | — | — |
+  | 1 | IronAFS's own rules, which read no layout: 5.2; 5.3; 5.4, points 1 to 5, 7 to 9 and 12, as rules over decoded values; 5.5, points 1 and 2; 5.6, points 1 and 3; 5.7, but for points 1, 2 and 5; section 6, A2 to A7; section 7, but for `Aborted` | open | `[OWN]` and decisions | — | — |
   | 2 | The framing of a request and of a reply, the two services, and the numbers 527, 533, 132 and 65537 (5.1.1, points 1, 2 and 5; 5.1.2) | open | L1, L3, L4, L6, L10; [rx.md](rx.md), SA18 | — | — |
   | 3 | Finding a volume by name: the request and the entry (5.1.3, point 5 but for its flags; 5.1.4, point 1; 5.4, point 11's items on the name, the count of rows and an id of 0) | narrowed | L2, L3 | `NameInvalid`, before sending: a name whose length leaves 2 or 3 over a multiple of four. `ReplyInvalid`: a name word above 127; no zero word among w0 to w64; a nonzero name word after a zero one; a nonzero word in a site row at or past the count; an id of 2³¹ or more in w248 to w250 | A lookup of volumes with names of 10 and 11 octets; ids of 2³¹ and above (Q6) |
   | 4 | Choosing a site: which version it holds, and its release state (the flags of 5.1.3, point 5; the rest of 5.4, point 11) | waits | L3 has two whole values, 0x14 on a read/write site and 0x12 on a read-only one, in released volumes only | No site qualifies, so a lookup by name ends with `offline`, fills no location cache and leads to no other call | One volume listed and looked up before it has a read-only site, with one not yet released, after release, and after a change not yet released (Q8) |
   | 5 | A server's address from its identity (5.1.3, points 6 and 7; 5.1.4, point 3; 5.4, point 13 and point 11's item on addresses; 5.5, point 3; section 6, A11) | narrowed | L4: 8 calls, 4 identities | `ReplyInvalid`: a reply that is not 60 bytes, or whose three words after the identity are not each 1 | A server with two addresses (Q8) |
-  | 6 | The status of a file or directory (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 for the length) | narrowed | L5 to L8 | `RangeNotSupported`, before sending: a volume id of 2³¹ or more, or another word of 256 or more. A file id is sent only as a directory entry's two words in the entry's order, or as the root that the namespace names (#80); no code depends on which of the two is the vnode. `UnknownFileType`: kind 3, seen for mount objects only. `ReplyInvalid`: a nonzero word among w15 to w20. The masks, owner, group, times, parent and data version have no word, so none is read and nothing is cached | A file rewritten once, for the data version; one ordinary symbolic link; words of 256 and above (Q6) |
+  | 6 | The status of a file or directory (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 for the length) | narrowed | L5 to L8 | `RangeNotSupported`, before sending: a volume id of 2³¹ or more, or another word of 256 or more. A file id is sent only as a directory entry's two words in the entry's order, or as the root that the namespace names (#80); no code depends on which of the two is the vnode. `UnknownFileType`: kind 3, seen for mount objects only. `ReplyInvalid`: a w3 of 2³¹ or more, or a nonzero word among w15 to w20. No word is tied to the masks, mode, link count, owner, group, times, parent or data version, so none is read and nothing is cached | A file rewritten once, for the data version; one ordinary symbolic link; words of 256 and above (Q6) |
   | 7 | The data of a file or a directory in one fetch (5.1.1, point 4; 5.1.4, point 6 for `fs.fetch_data64`; section 6, A12) | narrowed | L10: 191 calls, 25 files by digest | `RangeNotSupported`, before sending: an offset other than 0. A larger object than `fs.fetch.chunk_max` is not read: with no data version, two fetches cannot be shown to be of one version. `ReplyInvalid`: a first word other than 0, or a count one more than a multiple of four | The rewrite of row 6; a file of 41 octets (Q3) |
-  | 8 | Rights and mode bits (5.7, points 1, 2 and 5) | waits | none | The table of known bits is empty: every mask operation is undecided, and the server decides on a fresh call (5.7, point 2) | Q7 |
+  | 8 | Rights and mode bits (5.7, points 1, 2 and 5) | waits | none | The table of known bits is empty: every mask operation is undecided, and the server decides on a fresh call (5.7, point 2). What a layer shows for the mode, and for the other attributes that row 6 does not read, is MISSING: [vfs-contract.md](vfs-contract.md), 5.7, point 1 has the fields, and its 5.2, point 7 allows no default | Q7 |
   | 9 | How a failure arrives, its codes, the variant memo and the fallbacks (5.1.1, point 3; 5.6, point 2; 5.8; 5.9) | waits | none | Rx reports no `Aborted` yet ([rx.md](rx.md), section 13, Q1, row 7). Once it does, every one is 5.9's row R23, with no memo, no fallback and no retry | The refused reads of that row, and Q10 |
   | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A listing asks for each file's status on its own. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
 
@@ -1917,8 +1915,9 @@ otherwise.
   either way the captures confirm each number used.
 - **Q3. The two fetches.** Do both exist on every server in the matrix?
   The width and signedness of their offset and length arguments, the
-  width of the returned data length, whether the data is padded to a
-  unit, and the order of the results around the data. Settled by
+  width of the returned data length, and, for the 32-bit fetch, whether
+  the data is padded and the order of the results; for the 64-bit one L10 shows
+  both, but for a count one more than a multiple of four. Settled by
   fetches at offsets 0, 2³¹ − 1, 2³¹, 2³² − 1 and 2³², of files across
   those sizes (O40, point 1's boundaries).
 - **Q4. The 64-bit data version on the wire.** Whether, and how, the
@@ -1927,7 +1926,8 @@ otherwise.
   dump with a high data version from the registry's published dump
   format (`dump/dump_format.txt`, to be registered when used), restore
   it in the lab, and fetch the status.
-- **Q5. The bulk calls.** Are reply items positional? How does the inline
+- **Q5. The bulk calls.** Do reply items stay positional when one
+  fails? They were in two inline calls with none failing (L9). How does the inline
   variant report a failed item, and the plain variant a failed call?
   What is each server's bound on the list (`fs.bulk.fids_max`)? Is the
   inline call accepted after a listing on every server in the matrix

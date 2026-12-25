@@ -148,11 +148,11 @@ Section 9 shows where each is kept and which test fails if it is broken.
    points to chains of entries by a hash of their names. An entry is one
    record, followed by more records when its name is long
    `[I1 §§1, 4 to 9: UNVERIFIED]`.
-2. Every layout fact above and in 5.1, points 1 to 14, comes from one expired
-   Internet-Draft that no independent source corroborates yet, and that disagrees with
-   another lead on one point (5.1, point 14). So the layout is a set of
-   named constants and offsets, each UNVERIFIED, which the capture-backed
-   revision confirms.
+2. Every layout fact above and in 5.1, points 1 to 14, comes from one
+   expired Internet-Draft, which disagrees with another lead on one
+   point (5.1, point 14). Recorded pages bear out what 5.1, point 15
+   lists; the rest is UNVERIFIED. So the layout is a set of named
+   constants and offsets.
 3. The reader is written so that its safety does not depend on those
    values being right, as long as the relations among them that 5.2,
    point 4 asserts at build time hold. Every index read from the object is range-checked
@@ -651,8 +651,8 @@ builder, `crates/ironafs-proto/tests/it/directory/builder.rs`, written
 from 5.1 and taking every constant from the decoder's named constants, so
 the capture-backed revision changes values in one place `[OWN]`.
 
-Until section 13, Q1 closes, these tests prove only that the decoder
-meets this specification. They prove nothing about interoperability. The
+These tests prove only that the decoder meets this specification.
+Interoperability is shown by fixtures alone. The
 capture-backed revision adds reduced, inspected fixtures under
 `crates/ironafs-proto/tests/fixtures/directory/`, each with its fixture
 provenance (README, "Sources and provenance", rule 4). No fixture or
@@ -681,8 +681,9 @@ beside the vector. Names and identifiers are IronAFS's own.
 | G12 | `dir.pages_max` pages, every entry slot holding an entry of one record (64,437 entries) | the full set, with the ledger within `dir.budget` | 5.2, point 3: the largest valid object fits the budget |
 
 Every vector that holds an entry (G2 to G12) places it on its name's
-chain, so all of them rest on the bucket rule of 5.1, point 12 and change
-if section 13, Q5 corrects it; G2, G3 and G8 also state bucket values.
+chain, so all of them rest on the bucket rule of 5.1, point 12, which the
+recorded pages bear out for octets below 128 (12.1, P5); G2, G3 and G8
+also state bucket values.
 G6's high-octet name is chosen so that its bucket is the same under both
 readings that Q5 leaves open. It still waits on Q5: while section 13,
 Q1, row 3 is narrowed, a name with an octet of 128 or more is refused
@@ -956,18 +957,19 @@ says otherwise, and blocks the point it names.
 
   | Row | Claims | State | Evidence | Kept out | Opened by |
   |---|---|---|---|---|---|
-  | 1 | The first page: its size, count, tag, bucket heads and slots (5.1, points 2 and 4 to 6; 5.4, points 3 and 4) | open | P1, P2, P6 | — | — |
-  | 2 | An entry's first record, with a name of at most 15 octets (5.1, points 8 and 11; 5.4, point 8) | narrowed | P2 to P4 | The two identifier words are handed on in the entry's order, as four octets each, and compared for equality only. No code names either one the vnode | Words of 256 and above (Q2) |
+  | 1 | The first page: its size, count, tag, bucket heads and slots (5.1, points 2 and 4 to 6; 5.3; 5.4, points 3 and 4) | open | P1, P2, P6 | — | — |
+  | 2 | An entry's first record, with a name of at most 15 octets (5.1, points 8 and 11; 5.4, point 8, and point 9's search for the zero octet, in octets 12 to 27 of the record) | narrowed | P2 to P4 | The two identifier words are handed on in the entry's order, as four octets each, and compared for equality only. No code names either one the vnode. `NameUnterminated`: no zero octet among a name's first 16 | Words of 256 and above (Q2) |
   | 3 | The bucket of a name (5.1, point 12; 5.4, point 11; section 6, point 5) | narrowed | P5 | `WrongBucket`: a name that holds an octet of 128 or more, or whose rule result is 128 | A listing of crafted names, `baacy` among them (Q5) |
   | 4 | `.` and `..` (5.4, point 13) | narrowed | P6: at four roots both hold the words 1 and 1, as did the file ids the client fetched them with | The caller passes `is_volume_root` false, so a volume root is `SelfEntry` | The namespace specification's rule for a root's identity (#80, Q6) |
-  | 5 | More than one page; a name of 16 octets or more; the legacy format (5.1, points 1, 3, 7, 9, 10, 13 and 14; 5.3; 5.4, point 9; section 6, point 4) | waits | P4 and P7 have one name of 17 octets | `BadLength`: an object longer than one page. `NameUnterminated`: no zero octet among a name's first 16. `LegacyFormat`: a page count of 0 | One listing of crafted directories: of 2, 3 and many pages; with names of 16, 19, 20, 21 and 40 octets and the longest that fits (Q4, Q7); Q3 |
+  | 5 | More than one page, and a name of 16 octets or more (5.1, points 1, 3, 7, 9, 10, 13 and 14; 5.4, point 9's continuation records; section 6, point 4) | waits | P4 and P7 have one name of 17 octets | `BadLength`: an object longer than one page. A longer name is row 2's `NameUnterminated` | One listing of crafted directories: of 2, 3 and many pages; with names of 16, 19, 20, 21 and 40 octets and the longest that fits (Q4, Q7) |
   | 6 | The reader's own checks, results and errors (5.2; 5.4, points 1, 2, 5 to 7, 10, 12, 14 and 15; 5.5; 5.6; section 6, points 1 to 3, 6 and 7; section 7) | open | `[OWN]` | — | — |
 
   Every directory recorded so far is a volume's root, so row 4 keeps out
   all of them, and with them the first `ls`.
 - **Q2. Byte order** of `next`, the vnode, the uniquifier and the bucket
-  heads (5.1, point 11). Settled by directories whose entries have known
-  vnode numbers above 255.
+  heads (5.1, point 11). The recorded pages show it for indexes and
+  identifier words below 256 (12.1, P2 and P3). Settled by directories whose entries have known vnode numbers
+  above 255.
 - **Q3. The legacy format.** Does any supported fileserver send an object
   whose page count is zero, for example a directory created long ago and
   never rewritten? If so, 5.3 needs a source for that format; until one

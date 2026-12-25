@@ -18,8 +18,9 @@ on) are in section 12.
 
 **This is the documents-only version.** No observation exists yet. Every
 fact here about what a server does on a move, release, restore or
-re-creation is a lead from documentation, labelled UNVERIFIED, and every
-wire layout it touches is MISSING in [vl-fs-read.md](vl-fs-read.md). The
+re-creation is a lead from documentation, labelled UNVERIFIED, and
+of the wire layouts it touches only those that
+[vl-fs-read.md](vl-fs-read.md), 5.1.3 marks OBSERVED are known. The
 capture-backed revision (section 13, Q1) waits on the observation lab's
 stage B record (#51); the restore experiment against the test cell
 (planned) records the answer of 5.7 as EXECUTED. Until then the answer of
@@ -410,7 +411,7 @@ caps only on what it keeps `[OWN]`:
 
 | Name | Value | Applies to | Why |
 |---|---|---|---|
-| `inc.volsync_keep_max` | 64 bytes | the copy of one volume sync record kept in a record | a guess: the record's size is MISSING ([vl-fs-read.md](vl-fs-read.md), 5.1.3, point 4; Q2). A longer one is "not kept", which changes no outcome while the record is not compared (5.4, point 5); Q2 resets the cap from the captured size |
+| `inc.volsync_keep_max` | 64 bytes | the copy of one volume sync record kept in a record | a guess, above the 24 octets of every recorded record ([vl-fs-read.md](vl-fs-read.md), 5.1.3, point 4; Q2). A longer one is "not kept", which changes no outcome while the record is not compared (5.4, point 5); Q2 resets the cap from the captured size |
 | `inc.record_max` | 256 bytes | one evidence record, all fields | the fields of 5.1.2 at their widths sum to 234 bytes; a compile-time size assertion |
 | `inc.records.per_context_max` | 1 024 records | the records one credential context holds | a context reads few volumes at once; each record is charged to the context's metadata budget (C27, point 4) |
 | `inc.records.total_max` | 65 536 records | the records the daemon holds beyond each context's floor | bounds that part of the table at 16 MiB whatever the number of contexts |
@@ -877,7 +878,7 @@ was down.** The reasons, each a lead from documentation:
    `[I2 vos_restore(1), "-creation": UNVERIFIED]` (the same page's
    description says only that a restore sets the restore time), and
    whether any reply M2a decodes carries the date at all is MISSING (the
-   volume sync record's layout is MISSING in
+   meaning of the volume sync record's words is MISSING in
    [vl-fs-read.md](vl-fs-read.md), 5.1.3, point 4; section 13, Q2).
 4. A dump can be made by tools other than the volume server
    `[I4 "Summary": UNVERIFIED]`, so a restored volume's values are
@@ -1254,7 +1255,7 @@ constant name, figure or example from any of them is reproduced beyond
 the names of the commands, options and sections that locate a fact. The
 dump format document's statements about one vendor's extensions (wider
 ids, finer timestamps) are not used. No fact here is a wire fact: the
-layouts stay MISSING in vl-fs-read.md.
+layouts are vl-fs-read.md's.
 
 ### 12.1 Observed behaviour
 
