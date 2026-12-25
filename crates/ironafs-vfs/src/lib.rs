@@ -3,9 +3,10 @@
 
 //! The contract between the core and the layers
 //! (`docs/specs/vfs-contract.md`; ADR 0004, C7): the operations a layer
-//! asks of the core ([`Core`]), in their three kinds, with each request's
-//! [`Envelope`] and each [`Reply`] (5.1, 5.4 to 5.6), and the values they
-//! carry:
+//! asks of the core ([`Core`]), in their three kinds, with the
+//! [`Envelope`] each caller and handle operation carries and the
+//! [`Answered`] each success completes with, which holds its [`Reply`] and
+//! the ignored extensions (5.1, 5.4 to 5.6), and the values they carry:
 //!
 //! - who acts: caller and handle capabilities ([`CallerCap`],
 //!   [`HandleCap`]), minted through [`Mint`] from the operating system's

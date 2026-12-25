@@ -114,37 +114,63 @@
 //! ```compile_fail,E0382
 //! // `release` takes the handle capability by value: the layer holds no
 //! // copy afterwards, and cannot read through it.
-//! use ironafs_vfs::{BindingId, ByteRange, Core, Envelope, HandleCap};
+//! use ironafs_vfs::{BindingId, ByteRange, Core, Envelope, HandleCap, RequestId};
 //! fn misuse(core: &dyn Core, binding: BindingId, envelope: Envelope, handle: HandleCap, range: ByteRange) {
-//!     core.release(binding, handle);
+//!     core.release(binding, RequestId(1), handle);
 //!     core.read(envelope, &handle, range);
 //! }
 //! ```
 //!
 //! ```
 //! // In the other order, both calls compile.
-//! use ironafs_vfs::{BindingId, ByteRange, Core, Envelope, HandleCap};
+//! use ironafs_vfs::{BindingId, ByteRange, Core, Envelope, HandleCap, RequestId};
 //! fn close(core: &dyn Core, binding: BindingId, envelope: Envelope, handle: HandleCap, range: ByteRange) {
 //!     core.read(envelope, &handle, range);
+//!     core.release(binding, RequestId(1), handle);
+//! }
+//! ```
+//!
+//! ```
+//! // Neither release needs an envelope, so no clock sample: a layer whose
+//! // sample failed can still end a handle and be answered.
+//! use ironafs_vfs::{BindingId, Core, HandleCap, RequestId};
+//! fn end(core: &dyn Core, binding: BindingId, file: HandleCap, directory: HandleCap) {
+//!     core.release(binding, RequestId(1), file);
+//!     core.release_directory(binding, RequestId(2), directory);
+//! }
+//! ```
+//!
+//! ```compile_fail,E0061
+//! // A release names the request its completion answers.
+//! use ironafs_vfs::{BindingId, Core, HandleCap};
+//! fn misuse(core: &dyn Core, binding: BindingId, handle: HandleCap) {
 //!     core.release(binding, handle);
+//! }
+//! ```
+//!
+//! ```compile_fail,E0061
+//! // So does a release of a directory.
+//! use ironafs_vfs::{BindingId, Core, HandleCap};
+//! fn misuse(core: &dyn Core, binding: BindingId, handle: HandleCap) {
+//!     core.release_directory(binding, handle);
 //! }
 //! ```
 //!
 //! ```compile_fail,E0382
 //! // `release_directory` takes it by value too.
-//! use ironafs_vfs::{BindingId, Core, Envelope, HandleCap};
+//! use ironafs_vfs::{BindingId, Core, Envelope, HandleCap, RequestId};
 //! fn misuse(core: &dyn Core, binding: BindingId, envelope: Envelope, handle: HandleCap) {
-//!     core.release_directory(binding, handle);
+//!     core.release_directory(binding, RequestId(1), handle);
 //!     core.get_information(envelope, &handle);
 //! }
 //! ```
 //!
 //! ```
 //! // In the other order, both calls compile.
-//! use ironafs_vfs::{BindingId, Core, Envelope, HandleCap};
+//! use ironafs_vfs::{BindingId, Core, Envelope, HandleCap, RequestId};
 //! fn close(core: &dyn Core, binding: BindingId, envelope: Envelope, handle: HandleCap) {
 //!     core.get_information(envelope, &handle);
-//!     core.release_directory(binding, handle);
+//!     core.release_directory(binding, RequestId(1), handle);
 //! }
 //! ```
 
@@ -160,12 +186,12 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
-/// What every request with a completion carries beside its operation's
-/// payload (the contract specification, 5.1, point 1).
+/// What every caller and handle operation carries beside its payload (the
+/// contract specification, 5.1, point 1).
 ///
-/// The binding operations of [`Core`] have no completion and take a
-/// [`BindingId`] instead, so a layer can call them when its clock sample
-/// failed and it has no [`Ingress`].
+/// The binding operations of [`Core`] take a [`BindingId`] instead, and
+/// the two releases the [`RequestId`] their completion answers, so a layer
+/// can call them when its clock sample failed and it has no [`Ingress`].
 ///
 /// It holds no capability and no deadline: the core builds the deadline
 /// itself, from the arrival the ingress recorded (5.8, point 2).
@@ -245,7 +271,8 @@ pub enum Reply {
     Entry(Attributes),
     /// To `get_attributes` and `get_information`.
     Attributes(Attributes),
-    /// To `access`: nothing but that the request succeeded.
+    /// To `access`, `release` and `release_directory`: nothing but that
+    /// the request succeeded.
     Done,
     /// To `open`.
     Opened {
@@ -293,11 +320,13 @@ pub type Completion = Result<Answered, VfsError>;
 ///
 /// Each call hands one request on and returns without waiting for its
 /// outcome, so a layer's reader calls it and goes back to reading (C39,
-/// point 2). The request's one [`Completion`] reaches the binding the
-/// envelope names, from the worker that served it or from whoever claimed
-/// the request at its deadline, a cancel or shutdown (5.8, point 4).
-/// The six binding operations have no completion, and a layer never waits
-/// for one (5.6, point 6).
+/// point 2). The one [`Completion`] of a request with an envelope reaches
+/// the binding the envelope names, from the worker that served it or from
+/// whoever claimed the request at its deadline, a cancel or shutdown (5.8,
+/// point 4). A release has no deadline and no claim, and completes once its
+/// handle has ended (5.8, point 3). `forget`, `cancel`, `acknowledge` and
+/// `purge_failed` have no completion, and a layer never waits for one (5.6,
+/// point 6).
 ///
 /// Every value a layer hands in is untrusted input. Its type has already
 /// refused what is over a cap (5.2). The core still looks up every id and
@@ -371,14 +400,15 @@ pub trait Core {
     fn forget(&self, binding: BindingId, node: NodeId, count: u64);
 
     /// Binding operation: ends the open file's handle. It never fails and
-    /// waits for nothing (C9, point 4; 5.6, point 2). No completion: a
-    /// layer whose system waits for an answer gives it success itself, once
-    /// this has returned.
-    fn release(&self, binding: BindingId, handle: HandleCap);
+    /// waits for nothing (C9, point 4; 5.6, point 2). Completes `request`
+    /// with [`Reply::Done`] once the core has ended the handle, and never
+    /// with an error, whatever the clock, the load or a shutdown does. A
+    /// layer answers its system only then.
+    fn release(&self, binding: BindingId, request: RequestId, handle: HandleCap);
 
     /// Binding operation: ends the open directory's handle, as
-    /// [`Core::release`] does. No completion.
-    fn release_directory(&self, binding: BindingId, handle: HandleCap);
+    /// [`Core::release`] does. Completes with [`Reply::Done`], as it does.
+    fn release_directory(&self, binding: BindingId, request: RequestId, handle: HandleCap);
 
     /// Binding operation: fires the cancel token of the binding's open
     /// request `request`, and nothing else. One that names no open request

@@ -35,8 +35,9 @@ impl Cookie {
 /// of a read (the contract specification, 5.2, point 3).
 pub const MAX_LISTING_BYTES: u32 = 1_048_576;
 
-/// What an entry counts against a budget beside its name: the XDR size of
-/// its name's length (4), its number (8), its kind (4) and its cookie (8)
+/// What an entry counts against a budget beside its name: 4 for its name's
+/// length, 8 for its number, 4 for its kind and 8 for its cookie. It is the
+/// contract's size for counting, not the size of any encoding of an entry
 /// (the contract specification, 5.5, point 3).
 pub const ENTRY_FIXED_BYTES: usize = 24;
 
@@ -125,8 +126,11 @@ impl DirectoryEntry {
 /// One page of a listing: whole entries, in the directory's order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listing {
-    /// The page's entries. A page may hold none and not be the end: an
-    /// entry that does not fit the budget ends the page.
+    /// The page's entries. A page may hold none and not be the end, since
+    /// an entry that does not fit the budget ends the page. A layer asks
+    /// for at least 280 bytes, the most one entry counts, and never takes
+    /// an empty page for the end (the contract specification, 5.5, point
+    /// 3).
     pub entries: Vec<DirectoryEntry>,
     /// Whether the listing ended with this page.
     pub ended: bool,

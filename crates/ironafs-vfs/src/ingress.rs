@@ -25,10 +25,11 @@ pub struct RequestId(pub u64);
 /// A request as the ingress recorded it.
 ///
 /// An ingress whose clock sample failed records no arrival and builds no
-/// `Ingress`: a request that has a completion completes at once with
-/// [`VfsError::TimedOut`](crate::VfsError::TimedOut), since no deadline is
-/// set without a valid sample (C37, point 5; the contract specification,
-/// 5.8, point 2). A binding operation of [`Core`](crate::Core) needs none.
+/// `Ingress`: a request that needs an [`Envelope`](crate::Envelope)
+/// completes at once with [`VfsError::TimedOut`](crate::VfsError::TimedOut),
+/// since no deadline is set without a valid sample (C37, point 5; the
+/// contract specification, 5.8, point 2). A binding operation of
+/// [`Core`](crate::Core) needs none.
 pub struct Ingress {
     /// The request's id.
     pub request: RequestId,
