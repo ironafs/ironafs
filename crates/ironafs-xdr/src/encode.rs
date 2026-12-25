@@ -646,7 +646,9 @@ impl Sizer {
     ///
     /// As [`Sizer::opaque`], with `CapExceeded` naming `aggregate` if
     /// adding the data length would exceed or overflow `aggregate.limit`,
-    /// checked after `cap` and active enclosing array caps.
+    /// checked after `cap` and active enclosing array caps;
+    /// `MessageTooLarge`, at the same step, for a full aggregate table or
+    /// a conflicting limit.
     pub fn opaque_aggregate(
         &self,
         cap: &Cap,
@@ -687,7 +689,8 @@ impl Sizer {
     ///
     /// As [`Sizer::array`], with `CapExceeded` naming `aggregate` if
     /// adding the element count would exceed or overflow
-    /// `aggregate.limit`, checked before visiting any element.
+    /// `aggregate.limit`, checked before visiting any element;
+    /// `MessageTooLarge` as [`Sizer::opaque_aggregate`].
     pub fn array_aggregate<T: Encode>(
         &self,
         cap: &Cap,
@@ -873,7 +876,7 @@ impl<T: Encode + ?Sized> Encoder<'_, T> {
     ///
     /// As [`Encoder::put_opaque`], with `CapExceeded` naming `aggregate`
     /// if adding the data length would exceed or overflow
-    /// `aggregate.limit`.
+    /// `aggregate.limit`; `MessageTooLarge` as [`Sizer::opaque_aggregate`].
     pub fn put_opaque_aggregate(
         &mut self,
         cap: &Cap,
@@ -1043,7 +1046,7 @@ impl<T: Encode + ?Sized> Encoder<'_, T> {
     ///
     /// As [`Encoder::put_array`], with `CapExceeded` naming `aggregate` if
     /// adding the element count would exceed or overflow
-    /// `aggregate.limit`.
+    /// `aggregate.limit`; `MessageTooLarge` as [`Sizer::opaque_aggregate`].
     pub fn put_array_aggregate<C: Encode>(
         &mut self,
         cap: &Cap,

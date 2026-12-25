@@ -780,7 +780,8 @@ not control").
       enclosing it, or, where the item carries a message-wide aggregate
       cap (5.2, point 11), the running total plus n overflows or passes
       that cap: `CapExceeded`, naming the cap that failed, in that
-      order;
+      order (a full aggregate table or a conflicting limit is
+      `MessageTooLarge`, section 6, A15);
    4. n + pad(n) is above the bytes remaining: `Truncated`;
    5. the n data bytes are taken through the bounded cursor: borrowed
       from the input, always in a secret-bearing message (5.1, point 8),
@@ -799,7 +800,8 @@ not control").
       enclosing it, or, where the array carries a message-wide aggregate
       cap (5.2, point 11), the running total plus n overflows or passes
       that cap: `CapExceeded`, naming the cap that failed, in that
-      order;
+      order (a full aggregate table or a conflicting limit is
+      `MessageTooLarge`, section 6, A15);
    4. n × `s_min` is above the bytes remaining: `Truncated`;
    5. room for exactly n element slots is reserved through the ledger,
       fallibly (5.2, point 9): `BudgetExceeded` or `AllocationFailed`;
@@ -1192,7 +1194,7 @@ and fallible conversions (coding standards rule 2); none of it saturates.
 
    | Kind | When | Also carries | Decode | Encode |
    |---|---|---|---|---|
-   | `MessageTooLarge` | the message is longer than its cap; on encode, also a computed size that overflows 64 bits or does not fit in the platform's `usize` (section 6, A10), an invalid sizing visit (5.5, point 2), a value that writes more or fewer bytes than its computed size, or a write past the buffer's capacity (5.5, point 3); in either direction, a full aggregate-cap table or conflicting aggregate limit (5.2, point 11; section 6, A15) | cap name and cap at message entry points; the input's length (decode, not from a secret-bearing message) | yes | yes |
+   | `MessageTooLarge` | the message is longer than its cap; on encode, also a computed size that overflows 64 bits or does not fit in the platform's `usize` (section 6, A10), an invalid sizing visit (5.5, point 2), a value that writes more or fewer bytes than its computed size, or a write past the buffer's capacity (5.5, point 3); in either direction, a full aggregate-cap table or conflicting aggregate limit (5.2, point 11; section 6, A15) | cap name and cap at message entry points; the input's length where the input is longer than the message cap (decode, not from a secret-bearing message) | yes | yes |
    | `Truncated` | the input ends inside an item | bytes available (not from a secret-bearing message) | yes | no |
    | `LengthOverBound` | a length or count is above the declared bound | field, bound | yes | yes |
    | `CapExceeded` | a length, count or running total is above its cap, or a read or an item passes an enclosing array's limit | cap name, cap | yes | yes |

@@ -1191,6 +1191,7 @@ fn decode_aggregate_table_conflict_reports_message_too_large() {
     let error = result.unwrap_err();
     assert_error(&error, ErrorKind::MessageTooLarge, Some("test.m"), Some(8));
     assert_eq!(error.limit_value(), Some(128));
+    assert_eq!(error.extent(), None);
     assert_eq!(
         seen,
         [Reservation {

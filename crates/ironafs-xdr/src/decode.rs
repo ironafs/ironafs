@@ -813,7 +813,8 @@ impl<'a> Decoder<'a, '_> {
     /// As [`Decoder::opaque`], with `CapExceeded` naming `aggregate` if
     /// adding the length would exceed or overflow `aggregate.limit`,
     /// checked after `cap` and enclosing array limits and before
-    /// `Truncated`.
+    /// `Truncated`; `MessageTooLarge`, at the same step, for a full
+    /// aggregate table or a conflicting limit.
     pub fn opaque_aggregate(
         &mut self,
         cap: &'static Cap,
@@ -844,7 +845,8 @@ impl<'a> Decoder<'a, '_> {
     /// As [`Decoder::opaque_owned`], with `CapExceeded` naming `aggregate`
     /// if adding the length would exceed or overflow `aggregate.limit`,
     /// checked after `cap` and enclosing array limits and before
-    /// `Truncated` and reservation.
+    /// `Truncated` and reservation; `MessageTooLarge` as
+    /// [`Decoder::opaque_aggregate`].
     pub fn opaque_owned_aggregate(
         &mut self,
         cap: &'static Cap,
@@ -884,7 +886,8 @@ impl<'a> Decoder<'a, '_> {
     /// As [`Decoder::array`], with `CapExceeded` naming `aggregate` if
     /// adding the element count would exceed or overflow
     /// `aggregate.limit`, checked after `cap` and enclosing array limits
-    /// and before `Truncated` and reservation.
+    /// and before `Truncated` and reservation; `MessageTooLarge` as
+    /// [`Decoder::opaque_aggregate`].
     pub fn array_aggregate<T: Decode<'a>>(
         &mut self,
         cap: &'static Cap,

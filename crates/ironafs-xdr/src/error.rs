@@ -26,8 +26,9 @@ mod tests;
 /// What went wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
-    /// The message exceeds its cap, or encoding encountered an invalid
-    /// size or sizing visit.
+    /// The message exceeds its cap, encoding encountered an invalid size
+    /// or sizing visit, or a message's aggregate caps fill their table or
+    /// give one name two limits.
     MessageTooLarge,
     /// The input ends inside an item.
     Truncated,
@@ -225,8 +226,9 @@ impl Error {
         }
     }
 
-    /// For `MessageTooLarge`, the input's length; for `Truncated`, the
-    /// bytes available from the offset; for `TrailingBytes`, their count.
+    /// For `MessageTooLarge`, the length of an input above the message cap;
+    /// for `Truncated`, the bytes available from the offset; for
+    /// `TrailingBytes`, their count.
     /// `None` otherwise, and as for [`Error::offset`].
     #[must_use]
     pub const fn extent(&self) -> Option<usize> {
