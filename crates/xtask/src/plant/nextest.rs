@@ -19,7 +19,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -58,29 +58,28 @@ pub(super) struct Ended {
     pub(super) stderr: String,
 }
 
-/// Writes the nextest settings of every run into `dir` and returns the
-/// file's path. They stop a test at `limit`: a plant can make a test endless,
-/// and nextest by itself only warns about one. The file takes the place of
-/// the probed workspace's own, which could lift that limit or have the
-/// harness leave a test out.
+/// Writes the nextest settings of every run into the copied workspace at
+/// `tree`. They stop a test at `limit`: a plant can make a test endless, and
+/// nextest by itself only warns about one. The file takes the place of the
+/// workspace's own, which could lift that limit or have the harness leave a
+/// test out.
 ///
 /// # Errors
 ///
 /// Returns an error if the file cannot be written.
-pub(super) fn write_config(dir: &Path, limit: Duration) -> Result<PathBuf, Error> {
-    let path = dir.join("nextest.toml");
+pub(super) fn write_config(tree: &Path, limit: Duration) -> Result<(), Error> {
     let text = format!(
         "[profile.default]\n\
+         retries = 0\n\
          slow-timeout = {{ period = \"{}s\", terminate-after = 1 }}\n",
         limit.as_secs()
     );
-    write_file(&path, &text)?;
-    Ok(path)
+    write_file(&tree.join(".config/nextest.toml"), &text)
 }
 
 /// Runs the tests of `plants` in the workspace at `tree`, building the tests
-/// of all of `packages` into `build`, with the `config` file that
-/// [`write_config`] wrote. A probe gives every run the same
+/// of all of `packages` into `build`, with the settings that
+/// [`write_config`] put there. A probe gives every run the same
 /// `packages`: cargo unifies features over them, so a run that built fewer
 /// could differ from another by more than a plant.
 ///
@@ -90,12 +89,11 @@ pub(super) fn write_config(dir: &Path, limit: Duration) -> Result<PathBuf, Error
 pub(super) fn run(
     tree: &Path,
     build: &Path,
-    config: &Path,
     packages: &BTreeSet<&str>,
     plants: &[&Plant],
 ) -> Result<Ended, Error> {
     let inherited = std::env::vars_os().map(|(name, _)| name);
-    let output = command(tree, build, config, packages, plants, inherited)?
+    let output = command(tree, build, packages, plants, inherited)?
         .output()
         .map_err(Error::io("cargo nextest run"))?;
     Ok(Ended {
@@ -111,7 +109,6 @@ pub(super) fn run(
 fn command(
     tree: &Path,
     build: &Path,
-    config: &Path,
     packages: &BTreeSet<&str>,
     plants: &[&Plant],
     inherited: impl Iterator<Item = OsString>,
@@ -124,8 +121,6 @@ fn command(
     command
         .current_dir(tree)
         .args(["nextest", "run", "--locked"])
-        .arg("--config-file")
-        .arg(config)
         .args(["--no-fail-fast", "--retries", "0", "--no-tests", "fail"])
         // No test group of the workspace keeps two tests apart here.
         .args(["--test-threads", "1"])

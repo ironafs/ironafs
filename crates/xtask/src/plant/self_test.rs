@@ -89,9 +89,9 @@ mod tests {
 /// hang.
 const LIMIT: Duration = Duration::from_secs(1);
 
-/// The workspace's own nextest file. If a run read it, a plant that is caught
-/// would survive, since the harness leaves its test out, and the plant that
-/// waits would only bring a warning.
+/// The workspace's own nextest file. If the probe left it in the copy, a
+/// plant that is caught would survive, since the harness leaves its test out,
+/// and the plant that waits would only bring a warning.
 const NEXTEST: &str = "\
 [[profile.default.overrides]]
 filter = 'test(=tests::eight_is_refused)'

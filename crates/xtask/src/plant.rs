@@ -8,9 +8,9 @@
 //! applied only to a private copy of the working files below the build
 //! directory. The working files are never written.
 //!
-//! The copy, what is built from it and the nextest settings lie in one
-//! directory, `xtask-self-test/plant-<process id>` beside the xtask
-//! executable, as a rule in `target/debug`. The command removes it when it
+//! The copy, with nextest settings of the probe's own, and what is built from
+//! it lie in one directory, `xtask-self-test/plant-<process id>` beside the
+//! xtask executable, as a rule in `target/debug`. The command removes it when it
 //! ends, but a run that is killed leaves it behind, `build` with all its
 //! compiled files included. Do not count on a later run to clear it: delete
 //! the directory by hand once that process is gone, or use `cargo clean`.
@@ -153,10 +153,10 @@ fn probe_copy(
             Error::Rules { violations, .. } => Error::unverified(CHECK, &violations),
             other => other,
         })?;
-        let config = nextest::write_config(scratch, limit)?;
+        nextest::write_config(&tree, limit)?;
         let packages: BTreeSet<_> = plants.iter().map(|plant| plant.package.as_str()).collect();
         probe(&tree, plants, |tests| {
-            nextest::run(&tree, &build, &config, &packages, tests)
+            nextest::run(&tree, &build, &packages, tests)
         })
     };
     report(probed().map_err(could_not_run)?, output)

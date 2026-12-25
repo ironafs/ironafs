@@ -4,10 +4,13 @@
 //! Tests for judging how one test ended from what nextest printed.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use super::super::record::Plant;
-use super::{Ended, Outcome, command};
+use super::{Ended, Outcome, command, write_config};
+use crate::fixture::{remove_dir, test_dir, write_file};
 
 const ENDED: &str = "        FAIL [   0.010s] (1/1) a tests::red\n  stdout ───\n\n";
 const FAILED: &str = "        FAIL [   0.010s] (1/1) a tests::red\n  stdout ───\n\n    \
@@ -179,6 +182,20 @@ fn outcome_of_a_report_that_is_not_utf_8_is_unproven() {
 }
 
 #[test]
+fn write_config_replaces_the_settings_of_the_workspace() {
+    let tree = test_dir("plant-config").unwrap();
+    let own = tree.join(".config/nextest.toml");
+    write_file(&own, "[profile.default]\nretries = 1\n").unwrap();
+    write_config(&tree, Duration::from_secs(60)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&own).unwrap(),
+        "[profile.default]\nretries = 0\n\
+         slow-timeout = { period = \"60s\", terminate-after = 1 }\n"
+    );
+    remove_dir(&tree).unwrap();
+}
+
+#[test]
 fn command_fixes_everything_but_the_filter() {
     let other = Plant {
         package: "b".to_owned(),
@@ -190,7 +207,6 @@ fn command_fixes_everything_but_the_filter() {
         let command = command(
             Path::new("/tree"),
             Path::new("/build"),
-            Path::new("/nextest.toml"),
             &packages,
             plants,
             inherited.into_iter().map(Into::into),
@@ -221,7 +237,6 @@ fn command_fixes_everything_but_the_filter() {
         ["--package", "a"],
         ["--package", "b"],
         ["--target-dir", "/build"],
-        ["--config-file", "/nextest.toml"],
         ["--test-threads", "1"],
         ["--retries", "0"],
         ["--no-tests", "fail"],
