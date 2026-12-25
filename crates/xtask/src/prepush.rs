@@ -38,8 +38,11 @@
 //!
 //! A clean scan proves that Git could make every patch, that every outgoing
 //! commit's names and message were read, and that gitleaks read those texts
-//! to their end. It does not prove that gitleaks read the patches: one that
-//! fails only there, with status 0 and no message, passes.
+//! to their end. Two things escape that proof: what follows a NUL byte in a
+//! message, which Git's own commands never write, and the rest of a text that
+//! itself holds the made-up secret that marks the end. Nor does it prove that
+//! gitleaks read the patches: one that fails only there, with status 0, an
+//! empty report and no message, passes.
 //!
 //! What Git and gitleaks say on standard error during the scan is never
 //! shown, since it can quote a file. Found text is held in ordinary memory,
@@ -562,7 +565,11 @@ fn judge(
     field: &str,
 ) -> Result<Option<Vec<String>>, Error> {
     match code {
-        Some(0) if silent => Ok(None),
+        Some(0) if silent && is_empty(report) => Ok(None),
+        Some(0) if silent => Err(incomplete(
+            "exit status 0 with a report that is not empty, which is not shown, since it could \
+             quote a secret",
+        )),
         Some(FOUND) if silent => Ok(Some(fields(report, field))),
         Some(code) => Err(incomplete(&format!(
             "exit status {code}, {}",
@@ -574,6 +581,13 @@ fn judge(
         ))),
         None => Err(incomplete("a signal ended it")),
     }
+}
+
+/// Whether gitleaks' report names no finding: nothing, or an empty list.
+fn is_empty(report: &str) -> bool {
+    report.trim_ascii().is_empty()
+        || json::parse(report)
+            .is_ok_and(|report| report.as_array().is_some_and(<[json::Value]>::is_empty))
 }
 
 fn incomplete(reason: &str) -> Error {

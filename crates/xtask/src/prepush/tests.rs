@@ -193,7 +193,9 @@ fn messages_refuse_a_log_that_is_not_of_the_listed_commits() {
 
 #[test]
 fn judge_is_clean_only_on_a_silent_zero_status() {
-    assert_eq!(judge(Some(0), "[]", true, "Secret").unwrap(), None);
+    for report in ["", "[]\n"] {
+        assert_eq!(judge(Some(0), report, true, "Secret").unwrap(), None);
+    }
     let not_shown = "its message is not shown, since it could quote a secret";
     for (code, silent, reason) in [
         (Some(0), false, format!("exit status 0, {not_shown}")),
@@ -205,6 +207,24 @@ fn judge_is_clean_only_on_a_silent_zero_status() {
         assert_eq!(
             refusal(judge(code, "[]", silent, "Secret")),
             incomplete(&reason)
+        );
+    }
+}
+
+#[test]
+fn judge_refuses_a_zero_status_that_the_report_contradicts() {
+    for report in [
+        r#"[{"Fingerprint":"c:f:r:1","Secret":"it"}]"#,
+        "not JSON",
+        "{}",
+    ] {
+        assert_eq!(
+            refusal(judge(Some(0), report, true, "Secret")),
+            incomplete(
+                "exit status 0 with a report that is not empty, which is not shown, since it \
+                 could quote a secret"
+            ),
+            "{report}"
         );
     }
 }
