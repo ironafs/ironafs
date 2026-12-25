@@ -12,6 +12,7 @@ const PR: &str = include_str!("../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../.github/workflows/ci-main.yml");
 /// The approved PR definition without the route-socket tests.
 const PR_BASE: &str = include_str!("../../tests/fixtures/workflows/prior-ci.yml");
+const MAIN_BASE: &str = include_str!("../../tests/fixtures/workflows/prior-ci-main.yml");
 const PARKED: &str = include_str!("../../tests/fixtures/workflows/stage-a.yml");
 const PARKED_MIRI: &str = include_str!("../../tests/fixtures/workflows/stage-a-miri.yml");
 const MIXED: &str = include_str!("../../tests/fixtures/workflows/mixed-ci.yml");
@@ -655,6 +656,29 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
         Classification::Refused,
     )?;
     check_cross_ref(output, &dest)?;
+    // Both of main's earlier definitions, as the change that replaces them
+    // finds them there.
+    let earlier = [("ci.yml", PR_BASE), ("ci-main.yml", MAIN_BASE)];
+    let mut sources = admission_inventories(&dest, &SPLIT)?;
+    for source in &mut sources {
+        if matches!(source.role, Role::Base | Role::Default) {
+            source.files = inventory(source.role, &earlier)?.files;
+        }
+    }
+    check(
+        output,
+        "approved main definitions without the route-socket tests",
+        &evaluate(Some(&dest), &sources),
+        None,
+        Classification::Pr,
+    )?;
+    check(
+        output,
+        "approved earlier main definition as a candidate",
+        &inspect(&[pr, ("ci-main.yml", MAIN_BASE)])?,
+        Some("ci-main.yml: unreviewed workflow definition"),
+        Classification::Refused,
+    )?;
     // Vary only ci.yml to exercise the PR snapshot pins.
     let marker = "\n  # Remove this compatibility job";
     let (base_without_ci_ok, _) = PR_BASE

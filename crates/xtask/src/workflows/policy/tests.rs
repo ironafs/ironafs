@@ -4,8 +4,8 @@
 //! Direct checks of workflow policy and reviewed blob matching.
 
 use super::{
-    Classification, Node, PR_BASE_BLOBS, PR_BLOBS, Role, check_content, check_data, reviewed_blob,
-    yaml,
+    Classification, MAIN_BASE_BLOB, MAIN_BLOB, Node, PR_BASE_BLOBS, PR_BLOBS, Role, check_content,
+    check_data, reviewed_blob, yaml,
 };
 
 const PR: &str = include_str!("../../../../../.github/workflows/ci.yml");
@@ -18,6 +18,18 @@ fn reviewed_blob_refuses_base_only_pr_blobs_for_candidate_and_merge() {
         assert!(reviewed_blob(Classification::Pr, Role::Prior, oid));
         assert!(!reviewed_blob(Classification::Pr, Role::Candidate, oid));
         assert!(!reviewed_blob(Classification::Pr, Role::Merge, oid));
+    }
+}
+
+#[test]
+fn reviewed_blob_accepts_main_s_earlier_blob_only_where_main_is_read() {
+    assert_ne!(MAIN_BASE_BLOB, MAIN_BLOB);
+    for role in [Role::Base, Role::Default, Role::Prior] {
+        assert!(reviewed_blob(Classification::Main, role, MAIN_BASE_BLOB));
+        assert!(!reviewed_blob(Classification::Pr, role, MAIN_BASE_BLOB));
+    }
+    for role in [Role::Candidate, Role::Merge, Role::Other] {
+        assert!(!reviewed_blob(Classification::Main, role, MAIN_BASE_BLOB));
     }
 }
 

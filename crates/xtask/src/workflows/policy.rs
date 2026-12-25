@@ -26,6 +26,9 @@ const PR_BASE_BLOBS: &[&str] = &[
     "6afcdbf51c63ac9d9fd4c670f302cca162aacbe0",
 ];
 const MAIN_BLOB: &str = "2040bcf1decb45ac749272ac8b7e9b77ba9a158c";
+// The approved main definition without the route-socket tests, in the same
+// roles as PR_BASE_BLOBS.
+const MAIN_BASE_BLOB: &str = "a926e80edf3290a27a3dc2fa46f00e8857f15e09";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";
@@ -176,13 +179,10 @@ pub(super) fn classify(
 }
 
 fn reviewed_blob(class: Classification, role: Role, oid: &str) -> bool {
+    let base = matches!(role, Role::Base | Role::Default | Role::Prior);
     match class {
-        Classification::Pr => {
-            PR_BLOBS.contains(&oid)
-                || (matches!(role, Role::Base | Role::Default | Role::Prior)
-                    && PR_BASE_BLOBS.contains(&oid))
-        }
-        Classification::Main => oid == MAIN_BLOB,
+        Classification::Pr => PR_BLOBS.contains(&oid) || (base && PR_BASE_BLOBS.contains(&oid)),
+        Classification::Main => oid == MAIN_BLOB || (base && oid == MAIN_BASE_BLOB),
         _ => false,
     }
 }
