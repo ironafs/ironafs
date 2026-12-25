@@ -247,8 +247,6 @@ struct Exit {
     nextest: Option<&'static str>,
     /// Whether the report has a reader.
     read: bool,
-    /// Whether the command is asked for its self-test.
-    self_test: bool,
     status: i32,
     /// Part of what the command prints.
     says: &'static str,
@@ -260,7 +258,6 @@ const EXITS: [Exit; 5] = [
         change: Some("n <= 8"),
         nextest: None,
         read: true,
-        self_test: false,
         status: 0,
         says: "plant: 1 plants caught",
     },
@@ -269,7 +266,6 @@ const EXITS: [Exit; 5] = [
         change: Some("n < 7"),
         nextest: None,
         read: true,
-        self_test: false,
         status: 1,
         says: "xtask: plant found 1 violations:",
     },
@@ -278,7 +274,6 @@ const EXITS: [Exit; 5] = [
         change: Some("n <= 8"),
         nextest: None,
         read: false,
-        self_test: false,
         status: 1,
         says: "xtask: report plant: ",
     },
@@ -287,7 +282,6 @@ const EXITS: [Exit; 5] = [
         change: Some("n <= 8"),
         nextest: Some("no-such-command"),
         read: true,
-        self_test: false,
         status: 2,
         says: "the build failed: error: no such command: `no-such-command`",
     },
@@ -296,32 +290,19 @@ const EXITS: [Exit; 5] = [
         change: None,
         nextest: None,
         read: true,
-        self_test: false,
         status: 2,
         says: "xtask: plant verified nothing, for 1 reasons:\n  inspect source at ",
     },
 ];
 
-/// Run where git finds no repository, so before any scratch space is made.
-const OUTSIDE: [Exit; 2] = [
-    Exit {
-        name: "a directory outside any repository",
-        change: Some("n <= 8"),
-        nextest: None,
-        read: true,
-        self_test: false,
-        status: 2,
-        says: "xtask: plant verified nothing, for 1 reasons:\n  git failed with ",
-    },
-    Exit {
-        name: "the self-test outside any repository",
-        change: Some("n <= 8"),
-        nextest: None,
-        read: true,
-        self_test: true,
-        status: 2,
-        says: "xtask: plant verified nothing, for 1 reasons:\n  git failed with ",
-    },
+/// Commands run where git finds no repository, so before any scratch space
+/// is made: a name and the arguments. They end alike.
+const OUTSIDE: [(&str, &[&str]); 2] = [
+    ("a directory outside any repository", &["plant"]),
+    (
+        "the self-test outside any repository",
+        &["plant", "--self-test"],
+    ),
 ];
 
 /// Writes the record of `case` below `root`, or removes it, and runs this
@@ -344,9 +325,6 @@ fn exit_status(root: &Path, case: &Exit) -> Result<(), Error> {
     }
     let mut command = xtask_command(root, &["plant"])?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    if case.self_test {
-        command.arg("--self-test");
-    }
     if let Some(other) = case.nextest {
         // Cargo takes an alias before an installed subcommand.
         command.env("CARGO_ALIAS_NEXTEST", other);
@@ -483,13 +461,20 @@ pub(super) fn run(scratch: &Path, output: &mut impl Write) -> Result<(), Error> 
         _ => return Err(Error::self_test(CHECK, stale.name, found)),
     }
 
+    for case in &EXITS {
+        exit_status(&root, case).map_err(Error::could_not_run(CHECK))?;
+        pass(format!("{}: exit status {}", case.name, case.status))?;
+    }
     let outside = scratch.join("outside");
     // Git stops at a `.git` that leads nowhere, and looks no further up.
     write_file(&outside.join(".git"), "gitdir: missing\n").map_err(Error::could_not_run(CHECK))?;
-    let exits = EXITS.iter().map(|case| (root.as_path(), case));
-    for (dir, case) in exits.chain(OUTSIDE.iter().map(|case| (outside.as_path(), case))) {
-        exit_status(dir, case).map_err(Error::could_not_run(CHECK))?;
-        pass(format!("{}: exit status {}", case.name, case.status))?;
+    for (name, arguments) in OUTSIDE {
+        let output = xtask_command(&outside, arguments)
+            .and_then(|mut command| command.output().map_err(Error::io("run xtask plant")))
+            .map_err(Error::could_not_run(CHECK))?;
+        let says = "xtask: plant verified nothing, for 1 reasons:\n  git failed with ";
+        expect_exit(CHECK, name, &output, 2, says)?;
+        pass(format!("{name}: exit status 2"))?;
     }
 
     // The text alone would not show a plant put in and taken out again.
