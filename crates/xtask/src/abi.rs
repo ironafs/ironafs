@@ -1396,7 +1396,7 @@ fn compile_output(source: &str, file: &Path, pin_diagnostics: bool) -> Result<Ou
 }
 
 /// The host's target triple, from `rustc -vV`.
-pub(crate) fn host_target() -> Result<String, Error> {
+fn host_target() -> Result<String, Error> {
     let output = Command::new("rustc")
         .arg("-vV")
         .output()
