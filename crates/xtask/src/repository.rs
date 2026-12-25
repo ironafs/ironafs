@@ -11,12 +11,31 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::Error;
 use crate::fixture::{self, write_file};
-use crate::fuzz::{git_in, git_ls_files_text};
+use crate::fuzz::{git_in, git_ls_files_text, is_git_id};
 
 pub(crate) type Sources = BTreeMap<String, String>;
 
 pub(crate) fn git_text(dir: &Path, args: &[&str]) -> Result<String, Error> {
     crate::output_text(git_in(dir).args(args), "git")
+}
+
+/// Ask for every best common ancestor so a criss-cross merge cannot
+/// silently choose the revision a check compares against.
+pub(crate) fn merge_base(
+    check: &'static str,
+    root: &Path,
+    base: &str,
+    head: &str,
+) -> Result<String, Error> {
+    let answer = git_text(root, &["merge-base", "--all", base, head])?;
+    let id = answer.trim_end();
+    if !is_git_id(id) {
+        return Err(Error::rule(
+            check,
+            format!("expected one merge base for {base} and {head}"),
+        ));
+    }
+    Ok(id.to_owned())
 }
 
 /// The canonical root of the repository that holds the current directory.

@@ -609,10 +609,20 @@ fn inventory_check_fails_when_nextest_calls_the_run_failed() {
 
 #[test]
 fn nextest_takes_the_check_s_profile_and_nothing_from_the_environment() {
+    const MIXED: &str = "Nextest_Inventory_Test";
+    if std::env::var_os(MIXED).is_none() {
+        fixture::rerun_test(
+            "inventory::tests::nextest_takes_the_check_s_profile_and_nothing_from_the_environment",
+            |child| {
+                child.env(MIXED, "default");
+            },
+        );
+        return;
+    }
     // The runner of this test sets variables of its own.
     let set: Vec<_> = std::env::vars_os()
         .map(|(name, _)| name)
-        .filter(|name| name.as_encoded_bytes().starts_with(b"NEXTEST"))
+        .filter(|name| name.as_encoded_bytes().starts_with(b"NEXTEST") || name == MIXED)
         .collect();
     assert!(!set.is_empty(), "this test needs nextest as its runner");
     let root = std::path::Path::new(".");
@@ -729,10 +739,89 @@ fn read_both(test: &str, present: &[(&str, &str)]) -> (Files, Result<Base, Error
     }
     fixture::git(&root, &["init", "-q"]).unwrap();
     let base = commit(&root, None).unwrap();
-    let tree = source::read_files(&root.join(super::DIR));
+    let tree = source::read_files(&root.canonicalize().unwrap());
     let committed = source::base_files(&root, &dir.join("scratch"), &base);
     fixture::remove_dir(&dir).unwrap();
     (tree.unwrap(), committed.map(|(_, files)| files))
+}
+
+#[test]
+fn inventory_limits_each_working_file() {
+    let root = fixture::test_dir("inventory-limit")
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    let path = root.join(super::DIR).join("demo.txt");
+    let mut changed = [("demo".to_owned(), "demo a\n".to_owned())];
+    source::write_files(&root, &changed).unwrap();
+    changed[0].1 = "x".repeat(source::FILE_LIMIT);
+    source::write_files(&root, &changed).unwrap();
+    let whole = source::read_files(&root).unwrap();
+    assert_eq!(whole.inventories, changed);
+    changed[0].1.push('x');
+    fixture::write_file(&path, &changed[0].1).unwrap();
+    let long = source::read_files(&root);
+    fixture::remove_dir(&root).unwrap();
+    assert_unverified(long.map(|_| ()), "longer");
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_refuses_a_link_on_read_and_write() {
+    let dir = fixture::test_dir("inventory-link").unwrap();
+    let root = dir.join("root");
+    let lists = root.join(super::DIR);
+    let outside = dir.join("outside");
+    fixture::write_file(&outside, "demo a\n").unwrap();
+    std::fs::create_dir_all(&lists).unwrap();
+    std::os::unix::fs::symlink(&outside, lists.join("demo.txt")).unwrap();
+    let read = source::read_files(&root);
+    let write = source::write_files(&root, &[("demo".to_owned(), "demo b\n".to_owned())]);
+    let kept = std::fs::read_to_string(&outside).unwrap();
+    fixture::remove_dir(&dir).unwrap();
+    assert_eq!(kept, "demo a\n");
+    for error in [read.unwrap_err(), write.unwrap_err()] {
+        assert!(
+            matches!(&error, Error::Rules { check: "inventory", violations }
+            if violations == &["tests/inventory/demo.txt: expected a regular repository file"]),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_refuses_a_linked_directory() {
+    let dir = fixture::test_dir("inventory-link-dir").unwrap();
+    let root = dir.join("root");
+    let lists = root.join(super::DIR);
+    std::fs::create_dir_all(lists.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&dir, &lists).unwrap();
+    let read = source::read_files(&root);
+    let write = source::write_files(&root, &[("demo".to_owned(), "demo a\n".to_owned())]);
+    fixture::remove_dir(&dir).unwrap();
+    for error in [read.unwrap_err(), write.unwrap_err()] {
+        assert!(
+            matches!(&error, Error::Rules { check: "inventory", violations }
+            if violations == &["tests/inventory: expected a directory"]),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_base_names_the_check_that_refused_a_link() {
+    let dir = fixture::test_dir("inventory-base-link").unwrap();
+    let root = dir.join("root");
+    let lists = root.join(super::DIR);
+    std::fs::create_dir_all(&lists).unwrap();
+    std::os::unix::fs::symlink("other", lists.join("demo.txt")).unwrap();
+    fixture::git(&root, &["init", "-q"]).unwrap();
+    let base = commit(&root, None).unwrap();
+    let result = source::base_files(&root, &dir.join("scratch"), &base);
+    fixture::remove_dir(&dir).unwrap();
+    assert_unverified(result, "inventory found 1 violations");
 }
 
 #[test]
@@ -855,6 +944,28 @@ fn inventory_refuses_a_target_it_keeps_no_entries_for() {
     assert!(super::check_target(&other).is_ok());
     other.target = "riscv64gc-unknown-linux-gnu".to_owned();
     assert_unverified(super::check_target(&other), &other.target);
+}
+
+#[test]
+fn inventory_default_base_refuses_a_criss_cross_merge() {
+    use crate::reuse_report::commit_with_parents;
+
+    let dir = fixture::test_dir("inventory-criss-cross").unwrap();
+    fixture::git(&dir, &["init", "-q"]).unwrap();
+    let start = commit(&dir, None).unwrap();
+    fixture::write_file(&dir.join("side"), "left").unwrap();
+    let left = commit(&dir, Some(&start)).unwrap();
+    fixture::write_file(&dir.join("side"), "right").unwrap();
+    let right = commit(&dir, Some(&start)).unwrap();
+    let head = commit_with_parents(&dir, [left.as_str(), right.as_str()]).unwrap();
+    let main = commit_with_parents(&dir, [right.as_str(), left.as_str()]).unwrap();
+    fixture::git(&dir, &["update-ref", "HEAD", &head]).unwrap();
+    fixture::git(&dir, &["update-ref", "refs/heads/origin/main", &right]).unwrap();
+    assert_eq!(source::default_base(&dir).unwrap(), right);
+    fixture::git(&dir, &["update-ref", "refs/heads/origin/main", &main]).unwrap();
+    let base = source::default_base(&dir);
+    fixture::remove_dir(&dir).unwrap();
+    assert_unverified(base, "--base <rev>");
 }
 
 #[test]

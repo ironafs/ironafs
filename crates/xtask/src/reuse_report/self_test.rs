@@ -279,7 +279,7 @@ pub(crate) fn commit(root: &Path, parent: Option<&str>) -> Result<String, Error>
     commit_with_parents(root, parent)
 }
 
-fn commit_with_parents<'a>(
+pub(crate) fn commit_with_parents<'a>(
     root: &Path,
     parents: impl IntoIterator<Item = &'a str>,
 ) -> Result<String, Error> {

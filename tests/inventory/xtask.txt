@@ -599,6 +599,7 @@ xtask cell::tests::pin_command_unpublished_record_after_a_failed_prior_removal_l
 xtask cell::tests::refused_server_keeps_a_failed_removal_beside_it
 xtask cell::tests::smoke::container_that_returned_no_id_is_diagnosed_once_its_label_is_ours
 xtask cell::tests::smoke::p1_clean_run_passes_with_a_full_record_and_leaves_nothing
+xtask cell::tests::smoke::p1_dispatch_smoke_on_a_marked_machine_runs_to_its_end target=x86_64-unknown-linux-gnu
 xtask cell::tests::smoke::r13_builder_with_another_boot_id_is_removed_before_any_fetch
 xtask cell::tests::smoke::r13_refused_builder_that_cannot_be_removed_is_reported_beside_the_refusal
 xtask cell::tests::smoke::r14_second_run_is_refused_at_once_and_the_first_finishes
@@ -804,6 +805,7 @@ xtask hooks::tests::uninstall_removes_only_the_exact_text_of_a_version
 xtask inventory::listing::tests::parse_reads_target_and_every_listed_test
 xtask inventory::listing::tests::parse_rejects_a_list_it_cannot_trust
 xtask inventory::tests::inventory_base_holds_the_files_the_working_tree_holds
+xtask inventory::tests::inventory_base_names_the_check_that_refused_a_link
 xtask inventory::tests::inventory_check_compares_nothing_on_an_empty_run
 xtask inventory::tests::inventory_check_fails_on_a_quarantine_lifted_after_a_move_to_an_unchecked_place
 xtask inventory::tests::inventory_check_fails_on_a_quarantine_mark_replaced_by_a_venue_tag
@@ -830,13 +832,17 @@ xtask inventory::tests::inventory_check_passes_on_marked_quarantine
 xtask inventory::tests::inventory_check_passes_when_inventory_matches_the_run
 xtask inventory::tests::inventory_check_prints_an_entry_moved_to_another_venue
 xtask inventory::tests::inventory_check_reconciles_only_own_tier_and_venue
+xtask inventory::tests::inventory_default_base_refuses_a_criss_cross_merge
 xtask inventory::tests::inventory_default_base_says_what_to_do_without_a_remote_main
 xtask inventory::tests::inventory_exits_2_when_it_could_not_run_and_1_on_violations
+xtask inventory::tests::inventory_limits_each_working_file
 xtask inventory::tests::inventory_refuses_a_base_whose_directory_holds_no_list
 xtask inventory::tests::inventory_refuses_a_base_with_a_blank_line
 xtask inventory::tests::inventory_refuses_a_base_with_a_malformed_entry_among_good_ones
 xtask inventory::tests::inventory_refuses_a_base_with_a_malformed_removal_record
 xtask inventory::tests::inventory_refuses_a_base_with_overlapping_targets
+xtask inventory::tests::inventory_refuses_a_link_on_read_and_write
+xtask inventory::tests::inventory_refuses_a_linked_directory
 xtask inventory::tests::inventory_refuses_a_target_it_keeps_no_entries_for
 xtask inventory::tests::inventory_report_must_hold_a_test_and_fit_its_limit
 xtask inventory::tests::inventory_self_test_reads_a_run_built_outside_its_workspace
@@ -1161,7 +1167,7 @@ xtask prepush::tests::messages_refuse_a_log_that_is_not_of_the_listed_commits
 xtask prepush::tests::parse_reads_a_ref_name_that_is_not_utf8
 xtask prepush::tests::parse_reads_each_update_and_a_local_ref_with_spaces
 xtask prepush::tests::parse_refuses_a_malformed_update
-xtask prepush::tests::planted::installed_gitleaks_passes_a_clean_push_and_refuses_each_secret
+xtask prepush::tests::planted::installed_gitleaks_passes_a_clean_push_and_refuses_each_secret venue=hosted-setup
 xtask prepush::tests::planted::scan_gives_gitleaks_each_text_alone
 xtask prepush::tests::planted::scan_passes_a_clean_branch_and_reads_a_new_one_from_its_first_commit
 xtask prepush::tests::planted::scan_passes_a_merge_of_a_secret_that_a_parent_holds

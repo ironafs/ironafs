@@ -68,6 +68,8 @@ use items::{Entry, Site};
 pub(crate) use require::heading as atx_heading;
 use score::{CAP, FLOOR, Index, STRONG};
 pub(crate) use self_test::commit;
+#[cfg(test)]
+pub(crate) use self_test::commit_with_parents;
 use tree::report;
 pub(crate) use tree::{resolve, snapshot};
 

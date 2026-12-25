@@ -10,7 +10,7 @@ use crate::json::{self, Value};
 #[cfg(test)]
 mod tests;
 
-const COMMAND: &str = "cargo nextest list";
+pub(super) const COMMAND: &str = "cargo nextest list";
 
 /// Reads the run's one target triple and every test of every binary, ignored and
 /// filtered-out tests included, in the order listed. The list's own count

@@ -12,8 +12,7 @@ use std::process::Stdio;
 
 use super::{Base, CHECK, DIR, FEATURE_SETS, Files, REMOVED, Run, listing};
 use crate::cell::read_capped;
-use crate::repository::git_text;
-use crate::{Command, Error, junit, output_text, reuse_report};
+use crate::{Command, Error, files, junit, output_text, repository, retries, reuse_report};
 
 /// nextest's exit status when tests ran and some failed; the run still
 /// wrote its report.
@@ -32,6 +31,9 @@ const STORE: &str = "target/nextest";
 /// The largest report read, in bytes: over a hundred times what a passing
 /// run of this workspace writes, to leave room for failing tests' output.
 const REPORT_LIMIT: usize = 64 << 20;
+
+/// One MiB per inventory file, over eight times the largest crate's list.
+pub(super) const FILE_LIMIT: usize = 1 << 20;
 
 /// Which workspace nextest runs in.
 #[derive(Debug)]
@@ -60,7 +62,7 @@ impl Cargo<'_> {
             .args(["nextest", subcommand, "--workspace"])
             .args(["--profile", PROFILE]);
         for (name, _) in env::vars_os() {
-            if name.as_encoded_bytes().starts_with(b"NEXTEST") {
+            if retries::strip_prefix_ignore_case(name.as_encoded_bytes(), b"NEXTEST").is_some() {
                 command.env_remove(name);
             }
         }
@@ -86,7 +88,7 @@ pub(super) fn list(cargo: &Cargo<'_>) -> Result<Run, Error> {
             .nextest("list")
             .args(["--message-format", "json"])
             .stderr(Stdio::inherit()),
-        "cargo nextest list",
+        listing::COMMAND,
     )?;
     let (target, listed) = listing::parse(&text)?;
     Ok(Run {
@@ -147,19 +149,24 @@ fn execute(cargo: &Cargo<'_>) -> Result<(PathBuf, bool), Error> {
 /// Returns an error if the report is missing, unreadable, too long or holds
 /// no test.
 pub(super) fn read_report(path: &Path, limit: usize) -> Result<Vec<junit::Case>, Error> {
-    let unread =
-        |reason: String| Error::unverified(CHECK, &[format!("{}: {reason}", path.display())]);
-    let read = Error::path_io("read JUnit report", path);
-    let bytes = File::open(path)
-        .and_then(|file| read_capped(Some(file), limit, || ()))
-        .map_err(read)?
-        .ok_or_else(|| unread(format!("the report is longer than {limit} bytes")))?;
-    let text = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
-    let cases = junit::parse(&text).map_err(|error| unread(error.to_string()))?;
+    let text = read_text(path, limit, "read JUnit report")?;
+    let cases = junit::parse(&text).map_err(|error| unread(path, error))?;
     if cases.is_empty() {
-        return Err(unread("the report holds no test".to_owned()));
+        return Err(unread(path, "the report holds no test"));
     }
     Ok(cases)
+}
+
+fn unread(path: &Path, reason: impl std::fmt::Display) -> Error {
+    Error::unverified(CHECK, &[format!("{}: {reason}", path.display())])
+}
+
+fn read_text(path: &Path, limit: usize, operation: &'static str) -> Result<String, Error> {
+    let bytes = File::open(path)
+        .and_then(|file| read_capped(Some(file), limit, || ()))
+        .map_err(Error::path_io(operation, path))?
+        .ok_or_else(|| unread(path, format!("longer than {limit} bytes")))?;
+    String::from_utf8(bytes).map_err(|error| unread(path, error))
 }
 
 /// The stem of a path relative to the inventory's directory, if the path is
@@ -186,12 +193,30 @@ fn file(
     Ok(())
 }
 
-/// Reads the inventory files in `dir`; a missing directory holds none.
+/// Refuse a link at any step below the repository root, even when the
+/// inventory directory itself is missing.
+fn directory(root: &Path) -> Result<PathBuf, Error> {
+    let mut dir = root.to_owned();
+    for part in Path::new(DIR) {
+        dir.push(part);
+        match dir.symlink_metadata() {
+            Ok(info) if info.is_dir() => {}
+            Ok(_) => return Err(Error::rule(CHECK, format!("{DIR}: expected a directory"))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::path_io("inspect the inventory", &dir)(error)),
+        }
+    }
+    Ok(dir)
+}
+
+/// Reads the inventory files under the canonical repository `root`.
+/// A missing directory holds none.
 ///
 /// # Errors
 ///
 /// Returns an error if the directory or a file cannot be read.
-pub(super) fn read_files(dir: &Path) -> Result<Files, Error> {
+pub(super) fn read_files(root: &Path) -> Result<Files, Error> {
+    let dir = &directory(root)?;
     let mut files = Files::default();
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -204,7 +229,8 @@ pub(super) fn read_files(dir: &Path) -> Result<Files, Error> {
             .path();
         if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
             file(&mut files, name, || {
-                fs::read_to_string(&path).map_err(Error::path_io("read the inventory", &path))
+                let path = repository::working_file(CHECK, root, &format!("{DIR}/{name}"))?;
+                read_text(&path, FILE_LIMIT, "read the inventory")
             })?;
         }
     }
@@ -212,16 +238,29 @@ pub(super) fn read_files(dir: &Path) -> Result<Files, Error> {
     Ok(files)
 }
 
-/// Writes each changed crate file into `dir`.
+/// Writes each changed crate file under the canonical repository `root`.
 ///
 /// # Errors
 ///
 /// Returns an error if a file cannot be written.
-pub(super) fn write_files(dir: &Path, changed: &[(String, String)]) -> Result<(), Error> {
+pub(super) fn write_files(root: &Path, changed: &[(String, String)]) -> Result<(), Error> {
+    let dir = &directory(root)?;
     fs::create_dir_all(dir).map_err(Error::path_io("create the inventory", dir))?;
     for (name, text) in changed {
-        let path = dir.join(format!("{name}.txt"));
-        fs::write(&path, text).map_err(Error::path_io("write the inventory", &path))?;
+        let relative = format!("{DIR}/{name}.txt");
+        let relative = repository::checked(CHECK, &relative)?;
+        let path = match repository::working_file(CHECK, root, relative) {
+            Err(Error::PathIo { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                root.join(relative)
+            }
+            result => result?,
+        };
+        files::replace_staged(
+            &files::Disk,
+            &path,
+            text.as_bytes(),
+            |operation, path, error| Error::path_io(operation, path)(error),
+        )?;
     }
     Ok(())
 }
@@ -231,15 +270,14 @@ pub(super) fn write_files(dir: &Path, changed: &[(String, String)]) -> Result<()
 ///
 /// # Errors
 ///
-/// Returns that the check could not run, and what to do, if git cannot find
-/// it: in a shallow clone, or in one without that remote branch.
+/// Returns that the check could not run, and what to do, if git cannot
+/// find a single merge base.
 pub(super) fn default_base(root: &Path) -> Result<String, Error> {
-    let base = git_text(root, &["merge-base", "HEAD", "origin/main"]).map_err(|error| {
+    repository::merge_base(CHECK, root, "HEAD", "origin/main").map_err(|error| {
         Error::unverified(CHECK, &[format!(
-            "no merge base of HEAD and origin/main: {error}; fetch main, or name the revision to compare with: --base <rev>"
+            "no single merge base of HEAD and origin/main: {error}; fetch main, or name the revision to compare with: --base <rev>"
         )])
-    })?;
-    Ok(base.trim_end().to_owned())
+    })
 }
 
 /// The inventory files of revision `base`, through git, and how to show
@@ -255,6 +293,7 @@ pub(super) fn base_files(root: &Path, scratch: &Path, base: &str) -> Result<(Str
     let shown = format!("{base} ({id})");
     let prefix = format!("{DIR}/");
     let found = reuse_report::snapshot(
+        CHECK,
         root,
         scratch,
         &id,

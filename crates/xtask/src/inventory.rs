@@ -182,16 +182,16 @@ impl fmt::Display for Violation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Format { file, line, reason } => {
-                write!(formatter, "tests/inventory/{file}:{line}: {reason}")
+                write!(formatter, "{DIR}/{file}:{line}: {reason}")
             }
             Self::QuarantineWithoutIssue { file, line } => write!(
                 formatter,
-                "tests/inventory/{file}:{line}: a quarantine mark cites its issue, as \
+                "{DIR}/{file}:{line}: a quarantine mark cites its issue, as \
                  `quarantined=#<issue>` (coding standards rule 15)"
             ),
             Self::Unlisted { key, file } => write!(
                 formatter,
-                "{key}: in the run but not in tests/inventory/{file}.txt; add the line \
+                "{key}: in the run but not in {DIR}/{file}.txt; add the line \
                  `{} {} target={}`, without the tag if every target has the test",
                 key.binary, key.name, key.target
             ),
@@ -204,16 +204,16 @@ impl fmt::Display for Violation {
             Self::NoSuchTest { key } => write!(
                 formatter,
                 "{key}: listed but nextest finds no such test, ignored and filtered tests \
-                 included; remove its line and record the removal in tests/inventory/{REMOVED}"
+                 included; remove its line and record the removal in {DIR}/{REMOVED}"
             ),
             Self::UnrecordedRemoval { binary, name } => write!(
                 formatter,
                 "{binary} {name}: removed from the base revision's inventory with no line in \
-                 tests/inventory/{REMOVED} (`{binary} {name} #<pull request> <reason>`)"
+                 {DIR}/{REMOVED} (`{binary} {name} #<pull request> <reason>`)"
             ),
             Self::RemovalRecordChanged { line } => write!(
                 formatter,
-                "tests/inventory/{REMOVED}: the base revision's line `{line}` was deleted, \
+                "{DIR}/{REMOVED}: the base revision's line `{line}` was deleted, \
                  changed or moved; new lines go at the end"
             ),
             Self::DroppedQuarantine { key, issue } => write!(
@@ -317,7 +317,7 @@ fn parse_inventory(crate_name: &str, text: &str, violations: &mut Vec<Violation>
         };
         if crate_of(binary) != crate_name {
             format(format!(
-                "{binary} belongs in tests/inventory/{}.txt",
+                "{binary} belongs in {DIR}/{}.txt",
                 crate_of(binary)
             ));
             continue;
@@ -787,9 +787,9 @@ fn verdict(outcome: &Outcome) -> Result<(), Error> {
     if outcome.compared == 0 {
         return Err(Error::unverified(
             CHECK,
-            &[
-                "no inventory entry of this run's target and feature set at tier=pull-request venue=hosted was compared",
-            ],
+            &[format!(
+                "no inventory entry of this run's target and feature set at {HOSTED} was compared"
+            )],
         ));
     }
     Ok(())
@@ -861,7 +861,7 @@ fn check_against(
     output: &mut impl Write,
 ) -> Result<Outcome, Error> {
     check_target(run)?;
-    let current = source::read_files(&root.join(DIR))?;
+    let current = source::read_files(root)?;
     let (shown, base_files) = source::base_files(root, scratch, base)?;
     let outcome = reconcile(&current, &base_files, run);
     report(&shown, run, &outcome, output)?;
@@ -880,9 +880,8 @@ pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
         Mode::Update => {
             let run = source::list(&source::Cargo::Repository(root))?;
             check_target(&run)?;
-            let dir = root.join(DIR);
-            let changed = update(&source::read_files(&dir)?, &run);
-            source::write_files(&dir, &changed)?;
+            let changed = update(&source::read_files(root)?, &run);
+            source::write_files(root, &changed)?;
             for (name, _) in &changed {
                 writeln!(output, "inventory update: wrote {DIR}/{name}.txt")
                     .map_err(Error::io("report inventory update"))?;

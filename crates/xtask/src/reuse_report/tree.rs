@@ -68,7 +68,7 @@ pub(crate) struct Snapshot {
 }
 
 fn committed(root: &Path, dir: &Path, commit: &str) -> Result<Snapshot, Error> {
-    snapshot(root, dir, commit, scoped, source_or_manifest)
+    snapshot(CHECK, root, dir, commit, scoped, source_or_manifest)
 }
 
 /// Read just the requested review files. A missing path or a symlink
@@ -79,7 +79,14 @@ pub(super) fn reviews(
     head: &str,
     paths: &BTreeSet<String>,
 ) -> Result<Sources, Error> {
-    let found = snapshot(root, dir, head, |path| paths.contains(path), |_| true)?;
+    let found = snapshot(
+        CHECK,
+        root,
+        dir,
+        head,
+        |path| paths.contains(path),
+        |_| true,
+    )?;
     if let Some(path) = paths.difference(&found.paths).next() {
         return Err(refusal(format!("missing review record {path}")));
     }
@@ -89,6 +96,7 @@ pub(super) fn reviews(
 /// The paths of `commit` that `keep` names, and the text of those that
 /// `read` names too. `dir` is scratch space.
 pub(crate) fn snapshot(
+    check: &'static str,
     root: &Path,
     dir: &Path,
     commit: &str,
@@ -105,14 +113,17 @@ pub(crate) fn snapshot(
         if !keep(path) {
             continue;
         }
-        let path = checked(path)?;
+        let path = repository::checked(check, path)?;
         if !paths.insert(path.to_owned()) {
             return Err(Error::UnexpectedOutput("git ls-tree"));
         }
         if read(path) {
             let fields: Vec<_> = info.split(' ').collect();
             let ["100644" | "100755", "blob", id] = fields.as_slice() else {
-                return Err(refusal(format!("{path}: expected a regular blob")));
+                return Err(Error::rule(
+                    check,
+                    format!("{path}: expected a regular blob"),
+                ));
             };
             if !is_git_id(id) {
                 return Err(Error::UnexpectedOutput("git ls-tree"));
@@ -121,7 +132,7 @@ pub(crate) fn snapshot(
         }
     }
     let files = repository::read_blobs(root, dir, &blobs, |path| {
-        refusal(format!("{path}: cannot read committed blob"))
+        Error::rule(check, format!("{path}: cannot read committed blob"))
     })?;
     Ok(Snapshot { paths, files })
 }

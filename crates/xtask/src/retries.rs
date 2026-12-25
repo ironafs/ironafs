@@ -171,14 +171,18 @@ fn include_violations(file: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Compare the ASCII prefix of a path or an environment variable name.
+pub(crate) fn strip_prefix_ignore_case<'a>(name: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let (start, rest) = name.split_at_checked(prefix.len())?;
+    start.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
 /// Whether `path` is below `dir`, and not `dir` itself. Names are compared
 /// without regard to case, here and for the other inputs, as some file
 /// systems do.
 fn below(path: &str, dir: &str) -> bool {
-    path.split_at_checked(dir.len())
-        .is_some_and(|(start, rest)| {
-            start.eq_ignore_ascii_case(dir) && rest.starts_with('/') && rest != "/"
-        })
+    strip_prefix_ignore_case(path.as_bytes(), dir.as_bytes())
+        .is_some_and(|rest| rest.starts_with(b"/") && rest != b"/")
 }
 
 /// Whether cargo run in some directory would read `path` as configuration.

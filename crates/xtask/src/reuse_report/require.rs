@@ -9,19 +9,9 @@ mod rows;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::{Error, Inventory, Rankings, Report, STRONG, diff, git_text, refusal, tree};
+use super::{CHECK, Error, Inventory, Rankings, Report, STRONG, diff, refusal, tree};
+use crate::repository::merge_base;
 pub(crate) use record::heading;
-
-fn merge_base(root: &Path, base: &str, head: &str) -> Result<String, Error> {
-    let answer = git_text(root, &["merge-base", "--all", base, head])?;
-    let id = answer.trim_end();
-    if !crate::fuzz::is_git_id(id) {
-        return Err(refusal(format!(
-            "expected one merge base for {base} and {head}"
-        )));
-    }
-    Ok(id.to_owned())
-}
 
 /// Require both endpoints of the reviewed diff to have the same scoped
 /// trees as the pull request. That also proves the ranked rows at C are
@@ -39,7 +29,7 @@ fn current(root: &Path, base: &str, start: &str, head: &str, commit: &str) -> Re
             "stale commit {commit}: {path} differs at {head}"
         )));
     }
-    let then = merge_base(root, base, commit)?;
+    let then = merge_base(CHECK, root, base, commit)?;
     if then != start
         && let Some(path) = diff::paths(root, &then, start)?.scoped.first()
     {
@@ -114,7 +104,7 @@ pub(super) fn complete(
 pub(super) fn check(root: &Path, scratch: &Path, base: &str, head: &str) -> Result<String, Error> {
     let base = tree::resolve(root, base)?;
     let head = tree::resolve(root, head)?;
-    let start = merge_base(root, &base, &head)?;
+    let start = merge_base(CHECK, root, &base, &head)?;
     let paths = diff::paths(root, &start, &head)?;
     let inputs = tree::load(root, scratch, &start, Some(&head))?;
     let report = inputs.render(&start, &head)?;

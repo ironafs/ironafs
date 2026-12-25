@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::Path;
 
 use super::source::{self, Cargo};
-use super::{CHECK, DIR, Outcome, REMOVED, Run, Violation, check_against, verdict};
+use super::{CHECK, DIR, Outcome, REMOVED, Run, TARGETS, Violation, check_against, verdict};
 use crate::Error;
 use crate::fixture::{self, Fixture, write_file};
 use crate::reuse_report::commit;
@@ -258,6 +258,9 @@ fn check_case(
 
 /// The fixture's real run must show what the cases rest on.
 fn check_run(run: &Run) -> Vec<String> {
+    if run.target.is_empty() {
+        return vec!["the fixture's run named no target".to_owned()];
+    }
     let mut listed: Vec<_> = run.listed.iter().map(|test| test.name.as_str()).collect();
     listed.sort_unstable();
     let mut passed: Vec<_> = run
@@ -295,8 +298,11 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let root = manifest
         .parent()
         .ok_or(Error::UnexpectedOutput("the fixture's manifest path"))?;
+    let root = &root
+        .canonicalize()
+        .map_err(Error::path_io("locate planted repository", root))?;
     let target = dir.join("target");
-    let run = source::run(&Cargo::Fixture {
+    let mut run = source::run(&Cargo::Fixture {
         root,
         target: &target,
     })?;
@@ -304,6 +310,13 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     if !found.is_empty() {
         return Err(Error::self_test(CHECK, "the fixture's run", found));
     }
+    // No planted line names a target. Exercise the cases on a supported
+    // target even when the fixture ran on another host.
+    TARGETS
+        .first()
+        .copied()
+        .unwrap_or_default()
+        .clone_into(&mut run.target);
     fixture::git(root, &["init", "-q"])?;
     let scratch = dir.join("scratch");
     for case in CASES {
