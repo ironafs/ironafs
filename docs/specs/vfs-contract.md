@@ -908,14 +908,17 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
    - every change of a credential or rights generation, and every
      revocation, as C16, point 6, already says.
 
-   The front end reports each reply it has written or discarded [ADR 0004
-   C16.6: Firm: a read reply not acknowledged as written is undelivered,
-   and a fenced fetch reply is retried]. A reply reported written is
-   submitted; until then, or until the binding is torn down, the volume's
-   mark of a call without a credential stays (the callback specification,
-   5.6, point 3), so a break of the volume still advances the epoch.
+   **The daemon learns how each reply ended:** written, or not written
+   for any reason (fenced, late or cancelled, or a failed write). C16,
+   point 6, already needs two parts of this: a read reply not
+   acknowledged as written is undelivered, and a fenced fetch reply is
+   retried [ADR 0004 C16.6: Firm]. The rest is needed to end a volume's
+   mark [OWN]: until the daemon has learned it, or the binding is torn
+   down, the mark of a call without a credential stays (the callback
+   specification, 5.6, point 3), so a break of the volume still advances
+   the epoch.
 
-   This is a duty, not a mechanism: which task observes each change and
+   These are duties, not mechanisms: which task observes each change and
    pushes the advance, how the daemon knows which bindings hold data from
    a server key or a record, and how a change made with no event behind
    it (a raise, an eviction, exhaustion) reaches the push are open
@@ -1568,8 +1571,8 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   break storm stays within the stream's bounds (5.10, point 9). The
   push must follow the record (C16, point 1) and must never let a reply
   produced before the change be written after the binding applied the
-  advance. S1 also gives the form of the front end's report that a reply
-  was written or discarded (5.9, point 7); that there is one is settled.
+  advance. Also open, for S1: how the daemon learns whether each reply
+  was written (5.9, point 7), by a report for each or otherwise.
   **Recommendation:** settle it with S1 (the adapter endpoint),
   before the first out-of-process binding is built. Blocks: every
   out-of-process binding; nothing in the daemon's process.

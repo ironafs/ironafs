@@ -948,15 +948,15 @@ point 7). The service never sends a datagram itself.
      a call that needs it. The record counts such calls (section 6, point
      7), and is marked while the count is above 0. Each call, a retry
      included, raises the count when it records its tuple, and lowers it
-     once: when the call fails, when its reply is discarded or fenced,
-     when its reply is submitted, or when the binding is torn down,
-     whichever is first. For a binding in its own process the reply is
-     submitted when the front end reports it written (the contract
-     specification, #67, its 5.9, point 7), so a break that comes while
-     the reply is on its way still advances the fence epoch. A call
-     lowers only the count of the record it raised, never that of a
-     record made after an eviction. So a forged VL entry widens no break
-     after the calls that used it have ended.
+     once: when the call fails, or when the daemon knows that nothing
+     more of its reply will be written, because it was written or
+     discarded, its write failed, or the binding was torn down. How the
+     daemon knows this of a binding in its own process is the contract
+     specification's (#67, its 5.9, point 7). Until the daemon knows, the
+     mark stays, so a break still advances the fence epoch. A call lowers
+     only the count of the record it raised, never that of a record made
+     after an eviction. So a forged VL entry widens no break after the
+     calls that used it have ended.
    The mark is not a value of the tuple and no evidence of anything: it
    can only make a break wider, in its own context.
    **The local volume epoch** `[OWN, under ADR 0004 C25.3: Working]`.
@@ -1470,7 +1470,6 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | An ABORT on the client's reply undoing a break | effects are recorded before the reply and stand (row A1; ADR 0006 D1.8) |
 | A forged ABORT lowering trust through an outgoing call | only on an eligible connection, and only to bounded revalidation, never an epoch advance (5.6, point 11; ADR 0006 D1.5, D1.6) |
 | A reset or break from a NAT64 translator's unmatched address | not stopped: C34, point 6's stated residual. A break still suspends what it names, a file or a volume (row B2), unless it is over the budget and discarded (row B4); a reset from such an address moves nothing (row R2). Trust still lapses without keepalive replies (C32, point 1) |
-| A volume break that arrives after the daemon has handed a reply without a credential to a binding in its own process | not stopped if it names another file than the reply's: the mark ended at the daemon's check (5.6, point 3), so no counter rises, no fence epoch advances, and that one reply can still be written. Nothing is cached from it (C20). Open: the contract specification's Q9 (#67), which blocks every such binding |
 | A keepalive reply putting an entry back under trust after a failed call or an ABORT showed a possible loss | an entry is served under trust only if its recorded lowering count is K's current one, so it is revalidated first (5.6, points 5 and 11); no suspect epoch moves for an ABORT (ADR 0006 D1.5) |
 | A server that drops the client's callbacks without telling it | A14's residual (5.8); bounded meanwhile by the promise's cut expiry and 5.6, point 11 |
 | Crashing the daemon | no panic, checked arithmetic (sections 6 and 7); fuzz targets (10.4) |
@@ -1755,8 +1754,10 @@ with a callback state record on the family named.
     end; a later call without a credential, routed by a true entry,
     fetches B, and a break naming A does not fail it. The same after the
     earlier calls ended in each other way: failed at one server and sent
-    again to another, fenced and retried, and the binding torn down with
-    the reply not yet written. In each the count is back at 0. A call
+    again to another, fenced and retried, its write failed, and the
+    binding torn down with the reply not yet written; and, with the first
+    binding in its own process, the reply discarded by the front end and
+    its write failed there. In each the count is back at 0. A call
     whose record was evicted and made again ends: the new record's count
     is unchanged.
     With a fixture count at `u32::MAX`, a further call is not sent and
