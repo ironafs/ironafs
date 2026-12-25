@@ -524,12 +524,14 @@ fn historical(root: &Path, failures: &mut Vec<String>) -> Result<(), Error> {
 /// Checks the report through the same tree reader, comparison and renderer
 /// as the command, including refusals and the shipped ranking bounds.
 pub(super) fn run(root: &Path, target: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let dir = fixture::fresh_dir(target, CHECK)?;
     let mut failures = Vec::new();
-    let result = planted(&dir, &mut failures)
-        .and_then(|()| requirement::run(&dir.join("require"), &mut failures));
-    fixture::remove_dir(&dir)?;
-    result?;
+    fixture::with_fresh_dir(target, CHECK, |dir| {
+        planted(dir, &mut failures)?;
+        requirement::GROUPS.into_iter().try_for_each(|group| {
+            let dir = dir.join(format!("require-{group:?}"));
+            requirement::run(group, &dir, &mut failures).map(|_| ())
+        })
+    })?;
     historical(root, &mut failures)?;
     if !failures.is_empty() {
         return Err(Error::self_test(
