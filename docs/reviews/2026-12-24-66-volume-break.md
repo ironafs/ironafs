@@ -3,9 +3,9 @@
 
 # Review record: a break that names another file of a read-only volume
 
-Part of #66, class S. The change repairs [callbacks.md](../specs/callbacks.md) and amends ADR 0004, C31 (Working): row 2 of its table and its "Revisit if". It is text only; no crate implements the callback service yet.
+Part of #66, class S. The change repairs [callbacks.md](../specs/callbacks.md) and amends ADR 0004, C31 (Working): rows 1 and 2 of its table and its "Revisit if". It is text only; no crate implements the callback service yet.
 
-`claude-code:claude-opus-5-6` wrote the change and this record. **Draft:** the text as it stands here has had no review.
+`claude-code:claude-opus-5-6` wrote the change and this record. **Draft:** the text was reviewed once and failed; the fixes below have had no review.
 
 ## The gap
 
@@ -16,8 +16,9 @@ A server's promise on a read-only volume covers the whole volume (UNVERIFIED; ca
 | Round | Subject | Seat | Result |
 | --- | --- | --- | --- |
 | Before the text | the written proposal for this change | `gemini:gemini-4-neon-high`, Antigravity CLI, read-only, uncalibrated on IronAFS as a security seat | PASS over all it read; two majors and one minor against the proposal |
+| 1 | the text at `79fa96e7` | `gemini:gemini-4-neon-high`, Antigravity CLI, read-only, uncalibrated on IronAFS as a security seat | FAIL: three majors and three minors |
 
-The run also read the proposed decision named above, and its verdict is for both. The result has a terminal marker and the status COMPLETE. Quota headroom was not reported.
+The first run also read the proposed decision named above, and its verdict is for both. The result has a terminal marker and the status COMPLETE. Quota headroom was not reported.
 
 ## Findings on the proposal
 
@@ -29,25 +30,40 @@ Each was checked at the lines it cites. All three hold; one part of the third is
 | 2 | major | The proposal left open whether a break from an unmatched source widens, and did not amend C31, row 2, which says "for the named files only" | pre-existing in the proposal; consistency between parts | fixed: C31, row 2, amended; callbacks.md, 5.2, 5.4, row B2, sections 8 and 9 follow; every C17 case runs with both kinds of source |
 | 3 | minor | The proposal named the wrong source of a volume's kind; it misstated what protects a location reply under a login; C17 had no case for a cached entry with no promise and no fetch in flight | pre-existing in the proposal; contract | fixed: 5.6, point 3, takes the kind from the entry's volume ids (vl-fs-read.md, 5.1.3, point 5); section 8 cites C19, point 1, O23, rule 4, and A13; C17 has the case. **Left out:** the finding also cites `namespace.md`, which is not on `main`. The mark does not need it: an entry that gives one id both as read/write and as read-only is marked |
 
+## Findings of round 1
+
+Each was checked at the lines it cites. All six hold. They are fixed in one batch.
+
+| # | Severity | Finding | Origin, kind | Disposition |
+| --- | --- | --- | --- | --- |
+| 1 | major | A break naming vnode 0 from an unmatched source covered a whole read/write volume in 5.4, point 6, row B2 and C17, while 5.2, section 8 and volume-incarnation.md said that only read-only and backup volumes are covered. Any host could fail every read of any volume by its number | introduced by the change, which opened row B2 to 5.4, point 6; security, consistency between parts | fixed: for a read/write volume vnode 0 counts only from a known server (5.4, point 6; C31, row 2). This can lose a genuine break in a case the page treats as possible: a server behind a NAT64 translator that names a whole read/write volume so. Section 8 states that limit and its bound, and Q1 the measurement. C17 has the case for both sources |
+| 2 | major | The summary for the maintainer, not part of the change, understated the cost and left out two changes | introduced with the change; contract | fixed: rewritten; it names both changes, and that a host which knows only the volume's number can make reads repeat or fail |
+| 3 | major | Without a credential the mark lasted to the check at submission, which a binding in its own process makes outside the daemon, with no message that says when | introduced by the change; contract | fixed: for such a binding the count is lowered at the daemon's own check, before the reply is handed over (5.6, point 3). No message is added. What remains is stated in section 8 and is part of vfs-contract.md, Q9, which blocks every such binding |
+| 4 | minor | C31, row 1, did not say that a file id can name its volume; ADR 0004's status line left out the "Revisit if"; the amendment names no design issue | introduced by the change; consistency between parts, process | fixed: row 1 (Working) and its quotation, and the status line. **Open:** the design issue is owed |
+| 5 | minor | The count behind the mark had no type and no rule for overflow | introduced by the change; contract | fixed: section 6, point 7: `u32`, checked; a rise past the maximum refuses the call as busy, a fall below 0 stays 0 and is counted; C17 has both |
+| 6 | minor | N29's registry still said "in every context" for a volume break; C17 did not test a held promise across contexts; the source row D4 lacked two places | the first two introduced by the change, the third too; consistency between parts | fixed: all three |
+
 ## Choices the text makes
 
 - **The promise rule is now per context too.** The old rule widened a break in every context if any context held a promise. Each context with a credential marks its own record when it sends a call, so it does not need another's promise. What this gives up: a context that was shown a read-only volume as read/write is no longer helped by another context's promise. Section 8 states that residual.
-- **Without a credential the mark lasts to the check at submission,** not only to the reply's arrival, since a break can come between the two.
+- **Without a credential the mark lasts to the daemon's last check of the reply,** not only to the reply's arrival, since a break can come between the two. In the daemon's process that is the check at submission.
 - **A cost, stated in section 8 and Q10.** On a read-only volume a forged break needs only the volume's number, from any source within its rate, to make fetches in flight fail. Before, that held only while a promise was held.
 
 ## Decisions touched
 
-- **Amended (Working):** C31, row 2, and its "Revisit if".
+- **Amended (Working):** C31, rows 1 and 2, and its "Revisit if".
 - **Relied on, unchanged (Firm):** C16, point 2; C18, point 2; C19, point 1; C24, points 2, 3, 6 and 7; O23, rule 4.
-- **Relied on, unchanged (Working):** C20, point 1; C31, row 1 and points 1 to 4; C32, points 2 and 3; C34, point 6.
+- **Relied on, unchanged (Working):** C20, point 1; C31, points 1 to 4; C32, points 2 and 3; C34, point 6.
 
 The sweep is listed in ADR 0004's Review section.
 
 ## Still owed
 
-- The reviews of this text that class S and an amendment of an architecture ADR require.
+- The design issue with which an amendment starts (docs/adr/README.md, "Amending a working decision"). #66 is the specification's task.
+- A verification of the fixes of round 1, and the other reviews that class S and an amendment of an architecture ADR require.
 - The tests of C17. They come with the code; the cases with no promise held must first fail under the old rule.
-- Whether servers break a read-only volume this way at all: callbacks.md, Q1.
+- Whether servers break a read-only volume this way at all, and whether they name vnode 0 of a read/write volume: callbacks.md, Q1.
+- How long the mark lasts for a binding in its own process: vfs-contract.md, Q9.
 
 ## Consistency pass
 

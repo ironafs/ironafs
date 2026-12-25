@@ -1561,10 +1561,20 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   break storm stays within the stream's bounds (5.10, point 9). The
   push must follow the record (C16, point 1) and must never let a reply
   produced before the change be written after the binding applied the
-  advance. **Recommendation:** settle it with S1 (the adapter endpoint),
+  advance. Also open: a break that names another file of a read-only or
+  backup volume, received after the daemon handed a reply without a
+  credential to the binding. The volume's mark has ended by then (the
+  callback specification, 5.6, point 3), so no counter rises, no advance
+  is pushed and the reply can be written; whether the mark should last
+  until the binding answers for the reply is part of this question.
+  **Recommendation:** settle it with S1 (the adapter endpoint),
   before the first out-of-process binding is built. Blocks: every
   out-of-process binding; nothing in the daemon's process.
 
 ## 14. Review
 
 The review record is [2026-11-21-m2a-67-contract](../reviews/2026-11-21-m2a-67-contract.md).
+
+Changed on 2026-12-24: Q9 also names the break that arrives while a reply
+is on its way to an out-of-process binding. The record is
+[2026-12-24-66-volume-break](../reviews/2026-12-24-66-volume-break.md).
