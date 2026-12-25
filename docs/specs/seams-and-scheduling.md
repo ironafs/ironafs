@@ -1085,16 +1085,28 @@ encoding is the simulator's specification's.
      failed its check) is `NoReply(Security)`.
    - A reply over `reply_cap` (coding standards rule 3) is
      `NoReply(ReplyTooLarge)`: the peer ran the call.
-   - `NotSent(Unreachable)` settles a queued call when the transport
-     refuses its first packet with an error that a retry to the same
-     destination cannot clear (no route, the address family unavailable,
-     the socket closed). Which send errors are of that kind is the
-     `ironafs-net` design's list, and the model network scripts both
-     kinds. "Would block" and every other send error leave the call
-     queued (point 4); the owner tries again when the socket can take it
-     or at the endpoint's next timer, whichever is first, never in a
-     loop with no wait, so a call that can never be sent ends at its
-     deadline as `NotSent(Deadline)`.
+   - `NotSent(Unreachable)` is reserved strictly for a demonstrable
+     local refusal on a queued call's first request DATA packet before
+     any handoff: a send error that the `ironafs-net` design's
+     documentation and per-OS tests for Linux, macOS and Windows
+     (section 13, Q14; [rx.md](rx.md), section 13, Q6) prove could not
+     have handed the datagram to the transport, cannot be an
+     asynchronous ICMP or network error report, and cannot be cleared by
+     retrying the same destination. ICMP errors and socket errors that
+     may be asynchronous reports stay hints ([rx.md](rx.md), 5.9, point
+     9; ADR 0006 D2.2) and never settle `NotSent(Unreachable)`. Until a
+     platform's error class is documented and tested under Q14 and
+     [rx.md](rx.md), Q6, no `NotSent(Unreachable)` mapping is enabled
+     for it. `WouldBlock` and every uncertain, unmapped or transient
+     send error leave the packet queued (point 4); the owner retries
+     only after a wait (when the socket can take it or at the endpoint's
+     next timer, whichever is first, never in a loop with no wait) and
+     fresh arbitration (point 4), so a queued call that is never
+     accepted ends at its deadline as `NotSent(Deadline)`. Once a call's
+     first request DATA has been accepted by the transport (`handed`),
+     no later send error — including a later local refusal — may clear
+     `sent_any` or turn the call back into `NotSent` (C28, point 4). The
+     model network scripts every class above.
    - There is no retryable "busy" result. A local refusal is
      `NotSent(Admission)` (point 8). A peer's Rx BUSY is not evidence
      that the call was rejected; how an unprotected BUSY may act is the
@@ -1139,7 +1151,7 @@ encoding is the simulator's specification's.
    | State | Entered when | Settled by the owner as |
    |---|---|---|
    | queued | the submission is admitted (point 8) | `NotSent(cause)`, if the arbitration below ends it here, or on close; nothing is ever sent later |
-   | handed | the transport has **accepted** the first packet; a hand-off whose `post` sample is past the deadline is **handed late** | a complete reply, an abort, or `NoReply(cause)`; a late hand-off only `NoReply(Deadline)` |
+   | handed | the transport has **accepted** the first request DATA packet (`sent_any` set; never reverts to `queued` or `NotSent`); a hand-off whose `post` sample is past the deadline is **handed late** | a complete reply, an abort, or `NoReply(cause)`; a late hand-off only `NoReply(Deadline)` |
    | settled | the owner records an outcome and puts it in the call's slot | final; a later event changes nothing |
 
    - **The submission carries its own ends.** It holds the call's
@@ -1147,9 +1159,14 @@ encoding is the simulator's specification's.
      abandon flag (a `Cancel` the caller and the owner share) and its
      connection's fence (a `Cancel` per connection, shared by every
      submission on it), beside one shutdown fence for the run or the
-     daemon. Setting the flag is the abandon; `close` fires the
-     connection's fence inside a hold of the connection's send lock (the
-     next bullet but one) before it returns, and shutdown fires its fence
+     daemon. Setting the flag is the abandon; `close` raises the
+     connection's permit generation ([rx.md](rx.md), 5.12, point 4) and
+     fires the connection's fence inside a hold of the connection's send
+     lock (the next bullet but one) before it returns; any other
+     revocation of permission on the connection (fencing it, a
+     credential-generation change or a restriction rise under N7, point
+     2) raises the connection's permit generation inside a hold of that
+     same send lock before returning; and shutdown fires its fence
      before it posts anything. A message on the control lane (point 8)
      only wakes the owner sooner. The owner never depends on a message
      arriving to know that a call, or its connection, has ended.
@@ -1163,39 +1180,64 @@ encoding is the simulator's specification's.
      the state write and, at the queued-to-handed transition only, the
      transport hand-off of the first packet; never across a wait, a
      yield or I/O that can block.
-   - **One send lock per connection.** Each connection has a send lock,
-     a small mutex of `ironafs-sync` like the guard (not a core `Lock`).
-     Every datagram the `rx` loop hands to the transport for that
-     connection (a call's first packet, its later data packets,
-     retransmissions, acknowledgements, aborts) is handed by a
-     non-blocking send inside a hold of the connection's send lock, after
-     reading the connection's fence and the shutdown fence unfired in
-     the same hold; a datagram that finds a fence fired is dropped, never
-     sent. `close` takes the same lock, fires the fence inside that hold,
-     and releases it. The lock is held only for those reads, one clock
-     sample and one non-blocking send, never across a wait, a yield or
-     I/O that can block. The lock order is a call's guard, then its
-     connection's send lock; `close` takes only the send lock and the
-     caller's abandon only the guard, so neither can deadlock with the
-     owner [OWN].
+   - **One send lock per connection, one handoff.** Each connection has
+     one send lock, a small mutex of `ironafs-sync` like the guard (not
+     a core `Lock`). Every datagram the `rx` loop hands to the transport
+     for that connection (a call's first request DATA, its later DATA
+     packets, retransmissions, approved RESPONSEs, acknowledgements,
+     PINGs, BUSYs and aborts) uses the same handoff ([rx.md](rx.md),
+     5.12, point 4): inside one hold of the connection's send lock, the
+     driver compares the send action's permit generation with the
+     connection's current permit generation and reads the connection's
+     fence and the shutdown fence unfired, then performs the
+     non-blocking send without releasing the lock between the check and
+     the send. A datagram whose permit generation differs or that finds
+     a fence fired is discarded, never accepted. Raising the
+     connection's permit generation (on `close`, when fencing the
+     connection, or whenever the credential generation or a fence that
+     N7's predicate applies to the connection changes) takes the same
+     connection send lock, updates the permit generation (and fires the
+     connection's fence on `close`) inside that hold, and releases it
+     before returning. The lock is held only for those reads, one clock
+     sample where applicable and one non-blocking send, never across a
+     wait, a yield or I/O that can block. The lock order is a call's
+     decision guard, then its connection's send lock; raising the permit
+     generation (including `close`) takes only the connection's send
+     lock and the caller's abandon takes only the call's decision guard,
+     so neither can deadlock with the owner [OWN].
    - **The hand-off is inside the guard.** The owner hands the prepared
-     first packet to the transport with a non-blocking send inside the
-     same hold of the guard that made the arbitration (the fences' part
-     of it read inside the nested hold of the send lock that makes the
-     send), and the call
-     becomes handed only when that send returns accepted. If the send
-     would block, or fails with an error that point 2 leaves queued, the
-     call stays queued, nothing of it is on the transport, and the next
-     attempt arbitrates again from the start; an error that point 2 calls
-     unreachable settles it `NotSent(Unreachable)` in the same hold. So
-     no send happens after a deadline, cancel, abandon or fence that was
-     ordered before it. Once accepted, the operating system may put the
-     packet on the wire later: that is the send accepted before the end,
-     never a new send, and this page claims nothing about when it reaches
-     the wire (the close fence below). An abandon ordered after it finds
-     the call handed, and the caller gets `NoReply`: for a store, C28,
-     point 4's lost reply, never a deferred store sent on its own (C28,
-     point 3).
+     first request DATA packet to the transport with a non-blocking send
+     inside the same hold of the call's decision guard that made the
+     arbitration (taking the connection's send lock inside that guard
+     for the permit-generation and fence checks and the non-blocking
+     send), and the call becomes `handed` — setting `sent_any` and
+     advancing the contiguous DATA cursor `S` once ([rx.md](rx.md),
+     5.12, point 4; section 6, point 2) — only when that send returns
+     accepted. If the send returns `WouldBlock`, an uncertain or
+     unmapped send error, or an ICMP or possible asynchronous error
+     (point 2; [rx.md](rx.md), 5.9, point 9), the call stays `queued`
+     (`S` stays 1, `sent_any` stays false, later DATA stays held behind
+     the gap), nothing of it is accepted by the transport, and the
+     queued packet is retried only after a wait (socket writability or
+     the endpoint's next timer, whichever is first) and fresh
+     arbitration (re-entering the call's decision guard and a fresh hold
+     of the connection's send lock); only a demonstrable local refusal
+     before any handoff (point 2) settles it `NotSent(Unreachable)` in
+     the same hold. Once the first request DATA has been accepted
+     (`handed`, `sent_any` true), no later send error on later DATA or
+     retransmissions ever clears `sent_any` or turns the call back into
+     `NotSent` (C28, point 4): an unaccepted later first-send DATA
+     leaves `S` unchanged (holding subsequent DATA behind the gap) and
+     retries only after a wait and fresh arbitration inside a fresh hold
+     of the connection's send lock. So no send happens after a deadline,
+     cancel, abandon, permit-generation raise or fence that was ordered
+     before it. Once accepted, the operating system may put the packet
+     on the wire later: that is the send accepted before the end, never
+     a new send, and this page claims nothing about when it reaches the
+     wire (the close and permit-generation fence below). An abandon
+     ordered after it finds the call handed, and the caller gets
+     `NoReply`: for a store, C28, point 4's lost reply, never a deferred
+     store sent on its own (C28, point 3).
    - **Acceptance is bracketed against the deadline.** A non-blocking
      send's contract is only that it does not wait, and the owner's
      thread can be preempted between its clock sample and the send for
@@ -1251,29 +1293,44 @@ encoding is the simulator's specification's.
      handed or the reply recorded. A reply that arrives after the
      deadline, cancel, abandon or fence never wins, and a queued call is
      never sent after any of them.
-   - **The close fence.** No datagram of a connection is accepted by
-     the transport after `close` of that connection has returned,
-     whatever order the owner takes its messages in. It holds because
-     the hold of the send lock in which `close` fires the fence and every
-     hold that hands a datagram for that connection exclude one another:
-     a hand-off hold that ended before `close`'s hold began was accepted
-     before `close` returned; a hand-off hold that begins after it reads
-     the fence fired and sends nothing. So the connections a rising
-     restriction closes send nothing more once `close` returns ("sends
-     queued on them are fenced", N7, point 2) [ADR 0004 N7.2: Firm].
-     **What this gives N7, point 5, and what it does not.** This page
-     reads point 5's "leaves" as the transport's acceptance of a
-     datagram, the last step the client controls, and that is where the
-     simulator's point 5 check observes it (O45): no datagram of a
-     connection is accepted after the `close` that a rise applies to it
-     has returned. The fence does not control the wire: a datagram
-     accepted before `close` returned may reach the wire after it (the
-     accepted-before-the-end case of the hand-off above), and one
-     accepted between the restriction's rise and `close`'s return is
-     before the fence. The simulator's check therefore counts from the
-     return of each `close` the rise makes, not from the rise itself
-     [OWN: a reading of N7, point 5; a non-blocking send cannot recall a
-     datagram it has handed over].
+   - **The close and permit-generation fence.** No datagram of a
+     connection (first request DATA, later DATA, retransmission,
+     approved RESPONSE, acknowledgement, PING, BUSY or abort) is
+     accepted by the transport after `close` of that connection or any
+     raise of that connection's permit generation (fence, credential
+     change or restriction rise) has returned, whatever order the owner
+     takes its messages in, including on retry of a previously queued
+     packet. It holds because the hold of the connection's send lock in
+     which `close` or the permit-generation raise updates the generation
+     (and fires the fence) and every hold that checks permission and
+     hands a datagram for that connection exclude one another: a
+     hand-off hold that observed the old generation either finishes
+     **transport acceptance** before the raise or `close` returns, or if
+     unaccepted (for example `WouldBlock`) retries only after a wait and
+     fresh arbitration in a later send-lock hold that observes the new
+     generation or fired fence and discards with **no acceptance**; a
+     hand-off hold that begins after the raise observes the new
+     generation or fired fence and accepts nothing. So the connections a
+     rising restriction closes or fences, and any RESPONSE or
+     retransmission overtaken by a credential change or fence, accept no
+     old-generation datagram once the raise or `close` returns ("sends
+     queued on them are fenced", N7, point 2; ADR 0006 D1.3) [ADR 0004
+     N7.2: Firm; ADR 0006 D1.3: Firm]. **What this gives N7, point 5,
+     and what it does not.** This page reads point 5's "leaves" as the
+     transport's acceptance of a datagram, the last step the client
+     controls, and that is where the simulator's point 5 check observes
+     it (O45): no datagram of an old permit generation is accepted after
+     the `close` or permit-generation raise that a rise or credential
+     change applies to its connection has returned. The fence does not
+     control **delivery on the wire**: a datagram accepted by the
+     transport before `close` or the raise returned may reach the wire
+     after it (the accepted-before-the-end case of the hand-off above),
+     and one accepted between the restriction's rise and the raise's or
+     `close`'s return is before the fence. The simulator's check
+     therefore counts from the return of each `close` or
+     permit-generation raise, not from the rise itself [OWN: a reading
+     of N7, point 5; a non-blocking send cannot recall a datagram it has
+     handed over].
    - **The caller's side.** The caller's wait ending (deadline passed,
      cancel fired, clock failed) decides nothing by itself. The caller
      sets the abandon flag inside the guard, posts the wake on the
@@ -1305,9 +1362,11 @@ encoding is the simulator's specification's.
 5. **What a call may block on.** `call` and `accept` block only on their
    own `OneShot`, through `Clock::wait`. The hand-off to the `rx` loop is
    a `Queue::push`, which never blocks. `open` and `respond` never
-   block. `close` waits at most for one hold of its connection's send
-   lock already in progress (point 4: a fence read, one clock sample and
-   one non-blocking send), never for I/O that can block or for a wait.
+   block. `close` and any other permit-generation raise on a connection
+   wait at most for one hold of that connection's send lock already in
+   progress (point 4: a permit-generation and fence read, one clock
+   sample where applicable and one non-blocking send), never for I/O
+   that can block or for a wait.
    No `Rpc` method takes a core `Lock` (C30, point 2).
 
 6. **Bulk data.** A call carries its whole request and reply in memory,
@@ -2411,7 +2470,7 @@ listed with its crate.
 | C39, point 4 | 5.3, point 6; 5.6, point 9 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails` |
 | C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |
 | C46, point 4 | 5.4, point 4; 5.5, point 1; 7, point 3 | `ironafs-client`: `rpc::verdict_wait_failure_is_no_reply`; the `Disk` conformance body's `part_inside_is_exact`, `part_past_end` and `whole_over_max` |
-| N7, point 2; point 5 read as the transport's acceptance (5.4, point 4, the close fence) | 5.4, points 4 and 5 | `ironafs-client`: `rpc::close_fences_queued_sends` (both orders of `close` and the owner's arbitration; `close` against a hold of the send lock; no datagram of the connection accepted by the transport after `close` returns) |
+| N7, point 2; point 5 read as the transport's acceptance (5.4, point 4, the close and permit-generation fence) | 5.4, points 4 and 5 | `ironafs-client`: `rpc::close_fences_queued_sends` (both orders of `close` or a permit-generation raise and the owner's arbitration; `close` and permit-generation raises against a hold of the connection's send lock for first request DATA, approved RESPONSEs and retransmissions, including retry after `WouldBlock`; no old-generation datagram accepted by the transport after `close` or the raise returns, distinct from delivery on the wire) |
 | Coding standards rule 7 | 5.2, point 5; 5.6, point 9 | `xtask`: the disallowed-methods self-test; `ironafs-sim`: `planted_host_read_breaks_replay` |
 
 ## 10. Tests
@@ -2490,26 +2549,74 @@ Mutations listed with a case are each run and must be caught.
      abandon flag in adjacent steps, both orders: whichever comes first in
      decided order wins;
    - `close` and shutdown with calls queued and handed;
-   - **`close` against a hand-off** (`rpc::close_fences_queued_sends`):
-     a queued call, and `close` of its connection returning before the
-     owner processes either the submission or the close message, in both
-     orders of the two messages: the call settles `NotSent(Closed)`, and
-     the network model sees no packet of it, ever. Through the
-     production hook, `close` called while the owner holds the
-     connection's send lock between its fence read and the send: `close`
-     returns only after that hold ends, the call is handed and settles
-     `NoReply(Closed)`, and the transport's log shows the acceptance
-     before `close`'s return; a retransmission or acknowledgement of a
-     handed call due after `close` returns is dropped, and the transport's
-     log shows no datagram of the connection after the return.
-     Mutations: the fence set only by the control-lane message; the
-     fence left out of the arbitration; `close` firing the fence outside
-     the send lock; a later datagram sent without the fence read;
-   - a send error of each kind: "would block" and a transient error leave
-     the call queued, and it is sent at the next attempt or ends
-     `NotSent(Deadline)`; an unreachable error settles
-     `NotSent(Unreachable)` at once; no attempt is made without a wait
-     between;
+   - **`close` and permit-generation raises against a hand-off**
+     (`rpc::close_fences_queued_sends`), specified for `ironafs-rx`
+     (issue #90) and the `ironafs-net` production driver: a queued call,
+     and `close` (or a fence or credential-change permit-generation
+     raise) on its connection returning before the owner processes
+     either the submission or the control message, in both orders of the
+     two messages: the call settles `NotSent(Closed)` (or is discarded
+     unaccepted on a non-close fence), and the network model sees no
+     packet of it, ever. Through the production test hook, stop the
+     driver inside the connection's send lock between the
+     permit-generation/fence check and transport acceptance while the
+     user invokes `close` — and separately a fence or credential-change
+     permit-generation raise — for each of: (a) a queued call's first
+     request DATA (confirming the lock order: call decision guard held
+     before connection send lock, with no deadlock against a concurrent
+     caller abandon), (b) an approved RESPONSE, and (c) a
+     retransmission:
+     - `close` or the permit-generation raise returns only after that
+       in-progress send-lock hold ends;
+     - when the in-progress non-blocking send returns accepted, the
+       transport's log shows old-generation **transport acceptance**
+       before `close` or the raise returns (for a first request DATA,
+       the call becomes `handed` with `sent_any` true and settles
+       `NoReply(Closed)` on `close`, never `NotSent`);
+     - when the in-progress non-blocking send returns `WouldBlock` (or
+       an uncertain error), nothing is accepted, `close` or the raise
+       completes, and when the queued packet is later retried after a
+       wait and fresh arbitration, the fresh send-lock hold sees the
+       new generation or fired fence and discards it with **no
+       acceptance** (for a queued call on `close`, settling
+       `NotSent(Closed)`);
+     - a retransmission, later DATA, approved RESPONSE or
+       acknowledgement due after `close` or the permit-generation raise
+       returns is discarded, and the transport's log shows no
+       old-generation datagram accepted after the return, including on
+       retry.
+     The test explicitly distinguishes **transport acceptance** (the
+     non-blocking send returning accepted, bounded by the send lock)
+     from **delivery on the wire** (the operating system may put an
+     already-accepted datagram on the wire after `close` or the raise
+     returns).
+     Mutations: the fence or permit generation set only by the
+     control-lane message; the fence or permit generation left out of
+     the arbitration or checked via an atomic load outside the send
+     lock; `close` or a permit-generation raise running outside the
+     connection's send lock; taking the connection send lock before the
+     call decision guard; a later datagram, RESPONSE or retry sent
+     without re-checking the permit generation and fences inside a fresh
+     hold of the send lock;
+   - a send error of each kind: `WouldBlock`, an uncertain or unmapped
+     send error, and an ICMP or possible asynchronous error leave the
+     packet queued (with any ICMP or possible asynchronous report
+     counted only as an `IcmpHint`, [rx.md](rx.md), 5.9, point 9, never
+     settling `NotSent(Unreachable)`), and it is retried only after a
+     wait and fresh arbitration (never in a loop with no wait), so an
+     unaccepted queued call ends `NotSent(Deadline)` (or `NotSent` for
+     an intervening cancel, abandon or close); only a demonstrable local
+     refusal before any handoff (point 2; Q14; [rx.md](rx.md), Q6) on a
+     queued call's first request DATA settles `NotSent(Unreachable)` at
+     once; a later send error of any kind (including `WouldBlock`, an
+     ICMP/possible asynchronous report, an uncertain error or a local
+     refusal) after first request DATA acceptance never clears
+     `sent_any` and never turns the call back into `NotSent` (it stays
+     `handed` and settles only by reply, `Aborted` or `NoReply`).
+     Mutations: mapping an uncertain or possible asynchronous error to
+     `NotSent(Unreachable)`; retrying a queued packet without a wait or
+     without fresh arbitration; turning a `handed` call back into
+     `NotSent` on a later send error;
    - a clock failure during the wait, queued and handed;
    - a security failure before and after sending; a reply over its cap:
      `NoReply(ReplyTooLarge)`, and a fetch that meets it fails at once,
@@ -2875,6 +2982,7 @@ This page's own triggers:
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
 | S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
+| S8 | DECISION | [rx.md](rx.md) and [ADR 0006](../adr/0006-rx-unprotected-packets.md) (decision 1, point 3; decision 2, point 2): permit generation, contiguous DATA cursor `S`, RESPONSE fencing and ICMP/asynchronous socket-error hints | 5.4, 9, 10.5, 13 |
 
 No outside document is cited for a fact this page relies on. Platform
 behaviour named here (per-handle writeback error reporting, directory
@@ -2993,11 +3101,20 @@ real platforms.
   load. If the readiness wait wins, its design covers a wake send that
   fails, "would block" after a ready report, bounded draining so receive
   traffic cannot starve submissions, interrupted waits with the deadline
-  recomputed, and the Windows poll flags and errors. The same design
-  lists the send errors that settle `NotSent(Unreachable)` (5.4, point
-  2). Its assumptions about UDP sockets wait for [rx.md](rx.md), section
-  13, Q6. Blocks: the production `rx` loop. Tracked in issue #71 until
-  `ironafs-net`'s issue is filed.
+  recomputed, and the Windows poll flags and errors. The same
+  `ironafs-net` design and implementation must document, from registered
+  primary documentation for **Linux, macOS and Windows**, the UDP send
+  and receive error classes (`WouldBlock` / transient backpressure; ICMP
+  and errors that may be reported asynchronously, which must remain
+  hints under [rx.md](rx.md), 5.9, point 9 and ADR 0006 D2.2;
+  demonstrable local refusals before any handoff; and uncertain errors,
+  which must stay queued), and test **each class** on each target
+  operating system before enabling any `NotSent(Unreachable)` mapping
+  for it (5.4, point 2). Any undocumented, untested or uncertain error
+  stays queued, and no error after first request DATA acceptance ever
+  maps to `NotSent`. Its assumptions about UDP sockets wait for
+  [rx.md](rx.md), section 13, Q6. Blocks: the production `rx` loop.
+  Tracked in issue #71 until `ironafs-net`'s issue is filed.
 - **Q15. Golden trace fixtures.** Exact trace bytes per seed (5.6, point
   11), capped at 256 KiB per seed. If the first run shows a seed over the
   cap, that seed falls back to a 64-bit FNV-1a hash of the whole trace
