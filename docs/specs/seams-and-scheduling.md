@@ -1773,8 +1773,7 @@ encoding is the simulator's specification's.
 ### 5.6 The scheduling model under the simulator
 
 1. **Tasks.** Each executor and store-pool worker, up to its configured
-   count, each other loop of C39, point 1, each in-process binding's
-   writer (vfs-contract.md, 5.8, point 5) and each model front-end
+   count, each other loop in 5.7, point 3 and each model front-end
    request source is a task: one standard-library thread spawned by
    `ironafs-sim` with a stated stack size. An operation runs on the
    worker task that took it from the executor. Model servers, the
@@ -1782,7 +1781,7 @@ encoding is the simulator's specification's.
    events.
 
 2. **Bounded live stacks.** The scenario caps live tasks per
-   incarnation; one more is a simulator error. C39, point 1's fixed set
+   incarnation; one more is a simulator error. The fixed set in 5.7, point 3
    plus the model front end fits, so executor exhaustion (C39, point 2)
    is reachable.
 
@@ -1795,7 +1794,7 @@ encoding is the simulator's specification's.
    | a wait on a deadline or a timer | every other `Clock::wait`, `Queue::pop` included |
    | a `Disk` call | every `Disk` method |
    | a hand-off to the bounded executor | a reader's `push` onto the executor's queue: the push never blocks, and the yield follows it |
-   | a device write | the writer yields inside the call (for a read, after 5.8, point 2) |
+   | a device write | the writer yields inside the call (vfs-contract.md, 5.9, point 2) |
 
    Other `Queue::push` calls do not yield. Clock reads and `Rng` draws do
    not yield.
@@ -1870,11 +1869,9 @@ encoding is the simulator's specification's.
    overdue entries, and a decision that runs only such timers advances no
    virtual time. Several due at the same instant run one per decision, in
    enabled-list order, all at that instant; their number is bounded by
-   the number of open requests. At a tie, enforce delivery limits
-   after request claims (vfs-contract.md, 5.8, point 5). Log these
-   decisions without counting them. The writer can claim read success
-   only before the deadline. With point 7's split advance, virtual
-   time never passes an open contract request's deadline
+   the number of open requests. Log these decisions without counting
+   them. With point 7's split advance, virtual time never passes
+   an open contract request's deadline
    with that request open, unless a test switch disables the rule (10.5,
    point 7) or a suspend jumps the boot clock past it (point 7).
 
@@ -1912,8 +1909,8 @@ encoding is the simulator's specification's.
    by the scenario's step cost, so time moves while work stays runnable,
    and a loop that yields reaches its deadlines. A step's effects happen
    at the instant it starts; its cost is charged after it. **The advance
-   is split at each open deadline:** if a request or delivery
-   deadline lies after the step's start and at or before the end of its
+   is split at each open request deadline:** if that deadline
+   lies after the step's start and at or before the end of its
    cost, the clocks advance only to that deadline; the deadline timers due
    there run at that instant by point 6's mandatory rule; then the rest of
    the cost is charged the same way. So no step carries virtual time past
@@ -2140,14 +2137,15 @@ encoding is the simulator's specification's.
 3. `ironafsd` spawns every thread of C39, point 1, and runs on each a loop
    the core exposes. The core spawns none (O45, point 5).
 
-   | Thread (C39, point 1) | Runs | Blocks only on |
+   | Thread | Runs | Blocks only on |
    |---|---|---|
    | `rx` | `ironafs-net`'s loop over the endpoint | its sockets, with a timeout and the wake path of 5.4, point 9; never a core lock (C30, point 2) |
    | callbacks | the callback service loop | `Rpc::accept` |
    | housekeeping | the housekeeping loop | `Clock::wait` to the next expiry |
    | store pool, executor | the worker loops | `Queue::pop`, `Rpc`, `Disk`, the wait in 5.8 |
-   | notifiers | the notifier loop | `Queue::pop`, the binding |
-   | one writer per in-process binding | read submission and all reply writes (5.8, point 2) | `Queue::pop`, its device |
+   | notifiers | the notifier loop | `Queue::pop`, the drain, the binding |
+   | one writer per in-process binding | vfs-contract.md, 5.8, point 5 | `Clock::wait`, its device |
+   | `ironafsd` main thread (control) | teardown, logout and revocation | `Clock::wait` (vfs-contract.md, 5.8, point 9) |
    | layer readers | the layer | its device; `Queue::push` never blocks (C39, point 2) |
 
    Under the simulator: the same, with the simulated `rx` task and model
@@ -2155,10 +2153,8 @@ encoding is the simulator's specification's.
    its spawner joins it. Shutdown never waits past the binding's end
    for a stuck writer (vfs-contract.md, 5.8, point 9).
 
-4. **Completion does not wait on a worker.** Housekeeping claims due
-   requests even with a stuck worker or writer. Follow vfs-contract.md,
-   5.8 for claims, delivery deadlines and teardown. The simulator
-   schedules device returns independently.
+4. **Completion.** Housekeeping follows vfs-contract.md, 5.8,
+   points 4 to 6. The simulator schedules device returns independently.
 
 ### 5.8 A worked operation
 
@@ -2218,11 +2214,8 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    error claim. `settle` resolves expiry or cancellation against the
    same entry (vfs-contract.md, 5.8, points 4 and 7).
 
-2. **Submission.** The worker queues bytes with their ticket. The
-   writer runs vfs-contract.md, 5.9, point 2 through device call
-   entry in one step. Out of process the front end checks the last
-   applied advance immediately before writing (C16, point 6).
-   See vfs-contract.md, Q9 and Q10.
+2. **Submission.** Follow vfs-contract.md, 5.9, point 2 in process
+   and point 7 out of process (Q9 and Q10 there).
 
 3. **Attempts.** Install and submission share the budget and
    deadline of vfs-contract.md, 5.9, point 6.
@@ -2644,8 +2637,8 @@ Mutations listed with a case are each run and must be caught.
      with S above the threshold counts one episode and marks every
      callback suspect. Mutations: expiry gated on detection; detection
      without the threshold;
-   - a successful result ready before the suspend, held by a hook at the
-     writer's dequeue, released after R: the timer claims the request
+   - a successful result ready before the suspend, held by a hook
+     before dequeue, released after R: the timer claims the request
      at R first. The writer sends only the error. Mutations: the
      claim accepts a result ready before D; the writer runs
      between the jump and the timer. Fail if the hook is missed;
@@ -2710,6 +2703,8 @@ Mutations listed with a case are each run and must be caught.
    submission takes no object or server lock. Stall the device call.
    A break answers at once. No page may predate its node's last
    acknowledged purge. Exercise vfs-contract.md, 10.5, points 14 to 18.
+   Test closing inside the submission step separately at the device
+   guard. The scheduler cannot switch tasks there.
 
    Let submission see a jump first. Fail its sample. Put a suspend on
    either side of the step. Check the resume generation before any
