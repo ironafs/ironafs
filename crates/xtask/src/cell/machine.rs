@@ -14,9 +14,8 @@ use std::path::Path;
 
 use super::definition::{hex_bytes, is_word};
 use super::runtime::{Run, Step, check_engine, checked_output, read_capped};
-use super::state::RunDir;
+use super::state::{self, RunDir};
 use super::{Failure, finish};
-use crate::files;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -244,10 +243,6 @@ pub(crate) struct Guard {
     /// The host's boot id as it was checked, for [`check_builder`].
     pub(crate) boot: BootId,
     /// The engine's version, from check 6.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "TODO(#269): `cell smoke` records it")
-    )]
     pub(crate) version: String,
     /// The private run directory; the command removes it.
     pub(crate) dir: RunDir,
@@ -384,10 +379,7 @@ pub(crate) fn enter<R: Run>(
             };
             Ok((guard, engine))
         }
-        Err(failure) => {
-            let error = Failure::io("remove the run directory", &dir.root);
-            finish(Err(failure), files::remove_dir(&dir.root, error))
-        }
+        Err(failure) => finish(Err(failure), state::remove_dir(&dir.root)),
     }
 }
 

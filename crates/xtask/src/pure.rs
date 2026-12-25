@@ -47,6 +47,7 @@ use std::process::Stdio;
 use std::sync::LazyLock;
 
 use crate::deps::{self, Kind};
+use crate::files::read_if_exists;
 use crate::json;
 use crate::metadata::{self, Member, Package, Workspace};
 use crate::rust_source::{self, Token, TokenKind, ident, punct};
@@ -1197,17 +1198,8 @@ pub(crate) fn judge(
     } = compiled;
     let mut triples = BTreeSet::new();
     for found in reported {
-        let text = match fs::read_to_string(&found.dep_info) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => {
-                return Err(Error::PathIo {
-                    operation: "read dependency-info file",
-                    path: found.dep_info,
-                    source: error,
-                });
-            }
-        };
+        let unread = Error::path_io("read dependency-info file", &found.dep_info);
+        let text = read_if_exists(&found.dep_info, unread)?;
         if let Some(gap) = matrix::read_gap(&found, text.as_deref(), &workspace.root) {
             violations.push(Violation::Matrix(gap));
         }

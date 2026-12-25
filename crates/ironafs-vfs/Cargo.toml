@@ -1,17 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# A pure crate with no production dependencies (ADR 0004, C4, point 1): no
-# features, no build script. Test helpers arrive only as a dev-dependency.
+# A pure crate (ADR 0004, C4, point 1): no features, no build script. Its
+# one production dependency is the pure crate that holds the time types.
+# Test helpers arrive only as a dev-dependency.
 [package]
 name = "ironafs-vfs"
-description = "IronAFS's contract names and errors between the core and the layers"
+description = "The values of IronAFS's contract between the core and the layers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+
+[dependencies]
+ironafs-time.workspace = true
 
 [lints]
 workspace = true
