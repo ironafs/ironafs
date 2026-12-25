@@ -39,7 +39,7 @@ pub use identity::{
     AccountId, CellIndex, ContextKey, FileId, PathKind, Uniquifier, Vnode, VolumeId,
 };
 pub use node::{
-    DYNAMIC_ROOT, HOLD_BYTES, Limits, MAX_MOUNT_DEPTH, MAX_NODE_BYTES, MAX_PATH_DEPTH,
+    DYNAMIC_ROOT, HOLD_BYTES, Limits, MAX_MOUNT_DEPTH, MAX_NODE_BYTES, MAX_PATH_DEPTH, MAX_WORK,
     MIN_ACCOUNT_BYTES, MIN_NODE_BYTES, NodeError, NodeKey, NodeTable, ObjectKind,
     PRESENTATION_BYTES, Payer, RECORD_BYTES,
 };

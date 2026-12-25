@@ -27,7 +27,9 @@ use ironafs_vfs::{BindingId, NodeId};
 
 use crate::{CellIndex, FileId, VolumeId};
 
-use super::{HOLD_BYTES, NodeError, NodeTable, PRESENTATION_BYTES, Payer, volume_range, within};
+use super::{
+    DYNAMIC_ROOT, HOLD_BYTES, NodeError, NodeTable, PRESENTATION_BYTES, Payer, volume_range, within,
+};
 
 /// What one binding holds on one node: never all zero in the table.
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +64,13 @@ impl Hold {
             Count::Pins => &mut self.pins,
             Count::Handles => &mut self.handles,
         }
+    }
+
+    /// What the pins of this hold, which is on `node`, count towards the
+    /// limits: one, however many there are, and nothing on the dynamic root,
+    /// which stays without them.
+    fn counted_pins(&self, node: NodeId) -> u64 {
+        u64::from(self.pins > 0 && node != DYNAMIC_ROOT)
     }
 
     /// Every count at its maximum.
@@ -124,24 +133,30 @@ impl NodeTable {
     }
 
     /// Pins `node`, which `binding` holds. A pin makes no record and takes no
-    /// bytes; it counts among the pins of who is charged for the hold.
+    /// bytes. The binding's first pin on the node counts for who is charged
+    /// for the hold; further ones, and any on the dynamic root, count for
+    /// nobody.
     ///
     /// # Errors
     ///
-    /// [`NodeError::NotHeld`]; [`NodeError::Busy`] at the account's limit on
-    /// pins or the table's, or at the count's maximum.
+    /// [`NodeError::NotHeld`]; [`NodeError::Busy`] for a pin that counts, at
+    /// the account's limit or the table's, or for any at the count's maximum.
     pub fn pin(&mut self, binding: BindingId, node: NodeId) -> Result<(), NodeError> {
         let hold = self
             .holds
             .get_mut(&(node, binding))
             .ok_or(NodeError::NotHeld)?;
-        if !within(self.pins.all, 1, self.limits.pins)
-            || !(self.pins).account_has_room(hold.payer, 1, self.limits.account_pins)
-        {
-            return Err(NodeError::Busy);
+        let mut pinned = *hold;
+        pinned.pins = hold.pins.checked_add(1).ok_or(NodeError::Busy)?;
+        if pinned.counted_pins(node) > hold.counted_pins(node) {
+            if !within(self.pins.all, 1, self.limits.pins)
+                || !(self.pins).account_has_room(hold.payer, 1, self.limits.account_pins)
+            {
+                return Err(NodeError::Busy);
+            }
+            self.pins.add(hold.payer, 1);
         }
-        hold.pins = hold.pins.checked_add(1).ok_or(NodeError::Busy)?;
-        self.pins.add(hold.payer, 1);
+        *hold = pinned;
         Ok(())
     }
 
@@ -307,12 +322,12 @@ impl NodeTable {
         let Some(hold) = self.holds.get_mut(&(node, binding)) else {
             return false;
         };
+        let counted = hold.counted_pins(node);
         let value = hold.count(count);
         let before = *value;
         *value = before.saturating_sub(by);
-        if matches!(count, Count::Pins) {
-            self.pins.take(hold.payer, before.min(by));
-        }
+        let ended = counted.saturating_sub(hold.counted_pins(node));
+        self.pins.take(hold.payer, ended);
         if hold.is_empty() {
             self.let_go(binding, node);
         }
@@ -325,7 +340,7 @@ impl NodeTable {
             return;
         };
         self.held.remove(&(binding, node));
-        self.pins.take(hold.payer, hold.pins);
+        self.pins.take(hold.payer, hold.counted_pins(node));
         self.discharge(hold.payer, HOLD_BYTES);
         let shown: Vec<(FileId, Payer)> = self
             .presentations

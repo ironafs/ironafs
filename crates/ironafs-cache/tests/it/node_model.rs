@@ -814,11 +814,20 @@ fn apply(
         Op::Pin(target) => {
             let (binding, id) = (BindingId(target.binding), model.pick(target.pick).id);
             let limits = (model.limits.pins, model.limits.account_pins);
-            let pins: Vec<(Payer, u64)> =
-                (model.held.values().map(|held| (held.payer, held.pins))).collect();
+            // Each pinned node counts once for a binding, the dynamic root never.
+            let pins: Vec<(Payer, u64)> = model
+                .held
+                .iter()
+                .filter(|((_, id), held)| *id != DYNAMIC_ROOT && held.pins > 0)
+                .map(|(_, held)| (held.payer, 1))
+                .collect();
             let expected = match model.held.get_mut(&(binding, id)) {
                 None => Err(NodeError::NotHeld),
-                Some(held) if Model::one_more(pins.into_iter(), held.payer, limits) => {
+                Some(held)
+                    if id == DYNAMIC_ROOT
+                        || held.pins > 0
+                        || Model::one_more(pins.into_iter(), held.payer, limits) =>
+                {
                     held.pins += 1;
                     Ok(())
                 }

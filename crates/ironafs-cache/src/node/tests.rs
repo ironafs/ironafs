@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use ironafs_vfs::{BindingId, Name, NodeId};
 
 use super::{
-    DYNAMIC_ROOT, HOLD_BYTES, Limits, MAX_MOUNT_DEPTH, MAX_NODE_BYTES, MAX_PATH_DEPTH,
+    DYNAMIC_ROOT, HOLD_BYTES, Limits, MAX_MOUNT_DEPTH, MAX_NODE_BYTES, MAX_PATH_DEPTH, MAX_WORK,
     MIN_ACCOUNT_BYTES, MIN_NODE_BYTES, NodeError, NodeKey, NodeTable, ObjectKind,
     PRESENTATION_BYTES, Payer, RECORD_BYTES,
 };
@@ -42,8 +42,8 @@ fn table_of(bytes: u64, account_bytes: u64) -> NodeTable {
         account_bytes,
         pins: 8,
         account_pins: 6,
-        work: 1 << 20,
-        account_work: 1 << 20,
+        work: MAX_WORK,
+        account_work: MAX_WORK,
     })
     .unwrap()
 }
@@ -155,7 +155,12 @@ fn new_refuses_limits_out_of_range() {
         account_work: 1,
     };
     assert!(NodeTable::new(least).is_ok());
-    let changes: [fn(&mut Limits); 7] = [
+    let most_work = Limits {
+        work: MAX_WORK,
+        ..least
+    };
+    assert!(NodeTable::new(most_work).is_ok());
+    let changes: [fn(&mut Limits); 8] = [
         |limits| limits.bytes = MIN_NODE_BYTES - 1,
         |limits| limits.bytes = MAX_NODE_BYTES + 1,
         |limits| limits.account_bytes = MIN_ACCOUNT_BYTES - 1,
@@ -163,6 +168,7 @@ fn new_refuses_limits_out_of_range() {
         |limits| limits.account_pins = 1,
         |limits| limits.account_work = 0,
         |limits| limits.account_work = 2,
+        |limits| limits.work = MAX_WORK + 1,
     ];
     for change in changes {
         let mut limits = least;
@@ -550,6 +556,32 @@ fn a_path_of_255_components_is_made_and_of_256_refused() {
 }
 
 #[test]
+fn the_deepest_leaf_keeps_its_whole_path_and_then_gives_it_up() {
+    let mut table = table_of(MAX_NODE_BYTES, 300 * MIN_ACCOUNT_BYTES);
+    let (entry, mut at, _) = cell(&mut table);
+    // The leaf, component 255, is Bob's; every node above it is Alice's.
+    for component in 3..=u32::from(MAX_PATH_DEPTH) {
+        let object = file(ROOT_CELL, 100 + component);
+        let key = below(at, "d", object, ObjectKind::Directory);
+        let last = component == u32::from(MAX_PATH_DEPTH);
+        let payer = if last { BOB } else { ALICE };
+        at = table.find_or_make(key, payer, 0).unwrap();
+    }
+    assert!(table.branches.contains(&(ALICE, entry)));
+    table.reference(LAYER, at, BOB).unwrap();
+    assert!(table.branches.is_empty(), "a held leaf keeps all above it");
+    assert!(table.forget(LAYER, at, 1));
+    assert!(table.branches.contains(&(ALICE, entry)));
+    // Alice has no unheld leaf left once the mount point is gone, so her room
+    // is found from the top of the path down to Bob's leaf.
+    let budget = table.limits.account_bytes;
+    table
+        .find_or_make(entry_key("n"), ALICE, budget - SMALL)
+        .unwrap();
+    assert_eq!(table.len(), 2, "the dynamic root and the new node");
+}
+
+#[test]
 fn volume_nodes_are_those_of_one_volume_of_one_cell() {
     let mut table = table();
     let (_, directory, mount) = cell(&mut table);
@@ -740,12 +772,15 @@ fn in_a_full_table_the_payers_own_records_go_first() {
 #[test]
 fn in_a_full_table_then_whoever_is_charged_most_gives() {
     let carol = Payer::Account(AccountId(3));
-    let mut table = full_after(3);
-    let alices = table.find_or_make(entry_key("a"), ALICE, 0).unwrap();
-    let bobs = ["b", "c"].map(|text| table.find_or_make(entry_key(text), BOB, 0).unwrap());
-    table.find_or_make(entry_key("d"), carol, 0).unwrap();
-    assert!(table.key(alices).is_some());
-    assert_eq!(bobs.map(|node| table.key(node).is_some()), [false, true]);
+    // Whichever of the two has the lesser id.
+    for (least, most) in [(ALICE, BOB), (BOB, ALICE)] {
+        let mut table = full_after(3);
+        let one = table.find_or_make(entry_key("a"), least, 0).unwrap();
+        let two = ["b", "c"].map(|text| table.find_or_make(entry_key(text), most, 0).unwrap());
+        table.find_or_make(entry_key("d"), carol, 0).unwrap();
+        assert!(table.key(one).is_some(), "{most:?} is charged most");
+        assert_eq!(two.map(|node| table.key(node).is_some()), [false, true]);
+    }
 }
 
 #[test]
@@ -947,7 +982,7 @@ fn a_release_of_what_is_not_held_changes_nothing() {
 }
 
 #[test]
-fn a_pin_needs_a_held_node_and_is_charged_to_nobody() {
+fn a_pin_needs_a_held_node_and_takes_no_bytes() {
     let mut table = table();
     let node = entry(&mut table);
     assert_eq!(table.pin(LAYER, node), Err(NodeError::NotHeld));
@@ -957,51 +992,130 @@ fn a_pin_needs_a_held_node_and_is_charged_to_nobody() {
     assert_eq!(table.bytes(), bytes);
 }
 
+/// `count` entry nodes, each held by `binding` for `payer`.
+fn held_entries(
+    table: &mut NodeTable,
+    binding: BindingId,
+    payer: Payer,
+    count: usize,
+) -> Vec<NodeId> {
+    (0..count)
+        .map(|index| table.publish(binding, entry_key(&format!("{index}")), payer))
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
 #[test]
-fn pins_in_all_are_bounded_and_given_back() {
+fn a_node_counts_once_however_often_a_binding_pins_it() {
+    let mut table = table();
+    let nodes = held_entries(&mut table, LAYER, ALICE, 7);
+    // Far more pins than either limit, on one node.
+    for _ in 0..20 {
+        table.pin(LAYER, nodes[0]).unwrap();
+    }
+    assert_eq!((table.pins.all, table.pins.of(ALICE)), (1, 1));
+    for &node in &nodes[1..6] {
+        table.pin(LAYER, node).unwrap();
+    }
+    assert_eq!(table.pin(LAYER, nodes[6]), Err(NodeError::Busy));
+    table.pin(LAYER, nodes[0]).unwrap();
+    // The last unpin alone gives the place back, and one more is refused.
+    for _ in 0..20 {
+        assert!(table.unpin(LAYER, nodes[0]));
+    }
+    assert_eq!(table.pin(LAYER, nodes[6]), Err(NodeError::Busy));
+    assert!(table.unpin(LAYER, nodes[0]));
+    assert!(!table.unpin(LAYER, nodes[0]));
+    assert_eq!(table.pins.of(ALICE), 5);
+    table.pin(LAYER, nodes[6]).unwrap();
+}
+
+#[test]
+fn a_pin_counts_for_the_payer_of_the_hold_until_the_hold_ends() {
     let mut table = table();
     let node = entry(&mut table);
     table.reference(LAYER, node, ALICE).unwrap();
-    table.reference(OTHER_LAYER, node, Payer::Pool).unwrap();
-    for _ in 0..6 {
+    table.reference(LAYER, node, BOB).unwrap();
+    // One reference goes; the other keeps the hold, and Alice pays for it.
+    assert!(table.forget(LAYER, node, 1));
+    table.pin(LAYER, node).unwrap();
+    table.pin(LAYER, node).unwrap();
+    assert_eq!((table.pins.of(ALICE), table.pins.of(BOB)), (1, 0));
+    assert_eq!(table.charged(ALICE), SMALL + HOLD_BYTES);
+    table.release_binding(LAYER);
+    assert_eq!(table.pins.all, 0);
+    // The next hold is Bob's, and so is its pin.
+    table.reference(LAYER, node, BOB).unwrap();
+    table.pin(LAYER, node).unwrap();
+    assert_eq!((table.pins.of(ALICE), table.pins.of(BOB)), (0, 1));
+}
+
+#[test]
+fn pins_in_all_are_bounded_and_given_back() {
+    let mut table = table();
+    let alices = held_entries(&mut table, LAYER, ALICE, 6);
+    let bobs = held_entries(&mut table, OTHER_LAYER, BOB, 6);
+    assert_eq!(alices, bobs, "one node counts for each binding");
+    for &node in &alices {
         table.pin(LAYER, node).unwrap();
     }
-    for _ in 0..2 {
-        table.pin(OTHER_LAYER, node).unwrap();
-    }
-    assert_eq!(table.pin(OTHER_LAYER, node), Err(NodeError::Busy));
-    assert!(table.unpin(LAYER, node));
-    table.pin(OTHER_LAYER, node).unwrap();
-    // A binding that goes gives all its pins back.
-    table.release_binding(LAYER);
-    for _ in 0..5 {
+    for &node in &bobs[..2] {
         table.pin(OTHER_LAYER, node).unwrap();
     }
     assert_eq!(table.pins.all, 8);
-    assert_eq!(table.pin(OTHER_LAYER, node), Err(NodeError::Busy));
+    assert_eq!(table.pin(OTHER_LAYER, bobs[2]), Err(NodeError::Busy));
+    assert!(table.unpin(LAYER, alices[0]));
+    table.pin(OTHER_LAYER, bobs[2]).unwrap();
+    // A binding that goes gives all its pins back.
+    table.release_binding(LAYER);
+    assert_eq!((table.pins.all, table.pins.of(BOB)), (3, 3));
 }
 
 #[test]
 fn one_accounts_pins_leave_room_for_anothers() {
     let mut table = table();
-    let node = entry(&mut table);
-    table.reference(LAYER, node, ALICE).unwrap();
-    table.reference(OTHER_LAYER, node, BOB).unwrap();
-    for _ in 0..6 {
+    let alices = held_entries(&mut table, LAYER, ALICE, 7);
+    let bobs = held_entries(&mut table, OTHER_LAYER, BOB, 1);
+    for &node in &alices[..6] {
         table.pin(LAYER, node).unwrap();
     }
-    assert_eq!(table.pin(LAYER, node), Err(NodeError::Busy));
-    table.pin(OTHER_LAYER, node).unwrap();
-    assert!(table.unpin(LAYER, node));
-    table.pin(LAYER, node).unwrap();
-    // The pool has only the table's limit.
-    let mut table = self::table();
-    let node = entry(&mut table);
-    table.reference(LAYER, node, Payer::Pool).unwrap();
-    for _ in 0..8 {
-        table.pin(LAYER, node).unwrap();
+    assert_eq!(table.pin(LAYER, alices[6]), Err(NodeError::Busy));
+    table.pin(OTHER_LAYER, bobs[0]).unwrap();
+}
+
+#[test]
+fn pins_on_the_dynamic_root_count_for_nobody() {
+    let mut table = table();
+    (table.limits.pins, table.limits.account_pins) = (0, 0);
+    assert_eq!(table.pin(LAYER, DYNAMIC_ROOT), Err(NodeError::NotHeld));
+    for (binding, payer) in [(LAYER, Payer::Pool), (OTHER_LAYER, ALICE)] {
+        table.reference(binding, DYNAMIC_ROOT, payer).unwrap();
+        for _ in 0..3 {
+            table.pin(binding, DYNAMIC_ROOT).unwrap();
+        }
+        assert_eq!(table.pins.all, 0, "{payer:?}");
     }
-    assert_eq!(table.pin(LAYER, node), Err(NodeError::Busy));
+    assert!(table.unpin(LAYER, DYNAMIC_ROOT));
+    table.release_binding(LAYER);
+    table.release_binding(OTHER_LAYER);
+    assert_eq!(table.pins.all, 0);
+    assert!(table.key(DYNAMIC_ROOT).is_some());
+}
+
+#[test]
+fn a_pin_on_any_other_node_the_pool_pays_for_meets_the_tables_limit() {
+    // The pool can be named as the payer for any node: an entry, a
+    // directory, a mount point.
+    let mut table = table();
+    let (entry, directory, mount) = cell(&mut table);
+    (table.limits.pins, table.limits.account_pins) = (2, 1);
+    for node in [entry, directory, mount] {
+        table.reference(LAYER, node, Payer::Pool).unwrap();
+    }
+    table.pin(LAYER, entry).unwrap();
+    table.pin(LAYER, directory).unwrap();
+    assert_eq!(table.pins.of(Payer::Pool), 2);
+    assert_eq!(table.pin(LAYER, mount), Err(NodeError::Busy));
 }
 
 #[test]
@@ -1057,6 +1171,20 @@ fn a_count_at_its_maximum_is_busy() {
     assert_eq!(table.open_handle(LAYER, node, ALICE), Err(NodeError::Busy));
     assert_eq!(table.pin(LAYER, node), Err(NodeError::Busy));
     assert_eq!(table.begin_work(node, ALICE), Err(NodeError::Busy));
+}
+
+#[test]
+fn making_room_leaves_a_full_count_of_work_as_it_is() {
+    let budget = MIN_ACCOUNT_BYTES;
+    let mut table = table_of(MAX_NODE_BYTES, budget);
+    let node = table.find_or_make(entry_key("c"), BOB, 0).unwrap();
+    let unheld = table.find_or_make(entry_key("a"), ALICE, 0).unwrap();
+    table.begin_work(node, BOB).unwrap();
+    table.records.get_mut(&node).unwrap().work = u32::MAX;
+    table.charge(ALICE, budget - SMALL);
+    table.reference(LAYER, node, ALICE).unwrap();
+    assert!(table.key(unheld).is_none(), "room was made");
+    assert_eq!(table.records[&node].work, u32::MAX);
 }
 
 #[test]

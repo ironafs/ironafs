@@ -387,7 +387,10 @@ by `gemini:gemini-4-neon-high`, read-only, without running cargo.
   double exists on both sides of the border between unit and integration
   tests, where sharing it would need a public interface for tests alone.
 - **The check of that round** at `5393550b`: FAIL 0/1/1. **Fix round 2**
-  answers it. No reviewer has read fix round 2 yet.
+  answers it.
+- **The check of fix round 2** at `b4391449`: the fence part PASS 0/0/0, both
+  findings fixed. The node table, read in the same run, has findings of its
+  own; no fence code changed for them.
 
 | # | Severity | Kind | Finding | Origin | Disposition |
 |---|---|---|---|---|---|

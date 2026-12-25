@@ -63,9 +63,9 @@
 //!   its payer never held.
 //!
 //! **Bounds**, for each account and in all: [`Limits`]. Records, holds and
-//! presentations are bounded in bytes; pins and the holds of requests at
-//! work, which must not fail because a layer has filled its account's bytes,
-//! are bounded in number (namespace specification, 5.2, point 3). The bytes
+//! presentations are bounded in bytes; pinned nodes and the holds of requests
+//! at work, which must not fail because a layer has filled its account's
+//! bytes, are bounded in number (namespace specification, 5.2, point 3). The bytes
 //! are the table's own count, [`RECORD_BYTES`], [`HOLD_BYTES`] and
 //! [`PRESENTATION_BYTES`] and the length of a record's name, not a
 //! measurement of the allocator. A walk up a path visits at most
@@ -139,7 +139,21 @@ pub const MIN_NODE_BYTES: u64 = RECORD_BYTES + MIN_ACCOUNT_BYTES;
 /// pinned working set one machine's kernels hold.
 pub const MAX_NODE_BYTES: u64 = 1 << 32;
 
+/// The largest [`Limits::work`]: 16 holds `[OWN]` for each of the 4,096
+/// requests the largest executor queue takes (local IPC resources, 5.2).
+pub const MAX_WORK: u64 = 16 * 4_096;
+
 /// The table's bounds.
+///
+/// [`NodeTable::bytes`] leaves out what is bounded in number alone: one small
+/// map entry for each node and payer with a hold of a request at work, at most
+/// `work` of them, and one for each payer that has such a hold or a pinned
+/// node.
+///
+/// A hold keeps the records above its node too, whoever is charged for them:
+/// at most [`MAX_PATH_DEPTH`] records with the node's own, each of up to
+/// [`RECORD_BYTES`] and [`MAX_NAME_BYTES`]. So `account_work` also bounds how
+/// much of other accounts' budgets one account's requests can keep in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Limits {
     /// The bytes in all: [`MIN_NODE_BYTES`] to [`MAX_NODE_BYTES`].
@@ -147,12 +161,14 @@ pub struct Limits {
     /// The bytes one account may be charged: [`MIN_ACCOUNT_BYTES`] to
     /// `bytes`.
     pub account_bytes: u64,
-    /// The pins in all, over every binding.
+    /// The pinned nodes in all. A node counts once for each binding that pins
+    /// it, however often it does; the dynamic root never counts.
     pub pins: u64,
-    /// The pins one account may have, at most `pins`. A pin counts for the
-    /// payer of the binding's hold on the node.
+    /// The pinned nodes one account may have, at most `pins`. One counts for
+    /// the payer of the binding's hold on the node, for as long as the pin and
+    /// that hold last.
     pub account_pins: u64,
-    /// The holds of requests at work in all.
+    /// The holds of requests at work in all, at most [`MAX_WORK`].
     pub work: u64,
     /// The holds one account's requests may have: 1 to `work`.
     pub account_work: u64,
@@ -163,7 +179,9 @@ pub struct Limits {
 pub enum Payer {
     /// The pool, for what is the client's own: the dynamic root, and what
     /// a binding holds on it without a caller. Only the table's own bound
-    /// applies.
+    /// applies. The table takes the pool as the payer for any other node as
+    /// well, and that node's pins then count towards [`Limits::pins`]; so a
+    /// caller names the pool for the dynamic root alone.
     Pool,
     /// A local account.
     Account(AccountId),
@@ -392,6 +410,7 @@ pub struct NodeTable {
     holds: BTreeMap<(NodeId, BindingId), Hold>,
     /// The same pairs, by binding.
     held: BTreeSet<(BindingId, NodeId)>,
+    /// The pinned nodes, each once for each binding that pins it.
     pins: Tally,
     /// The holds of requests at work, and how many each payer has on each
     /// node.
@@ -445,6 +464,7 @@ impl NodeTable {
         if !(MIN_NODE_BYTES..=MAX_NODE_BYTES).contains(&limits.bytes)
             || !(MIN_ACCOUNT_BYTES..=limits.bytes).contains(&limits.account_bytes)
             || limits.account_pins > limits.pins
+            || limits.work > MAX_WORK
             || !(1..=limits.work).contains(&limits.account_work)
         {
             return Err(NodeError::InvalidLimits);
