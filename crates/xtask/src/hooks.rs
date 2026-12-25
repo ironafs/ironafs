@@ -4,7 +4,7 @@
 //! Management of the opt-in Git hooks.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -24,28 +24,34 @@ const HOOK_HEADER: &str = "\
 struct Hook {
     name: &'static str,
     command: &'static str,
+    /// The commands that earlier versions on `main` wrote.
+    earlier: &'static [&'static str],
 }
 
 const HOOKS: [Hook; 2] = [
     Hook {
         name: "pre-push",
-        command: "exec cargo xtask check\n",
+        command: "exec cargo xtask pre-push\n",
+        earlier: &["exec cargo xtask check\n"],
     },
     Hook {
         name: "commit-msg",
         command: "exec cargo xtask trailers commit \"$1\"\n",
+        earlier: &[],
     },
 ];
 
 const RESERVE_BACKUP: &str =
     "reserve hook backup (inspect the backup and remove it if no longer needed)";
 
-/// Installs the pre-push and commit-msg hooks in the directory Git reports.
+/// Installs the pre-push and commit-msg hooks in the directory Git reports,
+/// and brings up to date the ones an earlier version wrote.
 ///
 /// # Errors
 ///
 /// Returns an error if Git, filesystem access or backup reporting fails.
-/// Replacing a foreign hook requires `force` and an unused backup path.
+/// Replacing a foreign hook, which a managed one becomes when it is edited,
+/// requires `force` and an unused backup path.
 pub(super) fn install(force: bool, output: &mut impl Write) -> Result<(), Error> {
     install_in(&hooks_directory()?, force, output)
 }
@@ -55,7 +61,7 @@ fn install_in(directory: &Path, force: bool, output: &mut impl Write) -> Result<
     // Check both destinations before changing either hook.
     for hook in HOOKS {
         let path = directory.join(hook.name);
-        if needs_install(&path, force)? {
+        if needs_install(&hook, &path, force)? {
             pending.push((hook, path));
         }
     }
@@ -68,9 +74,9 @@ fn install_in(directory: &Path, force: bool, output: &mut impl Write) -> Result<
     Ok(())
 }
 
-fn needs_install(path: &Path, force: bool) -> Result<bool, Error> {
-    match managed_hook_exists(path) {
-        Ok(managed) => Ok(force || !managed),
+fn needs_install(hook: &Hook, path: &Path, force: bool) -> Result<bool, Error> {
+    match installed_command(hook, path) {
+        Ok(command) => Ok(force || command != Some(hook.command)),
         Err(Error::ForeignHook(_)) if force => {
             let backup = path.with_extension("xtask-backup");
             let error = match fs::symlink_metadata(&backup) {
@@ -96,14 +102,18 @@ fn install_hook(
         directory,
         hook.name,
         |file| write_hook(file, hook.command),
-        |staged| publish_hook(staged, path, force, output),
+        |staged| publish_hook(staged, hook, path, force, output),
         |operation, staged, error| Error::path_io(operation, staged)(error),
     )
 }
 
+/// The whole hook that runs `command`.
+fn hook_text(command: &str) -> String {
+    format!("{HOOK_HEADER}{command}")
+}
+
 fn write_hook(file: &mut File, command: &str) -> io::Result<()> {
-    file.write_all(HOOK_HEADER.as_bytes())?;
-    file.write_all(command.as_bytes())?;
+    file.write_all(hook_text(command).as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -115,15 +125,19 @@ fn write_hook(file: &mut File, command: &str) -> io::Result<()> {
 
 fn publish_hook(
     staged: &mut Staged<'_, Disk>,
+    hook: &Hook,
     path: &Path,
     force: bool,
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    if force {
-        let backup = backup_foreign_hook(path)?;
-        let replaced = staged
+    let replace = |staged: &mut Staged<'_, Disk>| {
+        staged
             .rename(path)
-            .map_err(Error::path_io("replace hook", path));
+            .map_err(Error::path_io("replace hook", path))
+    };
+    if force {
+        let backup = backup_foreign_hook(hook, path)?;
+        let replaced = replace(staged);
         if let Some(backup) = backup {
             let reported = writeln!(output, "moved existing hook to {}", backup.display())
                 .map_err(Error::io("report hook backup"));
@@ -132,20 +146,24 @@ fn publish_hook(
         return replaced;
     }
 
-    // A hard link publishes the complete hook and fails if another hook took the path.
+    // A hard link publishes the complete hook and fails if a hook is at the
+    // path. One that an install wrote is replaced, which brings it up to date.
+    // A custom hook saved there between the look and the rename is lost, here
+    // and with `force`.
     match fs::hard_link(staged.path(), path) {
         Err(error)
-            if error.kind() == io::ErrorKind::AlreadyExists && managed_hook_exists(path)? =>
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && installed_command(hook, path)?.is_some() =>
         {
-            Ok(())
+            replace(staged)
         }
         result => result.map_err(Error::path_io("install hook", path)),
     }
 }
 
 /// Moves a foreign hook to its backup path, which must be unused.
-fn backup_foreign_hook(path: &Path) -> Result<Option<PathBuf>, Error> {
-    match managed_hook_exists(path) {
+fn backup_foreign_hook(hook: &Hook, path: &Path) -> Result<Option<PathBuf>, Error> {
+    match installed_command(hook, path) {
         Ok(_) => return Ok(None),
         Err(Error::ForeignHook(_)) => (),
         Err(error) => return Err(error),
@@ -170,45 +188,44 @@ fn backup_foreign_hook(path: &Path) -> Result<Option<PathBuf>, Error> {
 ///
 /// # Errors
 ///
-/// Returns an error if Git or the filesystem fails, or the hook is foreign.
+/// Returns an error if Git or the filesystem fails, or a hook is foreign,
+/// which a managed one becomes when it is edited.
 pub(super) fn uninstall() -> Result<(), Error> {
     uninstall_in(&hooks_directory()?)
 }
 
 fn uninstall_in(directory: &Path) -> Result<(), Error> {
-    let paths = HOOKS.map(|hook| directory.join(hook.name));
-    for path in &paths {
-        managed_hook_exists(path)?;
+    let hooks = HOOKS.map(|hook| (directory.join(hook.name), hook));
+    // Check both hooks before removing either.
+    for (path, hook) in &hooks {
+        installed_command(hook, path)?;
     }
-    for path in paths {
-        if managed_hook_exists(&path)? {
+    for (path, hook) in hooks {
+        if installed_command(&hook, &path)?.is_some() {
             fs::remove_file(&path).map_err(Error::path_io("remove hook", &path))?;
         }
     }
     Ok(())
 }
 
-fn managed_hook_exists(path: &Path) -> Result<bool, Error> {
+/// The command that the hook at `path` runs, or `None` if there is no hook.
+/// Only exactly what this or an earlier version writes for `hook` is ours.
+/// Any other hook there is foreign, an edited managed one included.
+fn installed_command(hook: &Hook, path: &Path) -> Result<Option<&'static str>, Error> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {
-            let mut header = [0; HOOK_HEADER.len()];
-            let mut file = File::open(path).map_err(Error::path_io("open hook", path))?;
-            match file.read_exact(&mut header) {
-                Ok(()) if is_managed_hook(&header) => return Ok(true),
-                Ok(()) => (),
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => (),
-                Err(error) => return Err(Error::path_io("read hook", path)(error)),
+            let contents = fs::read(path).map_err(Error::path_io("read hook", path))?;
+            for command in [&[hook.command], hook.earlier].concat() {
+                if contents == hook_text(command).as_bytes() {
+                    return Ok(Some(command));
+                }
             }
         }
         Ok(_) => (),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(Error::path_io("inspect hook", path)(error)),
     }
     Err(Error::ForeignHook(path.to_path_buf()))
-}
-
-fn is_managed_hook(contents: &[u8]) -> bool {
-    contents.starts_with(HOOK_HEADER.as_bytes())
 }
 
 fn hooks_directory() -> Result<PathBuf, Error> {

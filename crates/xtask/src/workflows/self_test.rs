@@ -620,25 +620,76 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
     )
 }
 
+/// Where the compatibility job starts in the PR workflow.
+const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// The approved PR base retains both length checks and uses the prior
-/// dump-test comment.
-fn approved_pr_base() -> Result<String, Error> {
+/// An approved base workflow: `source` without the two retries checks.
+pub(super) fn approved_base(source: &str) -> Result<String, Error> {
     replace(
-        "approved PR base with the prior dump-test comment",
-        PR,
+        "approved base without the retries checks",
+        source,
         concat!(
-            "        # another uid, through nextest's target runner. The dump tests cover\n",
-            "        # exec resets. ADR 0005, sheet 11, requires the dump controls after\n",
-            "        # each attempted ID setter. Direct evidence for setter resets is\n",
-            "        # due separately. The set-id case's\n",
+            "      - name: Check that no test is retried\n",
+            "        run: cargo --locked xtask check-retries\n",
+            "      - name: Prove the retries check catches planted retries\n",
+            "        run: cargo --locked xtask check-retries --self-test\n",
         ),
-        concat!(
-            "        # another uid, through nextest's target runner. The direct id-change\n",
-            "        # reset is not observed: no site changes an id. The set-id case's\n",
-        ),
+        "",
     )
+}
+
+/// Each approved base workflow passes in the base, as at the parent commit
+/// of the change that moved the pins, and is refused as a candidate.
+fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(), Error> {
+    let [pr, main] = SPLIT;
+    let base = approved_base(PR)?;
+    let base_main = approved_base(MAIN)?;
+    let base_main = ("ci-main.yml", base_main.as_str());
+    let (base_without_ci_ok, _) = base
+        .split_once(COMPATIBILITY)
+        .ok_or_else(|| Error::self_test(CHECK, "approved PR base without ci-ok", Vec::new()))?;
+    for (contents, positive, refusal) in [
+        (
+            base.as_str(),
+            "approved PR base without the retries checks",
+            "approved PR base as a candidate",
+        ),
+        (
+            base_without_ci_ok,
+            "approved PR base without the retries checks or ci-ok",
+            "approved PR base without ci-ok as a candidate",
+        ),
+    ] {
+        let mut sources = admission_inventories(dest, &SPLIT)?;
+        for source in &mut sources {
+            if matches!(source.role, Role::Base | Role::Default) {
+                source.files = inventory(source.role, &[("ci.yml", contents), base_main])?.files;
+            }
+        }
+        check(
+            output,
+            positive,
+            &evaluate(Some(dest), &sources),
+            None,
+            Classification::Pr,
+        )?;
+        check(
+            output,
+            refusal,
+            &inspect(&[("ci.yml", contents), main])?,
+            Some("ci.yml: unreviewed workflow definition"),
+            Classification::Refused,
+        )?;
+    }
+    check(
+        output,
+        "approved main-push base as a candidate",
+        &inspect(&[pr, base_main])?,
+        Some("ci-main.yml: unreviewed workflow definition"),
+        Classification::Refused,
+    )?;
+    Ok(())
 }
 
 fn check_admission(output: &mut impl Write) -> Result<(), Error> {
@@ -672,45 +723,7 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
         Classification::Refused,
     )?;
     check_cross_ref(output, &dest)?;
-    // Vary only ci.yml to exercise the PR snapshot pins.
-    let marker = "\n  # Remove this compatibility job";
-    let base = approved_pr_base()?;
-    let (base_without_ci_ok, _) = base
-        .split_once(marker)
-        .ok_or_else(|| Error::self_test(CHECK, "approved PR base without ci-ok", Vec::new()))?;
-    for (contents, positive, refusal) in [
-        (
-            base.as_str(),
-            "approved PR base with the prior dump-test comment",
-            "approved PR base as a candidate",
-        ),
-        (
-            base_without_ci_ok,
-            "approved PR base with the prior dump-test comment and without ci-ok",
-            "approved PR base without ci-ok as a candidate",
-        ),
-    ] {
-        let mut sources = admission_inventories(&dest, &SPLIT)?;
-        for source in &mut sources {
-            if matches!(source.role, Role::Base | Role::Default) {
-                source.files = inventory(source.role, &[("ci.yml", contents), main])?.files;
-            }
-        }
-        check(
-            output,
-            positive,
-            &evaluate(Some(&dest), &sources),
-            None,
-            Classification::Pr,
-        )?;
-        check(
-            output,
-            refusal,
-            &inspect(&[("ci.yml", contents), main])?,
-            Some("ci.yml: unreviewed workflow definition"),
-            Classification::Refused,
-        )?;
-    }
+    check_approved_bases(output, &dest)?;
     let (before, rest) = PR
         .split_once("      - name: Require the consistency pass")
         .ok_or_else(|| Error::self_test(CHECK, "review step", Vec::new()))?;
@@ -728,7 +741,7 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     )?;
     // Validate the second exact PR pin by removing just the compatibility job.
     let (production, _) = PR
-        .split_once(marker)
+        .split_once(COMPATIBILITY)
         .ok_or_else(|| Error::self_test(CHECK, "PR without compatibility job", Vec::new()))?;
     check(
         output,
