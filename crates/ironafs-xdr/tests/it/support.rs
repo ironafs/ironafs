@@ -5,9 +5,6 @@
 //! decode, seeded generators for the test types, and the tests' heap
 //! requests.
 
-use std::fs;
-use std::path::Path;
-
 use ironafs_test_support::Source;
 use ironafs_xdr::{Decode, Encode, Error, MessageType, Reservation, encode_into};
 
@@ -56,9 +53,7 @@ pub(crate) fn traced<'a, T: Decode<'a> + MessageType>(
 /// Panics if the seed cannot be read.
 #[track_caller]
 pub(crate) fn read_decode_seed(name: &str) -> Vec<u8> {
-    let directory =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/ironafs-xdr_decode");
-    fs::read(directory.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    ironafs_test_support::read_fuzz_seed("ironafs-xdr_decode", name)
 }
 
 /// Encodes `value`, one message, into a buffer the test owns, by the path

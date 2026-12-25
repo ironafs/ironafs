@@ -3,7 +3,10 @@
 
 # State directory
 
-Status: draft (2026-12-21). Raised in issue #61.
+Status: draft (2026-12-21). Raised in issue #61. Amended with the
+`Disk` calls that name the root (issue #71): G02, G03, G09, G16, T03,
+and section 13, Q1 and Q5 (both decided). Amended with O50.1's amendment
+of 2026-12-24: I11, G01, section 11 and Q4.
 
 Kind: format. Class: S. A wrong generation can reuse a credential or
 serve cached bytes under the wrong identity. Freezing a version is class R.
@@ -188,16 +191,19 @@ discipline and the boundary with whole-directory loss.
 >      generation record (N27, point 6): the audit checkpoint (O10,
 >      point 2), and, for the initialisation and the reset, a durable
 >      audit intent before the effect, which is refused if admission
->      fails (O10, points 8 and 10). The initialisation's checkpoint is in
->      the directory it creates, so the order is: create the directory
->      without its format marker (N8, point 3), write the checkpoint with
+>      fails (O10, points 8 and 10). The state directory itself comes
+>      from outside the daemon: the installer or the service manager
+>      makes it before the daemon starts, empty and so without a format
+>      marker (N8, point 3). The daemon does not start without it, and
+>      never makes one. The initialisation's checkpoint goes into that
+>      directory, so the daemon's order is: write the checkpoint with
 >      the intent durably, then write the marker, then record the
 >      outcome. A directory found at start without its marker is treated
->      as missing (N11, point 6): its intent is reported "outcome
->      uncertain" (O10, point 8), and it is initialised again. A cell
->      whose generation record is lost recovers by the administrator's
->      audited reset (N27, point 6); removing the whole state directory
->      is not the recovery path.
+>      as missing (N11, point 6): an intent found in it is reported
+>      "outcome uncertain" (O10, point 8), and it is initialised again.
+>      A cell whose generation record is lost recovers by the
+>      administrator's audited reset (N27, point 6); removing the whole
+>      state directory is not the recovery path.
 
 **I12 · N26.3 (Working)**
 
@@ -221,10 +227,12 @@ discipline and the boundary with whole-directory loss.
    callers supply a completed initialisation, a valid supported directory
    marker, exclusive `Disk` construction including the parent sync, the
    effective configuration, positive resolution for a new entry and
-   audit admission. The marker section handles bootstrap and a missing
-   directory or absent marker. Host identity, checkpoint, last good
-   policy, authenticated intent, pins and stable object incarnations
-   have their own records. No generation operation writes them directly.
+   audit admission. The marker section handles bootstrap and a directory
+   without a marker. Where there is no directory the daemon does not
+   start, so neither G01 nor G02 is reached (§13 Q5). Host identity,
+   checkpoint, last good policy, authenticated intent, pins and stable
+   object incarnations have their own records. No generation operation
+   writes them directly.
    This separates the owners of directory entries. [I03, I04, I11, OWN]
 2. **G02.** Only the marker section can invoke this hook for a fresh
    initialisation, including reinitialisation after a missing marker.
@@ -240,7 +248,7 @@ discipline and the boundary with whole-directory loss.
    them. Publish no marker until all four W3 steps succeed. After a
    cut with no marker, repeat from preflight. A valid marker and a
    missing generation file never invoke this hook.
-   No rule here decides who creates the root. [I03, I11, OWN]
+   The daemon never creates the root (§13 Q5). [I03, I11, OWN]
 
 ## 3. The design in short
 
@@ -281,8 +289,14 @@ The index cannot recreate any generation.
    zero-padded lower-case hex attempt number (58 bytes in all).
    Use validated, single-case names,
    no path from input, no links and no subdirectory. This is the
-   durable location required by [D §5.5.6 and Q18]. Root file support
-   is a prerequisite (§13). All unsigned integers are big-endian.
+   durable location required by [D §5.5.6 and Q18]. `Disk` names
+   these entries, and no others in the root, by the family
+   `Generation` of [D §5.5.2]: the four finals are the records
+   `GenerationA`, `GenerationB`, `GenerationEvidenceA` and
+   `GenerationEvidenceB`, and a temporary is a `RootTemp` of the
+   family, whose name [D §5.5.2] writes exactly so. No store's
+   directory can take one of these names. All unsigned integers are
+   big-endian.
    All offsets count bytes from zero. Concatenate fields exactly, with
    no alignment, terminators, padding, flags or reserved bytes. [OWN]
 
@@ -420,7 +434,8 @@ The index cannot recreate any generation.
 
 ### 5.4 Decoding
 
-1. **G09.** Read fixed final names only. Use `Disk::read` with
+1. **G09.** Read fixed final names only: `Disk::read_root` takes a
+   record and cannot be given a temporary. Use it with
    `ReadRange::Whole { max }` set to the corresponding byte cap. For
    preflight, request a six-byte `Part` at offset zero for each final
    file. Apply H1 immediately to every available prefix, including
@@ -543,20 +558,21 @@ The index cannot recreate any generation.
 
 1. **G16.** One operation owner serialises recovery, repair, admission,
    loss, change and reset across the whole table. Keep readers behind
-   the affected gate. No core lock spans a `Disk` call. Require the
-   common operation owner in §13 Q1 to run root mutations one plan
-   at a time across stores. A failed directory sync leaves every
+   the affected gate. No core lock spans a `Disk` call. The root's
+   writer [D §5.5.6] runs every plan with a step at the root one plan
+   at a time across families and stores, and this owner hands it each
+   `W(X)`. A failed root sync leaves every
    uncovered change uncertain, including earlier plans' changes. Use
-   only the following pure `Plan` for each replacement `W(X)`, executed
+   only the following pure `Plan` for each replacement `W(X)`, which
+   `Plan::durable_root_replace` builds, executed
    in order by operation code. [I07, D §5.5.3–7, OWN]
 
    | Step | Call and postcondition |
    |---|---|
-   | W1 | With a fresh name per attempt, `create(tmp, bytes, Synced)` exclusively writes a new daemon-only file and syncs the writing handle. A short or failed write or failed sync never proceeds. |
-   | W2 | `rename(dir, tmp, X)` replaces the binding in that same directory. |
-   | W3 | `sync_dir(dir)` on the held directory handle must succeed before the next replacement. |
+   | W1 | With a fresh `RootTemp` per attempt, `create_root(tmp, bytes)` exclusively writes a new daemon-only file and syncs the writing handle. A short or failed write or failed sync never proceeds. |
+   | W2 | `rename_root` of the `RootReplace` built from the record X and `tmp`'s instance id and attempt replaces the binding in the root. |
+   | W3 | `sync_root()` on the held root handle must succeed before the next replacement. |
 
-   Here `dir` denotes the required root location, subject to §13.
    Stop the plan on any error. A failed rename may have applied.
    Never retry a sync as proof. Ignore temporary files as evidence.
    Before preflight obtain the daemon's startup instance id [L].
@@ -567,13 +583,16 @@ The index cannot recreate any generation.
    run ids across starts. Stop on missing id, detected reuse, counter
    exhaustion or `Exists`. No generation draw supplies a name.
 
-   At startup after G08, page `list(dir, after, 64)` from the
-   beginning by last returned name to exhaustion. Match only G03's
-   exact temporary grammar. Inspect before cleanup, refusing a path
-   hazard or a name bearing this run's id. Never follow a link.
+   At startup after G08, page `list_root(page, 64)` from
+   `RootPage::First(Generation)` by `RootPage::After` of the last
+   returned temporary to exhaustion. The call returns only G03's
+   exact temporary grammar, and no other entry of the root. Inspect
+   before cleanup, refusing a path
+   hazard (a kind other than `File`) or a name bearing this run's id.
+   Never follow a link.
    Subject to G02 at bootstrap or G18 on open, sweep only regular
-   matches in a second paged pass under the writer, each by `remove`
-   then `sync_dir`. A failed cleanup stops the plan. A removed name
+   matches in a second paged pass under the writer, each by
+   `remove_root` then `sync_root`. A failed cleanup stops the plan. A removed name
    can reappear after a crash. No later create depends on its absence.
 
 2. **G17.** Start from a recovered table. Check the pending operation,
@@ -1194,7 +1213,7 @@ audit sequences and status. Confirm no unauthorised effect at its source.
 |---|---|---|
 | T01 | `both_copies_lost` | Commit X. Damage both payload files at startup and again on a fresh fixture while serving, then repeat with both missing, both I/O failures and mixed causes. Request X repeatedly across restarts, including a warm hit and anonymous request. Zero connections, sends or bytes, `TokenRequired`, failed health, one loss admission. Repeat with either evidence file missing. Only T06's successful reset restores eligibility. |
 | T02 | `new_beside_lost` | Commit X, never configure Y, lose both payloads. Resolve Y after recording X's loss. Y can take its first pair. X remains lost after Y commits and restarts. Remove either evidence copy after X is lost, then remove both payloads again. X stays lost with its original charge. Repeat from matching empty evidence with no payloads. No invented loss. Remove the external log before both runs. |
-| T03 | `every_replace_cut` | From empty and populated E run K0–K9, KB0–KB4, KD0–KD4 and KR0–KR6 × applicable K.a–K.e for first insertion, change, reset, fresh commit, repair, receipt and outcome. Run each as daemon restart and host crash, then daemon restart followed by host crash during recovery. Include file and directory sync failures, failed renames with either effect, no space, stale temporary and concurrent directory writers. Keep an old temporary create while dropping its rename or removal after a failed directory sync. Check fresh names across retries and restarts, paged selective cleanup, collision and exhaustion refusal, and no overlapping root mutations. Assert exact W order, no skipped barriers, selected state and audit outcome. Delete both payloads and either evidence file after each resolved decision. Check the provisional case separately by T20. Only committed names fail as lost. |
+| T03 | `every_replace_cut` | From empty and populated E run K0–K9, KB0–KB4, KD0–KD4 and KR0–KR6 × applicable K.a–K.e for first insertion, change, reset, fresh commit, repair, receipt and outcome. Run each as daemon restart and host crash, then daemon restart followed by host crash during recovery. Include file and directory sync failures, failed renames with either effect, no space, stale temporary and concurrent directory writers. Keep an old temporary create while dropping its rename or removal after a failed directory sync. Check fresh names across retries and restarts, paged selective cleanup beside a store's directory and a name no family reserved (both untouched), collision and exhaustion refusal, and no overlapping root mutations. Assert exact W order, no skipped barriers, selected state and audit outcome. Delete both payloads and either evidence file after each resolved decision. Check the provisional case separately by T20. Only committed names fail as lost. |
 | T04 | `higher_wins` | Combine old and proposed payloads in both directions under Er. Corrupt either peer, then make the higher unreadable with h above the survivor. Recover L, never install the put. Repair at equal or greater counter with degraded health. Under E1 require the put, refuse a lone stale base. Check maximum counter without wrap. Test a higher valid but ineligible peer as well as one hidden by a read error. |
 | T05 | `ties_and_mismatch` | Present identical payloads, then equally numbered different checksummed copies, swapping paths. First succeeds. Second reports conflict and closes the live set. Test an omitted live row, wrong stamp, extra name and t above selected h separately. The last is `EvidenceConflict`. No path-based winner or lower overwrite. |
 | T06 | `reset_requires_intent` | Lose X and Y. Deny privilege, then fail durable admission with a valid administrator. Observe no draw or table write, reason visible and both failed. Admit once, check durable intent before W4, both W7 directory syncs before outcome or pruning. Start the successful reset with all rows lost. Require unchanged `h` across W7, higher `c` and `z` falling from 1 to 0. Only X has a fresh pair. Y stays lost. Reconfigure or retry without a new authorised reset after a predecision crash. No recovery of Y. Remove either evidence file after the reset and verify both names and charges. |
@@ -1240,9 +1259,10 @@ The following are the working decisions' triggers.
   measurable cost, or a sink gains an acknowledgement the client can
   use.”
 - **O50.** “a phase's gate fails, a specification route proves
-  unavailable, an rxgk trigger in point 9 opens a scheduling review, or a
+  unavailable, an rxgk trigger in point 9 opens a scheduling review, a
   firm decision is found to need, in an earlier phase, work this order
-  schedules later.”
+  schedules later, or a platform has no step that can create the state
+  directory before each daemon start (point 1).”
 - **N26.** “issue #22 is decided, either way; or an item below is shown
   to change a packet, an outcome or a resource budget against an
   existing server.”
@@ -1264,7 +1284,7 @@ No external wire document supplies this layout.
 | I01–I03 | DECISION | ADR 0004 S4, part 4 N27.1–6 and N11.3,4,6. The first-contact rule of N14 does not override generation loss. | §§1–5,7,9–10 |
 | I04 | DECISION | ADR 0004 part 4 N8.3 fixes versioning from the first format. Read with N27.6 and P, the generation record is present then. The later marker is authenticated intent, followed by pins. | §§1,2,5.3,9–10 |
 | I05–I07 | DECISION | ADR 0004 part 1 C27.1, C40.2,3,6 and C29.9 | §§1,5.6,9–10 |
-| I08–I11 | DECISION | ADR 0004 part 3 O32.5, O9.1,3–5, O10.2–4,8–10 and O50.1 with the overview's amendment dated 2026-11-21 | §§1,2,5–10 |
+| I08–I11 | DECISION | ADR 0004 part 3 O32.5, O9.1,3–5, O10.2–4,8–10 and O50.1 with the overview's amendments dated 2026-11-21 and 2026-12-24 | §§1,2,5–10 |
 | I12 | DECISION | ADR 0004 part 4 N26.3 | §§1,9–11 |
 | P | DECISION | Issue #61, owner's decisions of 2026-11-20 on first format, name, draw, table, capacity and audit, plus the subsequent approvals of P2 and two evidence copies under P3 | §§2–5,10,13 |
 | C | DECISION | `config-syntax.md` §5.7 and §13, `config-schema.md` §5.2.2 points 1–5 and §7 | §§5,10,13 |
@@ -1283,11 +1303,17 @@ and the public cell-list comparison remain evidence to collect.
 
 ## 13. Open questions
 
-- **Q1 (#71, #61).** How can `Disk` address root records and list and
-  sync the root itself without allowing creation or removal of the root? Who
-  serialises mutations of that directory in operation code across all
-  stores (G16)? Both answers are required before adoption. A
-  subdirectory or a driver bypass would change this contract.
+- **Q1 (#71, #61, decided).** `Disk` names the root's entries by a
+  closed list of records and temporaries, one family per owner, and
+  has six calls for them: read a record, create a synced temporary,
+  rename a temporary onto a record of its family, sync the root,
+  remove a temporary, and list one family's temporaries [D §5.5.1–2].
+  No value names the root itself or its parent, so no call creates,
+  removes or renames it. The root's writer, one operation owner in the
+  composition crate, runs every plan with a step at the root one at a
+  time across families and stores [D §5.5.6]. No subdirectory and no
+  driver bypass is used. Each further record of the root adds its
+  family to that list with its own section.
 - **Q2 (#61).** Confirm the two empty evidence writes and the durable
   receipt contract with their owning sections. Issue #61 settles coverage
   of a transient double read error that vanishes after a crash before
@@ -1304,9 +1330,41 @@ and the public cell-list comparison remain evidence to collect.
 - **Q4 (#61, decided).** Two checksummed evidence copies are required.
   Repair one from the survivor by G20. If neither is usable, all
   cells stay closed. A and B cannot reconstruct names or charges.
-  No cell reset, blank index or directory removal is allowed. Only
-  an actual missing or markerless directory invokes G02.
+  No cell reset, blank index or directory removal is allowed. G02
+  runs for one case alone: the directory is there and has no marker.
+  With no directory there is no start (Q5).
+- **Q5 (#61, decided).** The daemon never creates the state directory.
+  The installer or the service manager creates it before the daemon
+  starts: empty, owned by the daemon's account, open to no other, on
+  the available data volume (ADR 0004 O41, point 1), in the way [D
+  §5.5.6] requires of it. The daemon refuses to start without it
+  (I11). It needs no write access to the parent, and never fills the
+  path of a volume that is not mounted. While the volume is locked the
+  daemon waits for it (O41, point 2) and does not take the directory
+  as missing; the directory's maker waits for the volume too. [OWN]
+
+  An empty directory has no marker, so I11 treats it as missing, and
+  the audited initialisation (G02) makes it a state directory. That is
+  the only way the daemon creates one (I03).
+
+  After the directory is lost, its maker makes a new, empty one before
+  the replacement daemon starts. An installer that runs once cannot do
+  that, so on every platform the service manager, or a step of the
+  package that it runs before each start, makes a missing directory
+  again. The daemon finds no marker, and N11.6's rule for a missing
+  directory applies: with the per-boot record present, a process older
+  than the replacement daemon gets `TokenRequired` at its first
+  request. The per-boot record is outside the state directory and is
+  not made again. Until the directory is there the daemon refuses to
+  start, and serves no request.
+
+  The driver syncs the parent at every start, and a failed sync
+  refuses the start. [D §5.5.6] says when that sync covers the
+  directory's entry, and names what is left. Which checks the start
+  makes of the directory's owner, access and volume is the marker
+  section's, with the startup probes of O41, point 3.
 
 ## 14. Review
 
 [Review record](../reviews/2026-12-21-61-generation-record.md). This is a draft.
+The `Disk` calls that name the root: [their record](../reviews/2026-12-24-71-root-naming.md).

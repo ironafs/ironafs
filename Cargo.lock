@@ -12,6 +12,9 @@ dependencies = [
 [[package]]
 name = "ironafs-cache"
 version = "0.0.0"
+dependencies = [
+ "ironafs-test-support",
+]
 
 [[package]]
 name = "ironafs-cli"
@@ -80,6 +83,7 @@ name = "ironafs-test-support"
 version = "0.0.0"
 dependencies = [
  "ironafs-time",
+ "ironafs-vfs",
 ]
 
 [[package]]

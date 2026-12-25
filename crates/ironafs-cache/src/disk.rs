@@ -7,17 +7,76 @@
 //! This crate defines the interface and never calls it: operation code in
 //! the core runs a [`Plan`] through `Disk` step by step and stops at the
 //! first error. The production driver and the simulated disk implement it.
+//!
+//! The calls come in two sets. Those that take a [`StoreDir`] or a
+//! [`StorePath`] work on the directories the stores make and the files in
+//! them. Making or removing a directory of one component changes the root
+//! itself ([`PlanStep::is_at_root`]). Those named `_root` work on the
+//! entries of the root its record families reserved (5.5, point 2), and
+//! are narrower: a record is only read, and replaced by a temporary of its
+//! own family. That the temporary was written whole and synced is not
+//! held by a type: whoever runs the steps stops at the first error, so no
+//! rename follows a failed [`Disk::create_root`].
+//!
+//! ```
+//! use ironafs_cache::{Disk, DiskError, RootReplace};
+//!
+//! /// The durable replace of 5.5, point 6, in the root.
+//! fn replace(disk: &dyn Disk, replace: RootReplace, image: &[u8]) -> Result<(), DiskError> {
+//!     disk.create_root(replace.temp(), image)?;
+//!     disk.rename_root(replace)?;
+//!     disk.sync_root()
+//! }
+//! ```
+//!
+//! A record is neither created in place nor removed, and a temporary is
+//! never read:
+//!
+//! ```compile_fail,E0308
+//! use ironafs_cache::{Disk, DiskError, RootRecord};
+//!
+//! fn in_place(disk: &dyn Disk, image: &[u8]) -> Result<(), DiskError> {
+//!     disk.create_root(RootRecord::GenerationA, image)
+//! }
+//! ```
+//!
+//! ```compile_fail,E0308
+//! use ironafs_cache::{Disk, DiskError, RootRecord};
+//!
+//! fn lose(disk: &dyn Disk) -> Result<(), DiskError> {
+//!     disk.remove_root(RootRecord::GenerationA)
+//! }
+//! ```
+//!
+//! ```compile_fail,E0308
+//! use ironafs_cache::{Disk, DiskError, ReadRange, RootTemp};
+//!
+//! fn trust(disk: &dyn Disk, temp: RootTemp) -> Result<Vec<u8>, DiskError> {
+//!     disk.read_root(temp, ReadRange::Whole { max: 64 })
+//! }
+//! ```
+//!
+//! The root has no path, so the calls that make and remove directories
+//! cannot be given it:
+//!
+//! ```compile_fail,E0308
+//! use ironafs_cache::{Disk, DiskError, RootFamily};
+//!
+//! fn unmake(disk: &dyn Disk) -> Result<(), DiskError> {
+//!     disk.remove_dir(RootFamily::Generation)
+//! }
+//! ```
 
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
 
-use crate::{StoreDir, StoreName, StorePath};
+use crate::{RootPage, RootRecord, RootReplace, RootTemp, StoreDir, StoreName, StorePath};
 
 #[cfg(test)]
 mod tests;
 
-/// What [`Disk::read`] returns of a file.
+/// What [`Disk::read`] and [`Disk::read_root`] return of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReadRange {
     /// The whole file, or [`DiskError::TooLarge`] and nothing if it is
@@ -97,7 +156,7 @@ pub trait Disk: Send + Sync {
     fn create(&self, path: &StorePath, bytes: &[u8], d: Durability) -> Result<(), DiskError>;
 
     /// Creates a directory exclusively. Durable only after its parent's
-    /// `sync_dir`.
+    /// `sync_dir`, or `sync_root` where the parent is the root.
     ///
     /// # Errors
     ///
@@ -131,7 +190,7 @@ pub trait Disk: Send + Sync {
     fn remove(&self, path: &StorePath) -> Result<(), DiskError>;
 
     /// Removes an empty directory. Durable only after its parent's
-    /// `sync_dir`.
+    /// `sync_dir`, or `sync_root` where the parent is the root.
     ///
     /// # Errors
     ///
@@ -152,6 +211,64 @@ pub trait Disk: Send + Sync {
         max: u32,
     ) -> Result<Vec<(StoreName, EntryKind)>, DiskError>;
 
+    /// Reads `range` of a record of the root. No call reads a temporary,
+    /// so none is ever evidence.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, `TooLarge`, `IsLink`, `IsDir`, or `Io { op: Read }`.
+    fn read_root(&self, record: RootRecord, range: ReadRange) -> Result<Vec<u8>, DiskError>;
+
+    /// Creates a temporary of the root exclusively, readable only by the
+    /// daemon's account, writes all of `bytes` and syncs them on the same
+    /// handle before closing. Never replaces a file.
+    ///
+    /// # Errors
+    ///
+    /// `Exists`, `NoSpace`, `IsLink`, or `Io` with `Create`, `Write` or
+    /// `Sync`. Where it failed decides what is left, and the error does not
+    /// say where.
+    fn create_root(&self, temp: RootTemp, bytes: &[u8]) -> Result<(), DiskError>;
+
+    /// Replaces a record of the root with a temporary of its family.
+    /// Durable only after `sync_root`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` (the temporary), `IsLink`, `IsDir`, or
+    /// `Io { op: Rename }`, after which whether it was applied is
+    /// uncertain.
+    fn rename_root(&self, replace: RootReplace) -> Result<(), DiskError>;
+
+    /// Syncs the root through the handle held on it since the driver was
+    /// constructed.
+    ///
+    /// # Errors
+    ///
+    /// `Io { op: SyncDir }`, after which every change in the root that no
+    /// earlier successful sync covered is of uncertain durability: every
+    /// family's, and every directory made or removed there.
+    fn sync_root(&self) -> Result<(), DiskError>;
+
+    /// Removes a temporary of the root. Durable only after `sync_root`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, `IsLink`, `IsDir`, or `Io { op: Remove }`.
+    fn remove_root(&self, temp: RootTemp) -> Result<(), DiskError>;
+
+    /// At most `max` temporaries of the page's family from where the page
+    /// starts, in byte order of their names, each with its kind, read
+    /// without following a link. It leaves out every other entry of the
+    /// root: records, directories, other families' temporaries, and names
+    /// no family reserved, whatever their bytes. Such a name never fails
+    /// the call.
+    ///
+    /// # Errors
+    ///
+    /// `Io { op: List }`.
+    fn list_root(&self, page: RootPage, max: u32) -> Result<Vec<(RootTemp, EntryKind)>, DiskError>;
+
     /// The space of the state directory's volume (5.5, point 10).
     ///
     /// # Errors
@@ -167,11 +284,12 @@ pub enum DiskError {
     NotFound,
     /// The entry to create exists.
     Exists,
-    /// No space, from `create` and `create_dir` only.
+    /// No space, from `create`, `create_dir` and `create_root` only.
     NoSpace,
     /// A whole read over its maximum, or a range that overflows.
     TooLarge,
-    /// A component of the path is a link or other redirection.
+    /// A component of the path, or the entry named in the root, is a link
+    /// or other redirection.
     IsLink,
     /// A named entry is a directory where a file was needed.
     IsDir,
@@ -277,13 +395,92 @@ pub enum PlanStep {
     Remove(StorePath),
     /// [`Disk::remove_dir`].
     RemoveDir(StoreDir),
+    /// [`Disk::create_root`].
+    CreateRoot {
+        /// The temporary to create.
+        temp: RootTemp,
+        /// What to write and sync.
+        bytes: Vec<u8>,
+    },
+    /// [`Disk::rename_root`].
+    RenameRoot(RootReplace),
+    /// [`Disk::sync_root`].
+    SyncRoot,
+    /// [`Disk::remove_root`].
+    RemoveRoot(RootTemp),
+}
+
+impl PlanStep {
+    /// Whether the step changes or syncs the root: a `_root` call, or
+    /// the making or removal of a directory in the root. Such a step runs
+    /// only in a plan of the root's one writer (5.5, point 6).
+    #[must_use]
+    pub fn is_at_root(&self) -> bool {
+        match self {
+            Self::CreateRoot { .. }
+            | Self::RenameRoot(_)
+            | Self::SyncRoot
+            | Self::RemoveRoot(_) => true,
+            Self::CreateDir(dir) | Self::RemoveDir(dir) => dir.names().len() == 1,
+            Self::Create { .. } | Self::Rename { .. } | Self::SyncDir(_) | Self::Remove(_) => false,
+        }
+    }
 }
 
 /// A multi-step change as pure code expresses it (5.5, point 6): `Disk`
 /// steps in order, which operation code runs one at a time and stops at
 /// the first error. A plan is data, so its crash points can be enumerated.
+///
+/// A plan that makes a durable change in the root also holds the
+/// [`PlanStep::SyncRoot`] that covers it: a later plan's sync may not
+/// cover it (5.5, point 6). The constructors here keep that rule; nothing
+/// checks it in a plan built from `steps`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Plan {
     /// The steps, in the order they run.
     pub steps: Vec<PlanStep>,
+}
+
+impl Plan {
+    /// The durable replace of a record of the root (5.5, point 6): the
+    /// temporary created with `bytes` and synced, renamed onto the record,
+    /// and the root synced.
+    #[must_use]
+    pub fn durable_root_replace(replace: RootReplace, bytes: Vec<u8>) -> Self {
+        let temp = replace.temp();
+        Self {
+            steps: alloc::vec![
+                PlanStep::CreateRoot { temp, bytes },
+                PlanStep::RenameRoot(replace),
+                PlanStep::SyncRoot,
+            ],
+        }
+    }
+
+    /// The durable removal of a stale temporary of the root (5.5,
+    /// point 6): the temporary removed, and the root synced.
+    #[must_use]
+    pub fn durable_root_remove(temp: RootTemp) -> Self {
+        Self {
+            steps: alloc::vec![PlanStep::RemoveRoot(temp), PlanStep::SyncRoot],
+        }
+    }
+
+    /// The durable making of a directory (5.5, point 6): the directory
+    /// created, and its parent synced, which is the root for a directory
+    /// of one component.
+    #[must_use]
+    pub fn durable_create_dir(dir: StoreDir) -> Self {
+        let sync = dir.parent().map_or(PlanStep::SyncRoot, PlanStep::SyncDir);
+        Self {
+            steps: alloc::vec![PlanStep::CreateDir(dir), sync],
+        }
+    }
+
+    /// Whether any step [is at the root](PlanStep::is_at_root), so that
+    /// the plan is the root writer's to run.
+    #[must_use]
+    pub fn is_at_root(&self) -> bool {
+        self.steps.iter().any(PlanStep::is_at_root)
+    }
 }

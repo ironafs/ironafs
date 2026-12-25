@@ -11,6 +11,7 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
+Amended 2026-12-24 (#71): O50, point 1, and its "Revisit if".
 
 ## Context
 
@@ -610,6 +611,78 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Amendment, 2026-12-24 (#71): O50, point 1, and its "Revisit if".**
+  - What changed: who makes the empty state directory. It was the first
+    step of the daemon's initialisation. Now the installer or the
+    service manager does it, ahead of the daemon, and a daemon that
+    finds no directory stops without making one. The rest of the order
+    stands, and so does the rule for a directory without its marker. The
+    new trigger covers a platform where nothing can make the directory
+    ahead of each start. O50 stays Working.
+  - Evidence: the texts disagreed. The seams specification (5.5, point 6)
+    has the state directory exist before the daemon opens it, and gives
+    the daemon no call that creates it; O50, point 1, had the daemon's
+    initialisation create it. A daemon that never creates it needs no
+    write access to the parent, and does not fill the path of a volume
+    that is not mounted (O41, point 2).
+  - No firm decision changes. N11, point 6, lets the daemon create a
+    state directory only through an audited initialisation. An empty
+    directory without its marker counts as missing, so the audited
+    initialisation still makes the state directory. The test of N11,
+    point 6, needs the directory made again before the replacement
+    daemon starts, which is the new trigger's subject.
+  - Sweep on 2026-12-24, in two passes over the whole tracked
+    repository, ignoring case. The first, at `97671fd3`, searched for "without its format marker", "without its
+    marker", "without a marker", "markerless", "missing marker",
+    "directory it creates", "create the directory", "creates" and
+    "create" with "the state directory" and "a state directory", "new",
+    "lost" and "missing state directory", "state directory's init",
+    "O50, point 1" and "O50.1". It missed the copies of the trigger.
+    The second, at `b66ef454`, also read across line breaks. It searched
+    for "O50" alone, "Revisit if", "order of work" and five phrases of
+    the trigger: "phase's gate fails", "specification route proves",
+    "rxgk trigger in point 9", "in an earlier phase, work" and
+    "schedules later". Every line that names O50 was read.
+    - Rewritten: O50, point 1, and its "Revisit if" (part 3); in the
+      state directory specification, the quotation I11, G01, the trigger
+      in section 11, section 12, and section 13, Q4 and Q5; in the seams
+      specification, the list of cited context in section 1, 5.5, point
+      6, the trigger in section 11 (which also lacked the one added on
+      2026-11-21), section 12 and section 13, Q16; and the state
+      directory's row in the
+      [specification index](../specs/README.md).
+    - Unchanged, read in full: N11, point 6, N27, point 6, and N38,
+      point 8 (part 4), which do not say who creates the directory; the
+      other rules of the state directory specification that name a
+      markerless directory (G02, the KB cuts, T17), which start from a
+      directory that is there; the volume incarnation, keepalive and
+      volume location specifications, which cite other parts of these
+      points; and O37 (part 3), whose packages can carry the step that
+      creates the directory and do not name it yet; and the other
+      places that name O50, which cite its other points, its plan as a
+      whole, or parts of point 1 that did not change.
+    - Unchanged as dated text: the trigger's copy in the keepalive
+      specification, section 11, which says "as amended on 2026-11-21".
+      The parts of O50 that page rests on did not change, and the new
+      trigger does not concern it.
+    - Unchanged as dated history: the amendment of 2026-11-21 below ("the
+      directory it creates") and the
+      [generation record's review](../reviews/2026-12-21-61-generation-record.md),
+      which describes O50, point 1, as it was.
+  - Actors. The maintainer's session decided the point and the owner
+    decides the amendment at the merge. Contributors and their agents
+    who write the driver or a package follow the new text. No bot
+    applies the rule.
+  - Review: the rounds are in the
+    [record of the root's names](../reviews/2026-12-24-71-root-naming.md).
+    Round 3 there found the contradiction and proposed a wording. Its
+    sentences stood in the first version of this amendment (`2dec9ff9`);
+    the present text is Claude's own. Round 4 found the sweep incomplete.
+    An amendment of this ADR is reviewed on the strongest row, by two
+    families that wrote neither it nor the ADR, one of them for security
+    ([ADR index](README.md), "Same class, same review"). No seat has
+    done that for this text yet.
 
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
   2026-11-21 decision that SHA-256 uses IronAFS's own vectors with

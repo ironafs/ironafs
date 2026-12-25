@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # A pure crate (ADR 0004, C4, point 1): no I/O, no unsafe, no features, no
-# build script.
+# build script. Test helpers arrive only as a dev-dependency.
 [package]
 name = "ironafs-cache"
 description = "IronAFS's cache state and the Disk interface over the state directory"
@@ -15,3 +15,6 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+ironafs-test-support.workspace = true
