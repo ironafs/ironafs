@@ -486,7 +486,11 @@ value (5.7, point 1).
    access [OWN]. `open_directory` takes a node from every layer. The rules
    below hold for both. How the binding's reference is checked at the claim
    is open (section 13, Q11), and so is how a lookup is recorded (Q12).
-   Until both are settled, no core opens a file or directory by node.
+   Until both are settled, `ironafs-client` opens no file or directory by
+   node. The scripted core of `ironafs-test-support` does. It serves tests
+   only, records each lookup by caller and binding, and makes the checks
+   below and the claim in one step under one lock. It settles neither
+   question.
 
    The binding must hold a reference to the node at admission and still
    hold one when the open claims its reply. Otherwise the core refuses
@@ -497,11 +501,25 @@ value (5.7, point 1).
    The id grants no rights. The caller's own credential context, at its
    current generation, must have looked the node up on this binding (C18,
    point 1; C19, point 1); otherwise the open is refused with `Stale`.
-   What holds for the binding's root node is open (section 13, Q12).
+   The binding's root, below, is the one exception.
+
    The open uses the volume routing of that lookup (C11, point 9). The
    core checks the caller's effective AFS rights on the node and the
    node's kind. Rights on the directories above the node were checked at
    the lookup and are not checked again.
+
+   **The binding's root node.** Attaching a binding tells the layer the id
+   of the binding's root node, a directory, and gives the binding one
+   reference to it. The binding keeps that reference until it is detached:
+   `forget` gives up only the references that lookups gave. The layer has
+   no name to look the root up by, so `open_directory` on it needs no
+   earlier lookup, by any caller. All else holds as for another node: the
+   capability check (5.3, point 3), the binding's reference, the node's
+   kind and the caller's effective AFS rights. The rights and the volume's
+   routing are those the caller's own context obtains, never another's
+   (C18, point 1; C19, point 1) [OWN]. This is for a root that is the same
+   node in every context. A root that differs by context (C11, point 9) is
+   open (section 13, Q12).
 
    For `open` by node the core also checks share access. A file that it
    still tracks as unlinked while open (C10, point 1) is refused with
@@ -641,7 +659,8 @@ C13.2, C13.3: Firm].
    [ADR 0004 C7.4: Working].
 4. **`forget` counts are bounded.** A count larger than the references the
    binding holds drops them all and is counted as a layer fault; it never
-   wraps [OWN].
+   wraps [OWN]. The reference to the binding's root that attaching gave is
+   not among them (5.4, point 6).
 5. **Unknown critical extensions.** A request whose `Extensions` holds a
    critical tag the core does not know is refused whole with
    `NotSupported` before any effect [ADR 0004 N41.4: Firm]. The completion
@@ -1377,7 +1396,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 |---|---|---|
 | A buggy or compromised layer | to act for a caller it does not serve | 5.3: no minting outside the core, the record check per binding (C8, point 2; C45, point 4) |
 | The same | to use a capability of another binding | 5.3, point 3 |
-| The same, or a local user on a shared binding | to use `open` by node or `open_directory` on a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: no core opens a file or directory by node until Q11 and Q12 are settled. Both then require the binding's reference at admission and claim, the lookup by the caller's own context and the caller's rights on the node |
+| The same, or a local user on a shared binding | to use `open` by node or `open_directory` on a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: `ironafs-client` opens no file or directory by node until Q11 and Q12 are settled. Both then require the binding's reference at admission and claim, the lookup by the caller's own context (except for the binding's root) and the caller's rights on the node |
 | A buggy or compromised layer | to exhaust the daemon's memory with large values or many requests | 5.2's caps, the bounded table (5.8, point 1), the bounded slots (5.10, point 9) |
 | The same | to clear an invalidation it never applied | 5.10, points 3 and 6: an acknowledgement clears only up to its revision; a forged one only hides the purge in its own operating system, which it already controls |
 | The same | to revoke other users' handles, in other bindings, with forged failure reports | 5.10, point 6: a report naming no delivery the core made to this binding changes nothing and is counted |
@@ -1773,8 +1792,9 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
 - **Q12. `open` by node and `open_directory` on a shared binding.**
   How does the node table record which credential contexts looked a node
   up, at which generation and by which volume routing, so that 5.4,
-  point 6, can be kept? How does a binding acquire its root node, and
-  what lookup, if any, must precede an open of that node?
+  point 6, can be kept? Point 6 says what holds for a root that is the
+  same node in every context. How does a binding get a root that differs
+  by context, and which reference and lookup then hold for it?
   The node table (issue #91) must settle these questions before
   `ironafs-client` can open a file or directory by node.
 

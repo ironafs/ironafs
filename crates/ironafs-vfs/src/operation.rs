@@ -406,9 +406,9 @@ pub trait Core {
     ///
     /// As for an open by node, the binding must hold a reference at
     /// admission and claim, and the caller's own context must have looked
-    /// up the node on this binding (5.4, point 6). What holds for the
-    /// binding's root node is open. No core opens a directory by node
-    /// until section 13's Q11 and Q12 are settled.
+    /// up the node on this binding (5.4, point 6). The binding's root node
+    /// needs no lookup. Only the tests' scripted core opens a directory by
+    /// node until section 13's Q11 and Q12 are settled.
     fn open_directory(&self, envelope: Envelope, caller: &CallerCap, node: NodeId);
 
     /// Caller operation: the target of the symbolic link `node`. Completes
@@ -440,7 +440,8 @@ pub trait Core {
 
     /// Binding operation: the binding gives up `count` references to
     /// `node`. A count over what the binding holds gives them all up and
-    /// is counted as a layer fault; it never wraps (5.6, point 4). No
+    /// is counted as a layer fault; it never wraps (5.6, point 4). The
+    /// reference to the root that attaching gave stays (5.4, point 6). No
     /// completion.
     fn forget(&self, binding: BindingId, node: NodeId, count: u64);
 
