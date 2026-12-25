@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The test types of `docs/specs/xdr.md`, section 10, written by hand as
-//! the generator would emit them, with their caps and messages.
+//! The handwritten test types of `docs/specs/xdr.md`, section 10, with
+//! their caps and messages.
 //!
 //! This module uses only the crate's public API, so the fuzz target can
 //! build the same types from this file.

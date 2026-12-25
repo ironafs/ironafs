@@ -763,8 +763,7 @@ impl Encode for Key {
     }
 }
 
-/// Holds a value of `C`, secret exactly when `C` is: how generated code
-/// takes its flag from its components.
+/// A wrapper inherits the secrecy flag of its only field, `C`.
 struct Holder<C>(C);
 
 impl<C: Encode> Classified for Holder<C> {

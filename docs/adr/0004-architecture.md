@@ -645,8 +645,10 @@ invariant.
   - Read in full for a paraphrase, as each stated the old rule: part 1 of
     this ADR; the XDR, test strategy, volume location and file service,
     directory format and DNS client specifications; and `lib.rs`,
-    `decode.rs`, `encode.rs` and `spec.rs` of `ironafs-xdr`. The XDR
-    profile still had some, now changed. The record says who read which.
+    `decode.rs`, `encode.rs`, `spec.rs`, `limits.rs`, `tests/it/types.rs`
+    and `encode/tests.rs` of `ironafs-xdr`. The sweep caught paraphrases
+    in the XDR profile and the test comments. The record says who read
+    which files.
   - The comparison and the review rounds are in the
     [record](../reviews/2026-12-24-c4-codecs-by-hand.md).
 

@@ -4,7 +4,7 @@
 # ADR 0004, C4: the codecs of `ironafs-proto` are written by hand
 
 Class S. **Draft. The owner has accepted nothing.** A proposed amendment of
-a Working decision: C4, points 1 and 3. Target base `96f9cf8a`. Its issue
+a Working decision: C4, points 1 and 3. Target base `ab44cd8c`. Its issue
 is MISSING.
 
 C4 is Working. C6, N31 and C44, point 1, are Firm, and no line of them
@@ -95,9 +95,10 @@ specification, which already follow coding standards rule 20.
 - **Generator only, and the depth check:** in fix round 10, searched
   "generator", "generated", "emit", "does not build", "build time",
   "compile time", "nest", "deeper" and "levels" in `docs/`, but for dated
-  records and research, and in `ironafs-xdr`. Each sentence that took a
-  generator for granted, or gave the compiler a check of the real nesting,
-  is changed. Left as they are: the duties that 5.1 and 5.2 of the XDR
+  records and research, and in `ironafs-xdr`. The search caught claims
+  about generation and compile-time checks of actual nesting. It missed
+  test comments covered below. Left as they are: the duties that 5.1 and
+  5.2 of the XDR
   profile give "the generator", which its section 2 passes to the author
   or to review; what is about the IPC and event codecs; the generator's
   own tests; and the panic text "nested deeper than xdr.depth_max", which
@@ -114,7 +115,13 @@ specification, which already follow coding standards rule 20.
   and U2). It only searched the volume location and file service,
   directory format and DNS client specifications; the author of this
   change read these three in full in fix round 10, and found no
-  paraphrase.
+  paraphrase. In fix round 13, `codex:gpt-6.3-astra` read all of
+  `src/limits.rs`, `tests/it/types.rs` and `src/encode/tests.rs` of
+  `ironafs-xdr`. The limits already cover both directions. The test
+  types' introduction now describes the handwritten fixtures, and the
+  comment on `Holder` describes how its field determines secrecy. The
+  comments on the size assertions and proofs allow either a generator
+  or an author.
 
 ## Where this change comes from
 
@@ -275,8 +282,7 @@ The bundle, against `6f362e30` (tree `01975870`):
   index, the coding standards, the bundle's record, nine specifications and
   the workflow.
 
-None is carried forward: fix round 12 changes specification text, and the
-base is not `main` and will move.
+None of these reads covers both fix round 12 and the join with `ab44cd8c`.
 
 **The judgement on 57.** The workflow sends a lone major of one seat to the
 judgement seat before it is fixed. Fix round 6 fixed 57 first; the seat
@@ -321,8 +327,8 @@ inline size of a held type; its words stood in the XDR profile, 10.6,
 before that read. The text of fix round 11 shares no run of six or more
 words with the report of `codex` on `ebc130c3`. The sentence of fix round
 12 shares one with the read at `82f479e0`, on the shadowing file; its words
-stood in this record before that read. So both
-families may hold a required seat, if the controller agrees.
+stood in this record before that read. The authorship change in fix
+round 13 is recorded below.
 
 ## Findings on this part
 
@@ -330,7 +336,7 @@ families may hold a required seat, if the controller agrees.
 |---|---|---|---|---|---|
 | 3 | major | 2 | The list of duties that fall to review was incomplete, and one item was a run-time check | contract | Fixed: the list corrected; 10.6 says what nothing checks. One part differs from the finding: the entry points do refuse a message type that is too deep or too large inline |
 | 4 | major | 2 | The census is lost, caps could be tested against themselves, and three passages still covered generated tests only | missing mechanism | Fixed: one shared helper, literal caps, the passages; the lost census is stated, not replaced |
-| 10 | minor | 2 | Other places still called the protocol codecs generated | consistency | Fixed, with the other comments of the same kind in `ironafs-xdr` |
+| 10 | minor | 2 | Other places still called the protocol codecs generated | consistency | The remaining test comments are covered by round 13 below |
 
 | # | Severity | Amendment | Finding | Origin | Kind | Disposition |
 |---|---|---|---|---|---|---|
@@ -420,20 +426,61 @@ and 56, and 4, 6 and 7 of the bundle's last read) were about the bundle's
 record and its texts for the owner, which this change replaces. Of these,
 38 and 4 of that read, the missing permission, are settled above.
 
+## Review at `2471cbb9` and fix round 13
+
+`glm:glm-5.3` (uncalibrated on IronAFS), **PASS**, 0 blockers, 0
+majors, 2 minors. Base `ab44cd8c`, tree
+`3ec5e6baf3734f1c9054dfd39e988c2e6388162f`. The report gives neither
+effort nor quota headroom. GLM read the full diff and record, checked
+the directional duties, limits, tests and allocation rules against the
+specifications and code, and found no new security effect. It saw the
+two context rows. It did not run the checks or reuse report, inspect
+the earlier commits or the external texts, or settle the judgement on
+57. Its partial reads of the event and IPC specifications leave their
+notation outside this verdict. It did not verify the implementation
+of the fuzz manifest check or the earlier wording comparisons.
+
+| # | Severity | Finding | Origin | Kind | Disposition and evidence |
+|---|---|---|---|---|---|
+| 1 | minor | The comment on `Holder` still assumed generated code | pre-existing, missed in round 10 | consistency | Fixed in `src/encode/tests.rs`. The comment follows `SECRET = C::SECRET` |
+| 2 | minor | Both full-read lists omitted three files | round 10 | contract | Fixed under "Sweep" and in the ADR Review entry after reading all three. Also removed the assumption in the introduction to `tests/it/types.rs`. No further change needed in `src/limits.rs` |
+
+**Convergence.** This first GLM read has no blocker or major and one
+contract finding. Neither minor came from round 12. Both concern the
+sweep. The read notes the four planted cases in section 2 but does
+not replace the outstanding verification of Z1.
+
+The maintainer requested these fixes on 2026-12-25. No prior controller
+check of the updated note or recommendation is recorded for round 13.
+`codex:gpt-6.3-astra` wrote the ADR and comment edits. Its family is
+now an author under workflow §2 and cannot hold a required seat.
+
 ## Consistency of the code
 
-`cargo xtask reuse-report` from the base: no definition to label; four
-manual rows (`encode.rs`, `lib.rs`, `limits.rs` and `tests/it/types.rs`)
-and two context rows (`decode.rs:335`, `ProfileFit`, and `spec.rs:53`,
-`Message`, both floor 40, cap 5, cut 0), all in `crates/ironafs-xdr/`,
-where only comments change. So no verdict line is due. The pass itself is:
-for class S, two families that wrote none of
-the change, and not the controller's, compare the six files (workflow,
-§3, step 5). MISSING.
+`cargo xtask reuse-report ab44cd8c..2471cbb9` gave four manual rows
+(`src/encode.rs`, `src/lib.rs`, `src/limits.rs` and `tests/it/types.rs`)
+and two context rows (`src/decode.rs:335`, `ProfileFit`, and
+`src/spec.rs:53`, `Message`, each floor 40, cap 5, cut 0). All paths
+are under `crates/ironafs-xdr/`.
+
+Round 13 brings `src/encode/tests.rs` into the diff and edits
+`tests/it/types.rs` again. The report from `ab44cd8c` to a scratch
+commit in a disposable clone adds the former as a fifth manual row and
+keeps both context rows. The worktree report lists all seven paths as
+manual. Only comments change. No definition needs a verdict line.
+There is no pinned consistency pass yet. Both independent comparisons
+of the seven files are **MISSING** (workflow §3, step 5). Regenerate
+the commit range and pin the pass once the comment edits are committed.
 
 ## Checks
 
-All on macOS, 2026-12-24.
+On 2026-12-25, round 13 passed `cargo fmt --all --check`, `check-length`
+with the Rust edits temporarily staged, `check-deps`, `check-seams`,
+all 166 tests of `ironafs-xdr` under nextest, `reuse lint` and
+`git diff --check`. On the scratch commit, `cargo xtask reuse-report
+--require` against `ab44cd8c` required no verdicts.
+
+Earlier checks on macOS, 2026-12-24.
 
 - At `fdb541e6` and again at `40e42569`: clippy for `ironafs-xdr` without a
   warning; its 166 tests and 23 doc-tests; `check-length`, `check-deps`,
@@ -461,14 +508,14 @@ NOT RUN: the full `cargo xtask check`.
 - an issue, and the owner's decision;
 - the controller's ruling whether the seat that judged 57 was eligible,
   and its own check of the facts the ruling rests on;
-- the verification of fix round 12, by the seat that found Z1, and by
-  `codex` of the answers to its Y1 to Y5;
-- the verification by `codex` of the fixes of its findings 46, 47, 49 and
-  50, which only Gemini has read;
-- the consistency pass on the six files, by two families that did not
+- verification of Z1 by its finder and of both fixes in round 13 by GLM.
+- the outstanding checks of Y1 to Y5 and findings 46, 47, 49 and 50.
+  The controller must account for the change in eligibility of their
+  original reader, `codex`, and secure independent coverage.
+- the consistency pass on the seven files, by two families that did not
   write the change, and not the controller's;
-- a new whole-change read, security included, in a fresh session, on the
-  strongest row, against the base it will land on;
+- independent reviews on the strongest row, including security and a
+  fresh whole-change read against the base it will land on.
 - the full check on the final head;
 - at acceptance: the ADR's status line and the ADR index, and the word
   "Proposed" taken out of the Review entry.
