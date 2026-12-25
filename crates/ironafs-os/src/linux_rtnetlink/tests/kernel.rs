@@ -348,12 +348,13 @@ fn joined(socket: &RouteSocket) -> u32 {
     let columns: Vec<_> = lines.next().unwrap().split_whitespace().collect();
     let column = |name| columns.iter().position(|column| *column == name).unwrap();
     let (groups, inodes) = (column("Groups"), column("Inode"));
-    let groups = lines
+    let row = lines
         .map(|line| line.split_whitespace().collect::<Vec<_>>())
-        .find(|fields| fields.get(inodes) == Some(&inode))
-        .map(|fields| fields[groups].to_owned())
-        .unwrap_or_else(|| panic!("no row of inode {inode} in {table}"));
-    u32::from_str_radix(&groups, 16).unwrap()
+        .find(|fields| fields.get(inodes) == Some(&inode));
+    let Some(row) = row else {
+        panic!("no row of inode {inode} in {table}");
+    };
+    u32::from_str_radix(row[groups], 16).unwrap()
 }
 
 #[test]
