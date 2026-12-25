@@ -190,8 +190,9 @@ The client crates, under `crates/`, and what each holds now:
   only from the entropy source it is given.
 - `ironafs-time`: the clock and randomness interfaces and the 64-bit time
   types. Interfaces and types only.
-- `ironafs-vfs`: the names and errors of the contract between the core and the
-  platform layers.
+- `ironafs-vfs`: the values of the contract between the core and the platform
+  layers: capabilities, names, errors, extensions and invalidations. The
+  operations are not there yet.
 - `ironafs-rx`: the `Rpc` interface only, so far; Rx itself comes with its
   specification.
 - `ironafs-cache`: the cache's `Disk` interface and its types. Interface only,
@@ -204,7 +205,7 @@ Tools for building and testing it, not part of the client:
 - `xtask`: the repository's automation (`cargo xtask check` and the checks
   it runs).
 - `ironafs-test-support`: the seeded generators, clocks and random bytes
-  the tests use.
+  the tests use, and a scripted core for the layers' tests.
 - `ironafs-bans-canary`: planted calls to every banned item, which prove
   the lint bans fire.
 - `fuzz/`: the fuzz targets, outside the workspace, on their own nightly
