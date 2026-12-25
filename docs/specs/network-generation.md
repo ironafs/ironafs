@@ -280,9 +280,9 @@ byte strings. Section 12 lists the editions.
 
 ### 5.5 Caps
 
-1. A datagram is at most the receive buffer, 65,536 bytes `[OWN]`. A
-   larger one is truncated by the socket and is a loss (section 7); the
-   site reports it, and nothing of it is decoded.
+1. The receive buffer holds 65,536 bytes `[OWN]`. A larger datagram
+   from the kernel is a loss (section 7). The site reports truncation
+   and nothing of the datagram is decoded.
 2. The decoder allocates nothing; it walks the caller's bytes.
 3. The link table holds at most 1,024 links and the address table at most
    4,096 addresses `[OWN]`. While a table is over its cap, every message of
@@ -983,21 +983,21 @@ the measurements required before use (point 8) and the group set (point
      nothing was counted. The worker reports the failed wait in either
      case and it counts once, so repeated failures cannot keep the
      worker retrying without a pause or a stop.
-   - **Error and hangup.** The worker applies sheet 23's rule as written:
-     "A wait that reports `POLLERR` or `POLLHUP` on the route socket is
-     followed by a receive. `POLLERR` is explained only by an error
-     return of that receive: `ENOBUFS` takes the overflow path above, and
-     any other error is a failed receive. `POLLHUP` is explained by no
-     receive outcome." The flags are recorded under the lock in step
-     7's hold and resolved by the first receive's outcome, in step 8's
-     hold for that outcome, by exactly one row of this table. The rows
-     are disjoint, decided by the flags pending and the outcome:
+   - **Error and hangup.** On either socket the site checks the sender
+     address length, family and port id in that order before `MSG_TRUNC`
+     and the byte count (ADR 0005, sheet 23). A nonzero port id
+     means the site discards the datagram whatever its size. The
+     worker reports this as `Received::Foreign`. With no flag pending
+     this result has no effect. It explains neither flag. Point 4,
+     steps 7 and 8, require the first receive to
+     resolve pending flags under the lock. The worker cannot defer
+     `POLLERR` to another receive in the batch.
 
      | Flags pending | First receive's outcome | Path |
      |---|---|---|
      | `POLLHUP`, with or without `POLLERR` | any, `ENOBUFS` and "interrupted" included | failed receive |
      | `POLLERR` alone | `ENOBUFS` | overflow |
-     | `POLLERR` alone | any other, "interrupted" included (an error return other than `ENOBUFS`, which the sheet makes "a failed receive"), a datagram, "nothing queued" or the empty-datagram error | failed receive |
+     | `POLLERR` alone | any other outcome, including another sender, "interrupted", a datagram or "nothing queued" | failed receive |
 
      A datagram received on a failed-receive path is not applied. Each
      path, by socket:
@@ -1040,14 +1040,21 @@ the measurements required before use (point 8) and the group set (point
      wait on the measurement; whether an unexplained flag happens at
      all is UNVERIFIED (section 13, Q8).
 
-8. **Deadline durations,** named constants of `ironafs-netgen`
-   `[OWN]`, provisional until section 13, Q7, is measured on every
-   supported kernel. Under the proposed amendment, the driver may
-   land with provisional values. No shipped program may start the
-   monitor until section 13.1 records the measurements for Q5 and
-   Q7 to Q10, including the hour of churn, for every kernel that
-   program supports. For row 23, `implemented` in `sites.json` means
-   only that the calls exist and are checked.
+8. **Deadline durations and permission to start** `[OWN]`. Under the
+   proposed amendment the driver may merge with provisional deadlines.
+   Row 23's `implemented` in `sites.json` means only that the calls
+   exist and are checked.
+
+   No shipped program may start the monitor until section 13.1 records
+   Q5 and Q7 to Q10 on the merged code for all four kernels in ADR 0004,
+   L37, point 1. Until then `check-deps` refuses a dependency of any
+   kind from a crate that ships a program to `ironafs-net`. It also
+   refuses paths through normal or build dependencies. As for
+   `ironafs-disk` (C4, point 3), the change that lifts the restriction
+   must show the evidence and change the check. Review verifies the
+   measurements.
+
+   Q7 determines whether these two constants in `ironafs-netgen` stand.
    - `DUMP_DEADLINE`, 10 seconds, for each link and address dump: from
      the request's registration to its `NLMSG_DONE`.
    - `BARRIER_DEADLINE`, 10 seconds, from the barrier's registration to
@@ -1068,9 +1075,8 @@ the measurements required before use (point 8) and the group set (point
    2026-12-24 (#97) to ADR 0005, row 23 and sheet 23's first obligation,
    specifies the eight groups of 5.1, points 1 and 3, as the constant
    mask `0x8004_05d1`. It is final once the owner accepts
-   that amendment (ADR 0005, point 7.1). The bind with the nexthop bit
-   was measured on a kernel before 5.3; section 13, Q5, says which
-   kernels remain.
+   that amendment (ADR 0005, point 7.1). Section 13.1 lists the
+   results for Q5, including the bind on a kernel before 5.3.
 
 10. **The failure cases this model excludes,** each by the point named:
     - a stop a worker can miss, by a signal made before the clear or a
@@ -1317,7 +1323,7 @@ source (5.5, point 4).
 | truncated notification | move (truncated); fresh snapshot; not counted |
 | malformed notification, or `NLMSG_OVERRUN` | move (malformed); fresh snapshot; not counted |
 | after any of the three rows above | the notify socket is made again, joined, before the snapshot |
-| a datagram from a sender other than the kernel | ignored: the site does not return it, and it moves nothing (a local process could otherwise force moves) |
+| a datagram from a sender other than the kernel | ignored on either socket regardless of size. If `POLLERR` or `POLLHUP` is pending, apply the unexplained flag row below (5.8, point 7) |
 | any other failed receive on the notify socket | move (failed); the notify socket is made again (joined before use), then a fresh snapshot; counted, once, whether or not a barrier was live |
 | a notify socket that cannot be made again | stopped (5.8, point 4, step 3) |
 | a request socket that cannot be made again | move (failed); fresh snapshot; counted; the next try follows a wait of at most a horizon on the wake alone (5.8, point 4, step 9) |
@@ -1347,13 +1353,13 @@ published before it is trusted after it.
 - The bytes are from the kernel, checked by the site (sender and
   wholeness), but they are still decoded as untrusted input (rules 1 to 3):
   a decoder flaw must not become a panic or an out-of-bounds read.
-- A local process cannot move the generation: it cannot send to the
-  notify socket as the kernel. A process with `CAP_NET_ADMIN` can change
-  the host's state and so move it as often as it likes; that costs
-  re-authorisation and refetches, nothing more.
-- A process that changes routes faster than the monitor reads makes it
-  overflow; each overflow is a move and a snapshot, so the result is more
-  moves, never a missed one.
+- On the one kernel tested, only the sender with `CAP_NET_ADMIN` in
+  the network namespace could send to another socket or to group 1.
+  Its sender port id was nonzero (12.1, B4). Other kernels are open
+  (Q10). A privileged process can change routes or fill the receive
+  queue. Overflow or an unexplained error can keep the generation
+  unavailable. This can deny service, but cannot make the monitor
+  accept that process's datagram as the kernel's or trust stale state.
 - A hook that panics leaves nothing readable: a loss withholds the
   generation before any hook runs, and the driver halts the source when a
   thread unwinds from a hook or finds its lock poisoned (5.2, point 4).
@@ -1423,11 +1429,12 @@ The E numbers refer to the [register of editions](README.md#register-of-editions
 | B1 | OBSERVED | Raw link and address dumps (12.1) | 5.4, 5.6 |
 | B2 | OBSERVED | The acknowledged no-op on a joined socket (12.1) | 5.7 point 4 |
 | B3 | OBSERVED | Another process's acknowledgements (12.1) | 5.8 point 6, 13 Q10 |
+| B4 | OBSERVED | Local sends to a port id and a group (12.1) | 8, 13 Q10 |
 | OWN | OWN | Monitor policy, bounds and recovery rules | 5 to 7 |
 
 ### 12.1 Observed behaviour
 
-All were EXECUTED on 2026-12-25, by one run of one program, in one venue:
+B1 to B3 were EXECUTED on 2026-12-25, by one run of one program, in one venue:
 Linux 7.1.4 (a Fedora 44 kernel) on Arm64, little-endian, in a network
 namespace of its own with no outside network. iproute2 7.3.0 set known
 values. The program is in Python, shares no code with IronAFS, and printed
@@ -1473,6 +1480,17 @@ removed 20 addresses, every request with `NLM_F_ACK`. It received 1,040
 acknowledgements of code 0. The joined socket received 80 notifications of
 addresses and routes, and no control message at all.
 
+**B4. Local senders.** EXECUTED 2026-12-25 in a separate Python run
+on `7.1.4-200.fc44.aarch64` (Arm64), in a container without outside
+network access. With `CAP_NET_ADMIN` in the network namespace, uid 0
+sent 16 and 70,000 bytes to another route socket's port id and 16 bytes
+to group 1. All three arrived in full with a nonzero sender port id.
+Without that capability, uid 1000 got `EPERM` on all three sends.
+Both got `ENODATA` for an empty datagram to the port id. No refused
+send delivered anything. The log is not kept in this repository.
+This tests one kernel and one architecture. It does not measure
+queue overflow or the monitor's handling of truncation.
+
 ## 13. Open questions
 
 - **Q1. The route answer** (`docs/specs/dns-client.md`, section 13, Q4):
@@ -1486,20 +1504,14 @@ addresses and routes, and no control message at all.
   depends on `ironafs-time` and on nothing else, which `check-deps`
   enforces for normal and build dependencies (a development dependency,
   for the tests, is not checked); the second depends on it too.
-- **Q5. The nexthop bit**: whether the notify socket's bind with the
-  nexthop bit succeeds, and whether the socket then receives each kind of
-  change, on every supported kernel. On a kernel before 5.3, without the
-  nexthop backport, the bind succeeds (section 13.1). Settled on Ubuntu
-  24.04, the oldest supported kernel, on x86-64. Open: the measurement on
-  24.04 on Arm64, and on 26.04 on both. It settles a kernel if its one run
-  passes there: the bind succeeds, the kinds the test makes are each
-  received, and the barrier's no-op is acknowledged.
+- **Q5. The nexthop bit.** On each supported kernel, one run must
+  bind the notify socket with the nexthop bit set, receive each kind
+  of change the test makes and get the barrier's no-op acknowledged.
+  Record which kinds arrived (13.1).
 - **Q6.** Closed: every wait is finite and every request has a deadline
   (5.8, points 5 and 6).
 - **Q7. The deadline durations** (5.8, point 8): `DUMP_DEADLINE` and
-  `BARRIER_DEADLINE` are provisional. Under the proposal, measure before
-  a shipped program starts the monitor (5.8, point 8). Measure on each
-  supported kernel (Ubuntu 24.04 and 26.04, x86-64 and Arm64), in a
+  `BARRIER_DEADLINE` are provisional. Measure on each supported kernel in a
   network namespace holding the caps' worst case (1,024 links and 4,096
   addresses, 5.5, point 3), the time from registration to `NLMSG_DONE`
   of each dump, and to the barrier's acknowledgement behind a backlog
@@ -1518,10 +1530,8 @@ addresses and routes, and no control message at all.
   route churn, logging every wait's `revents` with the receive that
   followed; a flag that no receive explained, or none ever, is
   recorded with its kernel. It does not block the code, which fails
-  closed either way (5.8, point 7). Under the proposed amendment the
-  hour is required before a shipped program starts the monitor (5.8,
-  point 8). Row 23 may be marked `implemented` with Q8 pending. Frequent
-  unexplained flags could keep the generation unavailable (a loss each
+  closed either way (5.8, points 7 and 8). Frequent unexplained flags
+  could keep the generation unavailable (a loss each
   time on the notify socket) or stop the source (8 failed dumps on the
   request socket).
 - **Q9. A send that waits inside the kernel** (5.8, point 3): whether
@@ -1541,7 +1551,7 @@ addresses and routes, and no control message at all.
   evidence for that time, recorded here, and feeds row 23's own
   qualification.
 
-- **Q10. What a notification carries** (5.8, point 6, item 6): whether
+- **Q10. Notifications and local senders** (5.8, point 6, item 6): whether
   a notification the kernel sends to the notify socket's groups carries
   the sequence of the request that caused it, in place of 0, and which
   port id. The barrier's rule holds either way, since no notification
@@ -1555,51 +1565,50 @@ addresses and routes, and no control message at all.
   sequence and port id of every notification of each, the count of
   control replies the notify socket received meanwhile (0 settles the
   second), and the port id in the acknowledgement of a barrier of its own.
+  Also repeat B4 on each supported kernel with and without
+  `CAP_NET_ADMIN` in the namespace. For each destination and size
+  record the send result, whether anything arrived and the sender
+  port id on receipt.
 
 ### 13.1 Measurements
 
-These results come from the separate draft of the socket site and
-driver. The measuring tests belong with that implementation. The
-measurements below were made in private network namespaces. A result
-on one kernel or architecture does not settle another. No code here
-rests on them: they are about the site and the driver. What the code
-here rests on is in 12.1.
+**Still open on all four kernels.** Q5 and Q7 to Q10, including Q8's
+hour of churn, need runs on the merged site and driver on Ubuntu 24.04
+and 26.04, each on x86-64 and Arm64. Use the hosted runners' kernel
+flavour (ADR 0004, L37, point 1). See 5.8, point 8 for the start rule.
 
-- **Q5, 2026-11-24.** On `4.19.0-27-arm64` without nexthop objects,
-  binding with bit 31 set succeeded. The socket received link, address,
-  route and rule changes and the kernel acknowledged the barrier's no-op.
-  The same held on `7.1.4-200.fc44.aarch64` with nexthop objects present.
-  Neither kernel is in the supported matrix.
-- **Ubuntu 24.04 x86-64, `6.8.0-147-generic`, 2026-12-24.** The draft
-  recorded the following results.
-  - **Q5.** The bind and no-op succeeded and every kind of change
-    arrived, including addition and removal of a nexthop object
-    (`4a6c1798`, `68a4e32f`).
+The results below are preliminary. They come from a draft in private
+network namespaces. Neither Arm64 kernel below is in the supported
+matrix. Ubuntu's generic kernel is only a candidate.
+
+- **Q5, 2026-11-24.** Both kernels accepted the bind with bit 31 set
+  and acknowledged the barrier's no-op.
+  - On `4.19.0-27-arm64` link, address, route and rule changes arrived.
+    This kernel lacked nexthop objects.
+  - On `7.1.4-200.fc44.aarch64` link, address, route and rule changes
+    arrived. Nexthop objects were present. Whether notifications for
+    them arrived is unknown.
+- **Ubuntu 24.04 x86-64, `6.8.0-147-generic`, 2026-12-24.**
+  - **Q5.** The bind and no-op succeeded. Link, address, route and rule
+    changes arrived, as did addition and removal of a nexthop object.
   - **Q7.** At 1,024 links and 4,096 addresses, 1,000 rounds each for
-    link dumps, address dumps and barriers, first without route churn
-    (`3badc252`), then with it (`68a4e32f`). The test aimed for a backlog
-    of three quarters of the 212,992-byte receive buffer. No dump failed.
+    link dumps, address dumps and barriers, first without route churn,
+    then with it. The test aimed to fill three quarters of the
+    212,992-byte receive buffer. No dump failed.
     Of the barriers, all passed without churn and 288 failed under
     churn, each explained by a receive overflow. The longest completed
-    round trip took 21.89 ms. The draft retained both 10-second
-    deadlines. The backlog target alone does not establish that the
-    buffer was full as Q7 specifies.
+    round trip took 21.89 ms. The run did not establish a full buffer
+    or meet Q7's requirement that no round fail.
   - **Q9.** In those runs the longest send took 252 µs without churn
     and 8.83 ms with it. The test cannot distinguish waiting inside the
     kernel from time off the processor. The maxima give no upper bound.
-  - **Q10.** In `3badc252` a link change carried zeros. Address, route
+  - **Q10.** A link change carried zeros. Address, route
     and rule changes carried the other process's sequence and port id.
     None of seven messages was a control reply to the other process.
     The barrier acknowledgement carried the socket's own port id.
-- **Q8.** The hour of address and route churn with overflow checks is
-  pending on **all four supported kernels**, including Ubuntu 24.04
-  x86-64. A run on `7.1.4-200.fc44.aarch64` found no unexplained flag
+    The record lacks the individual sequence and port id values.
+- **Q8.** A run on `7.1.4-200.fc44.aarch64` found no unexplained flag
   but did not verify that churn continued for the full hour.
-
-Q5, Q7, Q9 and Q10 remain to be measured on Ubuntu 24.04 Arm64 and
-Ubuntu 26.04 x86-64 and Arm64. The proposed rule in 5.8, point 8,
-requires the results here before any shipped program starts the
-monitor on its supported kernels.
 
 ## 14. Review
 

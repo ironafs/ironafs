@@ -1456,15 +1456,12 @@ needed header here. The cell does not replace any platform proof.
       group number with a compile-time assertion. Point 5.6's check must
       prove each mask and each group number against the build's
       `<linux/rtnetlink.h>`, which must be from Linux 5.3 or later or
-      carry the nexthop group's backport. A bind that names the nexthop
-      bit succeeds on a kernel before 5.3 (`4.19.0-27-arm64`, measured
-      2026-11-24) and on `7.1.4-200.fc44.aarch64`, and the socket then
-      receives the other kinds of change. On Ubuntu 24.04 x86-64
-      (`6.8.0-147-generic`, 2026-12-24) the draft's socket received each
-      kind, nexthop objects included. **Open item:** the other supported
-      kernels (that specification's section 13, Q5). If a kernel refuses
-      that bind, the monitor does not start, and no network generation
-      is readable there.
+      carry the nexthop group's backport. **Open item Q5:** the bind
+      and delivery of each kind of change on all four supported kernels.
+      [Section 13.1](../specs/network-generation.md#131-measurements)
+      lists the preliminary results by kernel. If a kernel refuses the
+      bind, the monitor does not start and no network generation is
+      readable there.
       The descriptor is adopted as an `OwnedFd` as in
       sheet 21.
     - `sendto` always names the kernel (port id 0, no groups): that a
@@ -1481,14 +1478,13 @@ needed header here. The cell does not replace any platform proof.
       caller's slice and a `sockaddr_nl` for the sender. `EAGAIN` is
       "nothing queued", not an error: a ready report from the wait does
       not promise a datagram, and the receive never blocks to find one.
-      `MSG_TRUNC` in the returned flags is
-      the truncation error. The returned `msg_namelen` must equal the size
-      of `struct sockaddr_nl` and its family must be `AF_NETLINK`, both
-      checked before the port id is read; then a sender whose port id is
-      not 0 is an error. On any of these the datagram is not returned.
-      `ENOBUFS` is the overflow error. A return of 0 bytes is the
-      "empty datagram" error, never a datagram. `EINTR` is returned as
-      "interrupted", not retried here.
+      `ENOBUFS` is the overflow error. Return `EINTR` as "interrupted"
+      without retrying. On success, first require `msg_namelen` to equal
+      the size of `struct sockaddr_nl`, then `nl_family` to equal
+      `AF_NETLINK`. Only then read `nl_pid`. A nonzero port id gives
+      the non-kernel sender error whatever the size. For port id 0,
+      `MSG_TRUNC` gives the truncation error. Otherwise a byte count
+      of 0 gives the empty-datagram error. Return no datagram on any error.
     - **The wake** is one `eventfd` made with an initial value of 0 and
       `EFD_CLOEXEC | EFD_NONBLOCK`, adopted as an `OwnedFd` as soon as the
       call returns a non-negative value, then held as a `std::fs::File`.
@@ -1598,12 +1594,9 @@ needed header here. The cell does not replace any platform proof.
         fresh sample taken at registration) before its send, which is
         then made with the lock released and is non-blocking. The
         dump and barrier deadlines are named constants, provisional
-        until the round trips are measured. No shipped program may start
-        the monitor until section 13.1 of the monitor's specification
-        records the measurements for Q5 and Q7 to Q10, including the hour
-        of churn, for every kernel that program supports. For row 23,
-        `implemented` in `sites.json` means only that the calls exist
-        and are checked.
+        until the round trips are measured. The monitor's specification
+        (5.8, point 8) sets the condition for shipped programs to start
+        the monitor and the `check-deps` restriction on `ironafs-net`.
       - **One terminal transition per attempt.** A send failure ("would
         block" included), an expiry and a terminal answer each end an
         attempt only through one transition taken under the state lock,
@@ -1653,20 +1646,12 @@ needed header here. The cell does not replace any platform proof.
         whether the clock has returned.
       - **Error and hangup on a route socket.** A wait that reports
         `POLLERR` or `POLLHUP` on the route socket is followed by a
-        receive. `POLLERR` is explained only by an error return of that
-        receive: `ENOBUFS` takes the overflow path above, and any other
-        error is a failed receive. `POLLHUP` is explained by no receive
-        outcome. A flag that the receive does not explain (a datagram,
-        "nothing queued" or the empty-datagram error after `POLLERR`,
-        and any outcome after `POLLHUP`) is a failed receive on that
-        socket: a datagram received with it is not applied, consumers
-        are invalidated at once, and the socket is made again, before
-        any snapshot can publish, as the monitor's specification already
-        rules for "any other failed receive on the notify socket"
-        (section 7). Whether a route socket ever reports an error or
-        hangup that a receive does not explain is UNVERIFIED. This is
-        **open item Q8**. Record the hour of churn in section 13.1
-        before any shipped program starts the monitor, as above.
+        receive. Apply the monitor's specification (5.8, point 7)
+        to its first result, including a non-kernel sender error.
+        An unexplained flag is a failed receive. Any datagram is
+        discarded, consumers are invalidated at once, and the socket
+        is made again, before any snapshot can publish. Whether such
+        flags occur is **open item Q8**.
       - **Deterministic tests.** The caller's design tests, through a
         seam over this site and a test clock: a lost wake; a signal made
         between the state read and the wait; the wake and the route
@@ -3801,33 +3786,30 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
     poll(2) specifies zero `revents` for the entry with descriptor -1.
   - **When measurements are due.** The old sheet required Q7 before
     code and Q8 with the monitor. The specification required Q7 before
-    driver merge and Q8 before marking the row implemented. Under this
-    proposal the checked implementation may land while measurements
-    are pending. `implemented` in `sites.json` means only that the calls
-    exist and are checked. No shipped program may start the monitor
-    until section 13.1 records Q5 and Q7 to Q10 for every kernel that
-    program supports, including Q8's hour of churn. The deadlines remain
-    provisional. The tests need the socket site. On loss the monitor
-    must withhold the generation, so the draft can be measured without
-    exposing stale state. Repeated failures could still stop the source.
+    driver merge and Q8 before marking the row implemented. The tests
+    need the socket site. The proposal lets the checked code land for
+    measurement and keeps it out of shipped programs under 5.8, point 8.
+    On loss the monitor withholds the generation. Repeated failures
+    could still stop the source.
     No Firm requirement, including points 5.6, 6 and 7, changes.
   - **Review rounds.** On 2026-12-24 `gemini:gemini-4-neon-high` reviewed
-    the draft on `6da4aa35` (FAIL, seven major and three minor findings).
+    the draft (FAIL, seven major and three minor findings).
     The proposal uses one `poll`, puts the group values and missing ABI
     names in the row, separates the fuzz supplement, identifies the
     affected self-tests below, revises the sheet and sweep, and gives
     fixture counts and seed requirements in ADR 0014. The minor fixes
     specify both prototypes, clarify interruptions during a pause and
-    align the specification and its gates. Test changes and seeds belong
-    with implementation.
+    align the specification and its gates. The site's own tests and
+    fuzz seeds belong with its implementation.
     The later review by the same model of the combined change (FAIL)
     found premature implementation and activation (blocker, split out
     here, sequencing disclosed above), inconsistent Q8 timing and an
     incomplete sweep (major, corrected here), and a stale C4 deferral
     (minor, already resolved in this base by ADR 0004 C4 and section 13
-    Q4). These rounds do not cover the split text. Class S review on
-    the strongest row by the required families that wrote neither the
-    decision nor this amendment is pending.
+    Q4). Two families reviewed the split proposal and requested fixes.
+    Class S review of this revision is pending. It requires families
+    on the strongest row that wrote neither the decision nor this
+    amendment.
   - **Supersession sweep.** Searched the tracked tree for `0005`,
     row and sheet 23, `linux-rtnetlink`, the group set and pending
     clause, `RTNLGRP_NEXTHOP`, the wake and finite wait wording,
@@ -3838,16 +3820,15 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
       status, Revisit trigger, interface, group and wake obligations,
       references, caller's retry and counting rules, tests (including
       link, nexthop, 8,000-change overflow and wake alone) and proposed
-      fuzz classification. Both “Each attempt is registered before its
-      send” and “Error and hangup on a route socket” use the start rule
-      above. The latter leaves unexplained flags open as Q8.
+      fuzz classification. Sheet 23 puts sender checks first. ADR 0014
+      distinguishes that order from the order of the fixture bytes.
     - `docs/specs/network-generation.md` changes 5.1 point 3 and 5.8's
-      opening and point 9 to separate approval from the driver. Section
-      5.8 point 8 and section 13 Q7 and Q8 move the measurement deadline
-      and distinguish implementation from permission to start. Section
-      13.1 records the draft evidence and missing runs for Q5 and Q7 to
-      Q10, including the limit of the Q7 backlog test. Section 13 Q5
-      already gives the same outstanding kernels.
+      opening and point 9 to separate approval from the driver. Sections
+      5.5, 5.8 point 7 and 7 distinguish discarded datagrams from
+      failures with a flag pending. Sections 8 and 12.1 and Q10 cover
+      local senders. Section 5.8 point 8 sets the start rule. Section
+      13.1 separates the preliminary results from the runs still due
+      on all four kernels.
     - `crates/ironafs-os/sites.json` mirrors Targets, Foreign items and
       `approved_headers` in row 23 (ADR 0011). All four Linux targets
       remain `approved`, with no `code`. The [ADR index](README.md) updates
@@ -3859,18 +3840,28 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
       still govern. The specs index cites the caller obligations.
       The 2026-11-22 entry here, the first-half review of #97, earlier
       reviews and historical fixtures describe their own revisions.
-    - `check-os` checks the approved copy. Its self-test still tries
-      to insert a header into the old headerless row 23. The case in
-      `crates/xtask/src/os/inventory/fixtures.rs` fails before testing
-      the pending clause. The inventory, contract and route tests,
-      self-test clauses and settled fixture need to exercise the
-      amended row and preserve the old negative cases.
-      No checker or fixture changes here.
+    - Five `check-os` test and fixture files change under
+      `crates/xtask/src/os/`.
+      - `inventory/fixtures.rs` restores `pending(netlink_group_set)` in
+        both fixture copies. Approval passes. Implementation fails on
+        all four targets even with the seven headers.
+      - `contract/tests.rs` checks that the pending clause still names
+        the group set as a prerequisite.
+      - `inventory/tests.rs` keeps both `none` with no header list and
+        the single staged header. A missing mirror still fails.
+      - `self_test/clauses.rs` supplies the added ABI names and
+        substitutes the fixture's two groups. It refuses the substitution
+        unless the exact bind mask appears once.
+      - `tests/rtnetlink.rs` keeps the conforming source and checks
+        that the pending clause still bars it with matching headers.
+    - `crates/xtask/src/deps.rs` applies the start rule through C4's
+      reserved names. `deps/tests.rs` and `deps/self_test.rs` check
+      refused binary dependencies and keep the simulator cases.
     - **Actors.** The maintainer's session must pin acceptance and
       verify the later change. Contributors and their agents must use
       the accepted row and both validators and withhold shipped startup
-      pending the measurements. CI checks inventory and exclusion of
-      approved-only code. `check-abi` proves implemented rows only.
-      The manifest check still reads only ADR 0008's appendix. None of
-      these checks establishes the measurements required for startup.
+      pending the measurements. CI checks the dependency graph, the
+      inventory and exclusion of approved-only code. `check-abi` proves
+      implemented rows only. Review must verify the evidence in 13.1
+      before the dependency restriction is lifted.
       Dependabot has no role.

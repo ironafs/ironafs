@@ -6,7 +6,8 @@
 Status: proposed 2026-12-24 (#97). Class S. It holds once the owner
 accepts it, with the amendment of ADR 0005's row 23 proposed on the same
 date. Supplements the appendix of
-[ADR 0008](0008-os-validator-fuzz-targets.md).
+[ADR 0008](0008-os-validator-fuzz-targets.md). Numbers 0012 and 0013
+belong to open proposals. This proposal's number is settled at merge.
 
 ## Context
 
@@ -60,8 +61,10 @@ The names below identify them in the separate draft of `ironafs-os`.
   - Then read the count (4 bytes) and the two `revents` (2 each).
   - The longer branch takes 1 + 4 + 4 + 2 + 2 = 13 bytes, the shorter 9.
 - **The receive's sender, `cap 46`.** Have `route::checked` inspect
-  an owned `Received`. The validator must read the port only after
-  the address has passed.
+  an owned `Received`. Apply sheet 23's checks in order. Check address
+  length, then family, then port id before `MSG_TRUNC` and the count.
+  A nonzero port id gives the non-kernel sender error even for a
+  truncated or empty datagram. The fixture supplies the fields as follows.
   - Read one selector byte. Use Linux's rules or read a family
     (2 bytes), an address length (8) and a truncation bit (1).
   - Then read the count (8), capacity (8), flags (4), address length
