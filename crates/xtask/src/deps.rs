@@ -20,7 +20,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use crate::Error;
-use crate::metadata::{self, Member, Package, Workspace};
+use crate::metadata::{self, Declaration, Member, Package, Workspace};
 
 #[cfg(test)]
 mod tests;
@@ -124,9 +124,8 @@ const DRIVER_MAY_USE: &[(&str, &[&str])] = &[
     ("ironafs-os", &[]),
     ("ironafs-net", &["ironafs-rx", "ironafs-time", "ironafs-os"]),
     ("ironafs-gss", &["ironafs-time", "ironafs-os"]),
-    // ADR 0004, C4, point 3: none in the gate-only phase. The driver phase's
-    // list replaces this one in the pull request that adds the driver.
-    (FAULT_HOME, &[]),
+    // ADR 0004, C4, point 3. `DISK_MAY_DECLARE` holds the kinds.
+    (FAULT_HOME, &["ironafs-cache", "ironafs-os"]),
 ];
 
 /// For each crate, the third-party crates it may depend on directly.
@@ -202,11 +201,15 @@ pub(crate) const OWN_LINTS: &[&str] = &["ironafs-os"];
 /// refused: the ADR forbids dependencies, not tables.
 const NO_DEPENDENCY_TABLES: &[&str] = &["ironafs-os"];
 
-/// Crates in a gate-only phase, which declare no dependency at all by the
-/// same rule (ADR 0004, C4, point 3). Unlike `NO_DEPENDENCY_TABLES`, the
-/// self-test cannot replace this list: its fixtures are checked under the
-/// list production uses.
-const GATE_ONLY: &[&str] = &[FAULT_HOME];
+/// The dependencies `ironafs-disk` may declare, each a workspace crate with
+/// its one kind (ADR 0004, C4, point 3). Like `NO_DEPENDENCY_TABLES` it is
+/// read from the declarations, so it covers development, build and
+/// target-specific tables; unlike it, the self-test cannot replace it.
+const DISK_MAY_DECLARE: &[(&str, &str)] = &[
+    ("normal", "ironafs-cache"),
+    ("normal", "ironafs-os"),
+    ("dev", DISK_SUPPORT),
+];
 
 /// The crate that is the one home of the fault feature, and the feature
 /// (ADR 0004, C4, point 3).
@@ -294,11 +297,15 @@ pub(crate) enum Rule {
     SupportOnDisk,
 }
 
-/// The declaration kinds covered by a crate's zero dependency rule.
+/// The declarations a crate's rule refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DependencyScope {
+    /// Every one.
     All,
+    /// Every one but development dependencies.
     Production,
+    /// Every one `DISK_MAY_DECLARE` does not list.
+    Listed,
 }
 
 /// One broken rule.
@@ -564,9 +571,15 @@ impl fmt::Display for Violation {
             } => match scope {
                 DependencyScope::All => write!(
                     formatter,
-                    "{}: {name} has no dependencies in any table (ADR 0005, point 1.4, and, for \
-                     ironafs-disk's gate-only phase, ADR 0004, C4, point 3), but its manifest says \
-                     `{line}`",
+                    "{}: {name} has no dependencies in any table (ADR 0005, point 1.4), but its \
+                     manifest says `{line}`",
+                    manifest.display()
+                ),
+                DependencyScope::Listed => write!(
+                    formatter,
+                    "{}: {name} declares only the workspace crates ironafs-cache and ironafs-os \
+                     (normal) and ironafs-test-support (development) (ADR 0004, C4, point 3), but \
+                     its manifest says `{line}`",
                     manifest.display()
                 ),
                 DependencyScope::Production => write!(
@@ -1076,6 +1089,15 @@ fn own_lints_differences(workspace_manifest: &str, manifest: &str) -> Vec<String
         .collect()
 }
 
+/// Whether a declaration of `ironafs-disk` is one `DISK_MAY_DECLARE` lists,
+/// on the workspace member of that name and not a namesake.
+fn disk_may_declare(workspace: &Workspace, declared: &Declaration) -> bool {
+    DISK_MAY_DECLARE.contains(&(declared.kind.as_str(), declared.package.as_str()))
+        && workspace.members.iter().any(|member| {
+            member.name == declared.package && Some(&member.dir) == declared.path.as_ref()
+        })
+}
+
 /// The members that declare a dependency in the scope they forbid, as Cargo
 /// parsed their manifests.
 fn dependency_table_violations(workspace: &Workspace, all_kinds: &[&str]) -> Vec<Violation> {
@@ -1083,6 +1105,8 @@ fn dependency_table_violations(workspace: &Workspace, all_kinds: &[&str]) -> Vec
     for member in &workspace.members {
         let scope = if all_kinds.contains(&member.name.as_str()) {
             DependencyScope::All
+        } else if member.name == FAULT_HOME {
+            DependencyScope::Listed
         } else if member.name == "ironafs-xdr" {
             DependencyScope::Production
         } else {
@@ -1090,9 +1114,14 @@ fn dependency_table_violations(workspace: &Workspace, all_kinds: &[&str]) -> Vec
         };
         // Cargo keeps declarations for every target, including optional
         // dependencies, whatever the spelling of the manifest keys.
-        let Some(dependency) = metadata::declarations(workspace, member)
-            .iter()
-            .find(|dependency| scope == DependencyScope::All || dependency.kind != "dev")
+        let Some(dependency) =
+            metadata::declarations(workspace, member)
+                .iter()
+                .find(|dependency| match scope {
+                    DependencyScope::All => true,
+                    DependencyScope::Production => dependency.kind != "dev",
+                    DependencyScope::Listed => !disk_may_declare(workspace, dependency),
+                })
         else {
             continue;
         };
@@ -1383,8 +1412,7 @@ fn check(
 ) -> Result<(Vec<Violation>, Vec<PathBuf>), Error> {
     let mut violations = graph_violations(workspace, third_party);
     violations.extend(lint_violations(workspace, OWN_LINTS)?);
-    let no_tables: Vec<&str> = no_tables.iter().chain(GATE_ONLY).copied().collect();
-    violations.extend(dependency_table_violations(workspace, &no_tables));
+    violations.extend(dependency_table_violations(workspace, no_tables));
     violations.extend(edition_violations(workspace)?);
     violations.extend(fault::violations(workspace));
     let (found, scanned) = pure_source::scan(workspace)?;

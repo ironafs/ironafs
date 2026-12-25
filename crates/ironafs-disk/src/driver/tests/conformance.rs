@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What each call returns (seams and scheduling specification, 5.5, point
+//! 1, and the cases of 10.5, point 1), on a real directory.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+use ironafs_cache::{Disk, DiskError, DiskOp, Durability, EntryKind, ReadRange};
+
+use super::{Scratch, WHOLE, dir, file, name, put, with_dir};
+
+#[test]
+fn create_is_exclusive_and_never_replaces() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    let path = file("d", "a");
+    driver.create(&path, b"one", Durability::Synced).unwrap();
+    assert_eq!(
+        driver.create(&path, b"two", Durability::Synced),
+        Err(DiskError::Exists)
+    );
+    assert_eq!(driver.read(&path, WHOLE), Ok(b"one".to_vec()));
+}
+
+#[test]
+fn create_dir_is_exclusive() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    assert_eq!(driver.create_dir(&dir("d")), Err(DiskError::Exists));
+    put(&driver, &file("d", "a"), b"");
+    assert_eq!(driver.create_dir(&dir("d/a")), Err(DiskError::Exists));
+}
+
+#[test]
+fn what_is_created_is_for_the_owner_only() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    put(&driver, &file("d", "a"), b"x");
+    let mode = |below| {
+        fs::metadata(scratch.at(below))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    };
+    assert_eq!((mode("d"), mode("d/a")), (0o700, 0o600));
+}
+
+#[test]
+fn a_missing_parent_fails_a_creation_as_its_own_step() {
+    let scratch = Scratch::new();
+    let driver = scratch.driver();
+    assert_eq!(
+        driver.create(&file("d", "a"), b"", Durability::Unsynced),
+        Err(DiskError::Io { op: DiskOp::Create })
+    );
+    let op = DiskOp::CreateDir;
+    assert_eq!(driver.create_dir(&dir("d/e")), Err(DiskError::Io { op }));
+}
+
+#[test]
+fn rename_replaces_within_the_directory() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    put(&driver, &file("d", "tmp"), b"new");
+    put(&driver, &file("d", "a"), b"old");
+    driver.rename(&dir("d"), &name("tmp"), &name("a")).unwrap();
+    assert_eq!(driver.read(&file("d", "a"), WHOLE), Ok(b"new".to_vec()));
+    assert_eq!(
+        driver.read(&file("d", "tmp"), WHOLE),
+        Err(DiskError::NotFound)
+    );
+}
+
+#[test]
+fn rename_refuses_a_directory_under_either_name() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    // Two empty directories: the system's own rename would replace one.
+    driver.create_dir(&dir("d/e")).unwrap();
+    driver.create_dir(&dir("d/f")).unwrap();
+    put(&driver, &file("d", "a"), b"x");
+    for (from, to) in [("e", "f"), ("e", "a"), ("a", "e"), ("e", "new")] {
+        assert_eq!(
+            driver.rename(&dir("d"), &name(from), &name(to)),
+            Err(DiskError::IsDir),
+            "{from} to {to}"
+        );
+    }
+}
+
+#[test]
+fn remove_takes_a_file_and_remove_dir_an_empty_directory() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    driver.create_dir(&dir("d/e")).unwrap();
+    put(&driver, &file("d/e", "a"), b"x");
+    assert_eq!(driver.remove(&file("d", "e")), Err(DiskError::IsDir));
+    assert_eq!(driver.remove_dir(&dir("d/e")), Err(DiskError::NotEmpty));
+    let op = DiskOp::RemoveDir;
+    assert_eq!(driver.remove_dir(&dir("d/e/a")), Err(DiskError::Io { op }));
+    driver.remove(&file("d/e", "a")).unwrap();
+    driver.remove_dir(&dir("d/e")).unwrap();
+    assert!(!scratch.at("d/e").exists());
+}
+
+#[test]
+fn a_missing_entry_is_not_found() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    let missing = Err(DiskError::NotFound);
+    for parent in ["d", "gone", "d/gone"] {
+        assert_eq!(driver.read(&file(parent, "a"), WHOLE).map(|_| ()), missing);
+        assert_eq!(driver.remove(&file(parent, "a")), missing);
+        assert_eq!(driver.rename(&dir(parent), &name("a"), &name("b")), missing);
+    }
+    assert_eq!(driver.remove_dir(&dir("gone")), missing);
+    assert_eq!(driver.sync_dir(&dir("gone")), missing);
+    assert_eq!(driver.list(&dir("gone"), None, 9).map(|_| ()), missing);
+}
+
+/// Reads a part of the file `d/a`.
+fn read_part(driver: &impl Disk, offset: u64, len: u64) -> Result<Vec<u8>, DiskError> {
+    driver.read(&file("d", "a"), ReadRange::Part { offset, len })
+}
+
+#[test]
+fn part_inside_is_exact() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    let bytes: Vec<u8> = (0..8192_u32).map(|at| at.to_le_bytes()[0]).collect();
+    put(&driver, &file("d", "a"), &bytes);
+    let part = |offset, len| read_part(&driver, offset, len);
+    assert_eq!(part(0, 4096), Ok(bytes[..4096].to_vec()));
+    assert_eq!(part(100, 50), Ok(bytes[100..150].to_vec()));
+    assert_eq!(part(4097, 4095), Ok(bytes[4097..].to_vec()));
+}
+
+#[test]
+fn part_past_end() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    put(&driver, &file("d", "a"), b"abcdef");
+    let part = |offset, len| read_part(&driver, offset, len);
+    assert_eq!(part(4, 9), Ok(b"ef".to_vec()));
+    assert_eq!(part(6, 1), Ok(Vec::new()));
+    assert_eq!(part(u64::MAX, 0), Ok(Vec::new()));
+    assert_eq!(part(u64::MAX, 1), Err(DiskError::TooLarge));
+}
+
+#[test]
+fn whole_over_max() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    let path = file("d", "a");
+    put(&driver, &path, b"abcdef");
+    let whole = |max| driver.read(&path, ReadRange::Whole { max });
+    assert_eq!(whole(5), Err(DiskError::TooLarge));
+    assert_eq!(whole(6), Ok(b"abcdef".to_vec()));
+    assert_eq!(whole(u64::MAX), Ok(b"abcdef".to_vec()));
+}
+
+#[test]
+fn read_refuses_what_is_not_a_file() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    driver.create_dir(&dir("d/e")).unwrap();
+    assert_eq!(driver.read(&file("d", "e"), WHOLE), Err(DiskError::IsDir));
+    // A file where a directory is needed.
+    put(&driver, &file("d", "a"), b"x");
+    assert_eq!(
+        driver.read(&file("d/a", "b"), WHOLE),
+        Err(DiskError::Io { op: DiskOp::Read })
+    );
+}
+
+#[test]
+fn list_pages_in_byte_order_to_the_end() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    assert_eq!(driver.list(&dir("d"), None, 9), Ok(Vec::new()));
+    for entry in ["b", "a-1", "a.1", "10", "9", "a_1"] {
+        put(&driver, &file("d", entry), b"");
+    }
+    driver.create_dir(&dir("d/c")).unwrap();
+    let mut listed = Vec::new();
+    let mut after = None;
+    loop {
+        let page = driver.list(&dir("d"), after.as_ref(), 3).unwrap();
+        assert!(page.len() <= 3);
+        let Some((last, _)) = page.last() else { break };
+        after = Some(last.clone());
+        listed.extend(page);
+    }
+    let file = EntryKind::File;
+    let expected = [
+        ("10", file),
+        ("9", file),
+        ("a-1", file),
+        ("a.1", file),
+        ("a_1", file),
+        ("b", file),
+        ("c", EntryKind::Dir),
+    ]
+    .map(|(entry, kind)| (name(entry), kind));
+    assert_eq!(listed, expected);
+    assert_eq!(driver.list(&dir("d"), None, 0), Ok(Vec::new()));
+}
+
+#[test]
+fn list_fails_on_a_name_the_interface_cannot_hold() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    fs::write(scratch.at("d/Upper"), b"").unwrap();
+    assert_eq!(
+        driver.list(&dir("d"), None, 9),
+        Err(DiskError::Io { op: DiskOp::List })
+    );
+}

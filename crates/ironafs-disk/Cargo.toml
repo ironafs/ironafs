@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The production Disk driver (ADR 0004, C4, point 3): safe code, no
+# third-party crate.
+[package]
+name = "ironafs-disk"
+description = "IronAFS's Disk driver over the state directory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The driver's logic is for Unix so far.
+[target.'cfg(unix)'.dependencies]
+ironafs-cache.workspace = true
+
+[lints]
+workspace = true

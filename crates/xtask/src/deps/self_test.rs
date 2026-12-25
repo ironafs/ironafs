@@ -1408,8 +1408,8 @@ const FIXTURE_THIRD_PARTY: ThirdPartyLists<'static> = &[
 /// dependency on a test-only crate, a foreign-function crate in
 /// `ironafs-os` and, through a crate its list names, in `ironafs-gss`, a
 /// pure crate whose source this check does not read, the
-/// `ironafs-client` of `clean_sources`, `ironafs-disk` in its gate-only
-/// phase with the fault feature off by default, and `xtask` asking for
+/// `ironafs-client` of `clean_sources`, `ironafs-disk` with the
+/// fault feature off by default, and `xtask` asking for
 /// that feature in its dependency's feature list.
 fn clean() -> Fixture {
     let mut fixture = Fixture::default();
@@ -1539,7 +1539,7 @@ fn clean_sources(fixture: &mut Fixture) {
     );
 }
 
-/// The gate-only `ironafs-disk`'s inherited lints and its features in the
+/// `ironafs-disk`'s inherited lints and its features in the
 /// fixture. A case adds a feature by appending its line to the manifest,
 /// which follows this table.
 const DISK_LINTS_AND_FEATURES: &str = "\n[lints]\nworkspace = true\n\n[features]\nfault = []\n";
@@ -1595,7 +1595,7 @@ fn is_planted_text(violation: &Violation, line: usize, word: &str) -> bool {
         if file == Path::new(PLANTED) && *at == line && *found == word)
 }
 
-fn is_gate_only_table(violation: &Violation, declared: &str) -> bool {
+fn is_unlisted_on_disk(violation: &Violation, declared: &str) -> bool {
     matches!(violation, Violation::DependencyTable { name, line, .. }
         if name == "ironafs-disk" && line == &format!("declares the {declared}"))
 }
@@ -2615,11 +2615,11 @@ const CASES: &[Case] = &[
         expect: &[|found| is_without_lints(found, "ironafs-net")],
     },
     Case {
-        name: "the gate-only ironafs-disk with a normal dependency",
+        name: "ironafs-disk with a normal dependency",
         plant: |fixture| fixture.depend("ironafs-disk", "ironafs-time"),
-        // Its driver list is empty in this phase: both rules report it.
+        // The rule on drivers and the one on declarations both report it.
         expect: &[
-            |found| is_gate_only_table(found, "normal ironafs-time"),
+            |found| is_unlisted_on_disk(found, "normal ironafs-time"),
             |found| {
                 is_edge(
                     found,
@@ -2631,61 +2631,76 @@ const CASES: &[Case] = &[
         ],
     },
     Case {
-        name: "the gate-only ironafs-disk with a build dependency",
+        name: "ironafs-disk with a build dependency on a crate its list names as normal",
         plant: |fixture| {
             fixture.manifest_tail(
                 "ironafs-disk",
-                "\n[build-dependencies]\nironafs-time = { path = \"../ironafs-time\" }\n",
+                "\n[build-dependencies]\nironafs-cache = { path = \"../ironafs-cache\" }\n",
             );
         },
+        expect: &[|found| is_unlisted_on_disk(found, "build ironafs-cache")],
+    },
+    Case {
+        name: "ironafs-disk with a normal dependency on ironafs-test-support",
+        plant: |fixture| fixture.depend("ironafs-disk", "ironafs-test-support"),
         expect: &[
-            |found| is_gate_only_table(found, "build ironafs-time"),
+            |found| is_unlisted_on_disk(found, "normal ironafs-test-support"),
             |found| {
                 is_edge(
                     found,
                     "ironafs-disk",
-                    "ironafs-time",
+                    "ironafs-test-support",
                     Rule::DriverOutsideList,
+                )
+            },
+            |found| {
+                is_edge(
+                    found,
+                    "ironafs-disk",
+                    "ironafs-test-support",
+                    Rule::ShippedOnTestOnly,
                 )
             },
         ],
     },
     Case {
-        name: "the gate-only ironafs-disk with a development dependency",
+        name: "ironafs-disk with a development dependency on a registry namesake of \
+               ironafs-test-support",
         plant: |fixture| {
+            fixture.add_third_party("ironafs-test-support", &[]);
             fixture.manifest_tail(
                 "ironafs-disk",
-                "\n[dev-dependencies]\nironafs-test-support = { path = \"../ironafs-test-support\" }\n",
+                "\n[dev-dependencies]\nironafs-test-support = \"1\"\n",
             );
         },
-        expect: &[|found| is_gate_only_table(found, "dev ironafs-test-support")],
+        expect: &[|found| is_unlisted_on_disk(found, "dev ironafs-test-support")],
     },
     Case {
-        name: "the gate-only ironafs-disk with a target-specific development dependency",
+        name: "ironafs-disk with a target-specific development dependency",
         plant: |fixture| {
             fixture.manifest_tail(
                 "ironafs-disk",
                 "\n[target.'cfg(all(unix, windows))'.dev-dependencies]\nironafs-time = { path = \"../ironafs-time\" }\n",
             );
         },
-        expect: &[|found| is_gate_only_table(found, "dev ironafs-time")],
+        expect: &[|found| is_unlisted_on_disk(found, "dev ironafs-time")],
     },
     Case {
-        name: "the gate-only ironafs-disk with a third-party development dependency",
+        name: "ironafs-disk with a third-party development dependency",
         plant: |fixture| {
             fixture.add_third_party("plain", &[]);
             fixture.manifest_tail("ironafs-disk", "\n[dev-dependencies]\nplain = \"1\"\n");
         },
-        expect: &[|found| is_gate_only_table(found, "dev plain")],
+        expect: &[|found| is_unlisted_on_disk(found, "dev plain")],
     },
     Case {
-        name: "the gate-only ironafs-disk with a third-party dependency",
+        name: "ironafs-disk with a third-party dependency",
         plant: |fixture| {
             fixture.add_third_party("plain", &[]);
             fixture.depend("ironafs-disk", "plain");
         },
         expect: &[
-            |found| is_gate_only_table(found, "normal plain"),
+            |found| is_unlisted_on_disk(found, "normal plain"),
             |found| is_third_party(found, "ironafs-disk", "plain"),
         ],
     },
@@ -2746,10 +2761,10 @@ const CASES: &[Case] = &[
                 "\n[dev-dependencies]\nironafs-net = { path = \"../ironafs-net\" }\n",
             );
         },
-        // The gate-only phase refuses every dependency as well.
+        // The rule on its declarations refuses it as well.
         expect: &[
             |found| is_linked(found, "ironafs-disk", "ironafs-net"),
-            |found| is_gate_only_table(found, "dev ironafs-net"),
+            |found| is_unlisted_on_disk(found, "dev ironafs-net"),
         ],
     },
     Case {
@@ -2762,7 +2777,7 @@ const CASES: &[Case] = &[
         },
         expect: &[
             |found| is_linked(found, "ironafs-disk", "ironafs-sim"),
-            |found| is_gate_only_table(found, "dev ironafs-sim"),
+            |found| is_unlisted_on_disk(found, "dev ironafs-sim"),
         ],
     },
     Case {
@@ -3068,7 +3083,7 @@ const CASES: &[Case] = &[
             );
         },
         expect: &[
-            |found| is_gate_only_table(found, "dev ironafs-disk"),
+            |found| is_unlisted_on_disk(found, "dev ironafs-disk"),
             |found| is_requested(found, "ironafs-disk", "fault"),
         ],
     },
@@ -3366,6 +3381,17 @@ struct Control {
 }
 
 const CONTROLS: &[Control] = &[
+    Control {
+        name: "ironafs-disk with each dependency its list names",
+        plant: |fixture| {
+            fixture.depend("ironafs-disk", "ironafs-cache");
+            fixture.depend("ironafs-disk", "ironafs-os");
+            fixture.manifest_tail(
+                "ironafs-disk",
+                "\n[dev-dependencies]\nironafs-test-support = { path = \"../ironafs-test-support\" }\n",
+            );
+        },
+    },
     Control {
         name: "B12: ironafs-crypto on development dependencies",
         plant: |fixture| {
@@ -3676,9 +3702,8 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     };
     let manifest = Path::new("crates").join("ironafs-os").join("Cargo.toml");
     let expected = format!(
-        "{}: ironafs-os has no dependencies in any table (ADR 0005, point 1.4, and, for \
-         ironafs-disk's gate-only phase, ADR 0004, C4, point 3), but its manifest says \
-         `declares the dev ironafs-time`",
+        "{}: ironafs-os has no dependencies in any table (ADR 0005, point 1.4), but its manifest \
+         says `declares the dev ironafs-time`",
         manifest.display()
     );
     if violation.to_string() != expected {

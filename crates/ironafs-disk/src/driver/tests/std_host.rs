@@ -1,0 +1,130 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The tests' host: real file calls by the directory's path. Its opens
+//! follow a link, which a production host's do not, so here the driver's
+//! own comparison is what refuses an exchanged entry.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::host::{Host, Kind, Status};
+
+/// A held directory of [`StdHost`].
+pub(crate) struct HeldDir {
+    file: File,
+    /// The path the directory was opened by.
+    path: PathBuf,
+}
+
+impl HeldDir {
+    fn open(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            file: File::open(path)?,
+            path: path.to_owned(),
+        })
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+}
+
+/// [`Host`] over the standard library.
+pub(crate) struct StdHost;
+
+impl fmt::Debug for HeldDir {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_tuple("HeldDir").field(&self.file).finish()
+    }
+}
+
+impl Host for StdHost {
+    type Dir = HeldDir;
+
+    fn open_root(&self, path: &Path) -> io::Result<HeldDir> {
+        HeldDir::open(path)
+    }
+
+    fn try_lock(&self, dir: &HeldDir) -> Result<(), TryLockError> {
+        dir.file.try_lock()
+    }
+
+    fn open_dir(&self, dir: &HeldDir, name: &str) -> io::Result<HeldDir> {
+        HeldDir::open(&dir.at(name))
+    }
+
+    fn dir_status(&self, dir: &HeldDir) -> io::Result<Status> {
+        self.file_status(&dir.file)
+    }
+
+    fn entry(&self, dir: &HeldDir, name: &str) -> io::Result<Status> {
+        fs::symlink_metadata(dir.at(name)).map(Status::from)
+    }
+
+    fn open_file(&self, dir: &HeldDir, name: &str) -> io::Result<File> {
+        File::open(dir.at(name))
+    }
+
+    fn file_status(&self, file: &File) -> io::Result<Status> {
+        file.metadata().map(Status::from)
+    }
+
+    fn read(&self, mut file: &File, offset: u64, limit: u64) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(offset))?;
+        file.take(limit).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn create_file(&self, dir: &HeldDir, name: &str) -> io::Result<File> {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.at(name))
+    }
+
+    fn write(&self, mut file: &File, bytes: &[u8]) -> io::Result<()> {
+        file.write_all(bytes)
+    }
+
+    fn sync_file(&self, file: &File) -> io::Result<()> {
+        file.sync_all()
+    }
+
+    fn sync_dir(&self, dir: &HeldDir) -> io::Result<()> {
+        dir.file.sync_all()
+    }
+
+    fn make_dir(&self, dir: &HeldDir, name: &str) -> io::Result<()> {
+        DirBuilder::new().mode(0o700).create(dir.at(name))
+    }
+
+    fn rename(&self, dir: &HeldDir, from: &str, to: &str) -> io::Result<()> {
+        fs::rename(dir.at(from), dir.at(to))
+    }
+
+    fn remove_file(&self, dir: &HeldDir, name: &str) -> io::Result<()> {
+        fs::remove_file(dir.at(name))
+    }
+
+    fn remove_dir(&self, dir: &HeldDir, name: &str) -> io::Result<()> {
+        fs::remove_dir(dir.at(name))
+    }
+
+    fn entries(
+        &self,
+        dir: &HeldDir,
+    ) -> io::Result<impl Iterator<Item = io::Result<(OsString, Kind)>>> {
+        let entries = fs::read_dir(&dir.path)?;
+        Ok(entries.map(|entry| {
+            let entry = entry?;
+            Ok((entry.file_name(), entry.file_type()?.into()))
+        }))
+    }
+}

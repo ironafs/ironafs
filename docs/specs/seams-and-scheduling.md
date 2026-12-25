@@ -14,7 +14,9 @@ point 2 (the call-site check now covering
 `ironafs-time`, which `cfg(test)` code it leaves out, the sampling
 function found by its full path, the exact fresh-sample form and its
 `Clock` parameter test, the second net's two configuration files, and
-which plants are judged by line), and section 9's plants.
+which plants are judged by line), and section 9's plants. Amended with
+the logic of the `Disk` driver (issue #99): 5.5, point 3, section 12's
+sources, and section 13, Q16.
 
 Kind: behaviour (interface shapes and orderings, no byte layout). Class:
 S. Every operation, the cache's durable writes and the simulator's gate
@@ -1550,9 +1552,11 @@ encoding is the simulator's specification's.
    through it, never through a handle opened afresh [OWN: where an
    operating system reports writeback errors per open handle, a handle
    opened after the error may never be told of it; UNVERIFIED per
-   platform, checked in O41, point 4's qualification]. On Linux a held
-   handle is told at its next sync that a writeback error occurred since
-   its previous sync, not which write or how many [UNVERIFIED], so a
+   platform, checked in O41, point 4's qualification]. On Linux most
+   local filesystems report a writeback error to every descriptor that
+   was open on the file when the error was recorded [S8: fsync(2), since
+   Linux 4.13; that it holds for a directory is UNVERIFIED]. The report
+   does not say which write failed or how many [UNVERIFIED], so a
    failed `sync_dir` marks every namespace change in the directory that
    no earlier successful `sync_dir` covered, never one change (points 4
    and 7). The held handle also keeps the directory confined. On macOS a
@@ -2875,13 +2879,15 @@ This page's own triggers:
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
 | S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
+| S8 | SPECIFICATION | E84 in [README](README.md): Linux man-pages 6.20, the pages on file calls | 5.5 |
 
-No outside document is cited for a fact this page relies on. Platform
-behaviour named here (per-handle writeback error reporting, directory
-syncs on macOS, the ext4 residual, condition-variable timeouts across a
-suspend, datagram acceptance and the clock, a replacing rename on
-Windows, the root-relative no-follow calls, the Rust panic and unwinding
-rules) is labelled UNVERIFIED and is settled by O41, point 4's
+S8 is the only outside document cited for a fact this page relies on.
+Other platform behaviour named here (writeback errors on a directory's
+handle, directory syncs on macOS, the ext4 residual, condition-variable
+timeouts across a suspend, datagram acceptance and the clock, a replacing
+rename on Windows, the root-relative no-follow calls on macOS and
+Windows, the Rust panic and unwinding rules) is labelled UNVERIFIED and
+is settled by O41, point 4's
 qualification and the conformance bodies, or by registering the edition
 that states it before code relies on it (section 13, Q16). No other implementation's source is used.
 
@@ -3006,14 +3012,17 @@ real platforms.
 - **Q16. Platform facts to register.** The UNVERIFIED platform facts of
   section 12 are read at source and registered ([README](README.md),
   "Register of editions") before the driver that relies on each is
-  written: per-handle writeback error reporting on Linux, the directory
+  written: the directory
   sync on macOS, the ext4 residual, condition-variable timeouts across a
-  suspend, the root-relative no-follow calls on each platform, a
+  suspend, the root-relative no-follow calls on macOS and Windows, a
   replacing rename on Windows, that no interface makes a datagram's
   acceptance conditional on a clock (5.4, point 4), and the Rust panic
   and unwinding rules at the pinned toolchain (a panic while unwinding
   and a stack overflow abort; `cfg(panic = "abort")` is available to
-  refuse a build). Blocks: each driver that relies on one. Tracked in
+  refuse a build). Linux's facts for `Disk` are registered as S8. The
+  ext4 residual stays UNVERIFIED: the driver does not rely on its
+  absence, and 5.5, point 7, names it. Blocks: each driver that relies on
+  one. Tracked in
   issues #99 (the disk facts), #57 (the condition variable) and #79 (the
   Rust rules and datagram acceptance).
 - **Q17. `ironafs-os` sites for `ironafs-disk`.** ADR 0005's closed list
