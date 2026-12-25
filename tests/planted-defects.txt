@@ -194,6 +194,20 @@ change: NotDecodedOpcode::Rename2 => VfsError::NotSupported,
 package: ironafs-fuse
 test: errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause
 
+guard: a read-only mount refuses a change as read-only
+file: crates/ironafs-fuse/src/errno.rs
+anchor: | NotDecodedOpcode::Create => VfsError::ReadOnly,
+change: | NotDecodedOpcode::Create => VfsError::NotSupported,
+package: ironafs-fuse
+test: errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause
+
+guard: a read-only mount refuses what the contract lacks as not supported
+file: crates/ironafs-fuse/src/errno.rs
+anchor: | NotDecodedOpcode::CopyFileRange64 => VfsError::NotSupported,
+change: | NotDecodedOpcode::CopyFileRange64 => VfsError::ReadOnly,
+package: ironafs-fuse
+test: errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause
+
 guard: the READDIR reply token is limited to the size requested
 file: crates/ironafs-fuse/src/request.rs
 anchor: Request::Readdir {

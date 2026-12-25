@@ -598,10 +598,11 @@ C13.2, C13.3: Firm].
    read-only mount only:** a layer may refuse a change that it does not
    decode by its kind alone, with its values unread. It refuses each
    request by itself, never the kind for the whole binding. A kind
-   reserved whole stays `NotSupported`: the contract offers no form of it,
-   so the mount is not what refuses it. A rename with flags, or one whose
-   flags the layer did not read, stays `NotSupported` as well, shown as
-   point 9 says; section 13, Q10, asks whether it may be `ReadOnly`. Any
+   reserved whole, or one that the contract does not name, stays
+   `NotSupported`: the contract offers no form of it, so the mount is not
+   what refuses it. A rename with flags, or one whose flags the layer did
+   not read, stays `NotSupported` as well, shown as point 9 says; section
+   13, Q10, asks whether it may be `ReadOnly`. Any
    other change is `ReadOnly`. The reason: no value can make the change
    succeed there, and none reaches the core; a malformed request gets this
    refusal in place of its value's error [OWN; fuse-codec.md 5.4, point

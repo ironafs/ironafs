@@ -274,6 +274,15 @@ EXECUTED on macOS, arm64, on 2026-12-25, at `1d66e2c40e8fac397857363b90bb866988a
 
 The same seat checked the fixes there (0/0/4). It asked for the two verdict lines of `EncodeError` and its `Display`, which it wrote again; for the same limit in the caps table of fuse-codec.md, section 5.2; for this record to name round 13 throughout; and for the index row in finding 2. All four are done. `codex:gpt-6.2-sol` at high then checked the two lines and the caps row against the code at `40425b6085f2f997ccdcb12cce3f7a577a0bd7e7`: PASS 0/0/0.
 
+## Findings of round 15
+
+`gemini:gemini-4-neon-high` (uncalibrated on IronAFS) read the whole change with its security at `8c9e24b2fc60986b60374a2e4d2cb05e18e6b49c`, which adds ten planted defects written by `codex:gpt-6.3-astra`: PASS 0/0/2.
+
+| # | Severity, kind | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | minor, other (tests) | Of the three refusal arms of `for_read_only_mount`, only RENAME2 had a planted defect, so a weaker test could stop telling read-only from not supported | Fixed: one planted defect for each of the other two arms. EXECUTED on macOS, arm64, on 2026-12-25: the named test passes without them and fails with each |
+| 2 | minor, consistency | vfs-contract.md 5.6, point 8, gives `ReadOnly` to a change that the contract does not name, such as TMPFILE; fuse-codec.md 5.4, point 12, and the code answer `NotSupported` | Fixed: point 8 names such a kind beside one reserved whole |
+
 ## Convergence
 
 | Round | Seat | Blocker/major/minor |
@@ -290,6 +299,7 @@ The same seat checked the fixes there (0/0/4). It asked for the two verdict line
 | 12 | `codex:gpt-6.2-sol`, on ten lines and the record | 0/0/3 |
 | 13 | `gemini:gemini-4-neon-high`, the whole change in a new session | 0/0/4 |
 | 14 | the same seat, on fix round 13 | 0/0/4 |
+| 15 | `gemini:gemini-4-neon-high`, the whole change in a new session, with the planted defects | 0/0/2 |
 
 The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. Round 6 found no blocker and no major, and three minors, one of them wholly from fix round 5 and one in part; the consistency lines brought a fourth. All four concern a test's independence or the reach of a sentence. Round 7 found nothing. Round 8, the second family's second read, found no blocker, where its first had one, and one major, where it had three. It found no defect in the decoder or the encoder: what it named is one condition stated in one place of three, tests that could not fail for a named fault, sentences, and the consistency lines.
 
