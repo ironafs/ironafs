@@ -218,6 +218,9 @@ pub(crate) struct Socket {
     pub(crate) renew: bool,
     /// Whether the driver waits before it installs that instance.
     pub(crate) pause: bool,
+    /// Whether the failure behind `renew` was counted, so that a failed wait
+    /// before the new instance adds nothing.
+    pub(crate) counted: bool,
     pub(crate) pending: Option<Flags>,
     /// The side's one live attempt.
     pub(crate) attempt: Option<Attempt>,
@@ -231,6 +234,7 @@ impl Socket {
             next_sequence: None,
             renew: true,
             pause: false,
+            counted: false,
             pending: None,
             attempt: None,
         }
@@ -243,6 +247,7 @@ impl Socket {
             next_sequence: Some(1),
             renew: false,
             pause: false,
+            counted: false,
             pending: None,
             attempt: None,
         }

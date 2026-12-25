@@ -980,9 +980,10 @@ text it applies.
      again. After a failed send or a socket that could not be made, that
      failure was counted, and the failed wait adds nothing. After an
      interrupted dump or a loss of the request socket with no dump live,
-     nothing was counted. The worker reports the failed wait in either
-     case and it counts once, so repeated failures cannot keep the
-     worker retrying without a pause or a stop.
+     nothing was counted, and the failed wait counts once. The worker
+     reports the failed wait in either case, and the monitor, which knows
+     whether the failure was counted, decides. So repeated failures cannot
+     keep the worker retrying without a pause or a stop.
    - **Error and hangup.** The worker applies sheet 23's rule as written:
      "A wait that reports `POLLERR` or `POLLHUP` on the route socket is
      followed by a receive. `POLLERR` is explained only by an error

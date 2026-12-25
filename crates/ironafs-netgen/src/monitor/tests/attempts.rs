@@ -629,9 +629,51 @@ fn the_eighth_failed_wait_with_no_snapshot_completed_stops_the_source() {
         let (mut monitor, _reader, _) = started();
         for _ in 1..SNAPSHOT_ATTEMPTS {
             monitor.wait_failed(side).unwrap();
+            monitor.installed(side).unwrap();
         }
         assert_eq!(monitor.wait_failed(side), Err(Stopped));
     }
+}
+
+#[test]
+fn a_failed_wake_wait_adds_nothing_to_a_failure_already_counted() {
+    type Fail = fn(&mut Monitor);
+    let failures: [Fail; 3] = [
+        |monitor| {
+            let sent = commit(monitor, Side::Request).unwrap();
+            assert_eq!(monitor.send_failed(sent.id()), Ok(true));
+        },
+        |monitor| monitor.not_installed(Side::Request).unwrap(),
+        |monitor| monitor.wait_failed(Side::Request).unwrap(),
+    ];
+    for fail in failures {
+        let (mut monitor, _reader, seen) = started();
+        monitor.resumed().unwrap();
+        // Each turn is one failure, so the eighth stops the source.
+        for turn in 1..SNAPSHOT_ATTEMPTS {
+            fail(&mut monitor);
+            let losses = seen[0].losses();
+            monitor.wait_failed(Side::Request).unwrap();
+            assert_eq!(monitor.failures, turn);
+            assert_eq!(seen[0].losses(), losses);
+            assert!(monitor.must_renew(Side::Request));
+            monitor.installed(Side::Request).unwrap();
+        }
+        // A fault that is not counted leaves the wait to count.
+        monitor.receive(Side::Request, Received::Failed).unwrap();
+        assert_eq!(monitor.wait_failed(Side::Request), Err(Stopped));
+    }
+}
+
+#[test]
+fn a_failed_wait_counts_after_a_loss_on_the_notify_socket_ended_the_dump() {
+    let (mut monitor, _reader, _) = recovering!();
+    commit(&mut monitor, Side::Request).unwrap();
+    monitor.receive(Side::Notify, Received::Overflow).unwrap();
+    assert!(monitor.request.attempt.is_none() && monitor.must_renew(Side::Request));
+    assert_eq!(monitor.failures, 0);
+    monitor.wait_failed(Side::Request).unwrap();
+    assert_eq!(monitor.failures, 1);
 }
 
 #[test]
