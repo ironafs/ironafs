@@ -113,7 +113,7 @@ pub(super) fn unnamed(
             continue;
         }
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if output.status.code() != Some(1) || !absent_diagnostic(&stderr, &file, line, name) {
+        if !absent_diagnostic(&stderr, &file, line, name) {
             return Ok(Err(format!(
                 "inconclusive qualified-name probe for {name} ({}): {}",
                 output.status,

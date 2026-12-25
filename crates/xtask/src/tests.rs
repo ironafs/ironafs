@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::Error::{self, Rules, SelfTest, Unverified};
 use super::refusals;
-use crate::fixture::{Fixture, git, remove_dir, rerun_test, test_dir, write_file};
+use crate::fixture::{Fixture, git, remove_dir, repository_file, rerun_test, test_dir, write_file};
 use crate::fuzz::REPOSITORY_ENV;
 
 #[test]
@@ -163,6 +163,27 @@ fn verdict_lists_what_was_unread_after_the_violations_and_alone_verifies_nothing
         "{mixed:?}"
     );
     assert_eq!(mixed.exit_code(), 1);
+}
+
+#[test]
+fn cut_short_keeps_the_violations_found_before_an_error() {
+    const CHECK: &str = "check-example";
+    let stopped = || Error::UnexpectedOutput("git");
+    let none: &[&str] = &[];
+    let alone = Error::cut_short(CHECK, none, stopped());
+    assert_eq!(alone.exit_code(), 2);
+    for (error, more) in [
+        (stopped(), "unexpected output from git"),
+        (Error::unverified(CHECK, &["a.rs: gone"]), "a.rs: gone"),
+        (Error::rule(CHECK, "c.rs: refused"), "c.rs: refused"),
+    ] {
+        let mixed = Error::cut_short(CHECK, &["b.rs: refused"], error);
+        assert!(
+            matches!(&mixed, Rules { violations, .. }
+                if *violations == ["b.rs: refused", more]),
+            "{mixed:?}"
+        );
+    }
 }
 
 /// Set in the process [`expect_exit`] starts: the arguments to run there,
@@ -336,6 +357,7 @@ fn run_in_a_workspace_tells_a_violation_from_an_input_it_cannot_read() {
     let dir = test_dir("run-checks-in-workspace").unwrap();
     let mut fixture = Fixture::default();
     fixture.add_crate("ironafs-os", &[]);
+    fixture.file("ironafs-os", "build.rs", Some("fn main() {}\n"));
     // Loaded once here, which writes the lock file the commands need.
     let workspace = fixture.load(&dir, "check-example", "loads").unwrap();
     let root = workspace.root.as_path();
@@ -364,5 +386,15 @@ fn run_in_a_workspace_tells_a_violation_from_an_input_it_cannot_read() {
     )
     .unwrap();
     expect(&["check-fuzz-manifest"], 1, "\n  git ls-files failed with ");
+    write_file(&root.join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
+    for check in ["check-os", "check-wipe"] {
+        expect(&[check], 2, "rust-toolchain.toml: no channel");
+    }
+    write_file(
+        &root.join("rust-toolchain.toml"),
+        &repository_file("rust-toolchain.toml"),
+    )
+    .unwrap();
+    expect(&["check-wipe"], 2, "Cargo.toml: no [profile.release] table");
     remove_dir(&dir).unwrap();
 }

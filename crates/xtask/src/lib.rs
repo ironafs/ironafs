@@ -174,6 +174,25 @@ impl Error {
         Ok(())
     }
 
+    /// The error of `check` when `error` stopped it after it found
+    /// `violations`: they come first, then what `error` says. With none it
+    /// is `error`, as [`Error::could_not_run`] gives it.
+    fn cut_short<V: fmt::Display>(check: &'static str, violations: &[V], error: Self) -> Self {
+        let mut found = finding_lines(violations);
+        match Self::could_not_run(check)(error) {
+            error if found.is_empty() => return error,
+            Self::Rules {
+                violations: more, ..
+            }
+            | Self::Unverified { reasons: more, .. } => found.extend(more),
+            error => found.push(error.to_string()),
+        }
+        Self::Rules {
+            check,
+            violations: found,
+        }
+    }
+
     /// [`Error::verdict`] on `findings`, of which those that `unverified`
     /// picks only say that an input was not read or run: they follow
     /// `unread`, the reasons that came with no finding.

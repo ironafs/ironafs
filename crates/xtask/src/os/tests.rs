@@ -280,11 +280,12 @@ fn build_script_problem_needs_cargo_s_script_to_be_the_crate_s_own_file() {
     std::fs::write(&script, "fn main() {}\n").unwrap();
     std::fs::write(dir.join("other/build.rs"), "fn main() {}\n").unwrap();
 
-    assert_eq!(build_script_problem(Some(&script), &dir), None);
-    assert!(build_script_problem(None, &dir).is_some());
+    assert_eq!(build_script_problem(Some(&script), &dir).unwrap(), None);
+    assert!(build_script_problem(None, &dir).unwrap().is_some());
     let elsewhere = dir.join("other/build.rs");
     assert!(
         build_script_problem(Some(&elsewhere), &dir)
+            .unwrap()
             .is_some_and(|problem| problem.contains("registers"))
     );
     #[cfg(unix)]
@@ -295,14 +296,19 @@ fn build_script_problem_needs_cargo_s_script_to_be_the_crate_s_own_file() {
         std::os::unix::fs::symlink(&script, &alias).unwrap();
         assert!(
             build_script_problem(Some(&alias), &dir)
+                .unwrap()
                 .is_some_and(|problem| problem.contains("registers"))
         );
         std::fs::remove_file(&script).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &script).unwrap();
         assert!(
             build_script_problem(Some(&script), &dir)
+                .unwrap()
                 .is_some_and(|problem| problem.contains("not a regular file"))
         );
+        // The crate's directory is a file: the script cannot be looked at.
+        let error = build_script_problem(Some(&elsewhere), &elsewhere).unwrap_err();
+        assert!(matches!(error, crate::Error::PathIo { .. }), "{error:?}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -393,4 +399,19 @@ fn compare_binds_an_implemented_row_s_code_to_its_clauses() {
             "holds 1 call block of `clock_settime`, which the row does not count here",
         ]
     );
+}
+
+#[test]
+fn outside_violations_keeps_what_it_found_before_an_unreadable_file() {
+    let dir = crate::fixture::test_dir("os-outside-unreadable").unwrap();
+    crate::fixture::write_file(&dir.join("a.rs"), "fn f() { unsafe { g() } }\n").unwrap();
+    std::fs::write(dir.join("b.rs"), [0xff]).unwrap();
+    let mut found = Vec::new();
+    let error = super::outside_violations(&dir, &dir.join("crate"), &mut found).unwrap_err();
+    assert!(
+        matches!(&error, crate::Error::PathIo { path, .. } if path.ends_with("b.rs")),
+        "{error:?}"
+    );
+    assert_eq!(found.len(), 1);
+    crate::fixture::remove_dir(&dir).unwrap();
 }

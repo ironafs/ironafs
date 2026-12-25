@@ -1191,7 +1191,8 @@ fn unscanned_case(
             ));
         }
 
-        let (scanned, mut found) = crate_files(&workspace.root)?;
+        let mut found = Vec::new();
+        let scanned = crate_files(&workspace.root, &mut found)?;
         let compiled = BTreeMap::from([(TARGET.to_owned(), read)]);
         found.extend(compare(inventory, &scanned, &compiled).violations);
         if found != expected {
@@ -1618,7 +1619,8 @@ fn outside_in(dir: &Path) -> Result<usize, Error> {
         &dir.join("crates/other/src/lib.rs"),
         "//! Says unsafe only here.\nconst S: &str = \"unsafe extern\";\nextern crate alloc;\n",
     )?;
-    let clean = outside_violations(dir, &os_dir)?;
+    let mut clean = Vec::new();
+    outside_violations(dir, &os_dir, &mut clean)?;
     if !clean.is_empty() {
         return Err(Error::self_test_findings(
             CHECK,
@@ -1647,7 +1649,8 @@ fn outside_in(dir: &Path) -> Result<usize, Error> {
     for (name, source) in planted {
         let file = dir.join("crates/other/tests/planted.rs");
         fixture::write_file(&file, source)?;
-        let found = outside_violations(dir, &os_dir)?;
+        let mut found = Vec::new();
+        outside_violations(dir, &os_dir, &mut found)?;
         let all_planted = !found.is_empty()
             && found.iter().all(|violation| {
                 matches!(violation, Violation::Outside { file, .. }

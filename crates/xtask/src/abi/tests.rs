@@ -1873,3 +1873,21 @@ fn check_target_verifies_nothing_on_a_target_outside_the_allowlist_or_without_ro
         assert_eq!(error.exit_code(), 2, "{target}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn answer_refuses_a_c_compiler_that_did_not_finish() {
+    let shell = |script: &str| {
+        let mut command = crate::fuzz::command_in(Path::new("sh"), Path::new("."));
+        command.args(["-c", script]);
+        command
+    };
+    for status in [0, 1] {
+        let output = super::answer(&mut shell(&format!("exit {status}"))).unwrap();
+        assert_eq!(output.status.code(), Some(status));
+    }
+    for script in ["exit 4", "kill -9 $$"] {
+        let error = super::answer(&mut shell(script)).unwrap_err();
+        assert!(matches!(error, crate::Error::Failed { .. }), "{error:?}");
+    }
+}

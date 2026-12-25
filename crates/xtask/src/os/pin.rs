@@ -64,22 +64,20 @@ pub(crate) fn release(verbose: &str) -> Option<&str> {
 }
 
 /// Why `tool`, reporting `found`, is not the pinned `pin`, if it is not.
-pub(crate) fn mismatch(tool: &str, found: Option<&str>, pin: &str) -> Option<String> {
-    match found {
-        Some(found) if found == pin => None,
-        Some(found) => Some(format!(
+pub(crate) fn mismatch(tool: &str, found: &str, pin: &str) -> Option<String> {
+    (found != pin).then(|| {
+        format!(
             "{tool} reports release {found}, not the toolchain file's pin {pin}: the target \
              checks run only on the pinned compiler"
-        )),
-        None => Some(format!(
-            "{tool} -vV reports no release, so it cannot be the pin {pin}"
-        )),
-    }
+        )
+    })
 }
 
 /// Runs `program -vV` from `root` and returns its release line.
-fn release_of(root: &Path, program: &Path) -> Result<Option<String>, Error> {
-    Ok(release(&verbose_version(root, program)?).map(str::to_owned))
+fn release_of(root: &Path, program: &Path) -> Result<String, Error> {
+    release(&verbose_version(root, program)?)
+        .map(str::to_owned)
+        .ok_or(Error::UnexpectedOutput("-vV: no release line"))
 }
 
 /// Reads a tool's verbose version from the workspace invocation directory.
@@ -115,17 +113,15 @@ pub(crate) fn rustup_path(root: &Path, pin: &str, tool: &str) -> Result<PathBuf,
 ///
 /// # Errors
 ///
-/// Returns an error if the toolchain file cannot be read or a tool cannot
-/// be run.
+/// Returns an error if the toolchain file cannot be read or names no
+/// channel, or a tool cannot be run or reports no release.
 pub(crate) fn resolve(root: &Path) -> Result<Result<Pinned, String>, Error> {
     let path = root.join("rust-toolchain.toml");
     let text =
         std::fs::read_to_string(&path).map_err(Error::path_io("read toolchain file", &path))?;
-    let Some(pin) = channel(&text) else {
-        return Ok(Err("rust-toolchain.toml names no channel".to_owned()));
-    };
+    let pin = channel(&text).ok_or(Error::UnexpectedOutput("rust-toolchain.toml: no channel"))?;
     for tool in ["rustc", "cargo"] {
-        if let Some(problem) = mismatch(tool, release_of(root, Path::new(tool))?.as_deref(), pin) {
+        if let Some(problem) = mismatch(tool, &release_of(root, Path::new(tool))?, pin) {
             return Ok(Err(problem));
         }
     }
@@ -134,7 +130,7 @@ pub(crate) fn resolve(root: &Path) -> Result<Result<Pinned, String>, Error> {
         .join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
     if let Some(problem) = mismatch(
         &rustc.display().to_string(),
-        release_of(root, &rustc)?.as_deref(),
+        &release_of(root, &rustc)?,
         pin,
     ) {
         return Ok(Err(problem));

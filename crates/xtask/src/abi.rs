@@ -1334,11 +1334,7 @@ pub(crate) fn header_macros(
     file: &Path,
 ) -> Result<Result<std::collections::BTreeSet<String>, String>, Error> {
     crate::fixture::write_file(file, &preamble(row, &scan_defines(defines), headers, model))?;
-    let output = c11_compiler()
-        .args(["-E", "-dM"])
-        .arg(file)
-        .output()
-        .map_err(Error::io("run the C preprocessor"))?;
+    let output = answer(c11_compiler().args(["-E", "-dM"]).arg(file))?;
     if !output.status.success() {
         return Ok(Err(format!(
             "the C preprocessor failed on the row's headers: {}",
@@ -1359,25 +1355,40 @@ fn c11_compiler() -> Command {
     command
 }
 
+/// Runs the C compiler to its answer: it accepted the file, or refused it
+/// with status 1.
+///
+/// # Errors
+///
+/// Returns an error if it cannot be started or ended in any other way, as
+/// one that crashed does.
+fn answer(compiler: &mut Command) -> Result<Output, Error> {
+    let output = compiler.output().map_err(Error::io("run the C compiler"))?;
+    if output.status.code() != Some(1) {
+        Error::check_status("the C compiler", output.status)?;
+    }
+    Ok(output)
+}
+
 /// Compiles `source` with the platform's C compiler (`$CC`, or `cc`),
 /// warnings as errors, syntax only; returns the compiler's first error line
 /// on failure.
 ///
 /// # Errors
 ///
-/// Returns an error if the file cannot be written or the compiler cannot
-/// be started.
+/// Returns an error if the file cannot be written, or the compiler cannot
+/// be started or gives no answer.
 pub(crate) fn compile(source: &str, file: &Path) -> Result<Result<(), String>, Error> {
     let output = compile_output(source, file, false)?;
     if output.status.success() {
         return Ok(Ok(()));
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    Ok(Err(stderr
+    let error = stderr
         .lines()
         .find(|line| line.contains("error"))
-        .unwrap_or("the C compiler failed with no error line")
-        .to_owned()))
+        .ok_or(Error::UnexpectedOutput("the C compiler: no error line"))?;
+    Ok(Err(error.to_owned()))
 }
 
 /// Run the syntax check, fixing diagnostic formatting when the result is
@@ -1389,10 +1400,7 @@ fn compile_output(source: &str, file: &Path, pin_diagnostics: bool) -> Result<Ou
     if pin_diagnostics {
         command.arg("-fdiagnostics-color=never").env("LC_ALL", "C");
     }
-    command
-        .arg(file)
-        .output()
-        .map_err(Error::io("run the C compiler"))
+    answer(command.arg(file))
 }
 
 /// The host's target triple, from `rustc -vV`.
@@ -1876,10 +1884,6 @@ fn check_target(
     output: &mut impl Write,
 ) -> Result<(), Error> {
     let crate_dir = os::crate_dir(workspace).map_err(Error::could_not_run(CHECK))?;
-    let fail = |violations: Vec<String>| Error::Rules {
-        check: CHECK,
-        violations,
-    };
     let unproven = |reason: String| Error::unverified(CHECK, &[reason]);
     if !os::ALLOWLIST.contains(&target) {
         return Err(unproven(format!(
@@ -1898,21 +1902,20 @@ fn check_target(
         .map_err(Error::could_not_run(CHECK))?;
     let read = match built {
         Built::Files(files) => files,
-        Built::Refused(error) => return Err(fail(vec![format!("{target}: {error}")])),
+        Built::Refused(error) => return Err(Error::rule(CHECK, format!("{target}: {error}"))),
     };
     let mut checked = Vec::new();
     let mut incomplete = Vec::new();
     let mut violations = Vec::new();
+    let mut unread = Vec::new();
     let musl = target.ends_with("-linux-musl");
     // `core::ffi` names C's types only where no file of the crate shadows
     // `core`, a glob import from another file included.
     for file in &read {
         let path = crate_dir.join(file);
-        let text = fs::read_to_string(&path)
-            .map_err(Error::path_io("read source file", &path))
-            .map_err(Error::could_not_run(CHECK))?;
-        if let Some(problem) = compiled_source_problem(file, &text) {
-            violations.push(problem);
+        match fs::read_to_string(&path).map_err(Error::path_io("read source file", &path)) {
+            Ok(text) => violations.extend(compiled_source_problem(file, &text)),
+            Err(error) => unread.push(error.to_string()),
         }
     }
     for row in &inventory.rows {
@@ -1923,14 +1926,16 @@ fn check_target(
         } else {
             continue;
         };
-        match proof.map_err(Error::could_not_run(CHECK))? {
-            Proof::Proved(proved) => checked.push(proved),
-            Proof::Partial(why) => incomplete.push(format!("partial {why}")),
-            Proof::Withheld(why) => incomplete.push(format!("withheld {why}")),
-            Proof::Failed(problem) => violations.push(problem),
+        match proof {
+            Ok(Proof::Proved(proved)) => checked.push(proved),
+            Ok(Proof::Partial(why)) => incomplete.push(format!("partial {why}")),
+            Ok(Proof::Withheld(why)) => incomplete.push(format!("withheld {why}")),
+            Ok(Proof::Failed(problem)) => violations.push(problem),
+            Err(error) => unread.push(format!("{}: {error}", row.id)),
         }
     }
-    if (musl || mode == Mode::LegacyGlibc228) && incomplete.len() != 1 {
+    // Not counted if a row gave no result, which may be the one missing.
+    if unread.is_empty() && (musl || mode == Mode::LegacyGlibc228) && incomplete.len() != 1 {
         violations.push(format!(
             "{target}: expected one {} result for {}, found {} incomplete results",
             if musl { "withheld" } else { "partial" },
@@ -1938,9 +1943,7 @@ fn check_target(
             incomplete.len()
         ));
     }
-    if !violations.is_empty() {
-        return Err(fail(violations));
-    }
+    Error::verdict(CHECK, &violations, &unread)?;
     let mut report =
         |line: String| writeln!(output, "{line}").map_err(Error::io("report check-abi"));
     for evidence in incomplete {
