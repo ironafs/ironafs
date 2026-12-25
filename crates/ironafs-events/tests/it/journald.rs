@@ -4,17 +4,17 @@
 //! The journald encoding: golden vectors written by hand from
 //! `docs/specs/events.md` §5.8, and properties over arbitrary events.
 
+use ironafs_events::catalogue;
 use ironafs_events::journald::{JOURNALD_MAX_DATAGRAM, JournaldEncoder};
 use ironafs_events::syslog::{APP_NAME_MAX, AppName};
 use ironafs_events::{
-    CapError, DataClass, Delivery, Dropped, EncodeError, Event, EventError, Policy, Reference,
-    Role, Stream, catalogue,
+    CapError, DataClass, EncodeError, Event, EventError, Policy, Reference, Role, Stream,
 };
 use ironafs_test_support::{Property, Source};
 
 use crate::support::{
-    arbitrary_event, arbitrary_event_and_fields, field, golden_volume_offline, is_journald_name,
-    journald_encoder, largest_unknown_policy_delivery, parse_journald,
+    arbitrary_event, arbitrary_event_and_fields, assert_over_size, field, golden_volume_offline,
+    is_journald_name, journald_encoder, largest_unknown_policy_delivery, parse_journald,
 };
 
 #[test]
@@ -252,27 +252,13 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                             }
                         }
                     }
-                    Err(EncodeError::OverSizeLimit { stream, id }) => {
-                        assert_eq!((stream, id), (event.def().stream(), event.def().id()));
+                    Err(error @ EncodeError::OverSizeLimit { stream, id }) => {
+                        assert_over_size(event, error, |item| sink.encode(item));
                         assert_eq!(
                             (stream, id),
                             (Stream::Diagnostic, 300),
                             "a qualified cap refused another event"
                         );
-                        // The replacement goes through the same encoder.
-                        let dropped = match stream {
-                            Stream::Diagnostic => Dropped::Diagnostic { id },
-                            Stream::Audit => Dropped::Audit { id, sequence: 1 },
-                        };
-                        let delivery = if event.is_direct() {
-                            Delivery::Direct
-                        } else {
-                            Delivery::Ordinary
-                        };
-                        let replacement =
-                            Event::over_size(dropped, Role::Daemon, delivery).unwrap();
-                        assert_eq!(replacement.is_direct(), event.is_direct());
-                        assert!(sink.encode(&replacement).is_ok());
                     }
                 }
             },

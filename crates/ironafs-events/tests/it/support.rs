@@ -8,7 +8,10 @@
 
 use ironafs_events::journald::JournaldEncoder;
 use ironafs_events::syslog::{APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, SyslogEncoder};
-use ironafs_events::{Event, FieldKind, Policy, Reference, Role, ServerText, catalogue};
+use ironafs_events::{
+    Delivery, Dropped, EncodeError, Event, FieldKind, Policy, Reference, Role, ServerText,
+    catalogue,
+};
 use ironafs_test_support::Source;
 
 /// One journald field: its name and its value's bytes.
@@ -199,6 +202,30 @@ pub(crate) fn arbitrary_event_and_fields(source: &mut Source) -> (Event, Vec<&'s
         builder = builder.direct().unwrap();
     }
     (builder.build().unwrap(), set)
+}
+
+/// Checks an [`EncodeError::OverSizeLimit`] from encoding `event` and checks
+/// that its `events.over_size` replacement encodes through the same sink.
+#[track_caller]
+pub(crate) fn assert_over_size(
+    event: &Event,
+    error: EncodeError,
+    encode: impl FnOnce(&Event) -> Result<ironafs_events::Encoded, EncodeError>,
+) {
+    let EncodeError::OverSizeLimit { stream, id } = error;
+    assert_eq!((stream, id), (event.def().stream(), event.def().id()));
+    let dropped = match stream {
+        catalogue::Stream::Diagnostic => Dropped::Diagnostic { id },
+        catalogue::Stream::Audit => Dropped::Audit { id, sequence: 1 },
+    };
+    let delivery = if event.is_direct() {
+        Delivery::Direct
+    } else {
+        Delivery::Ordinary
+    };
+    let replacement = Event::over_size(dropped, Role::Daemon, delivery).unwrap();
+    assert_eq!(replacement.is_direct(), event.is_direct());
+    assert!(encode(&replacement).is_ok());
 }
 
 /// The `key=value` pairs of an RFC 5424 `MSG`, values unescaped.

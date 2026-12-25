@@ -1051,11 +1051,11 @@ decision. Parts (d) to (f) define their own mechanisms.
      overflow, carrying five required public fields: `result`
      (`unmanaged-absent`, `unmanaged-directive`, `valid`,
      `unreadable-degraded`, `unreadable-failed` or `incompatible`,
-     matching 5.8, point 2's six `PolicyState` cases), `total` (0 to
-     262,144), `named` (0 to 64), `omitted` (0 to 262,080) and
-     `overflow` (`bool`). It carries no paths, no source names, no
-     positions and no ignored values `[ADR 0004 O5.2, O6.1: Firm,
-     Working]`. Part (c) (#93(c)) populates the counts and `overflow` on
+     matching the six results of 5.8, point 2's four `PolicyState`
+     cases), `total` (0 to 262,144), `named` (0 to 64), `omitted` (0 to
+     262,080) and `overflow` (`bool`). It carries no paths, no source
+     names, no positions and no ignored values `[ADR 0004 O5.2, O6.1:
+     Firm, Working]`. Part (c) (#93(c)) populates the counts and `overflow` on
      `PolicyDecision`'s diagnostic report so the daemon builds this one
      event from `PolicyDecision` without inspecting raw policy values;
      `ironafs-events` (#94) owns the catalogue entry, bounds and
@@ -1070,7 +1070,10 @@ decision. Parts (d) to (f) define their own mechanisms.
      detail, positions and exact omissions must be available in `afs
      status` (and `--json`), configuration output (`afs config show
      --effective --origin` and `--json`) and authorised support bundles
-     (`afs support-bundle`, ADR 0004, O14) `[OWN]`.
+     (`afs support-bundle`, ADR 0004, O14) `[OWN]`. All of them read it
+     from the latest `PolicyDecision`, also when that delivery left no
+     running configuration or a fallback copy is in use (5.8, points 4
+     and 5) `[OWN]`.
    - **Access rules for #70 (`docs/specs/control-endpoint.md`):** under
      ADR 0004, O16 (Firm), O6, point 1, and O14, point 4, the
      unknown-policy diagnostic report (its ordered entries, source
@@ -1107,8 +1110,12 @@ decision. Parts (d) to (f) define their own mechanisms.
      addition across the bounded prefix, `named = min(total, 64)`, and
      `omitted = total - named`, counting all remaining occurrences,
      including repeated paths in separate files and named records
-     displaced by the global 64-entry cap, exactly once. Never include
-     an ignored value. Render each path segment by segment: write a bare
+     displaced by the global 64-entry cap, exactly once. `overflow` is
+     `true` exactly when the listing returned `TooMany` or more than
+     `config.sources_max` file outcomes were supplied, also when another
+     incompatibility is the reason reported (5.10, point 3); it says
+     nothing about ignored paths left out. Never include an ignored
+     value. Render each path segment by segment: write a bare
      key as is and any other quoted as a basic string, so a dot inside a
      cell name stays visible as part of its segment; write every octet
      outside printable ASCII (`0x20` to `0x7E`) as `\xHH`, so no format

@@ -9,13 +9,13 @@ use ironafs_events::syslog::{
     APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, SYSLOG_FALLBACK_MAX, SyslogEncoder,
 };
 use ironafs_events::{
-    CapError, Delivery, Dropped, EncodeError, Event, Policy, Role, ServerText, Stream, catalogue,
+    CapError, Delivery, Dropped, Event, Policy, Role, ServerText, Stream, catalogue,
 };
 use ironafs_test_support::{Property, Source};
 
 use crate::support::{
-    arbitrary_event, golden_volume_offline, largest_origin, largest_unknown_policy_delivery,
-    parse_syslog, syslog_encoder,
+    arbitrary_event, assert_over_size, golden_volume_offline, largest_origin,
+    largest_unknown_policy_delivery, parse_syslog, syslog_encoder,
 };
 
 #[test]
@@ -225,22 +225,7 @@ fn every_encoding_is_printable_ascii_within_its_cap() {
                     assert_eq!(pairs[1].1, def.version().to_string(), "{text}");
                     assert_eq!(keys.contains(&"truncated"), encoded.truncated(), "{text}");
                 }
-                Err(EncodeError::OverSizeLimit { stream, id }) => {
-                    assert_eq!((stream, id), (event.def().stream(), event.def().id()));
-                    // The replacement goes through the same encoder.
-                    let dropped = match stream {
-                        Stream::Diagnostic => Dropped::Diagnostic { id },
-                        Stream::Audit => Dropped::Audit { id, sequence: 1 },
-                    };
-                    let delivery = if event.is_direct() {
-                        Delivery::Direct
-                    } else {
-                        Delivery::Ordinary
-                    };
-                    let replacement = Event::over_size(dropped, Role::Daemon, delivery).unwrap();
-                    assert_eq!(replacement.is_direct(), event.is_direct());
-                    assert!(sink.encode(&replacement).is_ok());
-                }
+                Err(error) => assert_over_size(event, error, |item| sink.encode(item)),
             }
         },
     );

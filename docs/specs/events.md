@@ -297,7 +297,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
    §5.9, point 3; ADR 0004, O19, point 2). Its audience is `admin` and
    its severity is `notice`, emitted only by the daemon. Its template is
    `policy delivery {result}: {total} ignored paths ({named} named,
-   {omitted} omitted, overflow={overflow})`. It uses 5 required public
+   {omitted} omitted, overflow={overflow})`, where `overflow` says that
+   the cap on policy sources was passed, not that ignored paths were
+   left out. It uses 5 required public
    fields (within the 8-field limit of point 1), carries no runtime
    paths and no ignored values (ADR 0004, O5, point 2, and O6, point 1),
    and fits both the 480-octet RFC 5424 fallback cap and the 16 KiB

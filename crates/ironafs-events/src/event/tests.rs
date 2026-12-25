@@ -10,6 +10,15 @@ use super::{Delivery, Dropped, Event, EventError, Unreachable};
 use crate::catalogue::{self, DataClass, Role};
 use crate::field::{Reference, ServerText, Value};
 
+/// Every producer role other than the daemon.
+const NON_DAEMON_ROLES: [Role; 5] = [
+    Role::Adapter,
+    Role::SmbFrontEnd,
+    Role::WindowsHelper,
+    Role::Cli,
+    Role::LoginService,
+];
+
 #[test]
 fn builder_refuses_a_role_the_definition_does_not_list() {
     assert_eq!(
@@ -19,13 +28,7 @@ fn builder_refuses_a_role_the_definition_does_not_list() {
             role: Role::Cli
         })
     );
-    for role in [
-        Role::Adapter,
-        Role::SmbFrontEnd,
-        Role::WindowsHelper,
-        Role::Cli,
-        Role::LoginService,
-    ] {
+    for role in NON_DAEMON_ROLES {
         assert_eq!(
             Event::builder(&catalogue::AUDIT_GAP, role).err(),
             Some(EventError::RoleNotAllowed {
@@ -408,13 +411,7 @@ fn over_size_carries_the_delivery_of_the_refused_event() {
 #[test]
 fn only_the_daemon_names_a_lost_audit_sequence() {
     let audit = Dropped::Audit { id: 1, sequence: 5 };
-    for role in [
-        Role::Adapter,
-        Role::SmbFrontEnd,
-        Role::WindowsHelper,
-        Role::Cli,
-        Role::LoginService,
-    ] {
+    for role in NON_DAEMON_ROLES {
         assert_eq!(
             Event::over_size(audit, role, Delivery::Ordinary).err(),
             Some(EventError::RoleNotAllowed {
@@ -500,13 +497,7 @@ fn the_message_template_follows_the_condition() {
 #[test]
 fn unknown_policy_delivery_enforces_role_and_bounds() {
     let def = &catalogue::CONFIG_UNKNOWN_POLICY_DELIVERY;
-    for role in [
-        Role::Adapter,
-        Role::SmbFrontEnd,
-        Role::WindowsHelper,
-        Role::Cli,
-        Role::LoginService,
-    ] {
+    for role in NON_DAEMON_ROLES {
         assert_eq!(
             Event::builder(def, role).err(),
             Some(EventError::RoleNotAllowed {
