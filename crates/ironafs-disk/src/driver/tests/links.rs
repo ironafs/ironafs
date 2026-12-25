@@ -172,6 +172,21 @@ fn an_open_that_refuses_a_link_says_so_without_a_second_look() {
 }
 
 #[test]
+fn a_directory_exchanged_for_a_link_is_not_removed() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = scratch.recorded();
+    driver.create_dir(&dir("e")).unwrap();
+    let (at, target) = (scratch.at("e"), scratch.base.clone());
+    recorder.before("remove-dir", move || {
+        fs::remove_dir(&at).unwrap();
+        symlink(&target, &at).unwrap();
+    });
+    // rmdir(2) refuses a link itself.
+    assert_eq!(driver.remove_dir(&dir("e")), Err(DiskError::IsLink));
+    assert!(scratch.at("e").is_symlink());
+}
+
+#[test]
 fn a_file_exchanged_for_a_directory_is_refused_as_one() {
     let scratch = Scratch::new();
     let (driver, recorder) = scratch.recorded();

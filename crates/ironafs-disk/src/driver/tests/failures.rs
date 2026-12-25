@@ -176,3 +176,53 @@ fn a_failed_look_after_a_refused_creation_is_the_calls_failure() {
     let refused = Err(io(DiskOp::CreateDir));
     assert_eq!(driver.create_dir(&dir("e")), refused);
 }
+
+#[test]
+fn an_entry_gone_since_the_look_is_told_as_missing() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    driver.create_dir(&dir("e")).unwrap();
+    let missing = Err(DiskError::NotFound);
+    let path = file("d", "a");
+    for call in ["open-dir d", "open-file"] {
+        recorder.fail(call, ErrorKind::NotFound);
+        assert_eq!(driver.read(&path, super::WHOLE).map(|_| ()), missing);
+    }
+    recorder.fail("remove-file", ErrorKind::NotFound);
+    assert_eq!(driver.remove(&path), missing);
+    recorder.fail("rename", ErrorKind::NotFound);
+    assert_eq!(driver.rename(&dir("d"), &name("a"), &name("b")), missing);
+    recorder.fail("remove-dir", ErrorKind::NotFound);
+    assert_eq!(driver.remove_dir(&dir("e")), missing);
+}
+
+#[test]
+fn a_name_taken_and_gone_again_was_there() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    recorder.fail("make-dir", ErrorKind::AlreadyExists);
+    assert_eq!(driver.create_dir(&dir("e")), Err(DiskError::Exists));
+    recorder.fail("create-file", ErrorKind::AlreadyExists);
+    let created = driver.create(&file("d", "b"), b"x");
+    assert_eq!(created, Err(DiskError::Exists));
+}
+
+#[test]
+fn either_error_of_a_full_directory_is_not_empty() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    // rmdir(2) allows both.
+    for kind in [ErrorKind::DirectoryNotEmpty, ErrorKind::AlreadyExists] {
+        recorder.fail("remove-dir", kind);
+        assert_eq!(driver.remove_dir(&dir("d")), Err(DiskError::NotEmpty));
+    }
+}
+
+#[test]
+fn a_file_over_the_callers_maximum_is_not_read() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    let read = driver.read(&file("d", "a"), ReadRange::Whole { max: 3 });
+    assert_eq!(read, Err(DiskError::TooLarge));
+    assert!(!recorder.take().iter().any(|call| call.starts_with("read")));
+}

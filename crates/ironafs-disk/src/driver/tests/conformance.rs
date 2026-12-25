@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use ironafs_cache::{Disk, DiskError, DiskOp, EntryKind, ReadRange};
 
-use super::{Scratch, WHOLE, dir, file, name, put, with_dir};
+use super::{Scratch, WHOLE, dir, file, make_pipe, name, put, with_dir};
 
 #[test]
 fn create_is_exclusive_and_never_replaces() {
@@ -173,6 +173,29 @@ fn read_refuses_what_is_not_a_file() {
         driver.read(&file("d/a", "b"), WHOLE),
         Err(DiskError::Io { op: DiskOp::Read })
     );
+}
+
+#[test]
+fn a_pipe_is_never_opened_and_lists_as_other() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    make_pipe(&scratch.at("d/p"));
+    put(&driver, &file("d", "a"), b"x");
+    let io = |op| Err(DiskError::Io { op });
+    let path = file("d", "p");
+    assert_eq!(driver.read(&path, WHOLE).map(|_| ()), io(DiskOp::Read));
+    // As a directory of the path.
+    let below = driver.read(&file("d/p", "b"), WHOLE).map(|_| ());
+    assert_eq!(below, io(DiskOp::Read));
+    assert_eq!(driver.create(&path, b""), Err(DiskError::Exists));
+    assert_eq!(driver.remove(&path), io(DiskOp::Remove));
+    assert_eq!(driver.remove_dir(&dir("d/p")), io(DiskOp::RemoveDir));
+    for (from, to) in [("p", "a"), ("a", "p")] {
+        let renamed = driver.rename(&dir("d"), &name(from), &name(to));
+        assert_eq!(renamed, io(DiskOp::Rename));
+    }
+    let listed = driver.list(Some(&dir("d")), Some(&name("a")), 9);
+    assert_eq!(listed, Ok(vec![(name("p"), EntryKind::Other)]));
 }
 
 #[test]
