@@ -4,10 +4,11 @@
 # The callback service: procedures and the allowlist
 
 Status: draft (2026-12-24). Raised in issue #66. This is the first
-version, written from documents only. Two revisions follow: one that
-settles the allowlist entries marked "pending" against the test cell
-(#47), and one that adds the request and reply layouts observed in the
-observation lab's stage B record (#51) (section 13, Q1 and Q2).
+version, written from documents, with the few observations that 12.1
+records. Two revisions follow: one that settles the allowlist entries
+marked "pending" against the test cell (#47), and one that adds the
+request and reply layouts observed in the observation lab's records
+(#51) (section 13, Q1 and Q2).
 
 Kind: protocol, with behaviour parts (5.6 to 5.8: the callback state,
 the order of the service's steps, and assumption A14). Class: S. Any
@@ -22,12 +23,14 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (K1, X1, D1
 and so on) are in section 12.
 
-**This is the documents-only version.** No admissible document gives the
-argument and result layouts of the callback procedures (section 12,
-"What was not used"). So every layout point in 5.1 is MISSING or
-UNVERIFIED, and no codec is written from it until the capture-backed
-revision (section 13, Q1). What this version fixes is everything that
-does not depend on the byte layout: which procedures are answered, which
+**One call is observed; every other layout is open.** No admissible
+document gives the argument and result layouts of the callback procedures
+(section 12, "What was not used"). The runs in 12.1 show one identity
+call. Every other layout point in 5.1 is MISSING or UNVERIFIED, and
+nothing is coded from it. Section 13, Q1 says for each group of claims
+what may be coded, what is refused meanwhile, and what waits for which
+observation. What this version fixes is everything that does not depend
+on the byte layout: which procedures are answered, which
 are refused and with what, what each does to the cache's trust, the caps,
 the hostile-input rule for every field, the order of the service's steps
 against Rx's overload and pause, and the tests.
@@ -516,13 +519,17 @@ is broken.
    procedure's arguments, XDR-encoded, carried as an incoming Rx call's
    request bytes `[X1 "RPC Layer": UNVERIFIED]`. **A reply** is the
    procedure's results, XDR-encoded, as the call's reply bytes
-   `[X1 "RPC Layer": UNVERIFIED]`. A refusal is an Rx ABORT with a 32-bit
+   `[X1 "RPC Layer": UNVERIFIED]`. One call of a file server came in the
+   request's form, with a number and no arguments
+   `[CB1: OBSERVED (12.1)]`. A refusal is an Rx ABORT with a 32-bit
    code ([rx.md](rx.md), 5.7, point 15). The procedure numbers used here
    are all below 2³¹, so the signedness of the number on the wire does
    not change them.
 2. **Service and port.** The cache manager's callback service is Rx
    service 1, on UDP port 7001 by convention `[K1 rxservice.txt:
-   UNVERIFIED]` `[K2 §1: UNVERIFIED]` `[DES-011]`. The client registers
+   UNVERIFIED]` `[K2 §1: UNVERIFIED]` `[DES-011]`. File servers called
+   a client under service word 1 and the null class
+   `[CB2: OBSERVED (12.1)]`. The client registers
    service 1 on each family's socket ([rx.md](rx.md), 5.10, point 1)
    `[ADR 0004 C30.1, C34.2: Working]`, with:
    - security index 0 only `[ADR 0004 C31: Working]`; Rx drops a call for
@@ -547,7 +554,8 @@ The allowlist is closed: a procedure number not in this table is refused
 (5.7, point 1). Numbers and names are from the registry's procedure table
 for the cache manager's callback interface `[K1 rx/RXAFSCB.txt]`; no
 passage of the registry is allowlisted for wire facts yet (section 13,
-Q3), so every number is UNVERIFIED until a capture shows it. None is
+Q3), so a number is UNVERIFIED until an observation shows it. One has
+been shown, 65538 (12.1, CB1). None is
 taken from an interface-definition file or a generated definition (ADR
 0004, N31, point 2). The "Registry source" column is the registry's own
 note of where each number came from.
@@ -568,7 +576,7 @@ list (5.7, point 1), and no handler for it is written (C6, point 4).
 | `cb.init_state3` | InitCallBackState3 | 213 | IBM AFS 3.5 | as `cb.init_state` `[K2 §6.1: UNVERIFIED]` | as `cb.init_state` | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.probe` | Probe | 206 | IBM AFS 3.0 | probe: by its name, a check that the client answers; K2 names WhoAreYou as its successor for a client with several addresses `[K2 §5: UNVERIFIED]` | answered with an empty result, to a known server only (5.5, point 2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.who_are_you` | WhoAreYou | 212 | IBM AFS 3.5 | identity and address discovery: a probe that also reports the client's interface addresses, for a client with several addresses `[K2 §5: UNVERIFIED]` | answered with the host UUID and an empty address list (5.5, point 3) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
-| `cb.tell_me` | TellMeAboutYourself | 65538 | (names an implementation's change history; not used) | identity, address and capability discovery: the same addresses as WhoAreYou, and a capability vector `[K2 §5: UNVERIFIED]` `[K1 cap/client.txt: UNVERIFIED]` | answered with the host UUID, an empty address list and no capability bit (5.5, points 3 and 4) | listed | `[K2 §5: UNVERIFIED]` |
+| `cb.tell_me` | TellMeAboutYourself | 65538 | (names an implementation's change history; not used) | identity, address and capability discovery: the same addresses as WhoAreYou, and a capability vector `[K2 §5: UNVERIFIED]` `[K1 cap/client.txt: UNVERIFIED]` | answered with the host UUID, an empty address list and no capability bit (5.5, points 3 and 4) | listed | the number, and that the call has no arguments: `[CB1: OBSERVED (12.1)]`; the rest `[K2 §5: UNVERIFIED]` |
 | `cb.ext_callback` | ExtendedCallBack | 65543 | a registration request (`matt (#124161)`) | callback delivery with extension data: a break of the files it names, with details of the change `[K3 §4.2.1: UNVERIFIED]` | a plain break only (N22, point 7): its extension part is never used. Until the layout is captured (Q1), its arguments are not read and it is acted on as a break naming no file IronAFS can read (5.6, point 9, rows X1 and X2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.probe_uuid` | ProbeUuid | 214 | IBM AFS 3.5 | a probe naming a UUID; its meaning is MISSING (section 13, Q2) | refused with −455 until the test cell settles it (5.5, point 5) | pending | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 
@@ -578,7 +586,8 @@ the IronAFS names in the first column are the ones code and tests use.
 Notes on the table:
 
 1. **TellMeAboutYourself's number** is taken from the capabilities draft,
-   which gives it as 65538 `[K2 §5: UNVERIFIED]`. The registry's row for
+   which gives it as 65538 `[K2 §5: UNVERIFIED]`, and file servers
+   called it `[CB1: OBSERVED (12.1)]`. The registry's row for
    65538 agrees, but its source column names an implementation's change
    history, so that row is not used as a source (README, "Sources and
    provenance", rule 14; the same treatment as the VL and FS read
@@ -663,8 +672,10 @@ bytes, varying one input at a time (section 13, Q1).
    They are bounded by the message cap (5.2) and otherwise not decoded,
    so a reset whose layout IronAFS has not yet seen still acts.
 5. **Probe, WhoAreYou and TellMeAboutYourself** carry no arguments IronAFS
-   reads `[OWN]`; whether they carry any is MISSING (Q1). Any argument
-   bytes are bounded by the message cap and not interpreted.
+   reads `[OWN]`. TellMeAboutYourself came without arguments
+   `[CB1: OBSERVED (12.1)]`; whether the other two carry any is MISSING
+   (Q1). Any argument bytes are bounded by the message cap and not
+   interpreted.
 6. **ProbeUuid's argument** is a UUID, by the procedure's name only
    `[K1 rx/RXAFSCB.txt: UNVERIFIED]`; its encoding is MISSING (Q1, Q2).
 
@@ -1558,8 +1569,8 @@ does nothing. Values are IronAFS's own `[OWN]`.
 
 In `crates/ironafs-proto/tests/it/callback_golden.rs`, derived by hand
 from [xdr.md](xdr.md), 5.1 (a 32-bit integer is 4 bytes, most significant
-first), with the derivation beside each vector. The numbers are
-UNVERIFIED (5.1.2), so these vectors fix only IronAFS's encoding of the
+first), with the derivation beside each vector. The numbers but 65538
+are UNVERIFIED (5.1.2), so these vectors fix only IronAFS's encoding of the
 numbers it reads and the code it sends:
 
 | Id | Value | Bytes | Proves |
@@ -1618,7 +1629,10 @@ In `fuzz/fuzz_targets/`, named under coding standards rule 20:
 
 In `crates/ironafs-client/tests/it/callback/` (one module per subject).
 Each: start state, events in order, result. "Known server" is a server
-with a callback state record on the family named.
+with a callback state record on the family named. The cases state the
+final rules. While a row of section 13, Q1 waits, a case that needs it is
+not run, and the rule stated there for a call that cannot be read has its
+own case, C27.
 
 - **C1 The allowlist is closed.** Every number of 5.1.2's table and every
   registry number of note 4 (5.1.2), on both families: allowlisted ones
@@ -1833,6 +1847,14 @@ with a callback state record on the family named.
      file call that follows it, and again before each retry: the read
      ends with `Stale` after the last attempt, and no reply was handed
      to it.
+- **C27 A call that cannot be read yet** (section 13, Q1). For as long as
+  that rule holds: calls of 204, 205, 206, 211 to 214, 65543 and an
+  unassigned number from a known server each advance every key of that
+  server at the tick, at most once per `cb.advance_interval`, and draw no
+  packet; the same from an unmatched source is counted only; 65538 from a
+  known server moves no epoch and draws no packet while row 5 or 6 waits;
+  a fetch in flight across an advance is retried; no read is answered
+  from the cache.
 - **C20 Rx's own drops.** Rx debug and version packets, and a call for an
   unregistered service id, from a known server's address: no packet in
   reply, no row reached (rx.md's tests carry the counters).
@@ -1857,7 +1879,8 @@ in the test cell's harness, each recorded under the venue rules of
 
 ### 10.6 Gaps
 
-- Every layout: MISSING until the capture-backed revision (Q1).
+- Every layout but the identity call's request: MISSING until the
+  capture-backed revision (Q1).
 - The pending row (ProbeUuid) and the test-cell cases: the revision that
   waits on #47 (Q2).
 - C7 and C8 need Rx's driver model and the cache's serve path; until both
@@ -1961,38 +1984,198 @@ other name here is IronAFS's own.
 
 ### 12.1 Observed behaviour
 
-None yet. The capture-backed revision records the observation lab's
-stage B captures here (#51), and the test-cell revision records TC1 to
-TC5 (#47): a test venue with synthetic cell names, users, keys and data;
+**CB1. The identity call (EXECUTED).** On 2026-12-22 and in the night
+after it, a program that is never shipped and never merges read a known
+file from released file servers in the observation lab: in two recorded
+runs from one server, and in three more from two servers
+([first record](../reviews/2026-12-22-462-first-file-read.md),
+[second record](../reviews/2026-12-23-462-second-read.md)). The servers
+were released software run as a black box. In every run each file server
+the program read from opened a connection of its own to the program and
+called 65538, with no arguments.
+
+The program answered with its own identity, one address, and two last
+words that it copied without knowing their meaning, and its reads were
+served. That states no layout: the answer's bytes were the program's own,
+and what the server did with them is not shown. Whether 213 came, and
+whether 214 came in the reads by name, is MISSING: the checker does not
+print it. 214 did not come in the reads with the clear epoch bit. An
+empty address list, a capability word of 0, and a refusal were not
+exercised.
+
+The limits are the two records' own. The server release is the one the
+lab's build record expects; the sessions' own version line was not read,
+so it is MISSING as fixture provenance. The second session's checker had
+not passed its last review, and the maintainer ruled that its result
+counts. No model read a recording of these runs.
+
+**CB2. File servers calling the stock client (EXECUTED).** From the
+recordings of 2026-12-08, as [rx.md](rx.md), 12.1 describes them, with
+its venue, release and limits:
+
+- a file server's call to the client carried service word 1 (SA18), with
+  the class byte 0 (SA16);
+- calls started by the client and by a file server ran between the same
+  pair of peers (SA3);
+- the client answered one such call with a header and no bytes after it
+  (SA9, SA11: window 003, C77 to C79). Two more such answers, 001 C14 and
+  C48, lie in spans where SA2 places calls of file servers. That page
+  does not say which procedures were called, so this shows no procedure's
+  result.
+
+**Place kept: readings of the lab's recordings (#51).** Nothing is
+recorded here yet, and nothing is assumed. A revision that reads the
+stock client's recordings writes here, with run, window and packet
+positions: the number of every call a file server made to the client; the
+bytes of each call's arguments and of the client's answer, with offsets,
+widths and byte order; and how many cases bear each out. Rows 5, 7, 8, 10
+and 12 of section 13, Q1 change only by such a revision.
+
+The capture-backed revision records the observation lab's stage B
+captures here (#51), and the test-cell revision records TC1 to TC5
+(#47): a test venue with synthetic cell names, users, keys and data;
 raw bytes first, a protocol analyser only as a later cross-check; each
 observation with its venue, server release, date, scenario and the
 evidence label EXECUTED.
 
 ## 13. Open questions
 
-- **Q1. The capture-backed revision** (#51, stage B). Every layout in
-  5.1.3 and 5.5 is MISSING: CallBack's two lists and whether they have
-  equal lengths; how a break names a whole volume, and whether a vnode
-  of 0 occurs; the promise record's three words, the expiry's width,
-  signedness and epoch (a duration, or a time on the server's clock),
-  and which values of the other two words mean "no promise" or another
-  scope; whether read-only volumes get per-file promises; the arguments,
-  if any, of every allowlisted call; the results of each, and whether
-  the break-class results are empty; the address record of WhoAreYou and
-  TellMeAboutYourself; the UUID's encoding there. Recommendation: one
-  campaign with the VL and FS read specification's (#65, Q1), varying
-  one input at a time: a break of one file, of many, on a read-only
-  volume during a release, after a server restart. Blocks: every codec
-  of this specification.
+- **Q1. The gate, claim by claim.** Section 12.1 records what a file
+  server was seen to ask of a client (CB1, CB2). The table below says
+  what code written from this specification may hold for each group of
+  claims. A row is in one of three states:
+  - **open:** every wire fact its code reads or writes is OBSERVED in
+    12.1, or the row is IronAFS's own choice or an ADR's decision and
+    needs no fact about a peer. Its code may be written, and merged
+    under the conditions below.
+  - **narrowed:** part of it is OBSERVED. That part is open. The rest
+    is kept out by the refusal in the row, which is a rule of this
+    specification for as long as the row is narrowed `[OWN]`: each
+    refusal fails closed, and none reads a field or sends a value that
+    rests on a MISSING or UNVERIFIED claim.
+  - **waits:** no observation covers it, or this specification does not
+    state it. None of it is coded, and the refusal in the row holds
+    meanwhile `[OWN]`.
+
+  A row changes state only by a revision of this specification, at class
+  S, that records the new observation in 12.1, states the layout in 5.1
+  or 5.5 and relabels the claims it settles. Evidence may narrow a
+  refusal. Nothing else may.
+
+  These conditions hold for every row:
+
+  1. An OBSERVED claim holds for its recorded cases: one lab, one
+     server release, the null class (README, "Sources and provenance",
+     rule 4). Code written from it claims no more, and every trigger of
+     section 11 stands.
+  2. Code merges together with a reduced, synthetic fixture for each
+     wire fact it reads or writes, under
+     `crates/ironafs-proto/tests/fixtures/`, inspected by a person before
+     it is added, with its fixture provenance (README, rules 4 and 14;
+     ADR 0001, "Test tools and test data"). Nothing merges from a fact
+     that has no such fixture.
+  3. A fact that rests on CB1 alone also needs the server release read
+     from that session's own log, which 12.1 marks MISSING.
+  4. That a program answered a call is no statement of the answer's
+     layout, and that a server went on serving is no proof that it
+     accepted the answer.
+  5. This gate stands beside README, "Status", and beside ADR 0004, C6,
+     point 3 (Firm), and lifts no part of either. By that point the code
+     of the cache waits until this specification,
+     [directory-format.md](directory-format.md) and
+     [volume-incarnation.md](volume-incarnation.md) are written and
+     reviewed, and `ironafs-proto`, which holds this service's codecs,
+     until [wire-time.md](wire-time.md) is. An open row is not that
+     review.
+  6. [rx.md](rx.md), section 13, Q1 decides separately what Rx may carry.
+
+  **The rule for a call this table cannot read yet** `[OWN]`. It holds
+  while any of rows 7 to 11 waits, and the rows below refer to it. The
+  service recognises one number, 65538 (row 4). For every other number:
+
+  - **from a known server,** the call is treated as row M1 of 5.6, point
+    9 treats a break that cannot be read: every key of the servers its
+    source could be waits for the tick and advances there, then the call
+    is discarded with nothing sent (5.7, point 3), within the rate limit
+    or over it. No number is given a meaning. The call may be a break or
+    a reset, and C31, point 2 discards no break of a known server
+    without marking that server suspect;
+  - **from a source that matches no known server,** it is counted and
+    discarded, as row M2 is;
+  - **no entry is served from the cache:** every read is answered by a
+    call sent for it. A break from an unmatched source suspends the files
+    it names (C31, row 2), and a break nobody can read names none, so
+    nothing may rest on having seen it.
+
+  This is stricter than the final rules, and it goes when the rows open.
+  It advances an epoch where N21, point 2 (Working) has an unknown
+  procedure change no state and where 5.6, point 8 moves no epoch for a
+  probe: while the numbers are leads, the service cannot tell such a call
+  from a break.
+
+  | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
+  |---|---|---|---|---|---|
+  | 1 | IronAFS's own machinery, which reads no fact about a peer: the caps, rates and tables (5.2); the callback state record, the fence tuple and its check, recording, serving, the advance, the tick, the rate limit, retirement, the lowering of trust on every failed call, the K step, the hold, the order of steps and the queues (5.6, points 1 to 8 and 10 to 14); the effects of 5.6, point 9 as rules over a call already classified; discarding (5.7, points 2 to 4); counters and events (5.9); sections 6 and 7 | decisions and `[OWN]` points | open | none | Q4 for the rate values and Q6 to Q8 and Q10 for their points, which this code does not wait for |
+  | 2 | Registration and framing: service 1 under the null class on the client's own sockets; a request as a 32-bit procedure number, most significant octet first, then arguments; a request of under 4 bytes discarded (5.1.1; 5.4, point 1) | CB1, CB2 | open | none. The client's port is its own choice (C30, point 1). | TC5 for IPv6 and for a server's other addresses, on which no open code depends |
+  | 3 | A source matched to a server by address alone (5.4, point 3) | C31, point 3, a decision; CB2 for one pair of peers that called each other | open | none | TC5 |
+  | 4 | Receiving the identity call 65538, which has no arguments (5.1.2, `cb.tell_me`; 5.1.3, point 5; 5.6, point 9, rows I1, I2 and I4) | CB1 | open | none; its answer follows rows 5 and 6 | — |
+  | 5 | The layout of that answer: the order of its parts, the UUID's form, the address list's count and records, the capability vector (5.5, points 3, 4 and 7) | CB1: the lab program's answers were followed by served calls; its bytes state no layout. The stock client sent a UUID's eight octets zero-extended, in a message that is not named ([vl-fs-read.md](vl-fs-read.md), 12.1, B1) | waits | No answer is built or sent. The call is counted (row I1), changes nothing, and ends in Rx at `rx.in.reply_deadline`. What a file server then does with the client's own calls is not known. | The stock client's recorded answers to this call, read word by word against that client's known UUID and addresses (12.1, "Place kept") |
+  | 6 | The values IronAFS chooses for that answer: an empty address list and one capability word of 0 (5.5, points 3 and 4) | none: the lab program reported one address and copied two last words whose meaning it did not know | waits | As row 5. No other value is sent in their place: an address list with an address needs Q5's decision. | The answer of row 5 with exactly these values, given to a released file server by a sender of IronAFS's own, and the server's next calls and replies recorded (Q5, TC3) |
+  | 7 | The three resets: their numbers 205, 211 and 213 and their empty answer (5.1.2; 5.5, point 1; rows R1 and R2). Their arguments are never read (5.1.3, point 4) | none for a number: whether 213 came in CB1's runs is MISSING. CB2 shows that the stock client answered at least one call of a file server with a header alone; which call is not recorded | waits | the rule above | The number and the answer of every call a file server makes to the stock client from its first contact on, read from the recordings (12.1, "Place kept"). Then a run with a client restart and one with a server restart (TC1) |
+  | 8 | The break: number 204, its two lists and whether their lengths must agree, file ids, how a whole volume is named, vnode 0, promise records, the empty answer (5.1.2; 5.1.3, point 1; 5.4, points 5 and 6; 5.5, point 1; rows B0 to B5) | none | waits | the rule above | Files that one stock client holds, changed by another: one file, several at once, then a read-only volume released, one input at a time |
+  | 9 | The extended break 65543 (5.1.2, note 2; rows X1 and X2) | none | waits | the rule above, which for a known server is row X1's effect without its answer | A server that sends one to a client that does not advertise it, or the record that no supported release did (TC1) |
+  | 10 | The other probes: 206 and 212 with their answers, and 214 (5.1.2; 5.5, points 2, 3 and 5) | none: whether 214 came in the reads by name is MISSING, and it was absent from the reads with the clear epoch bit (CB1) | waits | the rule above. 214 is not refused with −455 while row 11 waits. | As row 7 for 206 and 212; TC4 for 214 (Q2) |
+  | 11 | The refusal: an ABORT with the code −455 for a procedure off the allowlist (5.5, point 6; 5.7, point 1; row U1) | none: two leads for the code, and no ABORT was captured ([rx.md](rx.md), 12.1, SA8) | waits | No refusal is sent: the rule above. | A crafted call of an unassigned number to a released file server, and the code it returns (#236); then TC1 for what a server does after it |
+  | 12 | The promise in a reply: its three words, the expiry, which values mean no promise, and the whole-volume promise of a read-only volume (5.1.3, points 2 and 3; 5.1.4; section 6, point 5) | none | waits | As 5.1.3, point 2 says: no reply grants a promise. No serve takes 5.6, point 5's first branch. | Two status calls for one file at a known interval, then the same for a file of a read-only volume ([wire-time.md](wire-time.md), Q1, row 4) |
+  | 13 | What a server does with a break it cannot deliver, A14 (5.8), and which reply shows that it reset the client's state (5.6, point 11, first item) | none | waits | No reply is read as showing a reset, and every failed call lowers trust (5.6, point 11). 5.6, point 5's first branch stays unused while row 12 waits or the keepalive raises no trust. C32, point 3 and 5.8 say what follows from TC2; this row adds nothing to them. | TC2 |
+
+  So today the open code is the machinery of row 1, the registration, the
+  match of a source, and the recognition of one call. No answer is sent
+  to any call.
+
+  **What a first `ls` and `cat` without a login needs of this table.**
+  Whether such an open is served at all is decided elsewhere (ADR 0012,
+  "Not decided here").
+
+  - **Rows 1 to 4.** Row 1 is needed although nothing is cached: a reply
+    that is never cached is still fenced on five values (5.6, point 3).
+  - **Rows 5 and 6.** In every recorded run each file server the program
+    read from made the identity call and got an answer. No run shows a
+    read by a client that did not answer. So the answer is taken as
+    needed until a run shows otherwise.
+  - **The rule for a call that cannot be read,** in place of rows 7 to
+    11. A file server may send a reset, a probe or a break to any client
+    it serves, this one included. The rule keeps the read correct. It
+    does not show that a server which gets no answer goes on serving: if
+    the readings of row 7 show a reset or a probe on first contact, that
+    row is needed too.
+  - **Not rows 12 and 13:** without a promise and without trust, every
+    read asks the server.
+
+  **What the captures still owe.** CallBack's two lists and whether they
+  have equal lengths; how a break names a whole volume, and whether a
+  vnode of 0 occurs; the promise record's three words, the expiry's
+  width, signedness and epoch (a duration, or a time on the server's
+  clock), and which values of the other two words mean "no promise" or
+  another scope; whether read-only volumes get per-file promises; the
+  arguments, if any, of every allowlisted call but 65538; the results of
+  each, and whether the break-class results are empty; the address record
+  of WhoAreYou and TellMeAboutYourself; the UUID's encoding there.
+  Recommendation: one campaign with the VL and FS read specification's
+  (#65, Q1), varying one input at a time: a break of one file, of many,
+  on a read-only volume during a release, after a server restart. #66
+  stays open until that revision and Q2's are accepted.
 - **Q2. The pending entries and the test cell** (#47). TC1 to TC5. Until
-  then ProbeUuid's row is pending, and every "listed" row rests on leads.
+  then ProbeUuid's row is pending, and every "listed" row but the number
+  65538 rests on leads.
   Recommendation: run TC1 first, since it settles whether the allowlist
   lacks anything; the issue closes only when both revisions are accepted.
 - **Q3. Allowlisting the registry and the drafts.** The registry (E7) is
   a published list of assigned numbers kept apart from any
   implementation's repository, and K2 and K3 are published
   Internet-Drafts; none is allowlisted, so every number and every code
-  here is UNVERIFIED until a capture shows it. Recommendation: the same
+  here but 65538 (12.1, CB1) is UNVERIFIED until a capture shows it.
+  Recommendation: the same
   as the VL and FS read specification's Q2 (#65): allowlist the "Code"
   column of `rx/RXAFSCB.txt` for rows whose source column names a
   release or a registration request, and the code values of
@@ -2062,3 +2245,5 @@ evidence label EXECUTED.
 
 Reviewed by DeepSeek and GLM in three rounds on 2026-11-21; the record
 is [2026-11-21-m2a-66-callbacks](../reviews/2026-11-21-m2a-66-callbacks.md).
+The gate by claim (section 13, Q1) has its own record,
+[2026-12-24-66-82-gates-by-claim](../reviews/2026-12-24-66-82-gates-by-claim.md).
