@@ -1,15 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for the pure-crate rules that need no compiler.
+//! Tests for the pure-crate rules that need no compiler, and for the
+//! build's cargo command and what it does under a caller's settings.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use super::matrix::Triple;
 use super::{
-    Violation, closure_violations, config_files, config_words, extern_lines, file_macro_words,
-    first_error, library_names, root_alloc, root_cfg_lines, root_no_std, toolchain_targets,
+    Cargo, Plan, Violation, build_violations, check_command, closure_violations, compile,
+    config_files, config_words, core_sysroot, extern_lines, file_macro_words, first_error,
+    library_names, pure_members, root_alloc, root_cfg_lines, root_no_std, toolchain_sysroot,
+    toolchain_targets,
 };
+use crate::Error;
+use crate::fixture::{Fixture, remove_dir, test_dir, write_file};
 use crate::metadata::{Member, Package, Workspace};
 use crate::rust_source;
 
@@ -609,4 +617,208 @@ fn violations_name_the_file_and_the_rule() {
     }
     .to_string();
     assert!(shown.contains("release profile") && shown.contains("E0463"));
+}
+
+#[test]
+fn check_command_overrides_inherited_settings_and_keeps_the_probe_flags() {
+    let cargo = Cargo {
+        manifest: None,
+        config: &[],
+    };
+    let command = check_command(
+        Path::new("/w"),
+        &cargo,
+        Path::new("/s"),
+        Path::new("/build"),
+        &["x86_64-unknown-linux-gnu".to_owned()],
+        "ironafs-xdr",
+        "release",
+    )
+    .unwrap();
+    let text = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
+    let arguments: Vec<_> = command.get_args().map(text).collect();
+    let variables: BTreeMap<_, _> = command
+        .get_envs()
+        .map(|(name, value)| (text(name), value.map(text)))
+        .collect();
+    for pair in [
+        ["--package", "ironafs-xdr"],
+        ["--message-format", "json-render-diagnostics"],
+        ["--target-dir", "/build"],
+        ["--target", "x86_64-unknown-linux-gnu"],
+    ] {
+        assert!(
+            arguments.windows(2).any(|found| found == pair),
+            "{pair:?}: {arguments:?}"
+        );
+    }
+    for option in ["check", "--locked", "--lib", "--quiet", "--release"] {
+        assert!(
+            arguments.iter().any(|text| text == option),
+            "{option}: {arguments:?}"
+        );
+    }
+    // Written out here rather than read from the lists the code uses.
+    for (name, value) in [
+        ("RUSTFLAGS", None),
+        ("CARGO_BUILD_RUSTFLAGS", None),
+        ("RUSTC", None),
+        ("CARGO_BUILD_RUSTC", None),
+        ("CARGO_BUILD_RUSTC_WRAPPER", None),
+        ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", None),
+        ("RUSTC_BOOTSTRAP", None),
+        ("RUSTC_WRAPPER", Some("")),
+        ("RUSTC_WORKSPACE_WRAPPER", Some("")),
+        ("CARGO_BUILD_BUILD_DIR", Some("/build")),
+        ("CARGO_TERM_QUIET", Some("false")),
+        ("CARGO_TERM_VERBOSE", Some("false")),
+        ("CARGO_TERM_PROGRESS_WHEN", Some("never")),
+        ("CARGO_TERM_COLOR", Some("never")),
+        ("CLICOLOR_FORCE", None),
+    ] {
+        assert_eq!(
+            variables.get(name),
+            Some(&value.map(str::to_owned)),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        variables.get("CARGO_ENCODED_RUSTFLAGS"),
+        Some(&Some("--sysroot=/s\u{1f}-Funsafe_code".to_owned()))
+    );
+}
+
+#[test]
+fn compile_refuses_a_build_directory_with_a_template_brace() {
+    let graph = workspace(vec![package("ironafs-xdr", true, &[])]);
+    let cargo = Cargo {
+        manifest: None,
+        config: &[],
+    };
+    let plan = Plan {
+        members: graph.members.iter().collect(),
+        targets: vec!["x86_64-unknown-linux-gnu".to_owned()],
+        profiles: vec!["dev"],
+    };
+    for dir in ["/w/{workspace-root}/build", "/w/a{b", "/w/a}b"] {
+        let Err(error) = compile(&graph, &cargo, Path::new("/s"), &plan, Path::new(dir)) else {
+            panic!("{dir}: built");
+        };
+        let Error::PathIo {
+            operation,
+            path,
+            source,
+        } = error
+        else {
+            panic!("{dir}: expected a path error, got {error:?}");
+        };
+        assert_eq!(operation, "use as Cargo's build directory");
+        assert_eq!(path, Path::new(dir));
+        assert_eq!(source.kind(), ErrorKind::InvalidInput);
+    }
+}
+
+/// The library root of a pure crate that builds against core and alloc.
+const CLEAN: &str = "#![no_std]\nextern crate alloc;\n\npub fn level() -> u8 { 1 }\n";
+
+/// What a build of one pure crate found under a planted cargo
+/// configuration.
+struct Under {
+    violations: Vec<Violation>,
+    compiled: BTreeSet<Triple>,
+    expected: BTreeSet<Triple>,
+    /// Whether the build wrote anything where the configuration can point
+    /// Cargo's build directory.
+    redirected: bool,
+}
+
+/// Builds a workspace of one pure crate, whose library root is `source`,
+/// for one target in the dev profile, under the workspace cargo
+/// configuration `config`. The configuration is written after the
+/// workspace is read, so only the build sees it; `{redirected}` in it
+/// names a directory outside the build's own.
+fn build_under(test: &str, source: &str, config: &str) -> Under {
+    let dir = test_dir(test).unwrap();
+    let toolchain = toolchain_sysroot(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let targets = ["x86_64-unknown-linux-gnu".to_owned()];
+    let sysroot = dir.join("sysroot");
+    core_sysroot(&toolchain, &targets, &sysroot).unwrap();
+    let mut fixture = Fixture::default();
+    fixture.add_crate("ironafs-xdr", &[]);
+    fixture.file("ironafs-xdr", "src/lib.rs", Some(source));
+    let workspace = fixture.load(&dir, "check-pure", "settings").unwrap();
+    let redirected = dir.join("redirected");
+    let shown = redirected.display().to_string();
+    let config = config.replace("{redirected}", &shown);
+    write_file(&workspace.root.join(".cargo/config.toml"), &config).unwrap();
+    let manifest = workspace.root.join("Cargo.toml");
+    let cargo = Cargo {
+        manifest: Some(&manifest),
+        config: &[],
+    };
+    let plan = Plan {
+        members: pure_members(&workspace),
+        targets: targets.to_vec(),
+        profiles: vec!["dev"],
+    };
+    let expected = plan.expected();
+    let built = build_violations(
+        &workspace,
+        &cargo,
+        &sysroot,
+        &plan,
+        &expected,
+        &dir.join("build"),
+    )
+    .unwrap();
+    let wrote = redirected.exists();
+    remove_dir(&dir).unwrap();
+    Under {
+        violations: built.violations,
+        compiled: built.compiled,
+        expected,
+        redirected: wrote,
+    }
+}
+
+#[test]
+fn build_violations_ignore_a_configured_build_dir() {
+    let found = build_under(
+        "pure-configured-build-dir",
+        CLEAN,
+        "[build]\nbuild-dir = '{redirected}'\n",
+    );
+    assert_eq!(found.violations, []);
+    assert_eq!(found.compiled, found.expected);
+    assert!(
+        !found.redirected,
+        "the build wrote to the configured build directory"
+    );
+}
+
+#[test]
+fn build_violations_run_no_configured_compiler_wrapper() {
+    let found = build_under(
+        "pure-configured-wrappers",
+        CLEAN,
+        "[build]\nrustc-wrapper = 'ironafs-absent-wrapper'\n\
+         rustc-workspace-wrapper = 'ironafs-absent-wrapper'\n",
+    );
+    assert_eq!(found.violations, []);
+    assert_eq!(found.compiled, found.expected);
+}
+
+#[test]
+fn build_violations_report_the_compiler_s_error_plainly_under_forced_colour() {
+    let found = build_under(
+        "pure-forced-colour",
+        "#![no_std]\nextern crate alloc;\nextern crate std;\n",
+        "[term]\ncolor = 'always'\n",
+    );
+    let [Violation::Build { name, error, .. }] = found.violations.as_slice() else {
+        panic!("expected one failed build, got {:?}", found.violations);
+    };
+    assert_eq!(name, "ironafs-xdr");
+    // The sysroot holds no `std`, and no colour code comes before the line.
+    assert!(error.starts_with("error[E0463]"), "{error:?}");
 }
