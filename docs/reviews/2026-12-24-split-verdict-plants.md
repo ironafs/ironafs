@@ -17,10 +17,10 @@ Fix round 2 is `0b9437bc83eb5de46b728b080c681c085abec1a4`. The merge
 `a01dd6f392b1269168c7cdaf2a52fde4c07a40d6`, without a conflict. Fix round 3
 changes only this record, the issue text and the pull request text.
 
-**State.** Three review rounds have run, and their findings are settled below.
-MISSING: the verification of fix round 3, verdict lines at the merged head and
-their check by a second family (see [Consistency pass](#consistency-pass)),
-and the full `cargo xtask check` at the final head.
+**State.** Four review rounds have run, and their findings are settled below.
+MISSING: the check of the verdict lines by a second family (see
+[Consistency pass](#consistency-pass)), and the full `cargo xtask check` at the
+final head.
 
 ## What the change does
 
@@ -37,6 +37,7 @@ starts is not: see [Starting state](#starting-state).
 | Round 1, code review and consistency pass (writer) | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | FAIL 0/1/2 (blocker/major/minor) at `67bebac1`; uncalibrated on IronAFS |
 | Round 2, check of the verdict lines, and of the issue text | `codex`, `gpt-6.2-sol`, xhigh effort | at `e0bf3fb3`: verdict lines FAIL 0/0/5, issue text FAIL 0/4/4 |
 | Round 3, verdict lines written anew, fix round 2 verified, issue and pull request texts | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | FAIL 0/3/4 at `0b9437bc`, all on the two texts; no finding on the code |
+| Round 4, verdict lines at the merged head, fix round 3 verified, the whole change and its texts | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | PASS 0/0/0 at `663c6abf`, in two seats; it found the three refutations sound and no case lost in the split; uncalibrated on IronAFS |
 
 ## Measurements
 
@@ -237,58 +238,39 @@ changed.
 
 ## Consistency pass
 
-**These lines are out of date.** They hold for the commit named here, not for
-the merged head, so `cargo xtask reuse-report --require` refuses them. A
-reviewer has to write them again. The report at `e8812c2b` has the same 22
-definitions. Twelve have a new position: the eleven from `record_parts` to
-`Cases::edits`, and `run` in `requirement.rs`. `run` in `self_test.rs` has a new
-candidate from `main`, `retries/self_test.rs:261 - run`, with a score of 80. In
-`fixture.rs` the join moved `with_fresh_dir` to line 416, `test_dir` to 436,
-`remove_dir` to 490 and `git` to 495.
+Commit: e8812c2bc8e814239659ebb7f429feb18e5413f0
 
-Commit: 76c3318cef28bf73493eeb1b5a494b47f48c052c
+- **Writer:** `gemini:gemini-4-neon-high`. It wrote the lines anew in round 4,
+  on the report from `a01dd6f3` to the commit above, which has 22 definitions,
+  19 added and 3 changed. The lines of round 1 are replaced. No line is changed
+  by the author.
+- **Verifier:** the second family, in round 5; pending.
+- **Report:** floor 40, cap 5. Seven definitions have no candidate. The highest
+  score is 98. Candidates cut: 72 for `run` in `self_test.rs`, 63 for `run` in
+  `requirement.rs`, 35 for `heading`, 4 for `check_group`, 3 each for `reports`,
+  `scores`, `labels`, `sections` and `verdicts`, and 2 each for `commits`,
+  `ranges` and `edits`.
+- **Findings:** 2, 4 and 5 above; the code is fixed.
 
-- **Writer:** `gemini:gemini-4-neon-high`, in round 1, on the report from
-  `6f362e30` to `67bebac1`. It wrote all 22 lines.
-- **After fix round 1** the report was made again, on the commit above. It has
-  the same 22 definitions, 19 added and 3 changed. Positions are taken from it.
-- **Six lines are changed by the author** and have had no further check:
-  - `run` in `self_test.rs`: `[finding]` is now `[extends]`, with a new reason;
-  - `Cases::edits`: `[finding]` is now `[reuses]`, with a new reason;
-  - `Cases::scored`: the reason names the two records at the base;
-  - `heading`: the reason names its third caller, `Cases::edits`;
-  - `Cases::sections` and `Cases::verdicts`: only the line number of
-    `Cases::refuse` in the reason.
-- **Verifier:** MISSING. A second family checks all 22 lines.
-- **Report** at `e8812c2b`: floor 40, cap 5. Seven definitions have no
-  candidate. The highest score is 98. Candidates cut: 72 for `run` in
-  `self_test.rs`, 63 for `run` in `requirement.rs`, 35 for `heading`, 4 for
-  `check_group`, 3 each for `reports`, `scores`, `labels`, `sections` and
-  `verdicts`, and 2 each for `commits`, `ranges` and `edits`.
-- **Findings:** 2, 4 and 5 above; the code is fixed. The lines are open, as
-  said above.
-
-- [extends] crates/xtask/src/reuse_report/self_test.rs:526 - run	fn	18445..19308 | Extends reuse_report self_test::run to iterate requirement::GROUPS inside fixture::with_fresh_dir (crates/xtask/src/fixture.rs:403), as fuzz_deny/self_test.rs:116 - run and deps/self_test.rs:3417 - run do; compared also fuzz/self_test.rs:302 - run, fuzz_deny/self_test.rs:120 - run_in, length/self_test.rs:92 - run and bans/self_test.rs:309 - run (distinct checks).
-- [new] crates/xtask/src/reuse_report/self_test/requirement.rs:18 - UPSTREAM	const	733..777 | Extracts the upstream fixture source previously inlined in requirement::run; compared neighbouring constants PAIR, FIRST, SECOND and STRANGER in requirement.rs:12-17, no equivalent constant exists.
-- [new] crates/xtask/src/reuse_report/self_test/requirement.rs:41 - Group	enum	1766..2362 | Names the eight independent verdict-case groups for requirement::run; compared crates/ironafs-crypto/tests/it/wycheproof.rs:41 - Group (crypto vector struct) and requirement.rs items, no equivalent enum exists.
-- [new] crates/xtask/src/reuse_report/self_test/requirement.rs:61 - GROUPS	const	2404..2603 | Lists all eight Group variants for self_test::run and verdict_groups_hold_every_case_once; compared crates/ironafs-crypto/tests/it/wycheproof.rs:48 - GROUPS and crates/xtask/src/os/contract.rs:126 - GROUPS, which hold unrelated crypto and target-triple tables.
-- [new] crates/xtask/src/reuse_report/self_test/requirement.rs:74 - Scored	struct	2694..2784 | Holds base/code commits and early/late records shared by Cases::scores and Cases::labels; compared requirement.rs types (Cases), no equivalent struct exists.
-- [new] crates/xtask/src/reuse_report/self_test/requirement.rs:81 - heading	fn	2786..2875 | Formats the Consistency pass section header for record_parts, Cases::scored and Cases::edits; compared cell_name/tests.rs:54 - name, syntax.rs:209 - quote, support.rs:147 - read_vector_file, field/tests.rs:18 - escaped, property.rs:732 - regression_test_name and require/record.rs:19 - heading (parser, not formatter), no equivalent formatter exists.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:87 - record_parts	fn	2974..3199 | Calls heading (requirement.rs:81) with FIRST and SECOND to share the PAIR record parts across Cases::sections, Cases::verdicts and Cases::commits instead of repeating the old Cases::records setup.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:146 impl(Cases,<,'_,>) reports	fn	5109..7352 | Replaces removed Cases::doctored by calling Cases::change, self_test::report and Cases::check_reports (requirement.rs:104,121) for the 9 doctored-report cases; compared sibling group methods verdicts, sections, edits and ranges.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:203 impl(Cases,<,'_,>) scored	fn	7489..8961 | Extracts shared threshold fixture setup from Cases::scores, calling fixture::write_file (also for the two records that exist at the base), Cases::change and heading (requirement.rs:81) for Cases::scores and Cases::labels; compared unrelated constructors reply.rs:690, capability.rs:260,279 and os/self_test.rs:60.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:235 impl(Cases,<,'_,>) scores	fn	8967..11431 | Calls extracted Cases::scored (requirement.rs:203), self_test::report, Cases::tops, Cases::check_reports, Cases::change and Cases::check for the 6 threshold cases after moving the 4 non-[new] label cases to Cases::labels; compared labels, ranges, edits, verdicts and commits.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:305 impl(Cases,<,'_,>) labels	fn	11437..12245 | Split from Cases::scores, calling Cases::scored (requirement.rs:203), fixture::write_file, Cases::change and Cases::check for the 4 non-[new] threshold-label cases; compared scores, commits, ranges, edits and sections.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:377 impl(Cases,<,'_,>) refuse	fn	14029..14372 | Extracts the refusal loop from removed Cases::refusals, calling Cases::change and Cases::check for Cases::sections and Cases::verdicts; compared unrelated model/fs.rs:292, model/vl.rs:63 and cell/machine.rs:257 - refuse.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:390 impl(Cases,<,'_,>) sections	fn	14378..15873 | Split from removed Cases::refusals, calling Cases::change, record_parts (requirement.rs:87) and Cases::refuse (requirement.rs:377) for the 6 section/commit-line refusal cases; compared verdicts, reports, commits, ranges and scores.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:434 impl(Cases,<,'_,>) verdicts	fn	15879..17585 | Split from removed Cases::refusals, calling Cases::change, record_parts (requirement.rs:87), self_test::report and Cases::refuse (requirement.rs:377) for the 7 verdict-format refusal cases; compared reports, sections, scores, edits and ranges.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:484 impl(Cases,<,'_,>) commits	fn	17591..19854 | Split from removed Cases::records, calling Cases::change, record_parts (requirement.rs:87), commit_with_parents, fixture::write_file and Cases::check for the 9 commit-freshness and split-record cases; compared edits, ranges, labels, sections and scores.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:530 impl(Cases,<,'_,>) ranges	fn	19860..21593 | Extracts the 7 scope/range cases from requirement::run, calling Cases::change, Cases::check, self_test::report and Cases::check_reports; compared edits, scores, commits, reports and verdicts.
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:585 impl(Cases,<,'_,>) edits	fn	21599..22877 | Extracts the 2 edit-origin cases from requirement::run, calling Cases::change, self_test::report, Cases::check_reports, Cases::check and heading (requirement.rs:81); compared ranges, commits, scores, reports and verdicts.
-- [extends] crates/xtask/src/reuse_report/self_test/requirement.rs:625 - run	fn	22946..23960 | Extends requirement::run to accept Group and dispatch to one Cases method in an isolated fixture repository; compared deps/self_test.rs:1296, seams.rs:2118, length/self_test.rs:92, sched.rs:421 and supervisor.rs:78, which run unrelated checks or simulation loops.
-- [reuses] crates/xtask/src/reuse_report/self_test/tests.rs:56 - check_group	fn	2145..2587 | Calls fixture::test_dir, requirement::run and fixture::remove_dir matching sibling self_test/tests.rs:10 and 216; compared seams/tests.rs:572, abi/tests.rs:1397,1450 and cell/state/tests.rs:309.
-- [new] crates/xtask/src/reuse_report/self_test/tests.rs:70 verdict_groups! VERDICT_GROUPS	const	2824..2901 | Maps each Group to its expected case slice from the same macro invocation that generates the tests; compared requirement::GROUPS (requirement.rs:61), which lists only groups without case expectations.
-- [reuses] crates/xtask/src/reuse_report/self_test/tests.rs:73 verdict_groups! $test	fn	2925..3024 | Macro-generated #[test] wrapper delegating directly to check_group (self_test/tests.rs:56) for each entry in verdict_groups!.
-- [new] crates/xtask/src/reuse_report/self_test/tests.rs:150 - verdict_groups_hold_every_case_once	fn	4908..6680 | Keeps the 50 expected case names from removed reuse_report_plants_enforce_verdicts and checks VERDICT_GROUPS against requirement::GROUPS and the sorted 50-name list; compared sibling tests in self_test/tests.rs, no equivalent completeness check exists.
-
-Written by claude-code:claude-opus-5-6.
+- [reuses] crates/xtask/src/reuse_report/self_test.rs:526 - run	fn	18445..19308 | Calls fixture::with_fresh_dir (crates/xtask/src/fixture.rs:416) instead of manual fresh_dir and remove_dir, matching fuzz_deny/self_test.rs:116 - run, grants/self_test.rs:295 - run, pure/self_test.rs:775 - run and deps/self_test.rs:3417 - run, and iterates requirement::GROUPS calling requirement::run beside planted and historical. Compared report candidates fuzz_deny/self_test.rs:116 - run and :120 - run_in, fuzz/self_test.rs:302 - run, length/self_test.rs:92 - run and retries/self_test.rs:261 - run (72 lower-scoring hits cut), which drive other checks.
+- [new] crates/xtask/src/reuse_report/self_test/requirement.rs:18 - UPSTREAM	const	733..777 | Shared planted source constant extracted from requirement::run for Cases::sections and Cases::commits (no report candidates). Compared neighbouring fixture constants FIRST, SECOND, STRANGER and PAIR in requirement.rs:14-17 and BASE and NEW in reuse_report/self_test.rs:23,40; no equivalent constant exists.
+- [new] crates/xtask/src/reuse_report/self_test/requirement.rs:41 - Group	enum	1766..2362 | Eight-variant enum naming the independent verdict self-test groups dispatched by requirement::run (no report candidates). Compared crates/ironafs-crypto/tests/it/wycheproof.rs:41 - Group (a Wycheproof vector struct) and Cases in requirement.rs:95; no equivalent enum exists.
+- [new] crates/xtask/src/reuse_report/self_test/requirement.rs:61 - GROUPS	const	2404..2603 | Fixed eight-element Group list iterated by reuse_report/self_test.rs:526 - run and checked by verdict_groups_hold_every_case_once. Compared report candidates crates/ironafs-crypto/tests/it/wycheproof.rs:48 - GROUPS and crates/xtask/src/os/contract.rs:126 - GROUPS, which share only the constant name and hold Wycheproof MAC ranges and target-triple groups.
+- [new] crates/xtask/src/reuse_report/self_test/requirement.rs:74 - Scored	struct	2694..2784 | Holds the planted base and code commits and early and late verdict records returned by Cases::scored for Cases::scores and Cases::labels (no report candidates). Compared Cases in requirement.rs:95 and Entries in reuse_report/self_test.rs:106; no equivalent struct exists.
+- [new] crates/xtask/src/reuse_report/self_test/requirement.rs:81 - heading	fn	2786..2875 | Formats the Consistency pass section header and Commit line shared by record_parts, Cases::scored, Cases::commits and Cases::edits. Compared report candidates ironafs-config/src/cell_name/tests.rs:54 - name, ironafs-config/tests/it/syntax.rs:209 - quote, ironafs-crypto/tests/it/support.rs:147 - read_vector_file, ironafs-events/src/field/tests.rs:18 - escaped and ironafs-test-support/src/property.rs:732 - regression_test_name (35 cut, signature-only matches), plus require/record.rs:19 - heading (a parser) and require/record/tests.rs:10 (builds variable-level headings with trailing hashes).
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:87 - record_parts	fn	2995..3309 | Calls heading (requirement.rs:81) with FIRST and SECOND to return the heading, two verdict lines and combined full record shared by Cases::sections, Cases::verdicts and Cases::commits (no report candidates). Compared Cases::scored (requirement.rs:203), which builds a seven-verdict split fixture for SCORES.
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:146 impl(Cases,<,'_,>) reports	fn	5219..7462 | Calls Cases::change (requirement.rs:103), super::report and Cases::check_reports (requirement.rs:121) to run the nine doctored-report refusal cases previously in Cases::doctored. Compared sibling Cases methods verdicts, check_reports, sections, ranges and edits (3 lower-scoring hits cut).
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:203 impl(Cases,<,'_,>) scored	fn	7599..9071 | Calls fixture::write_file (including planting RECORD and OTHER at base so verdicts modify them), Cases::change (requirement.rs:103) and heading (requirement.rs:81) to build the shared Scored fixture for Cases::scores and Cases::labels. Compared report candidates ironafs-fuse/src/reply.rs:690 - InitReply::new, ironafs-vfs/src/capability.rs:260 - Mint::caller and :279 - Mint::handle, and os/self_test.rs:60 - replace_compiled, which only construct unrelated structs.
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:235 impl(Cases,<,'_,>) scores	fn	9077..11541 | Calls Cases::scored (requirement.rs:203), super::report, Cases::tops (requirement.rs:328), Cases::check_reports (requirement.rs:121), fixture::write_file, Cases::change (requirement.rs:103) and Cases::check (requirement.rs:108) for the six threshold score cases after moving label-acceptance cases to Cases::labels. Compared sibling Cases methods labels, ranges, edits, verdicts and commits (3 lower-scoring hits cut).
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:305 impl(Cases,<,'_,>) labels	fn	11547..12355 | Calls Cases::scored (requirement.rs:203), fixture::write_file, Cases::change (requirement.rs:103) and Cases::check (requirement.rs:108) for the four non-[new] threshold-label cases split out of Cases::scores. Compared sibling Cases methods scores, commits, ranges, edits and sections (3 lower-scoring hits cut).
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:377 impl(Cases,<,'_,>) refuse	fn	14139..14482 | Calls Cases::change (requirement.rs:103) and Cases::check (requirement.rs:108) in a loop over planted refusal records for Cases::sections and Cases::verdicts. Compared report candidates ironafs-sim/src/model/fs.rs:292 - FileServer::refuse, ironafs-sim/src/model/vl.rs:63 - VlDb::refuse and cell/machine.rs:257 - refuse, which share only the function name.
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:390 impl(Cases,<,'_,>) sections	fn	14488..15928 | Calls Cases::change (requirement.rs:103), record_parts (requirement.rs:87) and Cases::refuse (requirement.rs:377) for the six section and Commit-line refusal cases split from removed Cases::refusals. Compared sibling Cases methods verdicts, reports, commits, ranges and scores (3 lower-scoring hits cut).
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:433 impl(Cases,<,'_,>) verdicts	fn	15934..17585 | Calls Cases::change (requirement.rs:103), record_parts (requirement.rs:87), super::report and Cases::refuse (requirement.rs:377) for the seven verdict-line refusal cases split from removed Cases::refusals. Compared sibling Cases methods reports, sections, scores, edits and ranges (3 lower-scoring hits cut).
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:482 impl(Cases,<,'_,>) commits	fn	17591..19740 | Calls Cases::change (requirement.rs:103), record_parts (requirement.rs:87), heading (requirement.rs:81), commit_with_parents, fixture::write_file and Cases::check (requirement.rs:108) for the nine commit-history and split-record cases split from removed Cases::records. Compared sibling Cases methods ranges, edits, sections, labels and scores (2 lower-scoring hits cut).
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:523 impl(Cases,<,'_,>) ranges	fn	19746..21479 | Calls Cases::change (requirement.rs:103), Cases::check (requirement.rs:108), fixture::write_file, commit, super::report and Cases::check_reports (requirement.rs:121) for the seven range and scope cases moved out of requirement::run. Compared sibling Cases methods edits, scores, commits, reports and verdicts (2 lower-scoring hits cut).
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:578 impl(Cases,<,'_,>) edits	fn	21485..22763 | Calls Cases::change (requirement.rs:103), super::report, Cases::check_reports (requirement.rs:121), heading (requirement.rs:81) and Cases::check (requirement.rs:108) for the two edited-origin cases moved out of requirement::run. Compared sibling Cases methods ranges, commits, scores, verdicts and reports (2 lower-scoring hits cut).
+- [extends] crates/xtask/src/reuse_report/self_test/requirement.rs:618 - run	fn	22832..23846 | Extends requirement::run to accept Group and dispatch one group method in a fresh sha1 git fixture, reusing Fixture::add_crate, Fixture::write, fixture::git (crates/xtask/src/fixture.rs:495) and commit. Compared report candidates deps/self_test.rs:1296 - run_purpose_fixtures, seams.rs:2118 - run, length/self_test.rs:92 - run, ironafs-sim/src/sched.rs:421 - run and ironafs-sim/src/supervisor.rs:78 - run (63 lower-scoring hits cut).
+- [reuses] crates/xtask/src/reuse_report/self_test/tests.rs:56 - check_group	fn	2145..2587 | Calls fixture::test_dir (crates/xtask/src/fixture.rs:436), requirement::run (requirement.rs:618) and fixture::remove_dir (crates/xtask/src/fixture.rs:490) to run one group with no #[cfg] platform gate (requires git supporting --object-format=sha1 and cargo metadata). Compared seams/tests.rs:572 - workspace_check_reports_exact_written_implementations, reuse_report/self_test/tests.rs:10,216, abi/tests.rs:1397,1450 and cell/state/tests.rs:309 (4 lower-scoring hits cut).
+- [new] crates/xtask/src/reuse_report/self_test/tests.rs:70 verdict_groups! VERDICT_GROUPS	const	2824..2901 | Macro-generated table pairing each listed Group with its expected case slice from the same invocation that defines the eight tests (no report candidates). Compared requirement::GROUPS (requirement.rs:61, groups only without case lists) and crates/ironafs-config/src/cell_name/tests.rs:14 - ERRORS (unrelated error-variant list).
+- [reuses] crates/xtask/src/reuse_report/self_test/tests.rs:73 verdict_groups! $test	fn	2925..3024 | Macro-generated #[test] wrapper calling check_group (self_test/tests.rs:56) for each of the eight listed verdict_groups! entries, inheriting its git and cargo metadata requirements with no #[cfg] platform gate (no report candidates). Compared sibling tests report_reads_sha256_commits_and_blobs and worktree_reports_strong_matches_and_unchanged_callers in self_test/tests.rs:10,216.
+- [new] crates/xtask/src/reuse_report/self_test/tests.rs:150 - verdict_groups_hold_every_case_once	fn	4908..6680 | In-memory unit test with no #[cfg] platform gate comparing VERDICT_GROUPS against requirement::GROUPS in order and comparing the sorted flattened case list against the 50 expected case names from removed reuse_report_plants_enforce_verdicts (no report candidates). Compared crates/ironafs-events/src/limit/tests.rs:184 - every_variants_index_is_in_range_and_matches_all (which uses an exhaustive match on enum variants, unlike this check) and sibling tests in self_test/tests.rs.
