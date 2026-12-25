@@ -223,20 +223,22 @@ whose feature has moved to the guard; a function under
 
 ### 5.4 What is shipped
 
-The build of every shipped binary, for each target it ships on, compiles no
-`ironafs-disk` unit, or compiles every such unit under `release`, without
-`fault` and with debug assertions off `[OWN: of the builds with the feature, the guard
-refuses exactly those without debug assertions]`. The binary's own setting
+For every shipped binary and each target it ships on, the release build
+graph contains no `ironafs-disk` unit, or every such unit in the graph, a
+reused one included, was built under `release`, without `fault` and with
+debug assertions off in effect `[OWN: of the builds with the feature, the
+guard refuses exactly those without debug assertions]`. The binary's own setting
 does not show it: an override can turn them on for this package alone
 `[O14]`. Another shipped profile changes this specification first.
 
 Nothing here shows that condition. #238 must prove, for each shipped binary
 and target, in a way that it settles (Q2):
 
-- how the release was built: its invocation, and one of the two: that it
-  compiled no `ironafs-disk` unit, or that every such unit was under
-  `release`, with `fault` and `debug_assertions` off in effect, compiler
-  flags and environment included;
+- how the release was built: its invocation, and one of the two: that the
+  release build graph contains no `ironafs-disk` unit, or that every such
+  unit in the graph, a reused one included, was built under `release`,
+  without `fault` and with debug assertions off in effect, compiler flags
+  and environment included;
 - that this is evidence about the shipped bytes, bound to them by digest;
 - apart from that, that the entry points are absent from the binary (test
   strategy, section 8, point 2).

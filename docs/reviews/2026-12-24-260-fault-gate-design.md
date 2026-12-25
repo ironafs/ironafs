@@ -36,6 +36,7 @@ of the first text remains, and wrote the later fixes and this record.
 | 10 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 1/0/1; I1 to I3 fixed |
 | 11, after the wording of J2 and the join with `main` at `ab44cd8c` | `94e7647b026b1b732f0528e3e5abc8146a66c7d5` | The first seat, in a new session | FAIL 0/0/2 (uncalibrated on IronAFS) |
 | 11 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 1/1/1; J2 fixed |
+| 12, after fix round 10 | `80a9a8c4b06b6ead8a68e956bde0c860619a69df` | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/1/0; K1, K3 and K4 fixed, K2 and K5 in part |
 
 The pin is calibrated for the design review of a class S change
 ([workflow](../workflow.md) §2, "Model routing"), and not for the
@@ -219,6 +220,15 @@ the drafts of the pull request text and of #260.
 | K4 | Minor | First | Pre-existing | Consistency between parts | The pull request text names two open questions of three | Fixed in the text, by the controller |
 | K5 | Minor | First | Pre-existing | Other | The pull request text gives the two checks at an earlier head, without date and system | Fixed: run again at the final head, which the text names |
 
+## Round 12
+
+The second family alone, with no build run. For K5 it could not see the rerun
+of the two checks itself.
+
+| Id | Severity | Origin | Kind | Finding | Disposition |
+|---|---|---|---|---|---|
+| L1 | Major | Fix round 10 | Contract | Cargo can reuse an `ironafs-disk` unit without compiling it, so "compiles no unit" admits a reused one with debug assertions on (the rest of K2) | Fixed: 5.4 speaks of the units in the release build graph, a reused one included. The draft of #260 says the same |
+
 ## Evidence of the fix rounds
 
 EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain,
@@ -250,8 +260,9 @@ gives the commands and results.
 - **Fix round 9** (`a6ab4d094fb64d0dd9900235186f027800494285`): nothing was run. That
   the check for `include` looks for the name was checked by reading `check`
   in `seams.rs`.
-- **Fix round 10** (the commit that adds this line): nothing was run. That
+- **Fix round 10** (`80a9a8c4b06b6ead8a68e956bde0c860619a69df`): nothing was run. That
   `afs` does not depend on the package was checked in its manifest.
+- **Fix round 11** (the commit that adds this line): nothing was run.
 
 MISSING: what Cargo's messages show when a compiler flag sets the predicate
 (Q2); how `cargo metadata` names a dependency on a package named `core`
@@ -259,36 +270,37 @@ MISSING: what Cargo's messages show when a compiler flag sets the predicate
 5.2, which need code, and any run on
 Linux or Windows.
 
-## Convergence note, after round 11
+## Convergence note, after round 12
 
 - **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3, 2, 1, 0,
-  0, 0. The second family: 5, 4, 3, 3, 2, 1, 2. Open confirmed findings of
-  correctness or contract at the end of round 11: one major (K2), fixed in
-  fix round 10 and not yet verified.
-- **Introduced by the last fix:** none. K2 came with fix round 7. K3 to K5
-  are about texts outside the change.
-- **Kinds:** what is asked of #238, for a binary without the package. No
-  finding in the gate, the tests or the source rule, as in round 10.
-- **Against convergence:** the second family's count rose by one, a gap that
-  both seats had read past in four rounds.
+  0, 0; it has not read round 12's revision. The second family: 5, 4, 3, 3,
+  2, 1, 2, 1. Open confirmed findings of correctness or contract at the end
+  of round 12: one major (L1), fixed in fix round 11 and not yet verified.
+- **Introduced by the last fix:** L1, by the wording of fix round 10.
+- **Kinds:** one wording in 5.4. No finding in the gate, the tests or the
+  source rule since round 9.
 
 ## Permission for the fix rounds
 
-Fix rounds 3 to 10 are past the second ([workflow](../workflow.md) §3, step
+Fix rounds 3 to 11 are past the second ([workflow](../workflow.md) §3, step
 7). The owner, 2026-12-24, for rounds 3 to 6: "All fix rounds so far on the
 client branches are approved, plus one more each for ADR 0013, callbacks,
 outgoing Rx, operations and the fault gate." Then, the same day, for round 7
 and, as the small one, round 8: "Callbacks, FUSE codec, fault gate and
 outgoing Rx: one more round each, plus one more if small". And, the same
 day, for round 9: "Fault gate: fix round 9 approved", and for round 10:
-"Approved: fault gate round 10, ...".
+"Approved: fault gate round 10, ...". Round 11 rests on the owner's words of
+2026-12-24 on rounds past the second: "if we need more then 2, you can decide
+if you think a few more rounds might get us there or we need to do something
+else". The controller decided for it, since it is one wording.
 
 The wording of J2 rests on the owner's standing words of 2026-12-24: "if it's
 wording and other stuff like that, you have my permission to do it".
 
 ## What is still open
 
-- The verification of fix round 10 (K2) by both seats.
+- The verification of fix rounds 10 and 11 (K2, L1): by the second family for
+  L1, by the first seat for both.
 - The approval of the new text of #260 (A2).
 - Q3, before the code of #260 merges.
 - For #238: its text must take over 5.4 and Q2 (E4, F5, G3).
