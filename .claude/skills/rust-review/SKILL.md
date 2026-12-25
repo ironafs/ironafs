@@ -46,17 +46,25 @@ Cite a rule number in any `#[expect(..., reason)]`.
 11. **Comments and docs** (rule 14): no development narrative; a stated
     guarantee names what carries it; items cited by name; falsified comments
     fixed; `//!` on every module; `///` on public items and on private items
-    with a contract; `# Errors`, `# Panics`, `# Safety` and
-    `# Cancellation safety` where they apply; no bare `TODO` or `FIXME`.
+    with a contract; `# Errors`, `# Panics` and `# Safety` where they apply;
+    cancellation guarantees that are part of the contract, directly or by
+    reference, under no required heading; no bare `TODO` or `FIXME`.
 12. **Tests and layout** (rules 15, 20): unit tests in `src/foo/tests.rs`,
     no `foo/mod.rs`; integration tests in one `tests/it/` binary starting
-    with `#![cfg(test)]`; versions only in `[workspace.dependencies]`;
+    with `#![cfg(test)]`; a workspace member's versions only in
+    `[workspace.dependencies]`; the excluded `fuzz/` crate states its own,
+    with its own lock file; `ironafs-os` has none (ADR 0005, point 1.4);
     named for the behaviour; from the contract, with the right kind of red
     evidence; the most specific assertion, no `#[should_panic]`;
     deterministic; evidence lists the expected tests, the result, the exit
     status, the revision and the machine.
-13. **Lint inheritance**: every crate's `Cargo.toml` has
-    `[lints] workspace = true`.
+13. **Lint inheritance** (rules 5, 20): every workspace member's
+    `Cargo.toml` has `[lints] workspace = true`, except that of
+    `ironafs-os`, which carries the workspace's table with only
+    `unsafe_code` changed, to `deny` (ADR 0005, point 1.5).
+    `cargo xtask check-deps` checks both. The excluded `fuzz/` crate cannot
+    inherit: compare its table with the workspace's by hand, `unsafe_code`
+    still `forbid`.
 
 ## Consistency pass
 
@@ -105,19 +113,29 @@ class. Apply the embargo rule and obtain the extra check after disclosure.
   both seats' coverage against one list. Regenerate after scoped changes
   and check the final set including revised reasons before finalisation.
 
-## Async code additionally
+## Threads, deadlines and cancellation
 
-14. Any fn used in `select!` documents `# Cancellation safety`.
-15. No blocking syscalls or sustained CPU in async context.
-16. Cleanup is an explicit `async fn shutdown()`; `Drop` never needs to await.
-17. External I/O is wrapped in a timeout; prefer `JoinSet` and a cancellation
-    token over bare `spawn`.
+Rule 18 has the whole contract and its sources.
+
+14. **Threads**: operation code is blocking code against the injected seams,
+    with no async runtime. Only `ironafsd` and the thin drivers spawn
+    threads in production; the core never spawns or sleeps.
+15. **Locks**: taken in the order server, volume, object, chunk. None is held
+    across an RPC wait, a disk write or a kernel notification, and no core
+    lock at any yield point.
+16. **Deadlines and cancellation**: `Clock::wait`, `Rpc::call` and
+    `Rpc::accept` take a deadline and a cancel token. `Disk` calls take
+    neither: the request's ingress-side completion owner handles expiry
+    without waiting for the worker. Network and IPC I/O has a timeout.
+17. **Shutdown**: every loop gets a `Cancel`, and its spawner joins its
+    thread. Core code never relies on `Drop` for I/O.
 
 ## Unsafe
 
 18. `unsafe_code` is `forbid` workspace-wide. A crate that needs it (FSKit, SSPI or
     other OS bindings; never C Rx, ADR 0001) gets an ADR first, then runs
-    at `deny` with named `#[expect(unsafe_code, reason = "…")]` sites (rule 5).
+    at `deny` through its own lint table (item 13) with named
+    `#[expect(unsafe_code, reason = "…")]` sites (rule 5).
 19. Every `unsafe` block and `unsafe impl` has `// SAFETY:` naming the
     invariant it upholds.
 

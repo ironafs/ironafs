@@ -25,7 +25,7 @@ change so most of it lands in a lower class.
 | **E** (editorial) | changes nothing the project claims or does | Links resolve; re-read the diff |
 | **I** (internal) | changes internals only: refactors, tests, fixtures, harnesses | Tests and clippy green; one review by the first reviewer for the change's author (§2, "Seats by class") |
 | **P** (public) | changes what a user, admin or peer *sees*: a CLI flag or output, a config key, an error message, a documented contract | Everything for I, plus the contract written first and one review by a family that did not write the change |
-| **S** (safety) | breaks security, data, consistency or concurrency: untrusted input gets past a check, data is lost or served stale, a token leaks or reaches the wrong user, a task wedges or races | Everything for P, plus the design reviewed by another family *before* coding, the failure reproduced in a test, `/security-review`, and two non-author families when it touches tokens, the wire or cache coherency |
+| **S** (safety) | breaks security, data, consistency or concurrency: untrusted input gets past a check, data is lost or served stale, a token leaks or reaches the wrong user, a task wedges or races | Everything for P, plus the design reviewed by another family *before* coding, the failure reproduced in a test, a security review by a family that wrote neither the change nor a contract or design it implements (§2, "Security review"), and two non-author families when it touches tokens, the wire or cache coherency |
 | **R** (irreversible) | can't be undone: a wire or on-disk format we promise to keep, a release, making the repository public, a licence change | Everything for S, plus the owner's decision |
 
 ### What that means for an AFS client
@@ -43,7 +43,7 @@ change so most of it lands in a lower class.
 | Token storage, per-user token lookup, the local IPC caller check | S | A mistake leaks a token or lets one user act as another |
 | `unsafe` code, FSKit, SSPI or other OS bindings (no C Rx: ADR 0001) | S | Memory safety rests on hand-checked invariants |
 | SMB message parsing, SMB session authentication and identity mapping | S | Local processes send this data, and a mistake lets one user act as another |
-| Locking, async tasks, shutdown | S | Races and deadlocks |
+| Locking, worker threads, shutdown | S | Races and deadlocks |
 | A cache format on disk we promise to read in later versions | R | Users' caches depend on it forever |
 | First public release, going public, relicensing | R | Can't be taken back |
 
@@ -173,7 +173,7 @@ lanes (`SECURITY.md`):
 | **E** | none (the owner re-reads it) | links resolve |
 | **I** | the first reviewer | tests and clippy green |
 | **P** | the first reviewer, and the contract reviewed by a non-author family before code | the contract written first |
-| **S** | the design reviewed before code by a non-author family; the code by the first reviewer, plus a second family when it touches tokens, the wire or cache coherency; a security review | a test that reproduces the failure |
+| **S** | the design reviewed before code by a non-author family; the code by the first reviewer, plus a second family when it touches tokens, the wire or cache coherency; a security review by a family that "Security review" above allows | a test that reproduces the failure |
 | **R** | as S | the owner's decision |
 
 **Stop rule:** if too few independent families are available (quota, an

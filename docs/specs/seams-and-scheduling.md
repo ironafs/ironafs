@@ -791,8 +791,9 @@ encoding is the simulator's specification's.
        build deadlines outside `ironafs-time` carry the allowance on a
        helper each. An allowance is looked for in attributes only; a
        manifest's `[lints]` table cannot carry one, since `check-deps`
-       requires every member to inherit the workspace's lints and the
-       workspace table is the root manifest's.
+       requires every member to inherit the workspace's lints, or for
+       `ironafs-os` to restate them with only `unsafe_code` changed (ADR
+       0005, point 1.5), and the workspace table is the root manifest's.
      - **Planted self-tests,** each of which must fail the check with its
        own kind of failure, on its planted line where that failure has a
        line (no fresh sample, a sample from a parameter that is not the

@@ -4,9 +4,9 @@
 //! The dependency rules of the architecture (ADR 0004, C4), checked on the
 //! resolved graph that `cargo metadata` reports.
 //!
-//! Every member's manifest inherits the workspace lints and the workspace
-//! edition, and every target is in the edition the source checks' token
-//! reader follows.
+//! Every member's manifest inherits the workspace edition and, unless
+//! `OWN_LINTS` names it, the workspace lints, and every target is in the
+//! edition the source checks' token reader follows.
 
 mod fault;
 pub(crate) mod pure_source;

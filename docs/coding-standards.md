@@ -355,8 +355,8 @@ number and is marked retired; new rules are appended.
     - **Dependencies:** for workspace members, every version is stated once,
       in `[workspace.dependencies]`; crates write `name.workspace = true`.
       Shared package fields come from `[workspace.package]`, and lints from
-      `[workspace.lints]`. The excluded `fuzz/` crate cannot inherit these:
-      it declares its own dependencies and equivalent lints, under the same
+      `[workspace.lints]` (rule 5 has the one exception). The excluded
+      `fuzz/` crate cannot inherit these: it declares its own dependencies and equivalent lints, under the same
       rule 21, `add-dependency` checklist, `deny.toml` policy and `--locked`
       builds, with its own lock file.
     - **Inside a crate:**
