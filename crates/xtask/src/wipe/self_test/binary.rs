@@ -17,7 +17,7 @@ use crate::wipe::options::Invocation;
 const DEP: &str = "fixture-dep";
 const CLI: &str = "ironafs-cli";
 
-fn fixture(dir: &Path, config: &str, dependency: Option<&str>) -> Result<PathBuf, Error> {
+fn binary_crates(dependency: Option<&str>) -> Fixture {
     let mut fixture = Fixture::default();
     if let Some(source) = dependency {
         fixture.add_crate(DEP, &[]);
@@ -29,6 +29,11 @@ fn fixture(dir: &Path, config: &str, dependency: Option<&str>) -> Result<PathBuf
     fixture.file(CLI, "src/lib.rs", None);
     fixture.file(CLI, "src/main.rs", Some("fn main() {}\n"));
     fixture.manifest_tail(CLI, "\n[[bin]]\nname = \"afs\"\npath = \"src/main.rs\"\n");
+    fixture
+}
+
+fn fixture(dir: &Path, config: &str, dependency: Option<&str>) -> Result<PathBuf, Error> {
+    let mut fixture = binary_crates(dependency);
     fixture.root_file(
         ".cargo/config.toml",
         &format!(
@@ -146,6 +151,30 @@ pub(super) fn run(
         "target dependency profile override",
         dep.compare(binary).map_err(refusal),
         "fixture_dep is not built under the shipping profile (different codegen-units)",
+        output,
+    )
+}
+
+/// Checks the binary against the shipping library through the whole assembly gate.
+pub(super) fn shipping_profile(
+    tools: &Tools,
+    dir: &Path,
+    target: &str,
+    profile: &str,
+    harness: &Path,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    let case = "only the binary built under another profile";
+    let mut fixture = binary_crates(None);
+    fixture.add_crate(crate::os::CRATE, &[]);
+    fixture.workspace_tail(&format!(
+        "\n{profile}\n[profile.release.package.ironafs-cli]\ncodegen-units = 7\n"
+    ));
+    let workspace = fixture.load(dir, super::CHECK, case)?;
+    expect_refusal(
+        case,
+        crate::wipe::release_assembly(tools, &workspace.root, harness, dir, target),
+        "afs is not built under the shipping profile (different codegen-units)",
         output,
     )
 }

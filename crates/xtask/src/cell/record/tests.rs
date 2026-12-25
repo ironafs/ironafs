@@ -249,6 +249,20 @@ fn host_run_reads_the_output_while_it_writes_the_input() {
 
 #[cfg(unix)]
 #[test]
+fn host_run_fails_when_the_tool_exits_zero_without_reading_its_input() {
+    let step = Step {
+        stdin: Some(vec![b'x'; 4 << 20]),
+        ..Step::new("tool", ["sh", "-c", "exec <&-; exit 0"])
+    };
+    let ran = HostRun.run(&step).unwrap();
+
+    assert_eq!(ran.code, Some(0));
+    assert!(!ran.success);
+    assert!(ran.stderr.starts_with(b"write the step's input: "));
+}
+
+#[cfg(unix)]
+#[test]
 fn host_run_gives_the_tool_its_input_and_returns_what_it_printed() {
     let step = Step {
         stdin: Some(b"four".to_vec()),

@@ -44,7 +44,13 @@ fn parse_seed_rejects_malformed_text() {
 #[test]
 fn resolve_seed_prefers_environment_then_explicit_then_name() {
     assert_eq!(resolve_seed(Some("0x10"), Some(5), "name"), Ok(16));
-    assert_eq!(resolve_seed(None, Some(5), "name"), Ok(5));
+    let property = Property::new("name").seed(5);
+    assert_eq!(resolve_seed(None, property.seed, "name"), Ok(5));
+    let text = seed_text(std::env::var(super::SEED_VARIABLE)).unwrap();
+    assert_eq!(
+        property.resolved_seed(),
+        resolve_seed(text.as_deref(), Some(5), "name").unwrap()
+    );
     assert_eq!(resolve_seed(None, None, "name"), Ok(seed_from_name("name")));
 }
 
@@ -238,6 +244,23 @@ fn run_seeded_choices_replay_the_minimal_input() {
     assert_eq!(failure.choices(), [1, 100]);
     let mut replay = Source::from_choices(failure.choices().to_vec());
     assert_eq!(replay.vec_of(0..=8, Source::u8), vec![100]);
+}
+
+#[test]
+fn shrinking_skips_a_candidate_that_panics_in_the_generator() {
+    let failure = run_seeded(
+        &Property::new("nonzero"),
+        1,
+        |source| {
+            let value = source.u8();
+            assert_ne!(value, 0);
+            value
+        },
+        |value| assert!(*value < 10),
+    )
+    .unwrap_err();
+
+    assert_eq!(*failure.value(), 10);
 }
 
 #[test]

@@ -101,6 +101,19 @@ const BANNED_CALL: (&str, &str) = (
 
 const CASES: &[Case] = &[
     Case {
+        name: "a second member sets its own clippy configuration directory",
+        files: &[
+            ("crates/planted/Cargo.toml", PLANTED_MANIFEST),
+            (
+                "crates/planted/build.rs",
+                "fn main() { println!(\"cargo::rustc-env=CLIPPY_CONF_DIR={root}\"); }\n",
+            ),
+            ("crates/planted/src/lib.rs", ""),
+        ],
+        env: &[],
+        needs: |v| matches!(v, Violation::BuildOverride { name, .. } if name == "CLIPPY_CONF_DIR"),
+    },
+    Case {
         name: "a banned call behind a feature no build enables",
         files: FEATURE_GATED,
         env: &[],

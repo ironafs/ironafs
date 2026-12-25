@@ -769,7 +769,17 @@ fn a_callback_fails_until_the_reader_can_find_one() {
 
 #[test]
 fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
-    use super::{EVIDENCE, OPERAND, unchecked};
+    use super::{EVIDENCE, OPERAND, SOURCE_RULE, unchecked};
+    let mut columns = super::super::tests::clock_columns();
+    columns[1].push_str(", `source_proof(other)`, `arg(clock_gettime, 1, non_null())`");
+    let contract = Contract::read(&columns).unwrap();
+    assert_eq!(
+        unchecked(&contract, LINUX, None),
+        [
+            ("source_proof(other)".to_owned(), SOURCE_RULE),
+            ("arg(clock_gettime, 1, non_null())".to_owned(), OPERAND),
+        ]
+    );
     let gaps = unchecked(&adr_contract("linux-udp6"), LINUX, None);
     assert_eq!(gaps, [("proof(udp6_bound_and_owned)".to_owned(), EVIDENCE)]);
     let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX, None);

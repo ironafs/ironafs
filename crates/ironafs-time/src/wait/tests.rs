@@ -83,6 +83,10 @@ fn regression_between_from_and_now_fails_the_deadline() {
     let deadline = Deadline::boot_after(&now, &from, SECOND).unwrap();
     assert_eq!(deadline.latched_doubt(), 7);
     assert!(deadline.latched_doubt() < now.doubt.boot);
+
+    let now = stamp(9_500, 2_000, 7, 3);
+    let deadline = Deadline::awake_after(&now, &from, SECOND).unwrap();
+    assert_eq!(deadline.latched_doubt(), 2);
 }
 
 #[test]

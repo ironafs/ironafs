@@ -766,6 +766,8 @@ fn r13_builder_with_another_boot_id_is_removed_before_any_fetch() {
 
     let other = Failure::Machine(MachineError::OtherKernel);
     assert_eq!(smoke.result, Err(other));
+    assert!(smoke.log.contains("  output:\n  | running 0\n"));
+    assert!(smoke.log.contains(&format!("  output:\n  | {BUILDER}\n")));
     smoke.stopped_at(step);
     smoke.cleaned_up(step);
 }

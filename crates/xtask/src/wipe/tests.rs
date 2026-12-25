@@ -140,7 +140,7 @@ fn body_follows_a_symbol_the_compiler_merged_into_another() {
 fn every_planted_case_changes_the_clean_harness_or_its_profile() {
     let profile = "[profile.release]\noverflow-checks = true\n";
     let cases = super::self_test::cases(profile);
-    assert_eq!(cases.len(), 4);
+    assert_eq!(cases.len(), 5);
     for case in cases {
         assert!(
             (case.source == super::HARNESS_SOURCE) != (case.profile == profile),

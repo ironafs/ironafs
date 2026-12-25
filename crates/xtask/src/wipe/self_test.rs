@@ -63,10 +63,18 @@ pub(super) fn cases(profile: &str) -> Vec<Case> {
         Case {
             // A key the workspace's release table does not set; if it ever
             // does, the harness fails to build and this case says so.
-            name: "the harness built under another profile",
+            name: "the harness dependency built under another profile",
             source: HARNESS_SOURCE.to_owned(),
             profile: format!("{}\ncodegen-units = 7\n", profile.trim_end()),
-            says: "is not built under the shipping profile",
+            says: "ironafs_os is not built under the shipping profile",
+        },
+        Case {
+            name: "only the harness built under another profile",
+            source: HARNESS_SOURCE.to_owned(),
+            profile: format!(
+                "{profile}\n[profile.release.package.ironafs-wipe-gate]\nopt-level = 2\n"
+            ),
+            says: "ironafs_wipe_gate is not built under the shipping profile",
         },
     ]
 }
@@ -111,6 +119,14 @@ pub(super) fn run(
         &dir,
         output,
     )
+    .and_then(|()| binary::shipping_profile(
+        tools,
+        &dir.join("binary-profile"),
+        target,
+        profile,
+        &dir.join("clean/harness"),
+        output,
+    ))
     .and_then(|()| binary::run(tools, &dir.join("binary-fixtures"), target, output))
     .and_then(|()| say(
         output,

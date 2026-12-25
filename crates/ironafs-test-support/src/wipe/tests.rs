@@ -185,6 +185,15 @@ fn scope_rejects_a_reentrant_callback() {
     assert_eq!(scope.report().unwrap_err(), TraceError::Reentrant);
 }
 
+#[test]
+fn scope_rejects_a_callback_that_unwinds_before_the_read_back() {
+    let scope = Scope::checking(1, |_| panic_any(Marker)).unwrap();
+    let panic = catch_unwind(|| check(&mut [0xa5; 8]));
+
+    assert!(panic.unwrap_err().is::<Marker>());
+    assert_eq!(scope.report().unwrap_err(), TraceError::Reentrant);
+}
+
 struct Marker;
 
 struct Owner<'a>(&'a mut [u8]);

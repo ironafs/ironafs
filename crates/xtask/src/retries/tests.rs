@@ -133,7 +133,7 @@ fn command_violations_refuse_every_other_value() {
     ] {
         let quote = if written.starts_with('"') { "\"" } else { "" };
         assert_eq!(
-            command_violations("f", &format!("a\nb {quote}{OPTION}{written}")),
+            command_violations("f", &format!("a {OPTION} 0\nb {quote}{OPTION}{written}")),
             [refused("f", 2, written)],
             "{written:?}"
         );
