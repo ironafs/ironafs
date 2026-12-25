@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Sampling, SourceFile, Violation, check, fixtures, renamed_dependencies, self_test};
 use crate::metadata::Member;
+use crate::rust_source::Token;
 
 const SAMPLING: &[Sampling] = &[Sampling {
     krate: "core-crate",
@@ -90,10 +91,36 @@ fn deadline_check_refuses_a_fresh_from() {
 
 #[test]
 fn deadline_check_ignores_cfg_test_items() {
-    let source = format!(
-        "{CONTROL}\n#[cfg(test)]\nfn planted(now: &Stamp) {{ let _ = Deadline::boot_after(now, now, Duration::ZERO); }}\n"
-    );
+    let source = format!("{CONTROL}\n{}\n", fixtures::TEST_ITEM);
     assert_eq!(check(&[core_file(&source)], SAMPLING), []);
+}
+
+#[test]
+fn deadline_check_leaves_out_a_test_item_s_allowance_with_it() {
+    let source = format!("{CONTROL}\n{}", fixtures::test_allowance());
+    assert_eq!(check(&[core_file(&source)], SAMPLING), []);
+}
+
+#[test]
+fn deadline_check_reads_a_test_item_in_a_macro_s_input() {
+    // A macro can drop the gate, as `(#[cfg(test)] $item:item) => { $item }`
+    // does: only expansion decides what its input means.
+    let item = fixtures::TEST_ITEM;
+    for source in [
+        format!("{CONTROL}\nstrip!({item});\n"),
+        format!("{CONTROL}\nstrip! {{ {item} }}\n"),
+        format!("{CONTROL}\nmacro_rules! emit {{ () => {{ {item} }}; }}\n"),
+    ] {
+        assert_eq!(
+            check(&[core_file(&source)], SAMPLING),
+            [Violation::Outside {
+                file: PathBuf::from("src/time.rs"),
+                line: 11,
+                name: "boot_after",
+            }],
+            "{source}"
+        );
+    }
 }
 
 fn pure_file(krate: &str, path: &str, source: &str) -> SourceFile {
@@ -948,7 +975,19 @@ fn test_items_keep_their_recorded_result_for_each_gate_form() {
         ("#[cfg(test)] pub mod tests;\nfn keep() {}", keep.to_owned()),
         (
             "#[allow(x)] #[cfg(test)] mod tests;\nfn keep() {}",
-            format!("# [ allow ( x ) ] {keep}"),
+            keep.to_owned(),
+        ),
+        (
+            "#[allow(a)] #[cfg(test)] #[allow(b)] mod tests;\nfn keep() {}",
+            keep.to_owned(),
+        ),
+        (
+            "#![allow(x)] #[cfg(test)] mod tests;\nfn keep() {}",
+            format!("# ! [ allow ( x ) ] {keep}"),
+        ),
+        (
+            "#[cfg(test)] #![allow(x)] mod tests;\nfn keep() {}",
+            format!("# [ cfg ( test ) ] # ! [ allow ( x ) ] mod tests ; {keep}"),
         ),
         (
             "#[cfg(test)] #[allow(x)] mod tests;\nfn keep() {}",
@@ -956,8 +995,37 @@ fn test_items_keep_their_recorded_result_for_each_gate_form() {
         ),
         ("#![cfg(test)] mod tests;\nfn keep() {}", String::new()),
         ("#[cfg(test)] mod tests {}\nfn keep() {}", keep.to_owned()),
+        // A keyword before `!` names no macro, so its braces hold items.
+        (
+            "impl T for ! { #[cfg(test)] fn f() {} }\nfn keep() {}",
+            format!("impl T for ! {{ }} {keep}"),
+        ),
     ] {
         assert_eq!(kept(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn test_items_are_not_looked_for_in_attributes_or_macro_input() {
+    // A macro can drop a gate, so only expansion decides what its input
+    // means: nothing in it is left out, nor in an attribute.
+    for source in [
+        "m!(#[cfg(test)] fn f() {});\nfn keep() {}",
+        "m![#[cfg(test)] fn f() {}];\nfn keep() {}",
+        "m! { #[cfg(test)] fn f() {} }\nfn keep() {}",
+        "r#if! { #[cfg(test)] fn f() {} }\nfn keep() {}",
+        "macro_rules! m { () => { #[cfg(test)] fn f() {} }; }\nfn keep() {}",
+        "macro_rules! m (() => { #[cfg(test)] fn f() {} });\nfn keep() {}",
+        "macro_rules! m [() => { #[cfg(test)] fn f() {} }];\nfn keep() {}",
+        "#[attr(#[cfg(test)] fn f() {})]\nfn keep() {}",
+        "#![attr(#[cfg(test)] fn f() {})]\nfn keep() {}",
+    ] {
+        let tokens = crate::rust_source::tokens(source).unwrap();
+        assert_eq!(
+            super::without_test_items(tokens.clone()),
+            tokens,
+            "{source}"
+        );
     }
 }
 
@@ -1782,13 +1850,8 @@ fn split_list_reads_unreadable_lists_in_linear_work() {
             refused += 1;
         }
     }
-    let steps = crate::rust_source::steps() - before;
     assert_eq!(refused, 400);
-    assert!(
-        listed <= steps && steps <= 4 * tokens.len(),
-        "{steps} steps over {} tokens, {listed} in the lists",
-        tokens.len()
-    );
+    assert_linear_steps(before, listed, tokens.len());
 }
 
 #[test]
@@ -1912,6 +1975,27 @@ fn deadline_check_refuses_every_for_in_an_argument() {
     }
 }
 
+/// Since the step count `before`, at least `least` steps were taken (so the
+/// groups were read) and at most four for each of `total` tokens.
+#[track_caller]
+fn assert_linear_steps(before: usize, least: usize, total: usize) {
+    let steps = crate::rust_source::steps() - before;
+    assert!(
+        least <= steps && steps <= 4 * total,
+        "{steps} steps over {total} tokens, at least {least} expected"
+    );
+}
+
+/// The filter keeps every token, in linear work.
+#[track_caller]
+fn assert_kept_whole_in_linear_work(tokens: Vec<Token>, least: usize) {
+    let total = tokens.len();
+    let before = crate::rust_source::steps();
+    let kept = super::without_test_items(tokens);
+    assert_eq!(kept.len(), total);
+    assert_linear_steps(before, least, total);
+}
+
 #[test]
 fn test_items_whose_end_is_not_established_keep_the_rest_in_linear_work() {
     // Many nested test items whose braces never close: the first item
@@ -1929,14 +2013,7 @@ fn test_items_whose_end_is_not_established_keep_the_rest_in_linear_work() {
         .find(|(_, token)| crate::rust_source::punct(Some(token)) == Some('{'))
         .map(|(at, _)| at)
         .unwrap();
-    let before = crate::rust_source::steps();
-    let kept = super::without_test_items(tokens);
-    let steps = crate::rust_source::steps() - before;
-    assert_eq!(kept.len(), total);
-    assert!(
-        total - first_brace <= steps && steps <= 4 * total,
-        "{steps} steps over {total} tokens"
-    );
+    assert_kept_whole_in_linear_work(tokens, total - first_brace);
     // An item that runs to the end of the file without its terminator has
     // no established end either: it is kept.
     let unterminated = crate::rust_source::tokens("#[cfg(test)] fn f()").unwrap();
@@ -1944,4 +2021,24 @@ fn test_items_whose_end_is_not_established_keep_the_rest_in_linear_work() {
         super::without_test_items(unterminated.clone()),
         unterminated
     );
+}
+
+#[test]
+fn test_items_filter_reads_macro_input_and_attributes_once() {
+    // Nested macro calls holding a gated item, read whole once; then groups
+    // that never close (macro input, an outer or inner attribute, and an
+    // attribute after a gate), each keeping everything from it on, read
+    // once.
+    for source in [
+        "m!( ".repeat(300) + "#[cfg(test)] fn f() {}" + &" )".repeat(300),
+        "m!( ".repeat(300),
+        "#[a( ".repeat(300),
+        "#![a( ".repeat(300),
+        "#[cfg(test)] #[a( ".repeat(300),
+    ] {
+        let source = format!("fn keep() {{}}\n{source}");
+        let tokens = crate::rust_source::tokens(&source).unwrap();
+        let total = tokens.len();
+        assert_kept_whole_in_linear_work(tokens, total / 2);
+    }
 }

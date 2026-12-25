@@ -1148,6 +1148,19 @@ pub(crate) fn punct_pair(tokens: &[Token], at: usize, first: char, second: char)
     })
 }
 
+/// Whether the `!` at `bang` follows a name `name` accepts and opens the
+/// delimiter of a macro invocation.
+pub(crate) fn opens_macro(
+    tokens: &[Token],
+    bang: usize,
+    name: fn(Option<&Token>) -> Option<&str>,
+) -> bool {
+    is_punct(tokens, bang, '!')
+        && bang > 0
+        && name(tokens.get(bang - 1)).is_some()
+        && matches!(punct(tokens.get(bang + 1)), Some('(' | '[' | '{'))
+}
+
 fn is(tokens: &[Token], index: usize, kind: &TokenKind) -> bool {
     tokens.get(index).is_some_and(|token| &token.kind == kind)
 }

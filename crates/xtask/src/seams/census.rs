@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{CHECK, SEAMS, attribute_end, item_end, keyword};
+use super::{CHECK, SEAMS, attribute_end, defined_macro, item_end, keyword};
 use crate::Error;
 use crate::metadata::{self, Member, Target, Workspace};
 use crate::rust_source::{
@@ -103,14 +103,8 @@ pub(super) struct Source {
 impl Source {
     pub(super) fn read(file: &Path) -> Result<Result<Self, String>, Error> {
         Ok(rust_source::read_with_source(file)?.map(|(text, tokens)| {
-            let macro_names = tokens
-                .windows(3)
-                .filter_map(|window| {
-                    (keyword(window, 0) == Some("macro_rules") && is_punct(window, 1, '!'))
-                        .then(|| ident(window.get(2)))
-                        .flatten()
-                        .map(str::to_owned)
-                })
+            let macro_names = (0..tokens.len())
+                .filter_map(|at| defined_macro(&tokens, at).map(str::to_owned))
                 .collect();
             Self {
                 chars: text.chars().collect(),
