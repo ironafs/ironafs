@@ -28,18 +28,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         "cargo fmt --all --check",
     )?;
     crate::bans::lint_workspace()?;
-    run_command(
-        Command::new("cargo").args([
-            "nextest",
-            "run",
-            "--workspace",
-            "--retries",
-            "0",
-            "--no-tests",
-            "fail",
-        ]),
-        "cargo nextest run --workspace --retries 0 --no-tests fail",
-    )?;
+    tests(output)?;
     run_command(
         Command::new("cargo").args(["test", "--doc", "--workspace"]),
         "cargo test --doc --workspace",
@@ -70,6 +59,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         )
         .map_err(Error::io("report skipped check"))?;
     }
+    crate::inventory::run(&crate::inventory::Mode::SelfTest, output)?;
     // The replay itself needs the fuzz crate's nightly and cargo-fuzz; CI's
     // fuzz job runs it. Its judgement is proven here.
     crate::fuzz::run(true, output)?;
@@ -89,6 +79,36 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     } else {
         report_skipped("cargo-deny", output)
     }
+}
+
+/// Runs every test once: through the inventory check, which also compares
+/// them by name, on a host the inventory keeps entries for.
+fn tests(output: &mut impl Write) -> Result<(), Error> {
+    use crate::inventory::{self, Mode, Place};
+
+    let (applies, host) = inventory::applies_here()?;
+    if applies {
+        let check = Mode::Check {
+            base: None,
+            place: Place::default(),
+            reports: Vec::new(),
+        };
+        return inventory::run(&check, output);
+    }
+    run_command(
+        Command::new("cargo").args([
+            "nextest",
+            "run",
+            "--workspace",
+            "--retries",
+            "0",
+            "--no-tests",
+            "fail",
+        ]),
+        "cargo nextest run --workspace --retries 0 --no-tests fail",
+    )?;
+    writeln!(output, "skipped inventory: it keeps no entry for {host}")
+        .map_err(Error::io("report skipped check"))
 }
 
 fn workflow_lint(in_path: impl Fn(&str) -> bool, output: &mut impl Write) -> Result<(), Error> {

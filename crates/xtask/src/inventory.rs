@@ -844,6 +844,16 @@ fn check_against(
     Ok(outcome)
 }
 
+/// Whether the inventory keeps entries for this host, and the host's triple.
+///
+/// # Errors
+///
+/// Returns an error if the triple cannot be read.
+pub(super) fn applies_here() -> Result<(bool, String), Error> {
+    let host = crate::abi::host_target()?;
+    Ok((TARGETS.contains(&host.as_str()), host))
+}
+
 /// Runs `cargo xtask inventory` in `mode` on this repository.
 ///
 /// # Errors
