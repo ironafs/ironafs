@@ -3,7 +3,7 @@
 
 # The callback service: procedures and the allowlist
 
-Status: draft (2026-11-21). Raised in issue #66. This is the first
+Status: draft (2026-12-25). Raised in issue #66. This is the first
 version, written from documents only. Two revisions follow: one that
 settles the allowlist entries marked "pending" against the test cell
 (#47), and one that adds the request and reply layouts observed in the
@@ -1386,7 +1386,8 @@ Every value read from a request is untrusted (coding standards rule 2).
    counters. Every failure that could hide a break from a known server
    (M1, B3, O1, O3, and the end of a hold) advances a suspect epoch, or
    leaves it pending for the tick, before the work is dropped or
-   acknowledged.
+   acknowledged. A break that Rx drops before the service sees it is not
+   covered (5.1.1, point 2; [rx.md](rx.md), Q28).
 4. **State left behind.** A call's record is freed when its call ends;
    its key's pending advance is not, until the tick runs it (5.6, point
    7).
@@ -1410,7 +1411,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 |---|---|
 | Making stale data look fresh with a forged probe, reply or identity call | nothing the service receives raises trust (5.6, point 9, row I1, and point 11; C24, point 7) |
 | Destroying cached data or pending writes with forged breaks | a break only suspends, revokes grants and marks entries suspect; nothing is evicted, no handle or journal record is retired (5.6, point 9; C24, points 3 and 6) |
-| Hiding a genuine break by flooding | a known server's break is applied or covered by a server-wide advance before its reply (5.6, points 7 and 8); an overload moves the epoch before Rx drops (row O1); a pause moves every key of the socket before the kernel can drop (row P1; 5.6, point 4) |
+| Hiding a genuine break by flooding | a known server's break is applied or covered by a server-wide advance before its reply (5.6, points 7 and 8); an overload moves the epoch before Rx drops (row O1); a pause moves every key of the socket before the kernel can drop (row P1; 5.6, point 4). Not covered: a start that Rx drops ([rx.md](rx.md) 5.7, point 14) and an incomplete request that ends (row E1) raise no event; they wait for rx.md, Q28 |
 | Forcing repeated revalidation by a sustained flood that names one known server | not stopped; bounded: that server's epoch moves at most once per `cb.advance_interval`, and only if a call recorded the current epoch (5.6, points 6 and 7), so a validation fails its fence only when a tick falls inside its round trip; C16, point 2's retries are bounded (10.5, C8). Other servers are unaffected |
 | Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id. A forged break can cost refetches, and here a failed read of that file; it never serves stale data and never destroys anything (section 13, Q10) |
 | The same, from the attacker's own address | no epoch moves: its address matches no known server (row O2); its breaks name only files (row B2) at its own rate |
@@ -1976,3 +1977,5 @@ evidence label EXECUTED.
 
 Reviewed by DeepSeek and GLM in three rounds on 2026-11-21; the record
 is [2026-11-21-m2a-66-callbacks](../reviews/2026-11-21-m2a-66-callbacks.md).
+What waits for rx.md, Q28, has
+[its own record](../reviews/2026-12-24-55-rx-facts.md).

@@ -1591,9 +1591,7 @@ is ever shared across contexts (C18).
 
 **Working.** Revisit if: a fileserver offers rxgk-protected callbacks to
 clients (then a protected break is authoritative evidence under C24), or
-the test cell shows a callback procedure this table lacks, or Q28 of the
-[Rx specification](../specs/rx.md) is settled (point 2 does not cover a
-break that Rx drops before the service sees it).
+the test cell shows a callback procedure this table lacks.
 
 (Partly superseded by ADR 0006: its decision 2, point 3, adds what an
 ABORT or BUSY on an incoming call does. The table and points 1 to 4
