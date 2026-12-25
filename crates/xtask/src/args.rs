@@ -43,6 +43,9 @@ pub(super) enum Task {
     CheckPure {
         self_test: bool,
     },
+    CheckRetries {
+        self_test: bool,
+    },
     CheckSeams {
         self_test: bool,
     },
@@ -131,7 +134,7 @@ impl fmt::Display for UsageError {
         }?;
         write!(
             formatter,
-            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | lint-workflows <actionlint> <shellcheck> [--self-test] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-length [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | reuse-report <base>..<head> | reuse-report --worktree [<base>] | reuse-report --require <base> <head> | reuse-report --self-test | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin | cell smoke"
+            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | lint-workflows <actionlint> <shellcheck> [--self-test] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-length [--self-test] | check-pure [--self-test] | check-retries [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | reuse-report <base>..<head> | reuse-report --worktree [<base>] | reuse-report --require <base> <head> | reuse-report --self-test | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin | cell smoke"
         )
     }
 }
@@ -180,6 +183,9 @@ pub(super) fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Tas
             self_test: parse_self_test(&mut arguments)?,
         },
         Some("check-pure") => Task::CheckPure {
+            self_test: parse_self_test(&mut arguments)?,
+        },
+        Some("check-retries") => Task::CheckRetries {
             self_test: parse_self_test(&mut arguments)?,
         },
         Some("check-os") => Task::CheckOs {
