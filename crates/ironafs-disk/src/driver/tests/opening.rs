@@ -49,12 +49,11 @@ fn assert_missing(recorder: &Recorder, root: &Path, at: &Path, cause: Cause) {
 #[track_caller]
 fn assert_changed_nothing(recorder: &Recorder) {
     let calls = recorder.take();
-    let changing = |call: &&String| {
-        ["lock", "sync", "make"]
-            .iter()
-            .any(|change| call.starts_with(change))
+    let only_looks = |call: &&String| {
+        let name = call.split(' ').next().unwrap();
+        ["open-top", "open-above", "open-dir", "dir-status", "entry"].contains(&name)
     };
-    assert_eq!(calls.iter().find(changing), None);
+    assert_eq!(calls.iter().find(|call| !only_looks(call)), None);
 }
 
 /// The directories `above`, `parent` and `state` of a test, each in the one
@@ -171,7 +170,11 @@ fn a_second_driver_is_refused_until_both_halves_are_gone() {
     drop(driver);
     locked();
     drop(root);
-    let _second = scratch.driver();
+    // The other half alone keeps the lock too.
+    let second = scratch.driver();
+    locked();
+    drop(second);
+    let _third = scratch.driver();
 }
 
 #[test]
@@ -356,13 +359,15 @@ fn the_root_requires_read_write_and_search_for_its_owner() {
     let scratch = Scratch::new();
     let recorder = Recorder::default();
     let state = scratch.root();
-    for mode in [0o600, 0o500, 0o400] {
+    let no_access = |fault: &Fault| matches!(fault, Fault::OwnerAccess);
+    for mode in [0o600, 0o500] {
         chmod(&state, mode);
-        assert_refuses(&recorder, &state, &state, |fault| {
-            matches!(fault, Fault::OwnerAccess)
-        });
+        assert_refuses(&recorder, &state, &state, no_access);
     }
     chmod(&state, 0o700);
+    // Without the right to read, the tests' host could not open it.
+    recorder.mode("dir-status state", 0o300);
+    assert_refuses(&recorder, &state, &state, no_access);
     drop(Driver::open(recorder, &state).unwrap());
 }
 

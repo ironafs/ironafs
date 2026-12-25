@@ -250,6 +250,13 @@ change: if status.mode & 0o700 == 0 {
 package: ironafs-disk
 test: driver::tests::opening::the_root_requires_read_write_and_search_for_its_owner
 
+guard: the daemon must be able to read its own directory
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: if status.mode & 0o700 != 0o700 {
+change: if status.mode & 0o300 != 0o300 {
+package: ironafs-disk
+test: driver::tests::opening::the_root_requires_read_write_and_search_for_its_owner
+
 guard: a second process is refused by the lock
 file: crates/ironafs-disk/src/driver/construction.rs
 anchor: host.try_lock(&root).map_err(|error| match error {

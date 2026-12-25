@@ -132,7 +132,10 @@ pub(crate) trait Host: Send + Sync {
     fn rename(&self, dir: &Self::Dir, from: &str, to: &str) -> io::Result<()>;
     fn remove_file(&self, dir: &Self::Dir, name: &str) -> io::Result<()>;
     fn remove_dir(&self, dir: &Self::Dir, name: &str) -> io::Result<()>;
-    /// Every entry, in no order. `.` and `..` may be among them.
+    /// Every entry, in no order. `.` and `..` may be among them. Each call
+    /// starts at the first entry with a position of its own: calls on one
+    /// `dir` follow each other and run at the same time, so none may read
+    /// through the position that the handle `dir` itself has.
     fn entries(
         &self,
         dir: &Self::Dir,

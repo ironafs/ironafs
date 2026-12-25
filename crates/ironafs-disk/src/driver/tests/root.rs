@@ -4,8 +4,10 @@
 //! The calls on the entries of the root (seams and scheduling
 //! specification, 5.5, points 1 and 2, and the cases of 10.5, point 1).
 
+use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
@@ -384,11 +386,14 @@ fn make_clean_refuses_a_directory_that_is_not_the_daemons_alone() {
         let mode = fs::metadata(&clean).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700 | right);
     }
-    for mode in [0o600, 0o500, 0o400] {
+    for mode in [0o600, 0o500] {
         fs::set_permissions(&clean, Permissions::from_mode(mode)).unwrap();
         refused(&mut writer);
     }
     fs::set_permissions(&clean, Permissions::from_mode(0o700)).unwrap();
+    // Without the right to read, the tests' host could not open it.
+    recorder.mode("dir-status clean", 0o300);
+    refused(&mut writer);
     for owner in [0, StdHost.account() + 1] {
         recorder.owned("clean", owner);
         refused(&mut writer);
@@ -445,14 +450,10 @@ fn list_root_pages_one_familys_temporaries_and_nothing_else() {
         fs::write(state.join(foreign), b"").unwrap();
     }
     // Not every filesystem takes a name that is not text.
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        let mut name = TEMP.as_bytes().to_vec();
-        name[20] = 0xff;
-        let name = std::ffi::OsString::from_vec(name);
-        fs::write(state.join(name), b"").unwrap();
-    }
+    let mut not_text = TEMP.as_bytes().to_vec();
+    not_text[20] = 0xff;
+    root.recorder.list_also(OsString::from_vec(not_text));
+    assert_eq!(root.driver.list_root(first, 64), Ok(expected.to_vec()));
     for max in [1, 3, 64] {
         let (mut listed, mut page) = (Vec::new(), first);
         loop {

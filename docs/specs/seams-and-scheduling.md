@@ -335,7 +335,7 @@ if it is broken.
 - **Watch:** a flag that a wait reads, with a list of registered wakers.
   A **signal** is a watch that a producer raises; a **cancel token** is a
   watch that an owner fires.
-- **Plan:** a pure value listing `Disk` steps, or steps at the root, in
+- **Plan:** a pure value listing steps of `Disk` in the clean tree, in
   order.
 - **Incarnation:** one life of the daemon under test, from start to crash
   or stop.

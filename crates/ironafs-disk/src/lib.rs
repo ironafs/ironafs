@@ -16,6 +16,7 @@
     expect(dead_code, reason = "no production host uses the driver yet")
 )]
 mod driver;
+mod gate;
 #[cfg(unix)]
 #[cfg_attr(
     not(test),
