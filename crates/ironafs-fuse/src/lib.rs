@@ -53,7 +53,7 @@ pub mod session;
 mod wire;
 
 pub use errno::Errno;
-pub use opcode::Opcode;
+pub use opcode::{NotDecodedOpcode, Opcode};
 
 /// The most file data, or encoded directory entries, one request or reply
 /// carries: 1 MiB (vfs-contract 5.2, point 3; fuse-codec.md 5.2).

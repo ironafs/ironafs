@@ -6,7 +6,7 @@
 use ironafs_vfs::{NameError, VfsError};
 
 use super::{Errno, for_error, for_name_error, for_read_only_mount, for_rename_with_flags};
-use crate::Opcode;
+use crate::NotDecodedOpcode;
 
 /// Every contract value with the Linux name vfs-contract 5.12, point 2,
 /// gives it.
@@ -68,20 +68,19 @@ fn a_read_only_mount_refuses_each_opcode_by_its_cause() {
     // SETATTR, SYMLINK, MKNOD, MKDIR, UNLINK, RMDIR, RENAME, LINK, WRITE,
     // CREATE, RENAME2.
     let changes = [4, 6, 8, 9, 10, 11, 12, 13, 16, 35, 45];
-    let mut refused = 0;
-    for number in 0..=60 {
-        let Some(opcode) = Opcode::from_u32(number) else {
-            continue;
-        };
-        let expected = if changes.contains(&number) {
-            refused += 1;
+    let mut read_only = 0;
+    let mut not_supported = 0;
+    for &opcode in NotDecodedOpcode::ALL {
+        let expected = if changes.contains(&(opcode as u32)) {
+            read_only += 1;
             Errno::EROFS
         } else {
+            not_supported += 1;
             Errno::EOPNOTSUPP
         };
         assert_eq!(for_read_only_mount(opcode), expected, "{opcode:?}");
     }
-    assert_eq!(refused, changes.len());
+    assert_eq!((read_only, not_supported), (changes.len(), 22));
 }
 
 #[test]

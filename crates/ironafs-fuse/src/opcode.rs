@@ -3,7 +3,7 @@
 
 //! The FUSE opcodes of the kernel's interface definition, protocol 7.46
 //! (fuse-codec.md 5.1, point 4, and 5.4, point 9), and which of them take
-//! no reply (5.6, point 1).
+//! no reply (5.6, point 1) or are not decoded (5.4, point 12).
 
 #[cfg(test)]
 mod tests;
@@ -152,4 +152,92 @@ impl Opcode {
     pub const fn needs_reply(self) -> bool {
         !matches!(self, Self::Forget | Self::BatchForget | Self::Interrupt)
     }
+}
+
+/// An opcode of [`Opcode`] that the codec does not decode, with the same
+/// number (fuse-codec.md 5.4, point 12). The decoder gives each opcode
+/// either a typed request or a value of this type, and
+/// [`errno::for_read_only_mount`](crate::errno::for_read_only_mount) takes
+/// no other, so no opcode has two answers. An opcode that becomes decoded
+/// is removed here: a test compares [`NotDecodedOpcode::ALL`] with what the
+/// decoder returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u32)]
+#[expect(
+    missing_docs,
+    reason = "each variant is the kernel opcode of the same name"
+)]
+pub enum NotDecodedOpcode {
+    Setattr = Opcode::Setattr.number(),
+    Symlink = Opcode::Symlink.number(),
+    Mknod = Opcode::Mknod.number(),
+    Mkdir = Opcode::Mkdir.number(),
+    Unlink = Opcode::Unlink.number(),
+    Rmdir = Opcode::Rmdir.number(),
+    Rename = Opcode::Rename.number(),
+    Link = Opcode::Link.number(),
+    Write = Opcode::Write.number(),
+    Fsync = Opcode::Fsync.number(),
+    Setxattr = Opcode::Setxattr.number(),
+    Getxattr = Opcode::Getxattr.number(),
+    Listxattr = Opcode::Listxattr.number(),
+    Removexattr = Opcode::Removexattr.number(),
+    Fsyncdir = Opcode::Fsyncdir.number(),
+    Getlk = Opcode::Getlk.number(),
+    Setlk = Opcode::Setlk.number(),
+    Setlkw = Opcode::Setlkw.number(),
+    Create = Opcode::Create.number(),
+    Bmap = Opcode::Bmap.number(),
+    Ioctl = Opcode::Ioctl.number(),
+    Poll = Opcode::Poll.number(),
+    NotifyReply = Opcode::NotifyReply.number(),
+    Fallocate = Opcode::Fallocate.number(),
+    Readdirplus = Opcode::Readdirplus.number(),
+    Rename2 = Opcode::Rename2.number(),
+    Lseek = Opcode::Lseek.number(),
+    CopyFileRange = Opcode::CopyFileRange.number(),
+    Setupmapping = Opcode::Setupmapping.number(),
+    Removemapping = Opcode::Removemapping.number(),
+    Syncfs = Opcode::Syncfs.number(),
+    Tmpfile = Opcode::Tmpfile.number(),
+    CopyFileRange64 = Opcode::CopyFileRange64.number(),
+}
+
+impl NotDecodedOpcode {
+    /// Every value the type can hold.
+    pub const ALL: &[Self] = &[
+        Self::Setattr,
+        Self::Symlink,
+        Self::Mknod,
+        Self::Mkdir,
+        Self::Unlink,
+        Self::Rmdir,
+        Self::Rename,
+        Self::Link,
+        Self::Write,
+        Self::Fsync,
+        Self::Setxattr,
+        Self::Getxattr,
+        Self::Listxattr,
+        Self::Removexattr,
+        Self::Fsyncdir,
+        Self::Getlk,
+        Self::Setlk,
+        Self::Setlkw,
+        Self::Create,
+        Self::Bmap,
+        Self::Ioctl,
+        Self::Poll,
+        Self::NotifyReply,
+        Self::Fallocate,
+        Self::Readdirplus,
+        Self::Rename2,
+        Self::Lseek,
+        Self::CopyFileRange,
+        Self::Setupmapping,
+        Self::Removemapping,
+        Self::Syncfs,
+        Self::Tmpfile,
+        Self::CopyFileRange64,
+    ];
 }

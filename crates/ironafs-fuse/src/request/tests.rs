@@ -11,7 +11,7 @@ use super::{
 };
 use crate::init::{INIT_EXT, InitFlags, InitRequest, NO_EXPORT_SUPPORT};
 use crate::reply::{InitReply, ReplyTo};
-use crate::{Errno, Opcode, errno};
+use crate::{Errno, NotDecodedOpcode, errno};
 
 /// The reply token the decoder gives a request of [`request`]'s unique.
 fn to<S>() -> ReplyTo<S> {
@@ -384,18 +384,60 @@ fn init_at_7_23_and_7_46() {
     );
 }
 
+/// The opcodes fuse-codec.md 5.4, point 12, refuses with `EROFS` (30) and
+/// with `EOPNOTSUPP` (95), by E70's numbers.
+const NOT_DECODED: [(i32, &[u32]); 2] = [
+    (30, &[4, 6, 8, 9, 10, 11, 12, 13, 16, 35, 45]),
+    (
+        95,
+        &[
+            20, 21, 22, 23, 24, 30, 31, 32, 33, 37, 39, 40, 41, 43, 44, 46, 47, 48, 49, 50, 51, 53,
+        ],
+    ),
+];
+
 #[test]
-fn a_change_that_is_not_decoded_is_answered_erofs() {
-    // A MKDIR whose body is no MKDIR's: only its opcode is judged.
-    let bytes = request(9, &[1, 2, 3]);
-    let Request::NotDecoded { opcode, reply } = decoded(&bytes, READY) else {
-        panic!("a mkdir was decoded");
-    };
-    let mut expected = vec![16, 0, 0, 0]; // len
-    expected.extend_from_slice(&(-30i32).to_le_bytes()); // EROFS
-    expected.extend_from_slice(&7u64.to_le_bytes()); // unique
-    let reply = reply.error(errno::for_read_only_mount(opcode));
-    assert_eq!(reply.as_bytes(), expected);
+fn each_opcode_not_decoded_is_answered_by_its_cause() {
+    for (number, opcodes) in NOT_DECODED {
+        for &opcode in opcodes {
+            // The body is no opcode's: only the opcode is judged.
+            let bytes = request(opcode, &[1, 2, 3]);
+            let Request::NotDecoded {
+                opcode: found,
+                reply,
+            } = decoded(&bytes, READY)
+            else {
+                panic!("opcode {opcode} was decoded");
+            };
+            assert_eq!(found as u32, opcode);
+            let expected = le(&[
+                &16u32.to_le_bytes(),
+                &(-number).to_le_bytes(),
+                &7u64.to_le_bytes(),
+            ]);
+            let reply = reply.error(errno::for_read_only_mount(found));
+            assert_eq!(reply.as_bytes(), expected, "opcode {opcode}");
+        }
+    }
+}
+
+#[test]
+fn an_opcode_is_decoded_or_listed_as_not_decoded() {
+    // Every number that fits the protocol's table, and far past its end.
+    let mut found = Vec::new();
+    for number in 0..=u32::from(u16::MAX) {
+        if let Ok((_, Request::NotDecoded { opcode, .. })) =
+            decode(&request(number, &[1, 2, 3]), READY, 0)
+        {
+            assert_eq!(opcode as u32, number);
+            found.push(opcode);
+        }
+    }
+    assert_eq!(found, NotDecodedOpcode::ALL);
+    let mut expected = NOT_DECODED.map(|(_, opcodes)| opcodes).concat();
+    expected.sort_unstable();
+    let numbers: Vec<u32> = found.iter().map(|&opcode| opcode as u32).collect();
+    assert_eq!(numbers, expected);
 }
 
 #[test]
@@ -403,7 +445,7 @@ fn opcodes_not_decoded_and_unknown() {
     assert_eq!(
         decoded(&request(16, &[1, 2, 3]), READY),
         Request::NotDecoded {
-            opcode: Opcode::Write,
+            opcode: NotDecodedOpcode::Write,
             reply: to()
         }
     );
@@ -581,6 +623,11 @@ fn read_ranges_are_capped() {
         decoded(&request(15, &read_body(max - 1, 1, 0)), READY),
         Request::Read { .. }
     ));
+    let Request::Readdir { read, .. } = decoded(&request(28, &read_body(0, 1_048_576, 0)), READY)
+    else {
+        panic!("a readdir at the cap was not decoded");
+    };
+    assert_eq!(read.size, 1_048_576);
     // A directory offset is the layer's cookie, not a byte offset.
     assert!(matches!(
         decoded(&request(28, &read_body(u64::MAX, 4096, 0)), READY),

@@ -11,7 +11,7 @@
 
 use ironafs_vfs::{NameError, VfsError};
 
-use crate::Opcode;
+use crate::NotDecodedOpcode;
 
 #[cfg(test)]
 mod tests;
@@ -159,65 +159,46 @@ pub const fn for_rename_with_flags(error: VfsError) -> Errno {
 /// The Linux error a read-only mount answers a request the codec does not
 /// decode, by its opcode alone (fuse-codec.md 5.4, point 12): a change the
 /// contract offers is refused because the mount is read-only, and anything
-/// else, a reserved change included, is not supported. An opcode the codec
-/// decodes has its own reply, and counts as not supported here.
+/// else, a reserved change included, is not supported.
 ///
-/// The match has no wildcard arm, so a new opcode does not compile until it
-/// is placed.
+/// The match has no wildcard arm, so an opcode added to the type does not
+/// compile until it is placed. A decoded opcode cannot be asked for.
 #[must_use]
-pub const fn for_read_only_mount(opcode: Opcode) -> Errno {
+pub const fn for_read_only_mount(opcode: NotDecodedOpcode) -> Errno {
     for_error(match opcode {
-        Opcode::Setattr
-        | Opcode::Symlink
-        | Opcode::Mknod
-        | Opcode::Mkdir
-        | Opcode::Unlink
-        | Opcode::Rmdir
-        | Opcode::Rename
-        | Opcode::Rename2
-        | Opcode::Link
-        | Opcode::Write
-        | Opcode::Create => VfsError::ReadOnly,
-        Opcode::Lookup
-        | Opcode::Forget
-        | Opcode::Getattr
-        | Opcode::Readlink
-        | Opcode::Open
-        | Opcode::Read
-        | Opcode::Statfs
-        | Opcode::Release
-        | Opcode::Fsync
-        | Opcode::Setxattr
-        | Opcode::Getxattr
-        | Opcode::Listxattr
-        | Opcode::Removexattr
-        | Opcode::Flush
-        | Opcode::Init
-        | Opcode::Opendir
-        | Opcode::Readdir
-        | Opcode::Releasedir
-        | Opcode::Fsyncdir
-        | Opcode::Getlk
-        | Opcode::Setlk
-        | Opcode::Setlkw
-        | Opcode::Access
-        | Opcode::Interrupt
-        | Opcode::Bmap
-        | Opcode::Destroy
-        | Opcode::Ioctl
-        | Opcode::Poll
-        | Opcode::NotifyReply
-        | Opcode::BatchForget
-        | Opcode::Fallocate
-        | Opcode::Readdirplus
-        | Opcode::Lseek
-        | Opcode::CopyFileRange
-        | Opcode::Setupmapping
-        | Opcode::Removemapping
-        | Opcode::Syncfs
-        | Opcode::Tmpfile
-        | Opcode::Statx
-        | Opcode::CopyFileRange64 => VfsError::NotSupported,
+        NotDecodedOpcode::Setattr
+        | NotDecodedOpcode::Symlink
+        | NotDecodedOpcode::Mknod
+        | NotDecodedOpcode::Mkdir
+        | NotDecodedOpcode::Unlink
+        | NotDecodedOpcode::Rmdir
+        | NotDecodedOpcode::Rename
+        | NotDecodedOpcode::Rename2
+        | NotDecodedOpcode::Link
+        | NotDecodedOpcode::Write
+        | NotDecodedOpcode::Create => VfsError::ReadOnly,
+        NotDecodedOpcode::Fsync
+        | NotDecodedOpcode::Setxattr
+        | NotDecodedOpcode::Getxattr
+        | NotDecodedOpcode::Listxattr
+        | NotDecodedOpcode::Removexattr
+        | NotDecodedOpcode::Fsyncdir
+        | NotDecodedOpcode::Getlk
+        | NotDecodedOpcode::Setlk
+        | NotDecodedOpcode::Setlkw
+        | NotDecodedOpcode::Bmap
+        | NotDecodedOpcode::Ioctl
+        | NotDecodedOpcode::Poll
+        | NotDecodedOpcode::NotifyReply
+        | NotDecodedOpcode::Fallocate
+        | NotDecodedOpcode::Readdirplus
+        | NotDecodedOpcode::Lseek
+        | NotDecodedOpcode::CopyFileRange
+        | NotDecodedOpcode::Setupmapping
+        | NotDecodedOpcode::Removemapping
+        | NotDecodedOpcode::Syncfs
+        | NotDecodedOpcode::Tmpfile
+        | NotDecodedOpcode::CopyFileRange64 => VfsError::NotSupported,
     })
 }
 
