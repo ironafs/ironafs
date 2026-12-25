@@ -538,13 +538,14 @@ encoding is the simulator's specification's.
    pub enum DeadlineError { Clock(ClockError), FromAfterNow, Overflow }
    impl Deadline {
        /// Pure: calls no seam. `now` is the sample the caller has just
-       /// taken, and `from` the request's recorded arrival or a reply's
-       /// `first_sent` (point 2 says who may call this, and how that is
-       /// checked). `Err(FromAfterNow)` if `from` is newer than `now` on
-       /// the boot clock: a higher boot doubt count, or a later boot
-       /// instant. The instant is `from`'s boot instant plus `d`
-       /// (`Err(Overflow)` if it overflows, section 6); the latched count
-       /// is the lower of `from`'s and `now`'s boot doubt counts.
+       /// taken, and `from` the request's or housekeeping step's recorded
+       /// arrival or a reply's `first_sent` (point 2 says who may call
+       /// this, and how that is checked). `Err(FromAfterNow)` if `from`
+       /// is newer than `now` on the boot clock: a higher boot doubt
+       /// count, or a later boot instant. The instant is `from`'s boot
+       /// instant plus `d` (`Err(Overflow)` if it overflows, section 6);
+       /// the latched count is the lower of `from`'s and `now`'s boot
+       /// doubt counts.
        pub fn boot_after(now: &Stamp, from: &Stamp, d: Duration)
            -> Result<Self, DeadlineError>;
        /// The same on the awake clock, its instant and its doubt count.
@@ -719,11 +720,25 @@ encoding is the simulator's specification's.
        so no bitwise or either), no nested function and no constructor
        inside a macro call.
      - **`from` is the recorded arrival or `first_sent`.** At every call
-       of a sampling function, the `from` argument is a field access
-       ending in `.arrival` on the request record (the arrival time C39,
-       point 2's ingress records) or the `first_sent` of a `Reply` (5.4,
-       point 1), unwrapped from its `Option`. Anything else (a fresh
-       `sample()`, a `Stamp` literal, a local built from either) fails.
+       of a sampling function, `xtask`'s `is_recorded_from` checks that
+       the `from` argument is a field access ending in `.arrival` on a
+       request record (`&request.arrival`, the arrival time C39, point
+       2's ingress records) or on a housekeeping step record
+       (`&step.arrival`, the arrival time each housekeeping tick records,
+       5.7, point 3), or the `first_sent` of a `Reply` (5.4, point 1),
+       unwrapped from its `Option` (`reply.first_sent.as_ref()?` or
+       `reply.first_sent.as_ref().ok_or(...)?`). Anything else—a stored
+       stamp field such as `ka_from`, a fresh `sample()`, a `Stamp`
+       literal, or a local built from either—fails (`BadFrom`). Periodic
+       callers (such as keepalive scheduling) therefore build and retain
+       their `Deadline` values directly at the step that holds
+       `&step.arrival` or `reply.first_sent.as_ref()?`, rather than
+       storing an old stamp and rebuilding from it later; stale-stamp
+       and `FromAfterNow` checks remain in force, and after
+       `Waited::ClockFailed` nothing is sent until a fresh valid
+       `&step.arrival` starts a conservative gap (5.7, point 3;
+       [keepalive-and-server-time.md](keepalive-and-server-time.md),
+       5.6, point 5).
      - **The lists are read as the compiler splits them, or refused.** The
        `from` argument is the one at the position of the sampling
        function's `from` parameter. Both lists are split at their own
@@ -810,7 +825,10 @@ encoding is the simulator's specification's.
        allowance; the constructor carried out of the sampling function by
        a closure and by a function pointer, or inside a macro call; a
        `from` that is a fresh sample; a `from` that is a forged `Stamp`
-       literal with a high count; a `#[path]` module, also inside
+       literal with a high count; a `from` that is a stored keepalive
+       stamp field (`ka_from`), beside the control accepting
+       `&step.arrival` and `reply.first_sent.as_ref()?`; a `#[path]`
+       module, also inside
        `cfg_attr`; an `include!`, and `include` renamed by a `use`; an
        inner `#![cfg(test)]` in a module, which hides nothing after it; a
        source the token reader cannot read; an attribute (`cfg`,
@@ -830,7 +848,10 @@ encoding is the simulator's specification's.
        (a token scan), but a macro that assembles the path from
        fragments is not seen; and it checks `from` by field name, not by
        type flow, so it trusts that only the ingress writes a request's
-       `arrival`, once, and that only the call owner writes a `Reply`'s
+       `arrival`, once, that only the housekeeping loop writes a
+       housekeeping step's `arrival`, once per tick from a fresh
+       `Clock::sample()` and never copying an older stamp into it (5.7,
+       point 3), and that only the call owner writes a `Reply`'s
        `first_sent`, once, from the `pre` sample of its hand-off (5.4,
        point 4). `Reply`'s fields are public, so a wrong or forged
        `Reply` whose `first_sent` is later than the true send but not
@@ -883,9 +904,26 @@ encoding is the simulator's specification's.
    before another waiter samples still expires every deadline outstanding
    when it happened, and a regression still expires every boot deadline
    [ADR 0004 C37.5: Working]. **Episodes reach the core** through the
-   episode count of each `Stamp`: a serve that finds it moved since the
-   last serve marks callbacks suspect before the answer (C32, point 5),
-   and callback trust compares it (5.4, point 1).
+   shared episode count (`Stamp.episodes`) of each `Clock::sample()`,
+   checked under the fence table's lock before every recording, install,
+   serve and submission ([callbacks.md](callbacks.md), 5.6, points 2 to
+   5; [vfs-contract.md](vfs-contract.md), 5.9, point 2, step 3; C32,
+   point 5; C37, points 4 and 5). When `Stamp.episodes` rises above the
+   fence table's last observed count, the fence table advances the
+   resume generation before comparing or recording the tuple, so a
+   transient failed sample or monotonic regression observed only by
+   another worker is never missed. While `Clock::sample()` fails
+   (supplying no `Stamp`), recordings and checks are rejected, the fence
+   table records the open clock failure (advancing the resume generation
+   once for the outage) and tracks recovery on the next valid `Stamp`
+   (clearing the failure flag and recording the recovered
+   `Stamp.episodes`), and each server key ends its own raised callback
+   trust once per outage on its next K step; per-key locks are always
+   taken before the fence table's leaf lock, and no other key's lock is
+   acquired inside it. Callback trust also compares `Stamp.episodes`
+   (5.4, point 1;
+   [keepalive-and-server-time.md](keepalive-and-server-time.md), 5.6,
+   points 6 and 7), so a pre-fault reply can never restore trust.
 
 3. **The wait protocol.** A `Watch` holds a flag and a bounded list of
    registered `Waker`s under its own internal mutex. The `Clock`
@@ -2152,10 +2190,15 @@ encoding is the simulator's specification's.
    and each failure or regression moves the doubt counts that 5.3, point
    2, names, which the outstanding deadlines latch, so every wait affected
    learns of it within one slice. The `Clock` implementation counts each
-   episode (a detected suspend, a regression, a failed read, a wall jump)
-   in the episode count of every later `Stamp`, which the core reads at
-   its next serve and which marks callbacks suspect before the answer
-   (C32, point 5). The slice is a
+   episode (a detected suspend, a regression of either monotonic clock,
+   a failed read, a wall jump past the threshold) in the shared episode
+   count of every later `Stamp`, which the core checks before every
+   recording, install, serve and submission (advancing the resume
+   generation before comparison, rejecting recordings and checks during
+   failure while tracking recovery even when a failed sample supplies no
+   stamp, and ending raised callback trust once per outage; C32, point
+   5; C37, points 4 and 5; [callbacks.md](callbacks.md), 5.6, points 2
+   to 5 and 11). The slice is a
    polling interval, not a guarantee: host scheduling can add to it, and
    whether a condition variable's timeout counts suspend is not relied on
    [UNVERIFIED per platform].
@@ -2176,6 +2219,19 @@ encoding is the simulator's specification's.
    | store pool, executor | the worker loops | `Queue::pop`, `Rpc`, `Disk` |
    | notifiers | the notifier loop | `Queue::pop`, the binding |
    | layer readers | the layer | its device; `Queue::push` never blocks (C39, point 2) |
+
+   **Housekeeping tick arrivals.** Each housekeeping tick records its
+   arrival (`step.arrival`) from one fresh `Clock::sample()` at the
+   start of the tick, never copying an older stamp into it, so the
+   keepalive scheduler builds and retains its minimum-gap, due and call
+   deadlines through the core's sampling function from `&step.arrival`
+   or `reply.first_sent.as_ref()?` (5.3, point 2;
+   [keepalive-and-server-time.md](keepalive-and-server-time.md), 5.6,
+   point 5). When that sample fails, no deadline is built and no
+   keepalive is sent (C37, point 5). After `Waited::ClockFailed`,
+   housekeeping sends nothing until a later tick records a fresh valid
+   `&step.arrival` that starts a conservative gap (never reusing a
+   pre-fault send stamp).
 
    Under the simulator: the same, with the simulated `rx` task and model
    front-end request sources. Shutdown is a `Cancel` given to every loop;
@@ -2270,11 +2326,15 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    Nothing before submission is the fence; an earlier check is only a
    hint. `binding.submit` yields first; when the task next holds the
    baton, in that one step and with no further yield:
-   - for a binding in the daemon's process: the core compares the clocks
-     (C32, point 5), compares the ticket with the current counters and
-     the overload record (5.4, point 7) under the object lock, releases
-     it, and, if they match, records the submission start, claiming the
-     request's entry (5.7, point 4);
+   - for a binding in the daemon's process: the core runs the fence
+     check (sampling `Clock::sample()` under the fence table's leaf
+     lock, checking the shared episode count, advancing the resume
+     generation before comparison, and failing the check during clock
+     failure; [callbacks.md](callbacks.md), 5.6, point 2; C32, point 5;
+     C37, points 4 and 5), compares the ticket with the current counters
+     and the overload record (5.4, point 7) under the object lock,
+     releases it, and, if they match, records the submission start,
+     claiming the request's entry (5.7, point 4);
    - for a binding in its own process: the model front end compares the
      reply's fence epoch with the latest it has applied (C16, point 6)
      and, if they are equal, records the submission start.
@@ -2405,8 +2465,8 @@ listed with its crate.
 | C28, points 3 and 4 | 5.4, points 2 and 4 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |
 | C28, point 6; C29, point 9; N32, point 6 | 5.5, points 4, 6 and 7 | `ironafs-sim`: `disk::durable_replace_crash_at_every_cut`, `disk::one_ack_after_record_and_boundary`, `disk::restart_never_trusts_failed_sync`, `disk::marked_log_keeps_covered_suffix`, `disk::failed_sync_never_marks_covered`, `disk::no_ack_in_a_directory_not_made_this_incarnation`, `disk::root_parent_synced_at_construction` |
 | C32, points 1 and 4 | 5.4, point 1; 5.3, point 2 | `ironafs-sim`: `clock::keepalive_across_suspend_earns_no_trust`, `clock::keepalive_across_wall_jump_earns_no_trust`, `clock::trust_lapses_at_e_after_received` |
-| C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
-| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
+| C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (transient failure observed only by another worker, repeated errors during an outage, recovery with no stamp on failure, a second episode, both monotonic regressions, suspend and wall jumps around the threshold; rejecting recordings and checks during failure; ending raised trust once per outage; pre-fault reply unable to restore trust; per-key locks before the fence table lock) |
+| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, points 1 and 3 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`, `clock::episode_marks_suspect_before_reply`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a stored keepalive stamp field `ka_from` rejected while `&step.arrival` and `reply.first_sent.as_ref()?` pass; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
 | C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-os`: `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
 | C39, point 4 | 5.3, point 6; 5.6, point 9 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails` |
 | C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |
@@ -2753,19 +2813,73 @@ Mutations listed with a case are each run and must be caught.
    A keepalive reply received within E of its send but processed more than
    E after its receipt: trust is not granted; trust granted from a fresh
    receipt lapses at E after `received`, not after the grant.
-   **Regression and wall jump.** A scripted regression of the awake
-   clock, and separately of the boot clock, with tasks waiting on boot
-   and on awake deadlines: every boot-deadline wait is enabled at that
-   decision and ends `ClockFailed`, every awake-deadline wait runs on to
-   its own outcome, one episode is counted, and the next serve marks
-   callbacks suspect before its answer. A wall-time jump past the
-   threshold, forward and back, with no other fault: one episode, no
-   wait ends, the next serve marks callbacks suspect, and a keepalive
-   whose send and receipt straddle the jump, or trust granted before it
-   and used after it, gives no trust. A wall-time change under the
-   threshold counts nothing. Mutations: a regression that moves no count;
-   a regression that also fails awake deadlines; a wall jump not counted
-   as an episode; trust compared on doubt counts only.
+   **Episodes, faults, recovery, regressions and wall jumps**
+   (`clock::episode_marks_suspect_before_reply`, covering C32, point 5,
+   and C37, points 4 and 5, across recording, install, serve and
+   submission):
+   - **transient failure observed only by another worker:** another
+     worker (or wait) observes the only failed clock sample and the
+     clock recovers before any recording, install, serve or submission
+     runs; the first serve, install or submission sees the higher shared
+     episode count, advances the resume generation once before
+     comparison, marks every pre-fault entry suspect (and fences every
+     pre-fault reply) before any answer is given, and ends raised
+     callback trust once; later serves at the same episode count do not
+     advance the resume generation again;
+   - **repeated errors during an outage:** while `Clock::sample()` fails
+     repeatedly, every recording and every check (install, serve,
+     submission) is rejected, the resume generation advances once for
+     the outage, raised trust ends once per outage (`lowerings` rises by
+     1, not per error), no deadline is built, and no pre-fault reply
+     restores trust or installs;
+   - **recovery when failed samples supplied no stamp:** once a valid
+     sample returns after checks saw only failed samples, recovery is
+     tracked (`last_episodes` updated, failure flag cleared), pre-fault
+     entries stay suspect and pre-fault replies stay fenced, new
+     recordings succeed, and after `Waited::ClockFailed` housekeeping
+     sends nothing until a fresh valid `&step.arrival` starts a
+     conservative gap (`ka.min_gap`, or full failure backoff when
+     `ka_failures` ≥ 1), with no immediate `Waited::ClockFailed` spin
+     and no reuse of a pre-fault send stamp;
+   - **a second episode after recovery:** entries validated and trust
+     raised after recovery work normally; a second episode (another
+     clock failure, a regression, a suspend or a wall jump) advances the
+     resume generation again before comparison, marks those entries
+     suspect before the answer and ends the newly raised trust once;
+   - **both monotonic regressions:** a scripted regression of the awake
+     clock and, separately, of the boot clock (including one followed by
+     an advance that moves the reading back past the prior sample), with
+     tasks waiting on boot and on awake deadlines: every boot-deadline
+     wait is enabled at that decision and ends `ClockFailed`, every
+     awake-deadline wait runs on to its own outcome, one episode is
+     counted, and the next recording, install, serve or submission
+     advances the resume generation before comparison and marks
+     callbacks suspect before its answer;
+   - **suspend around the threshold:** a suspend at or below the
+     threshold (after sampling skew) counts no episode and does not
+     advance the resume generation; a suspend above the threshold counts
+     one episode, advances the resume generation once before comparison,
+     marks callbacks suspect before the answer and blocks an in-flight
+     keepalive from raising trust;
+   - **wall jumps around the threshold:** forward and backward wall-time
+     changes at or below the threshold count nothing and do not advance
+     the resume generation; forward and backward wall-time jumps past
+     the threshold each count one episode, end no wait, advance the
+     resume generation once before comparison, mark callbacks suspect
+     before the answer, and end trust / reject a keepalive whose send
+     and receipt straddle the jump;
+   - **lock order:** per-key locks are always taken before the fence
+     table's leaf lock and no other key's lock is acquired inside it.
+   Mutations: comparing raw latest clock readings instead of the shared
+   episode count; failing to reject recordings or checks during clock
+   failure; advancing `resume_generation` or ending raised trust on
+   every repeated failed sample instead of once per outage; failing to
+   track recovery when failed samples supplied no stamp; reusing a
+   pre-fault send stamp after `Waited::ClockFailed` instead of waiting
+   for a fresh valid `&step.arrival` to start a conservative gap; a
+   regression that moves no count; a regression that also fails awake
+   deadlines; a wall jump not counted as an episode; trust compared on
+   doubt counts only.
 
 9. **Callback overload.** A flood of callback calls from one known server
    and from unknown sources, past the accept queue's cap and the rate

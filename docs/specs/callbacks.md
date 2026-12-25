@@ -183,6 +183,24 @@ ADR 0004, C34, points 2 and 6 (**Working**):
 >    translated source affects only whether breaks are received, not
 >    whether a server is trusted. […]
 
+ADR 0004, C37, points 4 and 5 (**Working**):
+
+> 4. **Suspend detection.** Each awake-clock sample is bracketed by two
+>    boot-clock reads, in 64-bit nanoseconds with checked arithmetic. If
+>    the boot clock grew more than the awake clock by over a threshold (we
+>    propose one second) after allowing for sampling skew, a suspend is
+>    detected. A detected suspend, a regression of a monotonic clock, or a
+>    jump of wall time past the threshold marks callbacks suspect (C32).
+>    Wall time can only lower trust. A regression of a monotonic clock, or
+>    a failed sample, also treats every boot-clock deadline (callbacks,
+>    tokens, location lifetimes, locks) as possibly expired: a lock counts
+>    as lost until it is established again with the server, and a token is
+>    checked again before its next use.
+> 5. Startup is refused without a valid pair. If a later read fails,
+>    outstanding deadlines expire, callbacks become suspect, one event is
+>    logged per episode, and no new deadline is set until a valid sample
+>    returns.
+
 ADR 0004, C39, points 3 and 4 (**Working**), the sentences that apply:
 
 > 3. […] Every queue is bounded in bytes.
@@ -401,12 +419,17 @@ is broken.
    object's and volume's break counters, the server's suspect epoch, the
    socket's pause generation, a resume generation and the context's
    local volume epoch; beside it, the server's lowering count, which
-   decides only whether the entry may be served under trust. The serve
-   path compares the C37 clocks, then every value of the tuple, on every
-   serve, so a break during a fetch, an Rx pause, a sleep or a new volume
-   incarnation fences the entry before anything stale is served. The
-   credential and rights generations are the request's ticket's, checked
-   at submission, not the fence's.
+   decides only whether the entry may be served under trust. Before
+   recording, installing, serving or submitting a reply, the fence check
+   takes a `Clock::sample()`, checks the shared episode count kept by
+   the `Clock` implementation, advances the resume generation before
+   comparison when an episode or outage occurred, and rejects recordings
+   and checks while samples fail, so a break during a fetch, an Rx
+   pause, a sleep, a monotonic regression, a wall jump, a failed clock
+   sample (even a transient one observed only by another worker) or a
+   new volume incarnation fences the entry before anything stale is
+   served. The credential and rights generations are the request's
+   ticket's, checked at submission, not the fence's.
 5. Work the service cannot do now (Rx's overload events, breaks over a
    server's rate limit) waits for one **advance tick**: at most once per
    second, the service advances every affected suspect epoch, and only
@@ -448,7 +471,8 @@ is broken.
   it stops reading and again before it reads after a pause
   ([rx.md](rx.md), 5.12, point 5).
 - **Resume generation:** a client-wide counter the fence check raises
-  when its comparison of the C37 clocks detects a suspend or a jump (5.6,
+  when `Clock::sample()` reports a higher shared episode count than the
+  fence table last observed, or when a clock failure begins (5.6,
   point 2).
 - **Local volume epoch:** a context's epoch for a volume, kept by the
   volume incarnation specification (#78) in its evidence record; the
@@ -461,7 +485,8 @@ is broken.
   volume). The local endpoint generation is part of K itself.
 - **Fence table:** the cache's table of each context's object and
   volume break counters and local volume epoch copies, with the resume
-  generation, behind one lock (5.6, point 2).
+  generation, the last observed shared clock episode count and the open
+  clock-failure flag, behind one lock (5.6, point 2).
 - **Ticket:** what a request carries to submission: the recorded tuple,
   the credential and rights generations, and the grant (C16, point 3;
   the contract specification, #67).
@@ -877,56 +902,107 @@ point 7). The service never sends a datagram itself.
    revalidation, never a stale serve. A sequence that runs out exhausts
    the table: every check fails and no new tuple is recorded, so no call
    is sent under it (as section 6, point 3, for the suspect epoch).
-   **The fence check** is one function used both where a reply is
-   installed and where an entry is served (points 3 and 4) `[OWN]`: it
-   first compares the C37 clocks, as C32, point 5, requires, and raises
-   the resume generation if the comparison shows a suspend or a jump not
-   seen before; then it loads the pause generation from the driver, a
-   sequentially consistent load with no lock of the driver's, and reads
-   the rest of the object's current fence tuple, and compares every
-   value with the recorded one. A recording (point 3) takes the same
-   steps in the same order before it reads the tuple it records.
+   **The fence check** is one function used before recording, installing,
+   serving and submitting a reply (points 3 and 4; the contract
+   specification, #67, its 5.9, point 2, step 3; the seams specification,
+   #71, its 5.8, point 2) `[OWN, under ADR 0004 C16.1 to C16.3: Firm;
+   C32.5, C37.4, C37.5: Working]`. Rather than comparing raw latest
+   clock readings against a local baseline (which misses a transient
+   failed read observed only by another worker, or a monotonic
+   regression later masked by clock advance), it takes one fresh
+   `Clock::sample()` and inspects the shared `Stamp.episodes` count kept
+   by the `Clock` implementation (the seams specification, #71, its 5.3,
+   point 2: counting every detected suspend, regression of either
+   monotonic clock, failed clock read and wall-time jump past the
+   threshold). Beside `resume_generation`, the fence table keeps
+   `last_episodes` (the episode count of the last valid `Stamp` it
+   observed, initialised from the valid sample required at startup by
+   C37, point 5) and `clock_failed` (whether a clock failure was
+   observed and no recovering valid sample has returned yet). In one
+   step under the fence table's lock:
+   - if `Clock::sample()` fails (during clock failure, supplying no
+     `Stamp`): if `clock_failed` is false, set `clock_failed` to true
+     and advance `resume_generation` by one with checked arithmetic (an
+     overflow exhausts the table, as above) once for the outage; repeated
+     failed samples while `clock_failed` stays true do not advance
+     `resume_generation` again. Then **reject** the recording or check:
+     a recording records nothing and starts no call; an install check
+     fails and discards the reply; a serve check fails and treats the
+     entry as suspect; a submission check fails and discards the reply;
+   - if `Clock::sample()` returns a valid `Stamp`:
+     - if `clock_failed` is true (recovery after failed samples that
+       supplied no stamp): clear `clock_failed` to false and set
+       `last_episodes` to `stamp.episodes`. Because no recording
+       succeeded while `clock_failed` was true and `resume_generation`
+       already advanced when the failure opened, every pre-fault tuple
+       is already fenced against the current `resume_generation`, later
+       checks at the same `stamp.episodes` do not advance it again, and
+       any later episode with a higher `stamp.episodes` advances it
+       anew;
+     - otherwise, if `stamp.episodes > last_episodes` (an episode
+       detected by this sample or observed earlier by another worker,
+       including a transient failed read that recovered before this
+       check): advance `resume_generation` by one (checked; an overflow
+       exhausts the table) **before** comparing or reading the tuple,
+       and set `last_episodes` to `stamp.episodes`;
+     - then load the pause generation from the driver, a sequentially
+       consistent load with no lock of the driver's, and read the rest
+       of the object's current fence tuple, and compare every value with
+       the recorded one (or, for a recording, return the current tuple
+       to record). The valid `Stamp` is returned to the enclosing K step
+       so the trust end check (point 11) sees the same sample without
+       reading the clock twice.
    **The fence table's lock** `[OWN, within ADR 0004 C39.4: Working]`.
    Every recording, raise and check is made under one lock of the fence
-   table, and the clock comparison, the raise of the resume generation,
-   the load of the pause generation and the comparison are one step
-   under it, which no other caller can come between. The lock is a leaf
-   in C39, point 4's order: taken after any other lock the caller holds,
-   held for one operation, and no lock is taken while it is held. A
-   clock sample through the clock seam, whose state the `Clock`
-   implementation keeps (the seams specification, #71, its 5.3, point
-   2), is not a lock of C39, point 4's order. The
-   serve path and submission hold it for their check: the check needs
-   the table held exclusively, so no caller can check without it. A
-   break, an advance or an epoch change is recorded under it before any
-   event is queued (C16, point 1), so every later check sees it. The
-   comparison is edge-triggered: a
-   suspend or jump raises the resume generation once, and the same check
-   moves the comparison's baseline to the current clocks, so later
-   checks do not raise it again (the detection rule and its baseline are
-   C37's and the keepalive specification's, #81). Every install,
-   including a keepalive's (point 11), and every serve runs it, so a
-   call in flight across a suspend fails its fence even when no serve
+   table, and the `Clock::sample()`, the episode and failure-state
+   update, the raise of `resume_generation`, the load of the pause
+   generation and the comparison are one step under it, which no other
+   caller can come between. The lock is a leaf in C39, point 4's order:
+   per-key locks (and any volume or object locks the caller holds) are
+   always taken before the fence table's lock, it is held for one
+   operation, and **no lock—neither the same key's nor any other key's—is
+   ever taken while it is held.** A fence check never acquires another
+   server key's lock to clear other keys' `trust`; each key ends its own
+   raised trust on its own next K step (point 11). A clock sample
+   through the clock seam, whose state the `Clock` implementation keeps
+   (the seams specification, #71, its 5.3, point 2), is not a lock of
+   C39, point 4's order. The serve path and submission hold the fence
+   table's lock for their check: the check needs the table held
+   exclusively, so no caller can check without it. A break, an advance
+   or an epoch change is recorded under it before any event is queued
+   (C16, point 1), so every later check sees it. Every recording, every
+   install (including a keepalive's, point 11), every serve and every
+   submission runs it, so a call in flight across a clock failure,
+   regression, suspend or wall jump fails its fence even when no serve
    comes between.
 3. **What a call records.** Every call the client sends to a server that
    can validate an entry or grant a promise (a status or data fetch, a
-   bulk status, a keepalive) records, when it is sent, the fence tuple of
-   each object it names (a keepalive, which names none, records K's
-   three shared values), records K's `lowerings` beside it, and sets K's
+   bulk status, a keepalive) runs the fence table's episode check
+   (point 2) when it is sent: if `Clock::sample()` fails, **the
+   recording is rejected**, no fence tuple is recorded,
+   `recorded_since_advance` is not set, and no call is sent under it
+   `[ADR 0004 C37.5: Working]`. Otherwise, after any `resume_generation`
+   advance, it records the fence tuple of each object it names (a
+   keepalive, which names none, records K's three shared values),
+   records K's `lowerings` beside it, and sets K's
    `recorded_since_advance` `[ADR 0004 C16.2: Firm]`. An entry it
    installs keeps the recorded lowering count with its recorded tuple
    `[OWN]`; a lowering never fails a fence (point 5 says what it
    changes). Its reply is installed for an object only if the fence
-   check (point 2) finds that object's fence tuple unchanged, every value
-   of it, when the reply is installed (for a reply that is never cached,
-   every value but the local volume epoch, below); otherwise it fails its fence and C16, point 2, applies
-   (discarded, retried a bounded number of times, then `Stale`, and
-   never handed to the request that started it). So a break that names
-   the object, or its volume, while the fetch is in flight fails the
-   fetch, as a server-wide advance or a pause does. The entry it installs
-   keeps the recorded tuple, and installing it never clears a break: the
-   break's raised counter is already in the recorded tuple of any later
-   fetch, and an earlier one fails.
+   check (point 2) succeeds on a valid `Clock::sample()` and finds that
+   object's fence tuple unchanged, every value of it, when the reply is
+   installed (for a reply that is never cached, every value but the
+   local volume epoch, below); if `Clock::sample()` fails during clock
+   failure, or any value of the tuple changed (including
+   `resume_generation` raised by an episode or transient outage), it
+   fails its fence and C16, point 2, applies (discarded, retried a
+   bounded number of times, then `Stale`, and never handed to the
+   request that started it). So a break that names the object, or its
+   volume, while the fetch is in flight fails the fetch, as a
+   server-wide advance, a pause or a clock episode does. The entry it
+   installs keeps the recorded tuple, and installing it never clears a
+   break: the break's raised counter is already in the recorded tuple of
+   any later fetch, and an earlier one fails.
    **The local volume epoch** `[OWN, under ADR 0004 C25.3: Working]`.
    - **Write path.** The incarnation specification (#78) writes a
      context's copy into the fence table in the same step, under the
@@ -972,16 +1048,23 @@ point 7). The service never sends a datagram itself.
      changed, and a change of the local volume epoch alone does not fail
      it. No entry keeps its tuple, so no serve compares it again, and
      no later reader can reach it under any epoch.
-4. **What the serve path compares** `[ADR 0004 C32.5: Working]`
-   ([rx.md](rx.md), 5.12, point 5). On every serve of an entry from K,
-   before the answer is given, the cache runs the fence check (point 2)
-   against the entry's recorded tuple. A difference makes the entry
-   suspect: it is not delivered until it is revalidated by a call that
-   recorded the current tuple `[ADR 0004 C24.2: Firm]`. The comparison is
-   made on every serve, never only on an event, so it holds however late
-   the service handles any event.
-5. **When an entry may be served,** with its recorded tuple equal to the
-   current one:
+4. **What the serve path compares** `[ADR 0004 C32.5, C37.4, C37.5:
+   Working]` ([rx.md](rx.md), 5.12, point 5). On every serve of an entry
+   from K, before the answer is given, the cache runs the fence check
+   (point 2) against the entry's recorded tuple. If `Clock::sample()`
+   fails (during a clock failure), the check fails and the entry is
+   treated as suspect (no cached data is served, and revalidation
+   cannot record a new tuple until a valid sample returns). Otherwise,
+   any difference after the episode check and `resume_generation`
+   advance makes the entry suspect: it is not delivered until it is
+   revalidated by a call that recorded the current tuple `[ADR 0004
+   C24.2: Firm]`. The comparison is made on every serve, never only on
+   an event, so it holds however late the service handles any event and
+   even when another worker observed the only failed clock sample.
+5. **When an entry may be served,** only when the fence check of point 4
+   succeeded on a valid `Clock::sample()` with the entry's recorded
+   tuple equal to the current one (after any `resume_generation`
+   advance):
    - K trusted, `hold` = 0, `lowerings` below `u64::MAX` (section 6,
      point 4), and the entry's recorded lowering count equal to K's
      current `lowerings`: while its promise is valid, and
@@ -990,20 +1073,22 @@ point 7). The service never sends a datagram itself.
    - otherwise (bounded revalidation, C32, point 2): only if it was
      validated within the last T seconds, by a call that recorded the
      current tuple; else it is validated before delivery.
-   An entry with any other recorded tuple is suspect (point 4) in both
-   branches. An entry whose recorded tuple is current but whose recorded
-   lowering count is older than K's is not suspect: the mismatch of the
-   count alone selects the second branch, until a call sent after the
-   latest lowering revalidates it, and then the first `[OWN]`; any
-   difference in the tuple makes it suspect, whatever its lowering
-   count (point 4). That keeps a lowering inside C32, point 2's bounded
-   revalidation (ADR 0006 D1.6) without advancing any suspect epoch (ADR
-   0006 D1.5), while a later keepalive's raise cannot put an entry
-   validated before a known loss of continuity back under trust with no
-   further cap, which C32, point 3, forbids. Before either branch is
-   chosen, the serve checks whether a raised trust has reached its end
-   (point 11); that check, the fence check of point 4 and the choice of
-   branch are one serve decision, one K step (point 11).
+   During a clock failure, or for an entry with any other recorded
+   tuple, the entry is suspect (point 4) in both branches and is not
+   served from cache. An entry whose recorded tuple is current but whose
+   recorded lowering count is older than K's is not suspect: the
+   mismatch of the count alone selects the second branch, until a call
+   sent after the latest lowering revalidates it, and then the first
+   `[OWN]`; any difference in the tuple makes it suspect, whatever its
+   lowering count (point 4). That keeps a lowering inside C32, point 2's
+   bounded revalidation (ADR 0006 D1.6) without advancing any suspect
+   epoch (ADR 0006 D1.5), while a later keepalive's raise cannot put an
+   entry validated before a known loss of continuity back under trust
+   with no further cap, which C32, point 3, forbids. Before either
+   branch is chosen, the serve checks whether a raised trust has reached
+   its end (point 11, including on a clock failure or a higher shared
+   episode count); that check, the fence check of point 4 and the choice
+   of branch are one serve decision, one K step (point 11).
 6. **An advance** of K, made in the core before any event is queued
    (C16, point 1):
    - if `recorded_since_advance` is set, `suspect_epoch` takes the next
@@ -1150,31 +1235,48 @@ point 7). The service never sends a datagram itself.
       it moves trust to none, and raises `lowerings`, only;
     - a raised trust reaching its end without renewal: the boot clock
       passes its instant (C32, point 4), the network generation changes
-      (C32, point 1, "since the last network change"), or a clock
-      episode ends it (#81, its 5.6, point 7). It is applied at
-      the first check that sees it; every serve of an entry of K, every
-      keepalive send to K and every handling of a keepalive's outcome
-      checks it first `[OWN]`: a lapse may hide a dropped break, so it
-      needs entries revalidated as any other lowering does.
+      (C32, point 1, "since the last network change"), a clock episode
+      ends it (`stamp.episodes` differs from the episode count recorded
+      with `trust`; #81, its 5.6, point 7), or `Clock::sample()` fails
+      during a K step (supplying no `Stamp`; C37, point 5). It is
+      applied at the first K step on K that sees it; every serve of an
+      entry of K, every keepalive send to K and every handling of a
+      keepalive's outcome checks it first `[OWN]`: a lapse or clock
+      outage may hide a dropped break, so it needs entries revalidated
+      as any other lowering does. **Raised trust ends once per outage:**
+      if K's `trust` is raised when a K step observes a clock failure,
+      `trust` becomes none and `lowerings` rises by one; repeated failed
+      samples while `trust` is already none do not raise `lowerings`
+      again, and no keepalive can raise trust until a valid sample
+      returns. If no K step on K ran during a transient outage observed
+      only by another worker, the first K step on K after recovery sees
+      the higher `stamp.episodes` and ends K's raised trust once then.
     Trust is raised only as #81 specifies under C32, point 1, by a
-    keepalive call whose recorded tuple is still K's current fence tuple,
-    and whose recorded lowering count is still K's `lowerings`, when its
-    reply arrives (point 3) `[OWN]`: a keepalive sent before the latest
-    pause-generation raise of K's family, before K's latest advance, or
-    before K's latest lowering, raises nothing, because a break from that
-    server may have been dropped, or a loss shown, in between. A raise
-    never lowers `lowerings`, and covers only entries whose recorded
-    lowering count is the current one (point 5).
+    keepalive call whose recorded tuple is still K's current fence tuple
+    on a valid `Clock::sample()`, and whose recorded lowering count is
+    still K's `lowerings`, when its reply arrives (point 3) `[OWN]`: a
+    keepalive sent before the latest pause-generation raise of K's
+    family, before K's latest advance, before a clock failure or episode
+    (a pre-fault reply arriving during failure or after recovery), or
+    before K's latest lowering, raises nothing and can never restore
+    trust, because a break from that server may have been dropped, or a
+    loss shown, in between. A raise never lowers `lowerings`, and covers
+    only entries whose recorded lowering count is the current one
+    (point 5).
     **The K step** `[OWN]`. Every lowering, every end, every raise, a
     call's recording when it is sent (point 3: its fence tuple and K's
     `lowerings`), and a serve's decision (points 4 and 5: any end that
     is due, the fence check, and the read of `trust`, `hold` and
     `lowerings` that chooses the branch) is one step over K's record,
-    under its lock at the server level of C39, point 4's order, with no
-    RPC wait, disk write or kernel notification under it: the keepalive
-    specification's 5.6, point 10. A K step that records or checks a
-    fence tuple takes the fence table's lock inside K's, last, as
-    point 2's leaf, and holds both until the step ends. So a call
+    under K's per-key lock at the server level of C39, point 4's order,
+    with no RPC wait, disk write or kernel notification under it: the
+    keepalive specification's 5.6, point 10. A K step that records or
+    checks a fence tuple takes K's per-key lock first, takes the fence
+    table's lock inside K's, last, as point 2's leaf, acquires no other
+    key's lock inside K's lock or inside the fence table's lock, and
+    holds both until the step ends. If `Clock::sample()` fails inside
+    that fence check, the K step still ends any raised `trust` on K once
+    under K's lock and rejects the recording, check or raise. So a call
     records its tuple and K's `lowerings` together, before it is handed
     to the transport, and a lowering is wholly before or wholly after
     that recording; a serve's fence check and its choice of branch see
@@ -1419,7 +1521,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | Using the client as a reflector or amplifier | every reply goes through Rx's unverified-source budget (5.5); a refusal is 32 bytes and rate-limited per source and in total (5.7, point 1); identity calls from sources that match no known server get nothing (row I2) |
 | Forcing revalidation with forged probes | the service moves no epoch for a probe (5.6, point 8). A probe flood that fills Rx's caps is an overload like any other, and moves the affected keys at most once per `cb.advance_interval`, only if a call recorded the current epoch (rows O1 to O3; 5.6, points 6 and 7): the same bound as section 8's other floods |
 | Spending the client's time and bandwidth on probes | not capped by the service: each answer is O(1), prebuilt and allocation-free, and the identity queue is served after breaks (5.6, point 14). To a peer Rx has not verified, replies are at most twice the bytes received ([rx.md](rx.md), 5.10, point 7); a peer that answers Rx's reachability test (a real host at that address, such as a hostile server) can draw replies at its own rate, bounded only by Rx's caps and the callback thread. Neither changes trust, epochs or data |
-| Serving data cached before a sleep or a clock jump | the serve path compares the C37 clocks first and raises the resume generation, which is in every fence tuple (5.6, points 2 and 4; C32, point 5) |
+| Serving data cached before a sleep, clock fault, monotonic regression or wall jump | every recording, install, serve and submission samples `Clock::sample()`, checks the shared episode count, advances the resume generation before comparison, and rejects recordings and checks during clock failure (5.6, points 2 to 5; C32, point 5; C37, points 4 and 5) |
 | Reusing an old entry after its record retired and a new one was made | suspect epochs come from one client-wide counter that never repeats a value (5.6, point 1) |
 | Learning the client's state remotely | diagnostic procedures are refused like any unknown number (5.1.2, note 4); identity replies carry the host UUID, no address and no capability bit, and only to known servers (5.5, points 3 and 4) |
 | Steering the client by its capability reply | the reply is constant and the same to every server (5.5, point 4; N21, point 1) |
@@ -1443,7 +1545,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | C16, point 2: fence on the object's, volume's and server's break counters | 5.6, points 2 and 3 | C2, C7, C13, C23 |
 | C16, point 3: the credential and rights generations are the ticket's, checked at submission | 5.6, point 2 ("What is not in the tuple") | the contract specification's (#67) |
 | C25, point 3: fetches in flight fenced by a new local epoch | 5.6, points 2 and 3 (the local volume epoch) | C25 |
-| C39, point 4: lock order; no lock across a wait | 5.6, point 2 (the fence table's lock, a leaf; the check needs the table held exclusively, which the compiler enforces) | none yet: no test exercises the lock order (10.6) |
+| C39, point 4: lock order; no lock across a wait | 5.6, points 2 and 11 (per-key locks before the fence table's leaf lock, no other key acquired inside it; the check needs the table held exclusively, which the compiler enforces) | none yet: no test exercises the lock order (10.6) |
 | C24, points 2, 3 and 6: weak evidence only suspends | 5.6, point 9 | C2, C3, C4 |
 | C24, point 7, and C31, row 5: nothing received raises trust; a probe is never authority over any data | 5.6, point 8 and point 9 (rows I1, I2, I4) and point 11 | C11 |
 | C26, points 2 and 3: expiry from send; no persistence | 5.1.4; 5.6, point 1 | C16 |
@@ -1453,7 +1555,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | C31, point 1: counters before reply, never waiting on a layer | 5.6, point 13 | C2 |
 | C31, point 3: source matched by address | 5.4, point 3 | C3 |
 | C31, point 4, and O15, point 2: closed allowlist | 5.1.2; 5.7, point 1 | C1, C19 |
-| C32, point 5 (the clocks compared on every serve), and Rx's pause fence | 5.6, points 2 and 4 (the resume and pause generations) | C7, C22 |
+| C32, point 5 (the shared episode count checked before recording, install, serve and submission), C37, points 4 and 5 (clock episodes and failed samples), and Rx's pause fence | 5.6, points 2 to 5 and 11 (the resume and pause generations, failure rejection, recovery tracking, once-per-outage trust end) | C7, C22 |
 | C32, point 3, and ADR 0006 D2.5: trust lowered only as allowed | 5.6, point 11 | C14 |
 | C32, point 3, and ADR 0006 D1.5 and D1.6: a known loss ends serving under trust until revalidation, with no epoch advanced for an ABORT | 5.6, points 3, 5 and 11 (the lowering count) | C26 |
 | ADR 0006 D2.5: the hold and its exit | 5.6, point 12 | C13 |
@@ -1691,15 +1793,61 @@ with a callback state record on the family named.
   before the reply, so an entry cached before it is revalidated before
   its next serve under trust; the same from an unmatched source: counted
   only.
-- **C22 Suspend and clock jump** (C32, point 5). Entries validated, then
-  a simulated suspend (the boot clock moves while the awake clock does
-  not) and, separately, a wall-clock jump, with no socket pause and no
-  rebinding: the first serve after each raises the resume generation and
-  finds every entry suspect, before the answer is given; later serves do
-  not raise it again. A validation sent before the suspend whose reply
-  arrives after it, with no serve between, fails its fence at install
-  and is not handed to its request; a keepalive in flight across it
-  raises no trust.
+- **C22 Clock episodes, faults and recovery** (C32, point 5; C37,
+  points 4 and 5; 5.6, points 2 to 5 and 11). With entries validated,
+  no socket pause and no rebinding, each case traced separately:
+  - **transient failure observed only by another worker:** another
+    worker (or wait) observes the only failed clock read, then the clock
+    recovers before any serve, install, recording or submission runs;
+    the first serve (and separately an install or submission of a
+    pre-fault reply) sees the higher shared episode count, advances the
+    resume generation once before comparison, finds every pre-fault
+    entry suspect (or fails the pre-fault reply's fence) before the
+    answer is given, and ends raised trust on K once; later serves at
+    the same episode count do not advance the resume generation again;
+  - **repeated errors during an outage:** while `Clock::sample()` fails
+    repeatedly, every recording is rejected (no tuple recorded, no call
+    sent under it), every install, serve and submission check fails (no
+    stale data served or installed), `resume_generation` advances once
+    for the outage, raised trust on K ends once (`lowerings` rises by 1,
+    not per failed sample), and a pre-fault keepalive or fetch reply
+    cannot restore trust or install;
+  - **recovery when failed samples supplied no stamp:** after checks saw
+    only failed samples, the clock recovers and returns a valid `Stamp`;
+    recovery is tracked (`last_episodes` updated, failure flag cleared),
+    pre-fault entries stay suspect and pre-fault replies stay fenced and
+    cannot restore trust, new recordings succeed under the post-outage
+    resume generation, and later serves at the same episode count do not
+    advance the resume generation again;
+  - **a second episode after recovery:** entries validated after
+    recovery are served normally; a second episode (a second clock
+    failure, a regression, a suspend or a wall jump) advances the resume
+    generation again before comparison, marks those entries suspect and
+    ends any newly raised trust once;
+  - **both monotonic regressions:** separately, a regression of the boot
+    clock and a regression of the awake clock (including one followed by
+    a clock advance that moves the reading back past the prior sample):
+    each increments the shared episode count, advances the resume
+    generation once before comparison, marks entries suspect before the
+    answer, fences an in-flight fetch reply at install and prevents an
+    in-flight keepalive from raising trust;
+  - **suspend around the threshold:** a suspend at or below the
+    threshold (after sampling skew) counts no episode and does not
+    advance the resume generation; a suspend above the threshold counts
+    one episode, advances the resume generation once before comparison,
+    marks entries suspect before the answer, fails an in-flight fetch
+    reply at install even with no serve between, and prevents an
+    in-flight keepalive from raising trust;
+  - **wall jumps around the threshold:** forward and backward wall-time
+    changes at or below the threshold count no episode and leave the
+    resume generation unchanged; forward and backward wall-time jumps
+    past the threshold each count one episode, advance the resume
+    generation once before comparison, mark entries suspect before the
+    answer, fail an in-flight fetch reply at install and prevent an
+    in-flight keepalive from raising trust;
+  - **lock order:** under the simulator's lock observer, every K step
+    takes its per-key lock before the fence table's lock and acquires no
+    other key's lock inside it.
 - **C23 Retirement and recreation** (5.6, points 1 and 10). A server's
   record retires after `cb.key_idle` while the cache still holds entries
   recorded under it; a new call creates a new record and its reply
@@ -1796,6 +1944,9 @@ From the working decisions this rests on:
   revalidations."
 - ADR 0004, C34: "assumption A11 fails, or a negotiated extension (N22)
   supplies fileserver addresses other than IPv4."
+- ADR 0004, C37: "the M2 sleep, hibernation, Modern Standby and VM-pause
+  tests show a clock below does not behave as its documentation says, or
+  a supported target lacks a valid pair."
 - ADR 0004, C39: "M2 load tests show the fixed set starves a class of
   work, or lock-order checks find an RPC wait under a lock that cannot be
   restructured."

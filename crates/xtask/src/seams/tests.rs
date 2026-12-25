@@ -89,6 +89,29 @@ fn deadline_check_refuses_a_fresh_from() {
 }
 
 #[test]
+fn deadline_check_accepts_housekeeping_arrival_and_reply_first_sent_and_rejects_ka_from() {
+    for accepted in [
+        "&step.arrival",
+        "reply.first_sent.as_ref()?",
+        "reply.first_sent.as_ref().ok_or(DeadlineError::FromAfterNow)?",
+    ] {
+        let source = CONTROL.replace("&request.arrival", accepted);
+        assert_eq!(check(&[core_file(&source)], SAMPLING), [], "{accepted}");
+    }
+    for rejected in ["&record.ka_from", "record.ka_from.as_ref()?"] {
+        let source = CONTROL.replace("&request.arrival", rejected);
+        assert_eq!(
+            check(&[core_file(&source)], SAMPLING),
+            [Violation::BadFrom {
+                file: PathBuf::from("src/time.rs"),
+                line: 8,
+            }],
+            "{rejected}"
+        );
+    }
+}
+
+#[test]
 fn deadline_check_ignores_cfg_test_items() {
     let source = format!(
         "{CONTROL}\n#[cfg(test)]\nfn planted(now: &Stamp) {{ let _ = Deadline::boot_after(now, now, Duration::ZERO); }}\n"

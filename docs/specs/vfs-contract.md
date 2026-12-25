@@ -189,8 +189,9 @@ The invariants this page must keep, word for word:
   epoch), the credential and rights generations, and the grant (C16,
   point 3).
 - **Fence table:** the cache's table that holds each context's break
-  counters and local volume epoch copies and the resume generation, behind
-  one lock (the callback specification, 5.6, point 2).
+  counters and local volume epoch copies, with the resume generation,
+  the last observed shared clock episode count and the open clock-failure
+  flag, behind one lock (the callback specification, 5.6, point 2).
 - **Submission:** the step that checks a reply's ticket and claims its
   request's entry; a reply whose submission succeeded counts as delivered
   (C16, point 3).
@@ -796,16 +797,18 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
    2. take the lock set (point 1);
    3. **check:** run the fence check of the callback specification, 5.6,
       point 2, on each recorded tuple of the ticket, under the fence
-      table's lock (point 3): it compares the clocks first (C32, point 5),
-      then every value of the tuple (for a reply that is never cached,
-      every value but the local volume epoch, its point 3), looked up
-      with the request's current context and credential generation, so a
-      credential change finds no record and fails it; then compare the
-      ticket's credential and rights generations with the current ones;
-      check that the handle or caller
-      is still live, that no node of the lock set has a gate in this
-      binding for the state the reply needs (point 5), and that the
-      binding has no overflow pending;
+      table's lock (point 3): it samples `Clock::sample()` and checks
+      the shared episode count first, advancing the resume generation
+      before comparison and failing the check during a clock failure
+      (C32, point 5; C37, points 4 and 5), then compares every value of
+      the tuple (for a reply that is never cached, every value but the
+      local volume epoch, its point 3), looked up with the request's
+      current context and credential generation, so a credential change
+      finds no record and fails it; then compare the ticket's credential
+      and rights generations with the current ones; check that the
+      handle or caller is still live, that no node of the lock set has a
+      gate in this binding for the state the reply needs (point 5), and
+      that the binding has no overflow pending;
    4. **claim:** attempt the claim of 5.8, point 4, with the reply if the
       check passed, or attempt nothing if it failed;
    5. release the lock set;

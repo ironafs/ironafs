@@ -50,6 +50,10 @@ pub fn for_request(clock: &dyn Clock, request: &Request, d: Duration) -> Result<
     deadline_after(clock, ClockKind::Boot, &request.arrival, d)
 }
 
+pub fn for_housekeeping(clock: &dyn Clock, step: &Step, d: Duration) -> Result<Deadline, DeadlineError> {
+    deadline_after(clock, ClockKind::Boot, &step.arrival, d)
+}
+
 pub fn for_reply(clock: &dyn Clock, reply: &Reply, d: Duration) -> Option<Deadline> {
     deadline_after(clock, ClockKind::Boot, reply.first_sent.as_ref()?, d).ok()
 }
@@ -578,6 +582,12 @@ const CASES: &[Case] = &[
         files: || core(&with_from("&arrived")),
         kind: |found| matches!(found, Violation::BadFrom { .. }),
         at: Some("arrived"),
+    },
+    Case {
+        name: "a `from` that is a stored keepalive stamp field (`ka_from`)",
+        files: || core(&with_from("&record.ka_from")),
+        kind: |found| matches!(found, Violation::BadFrom { .. }),
+        at: Some("ka_from"),
     },
     Case {
         name: "the sampling function renamed on import",
