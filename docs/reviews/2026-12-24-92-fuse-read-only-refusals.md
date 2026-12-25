@@ -3,18 +3,18 @@
 
 # Refusals of a read-only mount, NOTIFY_REPLY and READDIR in the FUSE codec (#92)
 
-Draft: round 6 passed fix round 5 with three minors, and the writer of the consistency lines found one more. Round 7 passed fix round 6 with no finding. The second family's read of the whole change with the consistency lines is still to come.
+Draft: round 6 passed fix round 5 with three minors, and the writer of the consistency lines found one more. Round 7 passed fix round 6 with no finding. In round 8 the second family read the whole change with the consistency lines and failed both, with one major; fix round 8 answers it. MISSING: the consistency lines that fix round 8 made stale, and the verification of that round.
 
 Class S. Part of [#92](https://github.com/ironafs/ironafs/issues/92), which stays open.
 
 `claude-code:claude-opus-5-6` wrote the specification text, the code, the tests and this record.
 
-Base: `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`. The change as fix round 3 leaves it, without this record's own commit: `c189ce492c061661ea6ab5eaf1f26fcb2673a6cf`, tree `1b6f204bfa81c146ca31f13e963aaa8314c59ee6`.
+Base: `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, and since the join with `main`, `ab44cd8c56b802df59b2e5ef066583a983d2022c`. The change as fix round 3 leaves it, without this record's own commit: `c189ce492c061661ea6ab5eaf1f26fcb2673a6cf`, tree `1b6f204bfa81c146ca31f13e963aaa8314c59ee6`.
 
 ## What changes
 
 - **Refusals.** [fuse-codec.md](../specs/fuse-codec.md) 5.4, point 12, is new. `errno::for_read_only_mount` is its table: `EROFS` for ten changes the contract offers, `EINVAL` for RENAME2, `EOPNOTSUPP` for the other 21 opcodes. The specification said `EOPNOTSUPP` for all of them before. The function takes a `NotDecodedOpcode`, a type with those 32 opcodes only.
-- **NOTIFY_REPLY is not refused by the table.** Whether it takes a reply is UNVERIFIED (Q9). It has a variant of its own, `Request::NotifyReply`, because `Request::NotDecoded` now holds the narrower type. As on the base, its request comes with an error-only reply token and its id stays pending until it is answered.
+- **NOTIFY_REPLY is not refused by the table.** It has a variant of its own, `Request::NotifyReply`, because `Request::NotDecoded` now holds the narrower type. It takes no reply: it comes with no reply token, accepted or refused, and no id of it stays pending. Before the run on a mount this was open (Q9), and it had an error-only token as on the base.
 - **An exception in vfs-contract 5.6, point 8.** The contract has the values of a reserved operation checked before its refusal. On a read-only mount only, a layer may now refuse a change by its kind alone, each request by itself. A rename with flags keeps the answer of ADR 0004, N46, point 1, and C10, point 6. Whether a read-only mount may refuse it as read-only is vfs-contract section 13, Q10, which an amendment settles. Until fix round 5 the change answered it as read-only.
 - **Tests.** The wire values of a decoded READDIR and of an opcode that is not decoded are compared with the bytes of the request, in the property test, the seed replay and the fuzz target. Two seeds are new.
 - **Open questions.** Q1 names what each missing part of the codec needs, and that parts 1 to 5 block the Linux layer. Q8, Q9 and Q10 are new.
@@ -55,9 +55,7 @@ The refusals took no fact from a header but the opcodes' numbers, which the base
 
 ## What is left out
 
-READDIR's reply has no encoder: how the kernel reads one is UNVERIFIED, and Q1, part 1, names the observations it waits for. A READDIR is decoded, and its token carries only an error, as on the base.
-
-MISSING, because the specification does not state the layouts: the invalidation notifications, GETXATTR, LISTXATTR, LSEEK, FSYNC, FSYNCDIR and SYNCFS. MISSING too: every observation on a mount.
+MISSING, because the specification does not state the layouts: the invalidation notifications, GETXATTR, LISTXATTR, LSEEK, FSYNC, FSYNCDIR and SYNCFS. Observed on one kernel only: what fuse-codec.md 12.1 lists. MISSING: the other kernels (Q11), and this codec's own replies on a mount. Before the run, READDIR's encoder and every observation were missing too.
 
 `errno::for_read_only_mount` has no production caller yet: the driver that will call it is not part of this issue.
 
@@ -72,8 +70,9 @@ MISSING, because the specification does not state the layouts: the invalidation 
 | 5, whole change by a second family, with the lines of the consistency pass and the pull request text | 2026-12-24 | `codex:gpt-6.2-sol`, with the repository, read-only; it ran no build or test | `68c868a90fefe8f50e08183f85ed4587e145c8b9` | FAIL 1/3/17 |
 | 6, verification of fix round 5 | 2026-12-24 | `gemini:gemini-4-neon-high`, with the repository, read-only; it ran no build or test | `86f4735875a7ee8e01b7aecb3cf6dd5736ce517e` | PASS 0/0/3 |
 | 7, verification of fix round 6, and the whole change without the consistency lines | 2026-12-24 | `gemini:gemini-4-neon-high`, with the repository, read-only; it ran no build or test | `088c5ddb9ad5f54b1ce071b968f153459eb2226c` | PASS 0/0/0 |
+| 8, whole change by the second family, and all 80 consistency lines | 2026-12-24 | `codex:gpt-6.2-sol`, with the repository, read-only; it ran no build or test | `9233ff045664acab93277d753c5343ca3adce81e` | FAIL 0/1/6; the lines, FAIL 0/0/11 |
 
-Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Round 4 was asked to verify fix round 3; it returned no finding on it and no separate verdict for each. It could not read the run's log, which is not in this repository. Round 5 could not check the run's log, the reported executions, what the report's cap left out, or the authorship. Round 6 could not check the run's log, the state of the issue or the authorship. Open: the check that the consistency pass names under its verifier. Claude wrote the change, so no Claude seat may review it.
+Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Round 4 was asked to verify fix round 3; it returned no finding on it and no separate verdict for each. It could not read the run's log, which is not in this repository. Round 5 could not check the run's log, the reported executions, what the report's cap left out, or the authorship. Round 6 could not check the run's log, the state of the issue or the authorship. Round 8 could not check the run's log, the reported executions, the candidates that the report's cap left out, or the authorship. Open: the check that the consistency pass names under its verifier. Claude wrote the change, so no Claude seat may review it.
 
 ## Findings of round 1
 
@@ -200,6 +199,35 @@ Red runs. `decode_reports_framed_requests_faithfully` passed under each of these
 | a READDIR's size checked before its `read_flags` | none: before the fix, all 110 tests passed |
 | ACCESS returned as unknown | 3 |
 
+## Findings of round 8
+
+Each was checked at its source; none is refuted. The fixes are in `de234b0a15e1b5625b63ae62a494f2eefb253a0b` and `2cd3cc6bbedf29be97872ec288232c7cd644cbce`, tree `c041f2c491ae3173da87d1425c642dbb9d53942f`, in the pull request text and in this record. Outside the tests only one comment of the code changed. MISSING: their verification.
+
+| # | Severity, origin, kind | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | major, introduced by fix round 5, consistency between parts | fuse-codec.md 5.4, point 12, makes a RENAME2 without flags a condition of shipping the Linux layer, while its Q1 and vfs-contract Q10 said that nothing but the text's freeze waits | Fixed: both now carry the condition, and Q1 sets it apart from what waits for the first writable mount |
+| 2 | minor, introduced by the run, consistency between parts | fuse-codec.md 5.4, point 9, sent NOTIFY_REPLY to the table of refusals, and the crate's overview gave every request a reply token | Fixed: point 9 names NOTIFY_REPLY as returned and not answered, and the overview speaks of requests that take a reply |
+| 3 | minor, introduced by the run, other (tests) | No test refused a NOTIFY_REPLY after INIT | Fixed: one with a `total_extlen` of 1 at 7.39 is refused, owes no reply and leaves no id |
+| 4 | minor, introduced by fix round 1, other (tests) | No READDIR had an undefined flag beside the defined one | Fixed: `read_flags` 3 is refused |
+| 5 | minor, introduced by the run, other (tests) | The cookie test did not show that its reply held a second record | Fixed: it checks the reply's length and the second cookie |
+| 6 | minor, introduced by fix round 5, consistency between parts | The pull request text gave `EINVAL` as the answer to any rename with flags | Fixed: it is how a refusal of the flags is shown, and the answer by opcode alone is named as the present shortcut with its condition |
+| 7 | minor, introduced by the run, consistency between parts | This record's summaries described the codec before the run | Fixed: they describe it as it is |
+| 8 to 18 | minor, consistency lines | Eleven lines gave a wrong label or reason, or explained a repetition that the tests can share | The sharing is done: one header writer in the session's tests, one READDIR body writer and one check of a READDIR's length, flags and size in the integration tests, and one reader for both widths. MISSING: the lines themselves, by a non-author writer |
+
+EXECUTED on macOS, arm64, on 2026-12-24, at that tree: `cargo nextest run` for `ironafs-fuse` and `ironafs-vfs`, 174 passed; their doc-tests, passed; `cargo clippy --all-targets` for both, for macOS, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`, and for the fuzz crate, warnings denied, no warning; the fuzz crate's build; `cargo fmt --all --check`, `cargo xtask check-length`, `cargo xtask check-deps` and `reuse lint`, passed. `cargo xtask reuse-report --worktree HEAD` before the commit ranked no added item above 73. NOT EXECUTED: `cargo xtask check` as a whole, any test on Linux or Windows, the fuzz target under its engine, and anything on a mount.
+
+Red runs, each planted in the crate and run with the tests before and after the fix:
+
+| Planted fault | Before | After |
+| --- | --- | --- |
+| a refusal for extensions always carries a reply token | all 110 passed | `a_notify_reply_takes_no_reply_and_no_id` fails |
+| an undefined READDIR flag accepted beside the defined one | all 110 passed | `unknown_flag_bits_are_refused` fails |
+| a directory reply stops after one record | 4 others failed; `a_cookie_comes_back_as_a_later_offset` passed | the same 4, and `a_cookie_comes_back_as_a_later_offset` |
+| a READDIR's size checked before its `read_flags` | `decode_reports_framed_requests_faithfully` fails | the same |
+| the size cap one byte higher | 3 fail, `decode_reports_framed_requests_faithfully` among them | the same 3 |
+
+The last two show that the shared check still catches what its two copies caught.
+
 ## Convergence
 
 | Round | Seat | Blocker/major/minor |
@@ -208,10 +236,13 @@ Red runs. `decode_reports_framed_requests_faithfully` passed under each of these
 | 5 | `codex:gpt-6.2-sol`, its first read | 1/3/17 |
 | 6 | `gemini:gemini-4-neon-high`, on fix round 5 | 0/0/3 |
 | 7 | the same seat, on fix round 6 | 0/0/0 |
+| 8 | `codex:gpt-6.2-sol`, the whole change | 0/1/6, and 0/0/11 on the consistency lines |
 
-The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. Round 6 found no blocker and no major, and three minors, one of them wholly from fix round 5 and one in part; the consistency lines brought a fourth. All four concern a test's independence or the reach of a sentence. Round 7 found nothing, and no finding is open. The second family has not read since round 5.
+The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. Round 6 found no blocker and no major, and three minors, one of them wholly from fix round 5 and one in part; the consistency lines brought a fourth. All four concern a test's independence or the reach of a sentence. Round 7 found nothing. Round 8, the second family's second read, found no blocker, where its first had one, and one major, where it had three. It found no defect in the decoder or the encoder: what it named is one condition stated in one place of three, tests that could not fail for a named fault, sentences, and the consistency lines.
 
 Fix rounds 5 and 6 are past the second. The owner allowed them on 2026-12-24: "Callbacks, FUSE codec, fault gate and outgoing Rx: one more round each, plus one more if small." Fix round 6 is that small one.
+
+Fix round 8 rests on what the owner wrote on 2026-12-24 about rounds past the second: "if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else". The controller decided on this round because no defect was found in the decoder, and what is left is one gate sentence, tests and record lines.
 
 ## Evidence
 
@@ -254,6 +285,7 @@ Red runs, each with one planted fault, on macOS. Those of round 2 ran on its cod
 - `request::decode_body` keeps one arm for each opcode: at most 60, against the body decoders it calls. Its caller, `request::decode`, is unchanged.
 - `readdir_body` in `tests/it/decode.rs`: 60 against `read_body` in `src/request/tests.rs`, a unit-test helper with fixed fields that an integration test cannot call. The new one draws every field.
 - `wire_u32` and `wire_u64`: 67 against each other. Compared with the crate's own `Reader`, which is private and is the code under test.
+- Fix round 8 replaced the last two of these by shared helpers. `readdir_body` now writes the fields it is given, for the decode property and the directory property. `wire_u32` and `wire_u64` convert what one reader, `wire`, selects. `readdir_refusal` serves `Framed::expected` and `assert_readdir`. `frame_from` serves `frame`, whose callers keep their node 1 and process 0, and `recorded_readdir`. `frame_from` still repeats the layout of `frame` in `tests/it/decode.rs` (73): a unit test and an integration test cannot call each other's helpers.
 
 No existing function has a changed production caller.
 
@@ -263,7 +295,8 @@ Commit: 74bcd97c34c0c59d61a348ad64783be8195ca4e4
 
 - **Writer:** `gemini:gemini-4-neon-high`, with the repository, in three sessions, on all 80 definitions at `86f4735875a7ee8e01b7aecb3cf6dd5736ce517e`: PASS each. One minor finding, the comment at the head of `reply/tests.rs`; fixed (round 6, finding 4). For fix round 6, positions only were moved. The commit above is the join with `main`, which moved none.
 - Fix round 6 changed `Framed::expected` and `Framed::expected_readdir`. The same family wrote their two lines again in a new session, at `088c5ddb9ad5f54b1ce071b968f153459eb2226c`: PASS. It looked at the lines of `Expected` and `assert_expected` too, and kept them.
-- **Verifier:** MISSING. `codex` is to check all 80 lines, with the whole change.
+- **Verifier:** `codex:gpt-6.2-sol` checked all 80 lines at `9233ff045664acab93277d753c5343ca3adce81e`: FAIL 0/0/11 (round 8). MISSING: its check of the rewritten lines.
+- MISSING: the lines for fix round 8. The 80 below are those of the commit above. Fix round 8 took one definition away, added or first changed six and changed ten more, so the report now has 85.
 - Floor 40, cap 5; the highest score is 105. No definition with a top score of 100 or more is `[new]`.
 
 - [reuses] crates/ironafs-fuse/src/errno.rs:171 - for_read_only_mount	fn	5986..7366 | Calls `for_error` (for 10 `ReadOnly` and 21 `NotSupported` variants) and `for_rename_with_flags` (for `Rename2`) in `crates/ironafs-fuse/src/errno.rs`, matching sibling `for_rename_with_flags`. Takes `NotDecodedOpcode` with no wildcard arm and has no candidates above floor 40.
