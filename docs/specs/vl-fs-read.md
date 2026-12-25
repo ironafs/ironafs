@@ -341,9 +341,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
 5. **Services.** The file service is Rx service 1 at UDP port 7000; the
    VL service is Rx service 52 at UDP port 7003 `[V1 rxservice.txt:
    UNVERIFIED]` `[DES-011]`. Calls to both were served at those ports
-   under those service ids `[B4, B5: OBSERVED (12.1, L1)]`; a stock
-   client's calls carried the same two ids ([rx.md](rx.md), 12.1,
-   SA18). The service id cannot change on a connection
+   under those service ids `[B4, B5: OBSERVED (12.1, L1)]`
+   ([rx.md](rx.md), 12.1, SA18). The service id cannot change on a connection
    after its first call `[X1 "Rx Connections": UNVERIFIED]`; IronAFS opens
    one connection per service ([rx.md](rx.md), 5.6).
 
