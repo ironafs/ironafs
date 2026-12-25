@@ -363,7 +363,7 @@ No existing function has a changed production caller.
 
 ## Consistency pass
 
-Commit: 1d66e2c40e8fac397857363b90bb866988a4a6ef
+Commit: 3dd8af702533ed727bd754e2fe3830324c582ea2
 
 - **Writer:** `gemini:gemini-4-neon-high`, with the repository, in three sessions, on all 80 definitions at `86f4735875a7ee8e01b7aecb3cf6dd5736ce517e`: PASS each. One minor finding, the comment at the head of `reply/tests.rs`; fixed (round 6, finding 4). For fix round 6, positions only were moved. The join with `main`, `74bcd97c34c0c59d61a348ad64783be8195ca4e4`, moved none.
 - Fix round 6 changed `Framed::expected` and `Framed::expected_readdir`. The same family wrote their two lines again in a new session, at `088c5ddb9ad5f54b1ce071b968f153459eb2226c`: PASS. It looked at the lines of `Expected` and `assert_expected` too, and kept them.
