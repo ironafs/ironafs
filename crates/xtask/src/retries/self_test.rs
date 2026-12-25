@@ -9,11 +9,10 @@
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::process::Stdio;
 
-use super::{CHECK, could_not_run, scan};
-use crate::fixture::{git, write_file};
-use crate::{Command, Error};
+use super::{CHECK, scan};
+use crate::Error;
+use crate::fixture::{expect_exit, git, write_file, xtask_command};
 
 // The planted spellings are written here again, and not taken from the
 // check, so that a misspelled name there is caught. Each is in two parts
@@ -235,20 +234,10 @@ fn ends(
     status: i32,
     says: &str,
 ) -> Result<(), Error> {
-    let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
-    let output = Command::new(executable)
-        .args(arguments)
-        .current_dir(dir)
-        .stdin(Stdio::null())
+    let output = xtask_command(dir, arguments)?
         .output()
         .map_err(Error::io("run xtask check-retries"))?;
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    if output.status.code() != Some(status) || !text.contains(says) {
-        let found = vec![output.status.to_string(), text];
-        return Err(Error::self_test(CHECK, name, found));
-    }
-    Ok(())
+    expect_exit(CHECK, name, &output, status, says)
 }
 
 /// Runs the self-test in the scratch directory `dir`.
@@ -264,7 +253,7 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     };
     let clean = clean();
     let case = "a tree without retries";
-    let found = check_planted(&clean, &dir.join("clean")).map_err(could_not_run)?;
+    let found = check_planted(&clean, &dir.join("clean")).map_err(Error::could_not_run(CHECK))?;
     if !found.is_empty() {
         return Err(Error::self_test(CHECK, case, found));
     }
@@ -278,8 +267,8 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
                 *text = text.replacen(from, to, 1);
             }
         }
-        let found =
-            check_planted(&planted, &dir.join(format!("case-{index}"))).map_err(could_not_run)?;
+        let found = check_planted(&planted, &dir.join(format!("case-{index}")))
+            .map_err(Error::could_not_run(CHECK))?;
         if found != [expected.as_str()] {
             return Err(Error::self_test(CHECK, name, found));
         }
@@ -287,19 +276,19 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     }
 
     let root = dir.join("exit");
-    plant(&clean, &root).map_err(could_not_run)?;
+    plant(&clean, &root).map_err(Error::could_not_run(CHECK))?;
     for exit in &exits() {
-        exit_status(&root, exit).map_err(could_not_run)?;
+        exit_status(&root, exit).map_err(Error::could_not_run(CHECK))?;
         report(format!("passed: {}: exit status {}", exit.0, exit.3))?;
     }
 
     // Git stops at a `.git` file that leads nowhere, so it finds no
     // repository here, nor the one around this directory.
     let outside = dir.join("outside");
-    write_file(&outside.join(".git"), "gitdir: missing\n").map_err(could_not_run)?;
+    write_file(&outside.join(".git"), "gitdir: missing\n").map_err(Error::could_not_run(CHECK))?;
     let case = "the self-test outside a repository";
     let says = "xtask: check-retries verified nothing, for 1 reasons:\n  git failed with ";
-    ends(&outside, &[CHECK, "--self-test"], case, 2, says).map_err(could_not_run)?;
+    ends(&outside, &[CHECK, "--self-test"], case, 2, says).map_err(Error::could_not_run(CHECK))?;
     report(format!("passed: {case}: exit status 2"))?;
     report(format!(
         "{CHECK} --self-test: the clean tree passed and {} planted cases failed as planted",

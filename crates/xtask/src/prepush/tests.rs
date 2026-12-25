@@ -9,22 +9,18 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::{Update, blobs, fields, judge, messages, parse, scan_command, tag_parts};
-use crate::Error;
+use super::{CHECK, Update, blobs, fields, judge, messages, parse, scan_command, tag_parts};
+use crate::{Error, refusals};
 
 const LOCAL: &str = "1111111111111111111111111111111111111111";
 const REMOTE: &str = "2222222222222222222222222222222222222222";
 
 /// The violations of a refusal by this hook.
 #[track_caller]
-fn refusal<T: std::fmt::Debug>(result: Result<T, Error>) -> Vec<String> {
-    match result {
-        Err(Error::Rules {
-            check: "pre-push",
-            violations,
-        }) => violations,
-        other => panic!("expected a pre-push refusal, got {other:?}"),
-    }
+fn refusal<T>(result: Result<T, Error>) -> Vec<String> {
+    let violations = refusals(CHECK, result.map(drop)).unwrap();
+    assert!(!violations.is_empty(), "expected a pre-push refusal");
+    violations
 }
 
 /// The refusal when gitleaks did not read everything, for `reason`.
