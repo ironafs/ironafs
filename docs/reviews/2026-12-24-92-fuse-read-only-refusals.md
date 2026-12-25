@@ -158,7 +158,7 @@ Red runs, each with one planted fault, on macOS. Those of round 2 ran on its cod
 
 ## Author's reuse check
 
-`cargo xtask reuse-report --worktree HEAD` before the commits of fix rounds 2 and 3, and `--worktree` with the base for the whole change; floor 40, cap 5. No pair of the whole change scores above 67.
+`cargo xtask reuse-report --worktree HEAD` before the commits of fix rounds 2 and 3, and `--worktree` with the base for the whole change; floor 40, cap 5. No pair scored above 67 then.
 
 - `NotDecodedOpcode`: no candidate. Compared with `Opcode`, whose numbers it takes. `Opcode` itself cannot serve: it holds the decoded opcodes too. Its `ALL` has five shown candidates at 40, by name only: lists of other types.
 - `errno::for_read_only_mount`: no candidate. It answers through `for_error`. Its callers are tests and the invariants of the fuzz target.
@@ -175,7 +175,7 @@ Commit: 0c0e2bc971b03099048d6f40f51fed19e5211bfa
 
 - **Writer:** `gemini:gemini-4-neon-high`, with the repository, in two conversations of 36 definitions each, on `eb51e298`: PASS. One minor finding, that the fuzz target's module comment described the older checks; fixed. After `eb51e298` only two comments changed, that one and the one it names.
 - **Verifier:** a second family's check of every line is still missing.
-- Floor 40, cap 5; the highest score is below 100.
+- Floor 40, cap 5; the highest score is 105. No definition with a top score of 100 or more is `[new]`.
 
 - [reuses] crates/ironafs-fuse/src/errno.rs:167 - for_read_only_mount	fn	5785..7110 | Calls `for_error` in `crates/ironafs-fuse/src/errno.rs` to turn `VfsError::ReadOnly` and `VfsError::NotSupported` into `Errno`, matching sibling `for_rename_with_flags`. Its exhaustive match takes `NotDecodedOpcode` and has no candidates above floor 40.
 - [new] crates/ironafs-fuse/src/errno/tests.rs:66 - a_read_only_mount_refuses_each_opcode_by_its_cause	fn	2314..3062 | New pure codec unit test of `for_read_only_mount` over `NotDecodedOpcode::ALL` (no OS `cfg` gate and no live Linux mount), with no candidates above floor 40. Compared with `every_value_maps_to_an_error` and `rename_flags_is_einval` in `crates/ironafs-fuse/src/errno/tests.rs` and the decode-to-reply test `each_opcode_not_decoded_is_answered_by_its_cause` in `crates/ironafs-fuse/src/request/tests.rs`.
