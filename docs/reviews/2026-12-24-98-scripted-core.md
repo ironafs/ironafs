@@ -80,7 +80,7 @@ EXECUTED by the writer, faults planted one at a time:
 - On the first commit's text (`40a11ff6`): 68. In the first sweep 59 turned a test red and 9 did not. A test was added for each of the nine, and in the final sweep all 68 were red.
 - On the text of fix round 1: 83, all red. They are the 68, two of them rewritten for the new code, and 15 new ones.
 
-NOT EXECUTED by hand: the tests on Linux and Windows. #98 names a run on an Arm64 Linux guest; it has not been made.
+NOT EXECUTED: the tests on Windows, which CI only lints. By hand, the tests on Linux: CI runs them. #98 names a run on an Arm64 Linux guest; it has not been made.
 
 Hosted checks on the pull request at `a4850a87`: [the first attempt](https://github.com/ironafs/ironafs/actions/runs/51696355244/attempts/1) failed in the `lint` job, where `lint-workflows --self-test` refused actionlint's output. That is the known fault of [#477](https://github.com/ironafs/ironafs/issues/477); this change touches no workflow and nothing in `xtask`. Every other test job passed. A second attempt of the failed job, for diagnosis, passed. It does not replace the first result.
 
@@ -97,7 +97,7 @@ A Claude session wrote the change. GPT wrote part of the contract, so it holds n
 | 3, the whole change with fix rounds 2 and 3 and the join | 2026-12-24 | Neon, fresh session | `82fed260` | PASS 0/0/2; uncalibrated on IronAFS |
 | 4, fix round 4 verified and the whole diff read | 2026-12-24 | Neon, fresh session | `b32bfa8e` | PASS 0/0/0; uncalibrated on IronAFS |
 
-After these rounds two families checked the record and the merge message against the code at `a4850a87`: Neon, FAIL 0/1/3, all four in the two texts and none in the code, corrected since; and `glm:glm-5.3` at max effort, PASS 0/0/0, in a run that reached its turn limit and was resumed. Both are uncalibrated on IronAFS for this. Neon found two cut counts that were 12 and should be 11; a script then compared all 80 names with the report.
+After these rounds two families checked the record and the merge message against the code at `a4850a87`: Neon, FAIL 0/1/3, all four in the two texts and none in the code, corrected since, and checked by Neon again, PASS 0/0/2, two sentences of this record and one of the message, corrected too; and `glm:glm-5.3` at max effort, PASS 0/0/0, in a run that reached its turn limit and was resumed. Both are uncalibrated on IronAFS for this. Neon found two cut counts that were 12 and should be 11; a script then compared all 81 entries with the report.
 
 Class I needs no security review, and none was made. The seats of the consistency pass are in its section.
 
