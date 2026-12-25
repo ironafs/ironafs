@@ -15,6 +15,7 @@ use core::num::NonZeroU32;
 
 use ironafs_time::WallTime;
 
+use crate::bits::within;
 use crate::range::MAX_OFFSET;
 use crate::{Extensions, NodeId, VfsError};
 
@@ -43,7 +44,7 @@ impl Mode {
     /// [`Mode::ALL`]: the value is refused whole, and no bit of it is
     /// ignored (5.2, point 7).
     pub fn new(bits: u32) -> Result<Self, VfsError> {
-        if bits & !Self::ALL != 0 {
+        if !within(bits, Self::ALL) {
             return Err(VfsError::OutOfRange);
         }
         u16::try_from(bits)

@@ -16,7 +16,7 @@ use crate::VfsError;
 mod tests;
 
 /// Whether every bit of `bits` is one of `all`, the bits a set defines.
-const fn within(bits: u32, all: u32) -> bool {
+pub(crate) const fn within(bits: u32, all: u32) -> bool {
     bits & !all == 0
 }
 
