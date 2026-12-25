@@ -189,7 +189,7 @@ fn a_lock_that_cannot_be_taken_is_not_told_as_held() {
 #[test]
 fn a_path_that_is_not_absolute_and_plain_is_refused() {
     let recorder = Recorder::default();
-    for path in ["", "state", "/", "/a/../b"] {
+    for path in ["", "state", "a/state", "/", "/a/../b"] {
         let refused = refusal(&recorder, Path::new(path));
         assert!(matches!(refused, OpenError::Path(_)), "{refused:?}");
     }

@@ -161,3 +161,422 @@ anchor: if bytes.contains(&b'/') {
 change: if bytes.starts_with(b"/") {
 package: ironafs-vfs
 test: name::tests::name_refuses_a_slash_anywhere
+
+# ironafs-disk, the construction: only a private directory that nobody else
+# can exchange is opened, and by one process (docs/specs/
+# seams-and-scheduling.md, 5.5, point 6).
+
+guard: a daemon that runs as the administrator is refused
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: if account == ADMINISTRATOR {
+change: if account == ADMINISTRATOR && path.as_os_str().is_empty() {
+package: ironafs-disk
+test: driver::tests::opening::a_daemon_that_runs_as_root_is_refused
+
+guard: a state directory's path that does not start at the top is refused
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: if components.next() != Some(Component::RootDir) {
+change: if components.next().is_none() {
+package: ironafs-disk
+test: driver::tests::opening::a_path_that_is_not_absolute_and_plain_is_refused
+
+guard: a state directory's path that climbs is refused
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: _ => None,
+change: _ => Some("."),
+package: ironafs-disk
+test: driver::tests::opening::a_path_that_is_not_absolute_and_plain_is_refused
+
+guard: a directory above the state directory that all others can write is refused
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: const OTHERS_WRITE: u32 = 0o022;
+change: const OTHERS_WRITE: u32 = 0o020;
+package: ironafs-disk
+test: driver::tests::opening::a_directory_above_the_root_that_another_account_can_change_is_refused
+
+guard: a directory above the state directory must be the administrator's
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: let above_it = |status| check(status, ADMINISTRATOR, OTHERS_WRITE);
+change: let above_it = |status: Status| check(status, status.owner, OTHERS_WRITE);
+package: ironafs-disk
+test: driver::tests::opening::a_directory_above_the_root_that_another_account_can_change_is_refused
+
+guard: each directory above is checked before the next name
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: (parent, held) = step(&host, &parent, name, &at, H::open_above)?;
+change: (parent, held) = step(&host, &parent, name, &at, H::open_above)?; continue;
+package: ironafs-disk
+test: driver::tests::opening::a_directory_above_the_root_that_another_account_can_change_is_refused
+
+guard: a state directory on another volume than its parent is refused
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: if device != held.identity.device {
+change: if device < held.identity.device {
+package: ironafs-disk
+test: driver::tests::opening::a_root_on_another_volume_than_its_parent_is_refused
+
+guard: the state directory must be the daemon's alone
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: check_own(status, account).map_err(|fault| place(&at, fault))?;
+change: let _ = check_own(status, account);
+package: ironafs-disk
+test: driver::tests::opening::a_root_another_account_owns_or_can_use_is_refused
+
+guard: a right of all others to the state directory is refused
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: const OTHERS_ANY: u32 = 0o077;
+change: const OTHERS_ANY: u32 = 0o070;
+package: ironafs-disk
+test: driver::tests::opening::a_root_another_account_owns_or_can_use_is_refused
+
+guard: one forbidden right is enough to refuse a directory
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: if status.mode & forbidden != 0 {
+change: if status.mode & forbidden == forbidden {
+package: ironafs-disk
+test: driver::tests::opening::a_root_another_account_owns_or_can_use_is_refused
+
+guard: a directory of another account is refused
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: if status.owner != owner {
+change: if status.owner < owner {
+package: ironafs-disk
+test: driver::tests::opening::a_root_another_account_owns_or_can_use_is_refused
+
+guard: the daemon needs every right to its own directory
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: if status.mode & 0o700 != 0o700 {
+change: if status.mode & 0o700 == 0 {
+package: ironafs-disk
+test: driver::tests::opening::the_root_requires_read_write_and_search_for_its_owner
+
+guard: a second process is refused by the lock
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: host.try_lock(&root).map_err(|error| match error {
+change: host.try_lock(&root).or(Ok(())).map_err(|error| match error {
+package: ironafs-disk
+test: driver::tests::opening::a_second_driver_is_refused_until_both_halves_are_gone
+
+guard: a link on the way to the state directory is refused
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: Kind::Link => return Err(place(Fault::Link)),
+change: Kind::Link => {}
+package: ironafs-disk
+test: driver::tests::opening::a_link_as_the_root_or_above_it_is_refused
+
+guard: a failed look at a held directory is no missing entry
+file: crates/ironafs-disk/src/driver/construction.rs
+anchor: match identify(host, opened, entry.identity).map_err(|error| place(error.into()))? {
+change: match identify(host, opened, entry.identity).map_err(|error| failed(error.into()))? {
+package: ironafs-disk
+test: driver::tests::opening::a_failed_look_or_open_is_not_told_as_missing
+
+# ironafs-disk, the walk: no link, no other volume and no exchanged entry is
+# used (docs/specs/seams-and-scheduling.md, 5.5, points 2 and 10).
+
+guard: a directory on another volume is not used
+file: crates/ironafs-disk/src/driver.rs
+anchor: if entry.identity.device == self.device {
+change: if entry.identity.device == self.device || entry.kind == Kind::Dir {
+package: ironafs-disk
+test: driver::tests::links::a_directory_on_another_volume_is_not_opened
+
+guard: a file on another volume is not used
+file: crates/ironafs-disk/src/driver.rs
+anchor: if entry.identity.device == self.device {
+change: if entry.identity.device == self.device || entry.kind == Kind::File {
+package: ironafs-disk
+test: driver::tests::links::an_entry_on_another_volume_is_refused_by_every_call
+
+guard: a link in place of a directory is refused
+file: crates/ironafs-disk/src/driver.rs
+anchor: Kind::Link => Err(Miss::Link),
+change: Kind::Link => Ok(entry),
+package: ironafs-disk
+test: driver::tests::links::a_link_at_any_directory_component_is_refused_by_every_call
+
+guard: a directory exchanged between the look and the open is not used
+file: crates/ironafs-disk/src/driver.rs
+anchor: } else if status.identity == seen {
+change: } else if status.identity.device == seen.device {
+package: ironafs-disk
+test: driver::tests::links::a_directory_exchanged_for_a_link_before_the_open_is_not_used
+
+guard: a directory of the same number on another volume is not used
+file: crates/ironafs-disk/src/driver.rs
+anchor: } else if status.identity == seen {
+change: } else if status.identity.inode == seen.inode {
+package: ironafs-disk
+test: driver::tests::links::a_directory_on_another_volume_is_not_opened
+
+guard: an opened handle that is no directory is not used
+file: crates/ironafs-disk/src/driver.rs
+anchor: Ok(if status.kind != Kind::Dir {
+change: Ok(if status.kind == Kind::Link {
+package: ironafs-disk
+test: driver::tests::failures::an_opened_directory_of_another_kind_is_not_used
+
+guard: a failed look at an opened directory is no missing name
+file: crates/ironafs-disk/src/driver.rs
+anchor: match identify(&self.host, opened, entry.identity).map_err(|_| Miss::Unusable)? {
+change: match identify(&self.host, opened, entry.identity).map_err(Miss::from)? {
+package: ironafs-disk
+test: driver::tests::failures::a_status_failure_on_a_held_directory_is_not_a_missing_name
+
+guard: a link in place of a file is refused
+file: crates/ironafs-disk/src/driver.rs
+anchor: Kind::Link => Err(DiskError::IsLink),
+change: Kind::Link => Ok(()),
+package: ironafs-disk
+test: driver::tests::links::a_link_as_the_named_entry_is_refused_and_left
+
+guard: a directory in place of a file is refused
+file: crates/ironafs-disk/src/driver.rs
+anchor: Kind::Dir => Err(DiskError::IsDir),
+change: Kind::Dir => Ok(()),
+package: ironafs-disk
+test: driver::tests::conformance::rename_refuses_a_directory_under_either_name
+
+guard: a pipe in place of a file is refused
+file: crates/ironafs-disk/src/driver.rs
+anchor: Kind::Special => Err(DiskError::Io { op }),
+change: Kind::Special => if op == DiskOp::Read { Err(DiskError::Io { op }) } else { Ok(()) },
+package: ironafs-disk
+test: driver::tests::conformance::a_pipe_is_never_opened_and_lists_as_other
+
+guard: the entry to rename is looked at first
+file: crates/ironafs-disk/src/driver.rs
+anchor: self.file(dir, from, OP)?;
+change: let _ = self.file(dir, from, OP);
+package: ironafs-disk
+test: driver::tests::conformance::rename_refuses_a_directory_under_either_name
+
+guard: the entry a rename replaces is looked at first
+file: crates/ironafs-disk/src/driver.rs
+anchor: Err(error) => return Err(error),
+change: Err(_) => {}
+package: ironafs-disk
+test: driver::tests::links::a_link_as_the_named_entry_is_refused_and_left
+
+guard: the directory to remove is looked at first
+file: crates/ironafs-disk/src/driver.rs
+anchor: state.directory(&parent, name).map_err(|miss| miss.of(OP))?;
+change: let _ = state.directory(&parent, name);
+package: ironafs-disk
+test: driver::tests::links::an_entry_on_another_volume_is_refused_by_every_call
+
+guard: a creation refused by a link says so
+file: crates/ironafs-disk/src/driver.rs
+anchor: Ok(entry) if entry.kind == Kind::Link => DiskError::IsLink,
+change: Ok(entry) if entry.kind == Kind::Link => DiskError::Exists,
+package: ironafs-disk
+test: driver::tests::links::a_link_as_the_named_entry_is_refused_and_left
+
+# ironafs-disk, reads and listings: nothing but the whole answer is returned,
+# and no failure looks like one (docs/specs/seams-and-scheduling.md, 5.5,
+# points 1 and 4).
+
+guard: a file exchanged between the look and the open is not read
+file: crates/ironafs-disk/src/driver.rs
+anchor: if status.identity != entry.identity {
+change: if status.identity.device != entry.identity.device {
+package: ironafs-disk
+test: driver::tests::links::a_file_exchanged_for_a_link_before_the_open_is_not_read
+
+guard: a file of the same number on another volume is not read
+file: crates/ironafs-disk/src/driver.rs
+anchor: if status.identity != entry.identity {
+change: if status.identity.inode != entry.identity.inode {
+package: ironafs-disk
+test: driver::tests::root::an_entry_of_the_root_on_another_volume_is_not_used
+
+guard: an opened handle that is no regular file is not read
+file: crates/ironafs-disk/src/driver.rs
+anchor: regular(status.kind, OP)?;
+change: let _ = regular(status.kind, OP);
+package: ironafs-disk
+test: driver::tests::failures::an_opened_file_of_another_kind_is_not_read
+
+guard: a file over the caller's maximum is not read
+file: crates/ironafs-disk/src/driver.rs
+anchor: ReadRange::Whole { max } if status.size > max => return Err(DiskError::TooLarge),
+change: ReadRange::Whole { max } if status.size > max.saturating_add(1) => return Err(DiskError::TooLarge),
+package: ironafs-disk
+test: driver::tests::failures::a_file_over_the_callers_maximum_is_not_read
+
+guard: a file that grew during a whole read is a failure
+file: crates/ironafs-disk/src/driver.rs
+anchor: ReadRange::Whole { .. } => (0, status.size, 1),
+change: ReadRange::Whole { .. } => (0, status.size, 0),
+package: ironafs-disk
+test: driver::tests::failures::a_file_that_changes_during_a_read_gives_no_short_or_long_result
+
+guard: a short read is a failure
+file: crates/ironafs-disk/src/driver.rs
+anchor: Ok(len) if len == wanted => Ok(()),
+change: Ok(len) if len <= wanted => Ok(()),
+package: ironafs-disk
+test: driver::tests::failures::a_file_that_changes_during_a_read_gives_no_short_or_long_result
+
+guard: what a failed read left in memory is wiped
+file: crates/ironafs-disk/src/driver.rs
+anchor: wipe(bytes);
+change: let _ = &bytes;
+package: ironafs-disk
+test: driver::tests::failures::a_failed_or_short_read_leaves_nothing_of_the_file_in_memory
+
+guard: a read that does not fit in memory is an error
+file: crates/ironafs-disk/src/driver.rs
+anchor: bytes.try_reserve_exact(capacity).map_err(|_| failure)?;
+change: bytes.reserve_exact(capacity);
+package: ironafs-disk
+test: driver::tests::failures::a_read_that_cannot_fit_in_memory_fails_before_reading
+
+guard: a range that ends past the largest offset is refused
+file: crates/ironafs-disk/src/driver.rs
+anchor: offset.checked_add(len).ok_or(DiskError::TooLarge)?;
+change: let _ = offset.wrapping_add(len);
+package: ironafs-disk
+test: driver::tests::conformance::part_past_end
+
+guard: a page holds no more than its maximum
+file: crates/ironafs-disk/src/driver.rs
+anchor: if u32::try_from(page.len()).map_or(true, |len| len > max) {
+change: if u32::try_from(page.len()).map_or(true, |len| len > max.saturating_add(1)) {
+package: ironafs-disk
+test: driver::tests::conformance::list_pages_in_byte_order_to_the_end
+
+guard: a listing that fails on an entry is an error
+file: crates/ironafs-disk/src/driver.rs
+anchor: let (name, kind) = entry.map_err(failed(OP))?;
+change: let Ok((name, kind)) = entry else { continue };
+package: ironafs-disk
+test: driver::tests::root::a_failed_listing_of_the_root_is_an_error
+
+guard: a page of the root continues after the whole name
+file: crates/ironafs-disk/src/driver.rs
+anchor: RootPage::After(last) => temp.family() == last.family() && temp > last,
+change: RootPage::After(last) => temp.family() == last.family() && temp.attempt() > last.attempt(),
+package: ironafs-disk
+test: driver::tests::root::list_root_pages_one_familys_temporaries_and_nothing_else
+
+guard: a failed space query gives no number
+file: crates/ironafs-disk/src/driver.rs
+anchor: .map_err(failed(DiskOp::Space))
+change: .or(Ok(Space { available: 0 }))
+package: ironafs-disk
+test: driver::tests::failures::a_failed_space_query_is_an_error_and_never_a_number
+
+guard: a used-up quota is told as no space
+file: crates/ironafs-disk/src/driver.rs
+anchor: ErrorKind::StorageFull | ErrorKind::QuotaExceeded => DiskError::NoSpace,
+change: ErrorKind::StorageFull => DiskError::NoSpace,
+package: ironafs-disk
+test: driver::tests::failures::no_space_at_a_write_leaves_a_prefix
+
+guard: a creation in a missing directory is a failure of its own step
+file: crates/ironafs-disk/src/driver.rs
+anchor: Self::NotFound => DiskError::Io { op },
+change: Self::NotFound => DiskError::NotFound,
+package: ironafs-disk
+test: driver::tests::conformance::a_missing_parent_fails_a_creation_as_its_own_step
+
+# ironafs-disk, the root: a change is reported done only after its syncs, in
+# their order (docs/specs/seams-and-scheduling.md, 5.5, points 3, 4 and 6).
+
+guard: a record is not replaced after a failed sync of its image
+file: crates/ironafs-disk/src/driver.rs
+anchor: host.sync_file(&file).map_err(failed(DiskOp::Sync))?;
+change: let _ = host.sync_file(&file);
+package: ironafs-disk
+test: driver::tests::root::a_failed_step_ends_the_replacement_with_its_own_error
+
+guard: a replaced record is synced in the root
+file: crates/ironafs-disk/src/driver.rs
+anchor: self.state.rename(root, &temp, replace.record().name())?;
+change: return self.state.rename(root, &temp, replace.record().name());
+package: ironafs-disk
+test: driver::tests::calls::durable_replace_syncs_the_file_then_renames_then_syncs_the_root
+
+guard: a removed temporary is synced in the root
+file: crates/ironafs-disk/src/driver.rs
+anchor: self.state.remove(&self.state.root, &temp.name())?;
+change: return self.state.remove(&self.state.root, &temp.name());
+package: ironafs-disk
+test: driver::tests::calls::durable_removal_removes_then_syncs_the_root
+
+guard: a failed sync of the root is an error
+file: crates/ironafs-disk/src/driver.rs
+anchor: .map_err(failed(DiskOp::SyncDir))
+change: .or(Ok(()))
+package: ironafs-disk
+test: driver::tests::root::a_failed_step_ends_the_removal_with_its_own_error
+
+guard: a clean tree just made is synced in the root
+file: crates/ironafs-disk/src/driver.rs
+anchor: Ok(()) => self.sync(),
+change: Ok(()) => Ok(()),
+package: ironafs-disk
+test: driver::tests::root::make_clean_syncs_the_root_only_when_it_made_the_directory
+
+guard: a clean tree that may have been made is synced in the root
+file: crates/ironafs-disk/src/driver.rs
+anchor: let _ = self.sync();
+change: let _ = &failure;
+package: ironafs-disk
+test: driver::tests::root::make_clean_returns_each_of_its_errors
+
+guard: a clean tree that is not the daemon's alone is refused
+file: crates/ironafs-disk/src/driver.rs
+anchor: check_own(status, host.account()).map_err(|_| DiskError::Io { op: OP })
+change: check_own(status, host.account()).or(Ok(()))
+package: ironafs-disk
+test: driver::tests::root::make_clean_refuses_a_directory_that_is_not_the_daemons_alone
+
+# ironafs-cache: only a name in the grammar is a temporary of the root, and
+# no two records share one (docs/specs/seams-and-scheduling.md, 5.5, point 2).
+
+guard: a temporary with a digit too many is refused
+file: crates/ironafs-cache/src/root_name.rs
+anchor: text.len() == digits
+change: text.len() >= digits
+package: ironafs-cache
+test: root_name::tests::temp_parse_refuses_each_name_outside_the_grammar
+
+guard: a temporary with upper-case digits is refused
+file: crates/ironafs-cache/src/root_name.rs
+anchor: byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+change: byte.is_ascii_hexdigit()
+package: ironafs-cache
+test: root_name::tests::temp_parse_refuses_each_name_outside_the_grammar
+
+guard: no two records of the root share a name
+file: crates/ironafs-cache/src/root_name.rs
+anchor: Self::GenerationEvidenceB => "cfggen-e2",
+change: Self::GenerationEvidenceB => "cfggen-e",
+package: ironafs-cache
+test: root_name::tests::no_record_is_named_like_another_or_like_a_temporary
+
+# xtask: what ironafs-disk may declare (ADR 0004, C4, point 3), and the seam
+# that changes the root (docs/specs/seams-and-scheduling.md, 5.2).
+
+guard: ironafs-disk declares a listed crate only with its kind
+file: crates/xtask/src/deps.rs
+anchor: DISK_MAY_DECLARE.contains(&(declared.kind.as_str(), declared.package.as_str()))
+change: DISK_MAY_DECLARE.iter().any(|(_, name)| *name == declared.package)
+package: xtask
+test: deps::tests::ironafs_disk_declares_only_the_listed_members_each_of_its_kind
+
+guard: ironafs-disk declares the workspace member and no namesake
+file: crates/xtask/src/deps.rs
+anchor: member.name == declared.package && Some(&member.dir) == declared.path.as_ref()
+change: member.name == declared.package
+package: xtask
+test: deps::tests::ironafs_disk_declares_only_the_listed_members_each_of_its_kind
+
+guard: a pure crate that holds the writer of the root is refused
+file: crates/xtask/src/seams.rs
+anchor: ("RootWriter", "ironafs-cache"),
+change: ("Disk", "ironafs-cache"),
+package: xtask
+test: seams::tests::self_test_catches_every_planted_case

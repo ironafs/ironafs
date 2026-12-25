@@ -145,6 +145,8 @@ fn a_directory_exchanged_for_a_link_before_the_open_is_not_used() {
         driver.create(&path, b"x"),
         Err(DiskError::Io { op: DiskOp::Create })
     );
+    // Nothing was asked of the wrong handle but what it is.
+    assert_eq!(recorder.take().last().unwrap(), "dir-status d");
     // Nor is the wrong handle kept for the next call.
     assert_eq!(driver.create(&path, b"x"), Err(DiskError::IsLink));
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);

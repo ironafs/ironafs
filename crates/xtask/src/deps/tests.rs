@@ -750,6 +750,39 @@ fn dependency_tables_are_cargo_s_declared_dependencies_not_manifest_text() {
 }
 
 #[test]
+fn ironafs_disk_declares_only_the_listed_members_each_of_its_kind() {
+    let declared = |kind: &str, name: &str, path: Option<&str>| {
+        let mut graph = workspace(&[
+            ("ironafs-disk", &[]),
+            ("ironafs-cache", &[]),
+            ("ironafs-test-support", &[]),
+            ("ironafs-time", &[]),
+        ]);
+        if let Some(disk) = graph.packages.first_mut() {
+            disk.declarations = vec![Declaration {
+                kind: kind.into(),
+                package: name.into(),
+                name: name.into(),
+                optional: false,
+                features: Vec::new(),
+                path: path.map(PathBuf::from),
+            }];
+        }
+        dependency_table_violations(&graph, &[]).len()
+    };
+    let cache = Some("/w/crates/ironafs-cache");
+    let support = Some("/w/crates/ironafs-test-support");
+    assert_eq!(declared("normal", "ironafs-cache", cache), 0);
+    assert_eq!(declared("dev", "ironafs-test-support", support), 0);
+    // Another kind, another member, and a namesake of a listed one.
+    assert_eq!(declared("build", "ironafs-cache", cache), 1);
+    assert_eq!(declared("normal", "ironafs-test-support", support), 1);
+    let time = Some("/w/crates/ironafs-time");
+    assert_eq!(declared("normal", "ironafs-time", time), 1);
+    assert_eq!(declared("normal", "ironafs-cache", None), 1);
+}
+
+#[test]
 fn name_violations_refuse_a_namesake_whatever_its_source_and_a_declaration_with_no_member() {
     // A git package named ironafs-net beside the member, and a declaration
     // of ironafs-sim, which is no member here.
