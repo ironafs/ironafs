@@ -491,7 +491,7 @@ clocks' wording.
    start whose deadline S4 calls monotonic. **Resolution:** each names
    its clock. Recommended: a call's deadline is the caller's `Deadline`
    with its own clock kind (S7), which for the keepalive is the boot
-   clock; R, the variant memo and the callback tick are on the boot
+   clock; R and the callback tick are on the boot
    clock, since each measures time that passes for peers while the host
    sleeps; the callback service's rate buckets refill on the awake clock,
    since they meter the client's own processing and a suspend should not
@@ -762,7 +762,7 @@ This specification's own choices:
 |---|---|---|---|
 | S1 | DECISION | The callback service specification, `callbacks.md` (#66), draft of 2026-11-21, at the revision on the keepalive branch (commit 0c3b8d7, which adds the lowering count; its section 6 has six points, where the earlier revision at b85db41 has five and numbers the promise lifetime 4 and the tick 5): 5.1.2, 5.1.3 (points 1, 2, 4 and 6), 5.1.4, 5.5, 5.6 (point 9, row I2), 5.8, section 6 (points 2, 5 and 6), 10.5 (C16) and 13 (Q1, Q9). Its leads K1 to K3 are its own; nothing here takes a wire fact from them | 2, 5, 6, 8, 10 |
 | S2 | DECISION | The keepalive and server time specification, `keepalive-and-server-time.md` (#81), draft of 2026-11-21: 5.1, 5.4, 5.5, 5.7, 5.8, 10.5 and 13 | 1, 2, 5, 7, 8, 10 |
-| S3 | DECISION | The VL and FS read specification, `vl-fs-read.md` (#65), draft of 2026-11-21: 5.1.2, 5.1.3 (points 2 to 6), 5.1.4, 5.4 (points 5 and 8), section 6 (A9) and 13 (Q1, Q9) | 2, 5, 7, 8 |
+| S3 | DECISION | The VL and FS read specification, `vl-fs-read.md` (#65), draft of 2026-11-21: 5.1.2, 5.1.3 (points 2 to 6), 5.1.4, 5.4 (points 5 and 8) and 13 (Q1, Q9) | 2, 5, 7, 8 |
 | S4 | DECISION | The Rx specification, `rx.md` (#55), draft of 2026-11-21: 5.1 (points 1 and 5), 5.4 (point 12), 5.5 (point 4), 5.6 (points 1, 2, 5 and 6), 5.7 (points 1 and 11) and 5.12 (point 6). Every wire fact there is UNVERIFIED, from the community Rx draft, which was not opened for this specification | 5.1, 5.2, 5.5 |
 | S5 | DECISION | [XDR profile](xdr.md): 5.1, point 7 (integers are not converted) | 4, 5.3 |
 | S6 | DECISION | The volume incarnation specification, `volume-incarnation.md` (#78), draft of 2026-11-21: section 2 (point 3), 5.1.1, 5.7 (point 3) and 13 (Q2) | 5.1, 5.2 |
@@ -870,7 +870,7 @@ and the evidence label EXECUTED.
   converted; which one each layer shows, and whether the other is
   exposed at all, is the contract specification's (#67). Recommendation:
   the contract specification decides, with this table unchanged.
-- **Q6. The clocks' names.** 5.5, G5. Recommendation: S1, S3 and S4 name
+- **Q6. The clocks' names.** 5.5, G5. Recommendation: S1 and S4 name
   the boot or awake clock where they say "monotonic", as 5.5, G5,
   proposes, in their next revisions.
 - **Q7. The host UUID's time fields.** The identity replies send the
