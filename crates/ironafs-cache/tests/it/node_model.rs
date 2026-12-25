@@ -17,7 +17,8 @@
 //!   and after one for want of room in an account's budget, nothing else
 //!   that the account is charged for;
 //! - where the table has room, no account's need removes a record that is
-//!   neither charged to it nor below one that is;
+//!   neither charged to it nor below one that is and can go; where it has
+//!   none, not while the account has one that can go;
 //! - the reverse index, the presentations, the parents, the anchors, the
 //!   crossings refused and the charges are those of the nodes in the table.
 
@@ -65,9 +66,11 @@ enum Op {
     Unpin(Target),
     BeginWork {
         pick: usize,
+        payer: u64,
     },
     EndWork {
         pick: usize,
+        payer: u64,
     },
     Present(Target, u32, u64),
     Release {
@@ -170,9 +173,11 @@ fn op(source: &mut Source, domain: Domain) -> Op {
         7 => Op::Unpin(target(source)),
         8 => Op::BeginWork {
             pick: source.usize_in(0..=domain.picks),
+            payer: payer(source),
         },
         9 => Op::EndWork {
             pick: source.usize_in(0..=domain.picks),
+            payer: payer(source),
         },
         10 => Op::Present(target(source), small(source, domain.roots), payer(source)),
         11 => Op::Release {
@@ -247,7 +252,7 @@ struct Model {
     nodes: Vec<Node>,
     largest: NodeId,
     held: BTreeMap<(BindingId, NodeId), Held>,
-    work: BTreeMap<NodeId, u32>,
+    work: BTreeMap<(NodeId, Payer), u64>,
     shown: BTreeMap<(FileId, NodeId, BindingId), Payer>,
 }
 
@@ -403,7 +408,7 @@ impl Model {
         self.held
             .keys()
             .map(|&(_, id)| id)
-            .chain(self.work.keys().copied())
+            .chain(self.work.keys().map(|&(id, _)| id))
             .chain(also)
             .chain([DYNAMIC_ROOT])
             .flat_map(|id| self.path(id).into_iter().map(|(id, _)| id))
@@ -443,8 +448,19 @@ impl Model {
         payer == Payer::Pool || own + cost <= self.limits.account_bytes
     }
 
-    fn pins(&self) -> u64 {
-        self.held.values().map(|held| held.pins).sum()
+    /// Whether one more of what `counts` lists, who it counts for and how
+    /// many, is within `all` and, for an account, within `account`.
+    fn one_more(
+        counts: impl Iterator<Item = (Payer, u64)>,
+        payer: Payer,
+        (all, account): (u64, u64),
+    ) -> bool {
+        let (mut total, mut own) = (0, 0);
+        for (by, count) in counts {
+            total += count;
+            own += if by == payer { count } else { 0 };
+        }
+        total < all && (payer == Payer::Pool || own < account)
     }
 
     /// Drops what `binding` has on `id` if no count is left.
@@ -501,6 +517,9 @@ impl Model {
         let own_fits = self.fits_account(payer, cost, about);
         let ids = self.nodes.iter().map(|node| node.id).collect();
         let had_room = self.charges(&ids, payer).0 + cost <= self.limits.bytes;
+        let own_left = self.nodes.iter().any(|node| {
+            node.payer == payer && !kept.contains(&node.id) && table.key(node.id).is_some()
+        });
         for node in &self.nodes {
             let there = table.key(node.id).is_some();
             let must_go = !kept.contains(&node.id) && (own_fits || node.payer == payer);
@@ -510,9 +529,12 @@ impl Model {
             let concerns = self
                 .path(node.id)
                 .iter()
-                .any(|(id, _)| self.node(*id).payer == payer);
+                .any(|(id, _)| self.node(*id).payer == payer && !kept.contains(id));
             if !there && !concerns && (had_room || !own_fits) {
                 return Err(format!("{node:?} was removed for nothing"));
+            }
+            if !there && !concerns && own_left {
+                return Err(format!("{node:?} was removed before the payer's own"));
             }
         }
         Ok(())
@@ -791,30 +813,38 @@ fn apply(
         )?),
         Op::Pin(target) => {
             let (binding, id) = (BindingId(target.binding), model.pick(target.pick).id);
-            let room = model.pins() < model.limits.pins;
-            let held = model.held.get_mut(&(binding, id));
-            let expected = match held {
+            let limits = (model.limits.pins, model.limits.account_pins);
+            let pins: Vec<(Payer, u64)> =
+                (model.held.values().map(|held| (held.payer, held.pins))).collect();
+            let expected = match model.held.get_mut(&(binding, id)) {
                 None => Err(NodeError::NotHeld),
-                Some(_) if !room => Err(NodeError::Busy),
-                Some(held) => {
+                Some(held) if Model::one_more(pins.into_iter(), held.payer, limits) => {
                     held.pins += 1;
                     Ok(())
                 }
+                Some(_) => Err(NodeError::Busy),
             };
             done(agree(table.pin(binding, id), expected)?)
         }
-        Op::BeginWork { pick } => {
-            let id = model.pick(pick).id;
-            *model.work.entry(id).or_insert(0) += 1;
-            done(agree(table.begin_work(id), Ok(()))?)
+        Op::BeginWork { pick, payer } => {
+            let (id, payer) = (model.pick(pick).id, payer_of(payer));
+            let limits = (model.limits.work, model.limits.account_work);
+            let work = model.work.iter().map(|(&(_, by), &count)| (by, count));
+            let expected = if Model::one_more(work, payer, limits) {
+                *model.work.entry((id, payer)).or_insert(0) += 1;
+                Ok(())
+            } else {
+                Err(NodeError::Busy)
+            };
+            done(agree(table.begin_work(id, payer), expected)?)
         }
-        Op::EndWork { pick } => {
-            let id = model.pick(pick).id;
-            let count = model.work.remove(&id).unwrap_or(0);
+        Op::EndWork { pick, payer } => {
+            let (id, payer) = (model.pick(pick).id, payer_of(payer));
+            let count = model.work.remove(&(id, payer)).unwrap_or(0);
             if count > 1 {
-                model.work.insert(id, count - 1);
+                model.work.insert((id, payer), count - 1);
             }
-            Ok(agree(table.end_work(id), count > 0)?)
+            Ok(agree(table.end_work(id, payer), count > 0)?)
         }
         Op::Present(target, number, payer) => {
             let (binding, id) = (BindingId(target.binding), model.pick(target.pick).id);
@@ -909,10 +939,14 @@ fn assert_exercised(seen: &Seen, refusals: &[NodeError]) {
 /// Budgets of a few records above the smallest.
 fn limits(source: &mut Source) -> Limits {
     let account_bytes = MIN_ACCOUNT_BYTES + source.u64_in(0..=6) * RECORD_BYTES;
+    let (account_pins, account_work) = (source.u64_in(1..=3), source.u64_in(1..=3));
     Limits {
         bytes: MIN_NODE_BYTES.max(account_bytes) + source.u64_in(0..=6) * RECORD_BYTES,
         account_bytes,
-        pins: source.u64_in(1..=4),
+        pins: account_pins + source.u64_in(0..=2),
+        account_pins,
+        work: account_work + source.u64_in(0..=2),
+        account_work,
     }
 }
 
@@ -982,6 +1016,9 @@ fn node_table_matches_its_reference_model_on_every_short_sequence() {
                 bytes: MIN_NODE_BYTES + RECORD_BYTES + HOLD_BYTES,
                 account_bytes: MIN_ACCOUNT_BYTES + RECORD_BYTES + HOLD_BYTES,
                 pins: 1,
+                account_pins: 1,
+                work: 2,
+                account_work: 2,
             },
             ops: std::iter::once(entry)
                 .chain((0..3).map(|_| op(source, domain)))

@@ -9,7 +9,8 @@
 //!   layer, by the layer's pins, and by the handles it opened through the
 //!   node. The three are counted apart and end apart; the binding lets go of
 //!   the node when all are gone.
-//! - **A request at work** holds the records it reads, for no binding.
+//! - **A request at work** holds the records it reads, for no binding. The
+//!   hold is counted for the payer the request works for.
 //! - **A presentation** says that a reply to a binding showed a volume's
 //!   root through a mount-point or entry node. It is used to send
 //!   invalidations and proves nothing. It ends when the binding lets go of
@@ -26,7 +27,7 @@ use ironafs_vfs::{BindingId, NodeId};
 
 use crate::{CellIndex, FileId, VolumeId};
 
-use super::{HOLD_BYTES, NodeError, NodeTable, PRESENTATION_BYTES, Payer, volume_range};
+use super::{HOLD_BYTES, NodeError, NodeTable, PRESENTATION_BYTES, Payer, volume_range, within};
 
 /// What one binding holds on one node: never all zero in the table.
 #[derive(Clone, Copy, Debug)]
@@ -122,24 +123,25 @@ impl NodeTable {
         self.subtract(binding, node, Count::Handles, 1)
     }
 
-    /// Pins `node`, which `binding` holds. A pin makes no record and is
-    /// charged to nobody.
+    /// Pins `node`, which `binding` holds. A pin makes no record and takes no
+    /// bytes; it counts among the pins of who is charged for the hold.
     ///
     /// # Errors
     ///
-    /// [`NodeError::NotHeld`]; [`NodeError::Busy`] at the limit on pins or
-    /// at the count's maximum.
+    /// [`NodeError::NotHeld`]; [`NodeError::Busy`] at the account's limit on
+    /// pins or the table's, or at the count's maximum.
     pub fn pin(&mut self, binding: BindingId, node: NodeId) -> Result<(), NodeError> {
         let hold = self
             .holds
             .get_mut(&(node, binding))
             .ok_or(NodeError::NotHeld)?;
-        if self.pins >= self.limits.pins {
+        if !within(self.pins.all, 1, self.limits.pins)
+            || !(self.pins).account_has_room(hold.payer, 1, self.limits.account_pins)
+        {
             return Err(NodeError::Busy);
         }
-        let pins = self.pins.checked_add(1).ok_or(NodeError::Busy)?;
         hold.pins = hold.pins.checked_add(1).ok_or(NodeError::Busy)?;
-        self.pins = pins;
+        self.pins.add(hold.payer, 1);
         Ok(())
     }
 
@@ -176,30 +178,41 @@ impl NodeTable {
         }
     }
 
-    /// Holds `node` for a request at work.
+    /// Holds `node` for a request at work for `payer`.
     ///
     /// # Errors
     ///
-    /// [`NodeError::UnknownNode`]; [`NodeError::Busy`] at the count's
-    /// maximum.
-    pub fn begin_work(&mut self, node: NodeId) -> Result<(), NodeError> {
-        let record = self.records.get_mut(&node).ok_or(NodeError::UnknownNode)?;
-        record.work = record.work.checked_add(1).ok_or(NodeError::Busy)?;
-        self.settle(node);
+    /// [`NodeError::UnknownNode`]; [`NodeError::Busy`] at the account's limit
+    /// on such holds or the table's, or at the count's maximum.
+    pub fn begin_work(&mut self, node: NodeId, payer: Payer) -> Result<(), NodeError> {
+        if !self.records.contains_key(&node) {
+            return Err(NodeError::UnknownNode);
+        }
+        if !within(self.work.all, 1, self.limits.work)
+            || !(self.work).account_has_room(payer, 1, self.limits.account_work)
+            || !self.count_work(node, 1)
+        {
+            return Err(NodeError::Busy);
+        }
+        // At most the record's own count, which has just been raised.
+        let own = self.workers.entry((node, payer)).or_insert(0);
+        *own = own.saturating_add(1);
+        self.work.add(payer, 1);
         Ok(())
     }
 
-    /// Ends one hold of a request at work. Returns whether there was one.
-    pub fn end_work(&mut self, node: NodeId) -> bool {
-        let Some(record) = self.records.get_mut(&node) else {
+    /// Ends one hold of a request at work for `payer`. Returns whether there
+    /// was one.
+    pub fn end_work(&mut self, node: NodeId, payer: Payer) -> bool {
+        let Some(own) = self.workers.get_mut(&(node, payer)) else {
             return false;
         };
-        let Some(work) = record.work.checked_sub(1) else {
-            return false;
-        };
-        record.work = work;
-        self.settle(node);
-        true
+        *own = own.saturating_sub(1);
+        if *own == 0 {
+            self.workers.remove(&(node, payer));
+        }
+        self.work.take(payer, 1);
+        self.count_work(node, -1)
     }
 
     /// Records that a reply to `binding` showed the volume root `root`
@@ -298,7 +311,7 @@ impl NodeTable {
         let before = *value;
         *value = before.saturating_sub(by);
         if matches!(count, Count::Pins) {
-            self.pins = self.pins.saturating_sub(before.min(by));
+            self.pins.take(hold.payer, before.min(by));
         }
         if hold.is_empty() {
             self.let_go(binding, node);
@@ -312,7 +325,7 @@ impl NodeTable {
             return;
         };
         self.held.remove(&(binding, node));
-        self.pins = self.pins.saturating_sub(hold.pins);
+        self.pins.take(hold.payer, hold.pins);
         self.discharge(hold.payer, HOLD_BYTES);
         let shown: Vec<(FileId, Payer)> = self
             .presentations

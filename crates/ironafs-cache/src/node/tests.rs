@@ -41,6 +41,9 @@ fn table_of(bytes: u64, account_bytes: u64) -> NodeTable {
         bytes,
         account_bytes,
         pins: 8,
+        account_pins: 6,
+        work: 1 << 20,
+        account_work: 1 << 20,
     })
     .unwrap()
 }
@@ -143,17 +146,27 @@ fn new_holds_only_the_dynamic_root_charged_to_the_pool() {
 
 #[test]
 fn new_refuses_limits_out_of_range() {
-    for (bytes, account_bytes) in [
-        (MIN_NODE_BYTES - 1, MIN_ACCOUNT_BYTES),
-        (MAX_NODE_BYTES + 1, MIN_ACCOUNT_BYTES),
-        (MIN_NODE_BYTES, MIN_ACCOUNT_BYTES - 1),
-        (MIN_NODE_BYTES, MIN_NODE_BYTES + 1),
-    ] {
-        let limits = Limits {
-            bytes,
-            account_bytes,
-            pins: 1,
-        };
+    let least = Limits {
+        bytes: MIN_NODE_BYTES,
+        account_bytes: MIN_ACCOUNT_BYTES,
+        pins: 0,
+        account_pins: 0,
+        work: 1,
+        account_work: 1,
+    };
+    assert!(NodeTable::new(least).is_ok());
+    let changes: [fn(&mut Limits); 7] = [
+        |limits| limits.bytes = MIN_NODE_BYTES - 1,
+        |limits| limits.bytes = MAX_NODE_BYTES + 1,
+        |limits| limits.account_bytes = MIN_ACCOUNT_BYTES - 1,
+        |limits| limits.account_bytes = MIN_NODE_BYTES + 1,
+        |limits| limits.account_pins = 1,
+        |limits| limits.account_work = 0,
+        |limits| limits.account_work = 2,
+    ];
+    for change in changes {
+        let mut limits = least;
+        change(&mut limits);
         assert_eq!(
             NodeTable::new(limits).unwrap_err(),
             NodeError::InvalidLimits,
@@ -577,6 +590,8 @@ fn a_record_is_charged_once_to_who_first_made_it() {
     assert_eq!(table.remove_unheld(), 1);
     assert_eq!(table.bytes(), RECORD_BYTES);
     assert_eq!(table.charged(ALICE), 0);
+    // Nothing is kept for an account that has nothing.
+    assert_eq!(table.bytes.by.len(), 1, "the pool alone");
 }
 
 #[test]
@@ -586,7 +601,7 @@ fn an_account_at_its_budget_is_busy_and_another_is_not() {
     let mut made = 0;
     let refused = loop {
         match table.find_or_make(entry_key(&format!("{made:04}")), ALICE, 0) {
-            Ok(node) => table.begin_work(node).unwrap(),
+            Ok(node) => table.begin_work(node, ALICE).unwrap(),
             Err(error) => break error,
         }
         made += 1;
@@ -610,7 +625,7 @@ fn a_full_table_removes_every_unheld_record_before_it_refuses() {
     let mut table = table_of(bytes, bytes);
     let [held, _, last] = [("a", ALICE), ("b", BOB), ("c", ALICE)]
         .map(|(text, payer)| table.find_or_make(entry_key(text), payer, 0).unwrap());
-    table.begin_work(held).unwrap();
+    table.begin_work(held, ALICE).unwrap();
     let refused = table.find_or_make(entry_key("e"), BOB, bytes - RECORD_BYTES - SMALL);
     assert_eq!(refused, Err(NodeError::Busy));
     assert_eq!(table.len(), 2, "the dynamic root and the held node");
@@ -657,7 +672,7 @@ fn a_branch_with_something_held_below_it_stays() {
         (top, table.find_or_make(key, BOB, 0).unwrap())
     };
     let (held, free, parent) = (branch("h"), branch("f"), branch("p"));
-    table.begin_work(held.1).unwrap();
+    table.begin_work(held.1, ALICE).unwrap();
     let key = below(parent.1, "n", file(ROOT_CELL, 10), ObjectKind::File);
     let refused = table.find_or_make(key, ALICE, table.limits.account_bytes);
     assert_eq!(refused, Err(NodeError::Busy));
@@ -693,20 +708,82 @@ fn publish_makes_a_node_with_its_reference_or_neither() {
     assert!(!table.holds(LAYER, first));
 }
 
+/// A table whose own bound is reached before any account's budget: the
+/// dynamic root and `records` records with names of one octet fit.
+fn full_after(records: u64) -> NodeTable {
+    let filler = MIN_ACCOUNT_BYTES;
+    let bytes = RECORD_BYTES + filler + records * SMALL;
+    let mut table = table_of(bytes, bytes);
+    table.charge(Payer::Pool, filler);
+    table
+}
+
 #[test]
-fn an_accounts_own_unheld_records_go_first() {
-    // The other account's record comes first in every order but this rule's.
-    let budget = 2 * MIN_ACCOUNT_BYTES;
-    let mut table = table_of(budget + RECORD_BYTES + SMALL, budget);
+fn in_a_full_table_the_payers_own_records_go_first() {
+    // Alice's record comes first in every order but this rule's.
+    let mut table = full_after(3);
     let alices = table.find_or_make(entry_key("a"), ALICE, 0).unwrap();
-    let first = table.find_or_make(entry_key("0000"), BOB, 0).unwrap();
-    for index in 1..=budget / (RECORD_BYTES + 4) {
-        table
-            .find_or_make(entry_key(&format!("{index:04}")), BOB, 0)
-            .unwrap();
-    }
-    assert!(table.key(first).is_none());
+    // Bob's own unheld record goes first, then his branch, with the leaf of
+    // Alice's that keeps it.
+    let branch = table.find_or_make(entry_key("b"), BOB, 0).unwrap();
+    let object = file(ROOT_CELL, 9);
+    let leaf = crossed(branch, "f", object, ObjectKind::File, root_of(ROOT_CELL));
+    let leaf = table.find_or_make(leaf, ALICE, 0).unwrap();
+    let made = table.find_or_make(entry_key("c"), BOB, SMALL).unwrap();
+    assert!(table.key(leaf).is_none() && table.key(branch).is_none());
     assert!(table.key(alices).is_some());
+    table.find_or_make(entry_key("d"), BOB, SMALL).unwrap();
+    assert!(table.key(made).is_none());
+    assert!(table.key(alices).is_some());
+}
+
+#[test]
+fn in_a_full_table_then_whoever_is_charged_most_gives() {
+    let carol = Payer::Account(AccountId(3));
+    let mut table = full_after(3);
+    let alices = table.find_or_make(entry_key("a"), ALICE, 0).unwrap();
+    let bobs = ["b", "c"].map(|text| table.find_or_make(entry_key(text), BOB, 0).unwrap());
+    table.find_or_make(entry_key("d"), carol, 0).unwrap();
+    assert!(table.key(alices).is_some());
+    assert_eq!(bobs.map(|node| table.key(node).is_some()), [false, true]);
+}
+
+#[test]
+fn a_branch_that_cannot_go_costs_no_other_account_its_records() {
+    // Below a record of Alice's, one of Bob's is held; what sorts before and
+    // after it, and what is below that, is not.
+    let mut table = table_of(MAX_NODE_BYTES, 8 * MIN_ACCOUNT_BYTES);
+    let top = table.publish(LAYER, entry_key("c"), ALICE).unwrap();
+    assert!(table.forget(LAYER, top, 1));
+    let root = root_of(ROOT_CELL);
+    let mut bobs = |text, vnode| {
+        let key = crossed(
+            top,
+            text,
+            file(ROOT_CELL, vnode),
+            ObjectKind::Directory,
+            root,
+        );
+        let node = table.publish(OTHER_LAYER, key, BOB).unwrap();
+        let key = below(node, "n", file(ROOT_CELL, vnode + 1), ObjectKind::File);
+        let leaf = table.publish(OTHER_LAYER, key, BOB).unwrap();
+        [node, leaf]
+    };
+    let (first, held, last) = (bobs("a", 10), bobs("m", 20), bobs("z", 30));
+    for node in [first, last].concat() {
+        assert!(table.forget(OTHER_LAYER, node, 1));
+    }
+    assert!(table.forget(OTHER_LAYER, held[0], 1));
+    let budget = table.limits.account_bytes;
+    let ask = |table: &mut NodeTable| table.find_or_make(entry_key("more"), ALICE, budget);
+    assert_eq!(ask(&mut table), Err(NodeError::Busy));
+    for node in [first, held, last].concat() {
+        assert!(table.key(node).is_some(), "{node:?} went for nothing");
+    }
+    // Once nothing below it is held the branch can go, with all of them.
+    assert!(table.forget(OTHER_LAYER, held[1], 1));
+    assert_eq!(ask(&mut table), Err(NodeError::Busy));
+    assert_eq!(table.len(), 1);
 }
 
 #[test]
@@ -727,7 +804,7 @@ fn another_accounts_leaf_does_not_keep_an_unheld_parent() {
         let node = table
             .find_or_make(entry_key(&format!("{index:04}")), ALICE, 0)
             .unwrap();
-        table.begin_work(node).unwrap();
+        table.begin_work(node, ALICE).unwrap();
     }
     assert!(table.key(leaf).is_none());
     assert!(table.key(parent).is_none());
@@ -750,7 +827,7 @@ fn a_new_node_does_not_push_out_its_own_parent() {
             root_of(ROOT_CELL),
         );
         match table.find_or_make(key, ALICE, 0) {
-            Ok(node) => table.begin_work(node).unwrap(),
+            Ok(node) => table.begin_work(node, ALICE).unwrap(),
             Err(error) => break error,
         }
         index += 1;
@@ -822,7 +899,7 @@ fn each_kind_of_hold_keeps_the_node_until_all_are_gone() {
     table.reference(LAYER, node, ALICE).unwrap();
     table.pin(LAYER, node).unwrap();
     table.open_handle(LAYER, node, ALICE).unwrap();
-    table.begin_work(node).unwrap();
+    table.begin_work(node, ALICE).unwrap();
     assert!(table.forget(LAYER, node, 1));
     assert_eq!(table.remove_unheld(), 0, "pinned");
     assert!(table.unpin(LAYER, node));
@@ -830,7 +907,7 @@ fn each_kind_of_hold_keeps_the_node_until_all_are_gone() {
     assert!(table.close_handle(LAYER, node));
     assert!(!table.holds(LAYER, node));
     assert_eq!(table.remove_unheld(), 0, "at work");
-    assert!(table.end_work(node));
+    assert!(table.end_work(node, ALICE));
     assert_eq!(table.remove_unheld(), 1);
 }
 
@@ -855,7 +932,7 @@ fn a_release_of_what_is_not_held_changes_nothing() {
     table.reference(LAYER, node, ALICE).unwrap();
     assert!(!table.unpin(LAYER, node));
     assert!(!table.close_handle(LAYER, node));
-    assert!(!table.end_work(node));
+    assert!(!table.end_work(node, ALICE));
     // A forget of none is refused too, for a node the binding does not hold.
     for count in [0, 1] {
         assert!(!table.forget(OTHER_LAYER, node, count));
@@ -884,22 +961,88 @@ fn a_pin_needs_a_held_node_and_is_charged_to_nobody() {
 fn pins_in_all_are_bounded_and_given_back() {
     let mut table = table();
     let node = entry(&mut table);
-    for binding in [LAYER, OTHER_LAYER] {
-        table.reference(binding, node, ALICE).unwrap();
-    }
-    for _ in 0..7 {
+    table.reference(LAYER, node, ALICE).unwrap();
+    table.reference(OTHER_LAYER, node, Payer::Pool).unwrap();
+    for _ in 0..6 {
         table.pin(LAYER, node).unwrap();
     }
-    table.pin(OTHER_LAYER, node).unwrap();
+    for _ in 0..2 {
+        table.pin(OTHER_LAYER, node).unwrap();
+    }
     assert_eq!(table.pin(OTHER_LAYER, node), Err(NodeError::Busy));
     assert!(table.unpin(LAYER, node));
     table.pin(OTHER_LAYER, node).unwrap();
     // A binding that goes gives all its pins back.
     table.release_binding(LAYER);
-    for _ in 0..6 {
+    for _ in 0..5 {
         table.pin(OTHER_LAYER, node).unwrap();
     }
+    assert_eq!(table.pins.all, 8);
     assert_eq!(table.pin(OTHER_LAYER, node), Err(NodeError::Busy));
+}
+
+#[test]
+fn one_accounts_pins_leave_room_for_anothers() {
+    let mut table = table();
+    let node = entry(&mut table);
+    table.reference(LAYER, node, ALICE).unwrap();
+    table.reference(OTHER_LAYER, node, BOB).unwrap();
+    for _ in 0..6 {
+        table.pin(LAYER, node).unwrap();
+    }
+    assert_eq!(table.pin(LAYER, node), Err(NodeError::Busy));
+    table.pin(OTHER_LAYER, node).unwrap();
+    assert!(table.unpin(LAYER, node));
+    table.pin(LAYER, node).unwrap();
+    // The pool has only the table's limit.
+    let mut table = self::table();
+    let node = entry(&mut table);
+    table.reference(LAYER, node, Payer::Pool).unwrap();
+    for _ in 0..8 {
+        table.pin(LAYER, node).unwrap();
+    }
+    assert_eq!(table.pin(LAYER, node), Err(NodeError::Busy));
+}
+
+#[test]
+fn requests_at_work_are_bounded_per_account_and_in_all() {
+    let mut table = table();
+    (table.limits.work, table.limits.account_work) = (3, 2);
+    let (node, directory, _) = cell(&mut table);
+    let bytes = table.bytes();
+    table.begin_work(node, ALICE).unwrap();
+    table.begin_work(directory, ALICE).unwrap();
+    assert_eq!(table.begin_work(node, ALICE), Err(NodeError::Busy));
+    table.begin_work(node, BOB).unwrap();
+    assert_eq!(table.begin_work(node, BOB), Err(NodeError::Busy));
+    assert_eq!(table.begin_work(node, Payer::Pool), Err(NodeError::Busy));
+    assert_eq!(table.bytes(), bytes);
+    // Only who has a hold on the node can end one, and that makes room.
+    assert!(!table.end_work(directory, BOB));
+    assert!(!table.end_work(node, Payer::Pool));
+    assert!(table.end_work(node, ALICE));
+    assert!(!table.end_work(node, ALICE));
+    table.begin_work(node, Payer::Pool).unwrap();
+    assert!(table.end_work(directory, ALICE));
+    assert!(table.end_work(node, BOB));
+    // The pool may take all of them.
+    for _ in 0..2 {
+        table.begin_work(node, Payer::Pool).unwrap();
+    }
+    assert_eq!(table.begin_work(node, BOB), Err(NodeError::Busy));
+}
+
+#[test]
+fn a_hold_on_a_node_that_is_not_there_is_refused() {
+    let mut table = table();
+    let node = NodeId(99);
+    let unknown = Err(NodeError::UnknownNode);
+    assert_eq!(table.reference(LAYER, node, ALICE), unknown);
+    assert_eq!(table.open_handle(LAYER, node, ALICE), unknown);
+    assert_eq!(table.begin_work(node, ALICE), unknown);
+    assert!(!table.end_work(node, ALICE));
+    assert_eq!(table.bytes(), RECORD_BYTES);
+    assert_eq!((table.work.all, table.workers.len()), (0, 0));
 }
 
 #[test]
@@ -907,13 +1050,13 @@ fn a_count_at_its_maximum_is_busy() {
     let mut table = table();
     let node = entry(&mut table);
     table.reference(LAYER, node, ALICE).unwrap();
-    table.begin_work(node).unwrap();
+    table.begin_work(node, ALICE).unwrap();
     table.holds.get_mut(&(node, LAYER)).unwrap().fill();
     table.records.get_mut(&node).unwrap().work = u32::MAX;
     assert_eq!(table.reference(LAYER, node, ALICE), Err(NodeError::Busy));
     assert_eq!(table.open_handle(LAYER, node, ALICE), Err(NodeError::Busy));
     assert_eq!(table.pin(LAYER, node), Err(NodeError::Busy));
-    assert_eq!(table.begin_work(node), Err(NodeError::Busy));
+    assert_eq!(table.begin_work(node, ALICE), Err(NodeError::Busy));
 }
 
 #[test]

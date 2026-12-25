@@ -46,16 +46,26 @@
 //!   What would pass the account's budget or the table's is refused with
 //!   [`NodeError::Busy`], once no record is left that nothing holds and
 //!   whose removal could make the room. For the account's budget those are
-//!   its own records, and the ones below them that keep them: another
-//!   account's other records would give it nothing, so they stay (C27,
-//!   point 4). For the table's they are all. A release never needs room, and
-//!   a held node is never removed to make any.
+//!   its own records, and the ones below them that keep them, where nothing
+//!   that is held keeps them too: another account's other records would give
+//!   it nothing, so they stay (C27, point 4). For the table's they are all,
+//!   the payer's own first, with what is below them, then those of whoever
+//!   is charged most `[OWN]`. A release never needs room, and a held node is
+//!   never removed to make any.
+//! - **Not here.** The table does not know which contexts are idle, so it
+//!   cannot remove an idle account's records first, and it keeps no floor for
+//!   an account (C27, point 4): while budgets add up to more than the table,
+//!   held records of some accounts can fill it. Whoever sets [`Limits`]
+//!   decides that.
 //! - **A record is made with its hold.** [`NodeTable::publish`] finds or
 //!   makes a node and gives the binding its reference in one step, or does
 //!   neither (5.6.2, point 6), so a refusal leaves no record behind that
 //!   its payer never held.
 //!
-//! **Bounds**, in bytes, for each account and in all: [`Limits`]. The bytes
+//! **Bounds**, for each account and in all: [`Limits`]. Records, holds and
+//! presentations are bounded in bytes; pins and the holds of requests at
+//! work, which must not fail because a layer has filled its account's bytes,
+//! are bounded in number (namespace specification, 5.2, point 3). The bytes
 //! are the table's own count, [`RECORD_BYTES`], [`HOLD_BYTES`] and
 //! [`PRESENTATION_BYTES`] and the length of a record's name, not a
 //! measurement of the allocator. A walk up a path visits at most
@@ -139,6 +149,13 @@ pub struct Limits {
     pub account_bytes: u64,
     /// The pins in all, over every binding.
     pub pins: u64,
+    /// The pins one account may have, at most `pins`. A pin counts for the
+    /// payer of the binding's hold on the node.
+    pub account_pins: u64,
+    /// The holds of requests at work in all.
+    pub work: u64,
+    /// The holds one account's requests may have: 1 to `work`.
+    pub account_work: u64,
 }
 
 /// Who is charged (C27, point 4).
@@ -235,8 +252,8 @@ pub enum NodeError {
     /// The object is the directory it stands in, one above it in its
     /// volume, or its volume's root.
     DirectoryCycle,
-    /// No room in the account's budget or in the table, the pins in all at
-    /// their limit, or a count at its maximum: retry later.
+    /// No room in the account's budget or in the table, the pins or the holds
+    /// of requests at work at a limit, or a count at its maximum: retry later.
     Busy,
     /// No node id is left: the counter reached `u64::MAX`.
     IdsExhausted,
@@ -299,12 +316,52 @@ struct Record {
     bindings: u32,
     /// How many holds requests at work have on it.
     work: u32,
+    /// How many of the records that name it as their parent are kept.
+    kept_below: u32,
+    /// Whether something holds it or a record below it, as its parent's
+    /// `kept_below` counts it.
+    kept: bool,
 }
 
 impl Record {
     /// Whether a binding or a request at work holds it.
     const fn is_held(&self) -> bool {
         self.bindings > 0 || self.work > 0
+    }
+}
+
+/// An amount in all, and of each payer that has any.
+#[derive(Debug, Default)]
+struct Tally {
+    all: u64,
+    by: BTreeMap<Payer, u64>,
+}
+
+impl Tally {
+    fn of(&self, payer: Payer) -> u64 {
+        self.by.get(&payer).copied().unwrap_or(0)
+    }
+
+    /// Whether `amount` more of `payer`'s is within `limit` for an account;
+    /// the pool has none.
+    fn account_has_room(&self, payer: Payer, amount: u64, limit: u64) -> bool {
+        payer == Payer::Pool || within(self.of(payer), amount, limit)
+    }
+
+    fn add(&mut self, payer: Payer, amount: u64) {
+        self.all = self.all.saturating_add(amount);
+        let own = self.by.entry(payer).or_insert(0);
+        *own = own.saturating_add(amount);
+    }
+
+    fn take(&mut self, payer: Payer, amount: u64) {
+        self.all = self.all.saturating_sub(amount);
+        if let Some(own) = self.by.get_mut(&payer) {
+            *own = own.saturating_sub(amount);
+            if *own == 0 {
+                self.by.remove(&payer);
+            }
+        }
     }
 }
 
@@ -328,21 +385,24 @@ pub struct NodeTable {
     objects: BTreeSet<(FileId, NodeId)>,
     /// The nodes nothing keeps, by who is charged for them.
     unheld: BTreeSet<(Payer, NodeId)>,
-    /// The nodes that only the nodes below them keep, in the same way.
+    /// The nodes that only nodes below them keep, none of which is kept by
+    /// anything else, in the same way: each can go once those have.
     branches: BTreeSet<(Payer, NodeId)>,
     /// What each binding holds on each node.
     holds: BTreeMap<(NodeId, BindingId), Hold>,
     /// The same pairs, by binding.
     held: BTreeSet<(BindingId, NodeId)>,
-    /// The pins in all.
-    pins: u64,
+    pins: Tally,
+    /// The holds of requests at work, and how many each payer has on each
+    /// node.
+    work: Tally,
+    workers: BTreeMap<(NodeId, Payer), u32>,
     /// Each presentation, and who is charged for it.
     presentations: BTreeMap<(NodeId, BindingId, FileId), Payer>,
     /// The same, by root.
     shown: BTreeSet<(FileId, NodeId, BindingId)>,
-    /// The bytes charged in all, and to each payer that has any.
-    bytes: u64,
-    charges: BTreeMap<Payer, u64>,
+    /// The bytes charged.
+    bytes: Tally,
 }
 
 /// The least and the greatest file id of a volume.
@@ -384,6 +444,8 @@ impl NodeTable {
     pub fn new(limits: Limits) -> Result<Self, NodeError> {
         if !(MIN_NODE_BYTES..=MAX_NODE_BYTES).contains(&limits.bytes)
             || !(MIN_ACCOUNT_BYTES..=limits.bytes).contains(&limits.account_bytes)
+            || limits.account_pins > limits.pins
+            || !(1..=limits.work).contains(&limits.account_work)
         {
             return Err(NodeError::InvalidLimits);
         }
@@ -397,11 +459,12 @@ impl NodeTable {
             branches: BTreeSet::new(),
             holds: BTreeMap::new(),
             held: BTreeSet::new(),
-            pins: 0,
+            pins: Tally::default(),
+            work: Tally::default(),
+            workers: BTreeMap::new(),
             presentations: BTreeMap::new(),
             shown: BTreeSet::new(),
-            bytes: 0,
-            charges: BTreeMap::new(),
+            bytes: Tally::default(),
         };
         table.insert(NodeKey::DynamicRoot, None, Payer::Pool, 0)?;
         Ok(table)
@@ -422,13 +485,13 @@ impl NodeTable {
     /// The bytes charged in all.
     #[must_use]
     pub const fn bytes(&self) -> u64 {
-        self.bytes
+        self.bytes.all
     }
 
     /// The bytes charged to `payer`.
     #[must_use]
     pub fn charged(&self, payer: Payer) -> u64 {
-        self.charges.get(&payer).copied().unwrap_or(0)
+        self.bytes.of(payer)
     }
 
     /// What `node` stands for, or `None` if it is not in the table.
@@ -719,6 +782,8 @@ impl NodeTable {
                 named_by: 0,
                 bindings: 0,
                 work: 0,
+                kept_below: 0,
+                kept: false,
             },
         );
         self.settle(node);
@@ -729,130 +794,158 @@ impl NodeTable {
     }
 
     /// Makes room for `cost` bytes more, charged to `payer`, by removing
-    /// records that nothing keeps, never `keep`: the payer's own first, so
-    /// that an account's need falls on itself where it can (C27, point 4).
-    /// If it is the account's budget that has no room, the only others are
-    /// those below a record of the payer's that nothing else keeps; if it is
-    /// the table, any.
+    /// records that nothing keeps, never `keep` or one above it.
     fn make_room(
         &mut self,
         payer: Payer,
         cost: u64,
         keep: Option<NodeId>,
     ) -> Result<(), NodeError> {
-        let mut from = NodeId(0);
-        loop {
-            let account = self.account_has_room(payer, cost);
-            if account && self.table_has_room(cost) {
-                return Ok(());
-            }
-            let free = |entry: &&(Payer, NodeId)| Some(entry.1) != keep;
-            let own = (payer, NodeId(0))..=(payer, NodeId(u64::MAX));
-            let node = if let Some(&(_, node)) = self.unheld.range(own).find(free) {
-                Some(node)
-            } else if account {
-                self.unheld.iter().find(free).map(|&(_, node)| node)
-            } else {
-                self.leaf_below_own(payer, keep, &mut from)
-            };
+        if self.has_room(payer, cost) {
+            return Ok(());
+        }
+        // Held like a node at work, so that it and the nodes above it are in
+        // neither list; at the count's maximum it is held already.
+        let held = keep.filter(|&node| self.count_work(node, 1));
+        let made = self.remove_until_room(payer, cost);
+        if let Some(node) = held {
+            self.count_work(node, -1);
+        }
+        made
+    }
+
+    /// Adds `by` to the count of holds requests at work have on `node`.
+    /// Returns whether it could.
+    fn count_work(&mut self, node: NodeId, by: i32) -> bool {
+        let Some(record) = self.records.get_mut(&node) else {
+            return false;
+        };
+        let Some(work) = record.work.checked_add_signed(by) else {
+            return false;
+        };
+        record.work = work;
+        self.settle(node);
+        true
+    }
+
+    /// Removes records until `cost` bytes more fit: the payer's own first,
+    /// with those below them that keep them, so that an account's need falls
+    /// on itself where it can (C27, point 4). If it is the account's budget
+    /// that has no room, no other would help; if it is the table, then those
+    /// of whoever is charged most.
+    fn remove_until_room(&mut self, payer: Payer, cost: u64) -> Result<(), NodeError> {
+        while !self.has_room(payer, cost) {
+            let own = Self::first_of(&self.unheld, payer).or_else(|| {
+                Self::first_of(&self.branches, payer).and_then(|branch| self.leaf_below(branch))
+            });
+            let account = (self.bytes).account_has_room(payer, cost, self.limits.account_bytes);
+            let node = own.or_else(|| self.most_charged_unheld().filter(|_| account));
             self.remove(node.ok_or(NodeError::Busy)?);
         }
+        Ok(())
     }
 
-    /// A record that nothing keeps, below a record of `payer`'s that only
-    /// the records below it keep. `from` is where to start among those: one
-    /// with something held below it stays while room is made, so it is
-    /// looked at once.
-    fn leaf_below_own(
-        &self,
-        payer: Payer,
-        keep: Option<NodeId>,
-        from: &mut NodeId,
-    ) -> Option<NodeId> {
-        let own = (payer, *from)..=(payer, NodeId(u64::MAX));
-        self.branches.range(own).find_map(|&(_, branch)| {
-            *from = branch;
-            self.unheld_leaf(branch, keep)
-        })
+    /// The first of `payer`'s nodes in `list`.
+    fn first_of(list: &BTreeSet<(Payer, NodeId)>, payer: Payer) -> Option<NodeId> {
+        list.range((payer, NodeId(0))..=(payer, NodeId(u64::MAX)))
+            .next()
+            .map(|&(_, node)| node)
     }
 
-    /// The leaf reached from `top` by the first name in each record, or
-    /// `None` if `keep`, or a record that something holds, is on the way:
-    /// `top` stays as long as that does.
-    fn unheld_leaf(&self, top: NodeId, keep: Option<NodeId>) -> Option<NodeId> {
-        let mut at = top;
-        for _ in 0..=MAX_PATH_DEPTH {
-            let record = self.records.get(&at)?;
-            if Some(at) == keep || record.is_held() {
-                return None;
-            }
-            if record.named_by == 0 {
-                return Some(at);
-            }
-            at = self.first_below(at)?;
-        }
-        None
+    /// The first unheld node of the payer that is charged most among those
+    /// that have one.
+    fn most_charged_unheld(&self) -> Option<NodeId> {
+        self.bytes
+            .by
+            .iter()
+            .filter_map(|(&payer, &bytes)| Some((bytes, Self::first_of(&self.unheld, payer)?)))
+            .max_by_key(|&(bytes, _)| bytes)
+            .map(|(_, node)| node)
     }
 
-    /// The first record, in key order, that names `parent` as its parent;
-    /// `parent` is not the dynamic root.
-    fn first_below(&self, parent: NodeId) -> Option<NodeId> {
-        // The least key below `parent`: a name has no octet below 1.
-        let least = NodeKey::Object {
-            parent,
+    /// The leaf reached from `top`, one of `branches`, by the first name in
+    /// each record. Nothing below such a node is held.
+    fn leaf_below(&self, top: NodeId) -> Option<NodeId> {
+        // The least key below a parent: a name has no octet below 1.
+        let mut least = NodeKey::Object {
+            parent: top,
             name: Name::new(&[1]).ok()?,
             object: FileId::default(),
             kind: ObjectKind::Directory,
             crossed: None,
         };
-        let (key, &node) = self.keys.range::<NodeKey, _>(&least..).next()?;
-        matches!(&**key, NodeKey::Object { parent: above, .. } if *above == parent).then_some(node)
+        let mut at = top;
+        for _ in 0..=MAX_PATH_DEPTH {
+            if self.records.get(&at)?.named_by == 0 {
+                return Some(at);
+            }
+            if let NodeKey::Object { parent, .. } = &mut least {
+                *parent = at;
+            }
+            let (key, &node) = self.keys.range::<NodeKey, _>(&least..).next()?;
+            if !matches!(&**key, NodeKey::Object { parent, .. } if *parent == at) {
+                return None;
+            }
+            at = node;
+        }
+        None
     }
 
-    /// Whether `cost` more fits in the table.
-    fn table_has_room(&self, cost: u64) -> bool {
-        within(self.bytes, cost, self.limits.bytes)
-    }
-
-    /// Whether `cost` more fits in `payer`'s budget; the pool has none.
-    fn account_has_room(&self, payer: Payer, cost: u64) -> bool {
-        payer == Payer::Pool || within(self.charged(payer), cost, self.limits.account_bytes)
+    /// Whether `cost` more, charged to `payer`, fits in its budget and in the
+    /// table.
+    fn has_room(&self, payer: Payer, cost: u64) -> bool {
+        within(self.bytes.all, cost, self.limits.bytes)
+            && (self.bytes).account_has_room(payer, cost, self.limits.account_bytes)
     }
 
     /// Charges `cost` bytes, for which [`Self::make_room`] found room.
     fn charge(&mut self, payer: Payer, cost: u64) {
-        self.bytes = self.bytes.saturating_add(cost);
-        let charged = self.charges.entry(payer).or_insert(0);
-        *charged = charged.saturating_add(cost);
+        self.bytes.add(payer, cost);
     }
 
     /// Ends a charge of `cost` bytes.
     fn discharge(&mut self, payer: Payer, cost: u64) {
-        self.bytes = self.bytes.saturating_sub(cost);
-        if let Some(charged) = self.charges.get_mut(&payer) {
-            *charged = charged.saturating_sub(cost);
-            if *charged == 0 {
-                self.charges.remove(&payer);
-            }
-        }
+        self.bytes.take(payer, cost);
     }
 
     /// Lists `node` as unheld, as a branch, or as neither, as its counts now
-    /// say.
+    /// say, and so each node above it for which that changes whether it is
+    /// kept.
     fn settle(&mut self, node: NodeId) {
-        let Some(record) = self.records.get(&node) else {
-            return;
-        };
-        let entry = (record.payer, node);
-        self.unheld.remove(&entry);
-        self.branches.remove(&entry);
-        if node == DYNAMIC_ROOT || record.is_held() {
-            return;
-        }
-        if record.named_by > 0 {
-            self.branches.insert(entry);
-        } else {
-            self.unheld.insert(entry);
+        let mut at = node;
+        for _ in 0..=MAX_PATH_DEPTH {
+            let Some(record) = self.records.get_mut(&at) else {
+                return;
+            };
+            let entry = (record.payer, at);
+            let kept = record.is_held() || record.kept_below > 0;
+            let changed = core::mem::replace(&mut record.kept, kept) != kept;
+            let (parent, named) = (record.parent, record.named_by > 0);
+            self.unheld.remove(&entry);
+            self.branches.remove(&entry);
+            // Only the dynamic root has no parent, and it always stays.
+            let Some(parent) = parent else {
+                return;
+            };
+            if !kept {
+                let list = if named {
+                    &mut self.branches
+                } else {
+                    &mut self.unheld
+                };
+                list.insert(entry);
+            }
+            if !changed {
+                return;
+            }
+            if let Some(above) = self.records.get_mut(&parent) {
+                above.kept_below = if kept {
+                    above.kept_below.saturating_add(1)
+                } else {
+                    above.kept_below.saturating_sub(1)
+                };
+            }
+            at = parent;
         }
     }
 
