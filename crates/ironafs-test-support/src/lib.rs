@@ -57,16 +57,22 @@
 //! [`SeededClock`] and [`SeededRng`] implement the `Clock` and `Rng`
 //! interfaces of `ironafs-time` for tests and the simulator: virtual clocks
 //! that move only when the test moves them, and random bytes from a seed.
-//! Neither is ever a production source (coding standards rule 7).
+//! Neither is ever a production source (coding standards rule 7). [`Flag`]
+//! is a cancel token or signal that a test sets by hand.
 //!
 //! [`measure_awake`] times a benchmark operation through an injected clock.
+//!
+//! [`ScriptedCore`] is a core behind the `ironafs-vfs` contract whose state
+//! a test scripts, so a layer is tested without the client (ADR 0004, C7).
 //!
 //! This crate is a dev-dependency only: no shipped crate depends on it.
 
 mod capture;
 mod clock;
+mod flag;
 mod property;
 mod rng;
+mod scripted;
 mod shrink;
 mod source;
 mod splitmix64;
@@ -76,8 +82,10 @@ pub mod wipe;
 pub mod wire;
 
 pub use clock::{SeededClock, TimeOverflow};
+pub use flag::Flag;
 pub use property::{Counterexample, Property, Verdict};
 pub use rng::SeededRng;
+pub use scripted::{Evidence, ScriptedCore};
 pub use source::Source;
 pub use splitmix64::SplitMix64;
 pub use sweep::{Exhaustive, FailedInput, SweepFailure};
