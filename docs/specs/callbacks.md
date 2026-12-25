@@ -1132,8 +1132,10 @@ point 7). The service never sends a datagram itself.
       seams specification's terms, #71, its 5.4, point 2, `Aborted` and
       `NoReply` with the causes `Deadline`, `PeerLost`, `ReplyTooLarge`
       and `Security`), a keepalive's reply that fails to decode, and
-      every abort code the server returns. A local outcome, where the
-      server was not asked or the client itself ended the call (every
+      every abort code the server returns. Use the driver's settled
+      outcome (#71, 5.4, point 4) even if the machine returned
+      `Completed`. A local outcome, where the server was not asked
+      or the client itself ended the call (every
       `NotSent` cause; `NoReply` with `Cancelled`, `Closed`,
       `NetworkChanged` or `ClockFailed`; `Fenced`, `Cancelled`,
       `StartRefused`, `IdentityExhausted`, `DeadlineInvalid`,

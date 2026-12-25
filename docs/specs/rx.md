@@ -1051,8 +1051,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    acknowledges all sent request DATA, advancing `A` to `S` in that
    acceptance transition `[OWN]`. The draft’s implicit acknowledgement
    remains `[X1 "Packet Types": UNVERIFIED]`.
-4. **Reply.** Keep reply DATA under point 8 and assemble it in order; the
-   user gets it once, whole, with `Completed` (point 16, rule 4). At
+4. **Reply.** The machine assembles reply DATA in order under point 8
+   and returns it with `Completed` (point 16, rule 4). At
    point 8’s reply-phase check, drop `early_reply` if IronAFS’s last
    request DATA has yet to be accepted by the socket. This limits an
    early reply to a drop `[OWN]`. The draft says the acceptor waits for
@@ -1290,11 +1290,12 @@ wire fact, since it governs only what IronAFS sends.
       response was queued, also if it was then removed unsent `[OWN]`.
     - An ACK counts as hearing from the peer only after it passes 5.4,
       point 12 and is accepted under point 6. ACKALL counts as hearing
-      from the peer once accepted under point 10. For other control
-      packets, passing 5.4 and the call lookup counts as hearing from
-      the peer. For DATA, count hearing only on acceptance into the
-      call's receive state or classification
-      as valid duplicate or exceeds-window feedback for that call. A
+      from the peer once accepted under point 10. Other call-level
+      control packets count on passing 5.4 and the call lookup.
+      Connection-level control packets never refresh a call's peer-heard
+      time (ADR 0006 D1.2, D1.3). For DATA, count hearing only on
+      acceptance into the call's receive state or classification as
+      valid duplicate or exceeds-window feedback for that call. A
       successful start establishes the new call's receive time. BUSY
       feedback to a higher start does not refresh the previous call.
       Every other DATA outcome leaves peer-heard time unchanged,
@@ -1317,22 +1318,21 @@ wire fact, since it governs only what IronAFS sends.
       (`Cancelled`, with rule 8 of point 16); its deadline's clock
       failed or is in doubt, then its deadline has come by the stamp
       (both `DeadlineExceeded`; 5.12, point 6); its T has run out by the
-      stamp (`Timeout`). That is the order of the seams specification,
-      5.4, point 4 ("Arbitration"), with T last. So a tie of deadline
-      and T is `DeadlineExceeded`, a datagram read too late finds no
+      stamp (`Timeout`). So a tie of deadline and T is
+      `DeadlineExceeded`, a datagram read too late finds no
       call and is `unmatched`, and a start whose time is up takes no
-      channel, call number or serial. The return of a send attempt
-      (5.12, point 4) is not an input and ends no call; what it reports
-      is recorded before the next input.
+      channel, call number or serial. The machine records a send's
+      return before the next input. The return itself is not an input.
+      The driver settles the call for the caller (5.12, point 4).
 13. **Rx never retries a call** `[OWN]`, from N45, point 4, and ADR 0006
     D1.5. A failed call reports `sent_any`: whether the socket accepted
     any request DATA packet of it (5.12, point 4). A packet that the
     call-end purge removed, or that the socket did not accept, does not
-    count. Whether a call may be retried is the user's decision. Rx's
-    part of ADR 0006, item 8: a call that ended by `Timeout` or
-    `DeadlineExceeded`, including after a call-0 hint, is retried by the
-    user, through N7, only on a connection opened after it ended, so
-    with a fresh wire identity (5.6, point 1). The old connection keeps
+    count. After `Timeout` or `DeadlineExceeded`, including after a
+    call-0 hint, the user may retry only if the call sent no part of a
+    mutation or server-state call (ADR 0006, item 8). Any such retry
+    goes through N7 on a connection opened after the call ended, with
+    a fresh wire identity (5.6, point 1). The old connection keeps
     serving its other calls and new ones; neither a timeout nor a hint
     closes it (ADR 0006 D1.2).
 
@@ -1426,8 +1426,8 @@ wire fact, since it governs only what IronAFS sends.
        PING goes first and disarms this one.
     4. **Reply bytes.** A packet that would bring the payload the call
        holds, in order and beyond a gap together, above
-       `rx.call.reply_max` ends the call with `ReplyTooLarge`. The user
-       gets the reply once, whole, with `Completed`, so a slow user holds
+       `rx.call.reply_max` ends the call with `ReplyTooLarge`. The machine
+       returns the reply once, whole, with `Completed`, so a slow user holds
        nothing back.
     5. **Last ACK.** The ACK that rule 2 gives for the packet that
        completes the call (point 5), whichever packet that is, is the
@@ -1577,8 +1577,8 @@ remain UNVERIFIED. Q1 and Q22 name the remaining observations.
    counted and handed to the user as `AbortHint` with the connection,
    the code and `eligible`. It ends, fails, fences and retries no call; it does
    not close or re-key the connection and does not change its wire
-   identity, and the connection serves the next call. A call on it that
-   later times out is retried on a fresh connection (5.7, point 13).
+   identity, and the connection serves the next call. Any retry after
+   timeout follows 5.7, point 13.
 3. **CHALLENGE** (D1.3; specification item 6). A RESPONSE is sent only
    if all of these hold, checked in this order, and otherwise the
    CHALLENGE is counted (`challenge_refused` or `unmatched`) and nothing
@@ -1874,6 +1874,7 @@ callbacks (C4, point 4).
 Rx hands these to its user, which emits them through the event catalogue
 (ADR 0004, O1) and shows them in diagnostics (O12). Rx writes no log
 itself. Catalogue ids are assigned in the catalogue, not here `[OWN]`.
+The late-hand-off event and counter belong to the driver (5.12, point 4).
 No event carries a byte of a payload, a code from a packet other than an
 ABORT's, or any key material.
 
@@ -1890,7 +1891,7 @@ ABORT's, or any key material.
 | `Overload` | event id, source or "unknown", count of overloads under it | 5.10, point 4 |
 | `Pause`, `Resume` | address family, the latest local endpoint generation, the latest of the two, the number of each since the user last took the slot | 5.10, point 6 |
 | `IdentityExhausted` | the reason: redraws or bound; repeat count | 5.6, point 1 |
-| `Diagnostic` | connection, `service_mismatch` or `security_index_mismatch`, repeat count | 5.4, point 8, counted, at most once per connection per interval |
+| `Diagnostic` | connection, `service_mismatch` or `security_index_mismatch`, repeat count | 5.4, point 8 |
 
 A repeat count is the number of events merged into the first, 0 when
 none was.
@@ -2063,12 +2064,14 @@ call, so an event the queue does not hold never loses an outcome.
    applies to the connection changes (N7, points 2 and 5; ADR 0006 D1.3:
    Firm). Immediately before each send system call, the driver compares
    the action's generation with the current one and discards the
-   datagram if they differ. Before it hands over a call's first packet
-   it also checks the call's deadline and its other ends on a fresh
-   sample, by the [seams specification](seams-and-scheduling.md), 5.4,
-   point 4 ("Margin before" and "Arbitration"). A call that ends there
-   is not sent: the driver cancels it in the machine, so `sent_any` is
-   false. When the user fences a connection, the machine also drops
+   datagram if they differ. As call owner, the driver follows the
+   [seams specification](seams-and-scheduling.md), 5.4, point 4, before
+   and after acceptance of a call's first packet. If arbitration
+   prevents the send, the driver cancels the call in the machine with
+   `sent_any` false. The machine's `Completed` or `Aborted` is subject
+   to that point's arbitration on a fresh sample immediately before the
+   driver records it for the caller.
+   When the user fences a connection, the machine also drops
    every queued send on it. So no packet leaves on a connection after
    the user withdrew its permission, including a RESPONSE (5.9, point 3)
    and a retransmission. First sends of DATA are accepted by the socket
@@ -2133,7 +2136,7 @@ call, so an event the queue does not hold never loses an outcome.
      input, such as R, counts from the next stamp. The datagram is lost,
      as on the network. Incoming calls wait for Q28.
    - **The cause.** So `DeadlineExceeded` also covers a clock that
-     failed or went back. The driver has the clock and reports that
+     failed or went back. Subject to point 4, the driver reports that
      cause, `ClockFailed`, to the caller (seams specification, 5.4,
      points 2 and 4).
 7. **Local endpoint generation.** When the driver binds a family's socket
@@ -2233,8 +2236,8 @@ Every value read from a packet is untrusted (coding standards rule 2).
    drop count (5.11). Allocation limits are in 5.4, point 16 and 5.8,
    point 5. Explicit feedback, rekey and overload outcomes follow
    5.7, 5.8 and 5.10 respectively.
-2. **Call outcomes**, a closed set `[OWN]`; tests assert the exact kind
-   (coding standards rule 15):
+2. **The machine's call outcomes**, a closed set `[OWN]`. Tests assert
+   the exact kind (coding standards rule 15):
 
    | Outcome | When | Carries |
    |---|---|---|
@@ -2477,8 +2480,9 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   is delivered with the code unchanged and nothing else in Rx changes.
 - **A6 Connection level** (test 6). A matching call-0 ABORT: counted,
   `AbortHint` handed, the connection is not closed, fenced or re-keyed;
-  a live call whose valid reply arrives after it completes at once; a
-  call with no reply ends at its original deadline, not earlier; the
+  no call's peer-heard time changes. A live call whose valid reply
+  arrives after the hint completes at once. With the deadline before
+  the idle timeout, a silent call ends at its original deadline. The
   next call is served on the same connection. A non-matching one is dropped and
   counted. On a channel of any value, the matching one is accepted.
 - **A7 BUSY** (test 7). Before acceptance, BUSY defers the
@@ -2817,13 +2821,14 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | A short ACK with invalid first packet on a matched live call. Repeat with a wrong call number | `ack_short` on the live call and `unmatched` on the mismatched call below the rate limit. Neither reaches ACK range classification. |
   | `A = 3, S = 6`. Send header serial 29 with `F = 3, N = 3`, entries `01 01 01` for 3–5. Then send serial 28 with `F = 3, N = 2`, entries `01 01` for 3–4. Finally send serial 27 with `F = 4, N = 0` | All three pass. No drop. The first two leave `A = 3` and free no cumulative buffers. The last advances `A` to 4 and releases sequence 3. The test asserts no Q26-dependent SACK-history result. |
   | `A = S = 1`. Send a matching ACK of reason ping with request-ack, `F = 0, N = 0`, and a differing service id. Repeat separately with a differing security index | `ack_invalid` only, due to `F = 0`. No mismatch count or diagnostic event, PING-RESPONSE or peer-heard update. |
-  | With the same service-id or security-index discrepancy, use reason ping with request-ack and `F = 1, N = 0`. The send budget and PING reply interval permit a response, and this is the first diagnostic of the interval | No drop. Accept the ACK, count the corresponding mismatch once, emit its diagnostic, refresh peer-heard time and send one PING-RESPONSE. |
+  | With the same service-id or security-index discrepancy, use reason ping with request-ack and `F = 1, N = 0`. The send budget and PING reply interval permit a response | No drop. Accept the ACK, count the corresponding mismatch once, emit its diagnostic, refresh peer-heard time and send one PING-RESPONSE. |
   | On an unverified incoming connection with an outstanding reachability PING and `A = S = 2`, receive reason ping response with its correct body echo, `F = 1, N = 0`. Separately use the same echo with `F = 2, N = 0` | `ack_backwards` only for the first input. It neither verifies the peer nor updates liveness. The second input passes with no drop and verifies the peer. |
   | On a fresh outgoing call with DATA 1 sent, first send an invalid ACK, then a valid BUSY. In a separate run use a valid `F = 1, N = 0` ACK before BUSY | In the first run, `ack_invalid` leaves BUSY eligible. In the second run the ACK adds no drop and closes BUSY eligibility, and BUSY takes `unmatched` below the rate limit. |
   | `A = 3, S = 6` with DATA 6 queued. Receive an empty matching ACKALL, then independently test ACKALL with one payload byte | The empty ACKALL adds no drop and releases sequences 3–5, leaving DATA 6 unsent and unacknowledged. The nonempty ACKALL takes `ackall_length` only. |
 
 - **A32 What an outgoing call sends** (5.7, points 12 and 16). These
   cases wait for Q1, as the rules do. Each case is on one live call.
+  Check caller outcomes at the driver (5.12, point 4).
 
   | Case | Expected result |
   |---|---|
@@ -2842,13 +2847,13 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | T = 60 s and 1 ns; then T = 60 s with a deadline 60 s after the call took its channel | Five PINGs, 10 000 001 µs apart, then `Timeout`. In the second run `DeadlineExceeded`. |
   | DATA 1 kept, then no timer step until KT after its read time. In a second run none until 3 KT after it | One PING, first 2, and no reason 8. In the second run one PING too, and the next KT after that one was queued. |
   | DATA 1 read 100 ms before the deadline, the next timer step at the deadline | `DeadlineExceeded`. Nothing is sent and no serial is used. |
-  | The completing DATA, read at the deadline and handed over before any timer step. Repeat with a read time 1 ns earlier, handed over after the deadline | `DeadlineExceeded`, and the DATA is `unmatched`. The repeat ends `Completed`. |
+  | The completing DATA, read at the deadline and handed over before any timer step. Repeat with a read time 1 ns earlier, handed over after the deadline | The machine returns `DeadlineExceeded` and counts `unmatched`. In the repeat it returns `Completed`. The caller gets `NoReply(Deadline)` in both runs. |
   | Nothing heard for T, then DATA read at that instant, not final, handed over before any timer step | `Timeout`; the DATA is `unmatched`. |
   | A call completes by a DATA read at 10.005 s. A start waits for its channel with a deadline of 10.000 s | The waiting start ends `DeadlineExceeded` and takes no call number and no serial. |
   | A start handed over at its deadline, with a channel free. Repeat with a deadline 1 ns later | `DeadlineExceeded`, `sent_any` false; no channel, call number or serial is used. The repeat starts. |
-  | The socket accepts DATA 1 in a send that begins before the deadline and returns after it; then a timer step | The timer step ends the call: `DeadlineExceeded`, `sent_any` true. |
-  | The completing DATA, read on one socket before the deadline. Before it is handed over, a datagram is read on the other socket, and a user starts another call, both after the deadline | The completing DATA is handed over first: `Completed`. |
-  | T = 60 s, the peer last heard 5 s ago; the machine sleeps for 300 s. The deadline is on the boot clock, 120 s away. Repeat with 600 s | `DeadlineExceeded` at the first timer step after waking. In the repeat that step sends nothing; the first PING comes when the awake clock shows KT since the peer was heard, and `Timeout` when it shows T. |
+  | The first send passes the margin check. The socket accepts DATA 1 and returns after the deadline. A timer step follows | The machine records `sent_any` true and returns `DeadlineExceeded` at the timer step. The driver settles `NoReply(Deadline)` for the caller at hand-off, with the late-hand-off event and counter. |
+  | The completing DATA, read on one socket before the deadline. Before it is handed over, a datagram is read on the other socket, and a user starts another call, both after the deadline | The machine takes the completing DATA first and returns `Completed`. The caller gets `NoReply(Deadline)`. |
+  | T = 60 s, the peer last heard 5 s ago; the machine sleeps for 300 s. The deadline is on the boot clock, 120 s away. Repeat with the boot deadline 600 s away | `DeadlineExceeded` at the first timer step after waking. In the repeat that step sends nothing; the first PING comes when the awake clock shows KT since the peer was heard, and `Timeout` when it shows T. |
   | One live call, one waiting for a channel, first DATA queued for a third. A datagram's stamp fails | All three end `DeadlineExceeded`; the third has `sent_any` false and is not sent. The datagram changes nothing. |
   | The same, then a start and a `close` with no stamp, then a stamp and a start with a new deadline on another connection | The start ends `DeadlineExceeded`; the close acts. The last start is sent. |
   | Two live calls, one deadline on the boot clock and one on the awake clock. The next stamp has a higher boot doubt count only. Repeat with both counts higher | The first call ends `DeadlineExceeded`, the second goes on. In the repeat both end. |
