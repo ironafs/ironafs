@@ -27,6 +27,7 @@ Partly superseded by
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
 Amended 2026-12-15 (#343): point 2, sheets 1 and 24.
+Amendment proposed (2026-12-25): points 1.3, 2, 5.2 and 5.5.
 
 ## Context
 
@@ -338,10 +339,17 @@ Revisit point 6 if: C33 is revisited.
    one byte buffer with zeros in a way the compiler keeps. On Linux,
    it also applies and verifies an ID and supplementary-group transition,
    clears and checks the calling thread’s effective, permitted and
-   inheritable capabilities, and probes user-namespace creation for
-   the calling process. The private A6 supervisor chooses the role
+   inheritable capabilities, probes user-namespace creation for the
+   calling process, opens a single directory or read-only file
+   component relative to a held directory descriptor without following
+   symbolic links, classifies one relative entry without following
+   symbolic links, and reads directory entries from a reopened held
+   directory descriptor. The private A6 supervisor chooses the role
    profiles, sequence, refusal policy and evidence. The launcher
-   applies the fixed profile.
+   applies the fixed profile. Configuration, policy and disk callers
+   choose trust rules (uid, mode, file-name filtering, source limits
+   and F-versus-P outcomes) and confinement policy; `ironafs-os`
+   supplies the descriptor-walk mechanism only.
    Which caller is an administrator, and which server is the daemon, is
    decided by its callers. What a clock jump means (C37, points 4 and 5),
    how DNS answers are ranked and cached (C33, points 1 and 6) and what is
@@ -626,6 +634,9 @@ header here. The cell does not replace any platform proof.
 | 25 | `linux-role-ids` | `targets(linux)` | `decl(setgroups, "int(size_t, const gid_t *)")`, `decl(setresgid, "int(gid_t, gid_t, gid_t)")`, `decl(setresuid, "int(uid_t, uid_t, uid_t)")`, `decl(getgroups, "int(int, gid_t *)")`, `decl(getresgid, "int(gid_t *, gid_t *, gid_t *)")`, `decl(getresuid, "int(uid_t *, uid_t *, uid_t *)")`, `arity(clear_groups, 2)`, `arg(clear_groups, 0, eq(0))`, `pointee(clear_groups, 1, type(gid_t))`, `arity(set_gids, 3)`, `arg(set_gids, 0, at_least(1))`, `arg(set_gids, 0, at_most(4294967294))`, `arg(set_gids, 1, at_least(1))`, `arg(set_gids, 1, at_most(4294967294))`, `arg(set_gids, 2, at_least(1))`, `arg(set_gids, 2, at_most(4294967294))`, `arity(set_uids, 3)`, `arg(set_uids, 0, at_least(1))`, `arg(set_uids, 0, at_most(4294967294))`, `arg(set_uids, 1, at_least(1))`, `arg(set_uids, 1, at_most(4294967294))`, `arg(set_uids, 2, at_least(1))`, `arg(set_uids, 2, at_most(4294967294))`, `arity(count_groups, 2)`, `arg(count_groups, 0, eq(0))`, `pointee(count_groups, 1, type(gid_t))`, `arity(read_gids, 3)`, `pointee(read_gids, 0, type(gid_t))`, `pointee(read_gids, 1, type(gid_t))`, `pointee(read_gids, 2, type(gid_t))`, `arity(read_uids, 3)`, `pointee(read_uids, 0, type(uid_t))`, `pointee(read_uids, 1, type(uid_t))`, `pointee(read_uids, 2, type(uid_t))`, `proof(role_id_transition)`, `proof(role_id_outputs)` | `items(c_library)` | `items(C, unsafe)` | `call(setgroups, clear_groups, 1)`, `call(setresgid, set_gids, 1)`, `call(setresuid, set_uids, 1)`, `call(getgroups, count_groups, 1)`, `call(getresgid, read_gids, 1)`, `call(getresuid, read_uids, 1)` | `grp.h`, `unistd.h` |
 | 26 | `linux-capabilities` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arity(cap_set, 7)`, `arg(cap_set, 0, eq(SYS_capset))`, `arg(cap_set, 3, eq(0))`, `arg(cap_set, 4, eq(0))`, `arg(cap_set, 5, eq(0))`, `arg(cap_set, 6, eq(0))`, `operand_type(cap_set, every, core::ffi::c_long)`, `arity(cap_get, 7)`, `arg(cap_get, 0, eq(SYS_capget))`, `arg(cap_get, 3, eq(0))`, `arg(cap_get, 4, eq(0))`, `arg(cap_get, 5, eq(0))`, `arg(cap_get, 6, eq(0))`, `operand_type(cap_get, every, core::ffi::c_long)`, `abi_names(_LINUX_CAPABILITY_VERSION_3, _LINUX_CAPABILITY_U32S_3)`, `proof(capability_buffers)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, cap_set, 1)`, `call(syscall, cap_get, 1)` | `unistd.h`, `sys/syscall.h`, `linux/capability.h` |
 | 29 | `linux-userns-probe` | `targets(linux)` | `decl(unshare, "int(int)")`, `arity(probe_userns, 1)`, `arg(probe_userns, 0, eq(CLONE_NEWUSER))`, `abi_names(EPERM)`, `proof(userns_result)` | `items(c_library)` | `items(C, unsafe)` | `call(unshare, probe_userns, 1)` | `sched.h`, `errno.h` |
+| 30 | `linux-openat` | `targets(linux)` | `decl(openat, "int(int, const char *, int, ...)")`, `arity(open_dir, 3)`, `arg(open_dir, 2, bits(O_RDONLY, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC))`, `arity(open_file, 3)`, `arg(open_file, 2, bits(O_RDONLY, O_NOFOLLOW, O_NONBLOCK, O_NOCTTY, O_CLOEXEC))`, `abi_names(EINTR, ELOOP, ENOTDIR, EISDIR)`, `proof(openat_single_component_and_adoption)` | `items(c_library)` | `items(C, unsafe)` | `call(openat, open_dir, 1)`, `call(openat, open_file, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, opened_fd, std::os::fd::OwnedFd, guarded_return(openat, at_least(0)), 1)` | `fcntl.h`, `errno.h` |
+| 31 | `linux-fstatat` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arity(stat_at, 7)`, `arg(stat_at, 0, eq(SYS_newfstatat))`, `arg(stat_at, 4, eq(AT_SYMLINK_NOFOLLOW))`, `arg(stat_at, 5, eq(0))`, `arg(stat_at, 6, eq(0))`, `operand_type(stat_at, every, core::ffi::c_long)`, `abi_names(S_IFMT, S_IFREG, S_IFDIR, S_IFLNK)`, `proof(fstatat_single_component_and_buffer)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, stat_at, 1)` | `fcntl.h`, `sys/stat.h`, `unistd.h`, `sys/syscall.h` |
+| 32 | `linux-getdents` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arity(read_dir, 7)`, `arg(read_dir, 0, eq(SYS_getdents64))`, `arg(read_dir, 3, at_least(1))`, `arg(read_dir, 3, at_most(8192))`, `arg(read_dir, 4, eq(0))`, `arg(read_dir, 5, eq(0))`, `arg(read_dir, 6, eq(0))`, `operand_type(read_dir, every, core::ffi::c_long)`, `abi_names(DT_UNKNOWN, DT_REG, DT_DIR, DT_LNK)`, `proof(getdents64_buffer_and_decoder)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, read_dir, 1)` | `dirent.h`, `unistd.h`, `sys/syscall.h` |
 
 - **The boot clock** is `CLOCK_BOOTTIME`, `CLOCK_MONOTONIC_RAW` and
   `GetTickCount64`. **The awake clock** is `CLOCK_MONOTONIC`,
@@ -1881,6 +1892,208 @@ before their own rows or sheets can be included.
     *Revisit if:* a safe equivalent ships, the operation or denial
     semantics change, or a probe control fails.
 
+Rows 30 to 32 supply the minimal Linux read-only descriptor-walk
+primitives needed by `policy_descriptor_walk` in
+[config-schema.md](../specs/config-schema.md) (5.1, points 3 to 4) and
+shared with `ironafs-disk` (#99,
+[seams-and-scheduling.md](../specs/seams-and-scheduling.md), 5.5 and
+section 13, Q17) where flags, ownership and lifetimes agree. Pinned
+safe Rust (`rust-toolchain.toml`, Rust 1.100.0) already satisfies root
+open (`std::fs::File::open("/")`), descriptor metadata (`fstat` via
+`File::metadata` and `std::os::unix::fs::MetadataExt`), and bounded
+file reads (`std::io::Read::take`), so no foreign site is added for
+`fstat` or reads. Mutating disk operations (`O_CREAT` with `O_EXCL`,
+`mkdirat`, `renameat`, `unlinkat`) carry different guarantees and stay
+out of this amendment for #99's own decision. Trust policy stays in
+the callers.
+
+30. **`linux-openat`.**
+    *Interface:* three safe functions over borrowed directory
+    descriptors (`std::os::fd::BorrowedFd`) and validated single
+    component names (`ComponentName`, rejecting empty names, interior
+    NUL, `/`, `.` and `..`):
+    `pub fn open_dir_at(dir: BorrowedFd<'_>, name: &ComponentName) -> Result<OwnedFd, OpenAtError>`,
+    `pub fn reopen_dir(dir: BorrowedFd<'_>) -> Result<OwnedFd, OpenAtError>`, and
+    `pub fn open_readonly_file_at(dir: BorrowedFd<'_>, name: &ComponentName) -> Result<OwnedFd, OpenAtError>`.
+    `open_dir_at` and `reopen_dir` share the `open_dir` site (exact
+    flag union of `O_RDONLY`, `O_NOFOLLOW`, `O_DIRECTORY` and
+    `O_CLOEXEC`), with `reopen_dir` passing the static C string `"."`
+    so callers obtain an independent open file description at offset 0
+    bound to the exact same directory inode before listing (row 32).
+    `open_readonly_file_at` uses the separate `open_file` site (exact
+    flag union of `O_RDONLY`, `O_NOFOLLOW`, `O_NONBLOCK`, `O_NOCTTY`
+    and `O_CLOEXEC`) because regular-file opening carries different
+    non-blocking and no-controlling-terminal guarantees. `OpenAtError`
+    separates `Symlink` (`ELOOP`), `NotDirectory` (`ENOTDIR`),
+    `IsDirectory` (`EISDIR`), `NotFound` (`ENOENT`), `Os(io::Error)`
+    and `Unexpected(i32)`. Both configuration/policy walks and `#99`
+    read-only walks share these operations without encoding trust or
+    store policy in `ironafs-os`.
+    *Obligations, `openat_single_component_and_adoption`:* `dir` is a
+    live `BorrowedFd` for the entire call. The name buffer is a
+    wrapper-owned NUL-terminated single component (or static `".\0"`
+    for `reopen_dir`). Neither role sets `O_CREAT` or `O_TMPFILE`, so
+    the three-argument call matches POSIX `openat(int, const char *, int, ...)`
+    without a mode argument. On `-1`, capture errno immediately on the
+    same thread with `io::Error::last_os_error()`, retrying on `EINTR`
+    within a bounded retry helper or returning the typed error
+    consistently across callers. Adopt via `OwnedFd::from_raw_fd` in
+    one private helper only when the return value is at least `0`; any
+    return below `-1` is `Unexpected` and never adopted.
+    [openat(2)](https://man7.org/linux/man-pages/man2/openat.2.html).
+    *Test (Linux VM and Miri plan):* native Linux VM tests on glibc
+    2.28 (build goal), glibc 2.17 (conditional RHEL 7.9), current
+    glibc and musl covering componentwise directory walk from `/`,
+    symlink at ancestor, directory and leaf (`Symlink` or
+    `NotDirectory`), non-directory at directory step (`NotDirectory`),
+    FIFO and device opened with `open_readonly_file_at` returning
+    without blocking or acquiring a controlling terminal, replaced
+    directory after `open_dir_at` (`reopen_dir` and child opens stay
+    bound to the original checked directory, plus unlinked directory
+    reopen behaviour recorded), disappearing entry (`NotFound`), and
+    `FD_CLOEXEC` set on every returned `OwnedFd`. Miri stand-ins force
+    `ELOOP`, `ENOTDIR`, `EISDIR`, `ENOENT`, `EINTR`, `EACCES`,
+    unexpected negative returns below `-1`, and invalid component
+    names refused before any call. ABI evidence plan: `check-abi` C11
+    `_Generic` check of `openat`'s prototype and constant values
+    `O_RDONLY`, `O_NOFOLLOW`, `O_DIRECTORY`, `O_NONBLOCK`, `O_NOCTTY`,
+    `O_CLOEXEC`, `EINTR`, `ELOOP`, `ENOTDIR` and `EISDIR` against
+    `fcntl.h` and `errno.h` on all four Linux triples plus the legacy
+    glibc 2.28 lane. `check-os` coverage plan: while staged, verify
+    four approved statuses, no `code` key and exact `approved_headers`
+    mirror; on implementation, enforce exact `open_dir` and
+    `open_file` flag unions, 3-argument arity, single `openat` extern
+    and guarded `OwnedFd::from_raw_fd` adoption. Fuzz classification
+    is `none` (call status and descriptor adoption only).
+    *Revisit if:* a safe descriptor-relative open ships in the pinned
+    standard library, a flag constant changes, or a VM control fails.
+
+31. **`linux-fstatat`.**
+    *Interface:*
+    `pub fn stat_no_follow_at(dir: BorrowedFd<'_>, name: &ComponentName) -> Result<EntryStat, StatAtError>`
+    returning owned `EntryStat` with `kind: EntryKind` (`Regular`,
+    `Directory`, `Symlink`, `Other`), permission bits `mode: u32`,
+    `uid: u32`, `gid: u32`, `dev: u64` and `ino: u64`, and
+    `StatAtError` separating `NotFound` (`ENOENT`), `Os(io::Error)`
+    and `Unexpected(i64)`. Reached through `syscall(SYS_newfstatat, ...)`
+    rather than `fstatat` because glibc 2.17 through 2.32 provides
+    `fstatat` only as an inline header wrapper over `__fxstatat` (the
+    exported `fstatat` symbol appeared in glibc 2.33), and rather than
+    `statx` because `statx` requires Linux 4.11+ (above RHEL 7.9's
+    3.10 kernel). Shared by `policy_descriptor_walk` (pre-open check
+    rejecting special files and links before `openat`) and `#99`
+    (`Disk::list` `DT_UNKNOWN` fallback and no-follow `EntryKind`
+    classification). Trust decisions stay in the callers.
+    *Obligations, `fstatat_single_component_and_buffer`:* pass seven
+    `core::ffi::c_long` arguments: `SYS_newfstatat`, `dir.as_raw_fd()`,
+    the exposed address of the live NUL-terminated single-component
+    name buffer, the exposed address of a distinct zero-initialized
+    local arch-specific `abi::stat` buffer, `AT_SYMLINK_NOFOLLOW`,
+    `0` and `0`. Check the return value first: `-1` captures errno
+    immediately via `io::Error::last_os_error()`, any nonzero return
+    other than `-1` is `Unexpected`, and failed output is discarded.
+    On `0`, copy fields by value into an owned snapshot and build
+    `EntryStat` through a safe validator using ABI-checked `S_IFMT`,
+    `S_IFREG`, `S_IFDIR` and `S_IFLNK`, classifying any other file
+    type bit pattern as `Other` without panicking.
+    [fstatat(2)](https://man7.org/linux/man-pages/man2/fstatat.2.html) ·
+    [syscall(2)](https://man7.org/linux/man-pages/man2/syscall.2.html).
+    *Test (Linux VM and Miri plan):* native Linux VM tests on x86_64
+    and aarch64 across glibc 2.28, glibc 2.17 (conditional RHEL 7.9),
+    current glibc and musl cross-checking every `EntryStat` field
+    against safe `File::metadata()` for regular files and directories,
+    confirming symlinks report `Symlink` without following, FIFOs,
+    sockets, devices (where permitted) and directories report
+    non-`Regular` without opening, disappearing entries return
+    `NotFound`, replaced directories stay bound to the held `dirfd`,
+    and `EACCES` or `EIO` return `Os` rather than `Untrusted`. Miri
+    stand-ins cover every `S_IFMT` type and unknown mode bits, `-1`,
+    unexpected nonzero returns, stale errno ignored on `0`, and
+    invalid component names refused before call. ABI evidence plan:
+    `check-abi` C11 assertions on `SYS_newfstatat` (262 on x86_64, 79
+    on aarch64), `AT_SYMLINK_NOFOLLOW`, `S_IFMT`, `S_IFREG`,
+    `S_IFDIR`, `S_IFLNK`, and arch-specific `struct stat` size,
+    alignment, field offsets and `_Generic` field types against
+    `fcntl.h`, `sys/stat.h`, `unistd.h` and `sys/syscall.h` on all
+    four Linux triples plus glibc 2.28, paired with the native VM
+    cross-check confirming kernel `SYS_newfstatat` layout agrees with
+    userspace `struct stat`. `check-os` coverage plan: while staged,
+    verify four approved statuses, no `code` key and exact
+    `approved_headers` mirror; on implementation, enforce 7 `c_long`
+    operands, `SYS_newfstatat`, `AT_SYMLINK_NOFOLLOW` and trailing
+    zeros. Fuzz classification requires a separate Firm point 6.5
+    (ADR 0008 and ADR 0010) validator-fuzzing supplement accepted
+    before implementation.
+    *Revisit if:* a safe descriptor-relative no-follow stat ships in
+    the pinned standard library, the glibc floor moves to 2.33+ or
+    kernel floor to 4.11+, or a `struct stat` ABI check fails.
+
+32. **`linux-getdents`.**
+    *Interface:*
+    `pub fn read_dir_batch(reopened_dir: BorrowedFd<'_>, buf: &mut [u8; 8192]) -> Result<usize, GetDentsError>`
+    together with a pure safe decoder
+    `pub fn decode_dirents64(bytes: &[u8]) -> Result<Vec<DirEntry>, GetDentsError>`
+    (returning owned raw entry names and `DirEntryType` from
+    `DT_UNKNOWN`, `DT_REG`, `DT_DIR`, `DT_LNK` or `Other`, skipping
+    `.` and `..`), where `GetDentsError` separates `Os(io::Error)`,
+    `Unexpected(i64)` and `MalformedRecord`. Reached through
+    `syscall(SYS_getdents64, ...)` on an independent descriptor
+    obtained via row 30's `reopen_dir` rather than `fdopendir` and
+    `readdir` (because `readdir` requires setting `errno = 0` to tell
+    EOF from I/O error, which point 2's no-`errno`-symbol rule forbids,
+    and `fdopendir` takes ownership or shares seek offsets under `dup`)
+    and rather than glibc's `getdents64` wrapper (added in glibc 2.30,
+    above point 5.5's 2.28 and 2.17 floor). Shared by
+    `policy_descriptor_walk` (filtering `*.toml` and bounding at
+    `config.sources_max`) and `#99` (`Disk::list` with `DT_UNKNOWN`
+    falling back to row 31). All name filtering, sorting and caps stay
+    in callers.
+    *Obligations, `getdents64_buffer_and_decoder`:* pass seven
+    `core::ffi::c_long` arguments: `SYS_getdents64`,
+    `reopened_dir.as_raw_fd()`, the exposed writable address of `buf`,
+    `buf.len()` (bounded in `1..=8192`), `0`, `0` and `0`. On `0`,
+    return `Ok(0)` (clean EOF). On `-1`, capture errno immediately via
+    `io::Error::last_os_error()`. Any return below `-1` or above
+    `buf.len()` is `Unexpected`. Pass only the initialized prefix
+    `&buf[..n]` to `decode_dirents64`. The safe decoder parses each
+    19-byte fixed `linux_dirent64` header (`u64 d_ino` at 0,
+    `i64 d_off` at 8, `u16 d_reclen` at 16, `u8 d_type` at 18) with
+    checked arithmetic only, refuses `d_reclen` below 20, any record
+    extending past `n`, missing NUL terminator within `19..d_reclen`
+    or empty name as `MalformedRecord`, and maps `d_type` through
+    ABI-checked `DT_UNKNOWN`, `DT_REG`, `DT_DIR` and `DT_LNK`.
+    [getdents64(2)](https://man7.org/linux/man-pages/man2/getdents64.2.html) ·
+    [syscall(2)](https://man7.org/linux/man-pages/man2/syscall.2.html).
+    *Test (Linux VM and Miri plan):* native Linux VM tests across
+    glibc 2.28, glibc 2.17 (conditional RHEL 7.9), current glibc and
+    musl covering empty directory (clean EOF), regular files,
+    subdirectories, symlinks, FIFOs and sockets, multi-batch listings
+    over 8192 bytes, replaced directory after opening the directory
+    descriptor (`reopen_dir` plus `read_dir_batch` lists the original
+    checked directory, never the replacement), concurrent listings on
+    one shared directory descriptor using separate `reopen_dir`
+    handles, `DT_UNKNOWN` classification, and mid-listing error versus
+    clean EOF. Miri stand-ins cover short buffers, `d_reclen` below
+    20, `d_reclen` past end, offset overflow, missing NUL, empty
+    names, `.` and `..` filtering, every `d_type` including unknown
+    values, return values above `8192` or below `-1`, and mid-listing
+    `EIO` after an earlier non-empty batch. ABI evidence plan:
+    `check-abi` C11 assertions on `SYS_getdents64` (217 on x86_64, 61
+    on aarch64), `DT_UNKNOWN`, `DT_REG`, `DT_DIR` and `DT_LNK` against
+    `dirent.h`, `unistd.h` and `sys/syscall.h` on all four Linux
+    triples plus glibc 2.28, paired with native Linux VM verification
+    of `linux_dirent64` record header offsets. `check-os` coverage
+    plan: while staged, verify four approved statuses, no `code` key
+    and exact `approved_headers` mirror; on implementation, enforce 7
+    `c_long` operands, `SYS_getdents64`, length bounds `1..=8192` and
+    trailing zeros. Fuzz classification requires a separate Firm point
+    6.5 (ADR 0008 and ADR 0010) validator-fuzzing supplement for
+    `decode_dirents64` (bounded input up to 8192 bytes) accepted
+    before implementation.
+    *Revisit if:* a safe descriptor-bound directory iterator ships in
+    the pinned standard library, the ABI changes, or a listing control
+    fails.
+
 - **Two callbacks, both for DNS.** No other site passes a function
   pointer to foreign code, and no other foreign code calls into Rust. The
   macOS reply callback (point 3.3) is called only from within
@@ -2511,7 +2724,16 @@ decision and a change to this point (point 7).
    proof also cover `uid_t`, `gid_t`, `size_t`, the V3 capability
    header and data structures and their two-record count, and the
    numbers of `capget` and `capset` (125 and 126 on x86_64, 90 and 91
-   on aarch64). The number of `getrandom` is 318 on x86_64 and 278 on
+   on aarch64). The declarations and proof also cover `openat`, the open
+   flags (`O_RDONLY`, `O_NOFOLLOW`, `O_DIRECTORY`, `O_NONBLOCK`,
+   `O_NOCTTY`, `O_CLOEXEC`), `AT_SYMLINK_NOFOLLOW`, `EINTR`, `ELOOP`,
+   `ENOTDIR`, `EISDIR`, arch-specific `struct stat` (144 bytes on x86_64
+   and 128 bytes on aarch64; UNVERIFIED until point 5.6's check and
+   native cross-check run), `S_IFMT`, `S_IFREG`, `S_IFDIR`, `S_IFLNK`,
+   `DT_UNKNOWN`, `DT_REG`, `DT_DIR`, `DT_LNK`, the 19-byte
+   `linux_dirent64` record header offsets, and the system-call numbers
+   of `newfstatat` (262 on x86_64, 79 on aarch64) and `getdents64`
+   (217 on x86_64, 61 on aarch64). The number of `getrandom` is 318 on x86_64 and 278 on
    aarch64 (Context). `struct
    msghdr` and `struct cmsghdr` are declared per C library: glibc and musl
    give the same sizes and offsets on these targets but different field
@@ -2639,7 +2861,14 @@ decision and a change to this point (point 7).
    is in glibc from 2.8 (CONFIRMED, Context), and the others are older
    POSIX and BSD calls (UNVERIFIED at a glibc 2.17 source; the
    run on 2.17 settles it). That musl offers `eventfd` with the same
-   flags is UNVERIFIED; the musl run settles it.
+   flags is UNVERIFIED; the musl run settles it. For rows 30 to 32:
+   `openat` is a POSIX.1-2008 call exported in glibc from 2.4 (`GLIBC_2.4`
+   on x86_64, `GLIBC_2.17` on aarch64) and in musl (UNVERIFIED at a
+   glibc 2.17/2.28 binary until executed); `newfstatat` and `getdents64`
+   are reached through `syscall` with their call numbers because glibc
+   2.17 through 2.32 lacks an exported `fstatat` symbol (added in 2.33),
+   glibc's `getdents64` wrapper was added in 2.30, and `readdir` would
+   require declaring an `errno` symbol in violation of point 2.
 6. **An ABI check per target, in CI.** For each site with a foreign item
    (a site with none, `mem-wipe`, is gated by sheet 24's release-assembly
    check instead, under the same MISSING rule), a small C file is
@@ -2999,8 +3228,8 @@ no macOS or Windows component's status: that is the owner's (below).
 
 | Component | Linked how | (a): candidate Major Component | (b): serves-only route | (b): Standard Interface route | Status |
 |---|---|---|---|---|---|
-| Linux kernel (`syscall` for `getrandom`, `capset` and `capget`, with the other Linux calls in the closed list through the C library) | not linked: system calls | The kernel is itself a Major Component; IronAFS talks to it and links none of it (ADR 0001, "Out of scope"). | not needed | not needed | CONFIRMED (GPLv3 §1 names the kernel; ADR 0001) |
-| glibc (rows 1, 8, 11 to 15, 21 to 23, 25, 26 and 29) | dynamically | OPEN: the kernel, as each distribution packages it, or another component; packaging and boundary not verified | OPEN: not relied on | Reads on its ISO C and POSIX functions (official standards; glibc's own source is public); OPEN per Linux-specific function | System Library reading UNVERIFIED. Its licence is LGPL-2.1-or-later, which is GPLv3-compatible, so the outcome does not depend on the reading: compatibility CONFIRMED (licence) |
+| Linux kernel (`syscall` for `getrandom`, `capset`, `capget`, `newfstatat` and `getdents64`, with the other Linux calls in the closed list through the C library) | not linked: system calls | The kernel is itself a Major Component; IronAFS talks to it and links none of it (ADR 0001, "Out of scope"). | not needed | not needed | CONFIRMED (GPLv3 §1 names the kernel; ADR 0001) |
+| glibc (rows 1, 8, 11 to 15, 21 to 23, 25, 26 and 29 to 32) | dynamically | OPEN: the kernel, as each distribution packages it, or another component; packaging and boundary not verified | OPEN: not relied on | Reads on its ISO C and POSIX functions (official standards; glibc's own source is public); OPEN per Linux-specific function | System Library reading UNVERIFIED. Its licence is LGPL-2.1-or-later, which is GPLv3-compatible, so the outcome does not depend on the reading: compatibility CONFIRMED (licence) |
 | musl (static Linux build) | statically, into the binary | not assessed | not assessed | not assessed | The static build is assessed under musl's own licence (MIT, GPLv3-compatible) and its notices, which travel with the binary (ADR 0001, "Releases"), without relying on the System Libraries exception. CONFIRMED (licence); notices are the Linux packaging decision's |
 | macOS libSystem (clocks, dump limit, peer credentials, `poll`, `dns_sd`, unified logging) | dynamically | OPEN: ships with macOS; whether it is packaged with a Major Component (the kernel or the operating system's core) and not part of it is not verified. Apple's statement that it does not support statically linked binaries is UNVERIFIED (to be inspected at source). | OPEN: libSystem offers much more than enabling use with the kernel | OPEN: some calls are POSIX (`poll`, `setrlimit`, `getsockopt`; rows 7, 11, 16), others Apple's own (`clock_gettime_nsec_np`, `dns_sd`, unified logging; rows 2, 7, 5); per interface, not verified | owner's decision; UNVERIFIED |
 | macOS Security.framework (`SecRandomCopyBytes`, row 9) | dynamically | OPEN, as for libSystem | OPEN: a framework with broad functions | OPEN: not verified for this interface | owner's decision; UNVERIFIED |
@@ -3197,6 +3426,60 @@ no macOS or Windows component's status: that is the owner's (below).
 
 
 ## Review
+
+- **Proposed amendment, 2026-12-25: points 1.3, 2, 5.2 and 5.5.**
+  Stages three wholly approved Linux descriptor-walk rows — row 30
+  (`linux-openat`), row 31 (`linux-fstatat`) and row 32
+  (`linux-getdents`) — with approved statuses on all four Linux triples,
+  no `code` record, and ADR 0011 `approved_headers` mirrors in
+  `crates/ironafs-os/sites.json`.
+  - **Evidence.** On pinned Rust 1.100.0 (`rust-toolchain.toml`) with no
+    third-party dependencies (`Cargo.toml`), safe Rust covers root open
+    (`std::fs::File::open("/")`), descriptor metadata (`fstat` via
+    `File::metadata` and `std::os::unix::fs::MetadataExt`) and bounded
+    reads (`std::io::Read::take`), but has no descriptor-relative
+    no-follow `openat`, no descriptor-relative no-follow `fstatat`, and
+    no held-directory listing. `SYS_newfstatat` preserves point 5.5's
+    glibc 2.17/2.28 floor (glibc exported `fstatat` only in 2.33) and
+    Linux 3.10+ compatibility (`statx` requires 4.11+). `SYS_getdents64`
+    over a row 30 `reopen_dir` handle preserves point 2's no-`errno`-symbol
+    rule (which `readdir` would break), avoids glibc 2.30's wrapper, and
+    gives concurrent callers independent seek offsets. Rows 30 to 32 are
+    shared between `policy_descriptor_walk`
+    ([config-schema.md](../specs/config-schema.md), 5.1, points 3 to 4;
+    M2a-73 reload) and `ironafs-disk` (#99 read-only traversal,
+    classification and listing); mutating disk operations stay separate
+    for #99, trust policy stays in callers, and pure `ironafs-config`
+    (#93) parses bytes only.
+  - **Firm rules.** These are Working changes under point 7.2. Every
+    Firm point (1.1, 1.2, 1.5, closed list, 5.6, 5.7, 6 and 7) holds in
+    full; rows 31 and 32 additionally require a Firm point 6.5 (ADR 0008
+    and ADR 0010) validator-fuzzing supplement accepted before
+    implementation. No `unsafe` implementation code is written before
+    owner acceptance (point 7.1).
+  - **Sweep.** Checked every text stating the Linux configuration/policy
+    walk, `#99` disk sites, or C5.5/ADR 0005 closed-list rules:
+    `docs/adr/0004-architecture-1-core.md` (C5, point 5 and revisit
+    line, amended alongside this change), `docs/adr/0004-architecture.md`
+    (status and Review), `docs/adr/README.md` (index annotated),
+    `docs/specs/config-schema.md` (5.1, point 3 `policy_descriptor_walk`
+    and section 13, updated), `docs/specs/seams-and-scheduling.md`
+    (section 13, Q17, updated for shared Linux read-only walk sites),
+    `docs/specs/dns-client.md` (5.6.4, point 6, checked and consistent),
+    `crates/ironafs-os/sites.json` (staged rows 30 to 32 with ADR 0011
+    `approved_headers` mirrors), and `crates/xtask/src/os/` (`EXPECTED`
+    and inventory/contract tests updated). `crates/ironafs-os/src/lib.rs`,
+    `crates/xtask/src/deps.rs`, `AGENTS.md` and
+    `docs/coding-standards.md` do not enumerate rows and stay unchanged.
+  - **Actors.** The maintainer requires strongest-tier Class S review
+    (non-author design and security seats) and owner acceptance of this
+    amendment and the C5.5 amendment before any implementation of rows
+    30 to 32; contributors and agents must keep rows 30 to 32 staged
+    without code until acceptance (and the point 6.5 fuzz supplement for
+    rows 31 and 32); CI enforces the staged rows, header mirrors and
+    absence of code through `cargo xtask check-os`.
+  - **Review rounds.** Strongest-tier Class S review and owner
+    acceptance pending before implementation.
 
 - **Amended 2026-12-15 (#343): point 2, sheets 1 and 24.**
   Under point 7.2, the sheets specify the source predicates already named

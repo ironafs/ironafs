@@ -726,3 +726,60 @@ fn bounds_beside_an_exact_predicate_the_check_cannot_evaluate_fail() {
         "{found:?}"
     );
 }
+
+#[test]
+fn linux_descriptor_walk_contracts_read_and_enforce_restrictions() {
+    let target = "x86_64-unknown-linux-gnu";
+    let expected_domain = [
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+    ];
+    for (id, decl) in [
+        ("linux-openat", "openat"),
+        ("linux-fstatat", "syscall"),
+        ("linux-getdents", "syscall"),
+    ] {
+        let row = contract(id);
+        assert!(row.declares_on_linux());
+        let domain: Vec<_> = row.domain().into_iter().collect();
+        assert_eq!(domain, expected_domain);
+        assert_eq!(row.declarations(target), [decl]);
+        assert_eq!(row.pending(target), [] as [&str; 0]);
+    }
+
+    let found = planted(
+        "linux-openat",
+        1,
+        "`arg(open_dir, 2, bits(O_RDONLY, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC))`",
+        "`arg(open_dir, 2, bits(O_RDONLY, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC))`, \
+         `arg(open_dir, 2, eq(O_RDONLY))`",
+    );
+    assert!(
+        found.iter().any(|p| p.contains("conflicts with")),
+        "{found:?}"
+    );
+
+    let found = planted(
+        "linux-openat",
+        1,
+        "`decl(openat, \"int(int, const char *, int, ...)\")`, ",
+        "",
+    );
+    assert!(
+        found.iter().any(|p| p.contains("does not declare")),
+        "{found:?}"
+    );
+
+    let found = planted(
+        "linux-getdents",
+        1,
+        "`arg(read_dir, 3, at_most(8192))`",
+        "`arg(read_dir, 3, at_most(0))`",
+    );
+    assert!(
+        found.iter().any(|p| p.contains("leave no value")),
+        "{found:?}"
+    );
+}

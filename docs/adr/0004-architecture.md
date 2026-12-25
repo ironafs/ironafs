@@ -11,6 +11,7 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
+Amendment proposed (2026-12-25): C5, point 5.
 
 ## Context
 
@@ -610,6 +611,60 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Proposed amendment, 2026-12-25: C5, point 5.** Adds the Linux
+  descriptor-relative no-follow directory and read-only file opens,
+  no-follow relative entry classification, and held-directory listing
+  sites of [ADR 0005](0005-ironafs-os.md#2-the-closed-list) (rows 30 to
+  32) to C5, point 5's list of calls with no safe route, for the Linux
+  configuration and policy walk (O17, O18, O19;
+  [config-schema.md](../specs/config-schema.md), 5.1, points 3 to 4) and
+  shared with `ironafs-disk` (#99) where flags, ownership and lifetimes
+  agree. Mutating disk operations (`O_CREAT | O_EXCL`, `mkdirat`,
+  `renameat`, `unlinkat`) carry different guarantees and stay separate
+  for #99; trust policy stays in the callers; pure `ironafs-config`
+  (#93) stays byte-only and `#![no_std]`. C5 stays Working; no Firm
+  decision is weakened (ADR 0004 constraint 2, ADR 0005 points 1.1, 1.2,
+  1.5, 5.6, 5.7, 6 and 7, and O19.3/O19.7 still hold in full).
+  - **Evidence.** On the pinned toolchain (`rust-toolchain.toml`,
+    Rust 1.100.0) with no third-party dependencies (`Cargo.toml`,
+    coding standards rule 21), safe `std::fs::File::open("/")`,
+    `File::metadata` with `std::os::unix::fs::MetadataExt` (`fstat`)
+    and `std::io::Read::take` satisfy root open, descriptor metadata
+    and bounded reads, but `std::fs` provides no descriptor-relative
+    no-follow open (`openat`), no descriptor-relative no-follow entry
+    classification (`SYS_newfstatat`), and no held-directory listing
+    (`SYS_getdents64`).
+  - **Sweep.** Searched and checked the texts stating C5, point 5's
+    rule and the Linux configuration/policy and disk walk rules:
+    `docs/adr/0004-architecture-1-core.md` (C5, point 5 and its
+    "Revisit if", updated here), `docs/adr/0004-architecture.md`
+    (status and Review, updated here), `docs/adr/0005-ironafs-os.md`
+    (points 1.3, 2, 5.2, GPLv3 table and Review, updated in this same
+    change), `docs/adr/README.md` (index status annotated),
+    `docs/specs/config-schema.md` (5.1, point 3 `policy_descriptor_walk`
+    and section 13, updated), `docs/specs/seams-and-scheduling.md`
+    (section 13, Q17, updated to note the proposed shared Linux
+    read-only walk sites while keeping mutating disk operations and
+    non-Linux sites for #99), and `docs/specs/dns-client.md` (5.6.4,
+    point 6, checked; cross-reference to `config-schema.md` 5.1, points
+    3 to 4, remains aligned). Historical quotes in ADR 0005's Context
+    and Consequences (#49) and dated review records in `docs/reviews/`
+    record earlier dates and are not rewritten. `crates/ironafs-os/src/lib.rs`,
+    `crates/xtask/src/deps.rs`, `AGENTS.md` and `docs/coding-standards.md`
+    do not restate C5, point 5's enumerated list and stay unchanged.
+  - **Actors.** The maintainer checks strongest-tier Class S review
+    and accepts this amendment and ADR 0005's rows 30 to 32 before any
+    `unsafe` implementation is written. Contributors and their agents
+    must not implement rows 30 to 32 or call them from `ironafsd`
+    (M2a-73) or `ironafs-disk` (#99) until owner acceptance and the
+    ADR 0005, point 6.5, validator-fuzzing supplement for rows 31 and 32
+    are accepted. CI (`cargo xtask check-os`) enforces that the staged
+    rows stay approved-only with no code and exact ADR 0011 header
+    mirrors.
+  - **Review rounds.** Strongest-tier Class S review (non-author design
+    and security seats) and owner acceptance pending before
+    implementation.
 
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
   2026-11-21 decision that SHA-256 uses IronAFS's own vectors with

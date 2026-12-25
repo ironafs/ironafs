@@ -138,6 +138,9 @@ const EXPECTED: &[Identity<'_>] = &[
     ("25", "linux-role-ids"),
     ("26", "linux-capabilities"),
     ("29", "linux-userns-probe"),
+    ("30", "linux-openat"),
+    ("31", "linux-fstatat"),
+    ("32", "linux-getdents"),
 ];
 
 fn wipe_number() -> &'static str {
@@ -2177,4 +2180,62 @@ fn a_block_s_kind_comes_from_the_copy_s_own_lists() {
     assert_eq!(BlockKind::of("abi::syscall"), BlockKind::Call);
     // A same-named write elsewhere is no write.
     assert_eq!(BlockKind::of("shadow::write_volatile"), BlockKind::Call);
+}
+
+#[test]
+fn linux_descriptor_walk_rows_are_staged_with_approved_headers() {
+    let adr = adr_text();
+    let copy = inventory_text();
+    let inventory = parse(&copy).unwrap();
+    let rows = complete_rows(&adr, &inventory, EXPECTED).unwrap();
+    assert_eq!(problems(&inventory, &adr), [] as [String; 0]);
+
+    let raw = crate::json::parse(&copy).unwrap();
+    let raw_rows = raw.get("rows").unwrap().as_array().unwrap();
+    let linux_targets = [
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+    ];
+    let cases: [(&str, &str, &[&str]); 3] = [
+        ("30", "linux-openat", &["fcntl.h", "errno.h"]),
+        (
+            "31",
+            "linux-fstatat",
+            &["fcntl.h", "sys/stat.h", "unistd.h", "sys/syscall.h"],
+        ),
+        (
+            "32",
+            "linux-getdents",
+            &["dirent.h", "unistd.h", "sys/syscall.h"],
+        ),
+    ];
+    let msg = "approved_headers differs";
+    for (number, id, headers) in cases {
+        let position = EXPECTED
+            .iter()
+            .position(|identity| *identity == (number, id))
+            .unwrap();
+        assert_eq!(rows[position].number, number);
+        assert_eq!(rows[position].id, id);
+        let row = &inventory.rows[position];
+        assert_eq!(row.status.len(), 4);
+        for target in linux_targets {
+            assert_eq!(row.status.get(target), Some(&Status::Approved));
+        }
+        assert!(row.code.is_none());
+        assert!(raw_rows[position].get("code").is_none());
+        let expected: Vec<_> = headers.iter().copied().map(str::to_owned).collect();
+        assert_eq!(row.approved_headers.as_deref(), Some(expected.as_slice()));
+
+        let mut drifted = inventory.clone();
+        let mirror = &mut drifted.rows[position].approved_headers;
+        mirror.as_mut().unwrap().reverse();
+        let found = problems(&drifted, &adr);
+        assert!(
+            found.iter().any(|problem| problem.contains(msg)),
+            "{id}: {found:?}"
+        );
+    }
 }

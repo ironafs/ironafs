@@ -3016,20 +3016,30 @@ real platforms.
   refuse a build). Blocks: each driver that relies on one. Tracked in
   issues #99 (the disk facts), #57 (the condition variable) and #79 (the
   Rust rules and datagram acceptance).
-- **Q17. `ironafs-os` sites for `ironafs-disk`.** ADR 0005's closed list
-  has the free-space query on Linux only. `ironafs-disk` also needs, per
-  platform where the standard library has no safe route: the stronger
-  flush O41, point 4, qualifies (macOS), root-relative no-follow lookups
-  and mutations, the sync of a directory through a held handle where the
-  standard library cannot open one, and free space on macOS and
-  Windows. Each is a row added by ADR 0005's own amendment rule, with its
-  proof, before `ironafs-disk` calls it; which calls they are is
-  UNVERIFIED until Q16 registers them. Blocks: `ironafs-disk`'s driver
-  operations (issue #99), which wait for the gate-only package, for Q16's
-  registered facts, and for an accepted ADR 0005 amendment before the
-  code for any new or changed site. The gate-only package (C4, point 3,
-  created by the fault-feature pull request of issue #156) calls no
-  site. Tracked in issue #99.
+- **Q17. `ironafs-os` sites for `ironafs-disk`.** ADR 0005's accepted
+  closed list has the free-space query on Linux only (row 22). A
+  proposed 2026-12-25 amendment stages three shared Linux read-only
+  descriptor-walk rows (`linux-openat`, `linux-fstatat` and
+  `linux-getdents`, rows 30 to 32) for `policy_descriptor_walk` and
+  shared with `ironafs-disk` where flags, ownership and lifetimes agree
+  (root-relative no-follow directory and read-only file opens, no-follow
+  entry classification and held-directory listing; safe `File::sync_all`
+  on an opened directory `File` covers Linux `sync_dir`). `ironafs-disk`
+  still needs, per platform where the standard library has no safe
+  route: mutating root-relative no-follow calls on Linux (`O_CREAT |
+  O_EXCL` create, `mkdirat`, `renameat`, `unlinkat`), the stronger
+  flush O41, point 4, qualifies (macOS), root-relative no-follow
+  lookups and mutations on macOS and Windows, the sync of a directory
+  through a held handle where the standard library cannot open one, and
+  free space on macOS and Windows. Each is a row added by ADR 0005's
+  own amendment rule, with its proof, before `ironafs-disk` calls it;
+  which calls they are is UNVERIFIED until Q16 registers them. Blocks:
+  `ironafs-disk`'s driver operations (issue #99), which wait for the
+  gate-only package, for Q16's registered facts, and for accepted ADR
+  0005 amendments (and any required point 6.5 validator-fuzzing
+  supplements) before the code for any new or changed site. The
+  gate-only package (C4, point 3, created by the fault-feature pull
+  request of issue #156) calls no site. Tracked in issue #99.
 - **Q18. Where durable records live.** 5.5, point 6, acknowledges a
   durable record only in the root or in a directory created, with its
   parent synced, in this incarnation. The state directory's layout must

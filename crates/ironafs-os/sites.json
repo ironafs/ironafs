@@ -1111,6 +1111,66 @@
         "sched.h",
         "errno.h"
       ]
+    },
+    {
+      "row": 30,
+      "id": "linux-openat",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(openat, \"int(int, const char *, int, ...)\")`, `arity(open_dir, 3)`, `arg(open_dir, 2, bits(O_RDONLY, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC))`, `arity(open_file, 3)`, `arg(open_file, 2, bits(O_RDONLY, O_NOFOLLOW, O_NONBLOCK, O_NOCTTY, O_CLOEXEC))`, `abi_names(EINTR, ELOOP, ENOTDIR, EISDIR)`, `proof(openat_single_component_and_adoption)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(openat, open_dir, 1)`, `call(openat, open_file, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, opened_fd, std::os::fd::OwnedFd, guarded_return(openat, at_least(0)), 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "approved",
+        "aarch64-unknown-linux-gnu": "approved",
+        "x86_64-unknown-linux-musl": "approved",
+        "aarch64-unknown-linux-musl": "approved"
+      },
+      "approved_headers": [
+        "fcntl.h",
+        "errno.h"
+      ]
+    },
+    {
+      "row": 31,
+      "id": "linux-fstatat",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(syscall, \"long(long, ...)\")`, `arity(stat_at, 7)`, `arg(stat_at, 0, eq(SYS_newfstatat))`, `arg(stat_at, 4, eq(AT_SYMLINK_NOFOLLOW))`, `arg(stat_at, 5, eq(0))`, `arg(stat_at, 6, eq(0))`, `operand_type(stat_at, every, core::ffi::c_long)`, `abi_names(S_IFMT, S_IFREG, S_IFDIR, S_IFLNK)`, `proof(fstatat_single_component_and_buffer)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(syscall, stat_at, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "approved",
+        "aarch64-unknown-linux-gnu": "approved",
+        "x86_64-unknown-linux-musl": "approved",
+        "aarch64-unknown-linux-musl": "approved"
+      },
+      "approved_headers": [
+        "fcntl.h",
+        "sys/stat.h",
+        "unistd.h",
+        "sys/syscall.h"
+      ]
+    },
+    {
+      "row": 32,
+      "id": "linux-getdents",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(syscall, \"long(long, ...)\")`, `arity(read_dir, 7)`, `arg(read_dir, 0, eq(SYS_getdents64))`, `arg(read_dir, 3, at_least(1))`, `arg(read_dir, 3, at_most(8192))`, `arg(read_dir, 4, eq(0))`, `arg(read_dir, 5, eq(0))`, `arg(read_dir, 6, eq(0))`, `operand_type(read_dir, every, core::ffi::c_long)`, `abi_names(DT_UNKNOWN, DT_REG, DT_DIR, DT_LNK)`, `proof(getdents64_buffer_and_decoder)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(syscall, read_dir, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "approved",
+        "aarch64-unknown-linux-gnu": "approved",
+        "x86_64-unknown-linux-musl": "approved",
+        "aarch64-unknown-linux-musl": "approved"
+      },
+      "approved_headers": [
+        "dirent.h",
+        "unistd.h",
+        "sys/syscall.h"
+      ]
     }
   ]
 }

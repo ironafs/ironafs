@@ -255,42 +255,127 @@ amends it (5.2.3).
    drop-ins sorted by name, byte by byte; P's sources are sorted the same
    way `[OWN]`. So which refusal is reported first never depends on the
    order in which a directory lists its entries.
-3. **Trust: one walk, the same for F and P.** The caller opens every
-   source by walking its path from `/` by descriptor, one component at a
-   time: each directory with `openat` and `O_NOFOLLOW | O_DIRECTORY`
-   relative to the previous descriptor, checking each directory's owner
-   and mode on its descriptor, `/` included, before it opens the next
-   component. Before the file is opened, `fstatat` with
-   `AT_SYMLINK_NOFOLLOW`, relative to its directory's descriptor, must
-   show a regular file; when it succeeds and shows any other type (a
-   device, a FIFO, a socket, a symbolic link), the source is untrusted
-   without being opened, so no open can block on it or fail on it first
-   `[OWN]`. A failing `fstatat` is not an untrust condition: point 7
-   classifies it. The directory has passed the checks,
-   so only root can replace the entry between that call and the open
-   (8, point 1's residual). The file is then opened with `openat` and
-   `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC` relative to the same
-   descriptor; `fstat` on the opened descriptor must again show a regular
-   file, with the owner and mode below, before any byte is read, and the
-   bytes are then read from that same descriptor. The source is `trusted` only when
-   every component is owned by uid 0 and writable by no other user or
-   group, and the file is a regular file; a symbolic link anywhere on the
-   path (including one that makes an `openat` fail with `ELOOP` or
-   `ENOTDIR`), a component with another owner, a component writable by
-   group or others, or a file that is not a regular file makes it
-   `untrusted` `[OWN]`, from issue #93 ("set only by a root-owned file or
-   by policy") and the DNS client specification (#60), 5.6.4, point 6,
-   which states the same ownership test. The directory listing that finds
-   the drop-ins and policy files is read from the walked directory's own
-   descriptor, and each file it names is opened with `openat` relative to
-   that same descriptor, the one that was checked and listed, never by a
-   new walk. Because every check is on the descriptor the bytes come from,
-   no component can be swapped between the check and the read. O17, point 4, guarantees only a "root-owned
-   policy directory"; a file in it that another user can write would let
-   a local edit pose as policy, which O19's "Why" names as the reason the
-   directory is separate ("A separate policy directory on Linux keeps a
-   local edit from posing as policy"). So a P source takes exactly the
-   walk an F source takes.
+3. **Trust: one walk, the same for F and P (`policy_descriptor_walk`).**
+   Pure `ironafs-config` (#93) performs no I/O: it parses and validates
+   caller-supplied bytes and typed source outcomes only. On Linux, the
+   configuration and policy caller (`ironafsd`, coordinated with the
+   planned reload and application work in M2a-73) implements
+   `policy_descriptor_walk` over the approved Linux descriptor bindings
+   in `ironafs-os` (ADR 0005 rows 30 to 32: `linux-openat`,
+   `linux-fstatat`, `linux-getdents`) together with pinned safe Rust
+   (`std::fs::File::open("/")`, `File::metadata` with
+   `std::os::unix::fs::MetadataExt`, and bounded `std::io::Read::take`).
+   `ironafs-os` supplies only the descriptor-relative mechanism; all
+   trust policy (uid 0, mode bits, `*.toml` filtering, `config.sources_max`,
+   and F-versus-P outcome classification) stays in the caller.
+
+   The caller opens every source by walking its path from `/` by
+   descriptor, one component at a time:
+   - **Root (`/`):** open `/` with safe `std::fs::File::open("/")`
+     (`O_RDONLY | O_CLOEXEC`; `/` has no parent and cannot be a symbolic
+     link) and verify on its `File::metadata()` that it is a directory
+     owned by uid 0 and writable by neither group nor others
+     (`mode & 0o022 == 0`).
+   - **Directory components (`/etc`, `ironafs`, `ironafs.d`, `policy.d`):**
+     open each single component relative to the previous checked
+     directory descriptor via `linux-openat` (`open_dir_at`: `openat`
+     with `O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC`), convert
+     the returned `OwnedFd` to `std::fs::File`, and check `is_dir()`,
+     `uid() == 0` and `mode() & 0o022 == 0` on that descriptor's
+     `File::metadata()` before opening the next component.
+   - **Directory listing (`ironafs.d`, `policy.d`):** never re-walk by
+     pathname. Reopen `"."` relative to the checked directory descriptor
+     via `linux-openat` (`reopen_dir`: `openat` with
+     `O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC`, obtaining an
+     independent open file description at offset 0 bound to the same
+     directory inode), then list entries with `linux-getdents`
+     (`syscall(SYS_getdents64, ...)` into an owned bounded buffer, which
+     distinguishes clean EOF `0` from I/O failure `-1` without declaring
+     an `errno` symbol). Ignore `.`, `..`, names starting with `.`, and
+     names not ending in `.toml`; stop without reading any file of that
+     directory if the matching count exceeds `config.sources_max`
+     (`TooMany`); otherwise sort the matching names byte by byte.
+   - **Pre-open entry classification:** for `ironafs.toml` (relative to
+     the checked `/etc/ironafs` descriptor) and for each sorted listed
+     entry (relative to the checked `ironafs.d` or `policy.d`
+     descriptor, never by a new pathname walk), classify the entry
+     without following links via `linux-fstatat` (`stat_no_follow_at`:
+     `syscall(SYS_newfstatat, ..., AT_SYMLINK_NOFOLLOW)` — used instead
+     of `fstatat` so the binary stays within the glibc 2.17/2.28 floor
+     of ADR 0005, point 5.5). When it succeeds and shows any type other
+     than a regular file (a device, a FIFO, a socket, a symbolic link or
+     a directory), the source is `Untrusted` without being opened, so no
+     open can block on it, trigger device side effects, or fail on a
+     socket first `[OWN]`. A failing `stat_no_follow_at` is not an
+     untrust condition: point 7 classifies it. The directory has passed
+     the checks, so only root can replace the entry between that call
+     and the open (8, point 1's residual).
+   - **Relative file open, descriptor metadata and read:** open the file
+     relative to the same checked directory descriptor via `linux-openat`
+     (`open_readonly_file_at`: `openat` with
+     `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC`),
+     convert the returned `OwnedFd` to `std::fs::File`, verify on that
+     same descriptor's safe `File::metadata()` (`fstat`) that it is
+     still a regular file owned by uid 0 with `mode & 0o022 == 0`, and
+     read at most `MAX_FILE_BYTES + 1` bytes from that same `File` with
+     `Read::take`.
+
+   The source is `trusted` only when every component is owned by uid 0
+   and writable by no other user or group, and the file is a regular
+   file; a symbolic link anywhere on the path (including one that makes
+   an `openat` fail with `ELOOP` or `ENOTDIR`), a component with another
+   owner, a component writable by group or others, or a file that is not
+   a regular file makes it `untrusted` `[OWN]`, from issue #93 ("set
+   only by a root-owned file or by policy") and the DNS client
+   specification (#60), 5.6.4, point 6, which states the same ownership
+   test. Because every check, listing and read is bound to the held
+   descriptors, no component can be swapped between the check and the
+   read. O17, point 4, guarantees only a "root-owned policy directory";
+   a file in it that another user can write would let a local edit pose
+   as policy, which O19's "Why" names as the reason the directory is
+   separate ("A separate policy directory on Linux keeps a local edit
+   from posing as policy"). So a P source takes exactly the walk an F
+   source takes.
+
+   **Required outcomes of `policy_descriptor_walk`** (applied identically
+   at startup and on reload in M2a-73; the caller collects every source
+   outcome without stopping on the first failure so N8.2 cell refusals
+   and policy worst-state precedence hold):
+   - **Replaced directory:** once a directory descriptor is opened and
+     checked, listing, pre-open classification and file opens use only
+     that descriptor; replacing the directory's pathname on disk never
+     redirects the walk to the replacement directory (if the unlinked
+     directory refuses reopen or listing, the directory outcome is
+     `Unreadable`). If a directory component is replaced before its own
+     `open_dir_at` by an untrusted directory or a symbolic link, that
+     step classifies the directory `Untrusted` (F: local refusal; P:
+     policy incompatible).
+   - **Link:** a symbolic link at any ancestor directory or target
+     directory (`open_dir_at` returning `ELOOP` or `ENOTDIR`), at the
+     leaf file (`stat_no_follow_at` reporting `Symlink`), or swapped
+     between `stat_no_follow_at` and `open_readonly_file_at` (`ELOOP`)
+     is `Untrusted` with no bytes read (F: local refusal; P: policy
+     incompatible).
+   - **Special file:** a FIFO, socket, character device, block device or
+     directory at `ironafs.toml` or a listed entry is detected by
+     `stat_no_follow_at` before opening and classified `Untrusted` with
+     no bytes read. If root replaces a regular file with a special file
+     or directory between `stat_no_follow_at` and
+     `open_readonly_file_at` (8, point 1's residual), `O_NONBLOCK |
+     O_NOCTTY` prevents blocking or acquiring a controlling terminal; a
+     descriptor whose `File::metadata()` is not a regular file is
+     `Untrusted`, and an open failure such as `ENXIO` is `Unreadable`.
+   - **Disappearing entry:** `ENOENT` at `open_dir_at` on `/etc/ironafs`,
+     `ironafs.d`, `policy.d` or an ancestor above them (after all opened
+     ancestors passed trust checks), or `ENOENT` at `stat_no_follow_at`
+     on `ironafs.toml`, is `Absent` (point 7). Any entry named by
+     `linux-getdents` that returns `ENOENT` at `stat_no_follow_at` or
+     `open_readonly_file_at`, or `ironafs.toml` that existed at
+     `stat_no_follow_at` and returns `ENOENT` at `open_readonly_file_at`,
+     or a listing that fails mid-stream after returning entries, is
+     `Unreadable`, never `Absent` (F: local refusal; P: unreadable
+     unless a sibling is `Untrusted` or `Malformed`, which wins as
+     policy incompatible).
 4. **An untrusted source is never used** (decided, Q2):
    - an untrusted F source refuses the whole local configuration (a local
      refusal, section 7), so every value in the F layer comes from a
@@ -1520,8 +1605,18 @@ of this page.
   failure is unreadable (section 7). Reason: a malformed delivery is never
   answered with an older copy (O19, point 7). Part (c) applies it.
 
-Open: Q6's registration (above), and the cross-specification notes for
-#60 (5.6.4, point 6; Q2) and #80 (5.2, point 2; 5.2.6, point 2).
+Open: Q6's registration (above), the cross-specification notes for #60
+(5.6.4, point 6; Q2) and #80 (5.2, point 2; 5.2.6, point 2), and owner
+acceptance of the proposed Linux descriptor-walk amendment to ADR 0005
+(rows 30 to 32: `linux-openat`, `linux-fstatat`, `linux-getdents`) and
+ADR 0004 C5, point 5, together with the separate ADR 0005, point 6.5,
+validator-fuzzing supplement for rows 31 and 32 before `ironafs-os`
+implementation and `policy_descriptor_walk` wiring in `ironafsd`
+(M2a-73). Pure `ironafs-config` (#93) parses bytes only and is not
+blocked on those bindings; the Linux walk bindings are shared with the
+read-only traversal, classification and listing needs of `ironafs-disk`
+(#99) where flags, ownership and lifetimes agree, while mutating disk
+operations stay separate for #99.
 
 ### 13.1 Blockers before this page leaves draft
 
