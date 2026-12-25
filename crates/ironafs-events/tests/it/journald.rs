@@ -4,15 +4,17 @@
 //! The journald encoding: golden vectors written by hand from
 //! `docs/specs/events.md` §5.8, and properties over arbitrary events.
 
-use ironafs_events::journald::JOURNALD_MAX_DATAGRAM;
+use ironafs_events::journald::{JOURNALD_MAX_DATAGRAM, JournaldEncoder};
+use ironafs_events::syslog::{APP_NAME_MAX, AppName};
 use ironafs_events::{
-    CapError, DataClass, EncodeError, Event, EventError, Policy, Reference, Role, catalogue,
+    CapError, DataClass, Delivery, Dropped, EncodeError, Event, EventError, Policy, Reference,
+    Role, Stream, catalogue,
 };
 use ironafs_test_support::{Property, Source};
 
 use crate::support::{
     arbitrary_event, arbitrary_event_and_fields, field, golden_volume_offline, is_journald_name,
-    journald_encoder, parse_journald,
+    journald_encoder, largest_unknown_policy_delivery, parse_journald,
 };
 
 #[test]
@@ -139,6 +141,56 @@ fn a_possible_loss_gap_writes_no_range() {
 }
 
 #[test]
+fn the_largest_unknown_policy_delivery_matches_its_vector() {
+    let app = "a".repeat(APP_NAME_MAX);
+    let max_encoder = JournaldEncoder::new(AppName::new(&app).unwrap(), Policy::Routine);
+    let direct = largest_unknown_policy_delivery(true);
+    let encoded = max_encoder.encode(&direct).unwrap();
+    assert!(!encoded.truncated());
+    assert!(encoded.bytes().len() <= JOURNALD_MAX_DATAGRAM);
+    assert_eq!(encoded.bytes().len(), 543);
+    let expected = format!(
+        "MESSAGE=policy delivery unreadable-degraded: 262144 ignored paths \
+         (64 named, 262080 omitted, overflow=false)\n\
+MESSAGE_ID=771546f4bcf0d0b7054f75300001012c\n\
+PRIORITY=5\n\
+SYSLOG_IDENTIFIER={app}\n\
+IRONAFS_EVENT=300\n\
+IRONAFS_EVENT_VERSION=1\n\
+IRONAFS_EVENT_NAME=config.unknown_policy_delivery\n\
+IRONAFS_STREAM=diagnostic\n\
+IRONAFS_SUBSYSTEM=config\n\
+IRONAFS_AUDIENCE=admin\n\
+IRONAFS_DIRECT=1\n\
+IRONAFS_F_RESULT=unreadable-degraded\n\
+IRONAFS_F_TOTAL=262144\n\
+IRONAFS_F_NAMED=64\n\
+IRONAFS_F_OMITTED=262080\n\
+IRONAFS_F_OVERFLOW=false\n"
+    );
+    assert_eq!(String::from_utf8_lossy(encoded.bytes()), expected);
+
+    let ordinary = largest_unknown_policy_delivery(false);
+    assert_eq!(max_encoder.encode(&ordinary).unwrap().bytes().len(), 526);
+    assert_eq!(
+        journald_encoder(Policy::Routine)
+            .encode(&direct)
+            .unwrap()
+            .bytes()
+            .len(),
+        503
+    );
+    assert_eq!(
+        journald_encoder(Policy::Routine)
+            .encode(&ordinary)
+            .unwrap()
+            .bytes()
+            .len(),
+        486
+    );
+}
+
+#[test]
 fn every_encoding_parses_names_well_and_stays_within_its_cap() {
     Property::new("journald encodings are well formed and within the cap")
         .cases(4_096)
@@ -148,8 +200,8 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                 (event, set, source.usize_in(0..=600))
             },
             |(event, set, cap)| {
-                // Caps around the qualifying size, so refused caps and whole
-                // encodings occur; a refused event is a failure below.
+                // Caps around the qualifying size, so refused caps, whole
+                // encodings and same-sink replacements occur.
                 let sink = match journald_encoder(Policy::Routine).with_cap(*cap) {
                     Ok(sink) => sink,
                     Err(CapError::Unusable { needed }) => {
@@ -190,7 +242,7 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                             let present = field(&fields, &name).is_some();
                             let expected = set.contains(&spec.name())
                                 && !(spec.class() == DataClass::Identifier
-                                    && def.stream() == catalogue::Stream::Diagnostic);
+                                    && def.stream() == Stream::Diagnostic);
                             if !expected {
                                 assert!(!present, "{name} was written");
                             } else if spec.required() {
@@ -201,11 +253,21 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                         }
                     }
                     Err(EncodeError::OverSizeLimit { stream, id }) => {
-                        // A qualified cap carries every current catalogue
-                        // event, fitted where necessary, so a refusal is a
-                        // defect here (a refusal's same-sink replacement is
-                        // checked in `it::fit` and `it::syslog`).
-                        panic!("a qualified cap refused {stream:?} event {id}");
+                        assert_eq!((stream, id), (event.def().stream(), event.def().id()));
+                        // The replacement goes through the same encoder.
+                        let dropped = match stream {
+                            Stream::Diagnostic => Dropped::Diagnostic { id },
+                            Stream::Audit => Dropped::Audit { id, sequence: 1 },
+                        };
+                        let delivery = if event.is_direct() {
+                            Delivery::Direct
+                        } else {
+                            Delivery::Ordinary
+                        };
+                        let replacement =
+                            Event::over_size(dropped, Role::Daemon, delivery).unwrap();
+                        assert_eq!(replacement.is_direct(), event.is_direct());
+                        assert!(sink.encode(&replacement).is_ok());
                     }
                 }
             },

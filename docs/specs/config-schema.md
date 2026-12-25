@@ -165,7 +165,9 @@ amends it (5.2.3).
      unreadable or untrusted source, which carries no bytes;
    - run-time overrides (debug levels and captures, O17, point 1): the
      events specification and the control endpoint (#70). No key of this
-     schema is a run-time override.
+     schema is a run-time override. The control endpoint's enforcement of
+     the unknown-policy diagnostic access rules (5.9, point 3) also goes
+     in the future `docs/specs/control-endpoint.md` (#70).
 
 ## 3. The design in short
 
@@ -603,7 +605,7 @@ point 4, separates.
 |---|---|---|
 | `config.cell_servers_max` | 16 | the same bound as `dns.targets_max` (#60, 5.2), so a configured cell and a discovered one carry at most the same number of servers; within config-syntax.md's `MAX_ARRAY_ELEMENTS` `[OWN]` |
 | `config.required_max` | 256 | config-syntax.md's `MAX_ARRAY_ELEMENTS` `[OWN]` |
-| `config.unknown_reported_max` | 64 | the unknown policy keys named one by one in a report; the rest are counted (5.9, point 3) `[OWN]` |
+| `config.unknown_reported_max` | 64 | the unknown policy paths named one by one in the authorised diagnostic report; the rest are counted in both that report and the `config.unknown_policy_delivery` summary event (5.9, point 3) `[OWN]` |
 | `config.sources_max` | 64 | the sources taken from one directory, the drop-in directory or the policy directory (5.1, point 2); a site's drop-ins and policy files are a handful, and the bound keeps the bytes held for one layer at about 16 MiB `[OWN]` |
 
 ### 5.3 Value types
@@ -676,10 +678,12 @@ it refuses. A value of another syntax type is a type error (section 7).
    loudly". An unknown table counts as unknown keys.
 2. **P: an unknown key is ignored and reported**
    `[ADR 0004 O19.2: Working]`. It does not take part in validation: its
-   value is not checked and not stored. Every unknown key is reported: the
-   report names up to `config.unknown_reported_max` of them by path and
-   position and counts the rest (5.9, point 3), never with its value
-   `[OWN]` (a value may be sensitive, O6).
+   value is not checked and not stored. Every unknown key is reported
+   through the bounded `config.unknown_policy_delivery` summary event
+   and the authorised diagnostic report of 5.9, point 3, which names up
+   to `config.unknown_reported_max` of them by path and position and
+   counts the rest, never with its value `[OWN]` (a value may be
+   sensitive, O5, O6).
 3. **P: the exceptions** are a key named in `policy.required` that this
    release does not know, and a `policy.min_client_version` newer than
    this release: either makes the policy incompatible
@@ -868,7 +872,7 @@ decision. Parts (d) to (f) define their own mechanisms.
    including an empty explicit header. A syntax refusal supplies only
    its source and failure. A failed result exposes no settings or
    envelope. When the file parsed, even a failed result exposes the
-   value-free cell refusals and 5.9, point 3's bounded summary as
+   value-free cell refusals and 5.9, point 3's bounded ignored-path
    evidence only. Neither validator reads a file or a clock.
 2. **The envelope and the policy state** (part (c)): part (c) takes the
    policy's sources as the caller found them, either "absent" (5.1, point
@@ -900,7 +904,9 @@ decision. Parts (d) to (f) define their own mechanisms.
    `managed_before` (5.10, point 6). The managed case used for the
    decision cannot stand in for this commit.
    Part (c) returns one `PolicyDecision` containing a `PolicyState` and
-   5.9's single report, on every path `[OWN]`. The state has exactly the
+   5.9, point 3's single unknown-policy diagnostic report (from which the
+   caller emits the one `config.unknown_policy_delivery` summary event),
+   on every path `[OWN]`. The state has exactly the
    four cases of O19, point 4. The data below are attached to their
    case only so incompatibility offers no fallback `[OWN]`.
 
@@ -1028,37 +1034,132 @@ decision. Parts (d) to (f) define their own mechanisms.
    computed only between segments of at most `MAX_KEY_BYTES`
    (config-syntax.md, 5.2), so the work is bounded. No candidate within 2
    gives no suggestion, never a guess.
-3. **The unknown-policy-key report** names up to
-   `config.unknown_reported_max` paths with positions, then a count of
-   the rest `[OWN]`. It is an event, raised once per policy load or
-   reload, including on refusal and with zero occurrences. Absence
-   gives one empty report with zero omitted and the same one event.
-   Defining the catalogue entry in the events specification remains
-   necessary before emission. For the report use the supplied P file
-   outcomes in order. On overflow use only the first `config.sources_max`
-   supplied file outcomes (all if fewer), for reporting only (5.10,
-   point 1). No file from that delivery is admitted for use. Later
-   files contribute neither names nor omissions.
-   Within that bound include every ignored key, retired key marked
-   retired and unknown table root from each trusted file that parsed,
-   even before and after a schema failure in that file `[OWN]`. This
-   keeps delivery problems visible independently of the primary reason.
-   Count once per ignored subtree under 5.5, point 2. Equal paths from
-   different files count separately. Failed parses and sources without
-   bytes contribute nothing.
-   Use 5.1, point 2's file order, then each file's definition order.
-   For an implicit unknown table use the position of the first header
-   creating that prefix. For each source keep at most its first
-   `config.unknown_reported_max` records and count its excess.
-   Name the first `config.unknown_reported_max` across the delivery once,
-   with source identity and position. Count all remaining
-   occurrences, including named records displaced by the global cap,
-   exactly once. Never include an ignored value. Render each path
-   segment by segment. Write a bare key as is and any
-   other quoted as a basic string, so a dot inside a cell name stays
-   visible as part of its segment; every octet outside printable ASCII
-   (0x20 to 0x7E) is written as `\xHH`, so no format or bidirectional
-   character reaches a terminal or log `[OWN]`.
+3. **The unknown-policy-key report** has two surfaces `[OWN]`, because
+   the event catalogue holds at most 8 fixed-kind fields without
+   arbitrary runtime paths ([events.md](events.md), §§5.1–5.2), routine
+   logs omit paths `[ADR 0004 O6.1: Working]`, sink datagrams are capped
+   at 480 octets on the RFC 5424 fallback and 16 KiB on journald
+   `[ADR 0005 1.7: Working]`, and emitting one event per key for up to
+   `config.unknown_reported_max` (64) keys exceeds the default 50-event
+   rate-limiter burst ([events.md](events.md), §5.6, point 1):
+
+   - **Summary event (`config.unknown_policy_delivery`, #93(c) and #94):**
+     defined in [events.md](events.md), §5.1, point 8 (`diagnostic` id
+     300, version 1, severity `notice`, audience `admin`, subsystem
+     `config`, producer `daemon`). Raised **once per policy load or
+     reload**, including on absence, zero occurrences, refusal and
+     overflow, carrying five required public fields: `result`
+     (`unmanaged-absent`, `unmanaged-directive`, `valid`,
+     `unreadable-degraded`, `unreadable-failed` or `incompatible`,
+     matching 5.8, point 2's six `PolicyState` cases), `total` (0 to
+     262,144), `named` (0 to 64), `omitted` (0 to 262,080) and
+     `overflow` (`bool`). It carries no paths, no source names, no
+     positions and no ignored values `[ADR 0004 O5.2, O6.1: Firm,
+     Working]`. Part (c) (#93(c)) populates the counts and `overflow` on
+     `PolicyDecision`'s diagnostic report so the daemon builds this one
+     event from `PolicyDecision` without inspecting raw policy values;
+     `ironafs-events` (#94) owns the catalogue entry, bounds and
+     encodings.
+   - **Authorised diagnostic report:** kept on `PolicyDecision` (#93(c))
+     with the same `result`, `total`, `named`, `omitted` and `overflow`,
+     plus the ordered, escaped detail of up to
+     `config.unknown_reported_max` (64) ignored paths, each with source
+     identity, position and kind (`unknown key`, `unknown table` or
+     `retired`), and never an ignored value `[ADR 0004 O5.2, O19.2:
+     Firm, Working]`. One delivery summary together with the ordered
+     detail, positions and exact omissions must be available in `afs
+     status` (and `--json`), configuration output (`afs config show
+     --effective --origin` and `--json`) and authorised support bundles
+     (`afs support-bundle`, ADR 0004, O14) `[OWN]`.
+   - **Access rules for #70 (`docs/specs/control-endpoint.md`):** under
+     ADR 0004, O16 (Firm), O6, point 1, and O14, point 4, the
+     unknown-policy diagnostic report (its ordered entries, source
+     identities, positions and delivery counts) belongs strictly to the
+     **administrator projection**. On the control endpoint, only a
+     caller whose OS-attested identity holds the local administrator
+     role (ADR 0004, C8, point 3; C45, point 1) may read it through
+     `afs status`, `afs config show`, `afs support-bundle` or any
+     dedicated query. Ordinary (non-administrator) callers receive
+     neither the entries nor the counts (and any direct query is refused
+     as unauthorised), filtered before export and before redaction so a
+     non-administrator learns neither whether policy files exist nor
+     what paths they contain. User support bundles exclude this report;
+     authorised administrator support bundles include it without ignored
+     values.
+   - **Aggregation, ordering, overflow and escaping:** for the report
+     use the supplied P file outcomes in 5.1, point 2's file order, then
+     each file's definition order. On overflow use only the first
+     `config.sources_max` supplied file outcomes (all if fewer), for
+     reporting only (5.10, point 1); no file from that delivery is
+     admitted for use, and later files contribute neither names nor
+     omissions. Within that bound include every ignored key, retired key
+     marked retired and unknown table root from each trusted file that
+     parsed, even before and after a schema failure in that file
+     `[OWN]`. This keeps delivery problems visible independently of the
+     primary reason. Count once per ignored subtree under 5.5, point 2.
+     Equal paths from different files count separately. Failed parses
+     and sources without bytes contribute nothing. For an implicit
+     unknown table use the position of the first header creating that
+     prefix. For each source keep at most its first
+     `config.unknown_reported_max` records and count its excess. Name
+     the first `config.unknown_reported_max` across the delivery once,
+     with source identity, position and kind. Compute `total` by checked
+     addition across the bounded prefix, `named = min(total, 64)`, and
+     `omitted = total - named`, counting all remaining occurrences,
+     including repeated paths in separate files and named records
+     displaced by the global 64-entry cap, exactly once. Never include
+     an ignored value. Render each path segment by segment: write a bare
+     key as is and any other quoted as a basic string, so a dot inside a
+     cell name stays visible as part of its segment; write every octet
+     outside printable ASCII (`0x20` to `0x7E`) as `\xHH`, so no format
+     or bidirectional character reaches a terminal or diagnostic output
+     `[OWN]`.
+   - **Delivery table** (in every row, exactly one
+     `config.unknown_policy_delivery` summary event is emitted, never
+     per-key, and no ignored value appears anywhere):
+
+     | Case | `result` | `total` | `named` | `omitted` | `overflow` | Ordered diagnostic detail (admin only) |
+     |---|---|---|---|---|---|---|
+     | Absence, unmanaged history | `unmanaged-absent` | 0 | 0 | 0 | `false` | empty (0 entries) |
+     | Absence, managed or inconsistent history | `unreadable-degraded` or `unreadable-failed` | 0 | 0 | 0 | `false` | empty (0 entries) |
+     | Zero occurrences (valid policy or unmanaged directive) | `valid` or `unmanaged-directive` | 0 | 0 | 0 | `false` | empty (0 entries) |
+     | 64 occurrences across 1 to 64 parsed files (including repeated paths in separate files) | `valid` | 64 | 64 | 0 | `false` | all 64 ordered, escaped entries with source, position and kind |
+     | 65 occurrences across 1 to 64 parsed files (per-file excess or displaced by the global 64-entry cap) | `valid` | 65 | 64 | 1 | `false` | first 64 ordered entries; the 65th counted once in `omitted` |
+     | Refusal, failed parse or byte-less outcomes only | `incompatible` or `unreadable-degraded` / `unreadable-failed` | 0 | 0 | 0 | `false` | empty (failed parses and byte-less sources contribute nothing) |
+     | Refusal with 64 occurrences in parsed files (before/after schema failure, or with untrusted/unreadable sibling, conflict or bad envelope) | `incompatible` or `unreadable-degraded` / `unreadable-failed` | 64 | 64 | 0 | `false` | all 64 ordered, escaped entries from parsed files in the bounded prefix |
+     | Refusal with 65 occurrences in parsed files | `incompatible` or `unreadable-degraded` / `unreadable-failed` | 65 | 64 | 1 | `false` | first 64 ordered entries; the 65th counted once in `omitted` |
+     | Listing overflow (`TooMany`, no files read) | `incompatible` | 0 | 0 | 0 | `true` | empty (no files read) |
+     | Supplied-list overflow (65+ file outcomes supplied; files 1..64 have 64 occurrences, file 65 has more) | `incompatible` | 64 | 64 | 0 | `true` | all 64 ordered entries from files 1..64; file 65+ excluded even from `omitted` |
+     | Supplied-list overflow (65+ file outcomes supplied; files 1..64 have 65 occurrences, file 65 has more) | `incompatible` | 65 | 64 | 1 | `true` | first 64 entries from files 1..64; 1 omitted from files 1..64; file 65+ excluded even from `omitted` |
+
+   - **Comparison with existing schema cases:**
+     - **Local unknown keys** (5.4, point 1; 5.9, point 2) stop at the
+       first failure and refuse F with one positioned `SchemaError` and
+       up to three suggestions; they produce neither a delivery summary
+       event nor a multi-key report.
+     - **Primary refusals** (5.9, point 1) report one positioned or
+       positionless failure (plus a related site for duplicates, aliases
+       or directive conflicts), carrying no policy values; they stay
+       separate from the unknown-policy report, which still completes on
+       refusal.
+     - **Cell refusals** (5.4, point 4; 5.9, point 4) are collected as
+       value-free `RefusalRules` (cell, key, source, position) across
+       parsed files even after failure, like unknown policy paths, but
+       they enforce per-cell access refusal in `merge` rather than
+       producing a per-delivery unknown-key summary event.
+     - **Unknown policy paths** (this point) are ignored rather than
+       refusing P, aggregated across up to `config.sources_max` parsed
+       files with a 64-entry detail cap and exact omission count, logged
+       as one bounded `config.unknown_policy_delivery` summary without
+       paths, and inspected in full only through administrator
+       diagnostic surfaces.
+   - **Prerequisite before per-key logging:** per-key logging is not
+     chosen unless a concrete operator use case shows that the summary
+     event plus the authorised diagnostic surfaces above are
+     insufficient, and a bounded, redacted representation is
+     demonstrated within the catalogue field limit, rate-limit budget
+     and both the 480-octet syslog and 16 KiB journald caps without
+     weakening ADR 0004, O5 or O6, point 1 `[OWN]`.
 4. **Cell refusals** name the cell, the key and the source of the value,
    never the value when it comes from policy `[OWN]`.
 
@@ -1225,7 +1326,7 @@ decision. Parts (d) to (f) define their own mechanisms.
 | version parts | 0 to 2^32 − 1 each | parsed into `u32` with checked arithmetic; compared as a triple |
 | suggestion distance | 2 | one row of at most `MAX_KEY_BYTES` + 1 counters; no sum exceeds 2 × `MAX_KEY_BYTES` |
 | list counts | 5.2's ranges | compared before the list is stored |
-| report occurrences | at most 64 files times 4,096 definitions = 262,144 | check file count first, use checked addition for totals and checked subtraction of the named count, retain at most `config.unknown_reported_max` names in the delivery report |
+| report occurrences | at most 64 files times 4,096 definitions = 262,144 (`named` <= 64, `omitted` <= 262,080) | check file count first, use checked addition for `total` and checked subtraction for `omitted = total - named`, retain at most `config.unknown_reported_max` names in the diagnostic report; matches `config.unknown_policy_delivery`'s field maxima ([events.md](events.md), §5.1, point 8) |
 
 ## 7. Errors and failure
 
@@ -1282,7 +1383,7 @@ shows it (5.8, point 4) `[OWN]`.
 | one cell name | 5.3.1; 5.5, point 3 | two spellings of one cell refused |
 | O19.1, .3 and .7, one complete envelope and policy | 5.2.8, 5.6, point 5, and 5.10, points 2 to 5 | split fields and witnesses, then repeat a key or add a newer minimum with an unreadable sibling (10, points 10 and 11) |
 | O19.4, .5, .9 and .10, only an affirmative return clears history | 5.1, point 7, 5.8, points 2 and 4, and 5.10, points 1, 5 and 6 | disappear before and after the directive, with and without an eligible copy (10, point 12) |
-| O19.2, one bounded report independent of the result | 5.9, points 1 and 3 | a failed delivery with more than `config.unknown_reported_max` ignored paths and a positionless refusal (10, point 13) |
+| O19.2, O6.1, O5, O16: one bounded `config.unknown_policy_delivery` summary per delivery (no paths or values) and one administrator-only ordered diagnostic report independent of the result | 5.9, points 1 and 3; [events.md](events.md) §5.1, point 8 | every row of 5.9, point 3's delivery table (absence, zero, 64, 65, refusal and overflow), verifying one summary event, ordered escaped detail with exact omissions in status, config output and authorised support bundles, `#70` administrator-only access, and maximum vectors in `ironafs-events` (10, point 13; [events.md](events.md) §9) |
 
 ## 10. Tests
 
@@ -1407,20 +1508,39 @@ in `crates/ironafs-config/tests/it/`.
     `Unreadable(reason, Failed)` even if that copy passes its checksum.
     Check the command's absence guard, restart after unmanagement
     and fleet acknowledgement.
-13. **Diagnostics.** Check one report, even empty, in every state.
-    With absence assert zero names and zero omitted. Contrast listing
-    overflow with no reads and a supplied list of `config.sources_max + 1`
-    files. In the latter report ignored keys through file
-    `config.sources_max` and exclude file `config.sources_max + 1` even
-    from the omitted count. Both results are incompatible.
-    Split `config.unknown_reported_max` and then
-    `config.unknown_reported_max + 1` or more occurrences across files. Include a
-    retired path, repeated subtree, non-ASCII and quoted segments,
-    unknowns on both sides of a schema failure and in a later file.
-    A failed parse contributes none. Check exact order, total omitted,
-    escaping and absence of value bytes in all accessors and formatted
-    diagnostics, including both conflict sites. Exercise each positionless
-    refusal and the first unreadable source even when degraded.
+13. **Diagnostics.** Exercise every row of 5.9, point 3's delivery
+    table: absence under unmanaged and managed/inconsistent history,
+    zero occurrences (valid and unmanaged directive), 64 occurrences and
+    65 occurrences, each across valid deliveries, refusals and
+    overflows. Assert exactly one `config.unknown_policy_delivery`
+    summary event per delivery (never zero and never per-key), with the
+    exact `result`, `total`, `named`, `omitted` and `overflow` fields
+    and with no paths, source identities, positions or ignored values in
+    the event. With absence assert `total = 0`, `named = 0`,
+    `omitted = 0` and `overflow = false`. Contrast listing overflow
+    (`TooMany`, no reads: `total = 0`, `named = 0`, `omitted = 0`,
+    `overflow = true`) and a supplied list of `config.sources_max + 1`
+    files (`overflow = true`, reporting ignored paths through file
+    `config.sources_max` and excluding file `config.sources_max + 1`
+    even from `omitted`); both results are `incompatible`. Split
+    `config.unknown_reported_max` (64) and then
+    `config.unknown_reported_max + 1` (65) or more occurrences across
+    files, including repeated paths in separate files, a retired path,
+    repeated subtrees, non-ASCII and quoted segments, unknowns on both
+    sides of a schema failure and in a later file, and entries displaced
+    by the global 64-entry cap (each counted once in `omitted`). A
+    failed parse or byte-less outcome contributes none. Check exact
+    order, `total`, `named`, `omitted`, escaping and absence of value
+    bytes in all accessors, formatted diagnostics (including both
+    conflict sites), `afs status`, `afs config show --effective
+    --origin` and authorised support bundles. For #70 verify that
+    non-administrator callers receive neither the unknown-policy entries
+    nor the delivery counts on the control endpoint or in user support
+    bundles. Contrast with existing schema cases: local unknown keys
+    refuse F with suggestions and emit no unknown-policy summary;
+    positionless refusals and the first unreadable source (even when
+    degraded) stay distinct from the delivery report; cell refusals
+    remain value-free rules enforced by `merge`.
 
 ## 11. Revisit if
 
@@ -1443,15 +1563,23 @@ in `crates/ironafs-config/tests/it/`.
   `dns.explicit_servers_max`, `ns.sysname.count_max`, `ns.sysname.len_max`).
 - The DNS client (#60) or namespace (#80) specification renames or
   changes a key this page lists.
+- Per-key unknown-policy logging (5.9, point 3): only if a concrete
+  operator use case shows that the `config.unknown_policy_delivery`
+  summary plus `afs status`, `afs config show` and authorised support
+  bundles are insufficient, and a bounded, redacted representation is
+  demonstrated within the catalogue field limit, rate-limit budget and
+  both the 480-octet and 16 KiB sink caps without weakening O5 or O6,
+  point 1.
 
 ## 12. Sources
 
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
-| ADR | DECISION | ADR 0004, C12, C27, C33, C34, L34, N3, N8, N27, O17, O18, O19, O31, and O50, points 1 and 3 (M2a has the configuration parser and Linux policy; M2b has the floor keys) | throughout |
+| ADR | DECISION | ADR 0004, C8, C12, C27, C33, C34, C45, L34, N3, N8, N27, O5, O6, O14, O16, O17, O18, O19, O31, and O50, points 1 and 3 (M2a has the configuration parser and Linux policy; M2b has the floor keys); ADR 0005, point 1.7 and Consequences | throughout |
 | AMD | DECISION | ADR 0004, C34, point 2 | 5.2.3 |
 | DEC-1 | DECISION | Issue #93, its owner's decisions of 2026-11-20 and its outcome | 1, 5.2, 5.4 |
 | SYN | SPECIFICATION | [config-syntax.md](config-syntax.md) (draft, 2026-11-21) | throughout |
+| EVT | SPECIFICATION | [events.md](events.md) (draft, 2026-11-21), §§5.1, 5.2, 5.6, 5.8, 5.9, 5.10, 9 and 10.5 | 5.2.9, 5.9, 6, 9, 10 |
 | DNS | SPECIFICATION | The DNS client specification, issue #60 (draft), 5.2, 5.6.3 and 5.6.4 | 5.2.2, 5.2.4 |
 | NS | SPECIFICATION | The namespace specification, issue #80 (draft), 5.2 and 5.6.5 | 5.2.1, 5.2.6 |
 | VLFS | SPECIFICATION | The location service specification, issue #65 (draft, 2026-11-21), 5.1.1, point 5 (the VL service's port, marked unverified there) | 5.3.3 |

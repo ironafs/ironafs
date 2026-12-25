@@ -141,6 +141,11 @@ fn only_unsigned_fields_have_a_maximum() {
     let over_size = &super::EVENTS_OVER_SIZE;
     let event = &over_size.fields[over_size.field_index("event").unwrap()];
     assert_eq!(event.max, u64::from(u16::MAX));
+    let unknown_policy = &super::CONFIG_UNKNOWN_POLICY_DELIVERY;
+    let max_of = |name| unknown_policy.fields[unknown_policy.field_index(name).unwrap()].max;
+    assert_eq!(max_of("total"), 262_144);
+    assert_eq!(max_of("named"), 64);
+    assert_eq!(max_of("omitted"), 262_080);
 }
 
 #[test]
@@ -196,6 +201,10 @@ fn find_returns_the_definition_of_that_stream_and_id() {
     assert_eq!(
         find(Stream::Diagnostic, 1).map(|def| def.name),
         Some("events.lost")
+    );
+    assert_eq!(
+        find(Stream::Diagnostic, 300).map(|def| def.name),
+        Some("config.unknown_policy_delivery")
     );
     assert_eq!(find(Stream::Diagnostic, 65_535), None);
 }
@@ -282,6 +291,18 @@ fn the_summary_events_choices_are_the_names_the_code_writes() {
         "gap kinds",
         choices(&super::AUDIT_GAP, "kind"),
         &["known-loss", "uncertain", "possible-loss"],
+    );
+    assert_same_set(
+        "policy delivery results",
+        choices(&super::CONFIG_UNKNOWN_POLICY_DELIVERY, "result"),
+        &[
+            "unmanaged-absent",
+            "unmanaged-directive",
+            "valid",
+            "unreadable-degraded",
+            "unreadable-failed",
+            "incompatible",
+        ],
     );
 }
 

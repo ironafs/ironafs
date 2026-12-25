@@ -15,11 +15,15 @@ use ironafs_events::{
     SERVER_TEXT_MAX, ServerText, Stream, TRUNCATION_MARKER, catalogue,
 };
 
-use crate::support::{field, journald_encoder, largest_origin, parse_journald, syslog_encoder};
+use crate::support::{
+    field, journald_encoder, largest_origin, largest_unknown_policy_delivery, parse_journald,
+    syslog_encoder,
+};
 use crate::volume::volume_offline;
 
-/// The catalogue's largest event: a direct `server.unreachable`, whose
-/// reference is written twice.
+/// A direct `server.unreachable`, whose 64-hex-digit reference is written
+/// twice (385 octets with the largest syslog header, above its 378-octet
+/// least qualified cap).
 fn direct_server_unreachable() -> Event {
     Event::builder(&catalogue::SERVER_UNREACHABLE, Role::Daemon)
         .unwrap()
@@ -133,9 +137,9 @@ fn the_replacement_fits_wherever_the_original_was_refused() {
         };
         // The original and its replacement go through the same encoder,
         // with the same cap, and the replacement is delivered as the
-        // original was: directly. At its least qualified cap journald
-        // carries every catalogue event, so only the syslog sinks refuse
-        // the original; the direct replacement is checked on every sink.
+        // original was: directly. At its least qualified cap journald still
+        // carries `server.unreachable`, so only the syslog sinks refuse the
+        // original; the direct replacement is checked on every sink.
         let sink = sink.with_cap(needed).unwrap();
         let original = sink.encode(&direct_server_unreachable());
         match sink {
@@ -247,6 +251,25 @@ fn a_qualified_cap_promises_only_the_loss_records() {
         "{text}"
     );
     assert!(text.contains(" f_volume=18446744073709551615 "), "{text}");
+}
+
+#[test]
+fn unknown_policy_delivery_is_replaced_at_journalds_least_qualified_cap() {
+    let sink = journald_encoder(Policy::Routine).with_cap(434).unwrap();
+    assert_eq!(
+        sink.encode(&largest_unknown_policy_delivery(true)),
+        Err(EncodeError::OverSizeLimit {
+            stream: Stream::Diagnostic,
+            id: 300
+        })
+    );
+    let replacement = Event::over_size(
+        Dropped::Diagnostic { id: 300 },
+        Role::Daemon,
+        Delivery::Direct,
+    )
+    .unwrap();
+    assert!(sink.encode(&replacement).is_ok());
 }
 
 #[test]

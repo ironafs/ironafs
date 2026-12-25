@@ -94,6 +94,30 @@ pub(crate) fn golden_volume_offline() -> Event {
         .unwrap()
 }
 
+/// The largest `config.unknown_policy_delivery` event
+/// (`docs/specs/events.md` §10.5, point 4): 19-byte result, maximum
+/// counts and `false` (5 bytes, longer than `true`).
+pub(crate) fn largest_unknown_policy_delivery(direct: bool) -> Event {
+    let def = &catalogue::CONFIG_UNKNOWN_POLICY_DELIVERY;
+    let mut builder = Event::builder(def, Role::Daemon).unwrap();
+    if direct {
+        builder = builder.direct().unwrap();
+    }
+    builder
+        .with("result", "unreadable-degraded")
+        .unwrap()
+        .with("total", 262_144_u64)
+        .unwrap()
+        .with("named", 64_u64)
+        .unwrap()
+        .with("omitted", 262_080_u64)
+        .unwrap()
+        .with("overflow", false)
+        .unwrap()
+        .build()
+        .unwrap()
+}
+
 pub(crate) fn journald_encoder(policy: Policy) -> JournaldEncoder {
     JournaldEncoder::new(AppName::new("ironafsd").unwrap(), policy)
 }

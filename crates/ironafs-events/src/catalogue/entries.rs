@@ -70,6 +70,17 @@ const GAP_KINDS: &[&str] = &["known-loss", "uncertain", "possible-loss"];
 /// crash, of unknown count (ADR 0004, O9, point 4, and O10, point 9).
 const UNSEQUENCED_GAP: &str = "possible-loss";
 
+/// The delivery results `config.unknown_policy_delivery` names
+/// (`docs/specs/config-schema.md` §5.8, point 2, and §5.9, point 3).
+const POLICY_DELIVERY_RESULTS: &[&str] = &[
+    "unmanaged-absent",
+    "unmanaged-directive",
+    "valid",
+    "unreadable-degraded",
+    "unreadable-failed",
+    "incompatible",
+];
+
 /// Events lost at a bound, with the reason and how many (ADR 0004, O3,
 /// point 3, and O7, point 3).
 pub static EVENTS_LOST: EventDef = EventDef {
@@ -214,6 +225,36 @@ pub static VOLUME_OFFLINE: EventDef = EventDef {
     condition: None,
 };
 
+/// Summary of ignored policy paths from one policy delivery
+/// (`docs/specs/config-schema.md` §5.9, point 3; ADR 0004, O6, point 1,
+/// and O19, point 2).
+pub static CONFIG_UNKNOWN_POLICY_DELIVERY: EventDef = EventDef {
+    stream: Stream::Diagnostic,
+    id: 300,
+    version: 1,
+    name: "config.unknown_policy_delivery",
+    severity: Severity::Notice,
+    audience: Audience::Admin,
+    subsystem: Subsystem::Config,
+    fields: &[
+        choice("result", POLICY_DELIVERY_RESULTS),
+        // At most `config.sources_max` (64) files times `MAX_DEFINITIONS`
+        // (4,096) (`docs/specs/config-schema.md` §6).
+        bounded("total", 262_144),
+        // At most `config.unknown_reported_max` (64)
+        // (`docs/specs/config-schema.md` §5.2.9).
+        bounded("named", 64),
+        // At most `262,144 - 64` (`docs/specs/config-schema.md` §6).
+        bounded("omitted", 262_080),
+        field("overflow", FieldKind::Bool, DataClass::Public, true),
+    ],
+    template: "policy delivery {result}: {total} ignored paths ({named} named, {omitted} omitted, overflow={overflow})",
+    meaning: "A policy delivery completed or was refused; the summary records its result and counts of ignored policy paths, while ordered path details remain in authorised diagnostics.",
+    remedy: "Inspect the ordered unknown-policy report with afs status, afs config show, or an authorised support bundle.",
+    producers: Roles::DAEMON,
+    condition: None,
+};
+
 /// Audit events lost or of uncertain outcome, by sequence range (ADR 0004,
 /// O9, point 4). `kind` is `known-loss` or `uncertain`, with the range
 /// `first` to `last`, `first <= last`; or `possible-loss`, with no range:
@@ -252,5 +293,6 @@ pub static ALL: &[&EventDef] = &[
     &SERVER_UNREACHABLE,
     &SERVER_REACHABLE,
     &VOLUME_OFFLINE,
+    &CONFIG_UNKNOWN_POLICY_DELIVERY,
     &AUDIT_GAP,
 ];

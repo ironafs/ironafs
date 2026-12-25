@@ -5,14 +5,17 @@
 //! `docs/specs/events.md` §5.9, the size bound of §5.9, point 7, and
 //! properties over arbitrary events.
 
-use ironafs_events::syslog::{AppName, HOSTNAME_MAX, Origin, SYSLOG_FALLBACK_MAX, SyslogEncoder};
+use ironafs_events::syslog::{
+    APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, SYSLOG_FALLBACK_MAX, SyslogEncoder,
+};
 use ironafs_events::{
     CapError, Delivery, Dropped, EncodeError, Event, Policy, Role, ServerText, Stream, catalogue,
 };
 use ironafs_test_support::{Property, Source};
 
 use crate::support::{
-    arbitrary_event, golden_volume_offline, largest_origin, parse_syslog, syslog_encoder,
+    arbitrary_event, golden_volume_offline, largest_origin, largest_unknown_policy_delivery,
+    parse_syslog, syslog_encoder,
 };
 
 #[test]
@@ -142,6 +145,46 @@ fn the_largest_one_range_gap_fits_the_fallback_cap() {
     // pairs, and the 69-octet message with ` msg="` and its closing quote.
     // `known-loss` is the longest kind that has a range.
     assert_eq!(encoded.bytes().len(), 356);
+}
+
+#[test]
+fn the_largest_unknown_policy_delivery_fits_the_fallback_cap() {
+    let direct = largest_unknown_policy_delivery(true);
+    let encoded = SyslogEncoder::new(largest_origin(), Policy::Routine)
+        .encode(&direct)
+        .unwrap();
+    assert!(!encoded.truncated());
+    assert!(
+        encoded.bytes().len() <= SYSLOG_FALLBACK_MAX,
+        "{} octets",
+        encoded.bytes().len()
+    );
+    // Counted by hand from section 5.9: a 152-octet header, 172 octets of
+    // pairs (` direct=1` among them), and the 100-octet message with
+    // ` msg="` and its closing quote.
+    assert_eq!(encoded.bytes().len(), 431);
+    let host = "h".repeat(HOSTNAME_MAX);
+    let app = "a".repeat(APP_NAME_MAX);
+    let expected = format!(
+        "<29>1 - {host} {app} 4294967295 ironafs.diag.300 - \
+         event=config.unknown_policy_delivery v=1 subsystem=config audience=admin direct=1 \
+         f_result=\"unreadable-degraded\" f_total=262144 f_named=64 f_omitted=262080 \
+         f_overflow=false msg=\"policy delivery unreadable-degraded: 262144 ignored paths \
+         (64 named, 262080 omitted, overflow=false)\""
+    );
+    assert_eq!(String::from_utf8_lossy(encoded.bytes()), expected);
+
+    let ordinary = largest_unknown_policy_delivery(false);
+    let encoded = SyslogEncoder::new(largest_origin(), Policy::Routine)
+        .encode(&ordinary)
+        .unwrap();
+    assert!(!encoded.truncated());
+    assert_eq!(encoded.bytes().len(), 422);
+
+    let usual = syslog_encoder(Policy::Routine).encode(&direct).unwrap();
+    assert_eq!(usual.bytes().len(), 328);
+    let usual = syslog_encoder(Policy::Routine).encode(&ordinary).unwrap();
+    assert_eq!(usual.bytes().len(), 319);
 }
 
 #[test]

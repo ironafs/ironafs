@@ -496,3 +496,73 @@ fn the_message_template_follows_the_condition() {
     let ranged = gap(Some(1), Some(2), "known-loss").unwrap();
     assert_eq!(ranged.template(), "audit events {first} to {last}: {kind}");
 }
+
+#[test]
+fn unknown_policy_delivery_enforces_role_and_bounds() {
+    let def = &catalogue::CONFIG_UNKNOWN_POLICY_DELIVERY;
+    for role in [
+        Role::Adapter,
+        Role::SmbFrontEnd,
+        Role::WindowsHelper,
+        Role::Cli,
+        Role::LoginService,
+    ] {
+        assert_eq!(
+            Event::builder(def, role).err(),
+            Some(EventError::RoleNotAllowed {
+                event: "config.unknown_policy_delivery",
+                role
+            })
+        );
+    }
+    let build = |result: &'static str, total: u64, named: u64, omitted: u64, overflow: bool| {
+        Event::builder(def, Role::Daemon)?
+            .with("result", result)?
+            .with("total", total)?
+            .with("named", named)?
+            .with("omitted", omitted)?
+            .with("overflow", overflow)?
+            .build()
+    };
+    for result in [
+        "unmanaged-absent",
+        "unmanaged-directive",
+        "valid",
+        "unreadable-degraded",
+        "unreadable-failed",
+        "incompatible",
+    ] {
+        let event = build(result, 0, 0, 0, false).unwrap();
+        assert_eq!(event.value(0), Some(&Value::Static(result)));
+    }
+    assert!(build("unreadable-degraded", 262_144, 64, 262_080, false).is_ok());
+    assert!(build("incompatible", 0, 0, 0, true).is_ok());
+    assert_eq!(
+        build("unknown", 0, 0, 0, false).err(),
+        Some(EventError::ValueNotAllowed {
+            event: "config.unknown_policy_delivery",
+            field: "result"
+        })
+    );
+    assert_eq!(
+        build("valid", 262_145, 64, 262_080, false).err(),
+        Some(EventError::ValueNotAllowed {
+            event: "config.unknown_policy_delivery",
+            field: "total"
+        })
+    );
+    assert_eq!(
+        build("valid", 65, 65, 0, false).err(),
+        Some(EventError::ValueNotAllowed {
+            event: "config.unknown_policy_delivery",
+            field: "named"
+        })
+    );
+    assert_eq!(
+        build("valid", 262_144, 64, 262_081, false).err(),
+        Some(EventError::ValueNotAllowed {
+            event: "config.unknown_policy_delivery",
+            field: "omitted"
+        })
+    );
+}

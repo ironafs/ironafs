@@ -231,8 +231,11 @@ Section 9 shows where each is kept and which test fails if it is broken.
    choices. An unsigned field has a maximum, `u64::MAX` unless the
    catalogue sets a lower one; a larger value is refused
    (`ValueNotAllowed`). `events.over_size`'s `event` takes at most
-   65,535, since an event id is 16 bits (O2, point 6). An event has at
-   most one server text field. `[OWN]`: the name
+   65,535, since an event id is 16 bits (O2, point 6).
+   `config.unknown_policy_delivery`'s `total`, `named` and `omitted`
+   take at most 262,144, 64 and 262,080 respectively
+   ([config-schema.md](config-schema.md), §§5.2.9 and 6). An event has
+   at most one server text field. `[OWN]`: the name
    limit keeps the journald field name of 5.8, point 4, within 5.8, point
    3; the choices bound every static value; one server text field keeps
    the size of a cut message growing with its length (5.10, point 2).
@@ -254,11 +257,16 @@ Section 9 shows where each is kept and which test fails if it is broken.
    | diagnostic | 100 | `server.unreachable` | error | admin | server | `server` (reference, reference, yes) | daemon |
    | diagnostic | 101 | `server.reachable` | notice | admin | server | `server` (reference, reference, yes) | daemon |
    | diagnostic | 200 | `volume.offline` | warning | operational | volume | `volume` (unsigned, identifier, yes), `message` (server text, server text, no) | daemon |
+   | diagnostic | 300 | `config.unknown_policy_delivery` | notice | admin | config | `result` (static, public, yes), `total` (unsigned at most 262,144, public, yes), `named` (unsigned at most 64, public, yes), `omitted` (unsigned at most 262,080, public, yes), `overflow` (boolean, public, yes) | daemon |
    | audit | 1 | `audit.gap` | warning | audit | daemon | `first` (unsigned, public, yes; unset with `kind` `possible-loss`, point 10), `last` (the same), `kind` (static, public, yes) | daemon |
 
    The static fields' choices: `events.lost` `reason`, the five loss
    reasons of 5.6, point 6; `events.suppressed` `subsystem`, the names of
    5.1, point 3; `events.over_size` `stream`, `diagnostic` and `audit`;
+   `config.unknown_policy_delivery` `result`, the six delivery results
+   of [config-schema.md](config-schema.md), §5.8, point 2 (`unmanaged-absent`,
+   `unmanaged-directive`, `valid`, `unreadable-degraded`,
+   `unreadable-failed` and `incompatible`);
    `audit.gap` `kind`, the three kinds below.
 
    `events.over_size` is the "event dropped: over the size limit" event
@@ -282,8 +290,29 @@ Section 9 shows where each is kept and which test fails if it is broken.
    event id. Its message then says the count is unknown, as O10, point 9,
    requires: `unsequenced audit events may be lost, count unknown:
    {kind}` (point 10). The gap's
-   other audit fields (O9, point 3) are the audit specification's. No
-   entry is published yet, so none is frozen (O2, point 2). `[OWN]`
+   other audit fields (O9, point 3) are the audit specification's.
+
+   `config.unknown_policy_delivery` is the single bounded summary raised
+   once per policy load or reload ([config-schema.md](config-schema.md),
+   §5.9, point 3; ADR 0004, O19, point 2). Its audience is `admin` and
+   its severity is `notice`, emitted only by the daemon. Its template is
+   `policy delivery {result}: {total} ignored paths ({named} named,
+   {omitted} omitted, overflow={overflow})`. It uses 5 required public
+   fields (within the 8-field limit of point 1), carries no runtime
+   paths and no ignored values (ADR 0004, O5, point 2, and O6, point 1),
+   and fits both the 480-octet RFC 5424 fallback cap and the 16 KiB
+   journald cap at its largest values (10.5, point 4). One summary per
+   delivery is chosen over one event per unknown key because a 64-key
+   report exceeds the default 50-event burst (5.6, point 1) and routine
+   logs omit paths (O6, point 1); the ordered, escaped path detail with
+   positions and exact omissions stays in the administrator-only
+   diagnostic report ([config-schema.md](config-schema.md), §5.9, point
+   3). Per-key logging is not adopted unless a concrete operator use
+   case and a demonstrated bounded, redacted representation within the
+   field limit, rate-limit budget and both sink caps are established
+   first without weakening O5 or O6, point 1.
+
+   No entry is published yet, so none is frozen (O2, point 2). `[OWN]`
 
 9. Only the catalogue builds an `EventDef` or a `FieldSpec`: their fields
    are private to this crate, and other crates read them through methods.
@@ -635,10 +664,15 @@ Section 9 shows where each is kept and which test fails if it is broken.
    identifiers, volume 2^64 - 1, more than 256 bytes of server text: 394
    octets whole) is cut to 344, its derived value left out. At 275
    octets with the usual syslog header, the direct `server.unreachable`
-   (282) and `server.reachable` (278) are refused. At journald's least
-   qualified cap no catalogue event is refused, but that `volume.offline`
-   (450 bytes whole) is cut. `[ADR 0005 1.7: Working]`, `[OWN]` for the
-   mechanism.
+   (282) and `server.reachable` (278), and `config.unknown_policy_delivery`
+   at its maximum values (319 ordinary, 328 direct), are refused. At
+   journald's least qualified cap (434 bytes with `ironafsd`),
+   `config.unknown_policy_delivery` at its maximum values (486 ordinary,
+   503 direct) is refused and replaced by `events.over_size`, and that
+   `volume.offline` (450 bytes whole) is cut. At both sinks' default
+   caps (`SYSLOG_FALLBACK_MAX` = 480 octets and `JOURNALD_MAX_DATAGRAM`
+   = 16,384 bytes), every catalogue event fits whole (10.5). `[ADR 0005
+   1.7: Working]`, `[OWN]` for the mechanism.
 
 ## 6. Arithmetic
 
@@ -733,7 +767,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
 | O7.2: per-subsystem limit | 5.6 | `limit::tests::subsystems_have_separate_buckets`, `it::limit::a_flood_admits_the_burst_and_counts_the_rest` |
 | ADR 0005 1.7: caps, marking, over-size | 5.10 | `it::fit::*`, `journald::tests::optional_fields_are_dropped_when_cutting_text_is_not_enough`, `syslog::tests::server_text_is_left_out_whole_to_fit_and_marked`, `it::syslog::the_largest_over_size_event_fits_the_fallback_cap`, `it::syslog::the_largest_one_range_gap_fits_the_fallback_cap`, the cap properties in `it::journald` and `it::syslog` |
 | ADR 0005 1.7, O9.1: the replacement names each lost audit occurrence, and only the daemon names one | 5.1, points 8 and 10; 5.10, point 5 | `it::fit::each_audit_replacement_names_its_sequence`, `event::tests::only_the_daemon_names_a_lost_audit_sequence`, `event::tests::with_refuses_an_event_id_above_16_bits`, `event::tests::over_size_of_an_audit_event_requires_its_sequence`, `event::tests::over_size_of_a_diagnostic_event_refuses_a_sequence` |
-| ADR 0005 1.7: every replacement and a one-range gap fit each sink used | 5.10, point 6 | `it::fit::a_cap_is_qualified_against_the_largest_loss_records`, `it::fit::the_largest_accepted_loss_record_fits_the_least_qualified_cap`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (the original and its replacement through one encoder and cap), `it::fit::a_qualified_cap_promises_only_the_loss_records`, the `OverSizeLimit` branch of the cap property in `it::syslog` (the replacement through the same encoder), and the no-refusal assertion of the cap property in `it::journald` |
+| ADR 0005 1.7: every replacement and a one-range gap fit each sink used | 5.10, point 6 | `it::fit::a_cap_is_qualified_against_the_largest_loss_records`, `it::fit::the_largest_accepted_loss_record_fits_the_least_qualified_cap`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (the original and its replacement through one encoder and cap), `it::fit::a_qualified_cap_promises_only_the_loss_records`, `it::fit::unknown_policy_delivery_is_replaced_at_journalds_least_qualified_cap`, and the `OverSizeLimit` branches of the cap properties in `it::syslog` and `it::journald` (the replacement through the same encoder) |
+| O5.2, O6.1, O19.2, ADR 0005 1.7: `config.unknown_policy_delivery` fits the field limit and both sink caps without runtime paths or ignored values | 5.1, points 1, 4 and 8; 5.2; 10.5, point 4 | `catalogue::tests::field_names_are_well_formed_and_unique_within_their_event`, `catalogue::tests::only_unsigned_fields_have_a_maximum`, `catalogue::tests::the_summary_events_choices_are_the_names_the_code_writes`, `event::tests::unknown_policy_delivery_enforces_role_and_bounds`, `it::journald::the_largest_unknown_policy_delivery_matches_its_vector`, `it::syslog::the_largest_unknown_policy_delivery_fits_the_fallback_cap` |
 | O4.2: a direct write's replacement carries the direct flag | 5.10, point 5 | `event::tests::over_size_carries_the_delivery_of_the_refused_event`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (`IRONAFS_DIRECT=1` and `direct=1`), the `OverSizeLimit` branch of the cap property in `it::syslog` |
 | O10.9: a possible-loss gap says its count is unknown | 5.1, points 8 and 10 | `event::tests::the_message_template_follows_the_condition`, `catalogue::tests::a_condition_template_names_only_fields_it_leaves_set`, `it::journald::a_possible_loss_gap_writes_no_range`, `it::syslog::a_possible_loss_gap_writes_no_range` |
 
@@ -754,7 +789,10 @@ value, under each policy, in both encodings (one fixture,
 `golden_volume_offline` in `tests/it/support.rs`, serves both); of
 `server.reachable` as a direct write (journald); and of `events.lost` as
 a direct write with no process id and an over-long host name (syslog);
-and of a possible-loss `audit.gap` (syslog). `tests/it/fit.rs` holds
+and of a possible-loss `audit.gap` (syslog); and of the maximum
+`config.unknown_policy_delivery` summary in both encodings (`journald.rs`
+and `syslog.rs`, built from `largest_unknown_policy_delivery` in
+`tests/it/support.rs`). `tests/it/fit.rs` holds
 the syslog vector of `events.over_size` naming an audit event, and
 `tests/it/redaction.rs` that of a fallback direct `server.reachable`.
 One vector in `src/journald/tests.rs` exercises the length-prefixed
@@ -769,9 +807,9 @@ encoding parses as 5.8, point 1, describes; every name meets 5.8, point
 truncated output is marked; which fields are written follows from the
 fields the generator set, the data classes and the policy, not from
 another encoding; a cap is refused only when it is below the qualifying
-size; a journald encoding of a qualified cap is never refused; and a
-syslog event's refusal has a replacement, delivered as the event was,
-that the same encoder accepts. The generator follows 5.1, points 4 and 10.
+size; and a refusal by either encoder at a qualified cap has a
+replacement, delivered as the event was, that the same encoder accepts.
+The generator follows 5.1, points 4 and 10.
 
 ### 10.3 Reject corpus
 
@@ -810,6 +848,32 @@ property tests over arbitrary bytes cover it.
    meets no bucket, and a diagnostic event meets each bucket state,
    after each kind of time step.
 
+4. The maximum `config.unknown_policy_delivery` summary (`result` =
+   `unreadable-degraded`, 19 bytes, tied with `unmanaged-directive`;
+   `total` = 262,144; `named` = 64; `omitted` = 262,080; `overflow` =
+   `false`, 5 bytes, longer than `true`) uses 5 fields (within
+   `MAX_FIELDS` = 8), all `DataClass::Public` scalars/choices/boolean,
+   and encodes whole within both sink caps:
+   - **RFC 5424 syslog** with the largest header (64-byte host name,
+     48-byte application name, 10-digit process id `4294967295`): **431
+     octets** as a direct write (152-octet header `<29>1 - <64> <48>
+     4294967295 ironafs.diag.300 - `, 172 octets of pairs with
+     ` direct=1`, and the 100-octet message `policy delivery
+     unreadable-degraded: 262144 ignored paths (64 named, 262080
+     omitted, overflow=false)` plus 7 octets for ` msg="` and `"`) and
+     **422 octets** ordinary, both within `SYSLOG_FALLBACK_MAX` = 480
+     octets (49 octets spare). With the usual header (`client1`,
+     `ironafsd`, `4242`): **328 octets** direct, **319 octets**
+     ordinary.
+   - **journald native protocol** with the largest 48-byte
+     `SYSLOG_IDENTIFIER`: **543 bytes** direct (**526 bytes** ordinary),
+     with `MESSAGE_ID=771546f4bcf0d0b7054f75300001012c`; with `ironafsd`:
+     **503 bytes** direct (**486 bytes** ordinary), all within
+     `JOURNALD_MAX_DATAGRAM` = 16,384 bytes (16 KiB).
+   Both maximum vectors are asserted byte for byte in
+   `it::syslog::the_largest_unknown_policy_delivery_fits_the_fallback_cap`
+   and `it::journald::the_largest_unknown_policy_delivery_matches_its_vector`.
+
 ### 10.6 Gaps
 
 - The generator and its `--self-test` (issue #94, part (a)).
@@ -844,6 +908,12 @@ property tests over arbitrary bytes cover it.
   receiver, or the journald datagram limit is measured below 16 KiB.
 - This specification: journald refuses a name 5.8, point 3, allows, or a
   receiver alters `MSG-ANY` text this encoder writes.
+- Per-key unknown-policy logging (5.1, point 8): only if a concrete
+  operator use case shows that `config.unknown_policy_delivery` plus the
+  authorised diagnostic surfaces of [config-schema.md](config-schema.md),
+  §5.9, point 3, are insufficient, and a bounded, redacted representation
+  is demonstrated within the field limit, rate-limit budget and both
+  480-octet and 16 KiB sinks without weakening O5 or O6, point 1.
 
 ## 12. Sources
 
@@ -852,7 +922,8 @@ property tests over arbitrary bytes cover it.
 | J1 | DOCUMENTATION | systemd project, "Native Journal Protocol", register row E75, <https://systemd.io/JOURNAL_NATIVE_PROTOCOL/>, read 2026-11-21 (claim record `[DES-043]`) | 5.8 |
 | J2 | DOCUMENTATION | systemd project, systemd.journal-fields(7), register row E76, <https://www.freedesktop.org/software/systemd/man/latest/systemd.journal-fields.html>, read 2026-11-21 (claim record `[ADR-037]`) | 5.1, 5.8 |
 | R1 | SPECIFICATION | RFC 5424, "The Syslog Protocol", R. Gerhards, March 2009, register row E77, <https://www.rfc-editor.org/rfc/rfc5424.txt>, sections 6, 6.1, 6.2.1, 6.4 | 5.1, 5.9 |
-| D1 | DECISION | ADR 0004, parts 1 and 3 (C4, O1 to O11); ADR 0005, point 1.7 | throughout |
+| D1 | DECISION | ADR 0004, parts 1 and 3 (C4, O1 to O11, O19); ADR 0005, point 1.7 and Consequences | throughout |
+| CS | SPECIFICATION | [config-schema.md](config-schema.md) (draft, 2026-11-21), §§5.2.9, 5.8, 5.9 point 3, 6, 9 and 10 | 5.1, 9, 10.5 |
 | O1 | OWN | Choices marked `[OWN]`, each with its reason | throughout |
 
 J1, J2 and R1 are rows E75, E76 and E77 of the register of editions
