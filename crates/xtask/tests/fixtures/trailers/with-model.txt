@@ -1,0 +1,12 @@
+deps: bump example-crate from 1.0.0 to 1.0.1
+
+Proposed by dependabot[bot].
+
+Updates example-crate after checking the add-dependency checklist and verifying the pinned candidate head.
+
+Written by codex:gpt-6.2-sol for the maintainer.
+
+Class: P
+Assisted-by: codex:gpt-6.2-sol
+AI-Reviewed-by: gemini:gemini-4-neon-medium
+Signed-off-by: Adrian Ana <adrian@adrianana.com>

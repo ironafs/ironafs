@@ -150,7 +150,10 @@ Signed-off-by: Adrian Ana <adrian@adrianana.com>
 - `Class:` is the change's class.
 - `Assisted-by:` names a model whose writing remains in the change: code,
   tests, docs or the message. The id is the model that actually served the
-  request. `Assisted-by: none` means no model wrote any of it.
+  request. `Assisted-by: none` means no model wrote any of it. Bot proposals
+  (such as Dependabot updates) are credited in the commit body, not in
+  `Assisted-by:` (ADR 0003, point 8; proposed
+  [ADR 0016](docs/adr/0016-bot-proposal-credit.md)).
 - `AI-Reviewed-by:` names a review whose final verdict covers the change as
   it landed: what it reviewed, plus verified fixes or recorded fixes of its
   own minor findings. Earlier rounds are in the review record.

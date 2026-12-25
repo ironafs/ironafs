@@ -3,8 +3,12 @@
 
 //! Tests for trailer blocks, rule diagnostics and landed commit messages.
 
-use super::{Rules, Violation, run_pr, validate};
+use std::path::Path;
+
+use super::{Rules, Violation, run, run_pr, validate};
 use crate::Error;
+use crate::args::TrailerMode;
+use crate::fixture::replace_once;
 
 const EDITORIAL: &str = "Class: E\nAssisted-by: none";
 const CONTRIBUTOR: &str = "Signed-off-by: Zoë Example <zoe+dev@example.org>";
@@ -383,6 +387,53 @@ fn main_accepts_the_root_and_both_squash_messages() {
     ] {
         assert_eq!(validate(message, Rules::Main), Ok(()), "{revision}");
     }
+}
+
+#[test]
+fn main_accepts_bot_proposal_squash_examples_and_rejects_bot_trailer_forms() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/trailers");
+    for name in ["with-model.txt", "without-model.txt"] {
+        let mut output = Vec::new();
+        run(TrailerMode::Main(Some(fixtures.join(name))), &mut output).unwrap();
+        assert_eq!(output, [] as [u8; 0], "{name}");
+    }
+
+    let with_model = include_str!("../../tests/fixtures/trailers/with-model.txt");
+    let without_model = include_str!("../../tests/fixtures/trailers/without-model.txt");
+    for (name, message) in [
+        ("with-model.txt", with_model),
+        ("without-model.txt", without_model),
+    ] {
+        let body = message.rsplit_once("\n\n").unwrap().0;
+        assert!(body.contains("Proposed by dependabot[bot]."), "{name}");
+    }
+    assert!(!with_model.contains("Assisted-by: none"));
+    assert!(without_model.contains("Assisted-by: none"));
+
+    let bracketed_bot = replace_once(
+        without_model,
+        "Assisted-by: none",
+        "Assisted-by: dependabot[bot]:1.0",
+    );
+    assert_violation(
+        &bracketed_bot,
+        Rules::Main,
+        8,
+        "use Assisted-by: none or Assisted-by: <agent>:<model>",
+    );
+    assert_violation(
+        &format!("{EDITORIAL}\nAI-Reviewed-by: dependabot[bot]:1.0"),
+        Rules::MaintainerPr,
+        3,
+        "use AI-Reviewed-by: <agent>:<model>",
+    );
+
+    let mixed = replace_once(
+        without_model,
+        "Assisted-by: none",
+        "Assisted-by: none\nAssisted-by: dependabot:1.0",
+    );
+    assert_violation(&mixed, Rules::Main, 9, "must be the only Assisted-by:");
 }
 
 #[test]

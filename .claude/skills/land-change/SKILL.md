@@ -169,6 +169,11 @@ not apply to the scaffold.
   - For Claude Code, record the served id: the `fable` alias serves
     `claude-mythos-5-2`.
   - Never add `Co-authored-by:` for a model.
+  - For a bot proposal (such as Dependabot), credit the proposal in the body
+    (for example, `Proposed by dependabot[bot].`), keep `Assisted-by:` for
+    retained model writing or `Assisted-by: none`, pin and scan the
+    candidate head before sponsoring (ADR 0003, point 8; proposed ADR 0016),
+    and keep the owner's `Signed-off-by:` after approval.
 
 ## 3. Present and wait
 

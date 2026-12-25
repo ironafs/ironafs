@@ -6,6 +6,8 @@
 Status: accepted (2026-11-19), by the owner, at its merge (#10). Raised in
 issue #7. Supersedes the parts of
 [ADR 0002](0002-ai-use-and-attribution.md) named under "What it supersedes".
+Bot-credit supersession for point 8 is proposed to be completed explicitly by
+[ADR 0016](0016-bot-proposal-credit.md).
 
 ## Context
 
@@ -102,6 +104,8 @@ issue #7. Supersedes the parts of
    sponsors one, its candidate head is pinned and scanned, and any review or
    approval lapses if the head moves. The squash credits the bot in its body
    ("Proposed by dependabot[bot]"). `Assisted-by:` stays for model writing.
+   (Proposed [ADR 0016](0016-bot-proposal-credit.md) explicitly supersedes
+   ADR 0002's conflicting bot-credit clauses while preserving this point.)
 
 ### What it supersedes
 
@@ -113,7 +117,9 @@ commit only. Under `AI-Reviewed-by:`, it adds that a recorded fix of the
 seat's own minor findings keeps the seat's credit (point 7). Everything else
 in ADR 0002 stands, including the merge
 approval, contributors' own sign-offs, the root-commit procedure and the
-embargo rules of `docs/workflow.md` §2.
+embargo rules of `docs/workflow.md` §2. (For ADR 0002's bot-credit clauses in
+"Agent ids" and "Other cases: Bot PRs", which this list omitted, see proposed
+[ADR 0016](0016-bot-proposal-credit.md).)
 
 ## Consequences
 

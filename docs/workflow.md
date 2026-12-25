@@ -900,10 +900,15 @@ hold everything.
   applies exactly one `class:*` label and at least one `area:*` label, and
   removes `needs-triage`, before anyone plans from it.
 - **Dependabot** opens update PRs weekly for Cargo and GitHub Actions. They
-  are proposals: the maintainer classifies each one, checks it against the
-  `add-dependency` checklist, and sponsors it with their sign-off and
-  approval. If its class needs a review before code, the update is redone
-  from that reviewed contract in a new PR.
+  are proposals: before sponsoring one, the maintainer pins and scans its
+  candidate head (any review or approval lapses if the head moves),
+  classifies it, checks it against the `add-dependency` checklist, and
+  sponsors it with their sign-off and approval. The squash message credits
+  the proposal in its body (for example, "Proposed by dependabot[bot].") and
+  uses `Assisted-by:` only for retained model writing, or `Assisted-by: none`
+  (ADR 0003, point 8; proposed [ADR 0016](adr/0016-bot-proposal-credit.md)).
+  If its class needs a review before code, the update is redone from that
+  reviewed contract in a new PR.
 - **`CODEOWNERS`** requests the maintainer's review when a pull request is
   ready for review (GitHub waits while a PR is a draft). A spec-only draft
   that wants early review mentions the maintainer.

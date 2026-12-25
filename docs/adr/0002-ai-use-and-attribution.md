@@ -6,6 +6,8 @@
 Status: accepted (2026-11-18), by the owner, after the review rounds recorded
 below. Partly superseded by [ADR 0003](0003-branch-work-and-ai-disclosure.md)
 (branch work, branch-commit trailers, and disclosure beyond commits).
+Proposed partial supersession by [ADR 0016](0016-bot-proposal-credit.md)
+(bot credit in "Agent ids" and "Other cases: Bot PRs").
 
 ## Context
 
@@ -155,7 +157,10 @@ Signed-off-by: Adrian Ana <adrian@adrianana.com>
 | `deepseek` | DeepSeek via headless Claude Code | DeepSeek |
 
 Outside contributors and bots name their own tool, as `<tool>:<model or
-version>`; CI checks only the format. The trailers declare who took part.
+version>` (for bots, proposed to be superseded by
+[ADR 0016](0016-bot-proposal-credit.md): bot proposals are credited in the
+squash body, and `Assisted-by:` stays for model writing); CI checks only the
+format. The trailers declare who took part.
 Reviewer independence (which families wrote and which reviewed) is
 established from the review record in `docs/reviews/`, not from the trailers
 alone.
@@ -272,7 +277,11 @@ quota.
 
 - **A revert** takes the reverted change's class and a full trailer block.
 - **Release tags** are signed by the owner (class R).
-- **Bot PRs** (dependency updates) carry `Assisted-by: <bot>:<version>` and the
+- **Bot PRs** (dependency updates) carry `Assisted-by: <bot>:<version>`
+  (proposed to be superseded by [ADR 0016](0016-bot-proposal-credit.md):
+  credit the bot proposal in the squash body, such as "Proposed by
+  dependabot[bot].", and use `Assisted-by:` only for retained model writing,
+  or `Assisted-by: none`) and the
   owner's sign-off, which certifies the change under DCO clause (b) or (c).
   Git may name the bot as author; the owner's sign-off is the statement that
   counts.
