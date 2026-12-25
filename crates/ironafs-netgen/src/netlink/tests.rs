@@ -436,3 +436,17 @@ fn a_link_s_group_master_and_name_are_read_and_their_sizes_checked() {
         assert_eq!(events(&datagram), Err(Malformed::BadValue), "{kind}");
     }
 }
+
+#[test]
+fn the_next_message_starts_after_the_padding() {
+    // Lengths that need three, two, one and no bytes of padding.
+    for extra in 1..=4 {
+        let mut datagram = build::pad(build::message(24, 0, 0, &alloc::vec![0; 12 + extra]));
+        datagram.extend(build::link(16, 3, 0, |_| {}));
+        let found = events(&datagram).unwrap();
+        let [Event::Route, Event::Link(link)] = found.as_slice() else {
+            panic!("{extra}: {found:?}");
+        };
+        assert_eq!(link.index, 3, "{extra}");
+    }
+}

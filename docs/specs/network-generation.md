@@ -1400,7 +1400,8 @@ Not applicable: the monitor talks only to the local kernel.
   until then the monitor's place in `ironafs-net` is a named departure
   (5.7, point 8). 5.8, point 1, adds two edges to that amendment:
   `ironafs-netgen` depends on `ironafs-time` and on nothing else, which
-  `check-deps` enforces; and `ironafs-net` depends on `ironafs-time`.
+  `check-deps` enforces for normal and build dependencies (a development
+  dependency, for the tests, is not checked); and `ironafs-net` depends on `ironafs-time`.
 - **Q5. The nexthop bit**: whether the notify socket's bind with the
   nexthop bit succeeds, and whether the socket then receives each kind of
   change, on every supported kernel. On a kernel before 5.3, without the
