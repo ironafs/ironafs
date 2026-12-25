@@ -3,7 +3,7 @@
 
 # 0004, part 3: Operations, security and lifecycle
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by ADR 0015 (O23), 2026-12-25.
 
 This part decides how IronAFS is observed, managed, secured, upgraded,
 tested and phased. The core is in part 1, the OS layers and the
@@ -836,7 +836,9 @@ scope needs a superseding ADR.
 
 (Partly superseded by ADR 0006: the residual of a network attacker at
 every security class, from unprotected Rx control packets, is stated
-there.)
+there. Partly superseded by ADR 0015: what remains on the callback port,
+for a network attacker, a hostile fileserver and another local user, is
+stated there.)
 
 | Adversary | Defences | What remains |
 |---|---|---|

@@ -3,8 +3,9 @@
 
 # 0015: When the client answers a fileserver's callbacks
 
-Status: proposed (2026-12-24). Its design issue is not filed yet. Class S. If
-accepted, it partly supersedes firm lines of [ADR 0004](0004-architecture.md),
+Status: accepted (2026-12-25), by the owner, after the review rounds recorded
+below. Pull request #492; it has no design issue of its own. Class S. It partly
+supersedes firm lines of [ADR 0004](0004-architecture.md),
 for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1, 3
 and 5; and O23, whose residuals it adds to.
 Numbers 0012 to 0014 are held by drafts that have not landed.
@@ -597,5 +598,9 @@ sentences of this record and the note.
 
 **Permission.** docs/workflow.md, section 3, step 7, asks for a new request when
 the counts stop falling. None was made for the fixes of rounds 11 to 18: the
-session went on under the owner's words quoted above. **Open:** the owner's
-answer to that, asked for with the merge.
+session went on under the owner's words quoted above. The owner was told so on
+2026-12-25, in the message that asked for the acceptance.
+
+**Acceptance.** On 2026-12-25 the owner was asked to accept the rule, the eight
+changed lines and the note in the threat model, and to confirm the fix rounds
+from 11 on. The answer to that point was "lets go with them".
