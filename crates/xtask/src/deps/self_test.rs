@@ -1462,7 +1462,12 @@ fn clean() -> Fixture {
         ),
         (
             "ironafsd",
-            &["ironafs-client", "ironafs-fuse", "ironafs-os"],
+            &[
+                "ironafs-client",
+                "ironafs-net",
+                "ironafs-fuse",
+                "ironafs-os",
+            ],
         ),
         ("ironafs-test-support", &[]),
         ("ironafs-sim", &["ironafs-client", "ironafs-time"]),
@@ -1841,42 +1846,12 @@ const CASES: &[Case] = &[
         name: "ironafs-client on a driver",
         plant: |fixture| fixture.depend("ironafs-client", "ironafs-net"),
         // ironafs-net brings ironafs-os with it: both are reported. The
-        // simulator and daemon then reach ironafs-net through the core.
+        // simulator, which uses ironafs-client, then reaches ironafs-net.
         expect: &[
             |found| is_edge(found, "ironafs-client", "ironafs-net", Rule::CoreOnDriver),
             |found| is_edge(found, "ironafs-client", "ironafs-os", Rule::CoreOnDriver),
             |found| is_linked(found, "ironafs-sim", "ironafs-net"),
-            |found| {
-                matches!(found, Violation::Edge { from, via, to, rule: Rule::BinaryOnNet }
-                if from == "ironafsd" && to == "ironafs-net" && via == &["ironafs-client"])
-            },
         ],
-    },
-    Case {
-        name: "a shipped binary on the unmeasured network driver",
-        plant: |fixture| fixture.depend("ironafsd", "ironafs-net"),
-        expect: &[|found| is_edge(found, "ironafsd", "ironafs-net", Rule::BinaryOnNet)],
-    },
-    Case {
-        name: "a shipped binary with a renamed build dependency on ironafs-net",
-        plant: |fixture| {
-            fixture.manifest_tail(
-                "ironafsd",
-                "\n[target.'cfg(all(unix, windows))'.build-dependencies]\n\
-                 net = { package = \"ironafs-net\", path = \"../ironafs-net\", optional = true }\n",
-            );
-        },
-        expect: &[|found| is_edge(found, "ironafsd", "ironafs-net", Rule::BinaryOnNet)],
-    },
-    Case {
-        name: "a shipped binary with a development dependency on ironafs-net",
-        plant: |fixture| {
-            fixture.manifest_tail(
-                "ironafsd",
-                "\n[dev-dependencies]\nironafs-net = { path = \"../ironafs-net\" }\n",
-            );
-        },
-        expect: &[|found| is_edge(found, "ironafsd", "ironafs-net", Rule::BinaryOnNet)],
     },
     Case {
         name: "a shipped crate on ironafs-sim",
@@ -2838,17 +2813,11 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "ironafs-sim reaching ironafs-net through a binary",
-        plant: |fixture| {
-            fixture.depend("ironafsd", "ironafs-net");
-            fixture.depend("ironafs-sim", "ironafsd");
-        },
-        expect: &[
-            |found| is_edge(found, "ironafsd", "ironafs-net", Rule::BinaryOnNet),
-            |found| {
-                matches!(found, Violation::Edge { from, via, to, rule: Rule::RealAndSimulatedLinked }
+        plant: |fixture| fixture.depend("ironafs-sim", "ironafsd"),
+        expect: &[|found| {
+            matches!(found, Violation::Edge { from, via, to, rule: Rule::RealAndSimulatedLinked }
                 if from == "ironafs-sim" && to == "ironafs-net" && via == &["ironafsd"])
-            },
-        ],
+        }],
     },
     Case {
         name: "a pure crate on ironafs-disk",
@@ -3323,10 +3292,6 @@ const NAMED: &[Named] = &[
                 |found| is_namesake(found, "ironafs-net"),
                 |found| is_third_party(found, "ironafs-fuse", "ironafs-net"),
                 |found| is_edge(found, "ironafs-fuse", "ironafs-net", Rule::LayerOutsideList),
-                |found| {
-                    matches!(found, Violation::Edge { from, via, to, rule: Rule::BinaryOnNet }
-                        if from == "ironafsd" && to == "ironafs-net" && via == &["ironafs-fuse"])
-                },
             ],
         },
         name: "ironafs-net",

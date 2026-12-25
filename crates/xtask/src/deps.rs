@@ -295,7 +295,6 @@ pub(crate) enum Rule {
     NetgenBeyondTime,
     ProtocolOnClientSide,
     ShippedOnTestOnly,
-    BinaryOnNet,
     CoreOnDriver,
     OnAutomation,
     DriverOutsideList,
@@ -458,10 +457,6 @@ impl Rule {
                 "no shipped crate reaches a test-only crate through normal or build \
                  dependencies, directly or through other crates; this rule does not follow \
                  development-only edges (ADR 0004, C4, point 4)"
-            }
-            Self::BinaryOnNet => {
-                "a shipped binary cannot depend on ironafs-net until the monitor measurements \
-                 are recorded (docs/specs/network-generation.md, 5.8, point 8)"
             }
             Self::CoreOnDriver => {
                 "ironafs-client depends on no driver, layer or binary crate: it makes no socket \
@@ -722,20 +717,14 @@ fn third_party_allowed(
     }
 }
 
-/// Restrictions on reserved names that also cover development declarations.
-fn reserved_rule(from: &str, from_kind: Kind, to: &str) -> Option<Rule> {
-    if from != to && RESERVED.contains(&from) && RESERVED.contains(&to) {
-        Some(Rule::RealAndSimulatedLinked)
-    } else if from_kind == Kind::Binary && to == "ironafs-net" {
-        Some(Rule::BinaryOnNet)
-    } else {
-        None
-    }
+/// Whether two distinct crates are both among `RESERVED`.
+fn real_and_simulated(from: &str, to: &str) -> bool {
+    from != to && RESERVED.contains(&from) && RESERVED.contains(&to)
 }
 
 fn broken_rule(from: &str, from_kind: Kind, to: &str, to_kind: Kind) -> Option<Rule> {
-    if let Some(rule) = reserved_rule(from, from_kind, to) {
-        Some(rule)
+    if real_and_simulated(from, to) {
+        Some(Rule::RealAndSimulatedLinked)
     } else if to_kind == Kind::TestOnly && !matches!(from_kind, Kind::TestOnly | Kind::Automation) {
         Some(Rule::ShippedOnTestOnly)
     } else if to_kind == Kind::Automation && from_kind != Kind::Automation {
@@ -804,7 +793,7 @@ pub(crate) fn graph_violations(
             continue;
         };
         violations.extend(direct_violations(workspace, member, from_kind, third_party));
-        violations.extend(declared_edge_violations(workspace, member, from_kind));
+        violations.extend(declared_edge_violations(workspace, member));
         for (to, via) in walk(workspace, &member.id, &|_| true, true) {
             let Some(to_kind) = kind_of(&to.name).filter(|_| to.member) else {
                 continue;
@@ -847,17 +836,18 @@ pub(crate) fn graph_violations(
 
 /// The edge rules read from a member's declarations. The reverse edge
 /// from `DISK_SUPPORT` is a rule on what it declares, of any kind. The
-/// graph above applies `reserved_rule` to normal and build edges. Here
-/// it also applies to direct development dependencies.
-fn declared_edge_violations(workspace: &Workspace, member: &Member, kind: Kind) -> Vec<Violation> {
+/// graph above follows only normal and build edges, so of the rule on
+/// `RESERVED` it reports those, and this reports the development
+/// ones.
+fn declared_edge_violations(workspace: &Workspace, member: &Member) -> Vec<Violation> {
     let mut violations = Vec::new();
     // A declaration of one of `RESERVED`'s names is one of the workspace
     // crate of that name, so it is matched by name (ADR 0004, C4, point 3).
     for declared in metadata::declarations(workspace, member) {
         let rule = if member.name == DISK_SUPPORT && declared.package == FAULT_HOME {
             Some(Rule::SupportOnDisk)
-        } else if declared.kind == "dev" {
-            reserved_rule(&member.name, kind, &declared.package)
+        } else if declared.kind == "dev" && real_and_simulated(&member.name, &declared.package) {
+            Some(Rule::RealAndSimulatedLinked)
         } else {
             None
         };

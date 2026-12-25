@@ -89,6 +89,9 @@ The names below identify them in the separate draft of `ironafs-os`.
   and set `-max_len=N+1` ([testing.md](../specs/testing.md), D9).
 - This site will not activate ADR 0010's two rows. Each follows its
   own site's inventory status.
+- For permission to start the monitor,
+  see [the monitor specification](../specs/network-generation.md#58-stop-wake-and-barrier-model),
+  5.8, point 8.
 
 ## Alternatives considered
 
@@ -100,14 +103,36 @@ The names below identify them in the separate draft of `ironafs-os`.
 
 ## Review
 
-Class S review of this separate proposal is pending. In the 2026-12-24
-review of the draft amendment of [ADR 0005](0005-ironafs-os.md#review),
-`gemini:gemini-4-neon-high` requested a separate supplement, the exact
-heading and four columns, a rule for activation, check self-tests and
-verifiable bounds and seeds. The appendix, points 2 and 3, byte counts
-and implementation requirements above address those findings. The
-later review of the combined change objected to premature activation.
-This proposal leaves both targets dormant.
+Class S review of this revision is pending. In the earlier draft review
+of [ADR 0005](0005-ironafs-os.md#review), `gemini:gemini-4-neon-high`
+requested this supplement, its table format, activation rule, self-tests,
+bounds and seeds. Points 2 and 3, the fixtures, Consequences and appendix
+address them. The combined review found premature activation. Both
+targets stay dormant.
+
+**Split proposal**
+
+- **Round 1, Gemini, FAIL (0 blockers, 5 major, 3 minor).**
+  1. Fixed. Check the sender before truncation or size.
+  2. Accepted. The start rule in 5.8, point 8 addresses premature use.
+  3. Fixed. All four kernels still need measurements on merged code.
+  4. Fixed. The sweep names five files and the cases they preserve.
+  5. Fixed. The owner note covers costs, tests and outstanding work.
+  6. Partly accepted. Documented local disruption. Another sender after `POLLERR` still fails the receive.
+  7. Fixed. Section 13.1 marks unrecorded deliveries unknown.
+  8. Fixed. Open proposals hold 0012 and 0013. Number 0014 awaits merge.
+- **Round 1, GLM, FAIL (0 blockers, 2 major, 1 minor).**
+  1. Refuted. Debian 12 headers give `RTMGRP_IPV4_RULE` as 0x80 (group 8). 0x200 selects IPv6 multicast routes.
+  2. Fixed. The sweep separates fixture changes from future site tests.
+  3. Fixed. The owner note lists test changes and pending reviews.
+- **Round 2, Gemini, FAIL (0 blockers, 2 major, 3 minor).**
+  1. Fixed. Dropped the driver-wide restriction that conflicted with C4.
+  2. Fixed. The owner note explains each measurement and failure cost.
+  3. Fixed. The start rule needs no list of shipped programs.
+  4. Fixed. Removed the broad rule and its incomplete test cases.
+  5. Fixed. Both ADRs record each finding and its disposition.
+- **Round 2, GLM, PASS (0 blockers, 0 major, 1 minor).** Upheld the mask refutation.
+  1. Fixed. Dropped the extra restriction on development use under C4.
 
 - **Sweep.** Searched the tracked files for ADRs 0008 and 0010,
   "appendix", "one site row" and the two target names. ADR 0008's

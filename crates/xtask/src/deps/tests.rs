@@ -177,9 +177,12 @@ fn graph_violations_pass_the_allowed_shape() {
             "ironafs-fuse",
             &["ironafs-vfs", "ironafs-os", "ironafs-crypto"],
         ),
-        ("ironafsd", &["ironafs-client", "ironafs-fuse"]),
+        (
+            "ironafsd",
+            &["ironafs-client", "ironafs-net", "ironafs-fuse"],
+        ),
         ("ironafs-sim", &["ironafs-client"]),
-        ("xtask", &["ironafs-sim", "ironafs-net"]),
+        ("xtask", &["ironafs-sim"]),
     ]);
 
     // The repository's lists are empty; these admit what the shape uses.
@@ -238,14 +241,6 @@ fn graph_violations_name_each_broken_rule() {
         (
             &[("ironafsd", &["ironafs-sim"][..]), ("ironafs-sim", &[])],
             edge("ironafsd", &[], "ironafs-sim", Rule::ShippedOnTestOnly),
-        ),
-        (
-            &[("ironafsd", &["ironafs-net"][..]), ("ironafs-net", &[])],
-            edge("ironafsd", &[], "ironafs-net", Rule::BinaryOnNet),
-        ),
-        (
-            &[("ironafs-cli", &["ironafs-net"][..]), ("ironafs-net", &[])],
-            edge("ironafs-cli", &[], "ironafs-net", Rule::BinaryOnNet),
         ),
         (
             &[
@@ -417,7 +412,6 @@ fn graph_violations_keep_cryptography_and_bindings_in_their_homes() {
                 via: vec!["wrapper".into()],
                 to: "libc".into(),
             },
-            edge("ironafsd", &[], "ironafs-net", Rule::BinaryOnNet),
             Violation::CryptoOutsideHome {
                 from: "ironafsd".into(),
                 via: vec![],

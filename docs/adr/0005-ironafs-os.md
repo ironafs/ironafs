@@ -1594,9 +1594,9 @@ needed header here. The cell does not replace any platform proof.
         fresh sample taken at registration) before its send, which is
         then made with the lock released and is non-blocking. The
         dump and barrier deadlines are named constants, provisional
-        until the round trips are measured. The monitor's specification
-        (5.8, point 8) sets the condition for shipped programs to start
-        the monitor and the `check-deps` restriction on `ironafs-net`.
+        until the round trips are measured. For permission to start the
+        monitor, see [the specification](../specs/network-generation.md#58-stop-wake-and-barrier-model),
+        5.8, point 8.
       - **One terminal transition per attempt.** A send failure ("would
         block" included), an expiry and a terminal answer each end an
         attempt only through one transition taken under the state lock,
@@ -3784,14 +3784,9 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
     A socket awaiting replacement can report immediately on every retry
     (5.8, point 4, step 9). A second `poll` site is unnecessary because
     poll(2) specifies zero `revents` for the entry with descriptor -1.
-  - **When measurements are due.** The old sheet required Q7 before
-    code and Q8 with the monitor. The specification required Q7 before
-    driver merge and Q8 before marking the row implemented. The tests
-    need the socket site. The proposal lets the checked code land for
-    measurement and keeps it out of shipped programs under 5.8, point 8.
-    On loss the monitor withholds the generation. Repeated failures
-    could still stop the source.
-    No Firm requirement, including points 5.6, 6 and 7, changes.
+  - **Measurements.** The tests need the socket site. The checked driver
+    may land for measurement. The monitor specification, 5.8, point 8,
+    governs startup. No Firm requirement changes.
   - **Review rounds.** On 2026-12-24 `gemini:gemini-4-neon-high` reviewed
     the draft (FAIL, seven major and three minor findings).
     The proposal uses one `poll`, puts the group values and missing ABI
@@ -3806,10 +3801,31 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
     here, sequencing disclosed above), inconsistent Q8 timing and an
     incomplete sweep (major, corrected here), and a stale C4 deferral
     (minor, already resolved in this base by ADR 0004 C4 and section 13
-    Q4). Two families reviewed the split proposal and requested fixes.
-    Class S review of this revision is pending. It requires families
-    on the strongest row that wrote neither the decision nor this
-    amendment.
+    Q4).
+  - **Split proposal.** Class S review of this revision is pending.
+    It requires families on the strongest row that wrote neither
+    the decision nor this amendment.
+    - **Round 1, Gemini, FAIL (0 blockers, 5 major, 3 minor).**
+      1. Fixed. Check the sender before truncation or size.
+      2. Accepted. The start rule in 5.8, point 8 addresses premature use.
+      3. Fixed. All four kernels still need measurements on merged code.
+      4. Fixed. The sweep names five files and the cases they preserve.
+      5. Fixed. The owner note covers costs, tests and outstanding work.
+      6. Partly accepted. Documented local disruption. Another sender after `POLLERR` still fails the receive.
+      7. Fixed. Section 13.1 marks unrecorded deliveries unknown.
+      8. Fixed. Open proposals hold 0012 and 0013. Number 0014 awaits merge.
+    - **Round 1, GLM, FAIL (0 blockers, 2 major, 1 minor).**
+      1. Refuted. Debian 12 headers give `RTMGRP_IPV4_RULE` as 0x80 (group 8). 0x200 selects IPv6 multicast routes.
+      2. Fixed. The sweep separates fixture changes from future site tests.
+      3. Fixed. The owner note lists test changes and pending reviews.
+    - **Round 2, Gemini, FAIL (0 blockers, 2 major, 3 minor).**
+      1. Fixed. Dropped the driver-wide restriction that conflicted with C4.
+      2. Fixed. The owner note explains each measurement and failure cost.
+      3. Fixed. The start rule needs no list of shipped programs.
+      4. Fixed. Removed the broad rule and its incomplete test cases.
+      5. Fixed. Both ADRs record each finding and its disposition.
+    - **Round 2, GLM, PASS (0 blockers, 0 major, 1 minor).** Upheld the mask refutation.
+      1. Fixed. Dropped the extra restriction on development use under C4.
   - **Supersession sweep.** Searched the tracked tree for `0005`,
     row and sheet 23, `linux-rtnetlink`, the group set and pending
     clause, `RTNLGRP_NEXTHOP`, the wake and finite wait wording,
@@ -3854,14 +3870,9 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
         unless the exact bind mask appears once.
       - `tests/rtnetlink.rs` keeps the conforming source and checks
         that the pending clause still bars it with matching headers.
-    - `crates/xtask/src/deps.rs` applies the start rule through C4's
-      reserved names. `deps/tests.rs` and `deps/self_test.rs` check
-      refused binary dependencies and keep the simulator cases.
     - **Actors.** The maintainer's session must pin acceptance and
       verify the later change. Contributors and their agents must use
-      the accepted row and both validators and withhold shipped startup
-      pending the measurements. CI checks the dependency graph, the
-      inventory and exclusion of approved-only code. `check-abi` proves
-      implemented rows only. Review must verify the evidence in 13.1
-      before the dependency restriction is lifted.
+      the accepted row and both validators. CI checks the inventory and
+      exclusion of approved-only code. `check-abi` proves implemented
+      rows only.
       Dependabot has no role.
