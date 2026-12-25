@@ -16,6 +16,9 @@ ironafs-sim model::cell::tests::a_moved_volume_is_served_by_its_new_server_and_r
 ironafs-sim model::cell::tests::callback_faults_lose_the_attempts_they_name_for_their_kind_and_client
 ironafs-sim model::cell::tests::envelope_bytes_are_answered_or_dropped
 ironafs-sim model::cell::tests::malformed_bytes_get_a_marshalling_abort_only_from_a_server_that_is_up
+ironafs-sim model::cell::tests::moving_a_volume_without_a_matching_source_site_fails_before_export
+ironafs-sim model::cell::tests::moving_an_id_absent_from_the_named_entry_fails_without_changing_state
+ironafs-sim model::cell::tests::moving_one_volume_leaves_a_sibling_replica_at_the_source_site
 ironafs-sim model::cell::tests::only_the_network_address_forges_and_it_serves_nothing_else
 ironafs-sim model::cell::tests::requests_reach_the_server_and_service_they_name
 ironafs-sim model::cell::tests::the_world_and_the_bytes_path_serve_alike
