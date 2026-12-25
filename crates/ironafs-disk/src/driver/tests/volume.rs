@@ -72,6 +72,7 @@ fn a_volume_without_room_for_an_entry_is_no_space_and_leaves_none() {
     let scratch = on_the_volume();
     let (driver, mut root, _) = scratch.recorded_root();
     driver.create_dir(&dir("d")).unwrap();
+    root.replace_root(replace(), b"old").unwrap();
     // All bytes first: some filesystems keep entries among them.
     let bytes = vec![7_u8; TOO_MANY];
     let big = driver.create(&file("d", "big"), &bytes);
@@ -83,12 +84,23 @@ fn a_volume_without_room_for_an_entry_is_no_space_and_leaves_none() {
     });
     let (index, error) = refused.expect("the volume takes entries without end");
     assert_eq!(error, DiskError::NoSpace);
-    assert!(!scratch.at(&format!("d/e{index}")).exists());
+    let absent = file("d", &format!("e{index}"));
+    assert_eq!(driver.remove(&absent), Err(DiskError::NotFound));
     assert_eq!(driver.create_dir(&dir("d/f")), Err(DiskError::NoSpace));
     assert!(!scratch.at("d/f").exists());
-    let replaced = root.replace_root(replace(), b"");
+    let replaced = root.replace_root(replace(), b"new");
     assert_eq!(replaced, Err(DiskError::NoSpace));
-    assert!(!scratch.root().join(TEMP).exists());
+    assert_eq!(root.remove_root(temp()), Err(DiskError::NotFound));
+    let record = scratch.root().join(A);
+    assert_eq!(fs::read(&record).unwrap(), b"old");
+    // The caller makes room, and the same names can be used again.
+    driver.remove(&file("d", "big")).unwrap();
+    for index in 0..index {
+        driver.remove(&file("d", &format!("e{index}"))).unwrap();
+    }
+    put(&driver, &absent, b"x");
+    root.replace_root(replace(), b"new").unwrap();
+    assert_eq!(fs::read(&record).unwrap(), b"new");
 }
 
 #[test]

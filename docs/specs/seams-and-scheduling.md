@@ -1518,7 +1518,7 @@ encoding is the simulator's specification's.
        /// Removes a temporary and syncs the root.
        fn remove_root(&mut self, temp: RootTemp) -> Result<(), DiskError>;
        /// Makes the clean tree's top if it is not there, as `create_dir`
-       /// does, and then syncs the root (point 6).
+       /// does, and syncs the root (when, and what a start does: point 6).
        fn make_clean(&mut self) -> Result<(), DiskError>;
    }
 
@@ -1733,12 +1733,12 @@ encoding is the simulator's specification's.
      temporary is whole, and its durability is uncertain.
    - `NotFound`, `IsLink` or `IsDir` from `replace_root`: the record's
      binding is as it was, and the temporary may be left.
-   - `Io { op: Rename }` or `Io { op: Remove }`: whether it was applied
-     is uncertain; if applied, its durability is as for a success.
+   - `Io` with `Rename`, `Remove`, `CreateDir` or `RemoveDir`: whether it
+     was applied is uncertain; if applied, its durability is as for a success.
    - `Io { op: SyncDir }` from a call of the `RootWriter`: its change was
      applied. The durability of every namespace change in the root not
-     covered by an earlier successful sync is uncertain. A change an earlier one covered stays
-     durable.
+     covered by an earlier successful sync is uncertain. A change an
+     earlier one covered stays durable.
    - **A failed sync means the data is not durable,** and it is never
      trusted as durable afterwards: not after a later successful sync of
      the same file or directory, and not after a restart (point 7). It is
@@ -1781,12 +1781,16 @@ encoding is the simulator's specification's.
    - **directories** of the clean tree are made with `create_dir` and need
      no sync: after a host crash a lost one is not missed, and one that
      comes back is excluded by its name (point 9);
-   - **the clean tree's top,** `make_clean`: make `clean`, and only if
-     this made it, sync the root, so that no write error of an optional
-     directory is left for a record's sync to report. The clean store's
-     start calls it once at each start, after the check of the state
-     directory's format and before any other change of the root: until
-     that check nothing in the directory is changed. The clean cache is
+   - **the clean tree's top,** `make_clean`: make `clean`, and sync the
+     root if this made it or, after an uncertain failure, may have made
+     it, so that no write error of an optional directory is left for a
+     record's sync to report. After such a failure the call returns the
+     creation's error, whatever the sync gave.
+     **Its place in a start:** first the preflight of the directory's
+     marker and of all final records ([state directory](state-directory.md),
+     G08); then, in a directory without a marker, the whole of its
+     initialisation (G02 there); then `make_clean`, once. So a directory
+     that is refused is left as it was. The clean cache is
      optional. On any error the daemon logs an event and goes on with the
      clean cache off until the next start: it makes no other call on the
      clean tree, and every read goes to the network [OWN];
@@ -1933,8 +1937,8 @@ encoding is the simulator's specification's.
    | `remove_root` | before the removal; after it; after the root's sync |
    | `make_clean` | before the creation; after it; after the root's sync |
 
-   A crash during the write, a failed sync, and a failed rename or
-   removal that took effect are the outcomes that the disk draws at the
+   A crash during the write, a failed sync, and a failed rename, removal
+   or creation of `clean` that took effect are the outcomes that the disk draws at the
    step (points 4 and 7).
 
 7. **The persistence model** of the simulated disk [OWN: weaker than "an
@@ -2876,7 +2880,8 @@ Mutations listed with a case are each run and must be caught.
    - **`make_clean`:** makes the directory once, keeps what is in one that
      is there, and returns each of its errors; after a construction alone
      the root is as it was. Mutations: a construction that makes `clean`;
-     one made without the root's sync; an error dropped;
+     one made without the root's sync; no sync after an uncertain failure
+     of the creation, or one after a refusal; an error dropped;
    - **`list_root`** over a root that holds the family's four records,
      `clean`, temporaries of two instance ids, a link and a directory
      under two more temporary names, a name one character away from a

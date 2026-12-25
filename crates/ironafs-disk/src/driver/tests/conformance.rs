@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use ironafs_cache::{Disk, DiskError, DiskOp, EntryKind, ReadRange, RootWriter};
 
 use super::root::{A, replace};
-use super::{Scratch, WHOLE, dir, file, make_pipe, name, put, with_dir};
+use super::{Scratch, StdHost, WHOLE, dir, file, make_pipe, name, put, with_dir};
+use crate::driver::Driver;
 
 #[test]
 fn create_is_exclusive_and_never_replaces() {
@@ -32,6 +33,8 @@ fn create_dir_is_exclusive() {
     assert_eq!(driver.create_dir(&dir("d/a")), Err(DiskError::Exists));
 }
 
+const SET_GROUP_ID: u32 = 0o2000;
+
 /// The mode of the entry at `path`, its set-id and sticky bits included.
 fn mode(path: PathBuf) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o7777
@@ -44,8 +47,7 @@ fn assert_owner_only(scratch: &Scratch, driver: &impl Disk, mut root: impl RootW
     driver.create_dir(&dir("d/e")).unwrap();
     put(driver, &file("d", "a"), b"x");
     root.replace_root(replace(), b"x").unwrap();
-    let set_group_id = 0o2000;
-    assert_eq!(mode(scratch.at("d/e")) & !set_group_id, 0o700);
+    assert_eq!(mode(scratch.at("d/e")) & !SET_GROUP_ID, 0o700);
     assert_eq!(mode(scratch.at("d/a")), 0o600);
     assert_eq!(mode(scratch.root().join(A)), 0o600);
 }
@@ -63,11 +65,13 @@ fn what_is_created_is_for_the_owner_only() {
 #[test]
 fn a_parent_that_passes_its_group_on_opens_nothing() {
     let scratch = Scratch::new();
-    let (driver, root, _) = scratch.recorded_root();
+    let pass_on = |at| fs::set_permissions(at, Permissions::from_mode(0o2700)).unwrap();
+    pass_on(scratch.root());
+    let (driver, mut root) = Driver::open(StdHost, &scratch.root()).unwrap();
+    root.make_clean().unwrap();
+    assert_eq!(mode(scratch.at("")) & !SET_GROUP_ID, 0o700);
     driver.create_dir(&dir("d")).unwrap();
-    for at in [scratch.root(), scratch.at("d")] {
-        fs::set_permissions(at, Permissions::from_mode(0o2700)).unwrap();
-    }
+    pass_on(scratch.at("d"));
     assert_owner_only(&scratch, &driver, root);
 }
 

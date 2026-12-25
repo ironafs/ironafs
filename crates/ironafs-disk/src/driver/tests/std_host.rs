@@ -43,6 +43,15 @@ impl HeldDir {
     }
 }
 
+/// Gives the lock up at once. A close alone does not while another process
+/// still has the descriptor: a child that another test starts has it until
+/// its own program runs. For a directory never locked this does nothing.
+impl Drop for HeldDir {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 /// [`Host`] over the standard library.
 pub(crate) struct StdHost;
 
@@ -50,6 +59,19 @@ impl fmt::Debug for HeldDir {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_tuple("HeldDir").field(&self.file).finish()
     }
+}
+
+#[test]
+fn a_dropped_directory_gives_its_lock_up_while_a_child_still_has_it() {
+    let scratch = super::Scratch::new();
+    let dir = HeldDir::open(&scratch.root()).unwrap();
+    // The descriptor as a child has it until its own program runs.
+    let child = dir.file.try_clone().unwrap();
+    StdHost.try_lock(&dir).unwrap();
+    drop(dir);
+    let again = HeldDir::open(&scratch.root()).unwrap();
+    StdHost.try_lock(&again).unwrap();
+    drop(child);
 }
 
 impl Host for StdHost {

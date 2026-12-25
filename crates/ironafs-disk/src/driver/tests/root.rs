@@ -316,15 +316,26 @@ fn make_clean_returns_each_of_its_errors() {
     let scratch = Scratch::new();
     let (_driver, mut writer, recorder) = opened(&scratch);
     let create = io(DiskOp::CreateDir);
-    for (kind, error) in [
-        (ErrorKind::StorageFull, DiskError::NoSpace),
-        (ErrorKind::QuotaExceeded, DiskError::NoSpace),
-        (ErrorKind::Other, create),
-    ] {
+    let made = "make-dir state clean";
+    for kind in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
         recorder.fail("make-dir", kind);
-        assert_eq!(writer.make_clean(), Err(error));
-        assert_eq!(recorder.take(), ["make-dir state clean"]);
+        assert_eq!(writer.make_clean(), Err(DiskError::NoSpace));
+        assert_eq!(recorder.take(), [made]);
     }
+    // It may have been made: the root is synced, and that sync's own error
+    // is not the one returned.
+    for sync_fails in [false, true] {
+        recorder.fail("make-dir", ErrorKind::Other);
+        if sync_fails {
+            recorder.fail("sync-dir", ErrorKind::Other);
+        }
+        assert_eq!(writer.make_clean(), Err(create));
+        assert_eq!(recorder.take(), [made, "sync-dir state"]);
+    }
+    // There at the creation, and gone at the look: never `NotFound`.
+    recorder.fail("make-dir", ErrorKind::AlreadyExists);
+    assert_eq!(writer.make_clean(), Err(create));
+    assert_eq!(recorder.take(), [made, "entry state clean"]);
     recorder.fail("sync-dir", ErrorKind::StorageFull);
     assert_eq!(writer.make_clean(), Err(io(DiskOp::SyncDir)));
     // What has the name, and is no directory of this volume.

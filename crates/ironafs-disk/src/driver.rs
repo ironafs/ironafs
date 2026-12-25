@@ -533,7 +533,15 @@ impl<H: Host> RootWriter for RootHandle<H> {
                 .directory(root, CLEAN_DIR)
                 .map(|_| ())
                 .map_err(|miss| miss.of_new(OP)),
-            Err(error) => Err(full_or(&error, OP)),
+            Err(error) => {
+                let failure = full_or(&error, OP);
+                if matches!(failure, DiskError::Io { .. }) {
+                    // It may have been made. Its write error, if there is
+                    // one, must not be left for a record's sync to report.
+                    let _ = self.sync();
+                }
+                Err(failure)
+            }
         }
     }
 }

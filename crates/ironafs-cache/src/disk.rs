@@ -269,16 +269,16 @@ pub trait RootWriter: Send {
     fn remove_root(&mut self, temp: RootTemp) -> Result<(), DiskError>;
 
     /// Makes the clean tree's top, open only to the daemon's account, and
-    /// syncs the root. If it is there already, nothing is changed. The
-    /// clean store's start calls it once, after the check of the state
-    /// directory's format and before any other change of the root (5.5,
-    /// point 6).
+    /// syncs the root. If it is there already, nothing is changed. When a
+    /// start calls it is fixed in 5.5, point 6.
     ///
     /// # Errors
     ///
     /// `NoSpace`, `IsLink`, or `Io` with `CreateDir`, also if something that
-    /// is no directory has the name, or with `SyncDir`. The clean cache then
-    /// stays off for this start.
+    /// is no directory has the name, or with `SyncDir`. After a failed
+    /// creation that may have been applied the root is synced too, and the
+    /// creation's error returned. The clean cache then stays off for this
+    /// start.
     fn make_clean(&mut self) -> Result<(), DiskError>;
 }
 
