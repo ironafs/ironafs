@@ -528,18 +528,29 @@ fn a_dump_reply_with_another_sequence_is_ignored() {
 }
 
 #[test]
-fn an_interrupted_dump_is_a_loss_and_starts_again() {
+fn an_interrupted_dump_is_a_loss_and_starts_again_uncounted_on_a_fresh_socket_after_a_wait() {
     let (mut monitor, reader, seen) = started();
     monitor.fault(Loss::Overflow).unwrap();
     resubscribe(&mut monitor);
-    let links = monitor.dump().unwrap();
-    monitor.replied(&done(links.sequence, INTERRUPTED)).unwrap();
-    assert_eq!(reader.current(), Err(Unavailable));
-    assert_eq!(seen[0].moves(), 3);
-    assert_eq!(seen[0].last_loss(), loss_code(Loss::Interrupted));
-    let again = monitor.dump().unwrap();
-    assert_eq!(again.dump, Dump::Links);
-    assert_ne!(again.id, links.id);
+    // More of them than the failures that stop the source.
+    for round in 0..=SNAPSHOT_ATTEMPTS {
+        let links = monitor.dump().unwrap();
+        assert_eq!(links.dump, Dump::Links);
+        assert!(!monitor.must_pause(Side::Request));
+        monitor.replied(&done(links.sequence, INTERRUPTED)).unwrap();
+        assert_eq!(reader.current(), Err(Unavailable));
+        assert_eq!(seen[0].losses(), u64::from(round) + 2);
+        assert_eq!(seen[0].last_loss(), loss_code(Loss::Interrupted));
+        assert!(monitor.must_renew(Side::Request) && monitor.must_pause(Side::Request));
+        assert!(!monitor.must_pause(Side::Notify));
+        assert_eq!(monitor.failures, 0);
+    }
+    // Any other end of a dump is a failure, with no wait of its own.
+    monitor.dump_fault(Loss::Failed).unwrap();
+    assert_eq!(monitor.failures, 1);
+    assert!(!monitor.must_pause(Side::Request));
+    answer_snapshot(&mut monitor);
+    assert!(reader.current().is_ok());
 }
 
 #[test]

@@ -8,13 +8,13 @@
 use alloc::vec::Vec;
 
 use super::{
-    Drive, MULTI, ack, current, done, dump_to_barrier, now, resubscribe, started, up_link,
-    v4_address, v6_address,
+    Drive, INTERRUPTED, MULTI, ack, current, done, dump_to_barrier, now, resubscribe, started,
+    up_link, v4_address, v6_address,
 };
 use crate::attempt::{Kind, Side};
 use crate::consumer::probe::loss_code;
 use crate::generation::Stopped;
-use crate::monitor::{ADDRESSES_MAX, Monitor, Received};
+use crate::monitor::{ADDRESSES_MAX, Monitor, Received, Work};
 use crate::netlink::Dump;
 use crate::netlink::build::{self, AF_INET6};
 use crate::{Loss, Reader, Unavailable};
@@ -232,8 +232,8 @@ fn a_fault_flagged_on_the_notify_socket_holds_off_the_acknowledgement_it_came_wi
         assert_eq!(seen[0].last_loss(), loss_code(Loss::Failed));
         assert!(monitor.due(Side::Notify).is_none());
         assert!(monitor.must_renew(Side::Notify));
-        // The barrier went with its snapshot: the loss is not counted.
-        assert_eq!(monitor.failures, 0);
+        // The failed receive counts, and the barrier it ended does not.
+        assert_eq!(monitor.failures, 1);
         resubscribe(&mut monitor);
         super::answer_snapshot(&mut monitor);
         assert!(reader.current().is_ok());
@@ -250,6 +250,36 @@ fn a_hangup_once_reported_stays_until_a_receive() {
     assert_eq!(seen[0].last_loss(), loss_code(Loss::Failed));
 }
 
+/// What either worker finds to do once the source has stopped.
+const STOPPED: Work = Work {
+    stopped: true,
+    renew: false,
+    wanted: None,
+    live: None,
+};
+
+#[test]
+fn a_stopped_source_has_no_socket_to_make_and_no_wait_before_it() {
+    let ends: [fn(&mut Monitor); 2] = [Monitor::stop, Monitor::halt];
+    for end in ends {
+        // An interrupted dump, whose socket is made again after a wait.
+        let (mut monitor, _reader, _) = started();
+        monitor.fault(Loss::Resumed).unwrap();
+        let links = monitor.dump().unwrap();
+        monitor.replied(&done(links.sequence, INTERRUPTED)).unwrap();
+        assert!(monitor.must_renew(Side::Request) && monitor.must_pause(Side::Request));
+        end(&mut monitor);
+        assert!(!monitor.must_renew(Side::Request) && !monitor.must_pause(Side::Request));
+        assert_eq!(monitor.work(Side::Request), STOPPED);
+        let (mut monitor, _reader, _) = started();
+        monitor.receive(Side::Notify, Received::Overflow).unwrap();
+        assert!(monitor.must_renew(Side::Notify));
+        end(&mut monitor);
+        assert!(!monitor.must_renew(Side::Notify));
+        assert_eq!(monitor.work(Side::Notify), STOPPED);
+    }
+}
+
 #[test]
 fn a_stopped_source_has_no_attempt_no_flag_and_no_work() {
     let ends: [fn(&mut Monitor); 2] = [Monitor::stop, Monitor::halt];
@@ -263,11 +293,13 @@ fn a_stopped_source_has_no_attempt_no_flag_and_no_work() {
                 monitor.dump().unwrap();
             }
             assert!(monitor.due(side).is_some());
+            assert_ne!(monitor.work(side), STOPPED);
             monitor.flagged(side, true, false);
             end(&mut monitor);
             assert!(monitor.due(side).is_none(), "{side:?}");
             assert!(!monitor.is_flagged(side));
-            assert!(!monitor.is_wanted(side) && !monitor.must_renew(side));
+            assert!(!monitor.is_wanted(side));
+            assert_eq!(monitor.work(side), STOPPED, "{side:?}");
             monitor.flagged(side, true, true);
             assert!(!monitor.is_flagged(side));
         }

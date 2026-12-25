@@ -282,7 +282,8 @@ fn a_datagram_with_no_record_of_the_barrier_s_sequence_leaves_it_live() {
 /// The request socket, idle and with a dump live, and the notify socket,
 /// after a wait reported `error` and `hangup` and a receive returned
 /// `received`: a loss of the cause `loss` in each, the datagram unread and
-/// the socket to be made again; counted only where it ended a dump.
+/// the socket to be made again; counted where it ended a dump, or was a
+/// failure of the notify socket.
 #[track_caller]
 fn flags_resolve_as(error: bool, hangup: bool, received: Received<'_>, loss: Loss) {
     let context = (error, hangup, received);
@@ -297,7 +298,8 @@ fn flags_resolve_as(error: bool, hangup: bool, received: Received<'_>, loss: Los
         assert_eq!(seen[0].last_loss(), loss_code(loss));
         assert!(monitor.must_renew(side));
         assert!(!monitor.must_renew(side.peer()));
-        assert_eq!(monitor.failures, 0);
+        let counted = side == Side::Notify && loss == Loss::Failed;
+        assert_eq!(monitor.failures, u32::from(counted), "{context:?}");
     }
     let (mut monitor, _reader, seen) = recovering!();
     commit(&mut monitor, Side::Request).unwrap();
@@ -421,6 +423,36 @@ fn a_failed_wait_is_one_loss_and_one_count_whether_or_not_it_ends_an_attempt() {
         assert!(monitor.must_renew(side));
         assert!(monitor.socket(side).attempt.is_none());
     }
+}
+
+#[test]
+fn a_failed_receive_on_the_notify_socket_counts_and_its_other_losses_do_not() {
+    let malformed = build::message(20, 0, 0, &[0; 3]);
+    for (received, loss) in [
+        (Received::Overflow, Loss::Overflow),
+        (Received::Truncated, Loss::Truncated),
+        (Received::Datagram(&malformed), Loss::Malformed),
+    ] {
+        let (mut monitor, _reader, seen) = started();
+        for _ in 0..=SNAPSHOT_ATTEMPTS {
+            monitor.receive(Side::Notify, received).unwrap();
+            assert_eq!(seen[0].last_loss(), loss_code(loss));
+            renew(&mut monitor);
+        }
+        assert_eq!(monitor.failures, 0, "{loss:?}");
+    }
+    // With a barrier live, whose end adds nothing, and with none.
+    let (mut monitor, _reader, seen) = recovering!();
+    dump_to_barrier(&mut monitor);
+    for failures in 1..SNAPSHOT_ATTEMPTS {
+        monitor.receive(Side::Notify, Received::Failed).unwrap();
+        assert!(monitor.notify.attempt.is_none());
+        assert_eq!(monitor.failures, failures);
+        renew(&mut monitor);
+    }
+    let last = monitor.receive(Side::Notify, Received::Failed);
+    assert_eq!(last, Err(Stopped));
+    assert_eq!(seen[0].stops(), 1);
 }
 
 #[test]

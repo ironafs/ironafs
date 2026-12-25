@@ -185,9 +185,12 @@ impl Dispatch {
 pub(crate) enum Outcome {
     /// Its answer was complete and good.
     Completed,
-    /// A loss, or a fault of its socket, abandoned its snapshot, which is
-    /// what is counted.
+    /// A loss abandoned its snapshot. The end counts nothing; whether the
+    /// loss does is the loss's own rule.
     Abandoned,
+    /// The kernel marked the dump inconsistent, since what it listed changed
+    /// meanwhile: a loss, but not a failed snapshot.
+    Interrupted,
     /// It failed or was never answered in time, for this cause: a failed
     /// snapshot.
     Failed(crate::Loss),
@@ -211,6 +214,8 @@ pub(crate) struct Socket {
     /// Whether the driver must install a new instance before the next
     /// attempt.
     pub(crate) renew: bool,
+    /// Whether the driver waits before it installs that instance.
+    pub(crate) pause: bool,
     pub(crate) pending: Option<Flags>,
     /// The side's one live attempt.
     pub(crate) attempt: Option<Attempt>,
@@ -223,6 +228,7 @@ impl Socket {
             instance: None,
             next_sequence: None,
             renew: true,
+            pause: false,
             pending: None,
             attempt: None,
         }
@@ -234,6 +240,7 @@ impl Socket {
             instance: Some(instance),
             next_sequence: Some(1),
             renew: false,
+            pause: false,
             pending: None,
             attempt: None,
         }

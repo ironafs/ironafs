@@ -32,7 +32,8 @@ use crate::netlink::{AddressKey, Dump, Event, LinkState, NLMSG_NOOP, event, mess
 mod tests;
 
 /// Snapshots that may fail in a row before the source stops (5.5,
-/// point 4). A dirty snapshot taken again is not a failure.
+/// point 4). A dirty snapshot taken again is not a failure, and neither is
+/// one whose dump was interrupted.
 pub(crate) const SNAPSHOT_ATTEMPTS: u32 = 8;
 
 /// The tables' caps (5.5, point 3).
@@ -223,6 +224,14 @@ impl Monitor {
         self.socket(side).renew && !self.is_stopped()
     }
 
+    /// Whether the driver waits before it makes `side`'s socket again: its
+    /// dump was interrupted, which is not counted, so only that wait keeps
+    /// a host that changes without end from being asked without end.
+    #[must_use]
+    pub fn must_pause(&self, side: Side) -> bool {
+        self.socket(side).pause && !self.is_stopped()
+    }
+
     /// What `side`'s worker must act on.
     #[must_use]
     pub fn work(&self, side: Side) -> Work {
@@ -380,6 +389,10 @@ impl Monitor {
         }
         match outcome {
             Outcome::Completed | Outcome::Abandoned => Ok(()),
+            Outcome::Interrupted => {
+                self.request.pause = true;
+                self.recover(Loss::Interrupted)
+            }
             Outcome::Failed(loss) => self.snapshot_failed(loss),
         }
     }
@@ -411,8 +424,9 @@ impl Monitor {
     /// [`Stopped`] once the source has stopped, including by this call.
     pub fn wait_failed(&mut self, side: Side) -> Result<(), Stopped> {
         self.live()?;
-        // A dump's end is itself the count.
-        if side == Side::Notify || self.request.attempt.is_none() {
+        // On the notify socket the failed receive is itself the count, and
+        // with a dump live, that dump's end.
+        if side == Side::Request && self.request.attempt.is_none() {
             self.count_failure()?;
         }
         self.faulted(side, Loss::Failed)
@@ -462,11 +476,18 @@ impl Monitor {
     }
 
     /// `side`'s socket lost data or failed. On the notify socket any change
-    /// may be lost. On the request socket the live dump fails; with none
-    /// live, the generation is withheld all the same, uncounted.
+    /// may be lost, and a failed receive is counted, so a socket that opens
+    /// and never receives stops the source. On the request socket the live
+    /// dump fails; with none live, the generation is withheld all the same,
+    /// uncounted.
     fn faulted(&mut self, side: Side, loss: Loss) -> Result<(), Stopped> {
         match (side, self.socket(side).attempt) {
-            (Side::Notify, _) => self.lost(loss),
+            (Side::Notify, _) => {
+                if loss == Loss::Failed {
+                    self.count_failure()?;
+                }
+                self.lost(loss)
+            }
             (Side::Request, Some(attempt)) => self.end(attempt.id, Outcome::Failed(loss)),
             (Side::Request, None) => {
                 self.request.renew = true;
@@ -523,7 +544,8 @@ impl Monitor {
             // A link or address message while a snapshot runs may describe
             // a state the dump read before or after it: the snapshot is
             // dirty, and is taken again once its barrier comes back, never
-            // merged.
+            // merged. One read before the first dump is asked for marks it
+            // too, which costs a round trip and needs no rule of its own.
             if matches!(
                 found,
                 Event::Link(_) | Event::LinkGone(_) | Event::Address(_) | Event::AddressGone(_)
@@ -626,7 +648,7 @@ impl Monitor {
                 continue;
             }
             if message.interrupted() {
-                return self.end(current.id, Outcome::Failed(Loss::Interrupted));
+                return self.end(current.id, Outcome::Interrupted);
             }
             match event(&message) {
                 Err(_) => return self.end(current.id, Outcome::Failed(Loss::Malformed)),
