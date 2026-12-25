@@ -96,7 +96,8 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
    - While admission is closed, no packet to the callback service is accepted
      or answered. A connection or call admitted before a closing ends there:
      nothing is accepted or sent on it afterwards, even when admission has
-     opened again.
+     opened again. This is about the client's own state; a later packet that
+     carries the old connection's numbers is rx.md's to judge (row 4).
 
 **How to read point 4 today.** `fips = "require"` permits no connection (O31,
 point 4), so it closes admission. So does `fips = "auto"` with the host's FIPS
@@ -113,23 +114,26 @@ configured cell have `anonymous = "deny"`. `fips = "permit-nonapproved"`, or
   finds admission open.
 - **The open door gives no power over trust.** What comes in can cost a new
   check, never raise trust (point 6).
-- **Breaks can still be lost:** prerequisite 5.
+- **Breaks can still be lost:** prerequisite 5. Between a lost break and the
+  call that shows it, trust without a cap serves the old data.
 
 ### Prerequisites
 
 Each gate is **closed unless its full evidence is recorded and reviewed.**
 "Reachable" means that a host other than the project's simulator, lab or test
-cell can reach an open admission. A build for one of those three, cut off
-from all other hosts, may pass gates 3, 4, 5, 6b and 7, only to gather their
-evidence. Letters name follow-up issues, not filed yet.
+cell can reach an open admission. To gather evidence, and only for that, code
+may pass every gate inside the simulator, and gates 3, 4, 5, 6b and 7 in a
+build for the lab or the test cell that is cut off from all other hosts.
+Letters name follow-up issues, not filed yet.
 
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
 | 1 | Points 1 to 6 hold in every order of opening, change of policy or credential, closing and reply; point 3's last line at the start, at a reopening and after a rebind; point 6's second line for every such call that gets a success reply or meets a limit. Each has a simulator test that fails on a planted fault | D: [seams](../specs/seams-and-scheduling.md), 5.4; [rx.md](../specs/rx.md), 5.10 and 5.12; config-schema.md, reload. D and A: callbacks.md, 5.1.1 and 5.6. G: when a change of the host's FIPS switch takes effect (O31, point 4) | any code that opens admission (so also any success reply), opens an rxkad connection to any server, or checks the host's FIPS switch |
+| 1a | A permit given before a change of the policy or of a credential opens nothing after it. Once the change is in force, nothing is handed to the transport on a connection it forbids: no queued or repeated packet and no RESPONSE, also while another cell keeps admission open, and for servers of every kind | D: seams, 5.4 (its allowance for a hand-off before `close` returns goes); rx.md | any code that changes the policy in force, or a context's credential, while the daemon runs |
 | 2 | A closing always ends, within a stated bound. If its progress fails, nothing new is permitted or sent | D | any code that opens admission |
-| 3 | The work, packets and bytes that strangers can cause are bounded in total, also after Rx has verified a peer. Under a stated load, known servers' breaks and the replies to our own calls still arrive in time | C: rx.md, 5.10, and its load test | reachable admission |
-| 4 | The first call to a fileserver completes when the server calls back first, at the start and after a rebind, on every path the build can take. A path it cannot tell apart, such as NAT64, counts | B: [callbacks.md](../specs/callbacks.md), TC1, TC3 and TC5 (#47) | reachable admission |
-| 5 | After a break that we dropped, and after one lost before Rx, a real server gives the promise up. By its next call to that server the client has learned it, by a reset or an error, and marked the data suspect (A14) | A: callbacks.md, TC2 (#47) | trust without a cap (C32, point 3) |
+| 3 | The work, packets and bytes that incoming peers can cause are bounded in total: strangers, peers that Rx has verified, known servers and local ones. Under a stated load from strangers, and beside one hostile known server, the breaks of other servers and the replies to our own calls still arrive in time | C: rx.md, 5.10, and its load test | reachable admission |
+| 4 | The first call to a fileserver completes when the server calls back first, at the start, after a rebind and after a reopening on the same endpoint, on every path the build can take. A path it cannot tell apart, such as NAT64, counts | B: [callbacks.md](../specs/callbacks.md), TC1, TC3 and TC5 (#47). D: what rx.md does with a packet whose connection is from before a closing. If B needs the host UUID sent to an address the client cannot match, the owner decides that first | reachable admission |
+| 5 | For each server release, mode and callback path: after a break that we dropped, and after one lost before Rx, the server gives the promise up, and the client's next completed call to it shows this (A14). A reset makes what it covers suspect. An error that ADR 0006, decision 1, points 5 and 6, lets count ends trust without a cap, and no later keepalive brings it back for entries from before the loss. Tested with a live promise, a fresh entry and keepalives that succeed | A: callbacks.md, TC2 (#47) | trust without a cap (C32, point 3) for that release, mode and path |
 | 6a | A keepalive runs in a credential context, on a connection N7 permits. Its reply raises trust only while that permit still stands, and only for contexts that N5, C19 and O22 allow. Tested as row 1 | F: [keepalive-and-server-time.md](../specs/keepalive-and-server-time.md), 5.6 | any code that sends a keepalive |
 | 6b | A released fileserver answers keepalives in this mode: a security profile, or anonymous | F: its TK1 (#47; with keys, #353) | callback trust for that server release in that mode |
 | 7 | How long another client's write waits for a silent client is known for each supported server, in every silent state and after an address change, and is accepted by the owner | E: two clients in the test cell (#47; with keys, #353) | release |
@@ -172,6 +176,10 @@ or pin can lie above an incoming connection.
   socket, which it can do before admission opens too. Today no total limits
   the answers to a peer that Rx has verified: prerequisite 3. A server the
   client has called can ask for the host UUID without a login.
+- **A hostile server that the client knows** can break the same data again and
+  again, until a read gives up and fails.
+- **Any local user who may use a permitted cell can open admission** for the
+  whole machine, and a remote host can notice that it has opened.
 - **After a restart or a closing the client is silent** until the next
   permitted opening. Another client's write may wait
   for it: prerequisite 7.
@@ -321,10 +329,11 @@ stays closed until then. A redesign starts a new count of rounds
 | 1 | `gemini:gemini-4-neon-high` | FAIL 0/6/1 | points 3, 5 and 6; the definition of "policy in force"; rows 1, 5 and 6 |
 | 2 | the same | PASS 0/0/0 | |
 | 2 | `codex:gpt-6.2-sol` | FAIL 1/4/0 | point 6: a break or a reset is never answered as done, or dropped for a limit of ours, before what it covers is suspect; N1, point 3, named; row 4 |
-| 3 | `codex:gpt-6.2-sol` | FAIL 1/1/2 | row 1 also holds back every success reply; the time at which the host's FIPS switch is read is left open |
+| 3 | `codex:gpt-6.2-sol` | FAIL 1/1/2 | row 1 also holds back every success reply; the time at which the host's FIPS switch is read is left open. The two minors were on the draft of follow-up D and on the note for the owner, and were fixed there |
 | 4 | `gemini:gemini-4-neon-high` | FAIL 0/1/1 | the ADR names no moment for the FIPS switch; row 1 waits for that decision |
 | 5 | the same | FAIL 0/1/2 | row 1 also holds back an rxkad connection to any server and any check of the FIPS switch |
-| 6 | the same | FAIL 0/0/1 | none here: the minor was on a note outside this text |
+| 6 | the same | FAIL 0/0/1 | none here: the minor was on the note for the owner, and was fixed there |
+| 7, at `04da023b` | `codex:gpt-6.2-sol` | FAIL 2/6/1 | row 1a; rows 3, 4 and 5; what the simulator may run; point 6 on old packets; two consequences; this table |
 
 One finding of round 1 was refuted in part. The callback epoch need not always
 rise in a closing: it stays only when no call has recorded it since the last
@@ -333,4 +342,7 @@ rise, and then every entry is suspect already and no reply can pass.
 **Fix rounds past the second.** The maintainer left them to the session on
 2026-12-24: "if we need more then 2, you can decide if you think a few more
 rounds might get us there or we need to do something else". The session decided
-for them because the blockers and majors fell from 6 to 5, 2, 1, 1 and 0.
+for them because the blockers and majors fell from 6 to 5, 2, 1, 1 and 0. Round
+7 raised them to 8. They are on what a gate holds back, what its proof must
+contain, and the note for the owner. The rule stayed the same, and each had a
+short repair.
