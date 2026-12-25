@@ -1,0 +1,328 @@
+<!-- SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com> -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# 0015: When the client answers a fileserver's callbacks
+
+Status: proposed (2026-12-24). Its design issue is not filed yet. Class S.
+If accepted, it partly supersedes firm lines of four points of
+[ADR 0004](0004-architecture.md), for incoming connections only: C40,
+points 1 and 7, and N7, points 1 and 5. "What it supersedes" quotes them.
+Numbers 0012 to 0014 are held by drafts that have not landed.
+
+## Context
+
+Read from the project's own text (INSPECTED at `830cdbdd`). Nothing here
+is measured.
+
+1. **A fileserver calls the client.** It opens an Rx connection to the
+   client's callback service to break a promise, to reset callback state or
+   to probe. Before rxgk nothing it sends is authenticated (C31). The
+   service accepts the null class only
+   ([callbacks.md](../specs/callbacks.md), 5.1.1, point 2).
+2. **Our answer is a packet that leaves.** Rx acknowledges the call and
+   sends a reply, on an rxnull connection.
+3. **Four firm points forbid that connection as written.** C40, points 1
+   and 7, key every Rx connection by a credential context, and a connection
+   that a peer opens has none. N7, point 1, creates every connection
+   through one function, and that function never sees this one. N7, point
+   5, lets rxnull packets leave only for a context without a token, and a
+   user with a token is the very user whose files need breaks.
+4. **Other firm points expect such calls.** C24, points 2 and 7, say what a
+   break received before rxgk may do. N22, point 7, says how an extended
+   callback without protection is handled. So two parts of ADR 0004
+   disagree, and only a superseding ADR can settle it
+   ([README](README.md), "Changing a decision").
+5. **N7, points 2 and 6, do not reach it.** Point 2 says when the function
+   of point 1 runs again. Point 6 judges "a connection to a server of a
+   cell", which is one the client opens. Both stay whole.
+6. **A lost break can mean stale data.** While a server is trusted, cached
+   data is served with no further check until its promise ends (C32, point
+   3; callbacks.md, 5.6, point 5). So the client must never refuse
+   callbacks while it relies on promises.
+
+## Decision
+
+An **incoming connection** is an Rx connection that a peer opens to the
+client's callback service. A **fileserver connection** is one the client
+opens to a fileserver, which N7 must permit. **Admission** is open or
+closed: whether the client accepts incoming connections. A **run** is one
+life of the daemon process.
+
+Points 1 to 6 are **Firm**, as security invariants. Point 7 is **Working**.
+
+1. **An incoming connection has no credential context.** It is not keyed by
+   one. It is known only by the wire identity its peer chose, and it is kept
+   apart from the connections the client opens. The client never makes a
+   call on it. It holds no token, no capability, no grant and no cache
+   namespace. Every connection the client opens stays keyed as C40, points 1
+   and 7, say, a keepalive's included.
+
+2. **The invariant.** While a fileserver connection exists, admission is
+   open. A run starts with admission closed and with no such connection.
+   Only the opening step (point 4) opens admission, and only the closing
+   (point 5) closes it. Nothing else does: not the end of the last promise,
+   of the last server's callback record or of the last token, and not a
+   change of any other setting. While admission is closed, an incoming
+   packet opens nothing and gets no answer.
+
+3. **What an incoming connection may do.** What a received call may do is
+   C24's and C31's: it may lower trust and never raise it. What may be sent
+   back is limited to the answers of C31's closed list and the Rx packets
+   that carry or end that call, within Rx's caps and, until the peer has
+   answered Rx's reachability test, its budget for an unverified source
+   ([rx.md](../specs/rx.md), 5.10, points 2 to 7). Of the restrictions of
+   N7, point 2, only `fips = "require"` applies to an incoming connection:
+   a rise of a floor, a pin or `anonymous` closes none. This ADR gives no
+   permission for any rxnull connection that the client opens.
+
+4. **The opening step.** Every fileserver connection comes into being in
+   one step, made when the client is about to call that server. The step:
+   1. reads the `fips` setting in force, itself, never an earlier copy.
+      Under `require` it opens nothing, and the request goes back to N7's
+      function;
+   2. opens admission, if it is closed;
+   3. enters the connection in the client's connection table. No call can
+      use it before that.
+
+   So a server that calls back before it answers its first call is heard,
+   and so is one called for the first time after `fips` has left `require`.
+
+5. **The closing.** It runs only when `fips` becomes `require`, in this
+   order:
+   1. `require` is in force. This is ordered against every opening step: a
+      connection is either in the table before it, or refused after it;
+   2. every connection the client opened is closed (N7, point 2), so no
+      later reply on one is accepted;
+   3. every cached file is treated as if its server had broken its promise,
+      in every context: the promise is suspended, the grants are revoked,
+      the entry is suspect, and the operating system's caches are
+      invalidated (C24, point 6; C16; C17). Every server's callback trust
+      is none. This is recorded in the core and, as for a break, waits for
+      no binding (C16, points 1, 5 and 6);
+   4. admission closes, and every incoming connection is fenced. Once this
+      step has returned, the transport accepts no packet on any of them.
+
+   **No later `fips` setting is in force before step 4 has returned.**
+   Leaving `require` does nothing else: it opens nothing and marks nothing.
+   No call can have been made while admission was closed, so nothing cached
+   is newer than step 3, and each entry is checked again before use. Bytes,
+   handles and journal records are kept (C24, points 3, 5 and 6). This
+   holds whether or not the change also retires the credential generations
+   (C18, point 7).
+
+6. **An old period sends nothing.** An incoming connection belongs to the
+   open period it was admitted in. It sends nothing after that period ends,
+   even if admission has opened again since.
+
+7. **Working: how it is kept.** One admission value holds "open" or
+   "closed" and a number that rises at each change. One short lock, private
+   to the code that runs the `rx` loop, guards it. The loop holds that lock
+   while it admits a connection, and across the check of the value and the
+   non-blocking send of each datagram on an incoming connection, as it
+   holds a connection's send lock
+   ([seams](../specs/seams-and-scheduling.md), 5.4, point 4). A change of
+   the value takes the same lock, so closing waits at most for one such
+   hold. Reading the number without the lock is not enough: the loop could
+   be paused between the check and the send. The core changes the value
+   directly, not by a message on a lane, since the lanes have no order
+   between them (seams, 5.4, point 8). Revisit if: the `rx` loop design
+   cannot hold one lock at each send on an incoming connection, or the
+   closed time must be able to keep a server's promises.
+
+### What it supersedes
+
+Only for incoming connections. For every connection the client opens, each
+line stands.
+
+| Point (Firm) | The line | For an incoming connection |
+|---|---|---|
+| C40, point 1 | "Tokens, Rx connections, caller capabilities, grants and cache namespaces are keyed by one daemon-issued **credential context** id." The words "Rx connections" only | point 1 |
+| C40, point 7 | "the connection key (C30, point 3), with the suite after the handshake: Rx connections." | point 1 |
+| N7, point 1 | "Every connection is created through one pure function." | point 2 |
+| N7, point 1 | "rxnull is reached only through it." | point 2 |
+| N7, point 5 | "**no packet leaves on a connection the predicate does not permit.**" | point 2: no packet leaves on one unless admission is open, in the period that admitted it |
+| N7, point 5 | "rxnull packets leave only when `anonymous = "allow"` and the context has neither a token nor authenticated intent for that cell (point 1)." | the same |
+
+The other two sentences of N7, point 5, on the floor and the pin, compare
+security profiles, and rxnull "is not a profile" (N1, point 3). Point 6
+keeps its opening sentence, "The predicate, written once and used by points
+1 and 5": both still use it for every connection the client opens.
+
+### The cases
+
+| Case | Callbacks | What the client relies on |
+|---|---|---|
+| The daemon has started, no fileserver call yet | refused, no answer | nothing: promises do not survive a restart (C26, point 3) |
+| No token and `anonymous = "deny"` since the start | refused: no connection was permitted | nothing |
+| No token, `anonymous = "allow"` | admitted from the first call | fresh reads only (C20) |
+| A valid token, `anonymous = "deny"` | admitted from the first call. Our answers are rxnull | promises, with their breaks |
+| The server calls back before it answers the first call | admitted (point 4) | the call can complete |
+| The last callback record ends as a call to another server starts | admitted all along (point 2) | no break is missed |
+| The token has expired, or `unlog` | still admitted | access has stopped (C18, point 7); a break only lowers trust |
+| Two contexts on one server | one admission for both | each break applies in every context (C31) |
+| `fips = "require"` at the start | refused | nothing: every cell is refused (O31, point 4) |
+| The same, then `fips` leaves `require` and no call is made | still refused (point 5) | nothing |
+| `fips` becomes `require` while files are cached | closed after everything is suspect | nothing can be revalidated, so reads fail and never return old data |
+| `fips` returns from `require` | refused until the next call to a fileserver, whose opening step opens admission first | each entry is checked before use |
+| N7 permits a connection, then `fips` becomes `require` | the opening step refuses it (point 4) | nothing |
+| The same, and `fips` leaves `require` before the step | the step runs after the closing has finished, so it opens admission first | each entry is checked before use |
+| A fetch is in flight when `fips` becomes `require` | closed | the reply is not accepted (point 5, step 2) |
+| `fips = "auto"` and the system's switch is on | as with the switch off: the null class uses no cipher that O31, point 4, refuses | as with the switch off |
+| The state directory was lost | refused until a permitted connection; the rules of N11, point 6, for our own calls are unchanged | nothing |
+| The marker store or one cell's generation record cannot be read | unchanged: N4, point 10, and N27, point 6, limit requests and connections the client makes | breaks still lower trust |
+| A break from an address no known server has, as through NAT64 | admitted; it suspends the files it names (C34, point 6) | those files are checked again |
+| A stranger sends to the port before the first call | no answer | nothing |
+| A stranger sends to the port later | answered within C31's list and point 3's limits; an identity call from an unknown address gets nothing | trust can only fall |
+
+## Consequences
+
+**What it costs.**
+
+- `anonymous = "deny"` does not silence the callback port. After the first
+  fileserver call, the client answers callbacks with rxnull until the
+  daemon stops, even if every user has logged out. The administrator's
+  guide says so. A site that must send no rxnull packet at all sets
+  `fips = "require"`, which today refuses every cell. A host firewall on
+  the port also stops breaks from arriving.
+- Any host that can reach the open port can draw bounded answers and, with
+  forged breaks, force files to be checked again. Aimed at one file, it can
+  make reads of that file fail with `Stale` (callbacks.md, section 8). It
+  cannot make old data look fresh.
+- After a restart, or after `fips` has left `require`, a server that still
+  holds an old promise gets no answer to its break until the client next
+  calls a fileserver. The client serves nothing stale. What the server does
+  meanwhile, and whether it delays another client's write, is not known.
+- A change of `fips` to `require` and back costs a new check of every cached
+  entry.
+
+**Gates.** The first version of the test cell (#47) must observe two
+things. Both are UNVERIFIED now.
+
+1. **Does a released fileserver call the client before it answers the
+   client's first call, and does it wait for the answer?** callbacks.md's
+   case TC1 is the place. No build ships the callback service against a real
+   cell before this is recorded. Points 2 and 4 are safe either way.
+2. **Does a released fileserver answer the time call (procedure 153) on an
+   rxkad connection, and on a null one?** It decides whether a keepalive can
+   run at its context's own profile. If a server answers neither, no
+   callback trust is earned there and cached data is served only under
+   bounded revalidation (C32, point 2). No answer opens an rxnull arm for
+   keepalives: that would need its own ADR.
+
+**What changes when it is accepted,** in the same pull request or in one
+that lands before any code admits a connection:
+
+- the status lines of ADR 0004's [overview](0004-architecture.md), [part
+  1](0004-architecture-1-core.md) and [part
+  4](0004-architecture-4-negotiation.md), and its row in the index, with a
+  note under C40 and under N7 that names this ADR;
+- callbacks.md, 5.1.1, point 2 (service 1 is registered at the start, once,
+  and admission is this ADR's value, closed at first; it is not registered
+  later by a message), 5.6, point 11 (one more cause that lowers trust, and
+  one advance of every server), section 1 and case C23, and its row in the
+  specifications' [index](../specs/README.md);
+- [keepalive-and-server-time.md](../specs/keepalive-and-server-time.md),
+  section 2, on giving promises up: it says a restarted client counts such a
+  break, which is now true only after its first call;
+- rx.md, section 1 (its quotation of N7, point 5), 5.10, point 1 (admission
+  is a value the user sets), 5.12, point 4 (the check and the send are one
+  hold of the lock), and its table's row for N7, point 5;
+- seams, 5.4: the opening step of point 4 and the admission lock of point 7.
+  Both exist before any code admits a connection.
+
+**Tests owed,** in the simulator, each shown to fail on a planted fault:
+
+- a server that calls back before it answers, in the first call of the run
+  and in the first after `fips` has left `require`. Fault: open admission
+  after the first send;
+- the last record ends while a call to another server starts, in every
+  order. Fault: close when the last record ends;
+- `auto`, `require`, `auto`, with a break lost in between, at once and after
+  a delay, and with a fetch in flight across each change. Faults: leave out
+  step 3; let the second `auto` be in force before step 4;
+- a connection permitted under `auto`, held back until `require` is in
+  force. Fault: the opening step uses the earlier copy of the setting;
+- `require` at the start, then `auto`, and no call: no packet leaves. Fault:
+  open admission when `fips` leaves `require`;
+- after step 3, a read through an open handle, in the daemon and through a
+  binding in its own process. Fault: mark entries but revoke no grant;
+- the `rx` loop paused between its check and its send while admission
+  closes. Fault: check without the lock;
+- a connection of an earlier open period with a reply waiting. Fault: check
+  only "open", not the number;
+- `fips = "require"` from the start, with a stranger and a server calling:
+  no packet leaves.
+
+## Alternatives considered
+
+- **No callbacks where rxnull is forbidden, only revalidation.** No firm
+  point changes. Every user with a token would lose breaks, so each cached
+  file would be checked again every 30 to 60 seconds (C32, point 2). That
+  gives up what the cache is for.
+- **A made-up "daemon" context for these connections.** C40, point 2, builds
+  a context from what the operating system attests. Nothing attests this
+  one, so the text would be kept only in appearance.
+- **Admit from the start of the daemon.** Simpler, and a server's old
+  breaks would be answered after a restart. But a client that may talk to no
+  cell would answer strangers. Starting closed costs one value.
+- **Admit only while a server's callback record is live.** It is quiet
+  sooner, and it can be made safe: a record ends only after 1,980 seconds
+  with no promise, connection or call (callbacks.md, 5.6, point 10), and
+  the closing could be ordered against the opening step. But it ties the
+  life of the cache's server records, and their locks, to admission, for a
+  small gain: what a stranger can do in the open time stays bounded.
+- **Open admission again as soon as `fips` leaves `require`.** It answers
+  old breaks a little sooner. But it opens a second way in, which must be
+  ordered against calls already permitted, and it answers strangers when
+  the client may never call a fileserver.
+- **Admit only from the addresses of known servers.** C34, point 6, needs
+  breaks from translated addresses, which the client cannot match.
+- **One exception for callbacks and keepalives together.** The keepalive
+  does not need it. A server key is active only through some context, and
+  the call can go at that context's permitted profile.
+- **Wait for protected callbacks (rxgk).** No released fileserver offers
+  them to clients (N25; O31).
+
+## Review
+
+**Who decides.** The design was settled by the controller on 2026-12-24
+from two readings: a design by `gemini:gemini-4-neon-high` and an attack on
+it by `claude-code:claude-opus-5-6`, which also wrote this text.
+
+**The design as first proposed** gave one exception to callbacks and
+keepalives, and closed admission when the last server's record ended. What
+the first attack changed (points as numbered in the first draft):
+
+| Finding | Severity | Answer |
+|---|---|---|
+| Ending the last record can cross with a new call and close admission while promises are live | blocker | point 2 |
+| The keepalive's exception sends rxnull where `anonymous` is `deny`, and is avoidable | major | no exception (points 1 and 3) |
+| Nothing orders the opening of admission before the first call | major | points 4 and 7 |
+| `fips` to `require` and back can lose breaks with no entry marked | major | point 5 |
+| A decision made before a rise in policy can be used after it | major | point 6, for incoming connections. For those the client opens it is the opening guard's work |
+| After a restart a server's breaks go unanswered | minor | accepted, stated as a cost |
+
+**The first draft,** read by `gemini:gemini-4-neon-high` on 2026-12-24:
+FAIL, 1 blocker, 6 majors, 6 minors. Seven findings are on this text. The
+others are on notes that are not part of it. The corrected text has not
+been read by another family yet.
+
+| Finding | Severity | Answer |
+|---|---|---|
+| Admission opened by itself when `fips` left `require`: a call could leave before it, and it opened with no call at all | blocker | confirmed. Points 2, 4 and 5: only the opening step opens it |
+| A connection permitted before the change could open after it; grants and the operating system's caches were not named | major | confirmed. Point 4, step 1; point 5, step 3 |
+| N7, point 1, was superseded without being named | major | confirmed: "What it supersedes". Refuted for point 6: its opening sentence stays true, as said there |
+| A check of a number without a lock cannot keep the fence of point 5 | major | confirmed. Point 7 |
+| Status lines and an index row were missing, and one edit read as a late registration | minor | confirmed. "What changes when it is accepted" |
+| The narrower condition was called broken, and it is only more complex | minor | confirmed. "Alternatives considered" |
+| Rx's budget ends once the peer is verified | minor | confirmed. Point 3 |
+
+**The sweep for superseded rules.** The whole tree was searched for "N7",
+"C40", "rxnull", "no packet leaves", "security index 0" and "every
+connection is created", outside the review records and research notes. The
+places that state a changed rule are ADR 0004's C40, points 1 and 7, and N7,
+points 1 and 5; rx.md, section 1 (its quotation of N7, point 5) and its
+table; and callbacks.md, 5.1.1, point 2. "What changes when it is accepted"
+lists the edits. ADR 0006, decision 1, point 8, and its decision 2, point 3, already
+treat incoming calls apart and stay as they are. By actor: the rule binds
+the daemon only.
