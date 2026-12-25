@@ -934,8 +934,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    reserved for R (5.2; 5.12, point 6), and longer while an ABORT event
    of the connection waits untaken in its reserved slot (5.11, "The event
    queue"); its connection id alone is not reserved, so it may be drawn
-   again at once under another epoch (ADR 0006 D2.1). A packet for a retired identity
-   matches nothing and is dropped as `unmatched`.
+   again at once under another epoch (ADR 0006 D2.1). A packet for a
+   retired identity matches nothing and is dropped as `unmatched`.
 3. **Channels and call numbers.** Within each observed identity the
    call starts increase by one
    `[X1 "Rx Connections": OBSERVED (12.1 SA4)]`. The low
@@ -2802,8 +2802,8 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | On a fresh outgoing call with DATA 1 sent, first send an invalid ACK, then a valid BUSY. In a separate run use a valid `F = 1, N = 0` ACK before BUSY | In the first run, `ack_invalid` leaves BUSY eligible. In the second run the ACK adds no drop and closes BUSY eligibility, and BUSY takes `unmatched` below the rate limit. |
   | `A = 3, S = 6` with DATA 6 queued. Receive an empty matching ACKALL, then independently test ACKALL with one payload byte | The empty ACKALL adds no drop and releases sequences 3–5, leaving DATA 6 unsent and unacknowledged. The nonempty ACKALL takes `ackall_length` only. |
 
-- **A32 What an outgoing call sends** (5.7, points 12 and 16). Rows 3, 5, 12a,
-  12b and 12c of Q1 say which cases run before their row opens; until
+- **A32 What an outgoing call sends** (5.7, points 12 and 16). Rows 3, 5,
+  12a, 12b and 12c of Q1 say which cases run before their row opens; until
   then the tests assert the refusal. Each case is on one live call.
 
   | Case | Expected result |
@@ -2830,7 +2830,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | A start handed over at its deadline, with a channel free. Repeat with a deadline 1 ns later | `DeadlineExceeded`, `sent_any` false; no channel, call number or serial is used. The repeat starts. |
   | The attempt to send DATA 1 begins before the deadline and returns after it; then a timer step | The timer step ends the call: `DeadlineExceeded`, `sent_any` true. |
   | The completing DATA, read on one socket before the deadline. Before it is handed over, a datagram is read on the other socket, and a user starts another call, both after the deadline | The completing DATA is handed over first: `Completed`. |
-  | T = 60 s, the peer last heard 5 s ago; the machine sleeps for 300 s. The deadline is on the boot clock, 120 s away. Repeat with 600 s | `DeadlineExceeded` at the first input after waking. In the repeat that input draws nothing; the first PING comes when the awake clock shows KT since the peer was heard, and `Timeout` when it shows T. |
+  | T = 60 s, the peer last heard 5 s ago; the machine sleeps for 300 s. The deadline is on the boot clock, 120 s away. Repeat with 600 s | `DeadlineExceeded` at the first timer step after waking. In the repeat that step sends nothing; the first PING comes when the awake clock shows KT since the peer was heard, and `Timeout` when it shows T. |
   | In one read batch: a ping, then an ABORT for the call. The next call of the connection gets a ping 100 ms later | Nothing is sent for the first. The second ping is not answered: `rx.ping_reply_interval` runs from the removed response. |
   | A cancelled call, before and after its first send attempt; then two more packets of it | No ABORT before; one after. The later packets are `unmatched` and draw nothing. |
 
