@@ -617,7 +617,7 @@ Other limits `[OWN]`:
 | `fs.symlink.target_max` | 4 096 bytes | the length of a symbolic link's target | longer than any path the operating systems IronAFS serves accept; a longer link is refused (5.4, point 9) |
 | `fs.status_record_max` | 256 bytes | one status record's encoded size, in every reply that carries one | one value for single and bulk replies, so a record that fits one fits the other; the capture-backed revision checks the captured size against it and amends both caps together |
 | `fs.callback_record_max` | 64 bytes | one callback promise's encoded size | as above |
-| `fs.variant_memo_ttl` | 3 600 s | the longest a variant memo lasts on a connection that stays live (5.6, point 2) | a server upgraded in place without a restart hint is found again within an hour, and a forged "unknown procedure" abort costs at most that long |
+| `fs.variant_memo_ttl` | 3 600 s | the longest a variant memo lasts on a connection that stays live, from the refusal that created it and never extended by a repeated refusal (5.6, point 2) | a server upgraded in place without a restart hint is found again within an hour, and a forged "unknown procedure" abort costs at most that long |
 | `fs.variant_memo.per_context_max` | 64 memos | variant memos on one credential context's connections | a context talks to few fileservers at once; beyond the cap the least recently used memo is evicted |
 | `fs.variant_memo.total_max` | 1 024 memos | variant memos the daemon holds | bounds the table whatever the number of contexts and connections; beyond it the least recently used memo is evicted. Each memo is a fixed record of at most 128 bytes, so the table holds at most 128 KiB |
 
@@ -843,32 +843,36 @@ The first failure ends the decode and nothing from the reply is used
      memo, and creates nothing: the server has just shown that it knows
      the procedure;
    - it ends with the connection, whether the client closes it or Rx
-     retires it ([rx.md](rx.md), 5.6, points 2 and 3); an abort handed
-     over later stores nothing. Every attempt of a call, a retry
-     included, chooses its procedure from the memos of the connection it
-     is sent on, so a retry on a replacement connection or after a
-     restart hint chooses again;
+     retires it ([rx.md](rx.md), 5.6, points 2 and 3): dropping the
+     record of a connection drops its memos, and an abort handed over
+     later stores nothing. Every attempt of a call, a retry included,
+     first obtains a live connection, opening a new one when the
+     recorded one was closed or retired, and only then chooses its
+     procedure from that connection's memos, so a retry on a replacement
+     connection or after a restart hint chooses again (section 13, Q13);
    - it ends on a hint of a server restart, whichever comes first. The
-     hints are code −100 delivered as `Aborted` on this connection (5.9,
-     row R4), and a callback reset from an address that this
-     connection's server could have ([callbacks.md](callbacks.md), 5.6,
-     point 9, row R1). A refusal of a call that was sent before the
-     latest hint stores nothing. Any other abort, one with call number 0
-     included (ADR 0006, decision 1, point 2), and a reset that matches
-     no known server (row R2) delete no memo. Deleting a memo evicts no
-     cached data and advances no suspect epoch (ADR 0006, decision 1,
-     point 5);
-   - it ends at the latest `fs.variant_memo_ttl` after the last refusal
-     that stored it, on the boot clock, and at once when that clock is
-     in doubt (section 6, A9). The next call then tries the preferred
-     procedure again;
+     hints are code −100 delivered as `Aborted` on any eligible
+     connection to this connection's server (5.9, row R4), and a
+     callback reset from an address that this connection's server could
+     have ([callbacks.md](callbacks.md), 5.6, point 9, row R1). A
+     refusal of a call that was sent before the latest hint for that
+     server stores nothing. Any other abort, one with call number 0
+     included (ADR 0006, decision 1, point 2: on an eligible connection
+     its only further effect is point 6's, and on any other it is
+     counted only), and a reset that matches no known server (row R2)
+     delete no memo. Deleting a memo evicts no cached data and advances
+     no suspect epoch (ADR 0006, decision 1, point 5);
+   - it ends at the latest `fs.variant_memo_ttl` after the refusal that
+     created it, on the boot clock, and at once when that clock is in
+     doubt (section 6, A9); a repeated refusal does not move the expiry.
+     The next call then tries the preferred procedure again;
    - the memos are bounded by `fs.variant_memo.per_context_max` per
      context and `fs.variant_memo.total_max` in all (5.2); at either cap
      the least recently used memo is evicted first. A repeated refusal
-     replaces its own memo and adds none. Expiry and eviction only make
-     the next call try the preferred procedure again: they shorten a
-     memo's life and never lengthen it, and a flood of refusals costs at
-     most the table's fixed size;
+     adds no memo and leaves an existing live memo's expiry unchanged.
+     Expiry and eviction only make the next call try the preferred
+     procedure again: they shorten a memo's life and never lengthen it,
+     and a flood of refusals costs at most the table's fixed size;
    - it is a hint (N5, point 2): it chooses only between variants that
      keep the same guarantees (N5, point 3), and it never changes a
      profile, a floor or a pin (N6, point 1).
@@ -1036,7 +1040,9 @@ that one connection while the memo lasts (section 8).
 Every abort code is classified by the procedure and the service that
 returned it, never by its number alone `[ADR 0004 C46.3: Working]`. Every
 code is a hint (N5, point 2). Whatever it means, it acts only on the call
-that received it, in the context that owns the connection, within ADR
+that received it, in the context that owns the connection, except for
+row R4's deletion of variant memos on live connections to that server
+and row R6's variant memo on this connection (5.6, point 2), within ADR
 0006, decision 1, point 5: it never marks a server down for other
 contexts, never touches a token, never changes a profile, floor or pin,
 and never removes a cached entry. An abort on a connection that is not
@@ -1053,7 +1059,7 @@ lab's error scenarios (Q10). The descriptions are IronAFS's own.
 | R1 | −1 | Rx | all | the peer's Rx considers the connection dead | `timed out` | none beyond the outcome; Rx's own timeout rules |
 | R2 | −3 | Rx | all | the peer timed the call out | `timed out` | retry once under the call's deadline (reads only) |
 | R3 | −5 | Rx | all | the peer saw a protocol error | the generic failure (Q11) | counted; not retried on that connection |
-| R4 | −100 | Rx and volume | all | the server is restarting | `busy` | retry with jittered backoff to the deadline (C33, point 7); from the file service, also deletes this connection's variant memos (5.6, point 2); for the VL service, try the cell's next VL server |
+| R4 | −100 | Rx and volume | all | the server is restarting | `busy` | retry with jittered backoff to the deadline (C33, point 7); from the file service, also deletes the variant memos of every live connection to that server (5.6, point 2); for the VL service, try the cell's next VL server |
 | R5 | −450 to −454, −456, −457 | rxgen | all | a marshalling failure at either end | the generic failure (Q11) | counted; on a bulk call, 5.8, F3 |
 | R6 | −455 | rxgen | all | the server does not know the procedure | per 5.8: fallback for F1, F2, F3; `not supported` for V1 and for a non-catalogue procedure | for F1 or F2, sets that entry's variant memo on this connection (5.6, point 2); for F3 and V1, no memo |
 | R7 | 101 | volume | file service | the volume needs salvage | `offline` | try another usable site of a read-only version, else fail |
@@ -1112,7 +1118,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
 | A6 | a bulk list's byte size, `n × 12` (5.5, point 2) | n ≤ `fs.bulk.fids_max` | `checked_mul`; cannot overflow |
 | A7 | bulk item counts compared with the request (5.4, point 10) | from the decoder, each ≤ its array cap | compared as `usize`; no arithmetic |
 | A8 | protection ids, wire word to `i32` (5.4, point 4) | one 32-bit word | `try_from` or a bit-exact reinterpretation chosen by Q6, never `as` |
-| A9 | the variant memo's expiry, `now + fs.variant_memo_ttl` (5.6, point 2) | the boot clock's 64-bit nanoseconds (C37, point 1), from a sample taken when the refusal is handled | `checked_add`. If it overflows, or the sample fails, no memo is stored and one already there is deleted. A memo is expired, and deleted, when a later sample fails, shows a higher boot doubt count than the memo's own sample ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 2), or is at or past the expiry |
+| A9 | the variant memo's expiry, `now + fs.variant_memo_ttl` (5.6, point 2) | the boot clock's 64-bit nanoseconds (C37, point 1), from a sample taken when the refusal is handled | `checked_add`. If it overflows, or the sample fails, no memo is stored and one already there is deleted; otherwise a repeated refusal leaves an existing live memo's expiry unchanged. A memo is expired, and deleted, when a later sample fails, shows a higher boot doubt count than the memo's own sample ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 2), or is at or past the expiry |
 | A10 | a volume status count in bytes, `count × block size` (5.4, point 14) | count from the reply; block size from Q9 | `checked_mul` in `u64`, after a negative count is refused; overflow makes the count unusable |
 | A11 | UUID octets (5.1.3, point 6) | request octet 0 to 255, reply word −128 to 127 | request widens with `u32::from`. Reply uses `i8::try_from` (`ReplyInvalid` on failure) then a bit-exact `u8` reinterpretation through `from_ne_bytes` |
 
@@ -1170,7 +1176,7 @@ ADR 0006). They can try:
 | A short or long fetch served as the file | 5.4, point 9, against the reply's own status record |
 | A bulk reply with misaligned or missing items | count check; any rejected item discards the whole reply; per-file fallback (5.4, point 10; 5.8, F3) |
 | A VL reply naming another volume, or steering to loopback, link-local, multicast or reserved addresses | 5.4, points 11 and 12 |
-| A forged "unknown procedure" abort forcing the 32-bit fetch | the fallback keeps the same guarantees inside its range (5.8, F1); the effect is one connection, where reads beyond that range fail, until the connection ends, a restart hint, or `fs.variant_memo_ttl`, whichever comes first (5.6, point 2). On a connection that is not eligible it has no effect (5.9) |
+| A forged "unknown procedure" abort forcing the 32-bit fetch | the fallback keeps the same guarantees inside its range (5.8, F1); the effect is one connection, where reads beyond that range fail, until the connection ends, a restart hint, or `fs.variant_memo_ttl` from the refusal that created the memo, whichever comes first; a repeated refusal does not extend it (5.6, point 2). On a connection that is not eligible it has no effect (5.9) |
 | A forged abort code used to make the client drop state or mark a server down | 5.9's preamble and ADR 0006, decision 1, point 5 |
 | A forged VL entry or status over the null class steering a read to a hostile server, or changing data | not stopped in M2a: that is the null class's residual (N5; O23; A13). Nothing from it is cached (C20) or reaches an authenticated path (C19) |
 | A data version that goes backwards to replay old bytes | never assumed monotonic; equality only; C25, point 4 handles a lower version (5.4, point 5) |
@@ -1198,7 +1204,7 @@ ADR 0006). They can try:
 | N38, points 1 to 3 | 5.1.3; 5.4, points 4 and 5 | R11, R12 (10.3); the type checks of the compiler |
 | O40, point 1 | 5.6, point 2; 5.8, F1 | C1, C2 (10.5); the 2 GiB and 4 GiB boundary reads in the simulator (#96) |
 | A8 | 5.8, F2 and F3 | C3 (10.5); Q5's capture |
-| ADR 0006, decision 1, points 2, 5, 6 and 9 | 5.6, points 2 and 3; 5.9 | C2, E2 (10.5) |
+| ADR 0006, decision 1, point 5 | 5.6, points 2 and 3; 5.9 | C2, E2 (10.5) |
 
 ## 10. Tests
 
@@ -1327,7 +1333,7 @@ decoder and site selection, and the others in the simulator (#96).
   has passed, a read at 2³¹ sends `fs.fetch_data64` and succeeds:
   - on a replacement connection with the same connection key, after the
     first is closed, and again after Rx retired the first for idleness
-    and the client did not close it;
+    and the client did not close it (section 13, Q13);
   - on a second connection with the same connection key, while the first
     stays live and keeps its memo;
   - on another context's connection to the same server;
@@ -1336,18 +1342,20 @@ decoder and site selection, and the others in the simulator (#96).
   - on the same connection after each of the three callback reset
     procedures from that server's address, before the suspect epoch's
     tick has run;
-  - on the same connection after code −100 ends a call on it. A
-    `fs.fetch_data` call that ends so is itself retried as
-    `fs.fetch_data64`.
+  - on the same connection after code −100 ends a call on it, or on
+    another live connection to that server (including one with the same
+    connection key). A `fs.fetch_data` call that ends with code −100 is
+    itself retried as `fs.fetch_data64`.
 
   The memo stays, and a read below 2³¹ sends `fs.fetch_data` only, after
-  a reset from an address that matches no known server, a call-0 ABORT
-  with code −100, code 110, and code −100 on another live connection
-  with the same connection key. A −455 for a call sent before a restart
-  hint and handed over after it leaves no memo, and so does one handed
-  over after the connection is closed. A −455 on a fixture connection
-  that is not eligible ends no call and leaves no memo. (C19, point 3;
-  N19; N20; O40, point 1; ADR 0006, decision 1, points 2, 5, 6 and 9.)
+  each of: a reset from an address that matches no known server, an
+  empty CallBack from that server's address, an ExtendedCallBack from
+  that server's address, a call-0 ABORT with code −100, and code 110. A
+  −455 for a call sent before a restart hint and handed over after it
+  leaves no memo, and so does one handed over after the connection is
+  closed. A −455 on a fixture connection that is not eligible ends no
+  call and leaves no memo. (C19, point 3; N19; N20; O40, point 1; ADR
+  0006, decision 1, point 5.)
 - **C3 bulk fallbacks.** A server that answers the inline bulk call with
   −455 gets the bulk call; one that answers both with −455 gets one
   status call per file; one that returns a short bulk list, an
@@ -1360,14 +1368,18 @@ decoder and site selection, and the others in the simulator (#96).
   distinct server addresses in one context leave at most
   `fs.variant_memo.per_context_max` memos, and from many contexts at most
   `fs.variant_memo.total_max`; 2 000 of them for one entry on one
-  connection leave one; closing every connection leaves none. A decoded
-  reply to the preferred procedure deletes its memo. A memo is gone, and
-  the preferred procedure is tried on the same connection, once the boot
-  clock has moved by `fs.variant_memo_ttl`, also when a suspend moved it
-  and the awake clock stood still, and after a failed clock read or a
-  boot clock regression, also when a valid sample has followed. A −455
-  handled while the clock cannot be read, or whose expiry overflows,
-  leaves no memo, not even one stored before it. (Constraint 4; N19; A9.)
+  connection leave one; closing every connection leaves none, and a
+  connection Rx retired leaves no memo either (section 13, Q13). A
+  decoded reply to the preferred procedure deletes its memo. A memo is
+  gone, and the preferred procedure is tried on the same connection, once
+  the boot clock has moved by `fs.variant_memo_ttl` from the refusal that
+  created it (a second refusal just before the expiry does not extend
+  it), also when a suspend moved it and the awake clock stood still, and
+  after a failed clock read or a boot clock regression, also when a valid
+  sample has followed. A −455 handled while the clock cannot be read, or
+  whose expiry overflows, leaves no memo, not even one stored before it.
+  The cases of C2 on the memo's life are also run for M2a-95 with the
+  bounds of C5. (Constraint 4; N19; A9.)
 - **C4 no fallback for the VL lookups.** A VL server answering −455 to
   `vl.get_entry_by_name` fails the lookup with `not supported`; no other
   lookup is sent. (N20, point 2.)
@@ -1441,7 +1453,7 @@ This specification's own choices are reopened if:
 | B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, VL rows and “Limits” | 5.1.3, 5.4, 12.1, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C30, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N19, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
-| D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 2, 5, 6 and 9 | 1, 5.6, 5.9, 8, 10 |
+| D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 1, 5.6, 5.9, 8, 10 |
 | D3 | DECISION | [rx.md](rx.md), [xdr.md](xdr.md), [callbacks.md](callbacks.md) and [seams-and-scheduling.md](seams-and-scheduling.md) | 4, 5, 6, 7 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 8, 15 and 20 | 5.4, 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
@@ -1631,6 +1643,12 @@ otherwise. Q1 blocks all code written from this specification.
   repository has been found, so none is registered or read (README rule
   10). A qualifying edition, if found, is registered and corroborated
   before use; until then observation decides. This does not block Q1.
+- **Q13. Observing Rx's retirement of an outgoing connection.**
+  [rx.md](rx.md), 5.11, has no event and section 7 has no outcome that
+  tells the client when Rx retired an outgoing connection (for idleness
+  or call-number exhaustion, rx.md, 5.6, points 2 and 3). Until that is
+  decided, C2's idle-retirement case and C5's retired-connection check
+  wait for it.
 
 ## 14. Review
 
