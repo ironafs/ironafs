@@ -292,8 +292,27 @@ section 3.
 
 ## 10. Tests
 
-Those of 5.2 and the plants of 5.3. Golden vectors, round trips and a fuzz
-target do not apply: there is no format and no decoder.
+There is no format and no decoder.
+
+### 10.1 Golden vectors
+
+Not applicable.
+
+### 10.2 Round-trip properties
+
+Not applicable.
+
+### 10.3 Reject corpus
+
+Not applicable.
+
+### 10.4 Fuzz target
+
+Not applicable.
+
+### 10.5 Acceptance cases
+
+The tests of 5.2 and the plants of 5.3.
 
 ## 11. Revisit if
 
@@ -309,7 +328,9 @@ target do not apply: there is no format and no decoder.
 |---|---|---|---|
 | S1 | DECISION | ADR 0004, C4, point 3 (Working) | 1, 5, 9 |
 | S2 | DECISION | Test strategy, 5.2.3 (S4) and 8, point 2 | 1, 3, 5.4, 5.5 |
-| S3 | OBSERVED | O1 to O9 and O11 to O14, EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain 1.100.0 and nextest 0.9.143; outputs not kept | 5 |
+| S3 | OBSERVED | O1 to O9 and O11 to O14, EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain 1.100.0 and nextest 0.9.143, not the version that the workflows pin; outputs not kept | 5 |
+
+### 12.1 Observed behaviour
 
 The packages of O1 and O3 to O7 were a `src/lib.rs`, `src/gate.rs` and
 `src/gate/entry.rs`; all but O3's had the further parts that O9 names. No

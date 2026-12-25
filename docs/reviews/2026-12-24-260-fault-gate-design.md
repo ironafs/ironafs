@@ -6,7 +6,7 @@
 Class S. The [fault gate specification](../specs/fault-gate.md) for
 [#260](https://github.com/ironafs/ironafs/issues/260). Base:
 `5d946ba84227f6d962fbcec62e95ddcb3fd88b75`. There is no code in this
-change. The review is not finished: see "What is still open".
+change.
 
 ## Where the text comes from
 
@@ -37,10 +37,13 @@ of the first text remains, and wrote the later fixes and this record.
 | 11, after the wording of J2 and the join with `main` at `ab44cd8c` | `94e7647b026b1b732f0528e3e5abc8146a66c7d5` | The first seat, in a new session | FAIL 0/0/2 (uncalibrated on IronAFS) |
 | 11 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 1/1/1; J2 fixed |
 | 12, after fix round 10 | `80a9a8c4b06b6ead8a68e956bde0c860619a69df` | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/1/0; K1, K3 and K4 fixed, K2 and K5 in part |
+| 13, after fix round 11 | `c3f6f68ed0d338e09ed92a1262701fedd915a04d` | The first seat, in a new session | PASS 0/0/0 (uncalibrated on IronAFS) |
+| 13 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/0/1; K2 and L1 fixed, K5 in part |
+| 13, whole change and security, in a new session | the same, base `ab44cd8c56b802df59b2e5ef066583a983d2022c` | Third family, `glm:glm-5.3`, max | PASS 0/0/3 (uncalibrated on IronAFS) |
 
 The pin is calibrated for the design review of a class S change
 ([workflow](../workflow.md) §2, "Model routing"), and not for the
-verification of fixes, rounds 2 to 11. The seat read the repository and ran
+verification of fixes, rounds 2 to 13. The seat read the repository and ran
 no build. Its lane reports no quota headroom.
 
 ## Round 1
@@ -229,6 +232,29 @@ of the two checks itself.
 |---|---|---|---|---|---|
 | L1 | Major | Fix round 10 | Contract | Cargo can reuse an `ironafs-disk` unit without compiling it, so "compiles no unit" admits a reused one with debug assertions on (the rest of K2) | Fixed: 5.4 speaks of the units in the release build graph, a reused one included. The draft of #260 says the same |
 
+## Round 13
+
+The first seat found nothing. The second family found L1 fixed and one minor
+point: it could not see the run of `cargo xtask check-length` and
+`reuse lint`. The maintainer's session had run both at this revision, and
+each exited 0.
+
+The third family read the whole change once, as the read in a fresh session
+that the [workflow](../workflow.md), §3, step 8, asks for, and as the
+security review. It read `seams.rs`, `rust_source.rs`, the dependency rules
+and the workflows in the parts that the page relies on. It found no mistake
+of those the page names that lets `fault` into a shipped build. It could not
+repeat O1 to O14.
+
+| Id | Severity | Origin | Kind | Finding | Disposition |
+|---|---|---|---|---|---|
+| M1 | Minor | Fix round 11 | Consistency between parts | The pull request text and this record still said that fix rounds 10 and 11 were not verified | Fixed in both |
+| M2 | Minor | Pre-existing | Consistency between parts | Sections 10 and 12 of the page lack the template's subsections | Fixed: 10.1 to 10.5 and 12.1 |
+| M3 | Minor | Pre-existing | Contract | O2 was seen with another nextest than the workflows pin | Fixed: S3 says so. The code of #260 runs the steps with the pinned version |
+
+Fix round 12 changes headings and one statement of a version, and no rule.
+So the whole-change read is carried forward to it.
+
 ## Evidence of the fix rounds
 
 EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain,
@@ -262,27 +288,32 @@ gives the commands and results.
   in `seams.rs`.
 - **Fix round 10** (`80a9a8c4b06b6ead8a68e956bde0c860619a69df`): nothing was run. That
   `afs` does not depend on the package was checked in its manifest.
-- **Fix round 11** (the commit that adds this line): nothing was run.
+- **Fix round 11** (`c3f6f68ed0d338e09ed92a1262701fedd915a04d`): nothing was run.
+- **Fix round 12** (the commit that adds this line): nothing was run.
+
+EXECUTED on 2026-12-25 on Linux at `c3f6f68ed0d338e09ed92a1262701fedd915a04d`:
+`cargo xtask check` passed with 2817 tests, without `reuse` and `cargo-deny`,
+which are not installed there. It shows nothing about the page's own rules.
 
 MISSING: what Cargo's messages show when a compiler flag sets the predicate
 (Q2); how `cargo metadata` names a dependency on a package named `core`
 (Q3); a run of the rule of 5.3 in `check-seams` and of the judgement of
-5.2, which need code, and any run on
+5.2, which need code, and any run of O1 to O14 on
 Linux or Windows.
 
-## Convergence note, after round 12
+## Convergence note, after round 13
 
 - **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3, 2, 1, 0,
-  0, 0; it has not read round 12's revision. The second family: 5, 4, 3, 3,
-  2, 1, 2, 1. Open confirmed findings of correctness or contract at the end
-  of round 12: one major (L1), fixed in fix round 11 and not yet verified.
-- **Introduced by the last fix:** L1, by the wording of fix round 10.
+  0, 0, and 0 in round 13; it did not read round 12's revision. The second
+  family: 5, 4, 3, 3, 2, 1, 2, 1, 0. The third family: 0. No confirmed finding of
+  correctness or contract is open.
+- **Introduced by the last fix:** M1, a statement of the review's state.
 - **Kinds:** one wording in 5.4. No finding in the gate, the tests or the
   source rule since round 9.
 
 ## Permission for the fix rounds
 
-Fix rounds 3 to 11 are past the second ([workflow](../workflow.md) §3, step
+Fix rounds 3 to 12 are past the second ([workflow](../workflow.md) §3, step
 7). The owner, 2026-12-24, for rounds 3 to 6: "All fix rounds so far on the
 client branches are approved, plus one more each for ADR 0013, callbacks,
 outgoing Rx, operations and the fault gate." Then, the same day, for round 7
@@ -292,15 +323,13 @@ day, for round 9: "Fault gate: fix round 9 approved", and for round 10:
 "Approved: fault gate round 10, ...". Round 11 rests on the owner's words of
 2026-12-24 on rounds past the second: "if we need more then 2, you can decide
 if you think a few more rounds might get us there or we need to do something
-else". The controller decided for it, since it is one wording.
+else". The controller decided for it, since it is one wording, and for round
+12 for the same reason.
 
 The wording of J2 rests on the owner's standing words of 2026-12-24: "if it's
 wording and other stuff like that, you have my permission to do it".
 
 ## What is still open
 
-- The verification of fix rounds 10 and 11 (K2, L1): by the second family for
-  L1, by the first seat for both.
-- The approval of the new text of #260 (A2).
 - Q3, before the code of #260 merges.
 - For #238: its text must take over 5.4 and Q2 (E4, F5, G3).
