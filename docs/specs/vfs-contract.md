@@ -616,7 +616,10 @@ C13.2, C13.3: Firm].
    the commit path, only what the binding's handles already hold dirty,
    and is the one binding operation that waits: it has a request-table
    entry and a deadline as a commit has (5.8, point 3). `pin` has both
-   too, since it takes budget and can be refused (C11, point 10);
+   too, since it takes budget and can be refused (C11, point 10). If a pin
+   took effect but its completion lost the claim to a deadline or a cancel
+   (5.8, point 4), the core undoes the pin before the entry goes, so a
+   layer that is told of a failure holds no pin [OWN].
    `reclaim` and `forget` drop the binding's references; `pin` and `unpin`
    move the binding's pins. None names a caller, so none can act for one
    [ADR 0004 C7.4: Working].
@@ -760,7 +763,9 @@ C13.2, C13.3: Firm].
    to. It updates the core's state, releases every core lock (C39, point
    4), writes the completion to the binding, leaves the writing set, and
    only then returns to the layer. The executor, the housekeeping loop and
-   the notifier never write one of these completions. So `reclaim` and
+   the notifier never write one of these completions. Since they are
+   written inside the layer's own call, a layer never holds, across a call
+   to the core, a lock that its own completion path takes. `reclaim` and
    `unpin` run one at a time on each reader thread, and none is ever
    queued; releases are bounded by the open-handle budget too (5.2). For a
    binding in another process, the thread that reads its frames runs no
@@ -841,9 +846,9 @@ C13.2, C13.3: Firm].
    writing set in one step with the check of that mark, so teardown either
    sees it or it was not admitted. An operation that arrives later, or once
    the binding has ended, has no effect and gets no completion, and is no
-   layer fault: its operating system's request ends with the binding, and a
-   handle it would release is ended by the teardown [OWN]. They then
-   attempt the claim on every open entry with `Interrupted` (point 4 still
+   layer fault: its operating system's request ends with the binding [OWN].
+   So a release that arrives after teardown began gets no completion, and
+   the teardown ends its handle. The teardown then attempts the claim on every open entry with `Interrupted` (point 4 still
    turns a passed deadline into the deadline's error), so each open request
    is completed once, never with a success. Then they wait until the
    binding's writing set is empty, so a completion another party claimed is
@@ -1537,6 +1542,11 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     the completion names the tag. The same with an unknown critical
     extension beside it is `NotSupported`, and one that reaches its
     deadline is `TimedOut`; both name the tag.
+20. **A pin that is late.** Start: a `pin` that took effect and has not
+    been submitted. Events: its deadline passes; separately, a cancel.
+    Result: it completes once, with `TimedOut` or `Interrupted`; once its
+    entry has gone, the binding holds no pin from it and the context's
+    budget is what it was.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`

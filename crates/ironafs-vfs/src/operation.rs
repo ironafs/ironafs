@@ -356,8 +356,10 @@ pub struct Completion {
 /// A release has no deadline and no claim, and is never handed on: before
 /// the call returns, the calling thread has ended the handle, released
 /// every lock of the core, and written the completion to the binding (5.8,
-/// point 3). `forget`, `cancel`, `acknowledge` and `purge_failed` have no
-/// completion, and a layer never waits for one (5.6, point 6).
+/// point 3). So a layer never holds, across a call to the core, a lock that
+/// its own completion path takes. `forget`, `cancel`, `acknowledge` and
+/// `purge_failed` have no completion, and a layer never waits for one (5.6,
+/// point 6).
 ///
 /// A request whose id is that of an open request, or whose binding is
 /// closing, gets no completion (5.2, point 1; 5.8, point 9).
@@ -441,7 +443,9 @@ pub trait Core {
     /// does. A layer answers its system only then.
     ///
     /// If `request` is the id of an open request, that is a layer fault: the
-    /// handle ends all the same, and nothing is completed (5.2, point 1).
+    /// handle ends all the same, and nothing is completed (5.2, point 1). A
+    /// release that arrives after the binding's teardown began gets no
+    /// completion either, and the teardown ends its handle (5.8, point 9).
     fn release(&self, binding: BindingId, request: RequestId, handle: HandleCap);
 
     /// Binding operation: ends the open directory's handle, as
