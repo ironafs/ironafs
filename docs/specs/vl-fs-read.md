@@ -1446,15 +1446,16 @@ no model read a recording. "(program)" marks what rests on the
 program's own checks alone.
 
 Their limits are the two records' own. The records mark the release and
-the tools MISSING. The sessions' own logs, read afterwards by fixed
-patterns, hold most of it. In both runs of B2 the file server called, and
-in all three of B3 both file servers, ran 1.8.16.1-1 (Debian package). In
-all five the capture tool was tcpdump 4.99.6 with libpcap 1.10.6, and the
-client's kernel was 7.1.8+deb14-amd64. MISSING: the version of the
-client's distribution in all five, and the release of the volume
-location server in the three of B3. B3's checker had not passed its last
-review, and the maintainer ruled that its result counts. One server
-release, one client address, no loss reported, the null class.
+the tools MISSING. The sessions' own logs, kept in the private campaign
+record, hold most of it; INSPECTED on 2026-12-24 by fixed patterns, and
+shown by neither record. In both runs of B2 the file server called, and
+in all three of B3 both file servers, ran OpenAFS 1.8.16.1-1 (Debian
+package). In all five the capture tool was tcpdump 4.99.6 with libpcap
+1.10.6, and the client's kernel was 7.1.8+deb14-amd64. MISSING: the
+version of the client's distribution in all five, and the release of the
+volume location server in the three of B3. B3's checker had not passed
+its last review, and the maintainer ruled that its result counts. One
+server release, one client address, no loss reported, the null class.
 
 - The file service answered at UDP port 7000 under service 1
   (the service id: program), and the VL service at port 7003 under
@@ -1578,13 +1579,15 @@ merge, and which waits for what.
   3. A fact that rests on B2 or B3 also needs what 12.1 still marks
      MISSING for them (README, rule 4): the version of the client's
      distribution, and for a fact about the volume location service
-     that server's release too. A fact that rests on B1 needs the
+     that server's release too. A fact that rests on B1, or on any
+     other model reading of the recordings B1 was read from, needs the
      server release, the client's operating system and version and the
-     capture tool and its version for B1, and the difference between
-     the written rule on raw captures and the permission B1 was read
+     capture tool and its version for them, and the difference between
+     the written rule on raw captures and the permission they were read
      under resolved by the owner. What a record marks "(program)" also needs a check
      that does not rest on the program alone. Until 12.1 records all
-     of this, no row that rests on B1, B2 or B3 is open or narrowed.
+     of this, no row that rests on B1, on such a reading, on B2 or on B3
+     is open or narrowed.
   4. That a program decoded a reply is no statement of its layout. A
      codec merges for a field only once 5.1.3 or 5.1.4 states the
      field's position, width and order with an OBSERVED label (ADR
@@ -1603,18 +1606,19 @@ merge, and which waits for what.
   | 3 | The numbers 132, 65537, 527 and 533 (their rows of 5.1.2) | B2, B3 | waits | None of the four is sent | As row 2: 132 and 65537 with the file service, 527 and 533 with the volume location service |
   | 4 | The numbers 526, 155, 65536, 130 and 149, and everything of those five procedures (their rows of 5.1.2; 5.1.4, points 2, 5 and 7, and point 6 for `fs.fetch_data`; 5.4, points 10 and 14; section 6, A10) | none: the registry alone, a lead (Q2) | waits | None of the five is sent. A lookup by id fails with `not supported`. A listing asks for each file's status with `fs.fetch_status`, F3's base case. Where a server refuses the 64-bit fetch there is no fallback and the read fails. A statistics answer fails with the generic failure (Q11). | A stock client's capture of each: a lookup by volume id, the listing of a directory of many entries, the quota command, and a 32-bit fetch if a supported release still sends one (Q3, Q5, Q9) |
   | 5 | The layouts this specification states with an observation: a server address as one word, most significant octet first; a volume name as a length and then its bytes; a `fs.fetch_data64` reply as a zero word, a count, that many data bytes and further bytes; a file id as three 32-bit words with the volume id first (5.1.1, point 4; 5.1.3, points 1 and 7; the arguments of 5.1.4, points 1 and 4) | B2, B3; that the volume name went in this form rests on the program alone | waits | No codec for one of these layouts merges. Once condition 3 is met the row is narrowed, with these refusals. A volume name whose length is not a multiple of four is refused before sending (`NameInvalid`): only an 8-byte name was sent, so padding is not shown. A fetch reply whose first word is not zero, or whose count is not a multiple of four, is `ReplyInvalid`: the length's width and the data's padding are MISSING (Q3). No file id is encoded or decoded: which of its last two words is the vnode and which the uniquifier rests on a lead alone, and N38, point 2's three types cannot be put on the wire without that order. So no request that carries a file id is sent. | To narrow it: condition 3 for B2 and B3, and the volume name found by a checker in the recorded request. Then, for the file id: a status or fetch of a file whose vnode and uniquifier are known and differ, and ids of 2³¹ and above (Q6). For padding: fetches of files of 1, 2 and 3 bytes more than a multiple of four, and a lookup of a volume whose name is not a multiple of four long (Q3) |
-  | 6 | The layouts this specification does not state: the framing of a reply; the status record, the callback promise, the volume sync record, the VL entry, the arguments and results of `vl.get_addrs`, the offset and length of a fetch request, what follows the data in a fetch reply, and any reserved field (5.1.1, point 2; 5.1.3, points 2 to 4, and point 5 but for the meaning of its flags; the results of 5.1.4, points 1 and 4; 5.1.4, point 3, and point 6 for `fs.fetch_data64`; 5.5, point 3; section 6, A1 and A8) | B2 and B3 show that one layout was accepted and decoded for one file, one directory and one volume. No record states the positions. | waits | No decoder for a reply that carries one of these merges, which is every reply of 5.1.2. No request whose arguments carry one is sent. | First, without a new run: the two agreeing readings of the stock client's recorded lookup, status and fetch calls, written into 12.1 and into 5.1.3 and 5.1.4 with their fixtures. Then stage C for what those recordings do not hold, as listed below |
+  | 6 | The layouts this specification does not state: the framing of a reply; the status record, the callback promise, the volume sync record, the VL entry, the arguments and results of `vl.get_addrs`, the offset and length of a fetch request, what follows the data in a fetch reply, and any reserved field (5.1.1, point 2; 5.1.3, points 2 to 4, and point 5 but for the meaning of its flags; the results of 5.1.4, points 1 and 4; 5.1.4, point 3, and point 6 for `fs.fetch_data64`; 5.5, point 3; section 6, A1 and A8) | B2 and B3 show that one layout was accepted and decoded for one file, one directory and one volume. No record states the positions. | waits | No decoder for a reply that carries one of these merges, which is every reply of 5.1.2. No request whose arguments carry one is sent. | First, without a new run: the two agreeing readings of the stock client's recorded lookup, status and fetch calls, written into 12.1 and into 5.1.3 and 5.1.4 with their fixtures, once condition 3 is met for those readings. Or the same recordings reduced afresh by a program, with no raw capture before a model and with full provenance. Then stage C for what those recordings do not hold, as listed below |
   | 7 | The meaning of each site flag, and so which site holds which version in which release state (the flags of 5.1.3, point 5; 5.4, point 11) | B1 and B3 for presence only | waits | As 5.4, point 11 says: no site qualifies, and a lookup that reaches site selection fails with `offline`. | One site's version or release state changed at a time, with the VL entries compared (Q8) |
   | 8 | The UUID: its eleven words and the form of its octets in a request and in a reply (5.1.3, point 6; 5.4, point 13; the UUID clause of 5.5, point 1; section 6, A11) | B1 for the two directions; B3 for one answered request. The eleven-word layout is V4's alone, a lead, and no record shows an octet of 128 or more | waits | No UUID is encoded or decoded. `vl.get_addrs` is not sent, and a site that names its server by identity is unusable and counted (5.4, point 11). | A reduced fixture, with its provenance, of a `vl.get_addrs` request and reply for a server whose UUID has octets of 128 and more, which states the layout in 5.1.3, point 6; then Q8's paired requests |
   | 9 | The bit and the meaning of each rights letter, and the mode rule (5.7, points 1, 2 and 5, and the letters point 4 needs) | none: V6 and V8, leads | waits | As 5.7, point 2 says: the table of known bits is empty, every mask operation is undecided, and the server decides on a fresh call. | One ACL right at a time, then each mode bit, as one user, on a file, a directory and a link (Q7) |
   | 10 | Abort codes, how a failure arrives, the variant memo and the choice of a fallback on an abort (5.1.1, point 3; 5.9; 5.6, point 2; 5.8, F1 to F3 and V1; section 6, A9; section 7's `Aborted` row) | none: the registry alone | waits | Rx reports no `Aborted` while rx.md's row 3 waits: a refused call ends as `Timeout`. Once Rx does report one, and for as long as this row waits, every `Aborted` outcome is classified as 5.9's row R23, whatever its code: the generic failure, counted, with no memo, no fallback and no retry. | The refused reads of rx.md's row 3 give the codes for a missing volume, a missing file and a refused permission. #236's crafted request gives the answer to an unknown procedure (Q10) |
 
   So today only row 1 is open: IronAFS's own rules. Request framing, the
-  four numbers and the layouts of row 5 wait for the provenance of B2 and
-  B3 (condition 3). Every reply decoder waits on row 6, whose first step
-  needs no lab run, and every request that carries a file id waits on
-  row 5's captures too. Nothing merges, from an open row or a later one,
-  before conditions 2, 3 and 6 are met for it.
+  four numbers and the layouts of row 5 wait for the provenance of B2
+  and B3 (condition 3). Every reply decoder waits on row 6, whose first
+  step needs no lab run but falls under condition 3, and every request
+  that carries a file id waits on row 5's captures too. Nothing merges,
+  from an open row or a later one, before conditions 2, 3 and 6 are met
+  for it.
 
   **What stage C still owes.** Derive each remaining layout from raw
   bytes of the capture matrix's baseline (#51), varying one input at
