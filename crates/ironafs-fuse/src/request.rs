@@ -249,7 +249,7 @@ pub enum Request<'a> {
     Readdir {
         /// The request.
         read: Read,
-        /// The reply.
+        /// The reply, of at most `read.size` bytes.
         reply: ReplyTo<shape::Readdir>,
     },
     /// RELEASE.
@@ -632,10 +632,13 @@ fn decode_body(
                 reply: ReplyTo::new(session, unique, read.size),
             }
         }
-        Opcode::Readdir => Request::Readdir {
-            read: decode_read(body)?,
-            reply: ReplyTo::new(session, unique, 0),
-        },
+        Opcode::Readdir => {
+            let read = decode_read(body)?;
+            Request::Readdir {
+                read,
+                reply: ReplyTo::new(session, unique, read.size),
+            }
+        }
         Opcode::Release => Request::Release {
             release: decode_release(body)?,
             reply: ReplyTo::new(session, unique, 0),

@@ -4,7 +4,12 @@
 //! Tests for the replies: byte vectors written by hand from fuse-codec.md
 //! 5.1, points 3 and 5, and the rules of 5.5, points 5 to 11.
 
-use super::{Attr, EncodeError, InitAnswer, InitReply, Kind, ReplyTo, StatFs, Timestamp, shape};
+use ironafs_vfs::Name;
+
+use super::{
+    Attr, DirEntry, EncodeError, InitAnswer, InitReply, Kind, Refused, Reply, ReplyTo, StatFs,
+    Timestamp, shape,
+};
 use crate::Errno;
 use crate::init::{InitConfig, InitFlags, InitRequest};
 
@@ -265,6 +270,100 @@ fn data_over_the_request_size_refused() {
     assert_eq!(refused.reply.error(Errno::EIO).as_bytes().len(), 16);
     let full = ReplyTo::<shape::Data>::new(0, 7, 1_048_576).data(&vec![0; 1_048_576]);
     assert_eq!(full.unwrap().as_bytes().len(), 16 + 1_048_576);
+}
+
+/// Two directory records written by hand from fuse-codec.md 5.1, point 5:
+/// 24 + 3 bytes padded to 32, and 24 + 8 bytes, which need no padding.
+const TWO_RECORDS: [u8; 64] = [
+    0x02, 0x01, 0, 0, 0, 0, 0, 0, // ino 0x0102
+    0x11, 0, 0, 0, 0, 0, 0, 0x80, // off 0x8000_0000_0000_0011
+    3, 0, 0, 0, // namelen
+    0, 0, 0, 0, // type: not set
+    b'a', 0xff, b'c', 0, 0, 0, 0, 0, // name and padding
+    0x03, 0, 0, 0, 0, 0, 0, 0, // ino 3
+    0x12, 0, 0, 0, 0, 0, 0, 0, // off 0x12
+    8, 0, 0, 0, // namelen
+    0, 0, 0, 0, // type: not set
+    b'e', b'i', b'g', b'h', b't', b'.', b'.', b'.', // name
+];
+
+/// The reply to a READDIR of `size` bytes with the entries of
+/// [`TWO_RECORDS`].
+fn two_entries(size: u32) -> Result<Reply, Refused<shape::Readdir>> {
+    let names = [
+        Name::new(b"a\xffc").unwrap(),
+        Name::new(b"eight...").unwrap(),
+    ];
+    let [first, second] = &names;
+    ReplyTo::new(0, 7, size).directory([
+        DirEntry {
+            ino: 0x0102,
+            next: 0x8000_0000_0000_0011,
+            name: first,
+        },
+        DirEntry {
+            ino: 3,
+            next: 0x12,
+            name: second,
+        },
+    ])
+}
+
+#[test]
+fn directory_reply_layout() {
+    for size in [64, 4096] {
+        assert_eq!(
+            two_entries(size).unwrap().as_bytes(),
+            le(&[&head(80, 0, 7), &TWO_RECORDS]),
+            "{size}"
+        );
+    }
+}
+
+#[test]
+fn directory_reply_holds_whole_records_only() {
+    for size in [32, 63] {
+        assert_eq!(
+            two_entries(size).unwrap().as_bytes(),
+            le(&[&head(48, 0, 7), &TWO_RECORDS[..32]]),
+            "{size}"
+        );
+    }
+}
+
+#[test]
+fn a_first_entry_that_does_not_fit_is_not_an_end() {
+    // 27 bytes hold the first record without its padding.
+    for size in [0, 27, 31] {
+        let refused = two_entries(size).unwrap_err();
+        assert_eq!(refused.error, EncodeError::DirectoryTooSmall, "{size}");
+        assert_eq!(
+            refused.reply.error(Errno::EINVAL).as_bytes(),
+            head(16, -22, 7)
+        );
+    }
+}
+
+#[test]
+fn no_entries_make_an_empty_directory_reply() {
+    for size in [0, 4096] {
+        let reply = ReplyTo::<shape::Readdir>::new(0, 7, size).directory([]);
+        assert_eq!(reply.unwrap().as_bytes(), head(16, 0, 7), "{size}");
+    }
+}
+
+#[test]
+fn a_longest_name_is_one_record_of_280_bytes() {
+    let name = Name::new(&[b'n'; 255]).unwrap();
+    let entry = DirEntry {
+        ino: 1,
+        next: 2,
+        name: &name,
+    };
+    let reply = ReplyTo::new(0, 7, 280).directory([entry]).unwrap();
+    assert_eq!(reply.as_bytes().len(), 16 + 280);
+    assert_eq!(reply.as_bytes()[32..36], [255, 0, 0, 0]);
+    assert_eq!(reply.as_bytes()[295], 0);
 }
 
 #[test]
