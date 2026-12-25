@@ -58,7 +58,8 @@ decoded types; the judgement on finding 57, below, says why that was wrong.
   `crates/ironafs-xdr/clippy.toml`. Its planted cases: no file of the
   crate's own; a method ban left out; a macro ban left out (`vec!`,
   `format!`); and a `.clippy.toml` without the bans beside a complete
-  `clippy.toml`, since Clippy takes the first. Today it reads the lists of
+  `clippy.toml`, since Clippy takes the first. The XDR profile, section 2,
+  asks for the four. Today it reads the lists of
   methods and types only, not that of macros, and asks a crate's file for
   the bans of rule 7 and of the deadline constructors only (`bans.rs`);
 - the fuzz manifest gains a target for each decoder.
@@ -139,6 +140,7 @@ Commits named below that are not on this branch are the bundle's.
 | 9, fixes, and this whole change | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `c6d6241a`, base `96f9cf8a` | (this change alone) | T2 to T4 fixed, T1 and T5 partly. FAIL: 0, 1, 1: U1 and U2 |
 | 10, fixes | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `ebc130c3`, base `96f9cf8a` | (this change alone) | U1 and U2 fixed. PASS: 0, 0, 3, all on the pull request text, fixed there |
 | 10, this whole change, joined with the amendment on the production clock | `codex`, `gpt-6.2-sol` (uncalibrated on IronAFS), xhigh, codex CLI, read-only, a new conversation | `ebc130c3`, base `96f9cf8a` | (this change alone) | FAIL: 0, 2, 3: Y1 to Y5 |
+| 11, fixes | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `82f479e0`, base `96f9cf8a` | (this change alone) | PASS: 0, 0, 1: Z1 |
 
 Counts are blockers, majors and minors. Round 2 was not on the strongest
 row, which the [ADR README](../adr/README.md) asks for an amendment to an
@@ -159,27 +161,29 @@ count of five.
 | 8 | `40e42569`, `af53a34f` | the judgement on 57; V1 to V3 |
 | 9 | `77a42802`, `e406776c` (rule text and comments) and the later commits (this record) | T1 to T5 |
 | 10 | `8e6113f1` (specification text and comments) and the commit after it (this record) | U1 and U2 |
-| 11 | `e9eaa919` (rule text, specification text and a comment) and the commit after it (this record) | Y1 to Y5; not yet verified |
+| 11 | `e9eaa919` (rule text, specification text and a comment) and the commit after it (this record) | Y1 to Y5 |
+| 12 | `f5be65f7` (specification text) and the commit after it (this record) | Z1; not yet verified |
 
 **Permission.** The owner approved fix rounds 3 to 10 on 2026-12-24, after
-they had run: "All fix rounds so far on the client branches". Fix round
-11, wording only, rests on the owner's words of the same day: "if it's
+they had run: "All fix rounds so far on the client branches". Fix rounds
+11 and 12, wording only, rest on the owner's words of the same day: "if it's
 wording and other stuff like that, you have my permission to do it".
 Before that, none of rounds 3 to 9 had been put to the owner first, with
 the convergence note and a recommendation, and no request is on record for
 10. The controller's check of the note came late for round 3; none is
-recorded before rounds 5 to 11.
+recorded before rounds 5 to 12.
 
 **Convergence of this part**, read by read (Gemini: the bundle's five, then
-`492d95a0`, `4cb2616e`, `af53a34f`, `c6d6241a` and `ebc130c3`; `codex`: its
-two of the bundle, then `ebc130c3`):
+`492d95a0`, `4cb2616e`, `af53a34f`, `c6d6241a`, `ebc130c3` and
+`82f479e0`; `codex`: its two of the bundle, then `ebc130c3`):
 
 | | Gemini | `codex` |
 |---|---|---|
-| Blockers and majors | 2, 0, 1, 0, 1, 3, 2, 3, 1, 0 | 1, 2, 2 |
-| Correctness or contract findings, any severity | 1, 1, 1, 0, 1, 3, 2, 4, 1, 0 | 1, 2, 5 |
+| Blockers and majors | 2, 0, 1, 0, 1, 3, 2, 3, 1, 0, 0 | 1, 2, 2 |
+| Correctness or contract findings, any severity | 1, 1, 1, 0, 1, 3, 2, 4, 1, 0, 1 | 1, 2, 5 |
 
-- **Introduced by the last fix:** none at `ebc130c3`, where the five
+- **Introduced by the last fix:** the one finding at `82f479e0`; none at
+  `ebc130c3`, where the five
   findings are older (their origins are below); none at `c6d6241a`, where
   both findings are what fix round 9 left of T1 and T5; parts of two of
   five at `af53a34f` (T4 and T5); one of three, and parts of the two others, at `4cb2616e`; three
@@ -271,7 +275,7 @@ The bundle, against `6f362e30` (tree `01975870`):
   index, the coding standards, the bundle's record, nine specifications and
   the workflow.
 
-None is carried forward: fix round 11 changes specification text, and the
+None is carried forward: fix round 12 changes specification text, and the
 base is not `main` and will move.
 
 **The judgement on 57.** The workflow sends a lone major of one seat to the
@@ -315,7 +319,9 @@ phrases taken over in `77a42802` were reworded in `e406776c`. The text of
 fix round 10 shares one such run with the read at `c6d6241a`, on the
 inline size of a held type; its words stood in the XDR profile, 10.6,
 before that read. The text of fix round 11 shares no run of six or more
-words with the report of `codex` on `ebc130c3`. So both
+words with the report of `codex` on `ebc130c3`. The sentence of fix round
+12 shares one with the read at `82f479e0`, on the shadowing file; its words
+stood in this record before that read. So both
 families may hold a required seat, if the controller agrees.
 
 ## Findings on this part
@@ -388,8 +394,9 @@ read of Gemini at `ebc130c3`:
 | U1 | major | The comment of `decode`, which `decode_traced` refers to, still said that a type nested too deep does not build, as did those of `profile_fit` and `proven` | pre-existing; missed in fix round 9 | correctness | Fixed in `decode.rs`: these comments, and those of `Decode::DEPTH`, `decode_traced` and `ProfileFit`, speak of the depth a type states and of its own inline size, which is all that `profile_fit` compares |
 | U2 | minor | Five sentences of the XDR profile (5.1, points 4 and 8, twice; 6, A8; 7, point 2) still took a generator for granted, and the full read of the sweep was MISSING here and in the ADR's Review entry | the first text; the sweep: fix round 9 | consistency | Fixed, with six more places in the profile (5.1, point 8, the descriptor; 5.2, points 1, 5, 9.3 and 9.5; 6, A12) and two comments of the test types. The read is under "Sweep" and in the Review entry |
 
-The read of `codex` at `ebc130c3`; answered in fix round 11, not yet
-verified:
+The read of `codex` at `ebc130c3`; answered in fix round 11. The read of
+Gemini at `82f479e0` found the answer to Y2 incomplete (Z1) and raised
+nothing on the others; `codex` has not verified them:
 
 | # | Severity | Finding | Origin | Kind | Disposition and evidence |
 |---|---|---|---|---|---|
@@ -398,6 +405,12 @@ verified:
 | Y3 | minor | The test strategy, 10.5, step 2, promised that the failing test names the byte's offset, though a handwritten test may lack the case, and errors of a secret-bearing message carry no position | pre-existing; widened to handwritten tests by the first text | correctness | Fixed there |
 | Y4 | minor | The test strategy, 5.3, point 2, and the comparison above read as if CI ran the regeneration and the census already | pre-existing; the comparison: the first text | correctness | Fixed in both. Evidence: neither `ci.yml` nor `check.rs` of `xtask` has such a step |
 | Y5 | minor | The owner's text said that all AFS messages wait for a generator, and the Review entry gave Q4, which is about the IPC definitions, as evidence on the generator for `ironafs-proto` | the first text | correctness | Fixed in the owner's, issue and pull request texts, in the Review entry and in "The decision" above |
+
+The read at `82f479e0`; answered in fix round 12, not yet verified:
+
+| # | Severity | Finding | Origin | Kind | Disposition and evidence |
+|---|---|---|---|---|---|
+| Z1 | minor | The four planted cases for `check-bans` stood in this record only, which binds nobody who writes the crate from the XDR profile | fix round 11 | contract | Fixed: one sentence in the profile, section 2. In the same round its section 9 and the Review entry no longer read as if the bans held for `ironafs-proto` already |
 
 The numbers and the "Amendment" column are the bundle's, continued.
 Findings 3, 4, 10 and 20 to 23 come from the first texts. The commits they
@@ -434,6 +447,9 @@ All on macOS, 2026-12-24.
 - At `e9eaa919`: the same as at `8e6113f1`, all passed. In Rust one comment
   changes. The reuse report of the round lists one manual row, `decode.rs`,
   and no definition.
+- At `f5be65f7`, which changes no Rust file: `check-length`, `check-deps`,
+  `check-seams`, `cargo fmt --all --check` and `reuse lint` passed, and the
+  reuse report of the round lists no row.
 - At `e406776c`: all of the first item again, all passed. In Rust only
   comments change. The reuse reports of the round list three manual rows,
   `decode.rs`, `lib.rs` and `limits.rs`, and no definition.
@@ -445,7 +461,8 @@ NOT RUN: the full `cargo xtask check`.
 - an issue, and the owner's decision;
 - the controller's ruling whether the seat that judged 57 was eligible,
   and its own check of the facts the ruling rests on;
-- the verification of fix round 11, by the seat that found Y1 to Y5;
+- the verification of fix round 12, by the seat that found Z1, and by
+  `codex` of the answers to its Y1 to Y5;
 - the verification by `codex` of the fixes of its findings 46, 47, 49 and
   50, which only Gemini has read;
 - the consistency pass on the six files, by two families that did not
