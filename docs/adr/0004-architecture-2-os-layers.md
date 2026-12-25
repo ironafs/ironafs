@@ -1664,8 +1664,10 @@ conditions so that it cannot linger untested.
 
 **Working.** Revisit if: a named venue for a row exists and passes (the row
 becomes a target); assumption A1 fails (the RHEL 7.9 row is dropped, and
-the static musl row is looked at again, point 5); or A2 fails (the RHEL 7.9
-row is dropped).
+the static musl row is looked at again, point 5); A2 fails (the RHEL 7.9
+row is dropped); or musl's own headers on a candidate target declare
+`SCM_PIDFD`, which fails the musl `check-abi` withholding check and
+reopens [ADR 0005](0005-ironafs-os.md), row 14 and sheet 14 (point 5).
 
 1. **RHEL 9 and 10, and Debian 13, x86_64 and aarch64:** tier 1 once
    automated jobs on a booted kernel have qualified them. Those jobs need a
@@ -1689,11 +1691,33 @@ row is dropped).
    Education:** exact edition, version and architecture combinations are
    added after the route passes on a named native venue. Domain-joined and
    Entra-joined use are separate claims (L41).
-5. **Static musl, x86_64 and aarch64,** starting with musl 1.2.5
-   `[PLT-009]`: needs named guest kernels, a tested Kerberos path and a
-   DNS-discovery smoke through the host's local resolver (C33). A static
-   binary cannot load Kerberos mechanism modules `[PLT-013]`, so the
-   Kerberos path is the open problem. Also depends on A1.
+5. **Static musl, x86_64 and aarch64** (`x86_64-unknown-linux-musl` and
+   `aarch64-unknown-linux-musl`), starting with musl 1.2.5 `[PLT-009]`:
+   remains pending. Becoming a target requires named guest kernels, a
+   tested Kerberos path, a DNS-discovery smoke through the host's local
+   resolver (C33), assumption A1, and an approved, implemented and
+   ABI-proved Linux descriptor-passing binding (`linux-fdpass`,
+   [ADR 0005](0005-ironafs-os.md), row 14 and sheet 14) on both musl
+   targets. A static binary cannot load Kerberos mechanism modules
+   `[PLT-013]`, so the Kerberos path is an open problem. Descriptor
+   passing is required by both the FUSE mount handoff (L7, point 1) and
+   `fs` commands operating on open paths (Firm L35, point 2), and is
+   currently approved-only and withheld on both musl targets because
+   musl's headers lack `SCM_PIDFD` (`ironafs-os` gates `linux_fdpass`,
+   `send_fd`, `receive_fd` and production `fdpass` / `FdPassError` to
+   GNU Linux). Continued withholding uses the existing Linux `check-abi`
+   lanes against each target's musl headers, which must report
+   `check-abi: <target>: withheld linux-fdpass: MISSING SCM_PIDFD` and
+   omit `linux-fdpass` from the accepted summary. An absence result is
+   valid evidence only for withholding the row and cannot qualify a
+   shipping implementation; a GNU result cannot supply musl evidence.
+   Prefer revisiting the candidate when musl's own headers supply
+   `SCM_PIDFD` (which makes the musl `check-abi` withholding check fail
+   and reopens ADR 0005, sheet 14) to raising the floor without proof.
+   Enabling `linux-fdpass` on musl, or enabling any new target, requires
+   separate owner approval under ADR 0005, point 7 before implementation,
+   followed by complete `check-abi` proof and native tests on each musl
+   target against its own headers (ADR 0005, points 5.6 and 6.4).
 6. **FreeBSD amd64,** the newest supported point release of 14 and of 15:
    native install, mount, authenticated I/O and invalidation on each exact
    release in a named booted guest. Branch support ends 2028-11-30 and

@@ -1329,13 +1329,24 @@ install time.
 ### O37. Packaging and installers
 
 **Working.** Revisit if: a packaging tool's licence or behaviour changes,
-or a platform's install rules change.
+a platform's install rules change, or the static musl candidate of L39,
+point 5 qualifies as a target or is dropped.
 
 1. **Linux:** RPM and DEB packages from one staged tree: the privileged
    mount unit and the hardened daemon unit `[DES-041, DES-042]`,
    `sysusers.d` and `tmpfiles.d` entries, indexer exclusions, and the
    per-user login service (O36) as a systemd user unit. A static musl
-   archive is also produced.
+   archive is produced only if the static musl candidate of L39, point 5
+   passes every candidate gate and becomes a target: named guest kernels,
+   a tested Kerberos path, a DNS-discovery smoke through the host's local
+   resolver (C33), assumption A1, and — after separate owner approval
+   under [ADR 0005](0005-ironafs-os.md), point 7 — an approved,
+   implemented and ABI-proved Linux descriptor-passing binding
+   (`linux-fdpass`, ADR 0005, row 14 and sheet 14) on both
+   `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` for the
+   mount handoff (L7, point 1) and `fs` commands operating on open paths
+   (Firm L35, point 2). No static musl archive is produced while the
+   candidate remains pending or while `linux-fdpass` is withheld on musl.
 2. **macOS:** a signed, notarised `.pkg` `[MAC-063]`, with the
    notarisation ticket stapled to it so that a first install needs no
    online lookup, containing the extension's

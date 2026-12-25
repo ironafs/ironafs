@@ -11,6 +11,8 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
+Proposed amendment (pending review and owner acceptance): L39, point 5,
+and O37, point 1.
 
 ## Context
 
@@ -610,6 +612,117 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Proposed amendment (pending review and owner acceptance): L39, point 5,
+  and O37, point 1.** Both L39 and O37 are Working and stay Working. No
+  Firm decision changes or is weakened: Firm L35, point 2, and
+  [ADR 0005](0005-ironafs-os.md), points 2, 5.6, 5.7, 6.4, 6.7 and 7 keep
+  full force. No bindings, inventory rows, `xtask` rules or CI lanes
+  change.
+  - **What changed.** L39, point 5 (part 2), keeps the static musl
+    candidate (`x86_64-unknown-linux-musl` and
+    `aarch64-unknown-linux-musl`, starting with musl 1.2.5) pending and
+    lists an approved, implemented and ABI-proved Linux
+    descriptor-passing binding (`linux-fdpass`, ADR 0005, row 14 and
+    sheet 14) beside named guest kernels, a tested Kerberos path, a
+    DNS-discovery smoke (C33) and assumption A1. It records that
+    descriptor passing is required by both L7, point 1 (FUSE mount
+    handoff) and Firm L35, point 2 (`fs` commands operating on open
+    paths), states the `check-abi` outcome required for continued
+    withholding and the trigger for reopening it, prefers revisiting
+    when musl's own headers supply `SCM_PIDFD` over raising the floor
+    without proof, records the failure-case rules (an absence result
+    evidences withholding only and never qualifies a shipping
+    implementation; a GNU result cannot supply musl evidence), and
+    requires separate owner approval under ADR 0005, point 7 before
+    enabling `linux-fdpass` on musl or enabling any new target. L39's
+    "Revisit if" gains the `SCM_PIDFD` reopening trigger. O37, point 1
+    (part 3), removes the unconditional promise of a static musl archive
+    and makes it depend on L39, point 5 passing every candidate gate and
+    becoming a target (with no static musl archive produced while the
+    candidate stays pending or while `linux-fdpass` is withheld on musl).
+    O37's "Revisit if" gains L39, point 5 qualifying or being dropped.
+  - **Evidence.** O37, point 1, promised a static musl archive while
+    descriptor passing is withheld on both musl targets. In ADR 0005,
+    row 14 and sheet 14, and `crates/ironafs-os/sites.json`, row 14
+    (`linux-fdpass`), `x86_64-unknown-linux-gnu` and
+    `aarch64-unknown-linux-gnu` are `implemented`, while both
+    `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` are
+    `approved` only (`withheld(linux_musl, sheet14)` because musl
+    headers omit `SCM_PIDFD`). In `crates/ironafs-os/src/lib.rs`,
+    `mod linux_fdpass` and `pub use linux_fdpass::{receive_fd, send_fd}`
+    are gated by `#[cfg(all(target_os = "linux", target_env = "gnu"))]`,
+    and `mod fdpass` and `pub use fdpass::FdPassError` are gated by
+    `#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]`,
+    so neither musl target compiles the descriptor-passing module or its
+    production exports. The existing Linux `check-abi` lanes in
+    `.github/workflows/ci.yml` (`os-linux` musl lanes for
+    `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` on
+    Ubuntu 24.04 and 26.04 with `CC=musl-gcc` and
+    `WITHHELD=linux-fdpass`) run `crates/xtask/src/abi.rs`
+    (`prove_withheld`) and `crates/xtask/src/abi/qualified.rs` against
+    each target's musl headers (verified by compiler target and header
+    identity, though the workflow currently installs `musl-tools` via
+    `apt-get` without a package digest pin). Continued withholding
+    requires `check-abi: <target>: withheld linux-fdpass: MISSING SCM_PIDFD`
+    with `linux-fdpass` omitted from the accepted summary; if musl's
+    headers declare `SCM_PIDFD`, `prove_withheld` fails (`the headers
+    name SCM_PIDFD; revisit withholding` or macro-probe failure) and
+    reopens ADR 0005, sheet 14. Enabling `linux-fdpass` on musl or
+    enabling a new target requires a separate owner-approved ADR 0005,
+    point 7 amendment before code is written, plus complete `check-abi`
+    and native tests on each musl target against its own headers.
+  - **Sweep.** Inspected directly across ADR 0004 (all four parts and
+    overview), `docs/adr/README.md`, `docs/adr/0005-ironafs-os.md`,
+    `docs/adr/0001-licence-and-dont-copy.md`,
+    `docs/adr/0011-linux-abi-headers-before-implementation.md`,
+    `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `AI.md`,
+    `docs/workflow.md`, `docs/coding-standards.md`,
+    `docs/research/2026-11-18-platform-support.md`,
+    `docs/specs/{README,local-ipc,dns-client,fuse-codec,vfs-contract,testing,config-schema}.md`,
+    `crates/ironafs-os/{Cargo.toml,build.rs,sites.json}` and `src/`
+    files, `crates/xtask/src/{abi.rs,abi/qualified.rs,abi/self_test.rs,abi/self_test/qualified.rs,os.rs,os/inventory.rs,os/contract.rs,os/self_test.rs}`,
+    `.github/workflows/ci.yml`, and
+    `.claude/skills/{phase-lifecycle,land-change,rust-review}/SKILL.md`
+    (a whole-repository text grep should also be confirmed in review
+    before merge).
+    - Updated: `docs/adr/0004-architecture-2-os-layers.md` (L39 trigger
+      and point 5), `docs/adr/0004-architecture-3-operations.md` (O37
+      trigger and point 1), `docs/adr/0004-architecture.md` (Status and
+      this Review entry), `docs/adr/README.md` (ADR 0004 status cell).
+    - Agree, unchanged: assumption A1 in this overview; L7, point 1,
+      Firm L35, point 2, L42, point 3 and Consequences in part 2; O50,
+      point 3 (cites O37 for the systemd user unit only) and S6 in part
+      3 and the overview; ADR 0005 (row 14, sheet 14, point 5.3 citing
+      L39, point 5, point 7, the Linked components musl row and the
+      #146 review entry); `README.md` (lists static musl builds only as
+      candidates subject to their decision's conditions);
+      `docs/specs/local-ipc.md` (section 13, Q2 cites L35, point 2 and
+      ADR 0005, sheet 14); `docs/specs/dns-client.md` (cites C33,
+      point 3); `crates/ironafs-os/`, `crates/xtask/` and
+      `.github/workflows/ci.yml` (already enforce GNU-only
+      `linux_fdpass` and musl withholding; no binding changes).
+    - Dated records, unchanged:
+      `docs/research/2026-11-18-platform-support.md` and existing
+      records under `docs/reviews/`.
+    - Checked and state no conflicting rule: `AGENTS.md`,
+      `CONTRIBUTING.md`, `AI.md`, `docs/workflow.md`,
+      `docs/coding-standards.md` and the repository skills.
+  - **Actors.** The maintainer's session verifies that no static musl
+    packaging promise bypasses L39, point 5's gates and that no musl
+    `linux-fdpass` implementation or new target is enabled without a
+    separate owner-approved ADR 0005, point 7 amendment. Contributors
+    and their agents keep static musl pending with descriptor passing
+    among its prerequisites, never treat an absence or GNU result as
+    musl qualification, and make no binding change here. Bots and CI
+    enforce `check-abi: <target>: withheld linux-fdpass: MISSING SCM_PIDFD`
+    in the existing `os-linux` musl lanes, fail when musl headers name
+    `SCM_PIDFD`, and enforce GNU-only `linux_fdpass` compilation via
+    `check-os`.
+  - **Review rounds (pending).** Class S amendment to ADR 0004 touching
+    security: requires two non-author model families on the strongest
+    row of [docs/workflow.md](../workflow.md) §2 and security review,
+    followed by owner acceptance.
 
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
   2026-11-21 decision that SHA-256 uses IronAFS's own vectors with
