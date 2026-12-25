@@ -238,16 +238,18 @@ number and is marked retired; new rules are appended.
       invariants. In repository automation:
       - A parser, decoder or validator of untrusted input (rule 1) gets
         property tests, accepted and rejected fixtures, and a fuzz target.
-        The target's seeds are those fixtures and the seeds that the
-        [test strategy](specs/testing.md)'s D9 asks for.
+        The target's seeds are built from those fixtures, within the
+        length that the [test strategy](specs/testing.md)'s D9 allows,
+        and include the seeds that D9 asks for.
       - `fuzz/decoders.tsv` cannot register a target for `xtask` yet
         (#268). For a reader with no input cap, or a very large one, the
-        target also waits for a bound that D9 allows (#288). Until then,
-        the pull request that adds or changes such a reader names the open
-        issue that owes its target.
+        target also waits for a bound that D9 allows (#288). While a
+        reader's target waits for either, the pull request that adds or
+        changes the reader names the open issue that owes its target.
       - One whose input is all trusted needs no fuzz target. It gets
-        property tests or accepted and rejected fixtures. A new or changed
-        one says in its doc comment why rule 1 trusts each input.
+        property tests or accepted and rejected fixtures; for an on-disk
+        format, rule 9 says which tests it needs. A new or changed one says
+        in its doc comment why rule 1 trusts each input.
     - **Deterministic, always.**
       - No real time or sleeps: use the clock seam (rule 7).
       - Random inputs come from a seed that is printed on failure.
