@@ -5,21 +5,25 @@
 
 Class I: test tooling, a harness that no user, admin or peer sees; the issue has the same class. Part of [#73](https://github.com/ironafs/ironafs/issues/73): the record of planted defects and the probe that applies them. The earlier draft is [#124](https://github.com/ironafs/ironafs/pull/124), which also holds the mutation testing.
 
-- Base: `93150b39e2ae51599949e40b2acb39ce291c0f87` in rounds 1 to 14, `5d946ba84227f6d962fbcec62e95ddcb3fd88b75` in round 15, and now `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`.
-- Last head that a seat read: `0409b128e3db1f2647b355e1b828153e00a08fd8`, in round 16. Fix round 14, `537a9b6b`, follows; it changes two test files of `xtask`, and no seat has read it yet. After it only this record changed.
+- Base: `93150b39e2ae51599949e40b2acb39ce291c0f87` in rounds 1 to 14, `5d946ba84227f6d962fbcec62e95ddcb3fd88b75` in round 15, `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4` in rounds 16 and 17, and now `a01dd6f392b1269168c7cdaf2a52fde4c07a40d6`.
+- Last head that a seat read: `d3569f80406dc0d446d3f844764b671f8827d583`, the join with that base, in round 18. Fix round 16 follows, to `d5b36fa1`; no seat has read it yet. After it only this record changed.
 
-`claude-code:claude-opus-5-6` wrote the code, the tests, the changes to the documents and this record. Text by `claude-code:claude-opus-5-5` from the earlier draft remains: the seven plants of `ironafs-time`, without their `count` line, and a few field comments of `crates/xtask/src/plant/record.rs`. The idea of a record and a probe is the draft's too. The rest of the code is new. Every commit of the draft branch names only that model. `claude-code:claude-opus-5-5` also wrote the rule that the change implements, N2 of the [test strategy](../specs/testing.md). Codex and Gemini wrote no code, test or document of the change. In this record they wrote only verdict lines of the consistency pass: Codex wrote them, and Gemini checked them and corrected some. The author wrote the lines that fix rounds 12 and 13 made necessary. So both families may hold a required seat.
+`claude-code:claude-opus-5-6` wrote the code, the tests, the changes to the documents and this record. Text by `claude-code:claude-opus-5-5` from the earlier draft remains: the seven plants of `ironafs-time`, without their `count` line, and a few field comments of `crates/xtask/src/plant/record.rs`. The idea of a record and a probe is the draft's too. The rest of the code is new. Every commit of the draft branch names only that model. `claude-code:claude-opus-5-5` also wrote the rule that the change implements, N2 of the [test strategy](../specs/testing.md). Codex and Gemini wrote no code, test or document of the change. In this record they wrote only verdict lines of the consistency pass: Codex wrote them, and Gemini checked them and corrected some. The author wrote the lines that fix rounds 12 and 13 made necessary. The lines are to be written again by reviewers. So both families may hold a required seat.
 
 ## What changes
 
 - **`tests/planted-defects.txt`** records 19 plants, for some guards of five crates: `ironafs-time` (7), and `ironafs-xdr`, `ironafs-crypto`, `ironafs-config` and `ironafs-vfs` (3 each). An entry names the guard, the file, a text that occurs once in it, its replacement, the package and the test.
 - **`cargo xtask plant`** copies the working files to a private directory below the build directory. It runs the named tests unplanted. Then it applies each plant whose test was green, alone, and runs that test. At the end it runs those green tests unplanted again. The contributor's own files are never written.
 - **The verdicts.** "Caught": the test was green before and after, and with the plant nextest and the test harness both report that it failed. "Survived": it still passed. Everything else is "no result". Anything but "caught" fails the command. Nothing is printed as caught until the last unplanted run is green.
-- **The exit status.** 0 if every plant was caught; 1 if one was not, or if the record is malformed or out of date; 2 if no plant got a verdict. The new `Error::Unverified` carries the reasons for 2.
-- **A time limit.** The probe gives nextest a settings file of its own in place of the workspace's. It stops a test after 60 seconds, so a plant that makes a test endless still ends. The tests run one at a time, since the workspace's test groups do not apply.
+- **The exit status.** 0 if every plant was caught; 1 if one was not, or if the record is malformed or out of date; 2 if no plant got a verdict. It is also 1 if every plant was caught, but the report could not be written or the directory not removed. `Error::Unverified`, which `main` has now, carries the reasons for 2.
+- **A time limit.** The probe writes nextest settings of its own over the workspace's `.config/nextest.toml` in the private copy: `retries = 0` and the limit. It stops a test after 60 seconds, so a plant that makes a test endless still ends. The tests run one at a time, since the workspace's test groups do not apply.
 - **`plant --self-test`** probes a small workspace with 12 plants that end in different ways. It then checks that a stale anchor is refused, that the whole command ends with the right status in seven situations, and that the guarded file is not written. `cargo xtask check` runs it.
-- **`crates/xtask/src/repository.rs`** takes over the listing of working files from `reuse_report/tree.rs`, which now calls it.
-- **Shared helpers.** Steps that the probe needs and that other checks of `xtask` already had are now one item each: `cell::write_each`, `fixture::replace_one`, `fixture::repository_file`, `repository::rust`, `fuzz::git_ls_files_text` and `refusals`. Four callers of `replace_one`, in self-tests and tests, now also refuse a text whose occurrences overlap; no case has one.
+- **Shared helpers.** Steps that the probe needs and that other code of `xtask` had too are now one item each:
+  - `fixture::replace_one`, with `replace_once` for tests. Five callers, in self-tests and tests, now also refuse a text whose occurrences overlap; no case has one.
+  - `fixture::repository_file`, `repository::rust` and `refusals`.
+  - `repository::with_scratch_settled` and `Error::could_not_run`: which error a run in a scratch directory returns, and what counts as "verified nothing". `check-retries` had both.
+  - `fixture::xtask_command` and `fixture::expect_exit`: a self-test's run of this executable and the check of how it ended. `check-retries --self-test` had them.
+  - Others that earlier rounds name, `cell::write_each`, `fuzz::git_ls_files_text`, `repository::working_paths` and `Error::Unverified` among them, came to `main` with `check-retries` and are no longer part of this change.
 - **One new test in `ironafs-config`** for an untrusted main file beside a healthy directory. A plant uses it.
 - **`CONTRIBUTING.md`** and 10.6 of the test strategy describe the command and what remains.
 
@@ -62,6 +66,12 @@ Limits stated here only:
 
 ## Evidence
 
+EXECUTED at `d5b36fa1`, on macOS with nextest 0.9.143: all 1498 tests of `xtask` that are not ignored passed, 1 skipped; `clippy` for `xtask` for macOS, Linux and Windows gave no warning; `cargo fmt --all --check`, `check-length`, `check-retries` and `check-deps` passed, the last two with their self-tests, and so did `reuse lint` and `cargo xtask plant --self-test`; `cargo xtask plant` caught 19 of 19.
+
+MISSING: the full `cargo xtask check` on Linux, and `cargo xtask plant` with the nextest version CI pins, at the final head.
+
+The runs below are of earlier heads.
+
 EXECUTED at `b694815b`, on Linux with nextest 0.9.151, the version CI pins: the 31 tests of `plant` passed, and `clippy` for `xtask` for macOS, Linux and Windows gave no warning; `cargo xtask plant` caught 19 of 19. On macOS with nextest 0.9.143 `cargo xtask plant --self-test` passed on the same code.
 
 EXECUTED at `829b265f`, which adds only this record, on Linux with nextest 0.9.151: the full `cargo xtask check`, exit 0, 2774 tests passed and 18 skipped. It skipped `reuse` and `cargo-deny`, which that system does not have.
@@ -86,7 +96,7 @@ NOT EXECUTED: anything on Windows; a file system that keeps times to one or two 
 
 ## Seats
 
-"Codex" is `codex:gpt-6.2-sol`, xhigh effort, through the codex CLI, read-only. Rounds 1 to 5 were one session. Round 6, the whole-change read, was a fresh one, on `codex:gpt-6.3-astra` at xhigh. That session held the later rounds too, on Astra in round 7 and on Sol from round 8 to round 10. Round 11, the second whole-change read, was a new session of each seat, Codex on Astra at xhigh. That Codex session held rounds 12 and 13 too; Neon had a new session for each. Rounds 14 to 16 were Neon alone, a new session each. "Neon" is `gemini:gemini-4-neon-high`, through the Antigravity CLI, with the repository. A Claude model wrote the change, so class I needs one seat of another family. Neon holds it: it wrote none of the code, tests or documents, and its round 16 is the only read that covers both joins with `main` and fix rounds 12 and 13. Codex held it up to round 13. Its last verdict is for `566c035a`, before those joins and fix rounds, so it is not credited as a reviewer of the final change. Both ran above the class I pins. No seat ran cargo or nextest.
+"Codex" is `codex:gpt-6.2-sol`, xhigh effort, through the codex CLI, read-only. Rounds 1 to 5 were one session. Round 6, the whole-change read, was a fresh one, on `codex:gpt-6.3-astra` at xhigh. That session held the later rounds too, on Astra in round 7 and on Sol from round 8 to round 10. Round 11, the second whole-change read, was a new session of each seat, Codex on Astra at xhigh. That Codex session held rounds 12 and 13 too; Neon had a new session for each. Rounds 14 to 18 were Neon alone, a new session each. "Neon" is `gemini:gemini-4-neon-high`, through the Antigravity CLI, with the repository. A Claude model wrote the change, so class I needs one seat of another family. Neon holds it: it wrote none of the code, tests or documents, and its round 16 was the first read that covers the first two joins with `main` and fix rounds 12 and 13. Codex held it up to round 13. Its last verdict is for `566c035a`, before those joins and fix rounds, so it is not credited as a reviewer of the final change. Both ran above the class I pins. No seat ran cargo or nextest.
 
 Every verdict here is uncalibrated on IronAFS: no calibration covers the Codex pins on this route, and Neon's at this effort covers code reviews of class S and R, not of class I and not fix verifications. The briefs and answers of the runs give no quota headroom.
 
@@ -120,6 +130,8 @@ Every verdict here is uncalibrated on IronAFS: no calibration covers the Codex p
 | 14, whole-change read | 2026-12-24 | Neon | `427e77a9` | FAIL 0/2/5; uncalibrated on IronAFS |
 | 15, fix round 12 and the whole change | 2026-12-24 | Neon | `eb37d975` | FAIL 0/1/4; uncalibrated on IronAFS |
 | 16, fix round 13 and the whole change | 2026-12-24 | Neon | `0409b128` | PASS 0/0/2; uncalibrated on IronAFS |
+| 17, fix round 14 verified | 2026-12-24 | Neon | `8ed60de0` | PASS 0/0/5; uncalibrated on IronAFS |
+| 18, whole change after the join | 2026-12-24 | Neon | `d3569f80` | FAIL 2/2/0; uncalibrated on IronAFS |
 
 The seats of the consistency pass are in its section.
 
@@ -245,15 +257,34 @@ While fixing point 12 the author found two more errors that hid another one, and
 
   EXECUTED: the checks at `537a9b6b` under "Evidence". With the fixed name put back, that test failed with "no result: the tests were not green after the plants were taken out". Point 2 rests on the existing tests of `replace_one` and of the cell definition. `cargo xtask reuse-report --worktree HEAD` before the commit: four changed definitions, none added. The highest score is 83, for `planted` in `os/tests.rs`, which stays apart: it replaces the first of several occurrences.
 
+  A later commit, `8ed60de0`, makes `recorded_code` in `os/binding/tests.rs` and `classify` in `wipe/options.rs` call the shared helpers. Round 17 verified both commits.
+- **Fix round 15**, `9a1d7f1d` and `4027014b`: the five minors of round 17.
+  1. **Minor; introduced by fix round 14; consistency between parts.** `replace_once` of the inventory tests did not call `fixture::replace_one`. The reason given for leaving it did not hold. It and `planted` of the cell tests are now one helper, `fixture::replace_once`, which also refuses a plant that changes nothing.
+  2. **Minor; other (visibility).** `repository::root` could be called from other files with no caller there. Nothing was changed: with the join, `check-retries` and the pre-push hook call it.
+  3. **Three minors; other (texts).** The pull request text and this record named the wrong last code commit, and the text left out two causes of a failing status. Corrected, here in fix round 16.
+- **The join `d3569f80`** with `main` at `a01dd6f3`, which brought `check-retries` and the pre-push secret scan.
+- **Fix round 16**, `bb6ce7fe`, `c2d2ac6d` and `d5b36fa1`, with this record: the four findings of round 18, and those of the writers of verdict lines at the same head. Each was checked at the source first.
+  1. **Blocker, also from a writer of verdict lines; introduced by the join; other (a conflict with `main`).** `check-retries` refuses the option that names another nextest configuration anywhere in the xtask package, and `plant` used it. That check is unchanged. The probe now writes its settings over `.config/nextest.toml` in its private copy, after the working files are copied, so nextest finds them without an option.
+  2. **Major, also from a writer; pre-existing; correctness.** The probe's settings had no `retries = 0` and relied on the command line. They have it now, beside `--retries 0`.
+  3. **Blocker; introduced by the join; other (this record).** Base, head, scope and the consistency pass stood as before the join. The head part is corrected. The verdict lines are not: reviewers write them again.
+  4. **Major, also from two writers; introduced by the join; consistency between parts.** `settle` and `could_not_run`, the wrapper around them and their tests existed in `plant` and in `check-retries`. Now there is one `repository::with_scratch_settled` and one `Error::could_not_run`, each with one test. `found` in the tests of `check-retries` calls `refusals`.
+  5. **Minor, from a writer; introduced by the join; consistency between parts.** The self-tests of `plant` and `check-retries` ran this executable and judged its end by the same steps. Both use `fixture::xtask_command` and `fixture::expect_exit` now. One part is refuted: the record that `plant`'s two cases outside a repository write is not needless. With it there, a missing record cannot be what fails.
+  6. **Major; other (the pull request text).** Sentences that were no longer true. Rewritten.
+  7. **Found by the author; introduced by the join; consistency between parts.** `refusal` in the tests of the pre-push hook read the violations by hand. It calls `refusals` now, and still fails if there are none.
+
+  EXECUTED: the checks at `d5b36fa1` under "Evidence". Each fault put in by hand turned its test red: the removal's error put first, `settle_puts_the_error_of_the_run_before_that_of_the_scratch_directory`; a check's violations taken for a failure to run, `could_not_run_keeps_what_a_check_found_and_wraps_the_rest`; no `retries = 0`, `write_config_replaces_the_settings_of_the_workspace`; the settings written beside the copy and not into it, the self-test's first case, which then survived.
+
+  The reuse report `a01dd6f3..d5b36fa1` was read for each pair at 80 or more. Pairs that stay repeat a name or a signature, not the steps, or are a test of each command's own self-test. `exit_status` of the two self-tests differ in what they prepare: one writes a record and may close the reader or replace nextest, the other changes one file.
+
   MISSING: a verification of this round.
 
 In fix rounds 6 to 11 the new tests were run on code with their guard broken. Each of these rounds also ran `clippy` on three systems, the self-test and all 19 plants; 19 were caught each time.
 
 The owner allowed fix rounds past the second on 2026-12-24: "you can run fixes more then twice, you can do it as many times as you think it's needed, or if you think there is a better way, you can also do that". The maintainer's session read these words as covering this change. Fix rounds 3 to 11, and `566c035a`, rest on them. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 124 is the pull request of the earlier draft of this change.
 
-Fix round 12 rests on the owner's standing permission for small fix rounds, of 2026-12-24: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...". Fix rounds 13 and 14 rest on the same words.
+Fix round 12 rests on the owner's standing permission for small fix rounds, of 2026-12-24: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...". Fix rounds 13 and 14 rest on the same words. MISSING: the permission that fix rounds 15 and 16 rest on.
 
-**Convergence note.** There were sixteen review rounds and fourteen fix rounds, and one commit from the consistency pass. The workflow expects two fix rounds. These things made them so many:
+**Convergence note.** There were eighteen review rounds and sixteen fix rounds, and one commit from the consistency pass. The workflow expects two fix rounds. These things made them so many:
 
 - Rounds 1 to 4 dealt with what counts as caught. The first design was wrong there, and the last blocker, about file times, took three attempts.
 - The first whole-change read, round 6, found three majors that the earlier rounds had not, the exit status among them.
@@ -261,10 +292,11 @@ Fix round 12 rests on the owner's standing permission for small fix rounds, of 2
 - The second whole-change read, round 11, found two majors with one cause that was there from the start: the probe took over the workspace's nextest settings. Earlier rounds had met parts of it and answered with a message, a profile and a stated limit. Fix round 11 removes the cause.
 - The fresh read of round 14 found an old gap that no earlier round had seen, a test file named in another letter case, and copies and a conflict that came with `main`. The rule on nextest's own line, new in fix round 12, made two of the five points of round 15. Two more were about this record, and one was refuted.
 - Round 16 passed with two minors: a copy that came with `main`, and the credit of a seat. The code of fix round 13 brought no finding.
+- Round 17 passed with five minors. Round 18 followed the join with `check-retries`, which had been written beside this change: its rule refused an option that the probe used, and the two had the same helpers. One major point, the missing `retries = 0`, was older.
 
 Codex's blockers went 3, 3, 1, 1, and none from round 5 on. Its majors went 4, 3, 1, 0, 0, then 3 in the first whole-change read, then 1, 2, 2, 2, 2 in the second, and none in rounds 12 and 13. Their number did not fall before the cause was removed, but their weight did. Codex's majors after round 6 are about which failing status is shown, which error is named first, missing tests, and settings that the repository does not have. None of those shows a plant wrongly called caught, or a run that passes without verifying.
 
-Neon had no blocker or major in rounds 3 to 13. In round 14 it had two majors. One does show a plant wrongly called caught: where the file system ignores case, an entry could name `Tests.rs` and so change the test itself. No recorded plant did. The other was the conflict with `main`. In round 15 it had one major, which was refuted, and in round 16 none. No confirmed finding is open.
+Neon had no blocker or major in rounds 3 to 13. In round 14 it had two majors. One does show a plant wrongly called caught: where the file system ignores case, an entry could name `Tests.rs` and so change the test itself. No recorded plant did. The other was the conflict with `main`. In round 15 it had one major, which was refuted, and in rounds 16 and 17 none. In round 18 it had two blockers and two majors, all from the join; none shows a plant wrongly called caught. The fixes of round 18 wait for their verification.
 
 ### Whole-change read
 
@@ -291,11 +323,16 @@ That was the state before the joins with `main`. Three reads by Neon followed, e
 
 - **Round 16:** target base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, head `0409b128e3db1f2647b355e1b828153e00a08fd8`, squash tree `6164bc9520129651859f912401d3d55ebbe78744`. PASS 0/0/2, points 1 and 2 of fix round 14. It also verified fix round 13: it raised nothing against the fixes of points 2 to 5. Asked to break the refutation of point 1, it confirmed from the help of nextest 0.9.143 that `--color` reads `CARGO_TERM_COLOR`, and did not raise the point again. By the log of its reads it opened the whole diff, the diff of fix round 13, the coding standards, the workflow, ADR 0002 and ADR 0003, and twelve of the changed files of `xtask`. It could not look at the git history, and ran nothing on Linux or Windows.
 
+- **Round 17:** target base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, head `8ed60de0`. PASS 0/0/5. It verified the change since round 16 and was no read of the whole.
+- **Round 18:** target base `a01dd6f392b1269168c7cdaf2a52fde4c07a40d6`, head `d3569f80406dc0d446d3f844764b671f8827d583`, squash tree `524e4262dcd4f21b242b496f87ee1a771c5caaef`. FAIL 2/2/0, in fix round 16. It ran nothing and could not look at the git history.
+
 ## Consistency pass
 
 Commit: b694815bfe267f157b7a0e18e218028cdc178b00
 
-MISSING: the list is being written anew.
+MISSING: the list is being written anew. The commit above, the lines below and what this section says of them are from before the last join with `main`. They do not fit the head. Reviewers write the lines again for the report `cargo xtask reuse-report a01dd6f3..d5b36fa1`: 135 added and 25 changed definitions. Its highest score is 120, for functions named `run`.
+
+Four sessions of Neon wrote lines at `d3569f80`, and each gave FAIL: 0/2/1, 1/0/0, 0/0/1 and 0/1/0. Their findings are in fix round 16. Their lines are not used here, since that round changed the code.
 
 - **Writer:** `codex:gpt-6.2-sol` at high effort. The workflow's pin for this seat is xhigh, so this is a departure. It wrote the lines at `4ea1a293`, again at `baf893a1` for what was new or changed, and at `eef063ba` for the 32 definitions that the shared helpers touched. It wrote the lines that fix rounds 10 and 11 and `566c035a` added or changed at xhigh. After that, 144 definitions kept their text, and their lines have new positions only. The other 18 lines, 6 of them for definitions new to the list, were written by the author, `claude-code:claude-opus-5-6`. The workflow wants a writer who is not the author, so this is a departure.
 - **Verifier:** `gemini:gemini-4-neon-high`, new sessions. All 156 lines at `74077a59`: lines 1 to 78 FAIL 0/4/2, lines 79 to 156 FAIL 0/3/5. All 14 points were about a label or a reason, and it gave a corrected line for each. The writer checked them at the code, took six, and wrote seven anew; the last, `nextest::run`, was rewritten with fix round 11. In a last session it checked the 16 lines written after that, at `566c035a`: PASS 0/0/0. The other lines stood only where the definition's text was the same there. MISSING: a check by another family of the 18 lines that the author wrote.
