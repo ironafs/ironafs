@@ -60,8 +60,8 @@ fn read_assembly(dir: &Path, stem: &str) -> Result<Vec<String>, Error> {
         }
     }
     if files.is_empty() {
-        return Err(refusal(
-            "no assembly shards for the captured harness invocation",
+        return Err(Error::UnexpectedOutput(
+            "rustc: no assembly shards for the captured harness invocation",
         ));
     }
     files.sort();

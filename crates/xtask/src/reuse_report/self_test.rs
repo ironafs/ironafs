@@ -434,15 +434,15 @@ trait Only { fn edit(); }
     write_file(&manifest, "[workspace]\nmembers=[]\n")?;
     write_file(&root.join(LIB), "")?;
     let empty = commit(root, Some(&head))?;
-    for (from, to, reason) in [
-        (&head, &base, "ancestor"),
-        (&head, &refused, "unterminated block comment"),
-        (&head, &empty, "empty workspace"),
+    for (from, to, status, reason) in [
+        (&head, &base, 1, "ancestor"),
+        (&head, &refused, 1, "unterminated block comment"),
+        (&head, &empty, 2, "empty workspace"),
     ] {
         match report(root, &scratch, from, Some(to)) {
-            Err(error) if error.exit_code() != 0 && error.to_string().contains(reason) => {}
-            Err(error) => failures.push(format!("expected {reason}, got {error}")),
-            Ok(_) => failures.push(format!("expected nonzero exit for {reason}")),
+            Err(error) if error.exit_code() == status && error.to_string().contains(reason) => {}
+            Err(error) => failures.push(format!("expected {status}, {reason}, got {error}")),
+            Ok(_) => failures.push(format!("expected exit {status} for {reason}")),
         }
     }
     Ok(())

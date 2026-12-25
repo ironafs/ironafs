@@ -470,12 +470,14 @@ fn cargo_evidence(
     let binary = session.stage == Stage::Binary;
     if binary {
         require_binary_stop(output.status.code(), &output.stderr, &session.marker)?;
-    } else if !output.status.success() {
+    } else if refused_source(&String::from_utf8_lossy(&output.stderr)) {
         return Err(refusal(format!(
             "the {} release build failed with {}",
             session.stage.name(),
             output.status
         )));
+    } else {
+        Error::check_status("the wipe release build", output.status)?;
     }
 
     cargo_messages(&output.stdout, binary, &session.target, dirs)
@@ -522,11 +524,19 @@ fn cargo_messages(
         }
     }
     if !finished {
-        return Err(refusal(
-            "Cargo did not report the expected build completion",
+        return Err(Error::UnexpectedOutput(
+            "Cargo build messages: no build completion",
         ));
     }
     Ok(artifacts)
+}
+
+/// Whether Cargo's `stderr` says that a crate did not compile. A build that
+/// failed without that never judged the source.
+fn refused_source(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .any(|line| line.trim().starts_with("error: could not compile "))
 }
 
 fn require_binary_stop(code: Option<i32>, stderr: &[u8], marker: &str) -> Result<(), Error> {
@@ -548,6 +558,9 @@ fn require_binary_stop(code: Option<i32>, stderr: &[u8], marker: &str) -> Result
                 && line.ends_with(&format!("(exit status: {STOP_STATUS})"))
         })
     {
+        if !refused_source(stderr) {
+            return Err(Error::UnexpectedOutput("Cargo binary stop"));
+        }
         return Err(refusal(
             "Cargo did not end solely at the expected afs binary marker",
         ));

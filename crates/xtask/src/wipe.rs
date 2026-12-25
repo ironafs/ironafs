@@ -430,6 +430,7 @@ fn check_targets(
     let harness = dir.join("harness");
     write_harness(&harness, crate_dir, profile, source)?;
     let mut violations = Vec::new();
+    let mut unread = Vec::new();
     let mut passed = 0_usize;
     let mut report =
         |line: String| writeln!(output, "{line}").map_err(Error::io("report check-wipe"));
@@ -464,7 +465,10 @@ fn check_targets(
                 );
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                unread.push(format!("{target}: {error}"));
+                continue;
+            }
         };
         match judge(assembly.shards.iter().map(String::as_str), arch) {
             Ok(()) => {
@@ -486,18 +490,8 @@ fn check_targets(
             ),
         }
     }
-    if passed == 0 && violations.is_empty() {
-        return Err(Error::unverified(
-            CHECK,
-            &["no Linux target's standard library is installed: nothing ran"],
-        ));
+    if passed == 0 && violations.is_empty() && unread.is_empty() {
+        unread.push("no Linux target's standard library is installed: nothing ran".to_owned());
     }
-    if violations.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::Rules {
-            check: CHECK,
-            violations,
-        })
-    }
+    Error::verdict(CHECK, &violations, &unread)
 }

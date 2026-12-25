@@ -42,6 +42,19 @@ fn binary_marker_must_be_the_sole_cargo_failure() {
 }
 
 #[test]
+fn a_build_that_failed_without_compiling_is_no_refusal() {
+    let stderr = b"error: failed to load source for dependency `fixture-dep`\n";
+    assert!(matches!(
+        require_binary_stop(Some(101), stderr, MARKER),
+        Err(Error::UnexpectedOutput(_))
+    ));
+    assert!(matches!(
+        cargo_messages(b"", false, TARGET, &[]),
+        Err(Error::UnexpectedOutput(_))
+    ));
+}
+
+#[test]
 fn binary_stop_does_not_hide_a_json_dependency_error() {
     let stdout = br#"{"reason":"compiler-message","message":{"level":"error"}}
 {"reason":"build-finished","success":false}

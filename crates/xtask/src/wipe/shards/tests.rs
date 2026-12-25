@@ -71,13 +71,8 @@ fn assembly_uses_only_the_recorded_prefix_in_the_recorded_output_directory() {
     )
     .unwrap();
 
-    let Error::Rules { violations, .. } = read_assembly(&dir, stem).unwrap_err() else {
-        panic!("expected missing assembly shards")
-    };
-    assert_eq!(
-        violations,
-        ["no assembly shards for the captured harness invocation"]
-    );
+    let missing = read_assembly(&dir, stem).unwrap_err();
+    assert!(matches!(missing, Error::UnexpectedOutput(_)), "{missing:?}");
 
     fixture::write_file(&dir.join(format!("{stem}.a.rcgu.s")), "shard a").unwrap();
     fixture::write_file(&dir.join(format!("{stem}.b.rcgu.s")), "shard b").unwrap();

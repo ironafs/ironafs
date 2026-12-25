@@ -115,7 +115,7 @@ fn snapshot(
         }
     }
     let files = repository::read_blobs(root, dir, &blobs, |path| {
-        refusal(format!("{path}: cannot read committed blob"))
+        Error::unverified(CHECK, &[format!("{path}: cannot read committed blob")])
     })?;
     Ok(Snapshot { paths, files })
 }
@@ -145,7 +145,7 @@ impl Snapshot {
         }
         let root = workspace.join("Cargo.toml");
         if !self.files.contains_key("Cargo.toml") {
-            return Err(refusal("missing workspace manifest"));
+            return Err(Error::unverified(CHECK, &["missing workspace manifest"]));
         }
         let mut seen = BTreeSet::new();
         let manifests = self
@@ -159,7 +159,7 @@ impl Snapshot {
             }
             let members = metadata::source_roots(&manifest)?;
             if members.is_empty() {
-                return Err(refusal("empty workspace"));
+                return Err(Error::unverified(CHECK, &["empty workspace"]));
             }
             for member in members {
                 for path in std::iter::once(&member.manifest)
@@ -180,7 +180,10 @@ impl Snapshot {
         }
         self.files.retain(|path, _| rust(path));
         if self.files.is_empty() {
-            return Err(refusal("empty workspace source inventory"));
+            return Err(Error::unverified(
+                CHECK,
+                &["empty workspace source inventory"],
+            ));
         }
         Ok(self.files)
     }
