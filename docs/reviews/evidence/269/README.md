@@ -176,7 +176,8 @@ smoke`. `cell pin` and `cell smoke` share one machine check.
 [Entries](cell-machine-facts-2.txt). The complete record is kept privately;
 its SHA-256 is
 `77ccdd1c21dc3bd5ee4fe11ee2af4e1b3124eb82ea6a35d6a7d5c05b37827ff5`. Left out
-are the set-up, the checks of the two machines and the runs of `cell smoke`.
+are the set-up and the checks of the two machines. The runs of `cell smoke`
+are in [their own section](#runs-of-cell-smoke).
 
 - **Q1:** the boot id changed over one restart, and the boot time was 153
   seconds later. The script stops this answer if a file it had put under
@@ -199,7 +200,7 @@ are the set-up, the checks of the two machines and the runs of `cell smoke`.
   removed container and network gave the same answer.
 - **`cell pin`** ran once, on the marked machine: exit 0. Its output has the
   same SHA-256 as the committed pin file. The lists of containers, networks
-  and images were the same before and after.
+  and images were the same before and after. It took less than two minutes.
 
 The script judged the two Podman paths. The `exit 0` after Q7 is its own
 exit status, as the login that ran it reported. In these entries the program
@@ -214,6 +215,49 @@ and hosted runners.
 Public SHA-256 digest:
 
     d2de746ae6342656cc75780bff396cee104528118cb86ce3e1f6b04f0c7d4bf4  cell-machine-facts-2.txt
+
+## Runs of `cell smoke`
+
+Made right after the [second measurement](#second-measurement), on its first
+machine and with the same program, commit `c56ab950`. The complete record is
+the same one. [Entries](cell-smoke.txt): the clean run's own record is there
+whole; of the other runs, what they add. The machine was restarted, and marked
+again, before the run of two at once and before the killed run. Only the clean
+run was started through Cargo; the others started the built program itself.
+
+| Run | Result |
+|---|---|
+| On the machine without a mark | Refused, exit 1. No call to the engine. The lists of containers, networks and images did not change |
+| Clean run | Exit 0: `passed: every answer was right and everything made is gone`. The last lookup of a removed object ended 54.3 seconds after the record's first line, which follows the machine check. Only the pinned base image was left |
+| Two at once | While the first run was held at its first `exec` after it had made its network, the second was refused, exit 1, with no call to the engine. The first then passed, and left the same lists as before |
+| Killed (SIGKILL) while it was held after the fileserver's registration | Exit 137. Five containers, one network and one image that it had made were left: four containers running, the builder stopped. The names of the containers and the network all held the same run id; the image had no name. The first try of the lock, made after these lists, found it free. After a further pause of three seconds the lists were the same |
+
+In the clean run both databases were ready 4.6 seconds after their first
+server was started, and `vos listaddrs` showed the fileserver at the first
+try.
+
+**What was not as in ordinary use.** A wrapper stood in for the `docker`
+command, for the `cell pin` run above too. For each call it wrote down the
+calling process's id and the `docker` subcommand, and it passed calls on with
+their arguments unchanged. In these runs it also stepped in:
+
+- during the two refused runs it would have refused, and written down, any
+  call; there was none;
+- just before it passed on the commit, it took the machine's default route
+  away and checked that none was left, so the servers ran on a machine with
+  no default route;
+- it would have refused to make a network before that check had passed, or
+  one without `--internal`;
+- it held the first of the two runs at the point above, and the killed run at
+  the call that makes the volume. That call was never passed on.
+
+**Not measured:** the other refusals and failures of the specification's §10
+on a real machine; a run on a machine that keeps its default route; Docker's
+own packages; arm64, Ubuntu 26.04 and hosted runners.
+
+Public SHA-256 digest:
+
+    0e7c4a00271d718f41168995f53eb7c5442f214f1bd1a48f5ecb22441272c031  cell-smoke.txt
 
 ## Install isolation, measured earlier for #269
 

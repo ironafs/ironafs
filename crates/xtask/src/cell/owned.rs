@@ -41,7 +41,7 @@ impl RunId {
         let source = Path::new("/dev/urandom");
         std::fs::File::open(source)
             .and_then(Self::draw)
-            .map_err(Failure::io("draw the run's id", source))
+            .map_err(Failure::io("draw random bits", source))
     }
 
     /// Reads an id's 128 bits from `source`.
@@ -61,12 +61,12 @@ impl fmt::Display for RunId {
 
 /// One object the run began to create.
 #[derive(Debug)]
-struct Object {
+pub(crate) struct Object {
     kind: Kind,
     /// Its name; an image has none.
     name: Option<String>,
     /// The engine's id for it, once the engine returned one; none for an
-    /// image not shown to be the run's.
+    /// image that the engine then showed under another id or label.
     id: Option<String>,
 }
 
@@ -142,6 +142,8 @@ impl Owned {
     ///
     /// As [`Owned::container`], and [`Failure::NotOwned`] if the image has
     /// another id or label: its id is then forgotten, so it is not removed.
+    /// After a look at the image that fails, or whose answer cannot be read,
+    /// the id stays, so the image is removed by it.
     pub(crate) fn commit(
         &mut self,
         run: &mut impl Run,
@@ -155,14 +157,13 @@ impl Owned {
             ["image", "inspect", "-f", "{{json .}}", &id],
         );
         let shown = run_step(run, &inspect)?;
-        let found = self.labelled(Kind::Image, &inspect, &shown);
-        if matches!(&found, Ok(Some(found)) if *found == id) {
+        if self.labelled(&inspect, &shown)?.as_ref() == Some(&id) {
             return Ok(id);
         }
         if let Some(image) = self.objects.last_mut() {
             image.id = None;
         }
-        found.and(Err(Failure::NotOwned(id)))
+        Err(Failure::NotOwned(id))
     }
 
     /// Removes everything the run began to create ([`remove_each`]).
@@ -187,16 +188,12 @@ impl Owned {
         }
     }
 
-    /// Removes `object` by the engine's id for it, and requires the engine
-    /// to know that id no more (steps 49, 118 and 260).
+    /// Removes `object` by the engine's id for it (steps 49, 118 and 260),
+    /// and requires the engine to know that id no more (test cell
+    /// specification, section 13, Q7).
     fn remove_one(&self, run: &mut impl Run, object: &Object) -> Result<(), Failure> {
-        let id = match (&object.id, &object.name) {
-            (Some(id), _) => id.clone(),
-            (None, None) => return Err(Failure::ImageLost),
-            (None, Some(name)) => match self.find(run, object.kind, name)? {
-                Some(id) => id,
-                None => return Ok(()),
-            },
+        let Some(id) = self.id_of(run, object)? else {
+            return Ok(());
         };
         run_step(run, &object.kind.removal(&id, true))?;
         let gone = Step::new("look for removed id", ["inspect", "-f", "{{.Id}}", &id]);
@@ -206,47 +203,99 @@ impl Owned {
         }
     }
 
+    /// The engine's id for `object`: the one its creation returned, or the
+    /// one found by its name ([`Owned::find`]), if the engine has it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Owned::find`], and [`Failure::ImageLost`] for an image without
+    /// an id, which has no name to find it by.
+    pub(crate) fn id_of(
+        &self,
+        run: &mut impl Run,
+        object: &Object,
+    ) -> Result<Option<String>, Failure> {
+        match (&object.id, &object.name) {
+            (Some(id), _) => Ok(Some(id.clone())),
+            (None, None) => Err(Failure::ImageLost),
+            (None, Some(name)) => self.find(run, object.kind, name),
+        }
+    }
+
     /// The id of the object called `name`, whose creation returned none,
-    /// if the engine has one and it carries this run's label.
+    /// if the engine has one and it carries this run's label. The engine is
+    /// asked for these two alone, since the object may be another's and what
+    /// it answers is printed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failed look, [`Failure::UnexpectedOutput`] for an answer
+    /// without a well-formed id, and [`Failure::NotOwned`] for an object
+    /// with another label.
     fn find(&self, run: &mut impl Run, kind: Kind, name: &str) -> Result<Option<String>, Failure> {
-        let step = Step::new("look for name", ["inspect", "-f", "{{json .}}", name]);
+        let labels = match kind {
+            Kind::Network => ".Labels",
+            Kind::Container | Kind::Image | Kind::Pulled => ".Config.Labels",
+        };
+        let format = format!("{{{{.Id}}}} {{{{index {labels} \"{LABEL}\"}}}}");
+        let step = Step::new("look for name", ["inspect", "-f", &format, name]);
         let Some(ran) = look(run, &step, kind, name)? else {
             return Ok(None);
         };
         let shown = String::from_utf8_lossy(&ran.stdout);
-        self.labelled(kind, &step, &shown)?
-            .map(Some)
-            .ok_or_else(|| Failure::NotOwned(name.to_owned()))
+        let (id, label) = shown
+            .strip_suffix('\n')
+            .and_then(|line| line.split_once(' '))
+            .unzip();
+        self.id_if_ours(&step, kind, id, label)?.map_or_else(
+            || Err(Failure::NotOwned(name.to_owned())),
+            |id| Ok(Some(id)),
+        )
     }
 
-    /// The id in `shown`, the engine's JSON for an object of `kind`,
-    /// printed by `step`, if its label holds this run's id.
+    /// `id`, shown by `step` for an object of `kind`, if the label shown
+    /// with it holds this run's id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::UnexpectedOutput`] for an id that is absent or not
+    /// well-formed, whatever the label.
+    fn id_if_ours(
+        &self,
+        step: &Step,
+        kind: Kind,
+        id: Option<&str>,
+        label: Option<&str>,
+    ) -> Result<Option<String>, Failure> {
+        let id = id
+            .and_then(|id| engine_id(kind, id))
+            .ok_or(Failure::UnexpectedOutput {
+                step: step.name,
+                line: 1,
+            })?;
+        Ok((label == Some(&self.run_id.to_string())).then(|| id.to_owned()))
+    }
+
+    /// The id in `shown`, the engine's JSON for an image, printed by
+    /// `step`, if its label holds this run's id.
     ///
     /// # Errors
     ///
     /// Returns [`Failure::UnexpectedOutput`] for text that is not JSON or
     /// shows no well-formed id.
-    fn labelled(&self, kind: Kind, step: &Step, shown: &str) -> Result<Option<String>, Failure> {
-        let unexpected = || Failure::UnexpectedOutput {
-            step: step.name,
-            line: 1,
-        };
-        let object = json::parse(shown).map_err(|_| unexpected())?;
+    fn labelled(&self, step: &Step, shown: &str) -> Result<Option<String>, Failure> {
+        let object = json::parse(shown).ok();
         let id = object
-            .get("Id")
-            .and_then(Value::as_str)
-            .and_then(|id| engine_id(kind, id))
-            .ok_or_else(unexpected)?;
-        let labels = match kind {
-            Kind::Network => object.get("Labels"),
-            Kind::Container | Kind::Image | Kind::Pulled => {
-                object.get("Config").and_then(|config| config.get("Labels"))
-            }
-        };
-        let label = labels
+            .as_ref()
+            .and_then(|object| object.get("Id"))
+            .and_then(Value::as_str);
+        let label = object
+            .as_ref()
+            .and_then(|object| object.get("Config"))
+            .and_then(|config| config.get("Labels"))
             .and_then(|labels| labels.get(LABEL))
             .and_then(Value::as_str);
-        Ok((label == Some(&self.run_id.to_string())).then(|| id.to_owned()))
+        self.id_if_ours(step, Kind::Image, id, label)
     }
 
     /// Runs `step`, which creates an object and prints its id alone. The
@@ -277,7 +326,21 @@ impl Owned {
         Ok(id.to_owned())
     }
 
-    fn name(&self, role: &str) -> String {
+    /// Every container the run began to create, in order, each after its
+    /// role ([`Owned::id_of`] gives its id).
+    pub(crate) fn containers(&self) -> impl Iterator<Item = (&str, &Object)> {
+        let prefix = self.name("");
+        self.objects
+            .iter()
+            .filter(|object| object.kind == Kind::Container)
+            .filter_map(move |object| {
+                let role = object.name.as_deref()?.strip_prefix(&prefix)?;
+                Some((role, object))
+            })
+    }
+
+    /// The name of the run's object for `role`.
+    pub(crate) fn name(&self, role: &str) -> String {
         format!("ironafs-cell-{}-{role}", self.run_id)
     }
 
@@ -301,8 +364,8 @@ fn engine_id(kind: Kind, text: &str) -> Option<&str> {
 /// saying that the engine has no such object as `asked` (step 258 for a
 /// name; test cell specification, section 13, Q7, for an id) or, of an
 /// image, no such image, in Docker's words or in Podman's. Neither wording
-/// for "no such image" is measured. Any others, or the same about another
-/// object, are a failure.
+/// for "no such image" is measured for this command. Any others, or the same
+/// about another object, are a failure.
 ///
 /// # Errors
 ///
