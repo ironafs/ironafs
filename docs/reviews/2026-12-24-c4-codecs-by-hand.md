@@ -38,12 +38,8 @@ a missing cap, and counting missing tests. The answer: the choice can be
 undone codec by codec, since vectors and tests stay; and the second
 trigger reopens it when that generator exists and the protocol grows.
 
-**What is lost** is stated in the XDR profile, 10.6, and the test
-strategy, 5.3, point 2: the author types the constants, no census counts
-the tests, and CI has nothing to regenerate. That lasts as long as these
-codecs are handwritten. Two things narrow the gap and do not close it: one
-shared test function for every decoded message, and expected limits that
-never come from the codec.
+**What is lost** is in the XDR profile, 10.6, and the test strategy, 5.3,
+point 2.
 
 **Duties by direction** and the allocation bans are in the XDR profile,
 section 2; what only review checks is in its 10.6.
