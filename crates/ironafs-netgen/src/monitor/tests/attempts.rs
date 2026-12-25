@@ -525,6 +525,9 @@ fn a_request_socket_that_cannot_be_made_is_a_failed_snapshot_and_a_notify_socket
     let (mut monitor, _reader, _) = started();
     monitor.not_installed(Side::Request).unwrap();
     assert_eq!(monitor.failures, 1);
+    // Still to be made, and nothing is sent on the old one.
+    assert!(monitor.must_renew(Side::Request));
+    assert_eq!(monitor.commit(Side::Request, &now()), Ok(None));
     assert_eq!(monitor.not_installed(Side::Notify), Err(Stopped));
     assert!(monitor.is_stopped());
 }

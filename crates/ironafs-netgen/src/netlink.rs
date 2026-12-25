@@ -155,8 +155,9 @@ pub(crate) struct LinkState {
     pub(crate) group: Option<u32>,
     /// `IFLA_MASTER`: the device, a VRF among them, it is enslaved to.
     pub(crate) master: Option<u32>,
-    /// `IFLA_IFNAME`, zero-padded: a scoped cell names its interface.
-    pub(crate) name: [u8; 16],
+    /// `IFLA_IFNAME`, zero-padded, and its length: a scoped cell names its
+    /// interface.
+    pub(crate) name: Option<([u8; 16], usize)>,
 }
 
 /// What one message says.
@@ -331,7 +332,7 @@ fn link(body: &[u8]) -> Result<Link, Malformed> {
         operstate: None,
         group: None,
         master: None,
-        name: [0; 16],
+        name: None,
     };
     let rest = body.get(LINK_BODY..).unwrap_or_default();
     for attribute in (Attributes { rest }) {
@@ -344,15 +345,14 @@ fn link(body: &[u8]) -> Result<Link, Malformed> {
             IFLA_GROUP => state.group = Some(u32_value(value)?),
             IFLA_MASTER => state.master = Some(u32_value(value)?),
             IFLA_IFNAME => {
-                if value.is_empty() || value.len() > state.name.len() {
+                if value.is_empty() {
                     return Err(Malformed::BadValue);
                 }
-                state.name = [0; 16];
-                state
-                    .name
-                    .get_mut(..value.len())
+                let mut name = [0; 16];
+                name.get_mut(..value.len())
                     .ok_or(Malformed::BadValue)?
                     .copy_from_slice(value);
+                state.name = Some((name, value.len()));
             }
             _ => {}
         }

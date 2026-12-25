@@ -10,7 +10,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::{Cause, Change, Consumer, Consumers, Loss, Move};
-use crate::Reader;
+use crate::{NetworkGeneration, Reader};
 
 /// What one probe saw.
 #[derive(Debug, Default)]
@@ -33,6 +33,9 @@ pub(crate) struct Seen {
     pub(crate) last_change: AtomicU64,
     /// Moves during whose call the reader showed some generation.
     pub(crate) readable: AtomicU64,
+    /// The generation the reader showed during the last move's call, 0 if
+    /// none.
+    pub(crate) last_read: AtomicU64,
 }
 
 impl Seen {
@@ -59,6 +62,9 @@ impl Seen {
     }
     pub(crate) fn readable(&self) -> u64 {
         self.readable.load(Ordering::SeqCst)
+    }
+    pub(crate) fn last_read(&self) -> u64 {
+        self.last_read.load(Ordering::SeqCst)
     }
     pub(crate) fn late(&self) -> u64 {
         self.late.load(Ordering::SeqCst)
@@ -87,9 +93,12 @@ impl Consumer for Probe {
                 if self.1.current() == Ok(generation) {
                     self.0.late.fetch_add(1, Ordering::SeqCst);
                 }
-                if self.1.current().is_ok() {
+                let read = self.1.current().ok();
+                if read.is_some() {
                     self.0.readable.fetch_add(1, Ordering::SeqCst);
                 }
+                let read = read.map_or(0, NetworkGeneration::get);
+                self.0.last_read.store(read, Ordering::SeqCst);
                 self.0.moves.fetch_add(1, Ordering::SeqCst);
                 self.0.last.store(generation.get(), Ordering::SeqCst);
                 match cause {

@@ -71,6 +71,14 @@ impl Reader {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stopped;
 
+impl fmt::Display for Stopped {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the network generation's source has stopped")
+    }
+}
+
+impl core::error::Error for Stopped {}
+
 /// A request that the source stop, for the driver alone: it makes one when
 /// a hook, running under its lock, drops its handle. The publisher honours it once the
 /// move being told has reached every consumer, before publishing it.
@@ -199,6 +207,11 @@ impl Publisher {
     pub(crate) fn release(&mut self, cause: Cause) -> Result<NetworkGeneration, Stopped> {
         self.withheld = false;
         self.advance(cause)
+    }
+
+    /// Whether the source has stopped, a hook's unwinding included.
+    pub(crate) const fn is_stopped(&self) -> bool {
+        self.stopped
     }
 
     /// Stops the source without telling any consumer: for a thread

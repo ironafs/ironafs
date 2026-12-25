@@ -54,12 +54,14 @@ fn advance_tells_every_consumer_the_new_generation() {
 fn every_hook_reads_the_old_generation_during_its_call() {
     let (consumers, seen) = probes();
     let (mut publisher, _reader) = Publisher::new(consumers);
-    for _ in 0..3 {
+    // Nothing is readable during the first move, then exactly the
+    // generation before the one told.
+    for old in [0, 1, 2] {
         publisher.advance(Cause::Changed(Change::Route)).unwrap();
-    }
-    for each in &seen {
-        assert_eq!(each.moves(), 3);
-        assert_eq!(each.late(), 0);
+        for each in &seen {
+            assert_eq!(each.moves(), old + 1);
+            assert_eq!(each.last_read(), old);
+        }
     }
 }
 
@@ -121,6 +123,15 @@ fn unavailable_says_so_in_lowercase() {
     assert_eq!(
         Unavailable.to_string(),
         "the network generation is unavailable"
+    );
+}
+
+#[test]
+fn stopped_says_so_in_lowercase_and_is_an_error() {
+    let error: &dyn core::error::Error = &Stopped;
+    assert_eq!(
+        error.to_string(),
+        "the network generation's source has stopped"
     );
 }
 

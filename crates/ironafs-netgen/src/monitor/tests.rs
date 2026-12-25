@@ -21,6 +21,7 @@ use crate::netlink::build::{self, AF_INET, AF_INET6};
 use crate::{Loss, Reader, Unavailable};
 
 mod attempts;
+mod rules;
 
 /// A good sample at `millis` on every clock, with `doubt` on the awake
 /// clock.
@@ -83,7 +84,7 @@ impl Drive for Monitor {
         let _ = self.commit(Side::Request, &now());
         let attempt = self.request.attempt?;
         match attempt.kind {
-            Kind::Dump(dump) if !self.stopped => Some(Request {
+            Kind::Dump(dump) if !self.is_stopped() => Some(Request {
                 id: attempt.id,
                 dump,
                 sequence: attempt.sequence,
@@ -430,9 +431,14 @@ fn control_and_unknown_messages_on_the_notify_socket_move_nothing() {
 #[track_caller]
 fn loss_invalidates_then_resnapshots(loss: Loss, cause: impl FnOnce(&mut Monitor)) {
     let (mut monitor, reader, seen) = started();
+    let readable = seen[0].readable();
     cause(&mut monitor);
-    // Invalidated at once, and nothing readable until a verified snapshot.
+    // Invalidated at once, and nothing readable until a verified snapshot:
+    // not even by the hooks told of the loss.
     assert_eq!(reader.current(), Err(Unavailable));
+    for each in &seen {
+        assert_eq!(each.readable(), readable);
+    }
     for each in &seen {
         assert_eq!(each.moves(), 2);
         assert_eq!(each.losses(), 1);
@@ -667,9 +673,12 @@ fn a_table_over_its_cap_treats_every_message_of_its_kind_as_a_change() {
     monitor.replied(&done(addresses.sequence, MULTI)).unwrap();
     let barrier = monitor.barrier().unwrap();
     monitor.notified(&ack(barrier)).unwrap();
+    // Nothing is kept past the cap.
+    assert!(monitor.links.entries.is_empty());
     let before = current(&reader);
     monitor.notified(&up_link(0, 10)).unwrap();
     assert_eq!(current(&reader), before + 1);
+    assert!(monitor.links.entries.is_empty());
 }
 
 #[test]

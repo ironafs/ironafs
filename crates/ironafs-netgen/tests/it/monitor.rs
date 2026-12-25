@@ -48,17 +48,18 @@ impl Consumer for Hook {
     }
 }
 
-/// A started monitor whose seven hooks count into one `Counts` and do
-/// `act` on a change.
-fn started(act: &Arc<dyn Fn() + Send + Sync>) -> (Source, Arc<Counts>) {
-    let counts = Arc::new(Counts::default());
-    let hook = |_: usize| -> Box<dyn Consumer> {
-        Box::new(Hook {
-            counts: Arc::clone(&counts),
-            act: Arc::clone(act),
-        })
-    };
-    let consumers = Consumers {
+/// A hook that does what it was given.
+struct Told<F>(F);
+
+impl<F: FnMut(Move) + Send> Consumer for Told<F> {
+    fn moved(&mut self, change: Move) {
+        (self.0)(change);
+    }
+}
+
+/// Seven hooks, each made by `hook` from its place in the order.
+fn consumers(hook: impl Fn(usize) -> Box<dyn Consumer>) -> Consumers {
+    Consumers {
         negative_cache: hook(0),
         grants: hook(1),
         server_trust: hook(2),
@@ -66,10 +67,45 @@ fn started(act: &Arc<dyn Fn() + Send + Sync>) -> (Source, Arc<Counts>) {
         dns_rankings: hook(4),
         dns_late_replies: hook(5),
         dns_flat_list: hook(6),
-    };
-    let source = Source::started(|_| consumers).unwrap();
+    }
+}
+
+/// A started monitor whose seven hooks count into one `Counts` and do
+/// `act` on a change.
+fn started(act: &Arc<dyn Fn() + Send + Sync>) -> (Source, Arc<Counts>) {
+    let counts = Arc::new(Counts::default());
+    let source = Source::started(|_| {
+        consumers(|_| {
+            Box::new(Hook {
+                counts: Arc::clone(&counts),
+                act: Arc::clone(act),
+            })
+        })
+    })
+    .unwrap();
     assert_eq!(source.reader.current().unwrap().get(), 1);
     (source, counts)
+}
+
+/// Nothing is readable, every later call fails, and neither one of them nor
+/// the drop calls a hook: `counts` stay at `moves` moves and no stop.
+#[track_caller]
+fn assert_halted(mut source: Source, counts: &Counts, moves: u64) {
+    assert!(source.reader.current().is_err());
+    assert!(source.monitor.is_stopped());
+    assert!(!source.monitor.stop_asked());
+    assert_eq!(source.receive(Side::Notify, &route()), Err(Stopped));
+    assert_eq!(source.monitor.settle(), Err(Stopped));
+    assert_eq!(source.monitor.resumed(), Err(Stopped));
+    for side in [Side::Notify, Side::Request] {
+        assert!(!source.monitor.must_renew(side));
+        assert!(!source.monitor.is_wanted(side));
+        assert!(source.monitor.due(side).is_none());
+        assert_eq!(source.monitor.installed(side), Err(Stopped));
+    }
+    drop(source);
+    assert_eq!(counts.moves.load(Ordering::SeqCst), moves);
+    assert_eq!(counts.stops.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -78,12 +114,36 @@ fn a_hook_unwinding_from_a_move_halts_the_source_and_the_drop_tells_no_one() {
     let (mut source, counts) = started(&act);
     let unwound = catch_unwind(AssertUnwindSafe(|| source.receive(Side::Notify, &route())));
     assert!(unwound.is_err());
-    // Nothing stays readable, and neither a later call nor the drop calls
-    // a hook again.
-    assert!(source.reader.current().is_err());
-    drop(source);
-    assert_eq!(counts.moves.load(Ordering::SeqCst), 7 + 1);
-    assert_eq!(counts.stops.load(Ordering::SeqCst), 0);
+    assert_halted(source, &counts, 7 + 1);
+}
+
+#[test]
+fn a_hook_unwinding_from_a_loss_or_a_snapshot_s_move_halts_the_source_too() {
+    // The loss's move is the second told, the snapshot's after it the third.
+    for (unwinds_at, at_loss) in [(7 + 1, true), (2 * 7 + 1, false)] {
+        let counts = Arc::new(Counts::default());
+        let mut source = Source::started(|_| {
+            consumers(|_| {
+                let counts = Arc::clone(&counts);
+                Box::new(Told(move |change| {
+                    if let Move::To(..) = change {
+                        let told = counts.moves.fetch_add(1, Ordering::SeqCst) + 1;
+                        assert_ne!(told, unwinds_at, "a planted panic in a hook");
+                    } else {
+                        counts.stops.fetch_add(1, Ordering::SeqCst);
+                    }
+                }))
+            })
+        })
+        .unwrap();
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            source.monitor.resumed()?;
+            assert!(!at_loss, "the loss's hook returned");
+            source.snapshot()
+        }));
+        assert!(unwound.is_err());
+        assert_halted(source, &counts, unwinds_at);
+    }
 }
 
 #[test]
@@ -133,4 +193,60 @@ fn a_stop_only_asked_for_is_not_a_stop_until_the_lock_hold_s_end_applies_it() {
     assert!(monitor.is_stopped());
     assert!(source.reader.current().is_err());
     assert_eq!(counts.stops.load(Ordering::SeqCst), 7);
+}
+
+#[test]
+fn a_stop_asked_by_a_hook_told_of_a_snapshot_publishes_nothing_of_it() {
+    let request: Arc<Mutex<Option<StopRequest>>> = Arc::default();
+    let counts = Arc::new(Counts::default());
+    let make = || {
+        consumers(|_| {
+            let (request, counts) = (Arc::clone(&request), Arc::clone(&counts));
+            Box::new(Told(move |change| match change {
+                Move::To(_, Cause::Snapshot) => {
+                    counts.moves.fetch_add(1, Ordering::SeqCst);
+                    if let Some(request) = request
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_ref()
+                    {
+                        request.ask();
+                    }
+                }
+                Move::To(..) => {}
+                Move::Stopped => {
+                    counts.stops.fetch_add(1, Ordering::SeqCst);
+                }
+            }))
+        })
+    };
+    let mut source = Source::started(|_| make()).unwrap();
+    *request.lock().unwrap() = Some(source.monitor.stop_request());
+    source.monitor.resumed().unwrap();
+    assert_eq!(source.snapshot(), Err(Stopped));
+    assert_eq!(counts.moves.load(Ordering::SeqCst), 7 + 7);
+    assert_eq!(counts.stops.load(Ordering::SeqCst), 7);
+    assert!(source.reader.current().is_err());
+    assert!(source.monitor.is_stopped());
+}
+
+#[test]
+fn the_hooks_are_called_in_the_order_of_their_fields() {
+    let places: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let mut source = Source::started(|_| {
+        consumers(|place| {
+            let places = Arc::clone(&places);
+            Box::new(Told(move |_| {
+                places
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(place);
+            }))
+        })
+    })
+    .unwrap();
+    source.receive(Side::Notify, &route()).unwrap();
+    source.monitor.stop();
+    let in_order: Vec<usize> = (0..3).flat_map(|_| 0..7).collect();
+    assert_eq!(*places.lock().unwrap(), in_order);
 }

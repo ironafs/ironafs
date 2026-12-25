@@ -118,9 +118,15 @@ impl Source {
             notify,
             request,
         };
-        while source.answered(Side::Request)? {}
-        source.answered(Side::Notify)?;
+        source.snapshot()?;
         Ok(source)
+    }
+
+    /// Answers the outstanding snapshot's dumps and its barrier.
+    pub(super) fn snapshot(&mut self) -> Result<(), Stopped> {
+        while self.answered(Side::Request)? {}
+        self.answered(Side::Notify)?;
+        Ok(())
     }
 
     /// Sends what `side` wants and answers it: whether it wanted anything.

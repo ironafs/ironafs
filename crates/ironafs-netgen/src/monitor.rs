@@ -145,7 +145,6 @@ pub struct Monitor {
     failures: u32,
     /// Whether a snapshot has completed: until then nothing is published.
     started: bool,
-    stopped: bool,
 }
 
 impl Monitor {
@@ -168,7 +167,6 @@ impl Monitor {
             last_attempt: 0,
             failures: 0,
             started: false,
-            stopped: false,
         };
         monitor.begin_snapshot();
         (monitor, reader)
@@ -208,7 +206,10 @@ impl Monitor {
                 self.stop();
                 Err(Stopped)
             }
-            Side::Request => self.snapshot_failed(Loss::Failed),
+            Side::Request => {
+                self.request.renew = true;
+                self.snapshot_failed(Loss::Failed)
+            }
         }
     }
 
@@ -219,17 +220,17 @@ impl Monitor {
     /// complete, which may still be running.
     #[must_use]
     pub fn must_renew(&self, side: Side) -> bool {
-        self.socket(side).renew && !self.stopped
+        self.socket(side).renew && !self.is_stopped()
     }
 
     /// What `side`'s worker must act on.
     #[must_use]
     pub fn work(&self, side: Side) -> Work {
         Work {
-            stopped: self.stopped,
+            stopped: self.is_stopped(),
             renew: self.must_renew(side),
             wanted: self.wanted(side),
-            live: self.socket(side).attempt.map(|attempt| attempt.id),
+            live: self.attempt(side).map(|attempt| attempt.id),
         }
     }
 
@@ -243,13 +244,22 @@ impl Monitor {
     /// When `side`'s live attempt ends unanswered.
     #[must_use]
     pub fn due(&self, side: Side) -> Option<Due> {
-        self.socket(side).attempt.map(|attempt| attempt.due)
+        self.attempt(side).map(|attempt| attempt.due)
+    }
+
+    /// `side`'s live attempt; a stopped source has none.
+    fn attempt(&self, side: Side) -> Option<Attempt> {
+        self.socket(side).attempt.filter(|_| !self.is_stopped())
     }
 
     fn wanted(&self, side: Side) -> Option<Kind> {
         // A dump taken before the notify socket has joined its groups
         // could miss a change.
-        if self.notify.renew || self.socket(side).renew || self.socket(side).attempt.is_some() {
+        if self.is_stopped()
+            || self.notify.renew
+            || self.socket(side).renew
+            || self.socket(side).attempt.is_some()
+        {
             return None;
         }
         self.snapshot
@@ -375,18 +385,21 @@ impl Monitor {
     }
 
     /// A wait on `side`'s socket reported an error, a hangup or both: held
-    /// until the next receive on it resolves them ([`Monitor::received`]).
-    /// Until then no snapshot is published.
+    /// until the next receive on it resolves them ([`Monitor::received`]),
+    /// a later report adding to an earlier one. Until then no snapshot is
+    /// published.
     pub fn flagged(&mut self, side: Side, error: bool, hangup: bool) {
         if error || hangup {
-            self.socket_mut(side).pending = Some(Flags { hangup });
+            let pending = &mut self.socket_mut(side).pending;
+            let hangup = hangup || pending.is_some_and(|flags| flags.hangup);
+            *pending = Some(Flags { hangup });
         }
     }
 
     /// Whether an error or a hangup on `side`'s socket awaits a receive.
     #[must_use]
     pub fn is_flagged(&self, side: Side) -> bool {
-        self.socket(side).pending.is_some()
+        self.socket(side).pending.is_some() && !self.is_stopped()
     }
 
     /// A wait on `side`'s socket and wake failed: a failed receive on that
@@ -479,7 +492,6 @@ impl Monitor {
     /// twice. The generation becomes unavailable, and every later call
     /// fails.
     pub fn halt(&mut self) {
-        self.stopped = true;
         self.snapshot = None;
         self.publisher.halt();
     }
@@ -618,10 +630,12 @@ impl Monitor {
             }
             match event(&message) {
                 Err(_) => return self.end(current.id, Outcome::Failed(Loss::Malformed)),
-                Ok(Event::Link(link)) => {
+                // Each dump fills its own table: a record it did not ask
+                // for is skipped.
+                Ok(Event::Link(link)) if current.kind == Kind::Dump(Dump::Links) => {
                     snapshot.links.put(link.index, link.state);
                 }
-                Ok(Event::Address(address)) => {
+                Ok(Event::Address(address)) if current.kind == Kind::Dump(Dump::Addresses) => {
                     snapshot
                         .addresses
                         .put(address.key, (address.flags, address.scope));
@@ -702,10 +716,14 @@ impl Monitor {
     /// Fails once the source has stopped; stops it first if a hook asked
     /// for that.
     fn live(&mut self) -> Result<(), Stopped> {
-        if !self.stopped && self.publisher.stop_request().is_asked() {
+        if self.stop_asked() {
             self.stop();
         }
-        if self.stopped { Err(Stopped) } else { Ok(()) }
+        if self.is_stopped() {
+            Err(Stopped)
+        } else {
+            Ok(())
+        }
     }
 
     /// Moves the generation, once a snapshot has completed; before that
@@ -763,17 +781,18 @@ impl Monitor {
         Ok(())
     }
 
-    /// Whether the source has stopped. A stop only asked for
-    /// ([`Monitor::stop_asked`]) does not count until it is applied.
+    /// Whether the source has stopped, or a hook that unwound halted it. A
+    /// stop only asked for ([`Monitor::stop_asked`]) does not count until
+    /// it is applied.
     #[must_use]
     pub fn is_stopped(&self) -> bool {
-        self.stopped
+        self.publisher.is_stopped()
     }
 
     /// Whether a hook has asked for a stop that is not applied yet.
     #[must_use]
     pub fn stop_asked(&self) -> bool {
-        !self.stopped && self.publisher.stop_request().is_asked()
+        !self.is_stopped() && self.publisher.stop_request().is_asked()
     }
 
     /// The handle with which a hook asks the source to stop. A hook runs
@@ -790,7 +809,6 @@ impl Monitor {
     /// unavailable, and every later call fails. A driver whose thread ends
     /// calls it, so readers never keep a generation nobody moves.
     pub fn stop(&mut self) {
-        self.stopped = true;
         self.snapshot = None;
         self.publisher.stop();
     }

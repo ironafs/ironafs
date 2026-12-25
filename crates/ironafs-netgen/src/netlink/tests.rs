@@ -102,7 +102,7 @@ fn golden_link_keeps_only_its_usability_and_skips_unknown_attributes() {
                 operstate: Some(6),
                 group: None,
                 master: None,
-                name: *b"eth\0\0\0\0\0\0\0\0\0\0\0\0\0",
+                name: Some((*b"eth\0\0\0\0\0\0\0\0\0\0\0\0\0", 4)),
             },
         })])
     );
@@ -431,11 +431,13 @@ fn a_link_s_group_master_and_name_are_read_and_their_sizes_checked() {
     };
     assert_eq!(link.state.group, Some(7));
     assert_eq!(link.state.master, Some(2));
-    assert_eq!(link.state.name[..5], *b"vpn0\0");
+    let (name, length) = link.state.name.unwrap();
+    assert_eq!(name[..length], *b"vpn0\0");
     for (kind, value) in [
         (27, &[0_u8; 2][..]),
         (10, &[0; 8][..]),
         (3, &[b'x'; 17][..]),
+        (3, &[][..]),
     ] {
         let datagram = build::link(16, 3, 0, |body| build::attribute(body, kind, value));
         assert_eq!(events(&datagram), Err(Malformed::BadValue), "{kind}");
