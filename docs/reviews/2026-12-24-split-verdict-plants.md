@@ -14,37 +14,38 @@ Fix round 1 is `76c3318cef28bf73493eeb1b5a494b47f48c052c`
 Fix round 2 is `0b9437bc83eb5de46b728b080c681c085abec1a4`. The merge
 `e8812c2bc8e814239659ebb7f429feb18e5413f0`
 (tree `974677aa9cb70f17ff609b008cb369d1f809a09b`) joins `main` at
-`a01dd6f392b1269168c7cdaf2a52fde4c07a40d6`, without a conflict. Fix round 3
-changes only this record, the issue text and the pull request text.
+`a01dd6f392b1269168c7cdaf2a52fde4c07a40d6`, without a conflict. Fix rounds 3
+and 4 change only this record, the issue text and the pull request text.
 
-**State.** Four review rounds have run, and their findings are settled below.
-MISSING: the check of the verdict lines by a second family (see
-[Consistency pass](#consistency-pass)), and the full `cargo xtask check` at the
-final head.
+**State.** Five review rounds have run, and their findings are settled below.
+MISSING: the verification of fix round 4, and the full `cargo xtask check` at
+the final head.
 
 ## What the change does
 
 `reuse_report_plants_enforce_verdicts` ran 50 planted cases in sequence and
-reached the test runner's limit of 60 seconds in five recorded runs of the
-whole test suite on a busy Mac. The cases are now in eight groups, each with its own repository,
+reached the test runner's limit of 60 seconds in four recorded full checks on
+a busy Mac. The cases are now in eight groups, each with its own repository,
 scratch directory and test. The limit, the names of the cases and their
 expected results are unchanged. What a case finds in its repository before it
 starts is not: see [Starting state](#starting-state).
 
 | Seat | Agent, served model and effort | Result |
 |---|---|---|
-| Implementation and fix rounds 1 to 3 | `claude-code`, `claude-opus-5-6`, the lane's default effort | The commits above |
+| Implementation and fix rounds 1 to 4 | `claude-code`, `claude-opus-5-6`, the lane's default effort | The commits above |
 | Round 1, code review and consistency pass (writer) | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | FAIL 0/1/2 (blocker/major/minor) at `67bebac1`; uncalibrated on IronAFS |
 | Round 2, check of the verdict lines, and of the issue text | `codex`, `gpt-6.2-sol`, xhigh effort | at `e0bf3fb3`: verdict lines FAIL 0/0/5, issue text FAIL 0/4/4 |
 | Round 3, verdict lines written anew, fix round 2 verified, issue and pull request texts | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | FAIL 0/3/4 at `0b9437bc`, all on the two texts; no finding on the code |
 | Round 4, verdict lines at the merged head, fix round 3 verified, the whole change and its texts | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | PASS 0/0/0 at `663c6abf`, in two seats; it found the three refutations sound and no case lost in the split; uncalibrated on IronAFS |
+| Round 5, second family: the verdict lines, the split, the issue and pull request texts | `codex`, `gpt-6.2-sol`, xhigh effort | FAIL 0/1/4 at `7482e699`, 22 of 22 lines checked; the split keeps all 50 cases; no finding on the code |
 
 ## Measurements
 
 EXECUTED on macOS Arm64 on 2026-12-24, at `460585f9` and again at the merge
-`e8812c2b`, with the same counts. The old test was built from the merge with
-the files of `reuse_report` as on `main`. A wrapper in front of `git` and
-`cargo` counted the processes.
+`e8812c2b`, with the same counts. For the runs at the merge, the old test was
+built from the tree of `e8812c2b` with `crates/xtask/src/reuse_report` restored
+from `a01dd6f3`, and the new tests from `e8812c2b` as it is. A wrapper in front
+of `git` and `cargo` counted the processes.
 
 | Test | Git | `cargo metadata` |
 |---|---|---|
@@ -64,25 +65,39 @@ The rest belong to the check under test, so none was removed.
 
 At the merge, the self-test's tests of the old and the new code ran in turn
 under nextest, with `--retries 0`, while other builds ran (load average between
-25 and 33). `verdict_groups_hold_every_case_once` and the three tests that
-this change leaves alone are not in the table.
+25 and 33). The table compares the old test with the eight group tests listed
+above. The new `verdict_groups_hold_every_case_once`, which starts no process,
+and the three tests that this change leaves alone ran too and are not compared.
 
-| Run | Old test | Slowest new test |
+| Run | Old test | Slowest of the eight group tests |
 |---|---|---|
 | 1 | 15.1 s | 4.7 s |
 | 2 | 9.7 s | 4.6 s |
 | 3 | 9.5 s | 2.0 s |
 
 At `460585f9`, with a load average between 67 and 84, the old test took 21.5,
-10.6 and 10.6 seconds, and a few minutes later the slowest new test took 5.1,
+10.6 and 10.6 seconds, and a few minutes later the slowest group test took 5.1,
 5.2 and 5.7. This shows a margin. It does not prove that no load can reach the
 limit. MISSING: a time on a quiet machine.
 
-Logs are kept of 29 runs of the whole test suite on this Mac, on several
-branches, that ran the old test. It took between 5.5 and 60 seconds, with a
-median of 8.1. Nine runs took more than 40, and five of those reached the
-limit. These numbers replace a count of 85 runs that this record gave before:
-its list of runs was not kept, and it could not be made again.
+The old test in earlier runs of the full `cargo xtask check` on macOS Arm64, on
+2026-12-24, on other branches. INSPECTED in the logs, and in the review records
+of #477, #76 and #98:
+
+| Revision | Old test | Outcome of the check |
+|---|---|---|
+| `410435ce`, first run | ended at 60 s | failed on this test alone |
+| `410435ce`, second run | ended at 60 s | failed on this test alone |
+| `410435ce`, third run | 56.4 s | passed |
+| `7cc9da3c`, first run | ended at 60 s | failed on this test alone |
+| `7cc9da3c`, second run | 56.8 s | passed |
+| `76e19a52` | ended at 60 s | failed on this test alone |
+| `76e866a2` | 46 s | passed |
+| `0a8ea7fb` | 10 s | passed |
+
+These are the runs whose revision and outcome are known, not a sample. Totals
+over more runs that this record gave before are taken out, because those runs
+cannot all be tied to a revision.
 
 ## Evidence
 
@@ -113,7 +128,7 @@ EXECUTED again at the merge `e8812c2b`, on macOS Arm64 on 2026-12-24, with
 | every group's test given the same directory name, the same command, three times | 7, 8 and 8 of the eight group tests failed |
 | the same fault under nextest, which gives each test its own process | 12 passed: nextest does not see it |
 | the groups of the command given one directory | the command exited 1 at `two records` |
-| one wrong expected result planted in each group | all eight group tests failed; the command exited 1 and named every planted case |
+| one wrong expected result planted in each group | all eight group tests failed, each on its planted case: see [below](#one-planted-fault-in-each-group) |
 | `finding` in no group; `finding` in two groups; `Edits` without a test | `verdict_groups_hold_every_case_once` failed each time |
 | `reuse_report/diff.rs` changed to accept only status `A` for a record | the threshold test and the label test failed, the other 10 passed |
 | no fault, `cargo xtask reuse-report --self-test` | exit 0; the line is the one in the code on `main` |
@@ -121,6 +136,34 @@ EXECUTED again at the merge `e8812c2b`, on macOS Arm64 on 2026-12-24, with
 
 The 50 names in `verdict_groups_hold_every_case_once` are those of the old
 test on `main`, compared as sorted lists.
+
+### One planted fault in each group
+
+EXECUTED on macOS Arm64 on 2026-12-24, at `7482e699`, whose code is that of
+`e8812c2b`. In `self_test/requirement.rs` one expected result in each group was
+replaced by `PLANTED`, all eight at once; in `Labels` one line gives the
+expected result of all four cases. The command
+
+`cargo nextest run -p xtask --retries 0 --no-tests fail --no-fail-fast reuse_report::self_test`
+
+exited 100, with 8 failed and 4 passed. Each of the eight failed on the last
+assertion of `check_group`, which compares the list of failures with an empty
+one. So the set-up had succeeded and the names of the cases that ran were
+right. The lists held only these entries (commit ids shortened to `..`):
+
+| Test | Its failure text |
+|---|---|
+| `ranges_ask_for_verdicts_on_definitions_only` | `only removals: expected Ok("PLANTED"), got Ok("reuse-report --require: ..: no verdicts required\n")` |
+| `an_edited_item_keeps_its_origin` | `edit beside unchanged item: expected Ok("PLANTED"), got Ok("reuse-report --require: ..: 1 verdict\n")` |
+| `doctored_reports_are_refused` | `malformed score: expected PLANTED, got reuse-report found 1 violations:\n  invalid report row 2 after legend` |
+| `records_without_a_valid_section_are_refused` | `abbreviated commit: expected Err("PLANTED"), got Err(Rules { check: "reuse-report", violations: ["docs/reviews/pass.md:2: expected Commit: followed by 40 lowercase hex digits"] })` |
+| `records_without_exact_verdicts_are_refused` | `unknown label: expected Err("PLANTED"), got Err(Rules { check: "reuse-report", violations: ["docs/reviews/pass.md:3: invalid verdict label"] })` |
+| `records_must_be_current_at_the_head` | `changed merge base: expected Err("PLANTED"), got Err(Rules { check: "reuse-report", violations: ["stale merge base ..: crates/alpha/src/lib.rs differs at .."] })` |
+| `a_new_verdict_is_refused_from_the_threshold_up` | `below threshold: expected Ok("PLANTED"), got Ok("reuse-report --require: ..: 7 verdicts\n")` |
+| `other_labels_are_accepted_at_the_threshold` | `reuses: expected Ok("PLANTED"), got Ok("reuse-report --require: ..: 7 verdicts\n")`, and the same for `extends`, `departure` and `finding` |
+
+With the same faults, `cargo xtask reuse-report --self-test` exited 1 and named
+the same eleven cases. The faults were removed again.
 
 ## Starting state
 
@@ -236,21 +279,43 @@ changed.
     that single cases are isolated (only groups are), the valid controls in the
     note on scope, and the platform, revision and commands in the issue text.
 
+### Round 5 and fix round 4
+
+One finding is on a verdict line, the others on the texts. No code changed.
+
+14. **Major; origin: the texts; kind: missing acceptance evidence. Fixed.** The
+    criterion and this record counted failed tests, which a failed set-up could
+    also give. Each group's failure text is now recorded, and the issue asks for
+    the planted case on the intended assertion.
+15. **Minor; origin: the texts; kind: other. Fixed.** The texts now name the
+    eight group tests as what was timed, and the sources of the old test.
+16. **Minor; origin: the texts; kind: other (evidence labels). Fixed.** The
+    totals over earlier runs had no revisions. A table of the runs with a known
+    revision replaces them, and the times of the `abi` test are taken out.
+17. **Minor; origin: the issue text; kind: other. Fixed.** It said that a busy
+    machine slows every process start, which was not measured. It now gives the
+    number of processes and that they run in sequence.
+18. **Minor; origin: the verdict list; kind: consistency between parts. Fixed.**
+    The reason of `record_parts` said that `heading` gets `FIRST` and `SECOND`.
+    It gets `code`.
+
 ## Consistency pass
 
 Commit: e8812c2bc8e814239659ebb7f429feb18e5413f0
 
 - **Writer:** `gemini:gemini-4-neon-high`. It wrote the lines anew in round 4,
   on the report from `a01dd6f3` to the commit above, which has 22 definitions,
-  19 added and 3 changed. The lines of round 1 are replaced. No line is changed
-  by the author.
-- **Verifier:** the second family, in round 5; pending.
+  19 added and 3 changed. The lines of round 1 are replaced.
+- **Verifier:** `codex:gpt-6.2-sol`, xhigh effort, in round 5. It checked all 22
+  lines; 21 hold.
+- **One line is corrected by the author** after the verifier's finding:
+  `record_parts`. Its label stays, and its reason is new.
 - **Report:** floor 40, cap 5. Seven definitions have no candidate. The highest
   score is 98. Candidates cut: 72 for `run` in `self_test.rs`, 63 for `run` in
   `requirement.rs`, 35 for `heading`, 4 for `check_group`, 3 each for `reports`,
   `scores`, `labels`, `sections` and `verdicts`, and 2 each for `commits`,
   `ranges` and `edits`.
-- **Findings:** 2, 4 and 5 above; the code is fixed.
+- **Findings:** 2, 4, 5 and 18 above; all are fixed.
 
 - [reuses] crates/xtask/src/reuse_report/self_test.rs:526 - run	fn	18445..19308 | Calls fixture::with_fresh_dir (crates/xtask/src/fixture.rs:416) instead of manual fresh_dir and remove_dir, matching fuzz_deny/self_test.rs:116 - run, grants/self_test.rs:295 - run, pure/self_test.rs:775 - run and deps/self_test.rs:3417 - run, and iterates requirement::GROUPS calling requirement::run beside planted and historical. Compared report candidates fuzz_deny/self_test.rs:116 - run and :120 - run_in, fuzz/self_test.rs:302 - run, length/self_test.rs:92 - run and retries/self_test.rs:261 - run (72 lower-scoring hits cut), which drive other checks.
 - [new] crates/xtask/src/reuse_report/self_test/requirement.rs:18 - UPSTREAM	const	733..777 | Shared planted source constant extracted from requirement::run for Cases::sections and Cases::commits (no report candidates). Compared neighbouring fixture constants FIRST, SECOND, STRANGER and PAIR in requirement.rs:14-17 and BASE and NEW in reuse_report/self_test.rs:23,40; no equivalent constant exists.
@@ -258,7 +323,7 @@ Commit: e8812c2bc8e814239659ebb7f429feb18e5413f0
 - [new] crates/xtask/src/reuse_report/self_test/requirement.rs:61 - GROUPS	const	2404..2603 | Fixed eight-element Group list iterated by reuse_report/self_test.rs:526 - run and checked by verdict_groups_hold_every_case_once. Compared report candidates crates/ironafs-crypto/tests/it/wycheproof.rs:48 - GROUPS and crates/xtask/src/os/contract.rs:126 - GROUPS, which share only the constant name and hold Wycheproof MAC ranges and target-triple groups.
 - [new] crates/xtask/src/reuse_report/self_test/requirement.rs:74 - Scored	struct	2694..2784 | Holds the planted base and code commits and early and late verdict records returned by Cases::scored for Cases::scores and Cases::labels (no report candidates). Compared Cases in requirement.rs:95 and Entries in reuse_report/self_test.rs:106; no equivalent struct exists.
 - [new] crates/xtask/src/reuse_report/self_test/requirement.rs:81 - heading	fn	2786..2875 | Formats the Consistency pass section header and Commit line shared by record_parts, Cases::scored, Cases::commits and Cases::edits. Compared report candidates ironafs-config/src/cell_name/tests.rs:54 - name, ironafs-config/tests/it/syntax.rs:209 - quote, ironafs-crypto/tests/it/support.rs:147 - read_vector_file, ironafs-events/src/field/tests.rs:18 - escaped and ironafs-test-support/src/property.rs:732 - regression_test_name (35 cut, signature-only matches), plus require/record.rs:19 - heading (a parser) and require/record/tests.rs:10 (builds variable-level headings with trailing hashes).
-- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:87 - record_parts	fn	2995..3309 | Calls heading (requirement.rs:81) with FIRST and SECOND to return the heading, two verdict lines and combined full record shared by Cases::sections, Cases::verdicts and Cases::commits (no report candidates). Compared Cases::scored (requirement.rs:203), which builds a seven-verdict split fixture for SCORES.
+- [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:87 - record_parts	fn	2995..3309 | Calls heading (requirement.rs:81) with its own argument code, formats the FIRST and SECOND verdict lines separately, and returns the heading, the two lines and the three joined as the full record, for Cases::sections, Cases::verdicts and Cases::commits (no report candidates). Compared Cases::scored (requirement.rs:203), which builds a seven-verdict split fixture for SCORES.
 - [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:146 impl(Cases,<,'_,>) reports	fn	5219..7462 | Calls Cases::change (requirement.rs:103), super::report and Cases::check_reports (requirement.rs:121) to run the nine doctored-report refusal cases previously in Cases::doctored. Compared sibling Cases methods verdicts, check_reports, sections, ranges and edits (3 lower-scoring hits cut).
 - [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:203 impl(Cases,<,'_,>) scored	fn	7599..9071 | Calls fixture::write_file (including planting RECORD and OTHER at base so verdicts modify them), Cases::change (requirement.rs:103) and heading (requirement.rs:81) to build the shared Scored fixture for Cases::scores and Cases::labels. Compared report candidates ironafs-fuse/src/reply.rs:690 - InitReply::new, ironafs-vfs/src/capability.rs:260 - Mint::caller and :279 - Mint::handle, and os/self_test.rs:60 - replace_compiled, which only construct unrelated structs.
 - [reuses] crates/xtask/src/reuse_report/self_test/requirement.rs:235 impl(Cases,<,'_,>) scores	fn	9077..11541 | Calls Cases::scored (requirement.rs:203), super::report, Cases::tops (requirement.rs:328), Cases::check_reports (requirement.rs:121), fixture::write_file, Cases::change (requirement.rs:103) and Cases::check (requirement.rs:108) for the six threshold score cases after moving label-acceptance cases to Cases::labels. Compared sibling Cases methods labels, ranges, edits, verdicts and commits (3 lower-scoring hits cut).
