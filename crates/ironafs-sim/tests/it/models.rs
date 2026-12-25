@@ -15,13 +15,14 @@ use ironafs_sim::model::codes::{
 };
 use ironafs_sim::model::fs::{BulkFault, FileServer, FileSpec};
 use ironafs_sim::model::types::{
-    Addr, Answer, Busy, ClientId, Fid, FileKind, ProcName, Procedure, Release, Results, Service,
-    Site, SiteServer, Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
+    Addr, Answer, Busy, ClientId, Fid, FileKind, ProcName, Procedure, Results, Service, SiteServer,
+    Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
 };
 use ironafs_sim::scenario::pause;
 use ironafs_sim::sched::{Config, Outcome, TaskCx, run};
 use ironafs_time::Waited;
 
+use crate::site::site;
 use crate::support::{
     self, FS1, FS2, GIB2, GIB4, ME, PEER, Shared, VL, big, file_server, lookup, model_call, small,
     status_call,
@@ -42,12 +43,7 @@ fn cell() -> Cell {
             read_write: Some(VolumeId(100)),
             ..VolumeIds::default()
         },
-        sites: vec![Site {
-            server: SiteServer::Addr(FS1),
-            partition: 0,
-            holds: VolumeKind::ReadWrite,
-            release: Release::Released,
-        }],
+        sites: vec![site(FS1, VolumeKind::ReadWrite)],
     });
     cell.add_file_server(file_server(GIB4 + 100));
     cell.add_file_server(FileServer::new(FS2));
@@ -130,30 +126,17 @@ fn data(answer: &Result<Answer, Waited>) -> Vec<u8> {
 }
 
 #[track_caller]
-fn vl_entry(answer: &Result<Answer, Waited>) -> VlEntry {
+fn vl_entry(answer: &Result<Answer, Waited>) -> &VlEntry {
     match answer {
-        Ok(Answer::Result(Results::VlEntry(entry))) => entry.clone(),
+        Ok(Answer::Result(Results::VlEntry(entry))) => entry,
         other => panic!("no entry: {other:?}"),
-    }
-}
-
-fn site(server: Addr, holds: VolumeKind) -> Site {
-    Site {
-        server: SiteServer::Addr(server),
-        partition: 0,
-        holds,
-        release: Release::Released,
     }
 }
 
 #[track_caller]
 fn sites(answer: &Result<Answer, Waited>) -> Vec<SiteServer> {
-    match answer {
-        Ok(Answer::Result(Results::VlEntry(entry))) => {
-            entry.sites.iter().map(|site| site.server).collect()
-        }
-        other => panic!("no entry: {other:?}"),
-    }
+    let entry = vl_entry(answer);
+    entry.sites.iter().map(|site| site.server).collect()
 }
 
 #[test]

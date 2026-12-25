@@ -133,10 +133,10 @@ impl Cell {
                 }
             })
             .collect();
-        let Some(source) = self.file_servers.get_mut(&from) else {
-            return false;
-        };
-        let Some(moved) = source.export_volume(volume) else {
+        let Some(moved) = self
+            .file_server(from)
+            .and_then(|source| source.export_volume(volume))
+        else {
             return false;
         };
         self.vldb.set_sites(name, sites);

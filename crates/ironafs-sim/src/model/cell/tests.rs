@@ -12,11 +12,12 @@ use crate::model::callback::{
 };
 use crate::model::codes::{MARSHALLING, NOT_ON_SERVER, UNKNOWN_PROCEDURE, VOLUME_MOVED};
 use crate::model::envelope::{decode_answer, encode_request};
+use crate::model::fixtures::site::site;
 use crate::model::fixtures::{ABSENT, FS1, FS2, ME, PEER, VL, lookup, small, status_call};
 use crate::model::fs::{FileServer, FileSpec};
 use crate::model::types::{
-    Addr, Answer, ClientId, ContextId, Fid, Procedure, Release, Request, Results, ServerUuid,
-    Service, Site, SiteServer, VlEntry, VolumeId, VolumeIds, VolumeKind,
+    Addr, Answer, ClientId, ContextId, Fid, Procedure, Request, Results, ServerUuid, Service,
+    SiteServer, VlEntry, VolumeId, VolumeIds, VolumeKind,
 };
 use crate::sched::{Served, World};
 
@@ -29,12 +30,7 @@ fn cell() -> Cell {
             read_write: Some(VolumeId(100)),
             ..VolumeIds::default()
         },
-        sites: vec![Site {
-            server: SiteServer::Addr(FS1),
-            partition: 0,
-            holds: VolumeKind::ReadWrite,
-            release: Release::Released,
-        }],
+        sites: vec![site(FS1, VolumeKind::ReadWrite)],
     });
     let mut one = FileServer::new(FS1);
     one.add_volume(VolumeId(100), b"user.a");
@@ -135,15 +131,6 @@ fn a_move_with_a_uuid_site_leaves_the_volume_and_sites_in_place() {
 }
 
 const FS3: Addr = Addr([10, 0, 0, 4]);
-
-fn site(server: Addr, holds: VolumeKind) -> Site {
-    Site {
-        server: SiteServer::Addr(server),
-        partition: 0,
-        holds,
-        release: Release::Released,
-    }
-}
 
 #[test]
 fn moving_one_volume_leaves_a_sibling_replica_at_the_source_site() {

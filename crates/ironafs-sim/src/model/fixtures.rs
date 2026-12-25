@@ -3,7 +3,9 @@
 
 //! Addresses, clients, file identifiers and requests shared by model unit tests.
 
-use super::types::{Addr, ClientId, Fid, Procedure};
+use super::types::{self, Addr, ClientId, Fid, Procedure};
+
+pub(crate) mod site;
 
 /// The volume location server's address, also used by a standalone fileserver.
 pub(crate) const VL: Addr = Addr([10, 0, 0, 1]);
