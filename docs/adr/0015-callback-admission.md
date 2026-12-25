@@ -338,6 +338,7 @@ stays closed until then. A redesign starts a new count of rounds
 | 7, at `04da023b` | `codex:gpt-6.2-sol` | FAIL 2/6/1 | all nine confirmed; see the table below |
 | 8, the fixes of round 7, at `366520077ce320979f5254acde7890c1353deaa6` | the same | FAIL 2/4/1 | all confirmed; see the table below |
 | 9, the fixes of round 8, at `4efecaf9d0bb7b74ee7f019e12fccb8aa89bc34c` | the same | FAIL 2/2/1 | all confirmed; see the table below |
+| 10, the fixes of round 9, at `7fd4fbe1be77a6f9b33b79dc5ab77400609f5d06` | the same | FAIL 0/0/1 | the note on convergence gives the counts by seat |
 
 The findings of rounds 7 to 9. B, M and m are blocker, major and minor; a dash
 means that the finding was not open in that round. "Drafts" are the drafts of
@@ -366,10 +367,14 @@ rise, and then every entry is suspect already and no reply can pass.
 2026-12-24: "if we need more then 2, you can decide if you think a few more
 rounds might get us there or we need to do something else". The session decided
 for them on the counts of blockers and majors: `gemini:gemini-4-neon-high` 6, 0,
-1, 1 and 0; `codex:gpt-6.2-sol` 5, 2, 8, 6 and 4.
+1, 1 and 0; `codex:gpt-6.2-sol` 5, 2, 8, 6, 4 and 0.
 
-**Convergence, after round 9.** Confirmed findings of any severity still open
-in each round of `codex:gpt-6.2-sol` since round 7: 9, 7 and 5. The fixes of
+**Convergence, after round 10.** Open confirmed correctness and contract
+findings of any severity, by seat: `codex:gpt-6.2-sol` 7, 6, 4 and 0 in rounds
+7 to 10; `gemini:gemini-4-neon-high` none after round 6. The findings of rounds
+1 to 6 were not tagged by kind; all of them together were 7, 0, 2, 3 and 1 for
+`gemini:gemini-4-neon-high` (rounds 1, 2, 4, 5 and 6), and 5 and 4 for
+`codex:gpt-6.2-sol` (rounds 2 and 3). The fixes of
 round 7 introduced two of round 8's; the fixes of round 8 introduced none, and
 all five of round 9 are remainders. The kinds have narrowed: since round 7 no
 finding is on points 1 to 5, and one was on a sentence of point 6. What is left
