@@ -6,14 +6,17 @@
 //!
 //! [`record`] reads the plants from `tests/planted-defects.txt`. They are
 //! applied only to a private copy of the working files below the build
-//! directory. The working files are never written.
+//! directory. The probe itself does not write the working files. The copy is
+//! no sandbox: a build or a test in it runs with your rights, and one that
+//! puts a link in the place of a copied file redirects the next write.
 //!
 //! The copy, with nextest settings of the probe's own, and what is built from
 //! it lie in one directory, `xtask-self-test/plant-<process id>` beside the
 //! xtask executable, as a rule in `target/debug`. The command removes it when it
 //! ends, but a run that is killed leaves it behind, `build` with all its
-//! compiled files included. Do not count on a later run to clear it: delete
-//! the directory by hand once that process is gone, or use `cargo clean`.
+//! compiled files included. If only xtask is killed, nextest and its test may
+//! run on. Do not count on a later run to clear the directory: delete it by
+//! hand once those processes are gone, or use `cargo clean`.
 //!
 //! The named tests first run unplanted, together. Then each plant whose test
 //! was green goes in alone, its one test runs, and the original text goes
@@ -30,15 +33,21 @@
 //! got either verdict: the probe could not run, every plant ended with no
 //! result, or the tests were not green again at the end. If every plant was
 //! caught, but the report could not be written or the directory not removed,
-//! it is 1. Where the probe itself failed, neither changes the status or the
-//! error shown, and a directory that stays is not mentioned.
+//! it is 1. The directory is removed last, so that error follows the line
+//! that says all were caught. Where the probe itself failed, neither changes
+//! the status or the error shown, and a directory that stays is not mentioned.
 //!
 //! So a caught plant shows that the named test fails with the change and
 //! passes without it. Why it failed is not shown. The record is reviewed
 //! text, and an entry or a test written to mislead is not detected: one
-//! that changes test code inside a source file, a test that reads the
-//! source when it runs or prints the harness's own lines, or an ignored
-//! test of the same name in another binary.
+//! that changes test code inside a source file or which binary holds the
+//! test, a test that reads the source when it runs or prints the harness's
+//! own lines, or an ignored test of the same name in another binary.
+//!
+//! Two more things are trusted. Your own cargo settings apply: an alias
+//! named `nextest` or a target runner that forges a report is believed. And
+//! each named test must pass alone: the unplanted runs hold all of them, so
+//! one that needs what another leaves behind can look caught.
 
 mod nextest;
 mod record;
