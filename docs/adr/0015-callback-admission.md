@@ -130,7 +130,7 @@ Letters name follow-up issues, not filed yet.
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
 | 1 | Points 1 to 6 hold in every order of opening, change of policy or credential, closing and reply; point 3's last line at the start, at a reopening and after a rebind; point 6's second line for every such call that gets a success reply or meets a limit. Each has a simulator test that fails on a planted fault | D: [seams](../specs/seams-and-scheduling.md), 5.4; [rx.md](../specs/rx.md), 5.10 and 5.12; config-schema.md, reload. D and A: callbacks.md, 5.1.1 and 5.6. G: when a change of the host's FIPS switch takes effect (O31, point 4) | any code that opens admission (so also any success reply), opens an rxkad connection to any server, or checks the host's FIPS switch |
-| 1a | This holds whichever input of N7's function changes: the policy, a credential, a learned pin, the host's FIPS switch. A permit given before the change opens nothing after it. Once the change is in force, nothing is handed to the transport on a connection it forbids: no queued or repeated packet and no RESPONSE, also while another cell keeps admission open, and for servers of every kind | D: seams, 5.4 (its allowance for a hand-off before `close` returns goes); rx.md | any code that changes such an input while the daemon runs |
+| 1a | Every opening and every hand-off to the transport follows N7's answer as it is at that moment, whichever of its inputs (N7, point 1) has changed. A permit given before a change opens nothing after it. Once a change is in force, nothing is handed to the transport on a connection it forbids: no queued or repeated packet and no RESPONSE, also while another cell keeps admission open, and for servers of every kind. Tested as row 1, also with an attestation that expires while admission stays open | D: seams, 5.4 (its allowance for a hand-off before `close` returns goes); rx.md | any code that opens an outgoing connection, or hands a packet to the transport on one |
 | 2 | A closing always ends, within a stated bound. If its progress fails, nothing new is permitted or sent | D | any code that opens admission |
 | 3 | The work, packets and bytes that incoming peers can cause are bounded in total: strangers, peers that Rx has verified, known servers and local ones. Under a stated load from strangers, and beside one hostile known server, the breaks of other servers and the replies to our own calls still arrive in time | C: rx.md, 5.10, and its load test | reachable admission |
 | 4 | The first call to a fileserver completes when the server calls back first, at the start, after a rebind and after a reopening on the same endpoint, on every path the build can take. A path it cannot tell apart, such as NAT64, counts | B: [callbacks.md](../specs/callbacks.md), TC1, TC3 and TC5 (#47). D: what rx.md does with a packet whose connection is from before a closing. If B needs the host UUID sent to an address the client cannot match, the owner decides that first | reachable admission |
@@ -139,9 +139,9 @@ Letters name follow-up issues, not filed yet.
 | 6b | A released fileserver answers keepalives in this mode: a security profile, or anonymous | F: its TK1 (#47; with keys, #353) | callback trust for that server release in that mode |
 | 7 | How long another client's write waits for a silent client is known for each supported server, in every silent state and after an address change, and is accepted by the owner | E: two clients in the test cell (#47; with keys, #353) | release |
 
-A release needs every row for what it ships. If row 5 refutes A14 for any
-server release, mode or path that a release supports, trust without a cap stays
-out of that release altogether and C32 is reopened, as A14 says. If row 7 is not accepted, "Admit from the start" below
+A release needs every row for what it ships. If the callback specification or TC2
+refutes A14, trust without a cap does not ship and C32 is reopened, as A14
+says. If row 7 is not accepted, "Admit from the start" below
 is taken up again.
 
 ### What it supersedes
@@ -335,8 +335,28 @@ stays closed until then. A redesign starts a new count of rounds
 | 4 | `gemini:gemini-4-neon-high` | FAIL 0/1/1 | the ADR names no moment for the FIPS switch; row 1 waits for that decision |
 | 5 | the same | FAIL 0/1/2 | row 1 also holds back an rxkad connection to any server and any check of the FIPS switch |
 | 6 | the same | FAIL 0/0/1 | none here. The note for the owner said that all answers on their way are thrown away: it now names file server answers still inside the core |
-| 7, at `04da023b` | `codex:gpt-6.2-sol` | FAIL 2/6/1 | all nine confirmed. Proof per server release, and two results for a reset and an error: row 5. Outgoing permits: row 1a. Gates that barred their own tests: the paragraph before the table. Reopening on one endpoint: point 6 and row 4. Hostile known servers: row 3 and the consequences. Who gets the host UUID, and who can open admission: row 4 and the consequences. FIPS delay: the note for the owner. This table |
-| 8, the fixes of round 7, at `366520077ce320979f5254acde7890c1353deaa6` | the same | FAIL 2/4/1 | all confirmed. Learned pins and the FIPS switch are inputs too: row 1a. A refuted A14 keeps the uncapped branch out of the whole release: the paragraph after the table. A test's host UUID: the paragraph before it. Three were on the drafts and the note. This table |
+| 7, at `04da023b` | `codex:gpt-6.2-sol` | FAIL 2/6/1 | all nine confirmed; see the table below |
+| 8, the fixes of round 7, at `366520077ce320979f5254acde7890c1353deaa6` | the same | FAIL 2/4/1 | all confirmed; see the table below |
+| 9, the fixes of round 8, at `4efecaf9d0bb7b74ee7f019e12fccb8aa89bc34c` | the same | FAIL 2/2/1 | all confirmed; see the table below |
+
+The findings of rounds 7 to 9. B, M and m are blocker, major and minor; a dash
+means that the finding was not open in that round. "Drafts" are the drafts of
+the follow-up issues, "note" is the note for the owner; neither is in this
+repository.
+
+| Finding (first seen; kind) | 7 | 8 | 9 | Repair |
+|---|---|---|---|---|
+| One proof for all server releases (7; contract) | B | - | - | row 5 |
+| An old permit opens or sends after a restriction (7; correctness) | B | B | B | row 1a: round 7 for the policy and credentials, round 8 for pins and the FIPS switch, round 9 for every input, with every opening and hand-off behind the gate; draft D |
+| A reset and an error have different results (7; correctness) | M | M | M | row 5; round 9: draft A and the note |
+| Gates that bar their own tests (7; contract) | M | - | - | the paragraph before the table of gates |
+| A reopening on the same endpoint (7; missing mechanism) | M | - | - | point 6, row 4, draft D |
+| A hostile known server is not bounded (7; contract) | M | - | - | row 3 and the consequences |
+| Who gets the host UUID, and who can open admission (7; contract) | M | M | - | row 4, the consequences, the note; round 8: the UUID of a test build |
+| The delay after a change of the FIPS switch (7; contract) | M | M | - | the note; round 8: also draft G |
+| This record: rounds and findings not told apart (7; other) | m | m | m | round 9: this table and the note on convergence |
+| A refuted A14 lets the uncapped branch ship elsewhere (8, from the fix of round 7; contract) | - | B | B | the paragraph after the table of gates, now in A14's own terms |
+| A break that was answered is tested as a lost one (8, from the fix of round 7; correctness) | - | M | M | draft A |
 
 One finding of round 1 was refuted in part. The callback epoch need not always
 rise in a closing: it stays only when no call has recorded it since the last
@@ -346,7 +366,12 @@ rise, and then every entry is suspect already and no reply can pass.
 2026-12-24: "if we need more then 2, you can decide if you think a few more
 rounds might get us there or we need to do something else". The session decided
 for them on the counts of blockers and majors: `gemini:gemini-4-neon-high` 6, 0,
-1, 1 and 0; `codex:gpt-6.2-sol` 5, 2, 8 and 6. The last two readings of
-`codex:gpt-6.2-sol` found no fault in points 1 to 5 and one unclear sentence in
-point 6. Their findings are on what a gate holds back, what its proof must
-contain, the drafts of the follow-ups and the note for the owner.
+1, 1 and 0; `codex:gpt-6.2-sol` 5, 2, 8, 6 and 4.
+
+**Convergence, after round 9.** Confirmed findings of any severity still open
+in each round of `codex:gpt-6.2-sol` since round 7: 9, 7 and 5. The fixes of
+round 7 introduced two of round 8's; the fixes of round 8 introduced none, and
+all five of round 9 are remainders. The kinds have narrowed: since round 7 no
+finding is on points 1 to 5, and one was on a sentence of point 6. What is left
+is on what a gate holds back, what its proof must contain, the drafts, the note
+and this record.
