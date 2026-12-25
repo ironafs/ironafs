@@ -423,10 +423,8 @@ any byte it covers is read, and every sum uses checked arithmetic.
    `ironafs-netgen` (its only dependency is `ironafs-time`, 5.8, point 1;
    its consumers, pure crates among them, read the counter's type). The
    workers are in the driver
-   `ironafs-net`, which C4, point 3, gives the UDP driver; the monitor is
-   the other network driver, and it uses only `ironafs-os`'s
-   `linux-rtnetlink` site; this is a named departure from C4, point 3's
-   row. C4, point 1's table gains the row (section 13, Q4).
+   `ironafs-net`, which C4, point 3, gives the UDP driver and these
+   workers; they use only `ironafs-os`'s `linux-rtnetlink` site.
 9. A move happens before anything that depends on the new state is read
    by a consumer (5.3, point 2). There remains a window between the
    kernel's change and the monitor reading its notification, in which a
@@ -541,8 +539,8 @@ text it applies.
      deadline types, which makes it its only dependency (in place of
      5.7, point 8's "no dependencies"), and `ironafs-net`, for the
      `Clock` interface. `check-deps` permits the second already; the
-     first needs `check-deps` to permit exactly that edge. Both are
-     recorded in section 13, Q4, with C4's amendment.
+     first needs `check-deps` to permit exactly that edge. C4, points 1
+     and 3, have both crates (section 13, Q4).
 
 2. **What is done under the lock** `[OWN]`. Only: the monitor's calls
    (the consumers' hooks among them), registering, committing and
@@ -1431,14 +1429,11 @@ The E numbers refer to the [register of editions](README.md#register-of-editions
 - **Q2.** Closed: the fuzz target is section 10, point 5's.
 - **Q3. Resume detection**: who calls the resume input (the daemon's
   clock-pair check, ADR 0004 C37, point 4).
-- **Q4. The crate row**: C4, point 1's table gains `ironafs-netgen`, and
-  point 3's `ironafs-net` row gains the monitor. Decided: the amendment of
-  C4 (Working) is written with the M2a amendments (#53), a cross-PR item;
-  until then the monitor's place in `ironafs-net` is a named departure
-  (5.7, point 8). 5.8, point 1, adds two edges to that amendment:
-  `ironafs-netgen` depends on `ironafs-time` and on nothing else, which
-  `check-deps` enforces for normal and build dependencies (a development
-  dependency, for the tests, is not checked); and `ironafs-net` depends on `ironafs-time`.
+- **Q4. The crate row.** Closed: C4, point 1's table has `ironafs-netgen`,
+  and point 3's `ironafs-net` row has the monitor's workers. The first
+  depends on `ironafs-time` and on nothing else, which `check-deps`
+  enforces for normal and build dependencies (a development dependency,
+  for the tests, is not checked); the second depends on it too.
 - **Q5. The nexthop bit**: whether the notify socket's bind with the
   nexthop bit succeeds, and whether the socket then receives each kind of
   change, on every supported kernel. On a kernel before 5.3, without the

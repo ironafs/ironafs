@@ -11,6 +11,7 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
+Amended 2026-12-25 (#97): C4, points 1 and 3.
 
 ## Context
 
@@ -610,6 +611,27 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Amendment, 2026-12-25 (#97): C4, points 1 and 3.** Point 1's table
+  gains the pure crate `ironafs-netgen`, which depends on `ironafs-time`
+  only, and point 3's row of `ironafs-net` gains the workers of the network
+  monitor. C4 gains two triggers for the crate and stays Working.
+  - **Evidence.** The [monitor's specification](../specs/network-generation.md)
+    puts the counter, the decoder and the state machine where the consumers
+    of the generation, pure crates among them, can read them without a
+    driver (5.7, point 8), and its section 13, Q4, asked for this
+    amendment. `cargo xtask check-deps` refuses any other normal or build
+    dependency of the crate.
+  - **Firm decisions.** None changes. The new edges point from a driver to
+    pure crates and from a pure crate to a pure crate, as point 4 has it.
+  - **Sweep.** Searched the tracked files for `ironafs-netgen`,
+    `ironafs-net`, "UDP driver", "C4, point 1" and "C4, point 3". The two
+    rows, the monitor's specification (5.7, point 8; 5.8, point 1; Q4) and
+    the row quoted in [rx.md](../specs/rx.md) are changed. The seams and
+    DNS specifications and ADR 0005 name `ironafs-net` for its sockets and
+    the monitor's file, which stays true. The rule applies to code alone,
+    not to a kind of contributor.
+  - **Rounds.** In the [review record](../reviews/2026-12-24-97-netgen-core.md).
 
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
   2026-11-21 decision that SHA-256 uses IronAFS's own vectors with
