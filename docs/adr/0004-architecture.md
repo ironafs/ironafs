@@ -11,8 +11,8 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
-Amended 2026-12-24 (#66): C31, the table's rows 1, 2 and 4, its "Why" and
-its "Revisit if".
+Amendment proposed 2026-12-24 (#66), not accepted: C31, the table's rows
+1, 2 and 4, its "Why" and its "Revisit if".
 
 ## Context
 
@@ -1160,78 +1160,68 @@ The full record, with every finding and its disposition, is
   read. The correction changes no decision of this ADR. Separately, ADR
   0007, decision 3, partly supersedes N31, point 2 (part 4); this ADR's
   status line and part 4's say so.
-- **Amendment, 2026-12-24 (#66): C31, the table's rows 1, 2 and 4, its
-  "Why" and its "Revisit if".** C31 is Working and stays Working;
-  no firm decision changes.
-  - What changed. Row 2 said that a break from an address matching no
-    known server acts "for the named files only". It now acts for what it
-    names only: the files, or their volume. It still moves no server's
-    suspect epoch. Row 1, for a known server, now says that the callback
-    service's specification may read a file id as naming its whole volume,
-    in the contexts it names; that specification did so already. Both
-    rows read a file id alike, whatever the volume's type. Row 4, the rate
-    limit, now tells three sources apart: a known server, a source whose
-    address the client could not keep, and an address that matches no known
-    server. For the last no epoch moves and the work is dropped. The "Why"
-    no longer says that no real break is ever lost to a rate limit. The
-    trigger gains: a capture shows servers granting promises for single
-    files of read-only volumes.
-  - Evidence. The texts disagreed: the
-    [callback specification](../specs/callbacks.md), 5.4, point 6,
-    already read some file ids as naming their volume, for either kind of
-    source, while row 2 and the specification's row B2 excluded it. The
-    reading matters if a server's promise on a read-only volume covers the
-    volume (callbacks.md, 5.1.3, point 3: UNVERIFIED) and its break names
-    another file than the one in flight. The second is an assumption: how
-    a server names a volume in a break is MISSING, and callbacks.md's Q1
-    captures it. Under row 2 as it stood, such a break through a NAT64
-    translator (C34, point 6) would raise no counter for the file in flight, and the
-    old bytes would pass the fence that C16, point 2 (Firm), sets. On row
-    4 the texts disagreed too: the callback specification's rows B4 and O2
-    already dropped such work with no advance, while row 4 named no
-    exception and the "Why" denied the loss.
+- **Proposed amendment, 2026-12-24 (#66): C31, the table's rows 1, 2 and
+  4, its "Why" and its "Revisit if".** Not accepted. An amendment starts
+  from a design issue ([README](README.md), "Amending a working
+  decision"); that issue is a draft and not filed, and #66 is the
+  specification's task. C31 is Working and stays Working; no firm decision
+  changes.
+  - What would change. Rows 1 and 2: a file id can name its whole volume,
+    as the callback service's specification reads it, for both kinds of
+    source. Row 2 said "for the named files only". It still moves no
+    server's suspect epoch. Row 4, the rate limit, tells three sources
+    apart. For a known server, every known server in the cells the source
+    could be in is suspected, not only the source's own: a break that is
+    applied reaches data fetched from any replica in those cells, so the
+    step that stands in for it must too. For an address the client could
+    not keep, every server, as before. For an address that matches no
+    known server, no epoch moves and the work is dropped. The "Why" no
+    longer says that no real break is lost to a rate limit. The trigger
+    gains: a capture shows servers granting promises for single files of
+    read-only volumes.
+  - Point 2 stays as it is and stays true: over its limit, a known
+    server's break marks that server's callbacks suspect. Row 4 says which
+    others.
+  - Evidence. The [callback specification](../specs/callbacks.md), 5.4,
+    point 6, already read some file ids as naming their volume, for either
+    kind of source, while row 2 and the specification's row B2 excluded
+    it. Its rows B4 and O2 already dropped work from an unmatched address
+    with no advance, while row 4 named no exception. That a server's
+    promise on a read-only volume covers the volume is UNVERIFIED
+    (callbacks.md, 5.1.3, point 3); that its break may name another file
+    than the one being read is an assumption (callbacks.md, Q1).
   - The gap that remains. A real break from an address that matches no
     known server is lost when it is over the budget or in an overload. A
-    fetch then in flight passes its fence, and cached data can be served
-    until its promise ends, within C32. C31, point 2, never covered such a
-    source. Moving every server's epoch instead would let any host that
-    can reach the client make it revalidate everything, again and again.
-    C16 is not weakened: it compares counters, and which received work
-    raises one is C31's to say.
-  - Price. Anyone who knows or guesses a volume's number can make reads
-    of that volume repeat or fail, in every context the break covers,
-    from any address. From an address of no known server the budget for
-    unmatched breaks (`cb.unmatched.units`) is the only bound. It is
-    unchanged, but one unit of it, which reached one file, now reaches a
-    whole volume (callbacks.md, section 8 and Q10).
-  - Owed. An amendment starts from a design issue
-    ([README](README.md), "Amending a working decision"). #66 is the
-    specification's task, not a design issue; the design issue is not
-    filed yet.
-  - Firm decisions it rests on, unchanged: C16, points 2, 3 and 6;
-    C18, point 2; C19, point 1; C24, points 2, 3, 6 and 7. A break still only suspends.
+    fetch then in flight passes its fence. Cached data can be served until
+    its promise ends while the server is trusted, and otherwise within
+    C32's T.
+  - Price. Anyone who knows or guesses a volume's number can make reads of
+    it repeat or fail, from any address, within the rate limits
+    (callbacks.md, section 8 and Q10). A flood in the name of one known
+    server makes the client revalidate the data of all known servers in
+    its cells, at most once per `cb.advance_interval`.
+  - Not decided here. Whether a break that is recorded also stops every
+    reply is the fence step, open in
+    [vfs-contract.md](../specs/vfs-contract.md), Q10.
+  - Firm decisions it rests on, unchanged: C16, points 2 and 3; C18, point
+    2; C19, point 1; C24, points 2, 3, 6 and 7.
   - Sweep on 2026-12-24: the repository, review records and research notes
     apart, was searched for "C31", "whole-volume", "whole volume", "named
-    files", "names a file", "suspends the files", "matches no known
-    server", "row B2", "vnode 0", "volume break", "source is unknown",
-    "rate-limit row", "lost to a rate", "overload" and for "break" near
-    "volume".
-    - Rewritten: callbacks.md, its quotations of C31 and of the trigger,
-      section 3, 5.1.3, 5.2, 5.4, 5.6 (points 2, 3, 8, 9 and 11), 5.9,
-      sections 6, 8, 9, 11 and 12, C17 and Q10;
-      volume-incarnation.md, section 8's row on forged breaks;
-      vfs-contract.md, 5.8, point 9, 5.9, points 2, 3 and 7, its tests 7
-      and 15, and Q9; seams-and-scheduling.md, 5.4, point 7, 5.8, sections
-      8 and 9, and test 9 of 10.5, which kept an overload rule of their
-      own; the quotation of row 4 in rx.md; and the quoted trigger in
-      rx.md and seams-and-scheduling.md.
-    - Agree, unchanged: C31, points 1 to 4; C34, point 6, whose "a break
-      still suspends the files it names" stays true and which takes the
-      rest from C31; C16, C17, C23, C24 and C32; part 3's O23; part 4's
-      N22, point 7; ADR 0006, which adds to C31 and restates no row;
-      rx.md, 5.10, points 4 to 6; vfs-contract.md, 5.10 (a raise of a volume's counter already reaches the bindings);
-      keepalive-and-server-time.md; and `ironafs-sim`, whose cell model
-      sends breaks and implements no client rule.
+    files", "names a file", "matches no known server", "row B2", "vnode
+    0", "volume break", "source is unknown", "rate-limit row", "lost to a
+    rate", "overload", "server-wide", "affected server" and "could be".
+    - Rewritten: callbacks.md, its quotations, sections 3 and 4, 5.1.2,
+      5.1.3, 5.2, 5.4, 5.6, 8, 9, 11 and 12, the tests C5, C6, C15,
+      C17 and C19, and Q10; volume-incarnation.md, section 8's row on forged
+      breaks; rx.md, its quotations, 5.10, point 5, and section 9; the
+      quoted trigger in seams-and-scheduling.md; vfs-contract.md, 5.9's
+      first paragraph and Q10.
+    - Disagrees and is left: seams-and-scheduling.md, 5.4, point 7, has an
+      overload rule of its own (vfs-contract.md, Q10).
+    - Agree, unchanged: C31, points 1 to 4; C34, point 6; C16, C17, C23,
+      C24 and C32; part 3's O23; part 4's N22, point 7; ADR 0006;
+      keepalive-and-server-time.md; and `ironafs-sim`, which implements no
+      client rule.
     - No crate implements the callback service yet, so no code changes.
     - The rule binds whoever writes that service: the maintainer's
       session, contributors and their agents alike. No bot acts on it.

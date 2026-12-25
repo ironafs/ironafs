@@ -3,9 +3,9 @@
 
 # Review record: a break that names another file of a read-only volume
 
-Part of #66, class S. The change repairs [callbacks.md](../specs/callbacks.md) and amends ADR 0004, C31 (Working): rows 1, 2 and 4 of its table, its "Why" and its "Revisit if". It is text only; no crate implements the callback service yet.
+Part of #66, class S. The change repairs [callbacks.md](../specs/callbacks.md) and proposes an amendment of ADR 0004, C31 (Working): rows 1, 2 and 4 of its table, its "Why" and its "Revisit if". It is text only; no crate implements the callback service yet.
 
-`claude-code:claude-opus-5-6` wrote the change and this record. **Draft:** the text was reviewed five times and failed four times; the fixes of round 4 have had no review. The maintainer permitted the third fix round on 2026-12-24, in these words: "All fix rounds so far on the client branches are approved, plus one more each for ADR 0013, callbacks, outgoing Rx, operations and the fault gate." The maintainer permitted the fourth on the same day: "Callbacks, FUSE codec, fault gate and outgoing Rx: one more round each, plus one more if small".
+`claude-code:claude-opus-5-6` wrote the change and this record. **Draft:** the first design was read seven times and failed six times. It was then cut down ("Redesign" below), and a new count of rounds starts. The redesigned text has had no review. The tables of rounds 1 to 4 are history: many of the fixes they name are gone. The maintainer permitted the third fix round on 2026-12-24, in these words: "All fix rounds so far on the client branches are approved, plus one more each for ADR 0013, callbacks, outgoing Rx, operations and the fault gate." The maintainer permitted the fourth on the same day: "Callbacks, FUSE codec, fault gate and outgoing Rx: one more round each, plus one more if small".
 
 ## The gap
 
@@ -21,6 +21,8 @@ A server's promise on a read-only volume covers the whole volume (UNVERIFIED; ca
 | 3 | the text at `6de97dfa` | `gemini:gemini-4-neon-high`, Antigravity CLI, read-only, uncalibrated on IronAFS as a security seat | FAIL: two majors |
 | 4 | the text at `df93fce1` | `gemini:gemini-4-neon-high`, Antigravity CLI, read-only, uncalibrated on IronAFS as a security seat | PASS, no finding |
 | 4 | the text at `df93fce1` | `codex:gpt-6.2-sol`, xhigh, read-only, the second family | FAIL: one blocker, five majors and two minors |
+| 5 | the text at `5c493558` | `gemini:gemini-4-neon-high`, Antigravity CLI, read-only, uncalibrated on IronAFS as a security seat | FAIL: one major and four minors |
+| 5 | the text at `5c493558` | `codex:gpt-6.2-sol`, xhigh, read-only | FAIL: two blockers, six majors and one minor |
 
 The first run also read the proposed decision named above, and its verdict is for both. The result has a terminal marker and the status COMPLETE. Quota headroom was not reported.
 
@@ -84,45 +86,59 @@ All eight are the second family's. Each was checked at the lines it cites. All h
 | 7 | minor | C17 claimed that every case with no promise fails without the mark, and the cached case did not look at the bytes | introduced by the change; contract | fixed: it names the cases that must fail, and the cached case observes the refetch and the new bytes under the same data version |
 | 8 | minor | The design issue named the wrong points of C16 for submission; the rate estimate left out the unit for each call and the lookup in each cell | introduced by the change; evidence | fixed in the issue, the summary, section 8 and this record |
 
-## Convergence note
+## Findings of round 5, and the redesign
 
-Two families have read the text.
+Rounds 1 to 5 did not converge. The volume rule needed the client to know that a volume is read-only for as long as a reply can still be delivered. Each fix tied that to one more part of submission: when a mark ends, how a front end reports, how teardown waits, which lock joins the check and the claim. Each part had faults of its own, most of them older than this change. In round 5 most findings were about those parts, not about what a break covers.
 
-| | Round 1 | Round 2 | Round 3 | Round 4 |
+So the change is cut, not fixed again. It keeps one decision: what a break that is applied suspends, for which sources, contexts and replicas, and what an unmatched or overloaded source costs. The rest goes to one separate design of the fence step (check, claim, install, publish, teardown), which is open as vfs-contract.md, Q10. No mechanism is added.
+
+| # | Seat | Severity | Finding | Disposition |
 | --- | --- | --- | --- | --- |
-| Blockers and majors | 3 | 4 | 2 | 6 |
-| Confirmed correctness or contract findings, any severity | 4 | 4 | 2 | 4 |
-| Introduced or left behind by the last fix | not applicable | 4 of 6 | 2 of 2 | 1 of 8 |
+| 1 | codex | blocker | A claim can pass across a suspend, a network change, a key's retirement or a failed epoch advance | moved to Q10 |
+| 2 | codex | blocker | A refetch with the same data version can wait for its own lock, or install bytes from before a break as newer | moved to Q10 |
+| 3 | codex | major | The exception for the pause generation holds only while nothing is lost yet | moved to Q10; the exception is removed |
+| 4 | codex | major | Teardown can end a mark before the last write, or wait for ever | moved to Q10; the text is removed |
+| 5 | codex | major | An old reply can get a new fence epoch after waiting for the stream | moved to Q10 |
+| 6 | codex | major | When a known server's break is not applied, only that server's keys advance, so a fetch from another replica survives | **fixed here:** the keys of every known server in the source's cells advance (C31, row 4; callbacks.md, section 4, 5.6, points 7 and 8, rows B3, X1, M1 and O1). X1 and M1 are included because such a call may name files that the client does not apply. A reset and an empty break name none and keep the source's own keys. C5, C6, C15 and C19 test two replicas |
+| 7 | codex | major | Rx can drop a datagram that arrived after the advance that covers its event | moved to Q10 |
+| 8 | codex | major | The amendment is recorded as accepted before its design issue exists | fixed: it is marked as proposed in C31, the status line, the index and the Review entry |
+| 9 | codex | minor | The design issue and the maintainer's summary overstate the rule and the estimate | fixed: both rewritten, shorter |
+| 10 | gemini | major | Replies whose end a front end never reports have no bounded record; a repeated report can count for another reply | moved to Q10; the text is removed |
+| 11 | gemini | minor | A server key can retire between check and claim | moved to Q10 |
+| 12 | gemini | minor | rx.md states the rate-limit row twice without the exception for unmatched addresses | fixed: rx.md, 5.10, point 5, and section 9 |
+| 13 | gemini | minor | Test 9 of the seams specification can cause a pause in its run for unmatched addresses | the test is back to the text of `main` |
+| 14 | gemini | minor | The issue and the summary understate what a mark costs and leave out loss by overload | fixed with 9; the mark is gone |
 
-Round 4 is the first read by a second family. Its count is higher, but only one finding comes from the last fix. Three, the blocker among them, are older than this change and lie in the neighbouring texts that it leans on: the submission step, the rate-limit row and the overload rule of the seams specification. The rest are about evidence, tests and one accepted cost. The fix removes one competing rule and adds one: which lock joins the check and the claim.
+**Back to the text of `main`:** all of vfs-contract.md but one paragraph of 5.9 and Q10; all of seams-and-scheduling.md but the quoted trigger of C31; in callbacks.md, the lock text of 5.6, point 2, the mark and its count (5.6, point 3; section 6), and their tests.
 
-The rounds before:
+**This opens two older faults again,** both found in round 4: a break of another file can come between the check and the claim, and the seams specification has a second overload rule. Both are listed in Q10.
 
-From round 1 to round 2 the counts did not fall. Four findings of round 2, the blocker among them, came from the fixes of round 1. Two of those fixes each added a limit against a Firm line, and most of the rest follows from them. The kind has not drifted: how far a break reaches and how long a mark lasts. Fix round 2 removed both limits instead of adding text around them, and in round 3 the counts fell. What was left is one row not deleted, and the end of the mark written as a list that missed cases. Fix round 3 deletes the row and puts one condition in place of the list.
+**What the volume rule needs** is stated as one property without a mechanism (callbacks.md, 5.6, point 3): from the time a call records its tuple until its reply can no longer be delivered, and while an entry it installed is cached, the context's volume record shows whether the volume is read-only or backup. Without it the rule would again depend on a held promise.
+
+Until Q10 is settled the pages do not claim that no old data is delivered after a break. It blocks the service's registration and every delivery of cached data that relies on a break.
 
 ## Choices the text makes
 
-- **The promise rule is now per context too.** The old rule widened a break in every context if any context held a promise. Each context with a credential marks its own record when it sends a call, so it does not need another's promise. What this gives up: a context that was shown a read-only volume as read/write is no longer helped by another context's promise. Section 8 states that residual.
-- **Without a credential the mark lasts until the reply is submitted,** not only to its arrival, since a break can come between the two. In a binding in its own process it lasts until the daemon knows how the reply ended.
-- **A cost, stated in section 8 and Q10.** A forged break needs only a volume's number, from any address, to make reads of a volume of any type repeat or fail. The budget for such breaks is unchanged, but one unit of it reached one file before and reaches a whole volume now. By arithmetic, not measurement: at a round trip of 50 ms one source can hold about 50 volumes, and all sources about 200, if each call names many volumes and the client knows one cell; with one volume in each call it is half, and more cells lower it further.
-- **A mark can outlast a stalled reply.** No deadline ends it (round 4, finding 2).
-- **What the budget still discards.** A break from an unmatched source over its budget is discarded (row B4), a genuine one too, and a reset from one moves nothing (row R2). Both rules are older than this change, which keeps them; section 8 names both, and C31, row 4, now states the first.
+- **The promise rule is per context.** The old rule widened a break in every context if any context held a promise. What this gives up: a context that was shown a read-only volume as read/write is no longer helped by another context's promise (callbacks.md, section 8).
+- **A forged break costs reads.** It needs only a volume's number, from any address, to make reads of a volume repeat or fail. The budget for unmatched addresses is unchanged, but one unit reached one file before and reaches a whole volume now. By arithmetic, not measurement: at a round trip of 50 ms one source can hold about 50 volumes, and all sources about 200, if each call names many volumes and the client knows one cell.
+- **A flood in one server's name reaches its cells.** All known servers of those cells are suspected, at most once per `cb.advance_interval`; before, only that server was.
+- **What the budget still discards.** A break from an unmatched address over its budget, or in an overload, is lost, a genuine one too (rows B4 and O2); a reset from one moves nothing (row R2). These rules are older than this change.
 
 ## Decisions touched
 
-- **Amended (Working):** C31, rows 1, 2 and 4, its "Why" and its "Revisit if".
-- **Relied on, unchanged (Firm):** C16, points 2, 3 and 6; C18, point 2; C19, point 1; C24, points 2, 3, 6 and 7; O23, rule 4.
+- **Amendment proposed (Working):** C31, rows 1, 2 and 4, its "Why" and its "Revisit if".
+- **Relied on, unchanged (Firm):** C16, points 2 and 3; C18, point 2; C19, point 1; C24, points 2, 3, 6 and 7; O23, rule 4.
 - **Relied on, unchanged (Working):** C20, point 1; C31, points 1 to 4; C32, points 2 and 3; C34, point 6.
 
 The sweep is listed in ADR 0004's Review section.
 
 ## Still owed
 
-- The design issue with which an amendment starts (docs/adr/README.md, "Amending a working decision"). #66 is the specification's task.
-- A verification of the fixes of round 4, and the other reviews that class S and an amendment of an architecture ADR require.
-- The tests of C17. They come with the code; *In flight* and *Cached* must first fail without the mark.
+- The design issue with which an amendment starts (docs/adr/README.md, "Amending a working decision"): a draft, not filed. The amendment stays proposed until then and until the maintainer accepts it.
+- The first review of the redesigned text, and the other reviews that class S and an amendment of an architecture ADR require.
+- The design of the fence step: vfs-contract.md, Q10.
+- The tests of C5, C6, C15, C17 and C19. They come with the code; *In flight* and *Cached* must first fail when only a held promise widens a break.
 - Whether servers break a read-only volume this way at all, and whether they name vnode 0: callbacks.md, Q1.
-- How the daemon learns whether a front end wrote a reply, and how a front end finds that its stream has ended: vfs-contract.md, Q9.
 
 ## Consistency pass
 

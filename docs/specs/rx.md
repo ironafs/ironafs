@@ -87,9 +87,10 @@ ADR 0004, C30, points 1 and 2 (**Working**):
 >    convention `[DES-011]`, for outgoing calls and for the callback service.
 > 2. One `rx` thread owns the sockets. It never takes a cache lock.
 
-ADR 0004, C31 (**Working**), the table row and point that bind Rx:
+ADR 0004, C31 (**Working**), the table row and point that bind Rx (the row
+in the words of the amendment proposed on 2026-12-24, not accepted yet):
 
-> | More than the rate limit can process | from a known server's address: the suspect epoch of the affected servers advances **before** work is dropped or acknowledged; from a source whose address the client could not keep: that of every server does; from an address matching no known server: no epoch moves, and the work is dropped. Drops are counted |
+> | More than the rate limit can process | from a known server's address: the suspect epoch of every known server in the cells that source could be in advances **before** work is dropped or acknowledged; from a source whose address the client could not keep: that of every server does; from an address matching no known server: no epoch moves, and the work is dropped. Drops are counted |
 >
 > 2. **A break from a known server is never discarded.** Over that server's
 >    rate limit, it marks the server's callbacks suspect instead.
@@ -1608,7 +1609,8 @@ callbacks (C4, point 4).
    the affected servers has advanced, under its own specification),
    every datagram held under it is dropped and counted (`overload_dropped`), and its
    charge released. So the epoch moves before any work is dropped or
-   acknowledged (C31, the rate-limit row). A datagram that would not fit
+   acknowledged, except for an address that matches no known server, for
+   which none moves (C31, the rate-limit row). A datagram that would not fit
    `rx.in.held_bytes` is not held: it is point 6's. One that does fit
    `rx.in.held_bytes` always fits the total too, since the held
    allowance is kept free inside the total (point 2).
@@ -2086,7 +2088,7 @@ anyone who can forge a source address (off the path) or see the traffic
 | C19, point 1: null-class data never feeds an authenticated path | 5.8, points 1 and 10: outcomes report class and level | A17 |
 | C24, point 7, and C32, point 1: trust only from a reply matched by its random identity | 5.6, point 3 (keepalive call number from `Rng`); 5.7, point 5 (outcome carries the endpoint) | A18 |
 | C30, points 1 and 2: one socket per family, one `rx` thread, no cache lock | 5.12, points 1 and 3 | review of `ironafs-net` |
-| C31, rate-limit row, and point 2: epoch moves before work is dropped | 5.10, points 4 to 6 | A12, A13, A14 |
+| C31, rate-limit row, and point 2: epoch moves before work is dropped, except for an address that matches no known server | 5.10, points 4 to 6 | A12, A13, A14 |
 | DATA validation precedes admission, liveness and receive credit | 5.4, points 15 and 16; 5.7, points 12 and 14; 5.8, points 5 and 6; 5.10, points 3, 4 and 7 | R11, R14, A28 |
 | C32, point 5: checked at serve time | 5.10, point 6, and 5.12, point 5: a generation the serve path reads | A14 |
 | C39, point 3: queues bounded in bytes | 5.2; 5.10, point 2; 5.11, "The event queue"; 5.7, point 14 (`rx.in.reply_deadline`) | A11; A16; A22; A23; A26 |
