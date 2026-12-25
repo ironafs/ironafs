@@ -263,7 +263,8 @@ impl fmt::Debug for ReadData {
 /// specification, 5.1, point 2).
 ///
 /// A reply carries no error code and no room for one: a failure is the
-/// `Err` of a [`Completion`], so no reply can be both (C46, point 4).
+/// `Err` of a [`Completion`]'s outcome, so no reply can be both (C46,
+/// point 4).
 #[derive(Debug)]
 pub enum Reply {
     /// To `lookup`: the entry found. The binding now holds one more
@@ -297,8 +298,9 @@ pub enum Reply {
     Statistics(FsStatistics),
 }
 
-/// A request that succeeded: its reply, and what the core ignored of the
-/// request (the contract specification, 5.1, point 2).
+/// A request that succeeded, as its worker submits it to the fence check:
+/// its reply, and what the core ignored of the request (the contract
+/// specification, 5.1, point 2; 5.9, point 2).
 #[derive(Debug)]
 pub struct Answered {
     /// The operation's payload.
@@ -308,9 +310,36 @@ pub struct Answered {
     pub ignored_extensions: IgnoredExtensions,
 }
 
-/// How a request ends: answered, or with the error it failed with, never
-/// both (the contract specification, 5.1, point 2).
-pub type Completion = Result<Answered, VfsError>;
+/// How a request ends: with its reply or with the error it failed with,
+/// never both, and in either case with what the core ignored of the
+/// request (the contract specification, 5.1, point 2).
+///
+/// ```
+/// use ironafs_vfs::{Answered, Completion, IgnoredExtensions, Reply, VfsError};
+///
+/// // A success that reaches its submission after the deadline: the error
+/// // takes the reply's place, and still names the ignored extension.
+/// fn too_late(answered: Answered) -> Completion {
+///     Completion {
+///         outcome: Err(VfsError::TimedOut),
+///         ignored_extensions: answered.ignored_extensions,
+///     }
+/// }
+///
+/// let ignored_extensions = IgnoredExtensions::new([7])?;
+/// let completion = too_late(Answered { reply: Reply::Done, ignored_extensions });
+/// assert!(matches!(completion.outcome, Err(VfsError::TimedOut)));
+/// assert_eq!(completion.ignored_extensions.tags(), [7]);
+/// # Ok::<(), ironafs_vfs::ExtensionError>(())
+/// ```
+#[derive(Debug)]
+pub struct Completion {
+    /// The operation's payload, or why it failed.
+    pub outcome: Result<Reply, VfsError>,
+    /// The tags of the request's unknown non-critical extensions (N41,
+    /// point 9; 5.6, point 5). Empty for a release, which carries none.
+    pub ignored_extensions: IgnoredExtensions,
+}
 
 /// The core, as a layer sees it (the contract specification, 5.1): the
 /// operations of the read-only milestone. The operations that change a
@@ -318,15 +347,20 @@ pub type Completion = Result<Answered, VfsError>;
 /// notification, `reclaim`, `volume_sync`, `pin` and `unpin` are not here
 /// yet.
 ///
-/// Each call hands one request on and returns without waiting for its
-/// outcome, so a layer's reader calls it and goes back to reading (C39,
-/// point 2). The one [`Completion`] of a request with an envelope reaches
-/// the binding the envelope names, from the worker that served it or from
-/// whoever claimed the request at its deadline, a cancel or shutdown (5.8,
-/// point 4). A release has no deadline and no claim, and completes once its
-/// handle has ended (5.8, point 3). `forget`, `cancel`, `acknowledge` and
-/// `purge_failed` have no completion, and a layer never waits for one (5.6,
-/// point 6).
+/// Each call with an envelope hands one request on and returns without
+/// waiting for its outcome, so a layer's reader calls it and goes back to
+/// reading (C39, point 2). Its one [`Completion`] reaches the binding the
+/// envelope names, from the worker that served it or from whoever claimed
+/// the request at its deadline, a cancel or shutdown (5.8, point 4).
+///
+/// A release has no deadline and no claim, and is never handed on: before
+/// the call returns, the calling thread has ended the handle, released
+/// every lock of the core, and written the completion to the binding (5.8,
+/// point 3). `forget`, `cancel`, `acknowledge` and `purge_failed` have no
+/// completion, and a layer never waits for one (5.6, point 6).
+///
+/// A request whose id is that of an open request, or whose binding is
+/// closing, gets no completion (5.2, point 1; 5.8, point 9).
 ///
 /// Every value a layer hands in is untrusted input. Its type has already
 /// refused what is over a cap (5.2). The core still looks up every id and
@@ -399,11 +433,15 @@ pub trait Core {
     /// completion.
     fn forget(&self, binding: BindingId, node: NodeId, count: u64);
 
-    /// Binding operation: ends the open file's handle. It never fails and
-    /// waits for nothing (C9, point 4; 5.6, point 2). Completes `request`
-    /// with [`Reply::Done`] once the core has ended the handle, and never
-    /// with an error, whatever the clock, the load or a shutdown does. A
-    /// layer answers its system only then.
+    /// Binding operation: ends the open file's handle, with its share-access
+    /// reservation, its byte-range locks and its subscription. It never
+    /// fails and waits for nothing (C9, point 4; 5.6, point 2). Completes
+    /// `request` with [`Reply::Done`] once the core has ended all of them,
+    /// and never with an error, whatever the clock, the load or a shutdown
+    /// does. A layer answers its system only then.
+    ///
+    /// If `request` is the id of an open request, that is a layer fault: the
+    /// handle ends all the same, and nothing is completed (5.2, point 1).
     fn release(&self, binding: BindingId, request: RequestId, handle: HandleCap);
 
     /// Binding operation: ends the open directory's handle, as
