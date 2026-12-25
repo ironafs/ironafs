@@ -1490,6 +1490,8 @@ fn deadline_check_refuses_bare_names_and_expressions_in_place_of_a_recorded_stam
         "&request.arrival()",
         "reply.first_sent.as_ref().unwrap_or(&fallback)",
         "reply.first_sent.as_ref().ok_or(E)",
+        "reply.first_sent.as_ref()?.other",
+        "reply.first_sent.as_ref().ok_or(E)?.other",
     ] {
         assert_eq!(
             deadline_check(FOUR, &format!("clock, x, {from}, d")),

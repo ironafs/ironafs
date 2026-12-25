@@ -526,6 +526,10 @@ fn local_min_class_refuses_only_its_cell() {
     let rule = machine.rules().iter().next().unwrap();
     assert_eq!(rule.scope, Scope::All);
     assert!(rule.covers(&CellName::new(b"unconfigured").unwrap()));
+
+    let refused = local("[cells.first]\nunknown = 1\n[security]\nfips = \"\"\n").unwrap_err();
+    assert_eq!(refused.first().kind(), &SchemaErrorKind::UnknownKey);
+    assert_eq!(refused.rules().iter().next().unwrap().scope, Scope::All);
 }
 
 #[test]

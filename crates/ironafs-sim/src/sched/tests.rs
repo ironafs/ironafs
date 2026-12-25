@@ -870,6 +870,24 @@ fn a_push_no_task_accepts_expires_and_the_run_still_ends() {
 }
 
 #[test]
+fn expiring_one_push_keeps_the_next_push_signalled() {
+    let outcome = run_with(&Config::new("staggered", 4), |setup| {
+        setup.world(SharedWorld::default());
+        setup.task("caller", |cx: &TaskCx| {
+            // Each push lives for ten seconds. Accept between the two expiries.
+            for delay in [5, 6] {
+                cx.call(b"push", boot_in(cx, Duration::from_secs(1)))
+                    .unwrap();
+                pause(cx, Duration::from_secs(delay)).unwrap();
+            }
+            let incoming = cx.accept(0, boot_in(cx, Duration::from_secs(1)));
+            assert_eq!(incoming.map(|call| call.push), Ok(1));
+        });
+    });
+    assert_eq!(outcome.failure, None, "{}", outcome.trace);
+}
+
+#[test]
 fn a_late_respond_after_expiry_changes_nothing() {
     let world = SharedWorld::default();
     let outcome = run_with(&Config::new("late", 1), |setup| {

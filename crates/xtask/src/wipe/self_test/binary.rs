@@ -155,7 +155,7 @@ pub(super) fn run(
     )
 }
 
-/// Checks the binary against the shipping library through the whole assembly gate.
+/// Checks the binary and its dependency through the whole assembly gate.
 pub(super) fn shipping_profile(
     tools: &Tools,
     dir: &Path,
@@ -164,19 +164,30 @@ pub(super) fn shipping_profile(
     harness: &Path,
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    let case = "only the binary built under another profile";
-    let mut fixture = binary_crates(None);
-    fixture.add_crate(crate::os::CRATE, &[]);
-    fixture.workspace_tail(&format!(
-        "\n{profile}\n[profile.release.package.ironafs-cli]\ncodegen-units = 7\n"
-    ));
-    let workspace = fixture.load(dir, super::CHECK, case)?;
-    expect_refusal(
-        case,
-        crate::wipe::release_assembly(tools, &workspace.root, harness, dir, target),
-        "afs is not built under the shipping profile (different codegen-units)",
-        output,
-    )
+    for (case, package, caller) in [
+        ("only the binary built under another profile", CLI, "afs"),
+        (
+            "only the binary dependency built under another profile",
+            DEP,
+            "fixture_dep",
+        ),
+    ] {
+        let dir = dir.join(package);
+        let dependency = (package == DEP).then_some("pub fn f() {}\n");
+        let mut fixture = binary_crates(dependency);
+        fixture.add_crate(crate::os::CRATE, &[]);
+        fixture.workspace_tail(&format!(
+            "\n{profile}\n[profile.release.package.{package}]\ncodegen-units = 7\n"
+        ));
+        let workspace = fixture.load(&dir, super::CHECK, case)?;
+        expect_refusal(
+            case,
+            crate::wipe::release_assembly(tools, &workspace.root, harness, &dir, target),
+            &format!("{caller} is not built under the shipping profile (different codegen-units)"),
+            output,
+        )?;
+    }
+    Ok(())
 }
 
 fn expect_refusal<T>(

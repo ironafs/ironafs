@@ -222,6 +222,10 @@ fn a_second_init_while_one_is_pending_is_refused() {
     let (reply, _) = reply.answer(&config());
     session.finish(reply).unwrap();
     assert_eq!(session.minor(), Some(40));
+
+    // After negotiation a pending refusal does not hold the INIT guard.
+    assert_eq!(refused(&mut session, &init(4, 40)), Malformed::InitAgain);
+    assert_eq!(refused(&mut session, &init(5, 40)), Malformed::InitAgain);
 }
 
 #[test]

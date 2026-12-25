@@ -55,6 +55,7 @@ fn main_events_refuse_extra_push_filters_or_branches() {
     for options in [
         "branches: [main]\n    paths: [src]",
         "branches: [main, other]",
+        "branches: [main]\n  issues: {}",
     ] {
         let changed = MAIN.replace("branches: [main]", options);
         let root = yaml::parse(&changed).unwrap();

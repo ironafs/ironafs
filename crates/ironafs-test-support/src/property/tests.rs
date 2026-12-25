@@ -56,11 +56,11 @@ fn resolve_seed_prefers_environment_then_explicit_then_name() {
 fn property_uses_its_configured_seed_unless_overridden() {
     #[expect(
         clippy::disallowed_types,
-        reason = "rule 7: isolate the seed variable in a child that only resolves a fixed seed"
+        reason = "rule 7: isolate the seed variable in a child that only resolves seeds"
     )]
     type Command = std::process::Command;
 
-    for (text, expected) in [(None, 5), (Some("0x10"), 16)] {
+    for (text, fixed, named) in [(None, 5, seed_from_name("name")), (Some("0x10"), 16, 16)] {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args([
             "--ignored",
@@ -76,7 +76,7 @@ fn property_uses_its_configured_seed_unless_overridden() {
         let ran = child.output().unwrap();
         let shown = String::from_utf8_lossy(&ran.stdout);
         assert!(ran.status.success(), "{shown}");
-        let wanted = format!("resolved seed {expected}");
+        let wanted = format!("resolved seeds {fixed} {named}");
         assert!(
             shown.lines().any(|line| line == wanted),
             "{text:?}: {shown}"
@@ -88,8 +88,9 @@ fn property_uses_its_configured_seed_unless_overridden() {
 #[ignore = "child of the property seed test, which controls the seed variable"]
 fn child_prints_resolved_seed() {
     let seed = Property::new("name").seed(5).resolved_seed();
+    let named = Property::new("name").resolved_seed();
     // Uncaptured, libtest leaves its own line open before this one.
-    println!("\nresolved seed {seed}");
+    println!("\nresolved seeds {seed} {named}");
 }
 
 #[test]
