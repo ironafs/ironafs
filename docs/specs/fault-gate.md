@@ -46,9 +46,8 @@ feature predicates inside it.
 **The limit.** The gate and its source checks guard against a mistake: an
 ordinary edit or configuration that lets `fault` into a release. They do
 not guard against someone who writes code or a manifest in order to defeat
-them, such as a macro that assembles `extern crate`, a module hidden by a
-false test gate, or a library root in `benches/`. The class S review of
-`ironafs-disk` holds that (S4).
+them, such as a macro that assembles `extern crate` or a module
+declaration. The class S review of `ironafs-disk` holds that (S4).
 
 ## 4. Terms
 
@@ -63,12 +62,13 @@ false test gate, or a library root in `benches/`. The class S review of
 
 ### 5.1 The gate
 
-1. The gate is the function `gate::check`, in `src/gate.rs`. It takes a
-   `Site` and is the only way to an entry point.
+1. The gate is the function `gate::check`, in `src/gate.rs`, which
+   `src/lib.rs` declares without a condition. It takes a `Site`. Every call
+   of an entry point goes through it: point 2 keeps other files out, and
+   within `gate.rs` class S review holds it.
 2. The entry points are in `src/gate/entry.rs`. `gate.rs` declares it
    once, with these lines, so the compiler lets nothing outside `gate`
-   name an entry point `[OWN: privacy makes "through the gate" a fact the
-   compiler checks]`:
+   name an entry point:
 
    ```rust
    #[cfg(feature = "fault")]
@@ -118,9 +118,8 @@ false test gate, or a library root in `benches/`. The class S review of
    ironafs-disk --release --locked --target <host>`, without and then with
    `--features fault`. `<host>` is the host that `rustc -vV` names; the
    option wins over a configured target `[O13]`:
-   - the first must succeed and report the library's artifact, in
-     `<host>/release` of the target directory. It is the control: without
-     it, the second build's failure shows nothing;
+   - the first, the control, must succeed and report the library's
+     artifact, in `<host>/release` of the target directory;
    - the second must fail, with exactly one error message. That message
      is the guard's text, from the library of `ironafs-disk`.
 
@@ -144,8 +143,8 @@ false test gate, or a library root in `benches/`. The class S review of
 6. Four planted tests give the judgement of point 4 a small package. The
    first package is in the form of 5.1, and must pass: without that, a
    fault in the package or in how it is built could pass for a refusal.
-   Each of the others is the first with one change to one file, and must be
-   refused for the reason that its test asserts `[O3]`:
+   Each of the others is the first with one change to one file. Its control
+   must succeed, and it must be refused for the reason asserted `[O3]`:
 
    | File | Change | Reason asserted |
    |---|---|---|
@@ -153,12 +152,10 @@ false test gate, or a library root in `benches/`. The class S review of
    | `Cargo.toml` | `[profile.release]` sets `debug-assertions = true` | the build with `fault` succeeded |
    | `entry.rs` | another `::core::compile_error!`, under `#[cfg(feature = "fault")]`, stands in the guard's place | it failed otherwise than with the guard's error alone |
 
-   In each, the control must succeed.
-7. A planted package has no dependency and a `[workspace]` table of its
-   own; without one, Cargo takes it for a part of the checkout's
-   workspace. It has no lock file, so its builds use `--offline` in place
-   of `--locked` `[O5]`. They are isolated as in point 5, and also have a
-   fresh Cargo home and run in the root directory, with `--manifest-path`
+7. A planted package has no dependency and a `[workspace]` table of its own.
+   It has no lock file, so its builds use `--offline` in place of `--locked`
+   `[O5]`. They are isolated as in point 5, and also have a fresh Cargo home
+   and run in the root directory, with `--manifest-path`
    `[OWN: Cargo reads configuration from its home, from the directory it
    runs in and from every one above, so a home of its own alone does not
    keep out a developer's profile settings; O4]`. The root directory is
@@ -188,21 +185,24 @@ it also refuses:
    Outside test code, a second condition is an attribute of its own;
 3. a `gate.rs` without the declaration of 5.1, point 2, or an `entry.rs`
    without the guard of 5.1, point 3, each exactly as written there, once
-   and at the file's top level. A visibility or another attribute on
-   either is refused, and so is a `cfg` or `cfg_attr` over either whole
-   file;
+   and at the file's top level, with no visibility or other attribute; a
+   library root that does not declare `mod gate;` once at its top level, or
+   has a `cfg` or `cfg_attr` on that declaration; and a `cfg` or `cfg_attr`
+   over any of the three whole files `[OWN: without the gate module the
+   guard is not compiled, and a test on another system does not show it]`;
 4. in the gate's files, a module declared outside `entry` that is not test
    code, unless `#[cfg(feature = "fault")]` is its one outer attribute. So
    a module for one system is declared inside `entry`, where it may have a
    condition of its own;
 5. in the package, a build script `[OWN: it could set a predicate that no
    rule here reads]`, and a dependency of any kind that Cargo exposes to
-   Rust as `core`, by whatever name, rename or library name: its macro
-   could take the guard's place `[O11]`;
-6. a workspace that has the package, if `gate.rs` or `gate/entry.rs` of
-   its library directory is not among the files read, or if Cargo's target
-   directory lies inside the package's directory: the walk over the sources
-   (`workspace_files` in `seams.rs`) skips it, and a module there `[O12]`;
+   Rust as `core`, by its package's name, a rename or its library's name:
+   its macro could take the guard's place `[O11; Q3]`;
+6. a library root other than the package's `src/lib.rs`, and a file that the
+   library reaches outside test code, the root included, but that points 1
+   to 4 did not read, since the walk over the sources skips some paths,
+   such as Cargo's target directory `[O12]`. So those points read the whole
+   library, as its `mod` declarations give it;
 7. in the gate's files, a `#[cfg(test)]` with another outer attribute
    directly before or after it, whatever the two stand on. The probe and
    its site have `#[cfg(test)]` alone. Test code that needs `fault` or
@@ -212,11 +212,14 @@ it also refuses:
    above it stays and is read as the next item's; O10]`.
 
 Points 1 to 4 read what remains when test code is left out, point 7 reads a
-gate file before that, and points 5 and 6 read no source. A doc comment is
-not an attribute here, since the reader drops it.
+gate file before that, and point 5 reads no source. A doc comment is not an
+attribute here, since the reader drops it.
 
-`check-seams --self-test` plants each refusal. For points 4 and 7 it has at
-least these cases, each in a gate file that is right but for them:
+`check-seams --self-test` plants each refusal: in the library root, both a
+condition on `mod gate;` and one over the whole file; for point 5, all three
+ways to the name `core`; for point 6, a root in `benches/` and a module in
+the target directory. For points 4 and 7 it has at least these cases, each
+in a gate file that is right but for them:
 
 | Text | Result |
 |---|---|
@@ -241,10 +244,9 @@ The rule needs three things that `check-seams` does not have today:
 - the string literals, with their spelling. `rust_source` can keep them.
   `check-seams` drops them, and how it reads items, test items among them,
   rests on the string in `extern "C"` being absent. That must still work;
-- for this package, what `cargo metadata` says: whether it is there, its
-  directory and its library's, its build script, the target directory, and
-  the names its resolved dependencies have in Rust. The files alone cannot
-  tell a package with no file read from no package;
+- for this package, its library root, its build script and the names of its
+  resolved dependencies in Rust, from `cargo metadata`, and the files that
+  the library reaches, which the census of `check-seams` follows;
 - for point 7, the tokens of the gate's files before test code is left out.
 
 ### 5.4 What is shipped
@@ -256,25 +258,24 @@ refuses exactly those without debug assertions]`. The binary's own setting
 does not show it: an override can turn them on for this package alone
 `[O14]`. Another shipped profile changes this specification first.
 
-Nothing here shows that condition; #238 does, for each shipped target, with
-two things:
+Nothing here shows that condition. #238 must prove, for each shipped target,
+in a way that it settles (Q2):
 
-- the JSON messages of the release build itself. For `ironafs-disk` they
-  give `fault` absent from the features and `debug_assertions` false. The
-  binary that they report is tied to the shipped file by its digest;
-- the check of the binary that the test strategy asks for (section 8,
-  point 2), which proves the entry points absent. The messages do not
-  replace it: a compiler flag can also set the predicate `[O1]`, and
-  whether the messages then show it is UNVERIFIED.
+- how the release was built: its invocation, and that `fault` and
+  `debug_assertions` were both off in effect, compiler flags and environment
+  included, in the `ironafs-disk` unit linked into the binary;
+- that this is evidence about the shipped bytes, bound to them by digest;
+- apart from that, that the entry points are absent from the binary (test
+  strategy, section 8, point 2).
 
 ### 5.5 What is proved, and what is not
 
 The two builds of 5.2, point 4, show one thing: on the host that runs them,
 under the configuration in effect there, the checkout's release build of
 `ironafs-disk` succeeds, and with `fault` is refused. The variables of 5.2,
-point 5, have no part in it. The source rule shows the form of the gate and
-the guard, and that outside test code no other feature predicate stands in
-the package.
+point 5, have no part in it. The source rule shows that every build of the
+library compiles the gate, the form of the gate and the guard, and that
+outside test code no other feature predicate stands in the library.
 
 **What a mistake can still get past them:**
 
@@ -283,8 +284,7 @@ the package.
   silent there, and 5.4 answers it;
 - a Cargo configuration file outside the repository, which is trusted. One
   that turns debug assertions off for `release` can hide a commit that turns
-  them on; one that turns them on fails the test on a good checkout `[O4]`
-  `[OWN: refusing such files would fail a developer's harmless settings]`;
+  them on; one that turns them on fails the test on a good checkout `[O4]`;
 - fault code with no feature predicate, or under
   `#[cfg(not(feature = "fault"))]` in the gate; an entry point that
   `gate.rs` re-exports, or calls elsewhere than in `check`; a predicate that
@@ -313,7 +313,7 @@ section 3.
 | "an allowed build that reaches an entry point through the gate" | 5.1, points 1 and 2 | the step of 5.2, point 3 |
 | "the rejection of a shipping candidate that compiles `fault`, even one that no forbidden request selected" | 5.1, point 3 | `release_build_with_fault_is_refused`, for the checkout on the host (5.5) |
 | "no shipped build compiles `fault`, however it would be selected" | 5.4, with 5.1, point 3 | the evidence of 5.4 (#238); no test here |
-| "a new fault site cannot bypass the gate" | 5.1, point 2; 5.3; not by these alone (5.5) | the compiler; `check-seams` |
+| "a new fault site cannot bypass the gate" | 5.1, point 2; 5.3; within `gate.rs`, class S review | the compiler; `check-seams`; for calls within `gate.rs`, no check |
 
 ## 10. Tests
 
@@ -441,6 +441,11 @@ where O13 says otherwise.
   Windows the tests of 5.2 are UNVERIFIED until they run there (coding
   standards rule 15), the letter case of 5.2, point 5, and the root
   directory of point 7 among them. Tracked in #243.
+- **Q2. Cargo's messages.** Whether Cargo's JSON messages show a predicate
+  that a compiler flag sets is UNVERIFIED. It blocks #238, not this page.
+- **Q3. A package named `core`.** Which name `cargo metadata` gives a
+  dependency on one is UNVERIFIED. O11 built the other two ways only. It is
+  measured with the pinned toolchain before the code of #260 merges.
 
 ## 14. Review
 

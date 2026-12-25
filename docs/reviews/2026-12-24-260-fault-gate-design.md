@@ -26,10 +26,12 @@ of the first text remains, and wrote the later fixes and this record.
 | 5 | the same | Second family, and refutation of A5: `codex:gpt-6.2-sol`, xhigh | FAIL 1/4/0; the refutation holds |
 | 6, after fix round 5 | `72d53264352b0ef61628d2dc5d7c4de358e179f6` | The first seat, in a new session | FAIL 1/2/0 (uncalibrated on IronAFS) |
 | 6 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 1/3/2 |
+| 7, after fix round 6 | `a44b1e9566d4e7db0ac0e4f7c41ec399dd70e10f` | The first seat, in a new session | FAIL 0/2/1 (uncalibrated on IronAFS) |
+| 7 | the same | The second family, `codex:gpt-6.2-sol`, xhigh | FAIL 0/3/0 |
 
 The pin is calibrated for the design review of a class S change
 ([workflow](../workflow.md) §2, "Model routing"), and not for the
-verification of fixes, rounds 2 to 6. The seat read the repository and ran
+verification of fixes, rounds 2 to 7. The seat read the repository and ran
 no build. Its lane reports no quota headroom.
 
 ## Round 1
@@ -138,6 +140,19 @@ in the gate's files (B2).
 | F7 | Minor | Both | Fix round 5 | Consistency between parts | The page and the draft differ on where test code is left out | Fixed: points 1 to 4 leave it out, point 7 reads it, points 5 and 6 read no source. The draft says the same |
 | F8 | Minor | Second | Fix round 5 | Correctness | O9 names O3's package, which by then had the new guard | Fixed in O9 and in the text before O1 |
 
+## Round 7
+
+Two seats read the same revision, and neither ran a build. Both accept the
+limit of section 3. The second family, as the seat for F2 and F3, ruled that
+the limit answers F2, and F3 in part: G2 has the rest.
+
+| Id | Severity | Seat | Origin | Kind | Finding | Disposition |
+|---|---|---|---|---|---|---|
+| G1 | Major | Both | Fix round 1 | Correctness | Nothing requires the library root to compile the gate. A condition for one system on the root or on `mod gate;` removes the guard elsewhere, and every check passes | Fixed: 5.1, point 1, and 5.3, point 3, refuse both conditions, and the self-test plants both |
+| G2 | Major | Second | Fix round 1 | Correctness | The rules do not reach every production file: some paths are skipped, and the census reads others by itself. "Through the gate" is claimed for calls within `gate.rs` too | Fixed: 5.3, point 6, requires `src/lib.rs` and has one refusal, for a library file that the rules did not read. It replaces the two of E2 and B1. 5.1 and 9 give calls within `gate.rs` to class S review |
+| G3 | Major | Both | Fix round 6 | Contract | The evidence that 5.4 names for #238 does not prove the predicates in effect | Fixed: 5.4 says what #238 must prove, and not how. The question about Cargo's messages is Q2 and blocks #238 |
+| G4 | Minor | First | Fix round 6 | Contract | That the name of a package named `core` is unmeasured stands in this record only, and the self-test need not plant all three ways | Fixed: Q3, UNVERIFIED, blocks the merge of the code of #260. The self-test plants all three |
+
 ## Evidence of the fix rounds
 
 EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain,
@@ -157,41 +172,46 @@ gives the commands and results.
 - **Fix round 5** (`72d53264352b0ef61628d2dc5d7c4de358e179f6`): O2 and O3 again with the
   new guard, steps and target, and O11 to O14. O1 and O4 to O10 are carried
   forward from fix round 4, with the guard as it was written then.
-- **Fix round 6** (the commit that adds this line): O2 again, with `--lib`
+- **Fix round 6** (`a44b1e9566d4e7db0ac0e4f7c41ec399dd70e10f`): O2 again, with `--lib`
   and the integration test. The rest is carried forward; O6, O10, O11, O13
   and O14 are worded more shortly.
+- **Fix round 7** (the commit that adds this line): nothing was run. G1 and
+  G2 were checked by reading `project_architecture` and `workspace_files` in
+  `seams.rs`.
 
 MISSING: what Cargo's messages show when a compiler flag sets the predicate
-(5.4); how `cargo metadata` names a dependency on a package named `core`; a
-run of the rule of 5.3 in `check-seams` and of the judgement of
+(Q2); how `cargo metadata` names a dependency on a package named `core`
+(Q3); a run of the rule of 5.3 in `check-seams` and of the judgement of
 5.2, which need code (O10 ran a trial form of point 7 only), and any run on
 Linux or Windows.
 
-## Convergence note, after round 6
+## Convergence note, after round 7
 
-- **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3. The second
-  family: 5, 4. Open confirmed findings of correctness or contract at the
-  end of round 6: six (F1 to F6), four fixed and two answered by the limit;
-  neither the fixes nor the limit have been verified.
-- **Introduced by the last fix:** five of the eight (F1, F2, F5, F7, F8).
-- **Kinds:** the findings drifted from mistakes to deliberate evasion (F2,
-  F3), which no rule on source text ends. The limit answers that drift. The
-  others are one name rule, one option and the wording of evidence.
-- **Against convergence:** the counts rose for the first seat, and fix round
-  5 brought in most of the findings. Fix round 6 adds no refusal and takes
-  two back.
+- **Trend**, blocker and major. The first seat: 8, 3, 3, 2, 0, 3, 2. The
+  second family: 5, 4, 3. Open confirmed findings of correctness or contract
+  at the end of round 7: four, all fixed in fix round 7 and not yet
+  verified.
+- **Introduced by the last fix:** two of the four (G3, G4). G1 and G2 came
+  with fix round 1.
+- **Kinds:** correctness of the source rule's reach, and what is asked of
+  #238. The drift to evasion ended with the limit, which both seats accept.
+- **For convergence:** both counts fell, there is no blocker, and the two
+  seats found the same gaps. **Against:** fix round 7 adds one condition to
+  5.3, point 3, and replaces point 6. The next verification should read
+  those first.
 
 ## Permission for the fix rounds
 
-Fix rounds 3 to 6 are past the second ([workflow](../workflow.md) §3, step
-7). The owner, 2026-12-24: "All fix rounds so far on the client branches are
-approved, plus one more each for ADR 0013, callbacks, outgoing Rx,
-operations and the fault gate." The one more is fix round 6, the last.
+Fix rounds 3 to 7 are past the second ([workflow](../workflow.md) §3, step
+7). The owner, 2026-12-24, for rounds 3 to 6: "All fix rounds so far on the
+client branches are approved, plus one more each for ADR 0013, callbacks,
+outgoing Rx, operations and the fault gate." Then, the same day, for round
+7: "Callbacks, FUSE codec, fault gate and outgoing Rx: one more round each,
+plus one more if small".
 
 ## What is still open
 
-- The verification of fix round 6 by both seats.
-- The judgement of the limit. For F2 and F3 the second family is the seat:
-  it neither wrote the text nor raised them.
+- The verification of fix round 7 by both seats.
 - The approval of the new text of #260 (A2).
-- For #238: its text must take over the evidence of 5.4 (E4, F5).
+- Q3, before the code of #260 merges.
+- For #238: its text must take over 5.4 and Q2 (E4, F5, G3).
