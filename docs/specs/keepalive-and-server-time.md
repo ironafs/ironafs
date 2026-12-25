@@ -707,7 +707,10 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      generation), the network generation (C23, point 2), and K's
      `lowerings`, read and recorded in one K step before the call is
      handed to the transport (point 10). It sets K's
-     `recorded_since_advance` (callbacks.md, 5.6, point 3).
+     `recorded_since_advance` (callbacks.md, 5.6, point 3). If nothing
+     can be recorded, as while either pause counter is odd
+     (vfs-contract.md, 5.9, point 3), the attempt sends nothing and the
+     keepalive is due again `ka.min_gap` after it (point 5).
 5. **When a keepalive is due** `[ADR 0004 C32.4: Working; OWN for the
    values]`:
    - **steady state:** while K is active, a keepalive is due a gap after
@@ -742,8 +745,8 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    outcome, after a `Completed` one whose `first_sent` is none (its
    hand-off sample failed: condition 7 fails, and the reply is dropped
    as stale, point 6), and after any attempt that sends nothing (no
-   identity slot, a failed deadline build), no send stamp exists (#71's
-   `RpcError` carries none), and `ka_from` is the arrival the
+   identity slot, a paused socket, a failed deadline build), no send
+   stamp exists (#71's `RpcError` carries none), and `ka_from` is the arrival the
    housekeeping step that handles the outcome or the attempt records, as any ingress records its request's arrival; that
    step runs after the call ended, so after any packet of it was sent,
    and the gap from it is never shorter than the gap from the true send.
@@ -908,8 +911,8 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    and lowers no trust), and the end of the trust the last
    raise set, E after its receipt (point 7). When keepalives go out on
    schedule, the first is at most `ka.interval` plus `ka.deadline` after
-   the loss; when one is not sent (no identity slot, a failed clock
-   sample or deadline build, section 6, point 1), the second applies,
+   the loss; when one is not sent (no identity slot, a paused socket, a
+   failed clock sample or deadline build, section 6, point 1), the second applies,
    at most E after the last receipt. So the bound is at most the larger
    of `ka.interval` + `ka.deadline` and E: 120 seconds with this
    version's values. If A14 fails, this bound does not hold;
@@ -1322,7 +1325,9 @@ bounded revalidation.
   bounded until revalidated.
 - **KA7 Fence moved in flight.** A keepalive is sent; a reset from the
   server (callbacks.md, row R1) advances K; the reply arrives. No raise.
-  The same with a pause and resume of the socket in between.
+  The same with a pause and resume of the socket in between. A keepalive
+  that comes due while either socket is paused is not sent. It is due
+  again `ka.min_gap` later, and its reply raises trust.
 - **KA8 Evidence age.** In production a `Completed` keepalive is
   received within `ka.deadline` of its send, which is less than E, so
   condition 7's "receipt within E of the send" cannot fail through Rx;
