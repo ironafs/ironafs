@@ -164,8 +164,16 @@ pub(super) fn read_report(path: &Path, limit: usize) -> Result<Vec<junit::Case>,
     Ok(cases)
 }
 
-/// Files a crate's inventory, or the removal record, under its name. A file
-/// without the `.txt` suffix is neither.
+/// The stem of a path relative to the inventory's directory, if the path is
+/// one of its files: a crate's list or the removal record, directly in the
+/// directory. The working tree and the base revision are both read by this
+/// rule.
+fn stem(name: &str) -> Option<&str> {
+    name.strip_suffix(".txt").filter(|stem| !stem.contains('/'))
+}
+
+/// Files a crate's inventory, or the removal record, under its name. Any
+/// other file is left out.
 fn file(
     files: &mut Files,
     name: &str,
@@ -173,7 +181,7 @@ fn file(
 ) -> Result<(), Error> {
     if name == REMOVED {
         files.removed = Some(text()?);
-    } else if let Some(stem) = name.strip_suffix(".txt") {
+    } else if let Some(stem) = stem(name) {
         files.inventories.push((stem.to_owned(), text()?));
     }
     Ok(())
@@ -262,7 +270,7 @@ pub(super) fn base_files(
         root,
         scratch,
         &id,
-        |path| path.starts_with(&prefix),
+        |path| path.strip_prefix(&prefix).and_then(stem).is_some(),
         |_| true,
     )
     .map_err(|error| could_not_run(format!("the inventory of {shown}: {error}")))?;

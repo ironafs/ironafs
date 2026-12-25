@@ -78,7 +78,8 @@ To run the checks individually, use the following commands.
   lag behind the tests. `cargo xtask inventory update` adds the tests your
   machine lists. `target=<triple>` marks a test that only one target has, and
   `venue=hosted-setup` an ignored test that its CI job sets a runner up for.
-  A test removed from a list gets a line in `tests/inventory/removed.txt`:
+  A test removed from a list gets a line at the end of
+  `tests/inventory/removed.txt`:
   `<binary id> <test name> #<pull request> <reason>`.
 - `cargo xtask lint-workflows actionlint shellcheck` checks every workflow.
   Append `--self-test` to exercise the same invocation on planted cases.

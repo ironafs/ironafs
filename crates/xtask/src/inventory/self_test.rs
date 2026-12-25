@@ -142,7 +142,7 @@ const CASES: &[Case] = &[
         current: (CLEAN, &[]),
         expect: |outcome| {
             only(outcome, |found| {
-                matches!(found, Violation::RemovalRecordDeleted { .. })
+                matches!(found, Violation::RemovalRecordChanged { .. })
             })
         },
     },

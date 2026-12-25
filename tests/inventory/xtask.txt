@@ -745,8 +745,11 @@ xtask hooks::tests::install_adds_commit_msg_alongside_an_existing_managed_pre_pu
 xtask hooks::tests::install_links_both_hooks_and_leaves_nothing_staged
 xtask inventory::listing::tests::parse_reads_target_and_every_listed_test
 xtask inventory::listing::tests::parse_rejects_a_list_it_cannot_trust
+xtask inventory::tests::inventory_base_holds_the_files_the_working_tree_holds
 xtask inventory::tests::inventory_check_compares_nothing_on_an_empty_run
+xtask inventory::tests::inventory_check_fails_on_a_quarantine_lifted_after_a_move_to_an_unchecked_place
 xtask inventory::tests::inventory_check_fails_on_a_quarantine_mark_replaced_by_a_venue_tag
+xtask inventory::tests::inventory_check_fails_on_a_removal_record_not_added_at_the_end
 xtask inventory::tests::inventory_check_fails_on_a_result_nextest_does_not_list
 xtask inventory::tests::inventory_check_fails_on_deleted_removal_record
 xtask inventory::tests::inventory_check_fails_on_dropped_quarantine_against_main
@@ -771,6 +774,7 @@ xtask inventory::tests::inventory_check_prints_an_entry_moved_to_another_venue
 xtask inventory::tests::inventory_check_reconciles_only_own_tier_and_venue
 xtask inventory::tests::inventory_default_base_says_what_to_do_without_a_remote_main
 xtask inventory::tests::inventory_exits_2_when_it_could_not_run_and_1_on_violations
+xtask inventory::tests::inventory_refuses_a_base_whose_directory_holds_no_list
 xtask inventory::tests::inventory_refuses_a_target_it_keeps_no_entries_for
 xtask inventory::tests::inventory_report_must_hold_a_test_and_fit_its_limit
 xtask inventory::tests::inventory_self_test_reads_a_run_built_outside_its_workspace

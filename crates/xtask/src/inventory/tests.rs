@@ -6,6 +6,7 @@
 
 use super::{Files, Listed, Outcome, Run, Violation, reconcile, self_test, source, update};
 use crate::junit::Case;
+use crate::reuse_report::commit;
 use crate::{Error, fixture};
 
 const TARGET: &str = "x86_64-unknown-linux-gnu";
@@ -147,7 +148,7 @@ fn inventory_check_fails_on_deleted_removal_record() {
 
     assert_only(
         &outcome,
-        |found| matches!(found, Violation::RemovalRecordDeleted { line } if line == "demo c #9 merged"),
+        |found| matches!(found, Violation::RemovalRecordChanged { line } if line == "demo c #9 merged"),
     );
 
     let edited = files(
@@ -156,8 +157,41 @@ fn inventory_check_fails_on_deleted_removal_record() {
     );
     let outcome = reconcile(&edited, &base, &ordinary_run());
     assert_only(&outcome, |found| {
-        matches!(found, Violation::RemovalRecordDeleted { .. })
+        matches!(found, Violation::RemovalRecordChanged { .. })
     });
+}
+
+#[test]
+fn inventory_check_fails_on_a_removal_record_not_added_at_the_end() {
+    let lists = "demo a\ndemo b\n";
+    let base = files(lists, Some("demo c #9 merged\ndemo d #10 gone\n"));
+    for (removed, moved) in [
+        // The base's two lines swapped, then a new line above and between them.
+        ("demo d #10 gone\ndemo c #9 merged\n", "demo c #9 merged"),
+        (
+            "demo e #11 gone\ndemo c #9 merged\ndemo d #10 gone\n",
+            "demo c #9 merged",
+        ),
+        (
+            "demo c #9 merged\ndemo e #11 gone\ndemo d #10 gone\n",
+            "demo d #10 gone",
+        ),
+    ] {
+        let outcome = reconcile(&files(lists, Some(removed)), &base, &ordinary_run());
+        assert_eq!(
+            outcome.violations,
+            [Violation::RemovalRecordChanged {
+                line: moved.to_owned()
+            }]
+        );
+    }
+
+    let appended = files(
+        lists,
+        Some("demo c #9 merged\ndemo d #10 gone\ndemo e #11 gone\n"),
+    );
+    let outcome = reconcile(&appended, &base, &ordinary_run());
+    assert_eq!(violations(&outcome), [] as [String; 0]);
 }
 
 #[test]
@@ -454,7 +488,7 @@ fn inventory_verdict_refuses_a_run_that_compared_nothing() {
     assert!(super::verdict(&compared).is_ok());
 
     let found = Outcome {
-        violations: vec![Violation::RemovalRecordDeleted {
+        violations: vec![Violation::RemovalRecordChanged {
             line: "x".to_owned(),
         }],
         ..Outcome::default()
@@ -507,17 +541,8 @@ fn guest_run() -> Run {
 
 #[test]
 fn inventory_check_reconciles_only_own_tier_and_venue() {
-    let current = files(
-        "demo a\ndemo b\ndemo g venue=hosted-setup\ndemo n tier=nightly\n",
-        None,
-    );
-    let mut run = guest_run();
-    run.listed.push(Listed {
-        package: "demo".to_owned(),
-        binary: "demo".to_owned(),
-        name: "n".to_owned(),
-    });
-    let outcome = reconcile(&current, &current, &run);
+    let current = files("demo a\ndemo b\ndemo g venue=hosted-setup\n", None);
+    let outcome = reconcile(&current, &current, &guest_run());
     assert_eq!(violations(&outcome), [] as [String; 0]);
     assert_eq!(outcome.compared, 2);
     let left: Vec<_> = outcome
@@ -525,24 +550,27 @@ fn inventory_check_reconciles_only_own_tier_and_venue() {
         .iter()
         .map(|(place, count)| format!("{place}: {count}"))
         .collect();
-    assert_eq!(
-        left,
-        [
-            "tier=nightly venue=hosted: 1",
-            "tier=pull-request venue=hosted-setup: 1"
-        ]
-    );
+    assert_eq!(left, ["tier=pull-request venue=hosted-setup: 1"]);
 }
 
 #[test]
 fn inventory_check_fails_on_unknown_venue_tag() {
-    // The last three name a tier and a venue that never go together.
+    // All but the first two are of the test strategy, but no job runs tests
+    // there.
     for tags in [
         "venue=desk",
         "tier=hourly",
         "venue=linux-guest",
         "venue=lab",
+        "tier=nightly",
         "tier=nightly venue=fixed-machine",
+        "tier=weekly venue=test-cell",
+        "tier=phase-gate venue=test-cell",
+        "tier=phase-gate venue=linux-guest",
+        "tier=phase-gate venue=windows-guest",
+        "tier=phase-gate venue=macos-guest",
+        "tier=phase-gate venue=private-ci",
+        "tier=phase-gate venue=lab",
     ] {
         let current = files(&format!("demo a\ndemo b\ndemo g {tags}\n"), None);
         let outcome = reconcile(&current, &current, &ordinary_run());
@@ -655,6 +683,93 @@ fn inventory_check_fails_on_a_quarantine_mark_replaced_by_a_venue_tag() {
     assert_only(
         &outcome,
         |found| matches!(found, Violation::QuarantineLifted { key, issue: 7 } if key.name == "g"),
+    );
+}
+
+#[test]
+fn inventory_check_fails_on_a_quarantine_lifted_after_a_move_to_an_unchecked_place() {
+    let base = files("demo a\ndemo b\ndemo g quarantined=#7\n", None);
+    let moved = files(
+        "demo a\ndemo b\ndemo g venue=hosted-setup quarantined=#7\n",
+        None,
+    );
+    let lifted = files("demo a\ndemo b\ndemo g venue=hosted-setup\n", None);
+
+    // The first change moves the entry and keeps its mark.
+    let outcome = reconcile(&moved, &base, &guest_run());
+    assert_eq!(violations(&outcome), [] as [String; 0]);
+    assert_eq!(outcome.moved.len(), 2, "{:?}", outcome.moved);
+
+    // The second, on top of it, drops the mark: the test still never ran.
+    let outcome = reconcile(&lifted, &moved, &guest_run());
+    assert_only(
+        &outcome,
+        |found| matches!(found, Violation::QuarantineLifted { key, issue: 7 } if key.name == "g"),
+    );
+
+    // With a passing result the mark may go.
+    let mut passing = guest_run();
+    passing.results.push(Case {
+        binary: "demo".to_owned(),
+        name: "g".to_owned(),
+        passed: true,
+    });
+    let outcome = reconcile(&lifted, &moved, &passing);
+    assert_eq!(violations(&outcome), [] as [String; 0]);
+}
+
+/// Writes `present` (path, text) below the inventory's directory of a new
+/// repository and reads it back from the working tree and from a commit.
+fn read_both(test: &str, present: &[(&str, &str)]) -> (Files, Result<Files, Error>) {
+    let dir = fixture::test_dir(test).unwrap();
+    let root = dir.join("root");
+    for (path, text) in present {
+        fixture::write_file(&root.join(super::DIR).join(path), text).unwrap();
+    }
+    fixture::git(&root, &["init", "-q"]).unwrap();
+    let base = commit(&root, None).unwrap();
+    let tree = source::read_files(&root.join(super::DIR));
+    let committed = source::base_files(&root, &dir.join("scratch"), &base);
+    fixture::remove_dir(&dir).unwrap();
+    (tree.unwrap(), committed.map(|(_, files)| files))
+}
+
+#[test]
+fn inventory_base_holds_the_files_the_working_tree_holds() {
+    let (tree, base) = read_both(
+        "inventory-same-files",
+        &[
+            ("README.md", "not a list\n"),
+            ("demo.txt", "demo a\n"),
+            ("other.txt", "other b\n"),
+            ("removed.txt", "demo c #9 merged\n"),
+            ("sub/nested.txt", "nested n\n"),
+        ],
+    );
+    let base = base.unwrap();
+    assert_eq!(
+        tree.inventories,
+        [("demo", "demo a\n"), ("other", "other b\n")]
+            .map(|(name, text)| (name.to_owned(), text.to_owned()))
+    );
+    assert_eq!(tree.removed.as_deref(), Some("demo c #9 merged\n"));
+    assert_eq!(base.inventories, tree.inventories);
+    assert_eq!(base.removed, tree.removed);
+}
+
+#[test]
+fn inventory_refuses_a_base_whose_directory_holds_no_list() {
+    let (tree, base) = read_both(
+        "inventory-no-list",
+        &[
+            ("README.md", "not a list\n"),
+            ("sub/nested.txt", "nested n\n"),
+        ],
+    );
+    assert_eq!(tree.inventories, []);
+    assert!(
+        matches!(&base, Err(Error::CouldNotRun { reason, .. }) if reason.contains(super::DIR)),
+        "{base:?}"
     );
 }
 

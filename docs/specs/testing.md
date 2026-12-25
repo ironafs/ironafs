@@ -775,14 +775,16 @@ Everything in 5.2.1, plus:
    - Each entry carries the tier and venue that run it, from 5.5's closed
      set; an entry without one is the pull-request tier's on hosted
      runners. A job reconciles the entries tagged for its own tier and
-     venue, and leaves the others to the job that is theirs: a venue test
-     that compiles on a hosted runner but cannot run there is filtered
-     out of the pull-request job and is checked by its venue's manifest,
-     which fails unless every entry tagged for it ran and passed. A tag
-     that names no tier or venue of 5.5, or a pair point 12 there does not
-     hold, fails `[OWN: a test that only its venue can run would otherwise
-     have to be marked quarantined on every pull request, which would make
-     quarantine meaningless]`.
+     venue, and leaves the others to the job that is theirs. A venue test
+     that compiles on a hosted runner but cannot pass in its ordinary test
+     run is ignored there. A test that a pull-request job sets a hosted
+     runner up for (`hosted-setup`) runs in a step of that job. A test of a
+     venue outside the pull-request tier is checked by its venue's
+     manifest, which fails unless every entry tagged for it ran and
+     passed. A tag that names no tier or venue of 5.5, or a pair point 12
+     there does not hold, fails `[OWN: a test that only its venue can run
+     would otherwise have to be marked quarantined on every pull request,
+     which would make quarantine meaningless]`.
    - A sharded run is reconciled over the union of its shards; a shard
      that did not report fails the job (5.5, point 1).
    - The inventory is reconciled with the run's own results: a listed
@@ -799,8 +801,10 @@ Everything in 5.2.1, plus:
    - Removal is checked against `main`'s inventory, not only the pull
      request's own files: every name gone from it needs a line in
      `tests/inventory/removed.txt` (name, reason, pull request), a file
-     that only grows. A quarantine mark in `main`'s inventory stays until
-     the test runs again, and a new mark cites its issue. The job prints
+     that only grows: `main`'s lines stay first, unchanged and in order. A
+     quarantine mark in `main`'s inventory stays until the run that checks
+     its removal shows the test passing, whatever the entry's tier and
+     venue, and a new mark cites its issue. The job prints
      removed and newly quarantined names first, then per-crate counts and
      the change against `main`.
    - Table rows, corpus entries, simulator cases, seeds, fuzz targets and
@@ -1103,19 +1107,18 @@ by nature.
     or runs a timed benchmark (5.6, point 3).
 12. **The places an inventory entry may name** (5.4, point 5), as its
     `tier=` and `venue=` tags. No other pair is accepted; a tag left out
-    is `pull-request` or `hosted`.
+    is `pull-request` or `hosted`. The other tiers and venues of the table
+    above have no job yet: a pair is added here in the change that adds the
+    job that runs its tests.
 
     | `tier=` | `venue=` | Where the test runs |
     |---|---|---|
     | `pull-request` | `hosted` | the ordinary test run on a hosted runner |
     | `pull-request` | `hosted-setup` | a hosted runner, in a step or container its job sets up for the test (another user, a mount, a network namespace) |
-    | `nightly` | `hosted` | a hosted Linux runner |
-    | `weekly` | `test-cell` | a hosted Linux runner with the test cell |
-    | `phase-gate` | `test-cell`, `linux-guest`, `windows-guest`, `macos-guest`, `private-ci` or `lab` | the phase gate's venues in the table above |
 
-    The nightly tier's fixed machine is absent: only timed benchmarks run
-    there, and they are not nextest tests `[OWN: a pair no job serves would
-    let an ignored test count as somebody else's]`.
+    The nightly tier's fixed machine gets no pair: only timed benchmarks
+    run there, and they are not nextest tests `[OWN: a pair no job serves
+    would let an ignored test count as somebody else's]`.
 
 ### 5.6 Benchmarks
 
@@ -1326,7 +1329,7 @@ The status of each part is listed below.
 
 | Part | Implemented | Remaining |
 |---|---|---|
-| Inventory ratchet | [`xtask inventory`](../../crates/xtask/src/inventory.rs) runs the workspace's tests, reconciles the checked-in [lists](../../tests/inventory) with that run, and checks removals and quarantine marks against the base revision. Nothing enforces it yet: no CI job and no step of `cargo xtask check` runs it on the lists, only its `--self-test`. | The CI job that runs it on every pull request (#72). The reconciliation of the entries tagged for other places, which nothing checks, and of a sharded run, both of which need reports proven to come from the same revision and target; with them `inventory_check_fails_on_unrun_venue_entry` and `inventory_check_reconciles_union_of_shards` (#72). Table rows, corpus entries, simulator cases, seeds, fuzz targets and shard ids, by the issues that build their harnesses. |
+| Inventory ratchet | [`xtask inventory`](../../crates/xtask/src/inventory.rs) runs the workspace's tests, reconciles the checked-in [lists](../../tests/inventory) with that run, and checks removals and quarantine marks against the base revision. Nothing enforces it yet: no CI job and no step of `cargo xtask check` runs it on the lists. `cargo xtask check` runs its `--self-test`, and CI runs the same planted cases through a unit test of `xtask`. The command does not reconcile the 14 `hosted-setup` entries, all of `ironafs-os`. Named steps of three jobs in [`ci.yml`](../../.github/workflows/ci.yml) and [`ci-main.yml`](../../.github/workflows/ci-main.yml) run those tests, and each step fails unless its tests passed: five in `test`, eight in `os-linux` and one in `os-linux-glibc-2-28`. Ten run under nextest. The other four, in `os-linux`, run the test binary directly and leave no JUnit report. | The CI job that runs it on every pull request (#72). The reconciliation of the `hosted-setup` entries with those steps: the ten need reports proven to come from the same revision and target, and the four need a report first, or another record of their result. The reconciliation of a sharded run, which needs such proven reports too. With them `inventory_check_fails_on_unrun_venue_entry` and `inventory_check_reconciles_union_of_shards` (#72). Table rows, corpus entries, simulator cases, seeds, fuzz targets and shard ids, by the issues that build their harnesses. |
 | Mutation testing and planted-defect probe | — | Mutation testing and the planted-defect probe (#73). |
 | Coverage | — | Coverage checks and reports (#74). |
 | Scheduled testing | — | Scheduled workflows (including scheduled fuzzing), freshness check, runner and reporter (#75). #75 also adds the scheduled-run manifest check and its missing-run-line and timeout-budget tests. |

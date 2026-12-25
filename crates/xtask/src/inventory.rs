@@ -32,44 +32,13 @@ const HOSTED: Place = Place {
 };
 
 /// Every tier and venue a line's `tier=` and `venue=` tags may name
-/// together: the table in `docs/specs/testing.md`, 5.5, point 12.
+/// together: the table in `docs/specs/testing.md`, 5.5, point 12. A pair is
+/// added with the job that runs its tests.
 const PLACES: &[Place] = &[
     HOSTED,
     Place {
         tier: "pull-request",
         venue: "hosted-setup",
-    },
-    Place {
-        tier: "nightly",
-        venue: "hosted",
-    },
-    Place {
-        tier: "weekly",
-        venue: "test-cell",
-    },
-    Place {
-        tier: "phase-gate",
-        venue: "test-cell",
-    },
-    Place {
-        tier: "phase-gate",
-        venue: "linux-guest",
-    },
-    Place {
-        tier: "phase-gate",
-        venue: "windows-guest",
-    },
-    Place {
-        tier: "phase-gate",
-        venue: "macos-guest",
-    },
-    Place {
-        tier: "phase-gate",
-        venue: "private-ci",
-    },
-    Place {
-        tier: "phase-gate",
-        venue: "lab",
     },
 ];
 
@@ -196,7 +165,7 @@ pub(crate) enum Violation {
         binary: String,
         name: String,
     },
-    RemovalRecordDeleted {
+    RemovalRecordChanged {
         line: String,
     },
     DroppedQuarantine {
@@ -242,10 +211,10 @@ impl fmt::Display for Violation {
                 "{binary} {name}: removed from the base revision's inventory with no line in \
                  tests/inventory/{REMOVED} (`{binary} {name} #<pull request> <reason>`)"
             ),
-            Self::RemovalRecordDeleted { line } => write!(
+            Self::RemovalRecordChanged { line } => write!(
                 formatter,
-                "tests/inventory/{REMOVED}: the base revision's line `{line}` was deleted or \
-                 changed; the record only grows"
+                "tests/inventory/{REMOVED}: the base revision's line `{line}` was deleted, \
+                 changed or moved; new lines go at the end"
             ),
             Self::DroppedQuarantine { key, issue } => write!(
                 formatter,
@@ -647,10 +616,14 @@ fn compare_base(
         .filter(|(line, _, _)| !base_lines.contains(line))
         .map(|(_, name, record)| (name, record))
         .collect();
-    for line in base_lines {
-        if !removed_lines.contains(&line) {
-            violations.push(Violation::RemovalRecordDeleted { line });
-        }
+    // The base's lines come first, unchanged and in order. The first that
+    // does not is named; those after it may only have shifted.
+    if let Some(line) = base_lines
+        .into_iter()
+        .enumerate()
+        .find_map(|(index, line)| (removed_lines.get(index) != Some(&line)).then_some(line))
+    {
+        violations.push(Violation::RemovalRecordChanged { line });
     }
     // Keys are ordered by binary and name first, so one name's keys are
     // adjacent.
@@ -683,14 +656,10 @@ fn compare_base(
                 key: key.clone(),
                 issue,
             }),
-            // An entry of another target, feature set or place is shown
-            // running by that job's own run.
-            Some(now)
-                if now.mark.is_none()
-                    && own(key, run)
-                    && [before.place, now.place].contains(&HOSTED)
-                    && results.get(key) != Some(&true) =>
-            {
+            // An entry of another target or feature set is shown running by
+            // a run there. The place does not matter: no other run checks
+            // the entries this one leaves.
+            Some(now) if now.mark.is_none() && own(key, run) && results.get(key) != Some(&true) => {
                 violations.push(Violation::QuarantineLifted {
                     key: key.clone(),
                     issue,
