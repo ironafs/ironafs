@@ -126,7 +126,7 @@ INSPECTED: #288 covers both kinds of reader. Its first point asks for a bound wh
 - EXECUTED on Linux, x86_64, on the text of fix round 2: `cargo xtask check-fuzz-manifest`, its self-test, and the `xtask` tests with `fuzz` in their names: pass (43 tests run: 43 passed).
 - Through fix round 3, `cargo xtask reuse-report --worktree HEAD` ranked no definition before any of the commits. The runs of fix round 2 and of this record were on Linux, the earlier ones on macOS. The one manual row was the reason field in `fuzz/decoders.tsv`. It was compared with the other `tooling` rows, whose form it follows. No non-author family has run or verified the consistency pass on it yet.
 - In fix round 4 the same command against `84bbee30` listed only the three Rust files in finding 1 for manual review. Every changed Rust line was a doc comment.
-- EXECUTED on macOS arm64 on 2026-12-25, on the text of fix round 5: `cargo nextest run -p xtask --retries 0 --no-tests fail`, 1,472 passed, 1 skipped (`scan` test marked ignored because it needs Gitleaks); `cargo xtask check-length`, `check-fuzz-manifest` and `check-seams`, exit 0 each. `cargo xtask reuse-report --worktree HEAD` listed no definition.
+- EXECUTED on macOS arm64 on 2026-12-25, on the text of fix round 5: `cargo nextest run -p xtask --retries 0 --no-tests fail`, 1,472 passed, 1 skipped (`installed_gitleaks_passes_a_clean_push_and_refuses_each_secret`, marked ignored because it needs Gitleaks); `cargo xtask check-length`, `check-fuzz-manifest` and `check-seams`, exit 0 each. `cargo xtask reuse-report --worktree HEAD` listed no definition.
 
 ## MISSING
 
