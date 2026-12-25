@@ -23,7 +23,7 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (K1, X1, D1
 and so on) are in section 12.
 
-**One call is observed; every other layout is open.** No admissible
+**One call is observed; every other layout is unsettled.** No admissible
 document gives the argument and result layouts of the callback procedures
 (section 12, "What was not used"). The runs in 12.1 show one identity
 call. Every other layout point in 5.1 is MISSING or UNVERIFIED, and
@@ -1625,14 +1625,18 @@ In `fuzz/fuzz_targets/`, named under coding standards rule 20:
    records never exceed one per live incoming call plus its fixed
    tables; no reply is submitted for a discarded call.
 
+Both state the final rules, and are written with the rows of section 13,
+Q1 that they need. The spike rule there moves an epoch for a number it
+cannot read, so the second target's "a refused call changes no state but
+counters" is not asked of a spike that follows it.
+
 ### 10.5 Acceptance cases
 
 In `crates/ironafs-client/tests/it/callback/` (one module per subject).
 Each: start state, events in order, result. "Known server" is a server
 with a callback state record on the family named. The cases state the
-final rules. While a row of section 13, Q1 waits, a case that needs it is
-not run, and the rule stated there for a call that cannot be read has its
-own case, C27.
+final rules. A case is written with the rows of section 13, Q1 that it
+needs, and none tests that question's spike rule.
 
 - **C1 The allowlist is closed.** Every number of 5.1.2's table and every
   registry number of note 4 (5.1.2), on both families: allowlisted ones
@@ -1847,14 +1851,6 @@ own case, C27.
      file call that follows it, and again before each retry: the read
      ends with `Stale` after the last attempt, and no reply was handed
      to it.
-- **C27 A call that cannot be read yet** (section 13, Q1). For as long as
-  that rule holds: calls of 204, 205, 206, 211 to 214, 65543 and an
-  unassigned number from a known server each advance every key of that
-  server at the tick, at most once per `cb.advance_interval`, and draw no
-  packet; the same from an unmatched source is counted only; 65538 from a
-  known server moves no epoch and draws no packet while row 5 or 6 waits;
-  a fetch in flight across an advance is retried; no read is answered
-  from the cache.
 - **C20 Rx's own drops.** Rx debug and version packets, and a call for an
   unregistered service id, from a known server's address: no packet in
   reply, no row reached (rx.md's tests carry the counters).
@@ -2005,7 +2001,9 @@ exercised.
 
 The limits are the two records' own. The server release is the one the
 lab's build record expects; the sessions' own version line was not read,
-so it is MISSING as fixture provenance. The second session's checker had
+so it is MISSING as fixture provenance. So are the client's system and
+version, the capture tool and its version, and the request's raw bytes:
+neither record gives them. CB1 therefore opens no row of section 13, Q1. The second session's checker had
 not passed its last review, and the maintainer ruled that its result
 counts. No model read a recording of these runs.
 
@@ -2028,8 +2026,12 @@ recorded here yet, and nothing is assumed. A revision that reads the
 stock client's recordings writes here, with run, window and packet
 positions: the number of every call a file server made to the client; the
 bytes of each call's arguments and of the client's answer, with offsets,
-widths and byte order; and how many cases bear each out. Rows 5, 7, 8, 10
-and 12 of section 13, Q1 change only by such a revision.
+widths and byte order; and how many cases bear each out. For row 12 it
+also writes the promise records in the file servers' status replies; the
+expiry's own reading goes to [wire-time.md](wire-time.md), 12.1. Rows 2,
+4, 5, 8 and 12 of section 13, Q1 change only by such a revision. Rows 7
+and 10 need one too, and with it test-cell cases (#47): TC1 for the
+restarts of row 7, TC4 for 214 in row 10.
 
 The capture-backed revision records the observation lab's stage B
 captures here (#51), and the test-cell revision records TC1 to TC5
@@ -2074,8 +2076,8 @@ evidence label EXECUTED.
      it is added, with its fixture provenance (README, rules 4 and 14;
      ADR 0001, "Test tools and test data"). Nothing merges from a fact
      that has no such fixture.
-  3. A fact that rests on CB1 alone also needs the server release read
-     from that session's own log, which 12.1 marks MISSING.
+  3. A fact that rests on CB1 alone opens nothing: 12.1 marks its
+     provenance MISSING.
   4. That a program answered a call is no statement of the answer's
      layout, and that a server went on serving is no proof that it
      accepted the answer.
@@ -2089,68 +2091,79 @@ evidence label EXECUTED.
      review.
   6. [rx.md](rx.md), section 13, Q1 decides separately what Rx may carry.
 
-  **The rule for a call this table cannot read yet** `[OWN]`. It holds
-  while any of rows 7 to 11 waits, and the rows below refer to it. The
-  service recognises one number, 65538 (row 4). For every other number:
+  **No merged code receives a call until rows 2 and 4 to 11 are open.**
+  ADR 0004 says what the service does with each call it receives, and
+  every point needs the calls told apart:
 
-  - **from a known server,** the call is treated as row M1 of 5.6, point
-    9 treats a break that cannot be read: every key of the servers its
-    source could be waits for the tick and advances there, then the call
-    is discarded with nothing sent (5.7, point 3), within the rate limit
-    or over it. No number is given a meaning. The call may be a break or
-    a reset, and C31, point 2 discards no break of a known server
-    without marking that server suspect;
-  - **from a source that matches no known server,** it is counted and
-    discarded, as row M2 is;
-  - **no entry is served from the cache:** every read is answered by a
-    call sent for it. A break from an unmatched source suspends the files
-    it names (C31, row 2), and a break nobody can read names none, so
-    nothing may rest on having seen it.
+  - a break from a known server is never discarded (C31, point 2), and one
+    from an unmatched source suspends the files it names (C31, row 2);
+  - a probe is answered and moves no epoch (C31, row 5; O15, point 2;
+    5.6, point 8);
+  - an unknown procedure gets the abort, is counted and changes no state
+    (N21, point 2; O15, point 4).
 
-  This is stricter than the final rules, and it goes when the rows open.
-  It advances an epoch where N21, point 2 (Working) has an unknown
-  procedure change no state and where 5.6, point 8 moves no epoch for a
-  probe: while the numbers are leads, the service cannot tell such a call
-  from a break.
+  To leave the service out of a client is no way round: it listens on
+  both families (C34, point 2), and Rx drops a call for a service that is
+  not registered (5.1.1, point 3), a known server's break included. So
+  until then the code of rows 1 to 3 is driven by its tests and is handed
+  no call from a socket.
+
+  **The spike rule** `[OWN]`. A spike that says so and is not shipped
+  (README, "Status") may receive calls before that. This rule is for it
+  alone, and is no rule of the client. It covers every call whose row
+  waits: while row 2 holds back the reading of the number, that is every
+  call; after that, each number of a waiting row, and every number off the
+  allowlist while any of rows 4 and 7 to 11 waits.
+
+  - **From a known server,** the call is treated as row M1 of 5.6, point
+    9 treats a break that cannot be read, within the rate limit or over
+    it. It enters the break-class queue (5.6, point 14), every key of the
+    servers its source could be advances at the tick, and it is discarded
+    with nothing sent (5.7, point 3).
+  - **From a source that matches no known server,** it is counted and
+    discarded, as row M2 is. It enters the third queue.
+  - **While row 8 waits, no entry is served from the cache:** every read
+    is answered by a call sent for it.
+
+  The rule departs from the points above: it moves an epoch for a probe
+  and for an unknown procedure, and answers neither. In one case it is
+  weaker than the final rules. A break from an unmatched source fences a
+  fetch in flight for the file it names (row B2; 5.6, point 3). Under this
+  rule nobody reads which file that is, and the fetch is not fenced.
 
   | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
   |---|---|---|---|---|---|
-  | 1 | IronAFS's own machinery, which reads no fact about a peer: the caps, rates and tables (5.2); the callback state record, the fence tuple and its check, recording, serving, the advance, the tick, the rate limit, retirement, the lowering of trust on every failed call, the K step, the hold, the order of steps and the queues (5.6, points 1 to 8 and 10 to 14); the effects of 5.6, point 9 as rules over a call already classified; discarding (5.7, points 2 to 4); counters and events (5.9); sections 6 and 7 | decisions and `[OWN]` points | open | none | Q4 for the rate values and Q6 to Q8 and Q10 for their points, which this code does not wait for |
-  | 2 | Registration and framing: service 1 under the null class on the client's own sockets; a request as a 32-bit procedure number, most significant octet first, then arguments; a request of under 4 bytes discarded (5.1.1; 5.4, point 1) | CB1, CB2 | open | none. The client's port is its own choice (C30, point 1). | TC5 for IPv6 and for a server's other addresses, on which no open code depends |
+  | 1 | IronAFS's own machinery, which reads no fact about a peer: the caps, rates and tables (5.2); the message cap as a rule over a call already classified (5.4, point 4); no allocation for a refused or discarded call (5.4, point 7); the callback state record, the fence tuple and its check, recording, serving, the advance, the tick, the rate limit, retirement, the lowering of trust on every failed call, the K step, the hold, the order of steps and the queues (5.6, points 1 to 8 and 10 to 14, but not point 11's first item, which is row 13's); the effects of 5.6, point 9 as rules over a call already classified; discarding (5.7, points 2 to 4); counters and events (5.9); sections 6 (but not its point 5, which is row 12's) and 7 | decisions and `[OWN]` points | open | none. It is handed no call from a socket (above). | Q4 for the rate values and Q6 to Q8 and Q10 for their points, which this code does not wait for |
+  | 2 | Registration and framing: service 1 under security index 0 on the client's own sockets, and what never reaches it (5.1.1, points 2 and 3); a request of under 4 bytes discarded, and the reading of the procedure number (5.1.1, points 1 and 4; 5.4, point 1) | CB2 for the service word and the class. For the number only CB1, whose provenance is MISSING | narrowed: the registration, and the discard of a request of under 4 bytes, which is IronAFS's own choice | The number is not read. The rest of 5.1.1, point 1 is not this row's: arguments and replies wait with rows 4, 5 and 7 to 10, the ABORT with row 11. The client's port is its own choice (C30, point 1). | For the number: the first body word of the calls file servers made to the stock client, read from raw bytes with the provenance of README, rule 4 (12.1, "Place kept"). TC5 for IPv6 and for a server's other addresses, on which no open code depends |
   | 3 | A source matched to a server by address alone (5.4, point 3) | C31, point 3, a decision; CB2 for one pair of peers that called each other | open | none | TC5 |
-  | 4 | Receiving the identity call 65538, which has no arguments (5.1.2, `cb.tell_me`; 5.1.3, point 5; 5.6, point 9, rows I1, I2 and I4) | CB1 | open | none; its answer follows rows 5 and 6 | — |
-  | 5 | The layout of that answer: the order of its parts, the UUID's form, the address list's count and records, the capability vector (5.5, points 3, 4 and 7) | CB1: the lab program's answers were followed by served calls; its bytes state no layout. The stock client sent a UUID's eight octets zero-extended, in a message that is not named ([vl-fs-read.md](vl-fs-read.md), 12.1, B1) | waits | No answer is built or sent. The call is counted (row I1), changes nothing, and ends in Rx at `rx.in.reply_deadline`. What a file server then does with the client's own calls is not known. | The stock client's recorded answers to this call, read word by word against that client's known UUID and addresses (12.1, "Place kept") |
+  | 4 | Receiving the identity call 65538: its number, that it has no arguments, and that it asks for the client's identity and changes no callback state (5.1.2, `cb.tell_me`; 5.1.3, point 5 and 5.6, point 9, rows I1, I2 and I4, for this number only) | CB1 for the number and the missing arguments, without the provenance a row needs; its role is UNVERIFIED (`[K2 §5]`) | waits | No code gives the number a meaning. A spike follows the spike rule. | The stock client's recorded 65538 request and its answer, read from raw bytes with the full provenance of README, rule 4: the answer's content shows what was asked (12.1, "Place kept") |
+  | 5 | The layout of that answer: the order of its parts, the UUID's form, the address list's count and records, the capability vector (5.5, points 3, 4 and 7) | CB1: the lab program's answers were followed by served calls; its bytes state no layout. The stock client sent a UUID's eight octets zero-extended, in a message that is not named ([vl-fs-read.md](vl-fs-read.md), 12.1, B1) | waits | No answer is built or sent. What a file server does with the client's own calls when it gets none is not known. | The stock client's recorded answers to this call, read word by word against that client's known UUID and addresses (12.1, "Place kept") |
   | 6 | The values IronAFS chooses for that answer: an empty address list and one capability word of 0 (5.5, points 3 and 4) | none: the lab program reported one address and copied two last words whose meaning it did not know | waits | As row 5. No other value is sent in their place: an address list with an address needs Q5's decision. | The answer of row 5 with exactly these values, given to a released file server by a sender of IronAFS's own, and the server's next calls and replies recorded (Q5, TC3) |
-  | 7 | The three resets: their numbers 205, 211 and 213 and their empty answer (5.1.2; 5.5, point 1; rows R1 and R2). Their arguments are never read (5.1.3, point 4) | none for a number: whether 213 came in CB1's runs is MISSING. CB2 shows that the stock client answered at least one call of a file server with a header alone; which call is not recorded | waits | the rule above | The number and the answer of every call a file server makes to the stock client from its first contact on, read from the recordings (12.1, "Place kept"). Then a run with a client restart and one with a server restart (TC1) |
-  | 8 | The break: number 204, its two lists and whether their lengths must agree, file ids, how a whole volume is named, vnode 0, promise records, the empty answer (5.1.2; 5.1.3, point 1; 5.4, points 5 and 6; 5.5, point 1; rows B0 to B5) | none | waits | the rule above | Files that one stock client holds, changed by another: one file, several at once, then a read-only volume released, one input at a time |
-  | 9 | The extended break 65543 (5.1.2, note 2; rows X1 and X2) | none | waits | the rule above, which for a known server is row X1's effect without its answer | A server that sends one to a client that does not advertise it, or the record that no supported release did (TC1) |
-  | 10 | The other probes: 206 and 212 with their answers, and 214 (5.1.2; 5.5, points 2, 3 and 5) | none: whether 214 came in the reads by name is MISSING, and it was absent from the reads with the clear epoch bit (CB1) | waits | the rule above. 214 is not refused with −455 while row 11 waits. | As row 7 for 206 and 212; TC4 for 214 (Q2) |
-  | 11 | The refusal: an ABORT with the code −455 for a procedure off the allowlist (5.5, point 6; 5.7, point 1; row U1) | none: two leads for the code, and no ABORT was captured ([rx.md](rx.md), 12.1, SA8) | waits | No refusal is sent: the rule above. | A crafted call of an unassigned number to a released file server, and the code it returns (#236); then TC1 for what a server does after it |
+  | 7 | The three resets: their numbers 205, 211 and 213 and their empty answer (5.1.2; 5.5, point 1; rows R1 and R2). Their arguments are never read (5.1.3, point 4) | none for a number: whether 213 came in CB1's runs is MISSING. CB2 shows that the stock client answered at least one call of a file server with a header alone; which call is not recorded | waits | No number is read as a reset and none is answered. A spike follows the spike rule. | The number and the answer of every call a file server makes to the stock client from its first contact on, read from the recordings (12.1, "Place kept"). Then a run with a client restart and one with a server restart (TC1) |
+  | 8 | The break: number 204, its two lists and whether their lengths must agree, file ids, how a whole volume is named, vnode 0, promise records, the empty answer (5.1.2; 5.1.3, point 1; 5.4, points 5 and 6; 5.5, point 1; rows B0 to B5) | none | waits | No number is read as a break and none is answered. A spike follows the spike rule. | Files that one stock client holds, changed by another: one file, several at once, then a read-only volume released, one input at a time |
+  | 9 | The extended break 65543 (5.1.2, note 2; rows X1 and X2) | none | waits | As row 8. For a known server the spike rule is row X1's effect without its answer. | A server that sends one to a client that does not advertise it, or the record that no supported release did (TC1) |
+  | 10 | The other probes: 206 and 212 with their answers, and 214 (5.1.2; 5.1.3, points 5 and 6; 5.5, points 2, 3 and 5; rows I1, I2 and I4) | none: whether 214 came in the reads by name is MISSING, and it was absent from the reads with the clear epoch bit (CB1) | waits | None is read as a probe and none is answered. 214 is not refused with −455 while row 11 waits. A spike follows the spike rule. | As row 7 for 206 and 212; for 212's answer also row 5's layout and row 6 with TC3; TC4 for 214 (Q2) |
+  | 11 | The refusal: an ABORT with the code −455 for a procedure off the allowlist (5.4, point 2; 5.5, point 6; 5.7, point 1; row U1) | none: two leads for the code, and no ABORT was captured ([rx.md](rx.md), 12.1, SA8) | waits | No refusal is sent. A spike follows the spike rule. | First rows 2, 4 and 7 to 10: row U1 changes no state, so it must not meet a break or a reset nobody has learned to read. Then a crafted call of an unassigned number to a released file server, and the code it returns (#236); then TC1 for what a server does after it |
   | 12 | The promise in a reply: its three words, the expiry, which values mean no promise, and the whole-volume promise of a read-only volume (5.1.3, points 2 and 3; 5.1.4; section 6, point 5) | none | waits | As 5.1.3, point 2 says: no reply grants a promise. No serve takes 5.6, point 5's first branch. | Two status calls for one file at a known interval, then the same for a file of a read-only volume ([wire-time.md](wire-time.md), Q1, row 4) |
-  | 13 | What a server does with a break it cannot deliver, A14 (5.8), and which reply shows that it reset the client's state (5.6, point 11, first item) | none | waits | No reply is read as showing a reset, and every failed call lowers trust (5.6, point 11). 5.6, point 5's first branch stays unused while row 12 waits or the keepalive raises no trust. C32, point 3 and 5.8 say what follows from TC2; this row adds nothing to them. | TC2 |
+  | 13 | What a server does with a break it cannot deliver, A14 (5.8), and which reply shows that it reset the client's state (5.6, point 11, first item) | none | waits | No reply is read as showing a reset, and every failed call lowers trust (5.6, point 11). While this row waits, no serve takes 5.6, point 5's first branch, whatever row 12 and the keepalive say: to read no reply as a reset is safe only while nothing is served on a promise. The bounds of 5.8, point 2 are for that branch once it is taken. | TC2 |
 
-  So today the open code is the machinery of row 1, the registration, the
-  match of a source, and the recognition of one call. No answer is sent
-  to any call.
+  So today the open code is the machinery of row 1, the registration, and
+  the match of a source. It is composed into no client yet.
 
   **What a first `ls` and `cat` without a login needs of this table.**
   Whether such an open is served at all is decided elsewhere (ADR 0012,
   "Not decided here").
 
-  - **Rows 1 to 4.** Row 1 is needed although nothing is cached: a reply
-    that is never cached is still fenced on five values (5.6, point 3).
-  - **Rows 5 and 6.** In every recorded run each file server the program
-    read from made the identity call and got an answer. No run shows a
-    read by a client that did not answer. So the answer is taken as
-    needed until a run shows otherwise.
-  - **The rule for a call that cannot be read,** in place of rows 7 to
-    11. A file server may send a reset, a probe or a break to any client
-    it serves, this one included. The rule keeps the read correct. It
-    does not show that a server which gets no answer goes on serving: if
-    the readings of row 7 show a reset or a probe on first contact, that
-    row is needed too.
-  - **Not rows 12 and 13:** without a promise and without trust, every
-    read asks the server.
+  - **In merged code, rows 1 to 11.** Row 1 is needed although nothing is
+    cached: a reply that is never cached is still fenced on five values
+    (5.6, point 3). Rows 2 and 4 to 11 are needed because a file server
+    may send any of these calls to any client it serves.
+  - **In a spike,** rows 1 to 3 and the spike rule. In every recorded run
+    each file server the program read from made the identity call and got
+    an answer, and no run shows a read by a client that did not answer. So
+    whether a server goes on serving under that rule is not known.
+  - **Not rows 12 and 13:** data of a call without a login is never cached
+    (C20, point 1), so every such read asks the server.
 
   **What the captures still owe.** CallBack's two lists and whether they
   have equal lengths; how a break names a whole volume, and whether a

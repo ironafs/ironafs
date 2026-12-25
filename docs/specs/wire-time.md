@@ -815,8 +815,8 @@ and the evidence label EXECUTED.
 ## 13. Open questions
 
 - **Q1. The gate, claim by claim.** Section 12.1 holds no observation of
-  a time field. The table below says what code written from this table may
-  hold for each group of claims. A row is in one of three states:
+  a time field. The table below says what code written from this specification
+  may hold for each group of claims. A row is in one of three states:
   - **open:** every wire fact its code reads or writes is OBSERVED in
     12.1, or the row is IronAFS's own choice or an ADR's decision and
     needs no fact about a peer. Its code may be written, and merged
@@ -857,12 +857,12 @@ and the evidence label EXECUTED.
 
   | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
   |---|---|---|---|---|---|
-  | 1 | The converter's own rules, which hold for every entry: one module, explicit widening, no wrap, no guessed era, sub-second parts, conversion at receipt, no clock read (5.3, points 1 to 4, 6 and 8 to 10); the arithmetic of section 6, points 1 to 5 and 7; the error and its counter (section 7). Tested with the synthetic rows of 10.2 and 10.3 | decisions, `[OWN]` points and `[DES-019]`'s arithmetic | open | none. The table of real entries is empty. | — |
-  | 2 | WT1 and WT2: the position of each in the status record and which is which, width, epoch, unit and granularity (5.1.1) | none: the recorded reads by a lab prototype read a status record's type and length and no other field ([second record](../reviews/2026-12-23-462-second-read.md), with the first it continues) | waits | No entry. The words go nowhere (5.3, point 2), and the attribute fails: an operation that needs a modification time gets out of range (5.1.2). No time is made up (C46, point 4). | Status replies for files whose two times are known and differ, one time varied at a time: a file whose client time was set by the stock client to a known value, stored at another known time. Files already recorded may serve where the lab's own log gives their times (12.1, "Place kept") |
-  | 3 | WT1 and WT2: signedness (5.1.1; 5.3, point 7) | none, and no reading of a word below 2³¹ can give any | waits | As row 2. When row 2 is settled and this row is not, the one narrowing foreseen is Q2's: an entry for 0 to 2³¹ − 1 that refuses every other value with out of range. It needs the revision Q2 describes. | A file given a time before 1970, and one given a time past 2038-01-19T03:14:07Z, through a released client: what the server stores, returns and lets its own published tools display (Q2) |
-  | 4 | WT3: the expiry's position, width, signedness, epoch, unit and granularity, and whether it is a span or a timestamp (5.1.1; 5.4, point 2) | none | waits | No entry, so no reply grants a promise ([callbacks.md](callbacks.md), 5.1.3, point 2) and every read is revalidated. | Two status calls for one file at a known interval: a span repeats, a timestamp grows with the server's clock. Recordings that hold two such calls may serve |
-  | 5 | A timestamp expiry turned into a span, with the skew correction (5.3, point 5; section 6, point 6; Q3, Q4) | none | waits | Not coded. If row 4 shows a timestamp, it still grants no promise until Q3 is decided. | Row 4; not needed if WT3 is a span |
-  | 6 | What is never converted: WT4 (5.1.2), the fields of 5.2.1, and no time in any request of M2a (5.1.1, "Outbound") | IronAFS's own choices | open | none. The bounds of WT4's words follow [callbacks.md](callbacks.md), Q1, row 8. | — |
+  | 1 | The converter's own rules, which hold for every entry: one module, explicit widening, no wrap, no guessed era, sub-second parts, conversion at receipt, no clock read (5.3, points 1 to 4, 6 and 8 to 10); the client's own clock (5.4, point 5); the arithmetic of section 6, points 1 to 5 and 7; the error and its counter (section 7). Tested with the synthetic rows of 10.2 and 10.3, but not 10.3's last item, which is row 5's | decisions, `[OWN]` points and `[DES-019]`'s arithmetic | open | none. The table of real entries is empty. | — |
+  | 2 | WT1 and WT2: the position of each in the status record and which is which, width, epoch, unit and granularity (5.1.1; 5.4, point 1) | none: the recorded reads by a lab prototype read a status record's type and length and no other field ([second record](../reviews/2026-12-23-462-second-read.md), with the first it continues) | waits | No entry. The words go nowhere (5.3, point 2), and the attribute fails: an operation that needs a modification time gets out of range (5.1.2). No time is made up (C46, point 4). | Status replies for files whose two times are known and differ, one time varied at a time: a file whose client time was set by the stock client to a known value, stored at another known time. Files already recorded may serve where the lab's own log gives their times (12.1, "Place kept") |
+  | 3 | WT1 and WT2: signedness (5.1.1; 5.3, point 7; 5.4, point 1) | none, and no reading of a word below 2³¹ can give any | waits | As row 2. When row 2 is settled and this row is not, Q2 allows an entry for 0 to 2³¹ − 1, which refuses every other value with out of range, in an unshipped spike only. To merge such an entry needs a class S revision that also amends 5.3, point 2, condition 3 above and Q2, which all forbid it now. | A file given a time before 1970, and one given a time past 2038-01-19T03:14:07Z, through a released client: what the server stores, returns and lets its own published tools display (Q2) |
+  | 4 | WT3: the expiry's position, width, signedness, epoch, unit and granularity, and whether it is a span or a timestamp (5.1.1; 5.4, point 2) | none | waits | No entry, so no reply grants a promise ([callbacks.md](callbacks.md), 5.1.3, point 2), and an entry is served only under bounded revalidation (ADR 0004, C32, point 2). | Two status calls for one file at a known interval: a span repeats, a timestamp grows with the server's clock. Recordings that hold two such calls may serve |
+  | 5 | A timestamp expiry turned into a span, with the skew correction (5.3, point 5; section 6, point 6; 10.3, last item; Q3, Q4) | none | waits | Not coded. If row 4 shows a timestamp, it still grants no promise until Q3 is decided. | Row 4; not needed if WT3 is a span |
+  | 6 | What is never converted: WT4 (5.1.2; 5.4, point 3), the fields of 5.2.1, and no time in any request of M2a (5.1.1, "Outbound") | IronAFS's own choices | open | none. The bounds of WT4's words follow [callbacks.md](callbacks.md), Q1, row 8. This row opens no request or reply: their layouts wait on the gates of S1, S2 and S3. | — |
   | 7 | WT5: its layout, and the procedure that carries it (5.1.1; 5.4, point 4) | none | waits | As S2, 5.7, point 1 says: server time is "not measured", and no value is shown. | The keepalive's reply with the server's clock set to known values (S2's TK1) |
   | 8 | The reserved rows WR1 to WR4 (5.2.2) | none | waits | No entry, and no procedure of M2a carries one. | Each row's own specification |
 
@@ -870,12 +870,14 @@ and the evidence label EXECUTED.
   converts no field of a real reply.
 
   **What a first `ls` and `cat` without a login needs of this table.**
-  Rows 1, 2 and 6, and row 3 or its narrowing. On Linux both programs need
+  Rows 1, 2 and 6, and row 3, or for merged code the revision that row 3
+  names; a spike may use Q2's entry. On Linux both programs need
   a file's attributes, and the contract's attributes carry a modification
   time that no layer may fill with a default
   ([vfs-contract.md](vfs-contract.md), 5.6, point 7 and 5.7, point 1).
-  Which of WT1 and WT2 it is, is Q5. Rows 4 and 5 are not needed: without
-  a promise every read asks the server. Rows 7 and 8 are not needed.
+  Which of WT1 and WT2 it is, is Q5. Rows 4 and 5 are not needed: data
+  of a call without a login is never cached (ADR 0004, C20, point 1), so
+  every such read asks the server. Rows 7 and 8 are not needed.
 
   **The method of the captures** (#51), per field, varying one value at a
   time: for WT1 and WT2, files whose times are set to known values
