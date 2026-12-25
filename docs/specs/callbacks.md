@@ -1100,7 +1100,7 @@ point 7). The service never sends a datagram itself.
    | I1 | an identity-class call from a known server, within its message cap | none: counted; never raises trust, and is never authority over any data `[ADR 0004 C24.7: Firm; C31, row 5: Working]` | 5.5, points 2 to 5 |
    | I4 | an identity-class call from a known server longer than `cb.identity.request` | none: counted; no advance (5.4, point 4) | none: discarded (5.7, point 3) |
    | I2 | an identity-class call from a source that matches no known server | none: counted. The client answers identity calls only from servers it has called `[OWN]`: a server that calls them first has already been called by the client (a record exists from the first call sent, point 1), and anyone else learns nothing (O15, "Why") | none: discarded (5.7, point 3) |
-   | U1 | a call to a procedure not in the allowlist | none (N21, point 2): counted by number class (5.9) | the unsupported-operation abort, within `cb.refuse.rate` (5.7, point 1) |
+   | U1 | a call to a procedure not in the allowlist | none (N21, point 2): counted by number class (5.9) | the unsupported-operation abort, at most once, within `cb.refuse.rate` and Rx's budget (5.7, point 1) |
    | A1 | a matching ABORT on an incoming call ([rx.md](rx.md), 5.9, point 6) | none here: the effects the call's row applied stand, and an advance its row left pending still runs at the tick `[ADR 0006 D1.8: Firm; D2.3: Working]` | Rx stops the reply and its retransmissions |
    | A2 | a BUSY on an incoming call | none: Rx counts it ([rx.md](rx.md), 5.9, point 8) | none |
    | E1 | an incomplete incoming request that Rx drops at its receive deadline | none here: Rx counts it (`request_expired`). It can be a lost break: 5.1.1, point 2; section 13, Q6 | none |
@@ -1228,13 +1228,14 @@ point 7). The service never sends a datagram itself.
    "rxgen error codes": UNVERIFIED]`, and the capabilities draft says a
    caller learns that a peer lacks a procedure from that error
    `[K2 §1.2: UNVERIFIED]`: two leads that agree, neither allowlisted
-   (Q3). Each refusal costs one token from the source's entry in the
+   (Q3). Each refused call costs, once, one token from the source's entry in the
    refusal table and from the refusal total (`cb.refuse.rate`). Without
    a token, the call is discarded instead (point 3) and counted
-   (`refuse_suppressed`). Rx sends the ABORT only within its
-   unverified-source budget ([rx.md](rx.md), 5.10, point 7): a request
-   that carries a procedure number is at least 32 bytes (28 of header and
-   4 of number), and the ABORT is 32, so it always fits. A refusal reads
+   (`refuse_suppressed`). Rx sends the ABORT at most once, as the call
+   ends, and only if the peer is verified or the connection's
+   unverified-source budget still holds its 32 bytes ([rx.md](rx.md),
+   5.7, point 15): the request earns enough for it, but an ACK may have
+   spent that. The token is spent either way. A refusal reads
    nothing past the number and changes no state but counters (N21,
    point 2).
 2. **What Rx drops** before the service: 5.1.1, point 3. Those packets
@@ -1245,9 +1246,10 @@ point 7). The service never sends a datagram itself.
    not a known server (row I2), an identity-class call over its message
    cap (row I4), a break from a source
    that matches no known server over its rate (row B4), or a refusal
-   over `cb.refuse.rate` `[ADR 0004 O15.4: Working]`. Rx has no action
-   that ends an incoming call at once with nothing sent (section 13, Q8):
-   until it has, the service submits no reply and Rx ends the call at
+   over `cb.refuse.rate` `[ADR 0004 O15.4: Working]`. A refusal given to Rx does
+   not serve here: it sends an ABORT whenever Rx's budget allows one, and
+   Rx has no other action that ends a call at once (section 13, Q8).
+   Until it has, the service submits no reply and Rx ends the call at
    `rx.in.reply_deadline`, its charge released then ([rx.md](rx.md), 5.7,
    point 14).
 4. **Required traffic under diagnostic load** `[ADR 0004 O15.5:
@@ -1310,7 +1312,7 @@ of a break, or the host UUID.
   extended callbacks (X1, X2); malformed calls (M1,
   M2); overloads taken and confirmed, by row (O1 to O3); advances made
   and advances skipped (5.6, point 6); ticks; identity calls answered
-  and discarded (I1, I2, I4); refusals sent and `refuse_suppressed`, by
+  and discarded (I1, I2, I4); refusals given to Rx and `refuse_suppressed`, by
   number class (diagnostic, extension, reserved, unassigned); trust
   lowered, by cause, the lapse included (5.6, point 11); hold entered
   and ended.
@@ -1624,6 +1626,12 @@ with a callback state record on the family named.
   after the reply is submitted: the break's counters stand in both. An
   over-limit break aborted while it waits: the key still advances at the
   tick. A BUSY on an incoming call: counters only.
+  A refused call (row U1), once with Rx's budget holding the ABORT and
+  once with it spent ([rx.md](rx.md), A15 (a) and (b)): one ABORT of −455
+  in the first run and none in the second. In both, one token is spent
+  from the source's entry and one from the total, `refuse_suppressed=0`,
+  and repeats of the call's DATA reach no service and cost no token. The
+  next CallBack on the channel applies and is answered.
 - **C13 The hold and its exit** (ADR 0006, test 3, the hold and its
   exit; with Rx's A3 for Rx's part). A trusted server gains a fixture
   connection that fails D1.9's condition: while it lives, with and
@@ -1927,8 +1935,9 @@ evidence label EXECUTED.
   conservative reading for M2a and narrow it only from TC2's evidence,
   by an amendment of this specification.
 - **Q8. Discarding an incoming call in Rx.** [rx.md](rx.md) lets a service
-  refuse a call with an ABORT (5.7, point 15) but names no action that
-  ends an incoming call at once with nothing sent. Until it has one, a
+  refuse a call (5.7, point 15), which sends an ABORT whenever the
+  budget allows one, but names no action that ends an incoming call at
+  once and never sends. Until it has one, a
   discarded call (5.7, point 3) holds its Rx charge until
   `rx.in.reply_deadline`, and Rx drops a higher start on its channel
   meanwhile (5.1.1, point 2). Recommendation: an rx.md amendment (class

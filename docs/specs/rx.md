@@ -978,7 +978,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
      and retires when its live calls end; the user opens another;
    - **incoming:** 5.4, point 15 checks the call number and remembered
      channel number before a new start. It applies the signed bound
-     above and rejects a repeat of an ended call. A qualified start
+     above and rejects a repeat of an ended call, however it ended,
+     while the connection lives. A qualified start
      uses sequence 1 and a higher number if the channel has carried
      a call, subject to 5.7, point 14 and 5.10, point 3.
 4. **Serials.** IronAFS starts its send counter at 1 per connection
@@ -1346,7 +1347,7 @@ wire fact, since it governs only what IronAFS sends.
     request packets into the assembled request, charged under 5.10,
     point 2. It gives the request to the service once, whole, when
     complete. The window bounds the DATA held beyond the contiguous
-    prefix. While the service has not finished the reply,
+    prefix. While the call is live and its reply is not finished,
     a higher start on the same channel that passes 5.4, point 15 draws
     one BUSY for that call number, sent within the unverified budget
     (5.10, point 7), and is dropped `[X1 "Packet Types": UNVERIFIED]`.
@@ -1356,10 +1357,10 @@ wire fact, since it governs only what IronAFS sends.
     the reply whole; Rx takes it only if it is at most the service's
     reply cap and its bytes can be charged (5.10, point 2), and
     otherwise refuses the submission, counts it (`reply_refused`), sends
-    no reply DATA, and leaves the call to end as below `[OWN]`. A reply
-    submitted after the call ended (by the deadline below or by an
-    ABORT, 5.9, point 6) is refused the same way, and the service is
-    told the call had ended. The reply is sent as DATA with the
+    no reply DATA, and leaves the call to end as below `[OWN]`. Only
+    the service's first answer to a call counts, a reply or a refusal
+    (point 15). A later one, or one submitted after the call ended, is
+    refused and counted the same way. The reply is sent as DATA with the
     last-packet flag on its final packet. The observed replies include a
     header-only final DATA `[X1 "Call Layer": OBSERVED (12.1 SA11)]`.
     The call completes when the peer acknowledges every reply packet, or
@@ -1376,17 +1377,27 @@ wire fact, since it governs only what IronAFS sends.
 
 **Aborts IronAFS sends.**
 
-15. IronAFS sends an ABORT only on a connection it holds, for a call or
-    connection it holds, and only with a code its user supplies: when
-    the user cancels an outgoing call, or a service refuses an incoming
-    call. Rx itself sends no ABORT for its own failures (timeout,
+15. IronAFS sends an ABORT only on a connection it holds, to end a live
+    call of it, and only with a code its user supplies: when the user
+    cancels an outgoing call, or a service refuses an incoming call. Rx itself sends no ABORT for its own failures (timeout,
     protocol violation, caps) in this version `[OWN]`, because the codes
     for them are MISSING (section 13, Q5): the peer then ends the call
-    at its own timeout. For an outgoing call point 16, rule 8 says when
-    the ABORT is sent. For an incoming call (Q28) it is sent at most
-    once per call, and once more per received packet of that call
-    afterwards, within the unverified budget on an incoming connection
-    (5.10, point 7).
+    at its own timeout. An ABORT is sent at most once per call and never
+    repeated: an ended call is not live, so a later packet of it draws
+    nothing (5.9, point 4) `[ADR 0006 D1.4: Firm]`. For an outgoing call
+    point 16, rule 8 says when it is sent.
+
+    For an incoming call (Q28) a refusal is one step `[OWN]`: Rx removes
+    the call's queued packets (5.12, point 4), releases its charges,
+    queues the ABORT if the table allows it, and ends the call.
+
+    | Event on the channel of incoming call `k` | Sent | Result |
+    |---|---|---|
+    | The service refuses live `k`. The peer is verified, or the budget of 5.10, point 7 holds the ABORT's 32 bytes | one ABORT | `k` ended |
+    | The same, with less budget left | nothing, then or later | `k` ended |
+    | DATA for ended `k` or a lower number | nothing | `stale_call` |
+    | Any other packet for ended `k` | nothing | `unmatched`, or `over_rate` (5.9, point 4) |
+    | A valid start above ended `k` | no BUSY | 5.10, point 3 decides |
 
 **What an outgoing call sends, and when.**
 
@@ -1449,6 +1460,8 @@ wire fact, since it governs only what IronAFS sends.
        packet of it has been accepted by the socket, IronAFS queues one
        ABORT after the removal of rule 7. It keeps nothing of the call,
        so a later packet of it is `unmatched` and draws no second one.
+       The caller's cancel at the seam carries no code (seams
+       specification, 5.4, point 1), so it draws no ABORT.
 
     Where the captured behaviour is counted, the rules follow it. The
     previous packet is the echoed DATA's sequence on reasons 1 and 3,
@@ -1821,7 +1834,9 @@ callbacks (C4, point 4).
    - To the peer of an incoming connection that is not yet verified: in
      total, at most `rx.unverified_factor` times the bytes received from
      it on that connection, counting each credited datagram's full
-     wire length including the header. Credit DATA only when it enters
+     wire length including the header. Queuing a packet takes its length
+     from this budget, and removing it before its send gives it back
+     `[OWN]`. Credit DATA only when it enters
      receive state or is classified as valid BUSY, duplicate or
      exceeds-window feedback. Apply the credit before checking the
      reply budget for that feedback. A skipped response retains its
@@ -2095,8 +2110,9 @@ call, so an event the queue does not hold never loses an outcome.
    DATA packet and PING of that call, first sends and retransmissions
    alike, before it returns; and it never builds one for a call that has
    ended. For an outgoing call 5.7, point 16, rules 5, 7 and 8 say what
-   else is removed and what may still leave. For an incoming call (Q28)
-   only an ABORT of 5.7, point 15, is built as it ends or after. So no
+   else is removed and what may still leave. For an incoming call (Q28) its queued
+   ACKs go too, and only the ABORT of 5.7, point 15, is built, as it
+   ends. So no
    request DATA of a call leaves after the call ended with `Aborted` or
    `Timeout` (ADR 0006 D1.5: Firm), and no reply DATA after a matching
    incoming ABORT (ADR 0006 D1.8: Firm).
@@ -2316,7 +2332,7 @@ anyone who can forge a source address (off the path) or see the traffic
 | ADR 0006 D1.1 and D1.5: call-level ABORT matches fully, ends one call, no transport resend | 5.9, point 1; 5.12, point 4 (a call's queued sends end with it) | A1, A2, A3, A4 |
 | ADR 0006 D1.2: call-0 ABORT is a hint | 5.9, point 2 | A6 |
 | ADR 0006 D1.3: CHALLENGE rules | 5.9, point 3 | A8 |
-| ADR 0006 D1.4: unmatched dropped, bounded, counted | 5.4; 5.9, point 4 | A1, A10; fuzz target `ironafs-rx_machine` |
+| ADR 0006 D1.4: unmatched dropped, bounded, counted | 5.4; 5.7, point 15; 5.9, point 4 | A1, A10, A15; fuzz target `ironafs-rx_machine` |
 | ADR 0006 D1.6 and D1.9: trust lowered only on eligible connections | 5.9, points 1 and 2 (`eligible` flag); 5.11, "The event queue", point 1 (outgoing ABORT events in reserved slots, never lost) | A3; A26 |
 | ADR 0006 D1.7: BUSY | 5.9, point 7 | A7 |
 | ADR 0006 D1.8, D2.3: incoming ABORT and BUSY | 5.9, points 6 and 8; 5.12, point 4 | A15 |
@@ -2588,6 +2604,24 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   packets of a multi-packet request: the request still completes within
   `rx.in.request_deadline` and is given to the service. A BUSY on an
   incoming call: a counter only.
+  **A refused call** (5.7, point 15). The code supplied is a fixture
+  value other than −455, and the ABORT's body is checked for it. After
+  each end of `k`, 3 repeats of its DATA and one each of ACK, ACKALL,
+  BUSY and ABORT for it, below `rx.unmatched_rate`, count `stale_call=3`
+  and `unmatched=4` and draw nothing.
+  (a) An unverified peer's 36-byte request asks for an ACK. The service
+  refuses it before the queued 65-byte ACK is sent: the ACK is removed,
+  one 32-byte ABORT is sent and the call's charges are released.
+  (b) The same after the ACK was sent, with 7 of the 72 bytes left:
+  nothing more is sent and the rest is as in (a). With a verified peer
+  the ABORT is sent.
+  (c) After (a) and (b), a valid start of `k + 1` is admitted with no
+  BUSY.
+  (d) A refusal after completion, `rx.in.reply_deadline` or a matching
+  ABORT, a refusal after a reply was taken, and a fitting reply after one
+  over its cap: each counts `reply_refused`, and nothing is sent for it.
+  Mutations: an ABORT for a later packet; a skipped ABORT queued; a
+  charge kept; the ACK left queued.
 - **A16 ICMP and socket errors** (test 13). Attributed and unattributed
   errors on both families alongside traffic: a call whose reply arrives
   completes. A new call is served. A silent call with a deadline before
