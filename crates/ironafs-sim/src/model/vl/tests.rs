@@ -93,18 +93,13 @@ fn get_addrs_resolves_a_known_identity_only() {
 #[test]
 fn a_move_is_seen_by_the_next_lookup() {
     let mut db = db();
-    assert!(db.set_sites(
-        b"user.a",
-        vec![site(Addr([10, 0, 0, 7]), VolumeKind::ReadWrite)]
-    ));
+    let sites = vec![site(Addr([10, 0, 0, 7]), VolumeKind::ReadWrite)];
+    assert!(db.set_sites(b"user.a", sites.clone()));
     assert!(!db.set_sites(b"user.b", Vec::new()));
     let Answer::Result(Results::VlEntry(moved)) = db.serve(&lookup()) else {
         panic!("no entry");
     };
-    assert_eq!(
-        moved.sites,
-        vec![site(Addr([10, 0, 0, 7]), VolumeKind::ReadWrite)]
-    );
+    assert_eq!(moved.sites, sites);
 }
 
 #[test]

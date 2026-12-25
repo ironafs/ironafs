@@ -97,9 +97,12 @@ impl Cell {
         let Some(entry) = self.vldb.entry(name) else {
             return false;
         };
-        if entry.sites.iter().any(|site| {
-            entry.ids.of(site.holds) == Some(volume) && matches!(site.server, SiteServer::Uuid(_))
-        }) {
+        let named = |site: &Site| entry.ids.of(site.holds) == Some(volume);
+        if entry
+            .sites
+            .iter()
+            .any(|site| named(site) && matches!(site.server, SiteServer::Uuid(_)))
+        {
             return false;
         }
         if !self.file_servers.contains_key(&to) {
@@ -109,7 +112,7 @@ impl Cell {
             let SiteServer::Addr(addr) = site.server else {
                 return None;
             };
-            if entry.ids.of(site.holds) != Some(volume) {
+            if !named(site) {
                 return None;
             }
             let server = self.file_servers.get(&addr)?;
@@ -122,8 +125,7 @@ impl Cell {
             .sites
             .iter()
             .map(|site| {
-                let matches = entry.ids.of(site.holds) == Some(volume);
-                if matches && site.server == SiteServer::Addr(from) {
+                if named(site) && site.server == SiteServer::Addr(from) {
                     Site {
                         server: SiteServer::Addr(to),
                         ..*site
