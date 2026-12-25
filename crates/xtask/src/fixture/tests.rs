@@ -7,7 +7,7 @@ use std::fs;
 
 use std::path::Path;
 
-use super::{Fixture, build_dir_of, remove_dir, test_dir, with_fresh_dir, write_file};
+use super::{Fixture, build_dir_of, remove_dir, replace_one, test_dir, with_fresh_dir, write_file};
 use crate::Error;
 
 const FIXTURE_CHECK: &str = "check-fixture";
@@ -392,4 +392,12 @@ fn build_dir_of_fails_rather_than_falling_back_when_the_executable_has_no_direct
             other => panic!("expected no directory for {executable:?}, found {other:?}"),
         }
     }
+}
+
+#[test]
+fn replace_one_replaces_only_a_text_that_occurs_once() {
+    assert_eq!(replace_one("abc", "b", "x"), Ok("axc".to_owned()));
+    assert_eq!(replace_one("abc", "d", "x"), Err(0));
+    assert_eq!(replace_one("aaa", "aa", "x"), Err(2), "they overlap");
+    assert_eq!(replace_one("a", "", "x"), Err(0), "it names no place");
 }
