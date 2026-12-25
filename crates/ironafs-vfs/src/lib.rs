@@ -39,7 +39,10 @@ pub use capability::{
 };
 pub use commit::CommitReason;
 pub use error::{Surface, VfsError};
-pub use extension::{Extension, ExtensionError, Extensions, MAX_EXTENSION_BYTES, MAX_EXTENSIONS};
+pub use extension::{
+    Extension, ExtensionError, Extensions, MAX_EXTENSION_BYTES, MAX_EXTENSION_ITEM_BYTES,
+    MAX_EXTENSIONS,
+};
 pub use ingress::{Ingress, RequestId};
 pub use invalidation::{
     Ack, Effects, Entries, Event, Invalidation, NodeId, Overflow, PurgeFailed, Revision, Rights,

@@ -244,7 +244,7 @@ named, and nothing else happens.
 | Value | Cap | Over the cap | Label |
 |---|---|---|---|
 | A name (one component) | 1 to 255 bytes; no `/`, no NUL, not `.` or `..` | the layer's own name error (5.12, point 4) | [OWN] proposal, point 2 |
-| An extension list | 16 extensions, 4,096 payload bytes in all, each tag once | `NotSupported` for the request | [OWN] proposal, point 5 |
+| An extension list | 16 extensions, 1,024 payload bytes each, 4,096 payload bytes in all, nonzero strictly increasing tags | `ExtensionError` in process (`NotSupported` for the request); fatal wire error over IPC (5.2, point 5; 5.12, point 4) | [OWN] proposal, point 5 |
 | Read length | 1,048,576 bytes | `OutOfRange` | [OWN] point 3 |
 | Write payload | 1,048,576 bytes | `OutOfRange` | [OWN] point 3 |
 | Read-directory budget | 1,048,576 bytes of encoded entries | `OutOfRange` | [OWN] point 3 |
@@ -304,17 +304,66 @@ named, and nothing else happens.
 4. **Offsets** are `u64` on every system the layers serve, and a file's
    size and every offset the core accepts fit `i64`, so no value changes
    sign on its way to the wire codecs [OWN; ADR 0004 C38.3: Working].
-5. **Extension caps: 16 extensions, 4,096 bytes** (proposal). These are
-   `MAX_EXTENSIONS` and `MAX_EXTENSION_BYTES` in `ironafs-vfs`. Reasons:
-   N41 asks for a bounded list so that it "cannot be a memory attack"; the
-   only arms reserved now are the read results' hole extents (N46, point 4)
-   and the data-transform envelope in status (N44, point 2), and a list per
-   request of 16 arms in 4 KiB holds both with room; the byte cap is also
-   the most one extension may carry, so a single arm cannot take a whole
-   request's budget beyond it. The adapter contract keeps exact versions
-   (C44, point 5), so a cap raised later is raised on both sides at once.
-   A list over either cap is refused whole as not supported, as an unknown
-   critical extension is [ADR 0004 N41.4: Firm].
+5. **Extension caps and tag rules: 16 extensions, 1,024 bytes each, 4,096
+   bytes per list, nonzero strictly increasing tags** (proposal). These
+   are `MAX_EXTENSIONS`, `MAX_EXTENSION_ITEM_BYTES` and
+   `MAX_EXTENSION_BYTES` in `ironafs-vfs`. They form the common adapter
+   extension profile shared with the local IPC framework (`local-ipc.md`
+   §§5.1.7, 5.2 and 5.3.3), while the IPC framework keeps its separate
+   message-level aggregate budget across all lists in one message (64
+   extensions and 16,384 value bytes). Control lists share the same
+   4,096-byte per-list limit so that one `ExtensionList` shape serves
+   both endpoints (ADR 0004, C44, point 1; N41, point 7).
+
+   **Why this profile instead of widening the list.** N41 asks for a
+   bounded list so that it "cannot be a memory attack". The two reserved
+   arms fit comfortably within 1,024 bytes each and 4,096 bytes per list:
+   - N44, point 2 (the per-object data-transform envelope in status): a
+     transform id, key/version metadata, nonce or salt and wrapped key
+     metadata fit well under 1,024 bytes;
+   - N46, point 4 (hole extents in a 1 MiB read result): each
+     `(offset, length)` extent is 16 XDR bytes plus a 4-byte array count
+     word, so one 1,024-byte extension carries up to 63 extents
+     (`4 + 63 × 16 = 1,012` bytes), leaving room in the 4,096-byte list
+     for other extensions.
+
+   Under this profile, one `ExtensionList` encodes to at most
+   `16 × 12 + 4,096 + 16 × 3 = 4,336` element bytes (4,340 with its
+   4-byte count word, about 0.21% of `ipc.frame.ceiling`'s 2,097,152
+   bytes), requests at most `16 × 32 + 4,096 = 4,608` heap bytes on
+   64-bit targets (`4,672` at the 36-byte slot ceiling), and stays at
+   `4 × 4,336 = 17,344` bytes under the XDR static heap-ratio proof
+   (`r = 4`, `local-ipc.md` 5.2, point 7). Widening one list to the
+   earlier 16 × 1,024 = 16,384 value bytes would raise a single list to
+   16,576 encoded element bytes (16,580 with count word), 16,896 to
+   16,960 actual heap bytes, and 66,304 static proof bytes (about 3.8×
+   the storage and proof cost per list) and would let one list consume
+   the entire 16,384-byte message aggregate. Widening each item to 4,096
+   bytes across 16 items would reach 65,728 bytes, exceeding the
+   65,536-byte control request frame cap (`ipc.frame.request`). Both ends
+   therefore enforce the tighter common profile without raising their
+   storage needs. The adapter contract keeps exact versions (C44,
+   point 5), so any future raise moves both sides at once.
+
+   **`ExtensionError` precedence.** `Extensions::push` checks every rule
+   before copying `bytes`, leaves the list unchanged on any refusal, and
+   never reorders an invalid sequence into validity. When more than one
+   condition fails, the first in this order wins:
+   1. `TooMany`: the list already holds 16 extensions;
+   2. `ItemTooLarge`: the extension's payload passes 1,024 bytes;
+   3. `TooLarge`: the list's payload total plus this payload passes 4,096
+      bytes (checked addition);
+   4. `ZeroTag`: `tag` is 0, which is below the first legal tag (1);
+   5. `Duplicate`: `tag` is already present in the list (checked before
+      `DescendingTag`, so repeating an earlier tag reports `Duplicate`,
+      and checked before copying the payload);
+   6. `DescendingTag`: `tag` is below the last tag already in the list.
+
+   Malformed wire extension lists are kept distinct from an unsupported
+   well-formed critical request: over adapter IPC they are fatal wire
+   errors (`Malformed` or `ExtensionOrder`), whereas a well-formed list
+   holding an unknown critical tag refuses only that request whole as
+   `NotSupported` [ADR 0004 N41.4: Firm] (5.6, point 5; 5.12, point 4).
 6. **Other byte caps.** 4,095 bytes for a link target leaves the
    terminating NUL of a 4,096-byte path buffer; the macOS layer's shorter
    `PATH_MAX` (1,024 bytes `[E63: CONFIRMED]`) is that layer's limit to
@@ -1178,8 +1227,18 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    `Name` before calling the core, with its system's own error:
    `ENAMETOOLONG` for `NameError::TooLong`, `EINVAL` for every other
    `NameError` on Linux and macOS; `STATUS_OBJECT_NAME_INVALID` on Windows
-   (proposed; L24 and L25 settle it) [OWN]. A request whose extension list
-   breaks its caps is refused as `NotSupported` (5.2, point 5).
+   (proposed; L24 and L25 settle it) [OWN]. On an out-of-process binding
+   over the adapter IPC endpoint, a wire extension list that breaks a
+   count, item-size, list-size or aggregate bound, or carries tag 0, a
+   duplicate tag or descending tags, is a fatal wire failure (`Malformed`
+   or `ExtensionOrder`, `local-ipc.md` §§5.4 and 7) that closes the
+   connection and is never turned into `UnknownCriticalExtension` or
+   `VfsError::NotSupported`; only a well-formed list carrying an unknown
+   critical tag is refused as unsupported (ADR 0004, N41, point 4; 5.6,
+   point 5). In process, a request whose extension list is refused by
+   `Extensions::push` (`ExtensionError`) before reaching the core is
+   refused whole as `NotSupported`, kept distinct from
+   `first_unknown_critical` on a well-formed list (5.2, point 5).
 5. **A server value the contract cannot carry** fails the operation with
    `Protocol`, cause in the side channel: a directory entry whose name is
    not a valid `Name`, a link target over its cap, a time outside C38's
@@ -1238,8 +1297,9 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    down [OWN].
 5. `forget` counts: subtraction saturating at zero, with the excess counted
    (5.6, point 4).
-6. Extension list totals: checked addition against `MAX_EXTENSION_BYTES`
-   (`Extensions::push`).
+6. Extension list bounds: per-item payload checked against
+   `MAX_EXTENSION_ITEM_BYTES`, and list totals checked by checked addition
+   against `MAX_EXTENSION_BYTES` (`Extensions::push`).
 
 ## 7. Errors and failure
 
@@ -1320,9 +1380,13 @@ S1's, with its own vectors.
 ### 10.3 Reject corpus
 
 For `Name::new`: the empty string; `.`; `..`; any byte string with `/` or
-NUL; 256 bytes (5.2). For `Extensions`: a 17th extension; 4,097 bytes in
-one extension; 4,097 bytes over two; a repeated tag (5.2, point 5). Each
-lives in the crate's unit tests. For the core's checks (`ironafs-client`
+NUL; 256 bytes (5.2). For `Extensions`: a 17th extension (`TooMany`);
+1,025 bytes in one extension (`ItemTooLarge`); 4,097 bytes across five
+extensions — four full 1,024-byte values plus one byte (`TooLarge`);
+tag 0 on an empty or non-empty list (`ZeroTag`); a repeated tag, including
+one earlier than the last tag (`Duplicate`); and a nonzero, non-duplicate
+tag below the last tag (`DescendingTag`), leaving the list unchanged on
+every refusal (5.2, point 5). Each lives in the crate's unit tests. For the core's checks (`ironafs-client`
 and the scripted core): a size of `i64::MAX + 1`; an offset and length
 whose sum overflows, for each range of a copy-range; an `access` mask or
 open flags with an undefined bit; a 1,025th subscription on a binding; a
@@ -1413,6 +1477,21 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     Events: the kernel sends a new request with the same id before the
     write returns. Result: the new request enters the table (the id was
     freed at the claim) and is answered once.
+17. **Extension list bounds, tag order and unknown critical refusal.**
+    Behaviour only (wire encoding and vectors are in `local-ipc.md`
+    §§10.1, 10.3 and 10.5). An `Extensions` list accepts up to 16 entries,
+    up to 1,024 payload bytes per entry, up to 4,096 payload bytes across
+    the list (four full 1,024-byte values), and nonzero strictly
+    increasing tags. Refusals report `TooMany`, `ItemTooLarge`,
+    `TooLarge`, `ZeroTag`, `Duplicate`, then `DescendingTag` in that
+    precedence order (with tag 0 below the first legal tag and an earlier
+    repeated tag reported as `Duplicate` ahead of `DescendingTag`), reject
+    duplicates before copying, never reorder a malformed list into
+    validity, and leave the list unchanged on every refusal. A well-formed
+    list with an unknown critical tag is refused whole as `NotSupported`
+    (`first_unknown_critical`), distinct from malformed-list failures,
+    while unknown non-critical tags are reported as ignored
+    (`ignored_tags`).
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
