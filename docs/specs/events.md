@@ -218,9 +218,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
   while `Stream` stays the routing discriminant.
 - **Audit envelope:** the bounded, typed common fields every audit event
   carries outside its up to 8 payload fields: correlation id, host, local
-  user (uid, SID, or the daemon-only actor), AFS principal (named or
-  explicitly absent), outcome and sequence number (ADR 0004, O9, point
-  3).
+  user (uid, SID, or the daemon-only actor), AFS principal (named,
+  marked unusable, or explicitly absent), outcome and sequence number
+  (ADR 0004, O9, point 3).
 - **Producer role:** the kind of component that emits an event: the
   daemon, an adapter (the FUSE or FSKit layer), the SMB front end, a
   Windows helper, the `afs` CLI, or the login service.
@@ -437,17 +437,24 @@ Section 9 shows where each is kept and which test fails if it is broken.
      more use a hexadecimal form in Windows and are refused until a
      source for that syntax is registered);
    - `AuditPrincipal`: `Absent` (explicit absence, rendered as `-`, per
-     `docs/specs/state-directory.md` G24) or `Named(AuditPrincipalName)`
+     `docs/specs/state-directory.md` G24), `Named(AuditPrincipalName)`
      (1 to `AUDIT_PRINCIPAL_MAX` = 384 bytes of `PRINTUSASCII`, never
-     `-` (`ReservedPrincipal`, so a named principal cannot imitate
-     `Absent`), escaped up to 768 bytes). The 384-byte bound holds a
-     local name or `name/instance` of up to 130 bytes, `@`, and the
-     253-byte maximum canonical `CellName`
-     (`docs/specs/config-syntax.md` §5.7). A principal outside these
-     rules is refused by `AuditPrincipalName::new`, and an audited
-     operation with an unrepresentable principal fails closed before
-     admission (O10, point 10); `audit.gap` uses `AuditPrincipal::Absent`
-     and is unaffected;
+     `-` and never starting with `[unusable-principal:len=`
+     (`ReservedPrincipal`, so a named principal cannot imitate `Absent`
+     or the unusable-principal stand-in), escaped up to 768 bytes), or
+     `Unusable { len }` (rendered as `[unusable-principal:len=<N>]`, at
+     most 45 bytes of `PRINTUSASCII`, never `-`). The 384-byte bound
+     holds a local name or `name/instance` of up to 130 bytes, `@`, and
+     the 253-byte maximum canonical `CellName`
+     (`docs/specs/config-syntax.md` §5.7). When a caller-supplied
+     principal cannot satisfy `AuditPrincipalName::new`'s rules (empty,
+     `-`, starting with `[unusable-principal:len=`, over 384 bytes, or
+     holding invalid UTF-8 or a non-`PRINTUSASCII` byte),
+     `AuditPrincipal::from_untrusted` returns `Unusable { len }`, so the
+     event is recorded with the marked form rather than dropped (O9,
+     points 4 and 5); whether the operation is also refused is the
+     operation's own rule. `audit.gap` uses `AuditPrincipal::Absent` and
+     is unaffected;
    - `AuditOutcome`: closed static enum (`Success` -> `success`,
      `Failure` -> `failure`, `Uncertain` -> `uncertain`, `Recorded` ->
      `recorded`), never raw run-time text;
@@ -663,7 +670,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
      `IRONAFS_AUDIT_CORRELATION` (32 lower-case hex digits),
      `IRONAFS_AUDIT_HOST` (escaped, 5.3, point 5), `IRONAFS_AUDIT_USER`
      (`daemon`, `uid:<u32>`, or decimal SID),
-     `IRONAFS_AUDIT_PRINCIPAL` (`-` or escaped), and
+     `IRONAFS_AUDIT_PRINCIPAL` (`-`, escaped, or
+     `[unusable-principal:len=<N>]`), and
      `IRONAFS_AUDIT_OUTCOME` (`success`, `failure`, `uncertain`, or
      `recorded`);
    - each written payload field, in catalogue order, as `IRONAFS_F_` and
@@ -789,11 +797,17 @@ Section 9 shows where each is kept and which test fails if it is broken.
    for syslog with `ironafsd` and a 4-digit process id, and 477 octets
    with the largest syslog header (10.5). A qualified cap promises only
    these mandatory records. Every current catalogue entry fits at those
-   qualified caps; future larger events (for example a non-daemon audit
-   event carrying a 179-byte SID and 384-byte principal) may be cut or
-   refused at a cap near the least qualified one, and shortening server
-   text, dropping optional fields, and `OverSizeLimit` refusal are
-   exercised below qualification in each encoder's unit tests.
+   qualified caps, so shortening server text, dropping optional fields,
+   and `OverSizeLimit` refusal are exercised below qualification in each
+   encoder's unit tests. Because the audit envelope is required and never
+   shortened, a future non-daemon audit event with a long SID or
+   principal (up to 1,417 octets on the largest syslog origin, or 802
+   octets with a Unix uid and a 318-byte principal, 10.5, point 1) cannot
+   be cut to fit and is refused with `OverSizeLimit` at the default
+   syslog fallback cap (`SYSLOG_FALLBACK_MAX` = 480 octets) as well as at
+   lower qualified caps; on a machine using only the syslog fallback,
+   that event becomes a known loss reported by `events.over_size` and
+   `audit.gap` (ADR 0005, point 1.7; 8, point 13; 10.6).
    `[ADR 0005 1.7: Working]`, `[OWN]` for the mechanism.
 
 ## 6. Arithmetic
@@ -875,6 +889,18 @@ Section 9 shows where each is kept and which test fails if it is broken.
 12. **A direct write's replacement loses the direct flag**, so the
     record of where it came from is wrong: the replacement takes the
     refused event's delivery (5.10, point 5).
+13. **A user supplies a long principal name on a machine with only the
+    syslog fallback**, pushing a non-daemon audit event's required
+    envelope past `SYSLOG_FALLBACK_MAX` (480 octets; 10.5, point 1).
+    The envelope is never shortened, so the encoder refuses the event
+    with `OverSizeLimit` (5.10, point 6). The loss is not silent: the
+    caller sends `events.over_size` and an `audit.gap` (`known-loss`)
+    naming the event's id and sequence (ADR 0005, point 1.7; O9,
+    point 4), while the refused event's user, principal and outcome do
+    not reach the syslog fallback. On journald (`JOURNALD_MAX_DATAGRAM`
+    = 16 KiB) the same worst-case event fits whole (1,716 bytes, 10.5,
+    point 1). Whether the first non-daemon audit entry needs a larger
+    qualified syslog cap or another mitigation is open (10.6).
 
 ## 9. How the invariants are kept
 
@@ -1056,6 +1082,15 @@ property tests over arbitrary bytes cover it.
   dropping optional fields, and `OverSizeLimit` refusal are all
   exercised below qualification in the encoders' unit tests at a cap set
   directly.
+- First non-daemon audit entry on the syslog fallback: a long SID or
+  principal pushes a non-daemon audit event past `SYSLOG_FALLBACK_MAX`
+  (480 octets; 10.5, point 1), turning it into a known loss reported by
+  `events.over_size` and `audit.gap` without its user, principal or
+  outcome (5.10, point 6; 8, point 13). Before the first non-daemon
+  audit entry lands, decide whether to accept that fallback degradation
+  under ADR 0005, point 1.7, qualify a larger syslog cap with receiver
+  and transport evidence (issue #94, part (d)), or record a bounded
+  stand-in when only the syslog fallback is available.
 
 ## 11. Revisit if
 

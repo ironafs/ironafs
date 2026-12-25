@@ -340,9 +340,17 @@ fn audit_gap_requires_daemon_only_actor() {
         ),
         AuditEnvelope::new(
             corr,
-            host,
+            host.clone(),
             AuditActor::Daemon,
             AuditPrincipal::Named(AuditPrincipalName::new("alice@EXAMPLE.COM").unwrap()),
+            AuditOutcome::Recorded,
+            1,
+        ),
+        AuditEnvelope::new(
+            corr,
+            host,
+            AuditActor::Daemon,
+            AuditPrincipal::from_untrusted(b"alice bob"),
             AuditOutcome::Recorded,
             1,
         ),

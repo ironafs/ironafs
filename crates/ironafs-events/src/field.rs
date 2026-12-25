@@ -46,6 +46,11 @@ pub const AUDIT_PRINCIPAL_MAX: usize = 384;
 /// an audit envelope.
 const SID_SUB_AUTHORITIES_MAX: usize = 15;
 
+/// Prefix of the stand-in written when a principal name cannot meet
+/// [`AuditPrincipalName::new`]'s rules (`docs/specs/events.md` §5.2,
+/// point 7).
+const UNUSABLE_PRINCIPAL_PREFIX: &str = "[unusable-principal:len=";
+
 /// Writes [`REDACTION_MARKER`]: the whole of a secret type's `Debug` and
 /// `Display` (`docs/specs/events.md` §5.2, point 5).
 ///
@@ -353,7 +358,8 @@ pub enum AuditFieldError {
     InvalidSid,
     /// The principal name is empty.
     EmptyPrincipal,
-    /// The principal name is the reserved absence marker `-`.
+    /// The principal name is reserved (`-` or the unusable-principal
+    /// stand-in prefix `[unusable-principal:len=`).
     ReservedPrincipal,
     /// The principal name is longer than [`AUDIT_PRINCIPAL_MAX`] bytes.
     PrincipalTooLong,
@@ -371,7 +377,7 @@ impl fmt::Display for AuditFieldError {
             Self::HostNotPrintable => "the audit host name is not printable US-ASCII",
             Self::InvalidSid => "the audit security identifier is not in the accepted form",
             Self::EmptyPrincipal => "the audit principal name is empty",
-            Self::ReservedPrincipal => "the audit principal name is the reserved absence marker",
+            Self::ReservedPrincipal => "the audit principal name is reserved",
             Self::PrincipalTooLong => "the audit principal name is longer than 384 bytes",
             Self::PrincipalNotPrintable => "the audit principal name is not printable US-ASCII",
         })
@@ -548,8 +554,8 @@ impl AuditActor {
 
 /// A named AFS principal carried in an audit envelope: 1 to
 /// [`AUDIT_PRINCIPAL_MAX`] bytes of RFC 5424 `PRINTUSASCII` (`0x21` to
-/// `0x7E`), never `-` (`docs/specs/events.md` §5.2, point 7; ADR 0004,
-/// O9, point 3).
+/// `0x7E`), never `-` and never starting with `[unusable-principal:len=`
+/// (`docs/specs/events.md` §5.2, point 7; ADR 0004, O9, point 3).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AuditPrincipalName(String);
 
@@ -561,6 +567,9 @@ impl AuditPrincipalName {
     ///
     /// An [`AuditFieldError`] naming the rule broken.
     pub fn new(name: &str) -> Result<Self, AuditFieldError> {
+        if name.starts_with(UNUSABLE_PRINCIPAL_PREFIX) {
+            return Err(AuditFieldError::ReservedPrincipal);
+        }
         if name.is_empty() {
             Err(AuditFieldError::EmptyPrincipal)
         } else if name == "-" {
@@ -590,13 +599,43 @@ pub enum AuditPrincipal {
     Absent,
     /// A named AFS principal.
     Named(AuditPrincipalName),
+    /// A caller-supplied principal that could not meet
+    /// [`AuditPrincipalName::new`]'s rules, carrying only its byte length
+    /// and rendered as `[unusable-principal:len=<N>]`
+    /// (`docs/specs/events.md` §5.2, point 7).
+    Unusable {
+        /// The byte length of the unusable input.
+        len: usize,
+    },
 }
 
 impl AuditPrincipal {
+    /// Returns [`Self::Named`] when `bytes` is valid UTF-8 meeting
+    /// [`AuditPrincipalName::new`]'s rules, or [`Self::Unusable`] carrying
+    /// `bytes.len()` otherwise (rendered as `[unusable-principal:len=<N>]`),
+    /// so audit events for unrepresentable principals are still recorded
+    /// (`docs/specs/events.md` §5.2, point 7; ADR 0004, O9, points 4 and 5).
+    #[must_use]
+    pub fn from_untrusted(bytes: &[u8]) -> Self {
+        if let Ok(text) = core::str::from_utf8(bytes)
+            && let Ok(name) = AuditPrincipalName::new(text)
+        {
+            return Self::Named(name);
+        }
+        Self::Unusable { len: bytes.len() }
+    }
+
     pub(crate) fn push_escaped(&self, out: &mut impl Sink) {
         match self {
             Self::Absent => out.put(b"-"),
             Self::Named(name) => push_escaped(out, name.as_str()),
+            Self::Unusable { len } => {
+                out.put(UNUSABLE_PRINCIPAL_PREFIX.as_bytes());
+                // A `usize` length always fits in 64 bits on the targets
+                // IronAFS builds for.
+                push_decimal(out, u64::try_from(*len).unwrap_or(u64::MAX));
+                out.put(b"]");
+            }
         }
     }
 }
@@ -683,6 +722,7 @@ impl fmt::Debug for AuditEnvelope {
         let principal = match self.principal {
             AuditPrincipal::Absent => "absent",
             AuditPrincipal::Named(_) => "named",
+            AuditPrincipal::Unusable { .. } => "unusable",
         };
         formatter
             .debug_struct("AuditEnvelope")

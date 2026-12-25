@@ -187,6 +187,13 @@ change: let _ = def;
 package: ironafs-events
 test: event::tests::audit_event_requires_audit_envelope_and_diagnostic_refuses_it
 
+guard: a second audit envelope on one builder is refused
+file: crates/ironafs-events/src/event.rs
+anchor: if self.event.audit.is_some() {
+change: if false {
+package: ironafs-events
+test: event::tests::audit_event_requires_audit_envelope_and_diagnostic_refuses_it
+
 guard: a ranged audit gap refuses its own sequence inside its lost range
 file: crates/ironafs-events/src/event.rs
 anchor: && (*first..=*last).contains(&audit.sequence())
@@ -214,6 +221,13 @@ anchor: Self::Diagnostic => id >= DIAGNOSTIC_ID_MIN && id <= DIAGNOSTIC_ID_MAX,
 change: Self::Diagnostic => id >= DIAGNOSTIC_ID_MIN,
 package: ironafs-events
 test: catalogue::tests::ids_stay_within_their_streams_reserved_range
+
+guard: audit host refuses an empty name
+file: crates/ironafs-events/src/field.rs
+anchor: if host.is_empty() {
+change: if false {
+package: ironafs-events
+test: field::tests::audit_host_enforces_bounds_and_printable_ascii
 
 guard: audit host refuses the reserved nil value
 file: crates/ironafs-events/src/field.rs
@@ -257,6 +271,27 @@ change: if part.is_empty() {
 package: ironafs-events
 test: field::tests::audit_sid_validates_canonical_form_and_max_length
 
+guard: audit SID requires at least one sub-authority
+file: crates/ironafs-events/src/field.rs
+anchor: if sub_count == 0 {
+change: if false {
+package: ironafs-events
+test: field::tests::audit_sid_validates_canonical_form_and_max_length
+
+guard: audit principal refuses the unusable-principal stand-in prefix
+file: crates/ironafs-events/src/field.rs
+anchor: if name.starts_with(UNUSABLE_PRINCIPAL_PREFIX) {
+change: if false {
+package: ironafs-events
+test: field::tests::audit_principal_name_enforces_bounds_and_printable_ascii
+
+guard: audit principal refuses an empty name
+file: crates/ironafs-events/src/field.rs
+anchor: if name.is_empty() {
+change: if false {
+package: ironafs-events
+test: field::tests::audit_principal_name_enforces_bounds_and_printable_ascii
+
 guard: audit principal refuses the reserved absence marker
 file: crates/ironafs-events/src/field.rs
 anchor: else if name == "-" {
@@ -277,3 +312,10 @@ anchor: else if !name.bytes().all(is_print_us_ascii) {
 change: else if false {
 package: ironafs-events
 test: field::tests::audit_principal_name_enforces_bounds_and_printable_ascii
+
+guard: an unusable principal is marked unusable rather than absent
+file: crates/ironafs-events/src/field.rs
+anchor: Self::Unusable { len: bytes.len() }
+change: Self::Absent
+package: ironafs-events
+test: field::tests::audit_principal_from_untrusted_keeps_valid_and_marks_unusable

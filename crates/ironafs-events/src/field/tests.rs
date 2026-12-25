@@ -233,6 +233,19 @@ fn audit_principal_name_enforces_bounds_and_printable_ascii() {
         AuditPrincipalName::new("-"),
         Err(AuditFieldError::ReservedPrincipal)
     );
+    for imitation in [
+        "[unusable-principal:len=0]",
+        "[unusable-principal:len=5]",
+        "[unusable-principal:len=27]",
+        "[unusable-principal:len=385]",
+        "[unusable-principal:len=abc]",
+    ] {
+        assert_eq!(
+            AuditPrincipalName::new(imitation),
+            Err(AuditFieldError::ReservedPrincipal),
+            "{imitation:?}"
+        );
+    }
     assert_eq!(
         AuditPrincipalName::new(&"a".repeat(AUDIT_PRINCIPAL_MAX + 1)),
         Err(AuditFieldError::PrincipalTooLong)
@@ -267,6 +280,47 @@ fn audit_principal_name_enforces_bounds_and_printable_ascii() {
     );
     let max = "p".repeat(AUDIT_PRINCIPAL_MAX);
     assert_eq!(AuditPrincipalName::new(&max).unwrap().as_str(), max);
+}
+
+#[test]
+fn audit_principal_from_untrusted_keeps_valid_and_marks_unusable() {
+    let render = |principal: &AuditPrincipal| {
+        let mut out = String::new();
+        principal.push_escaped(&mut out);
+        out
+    };
+    let valid_name = AuditPrincipalName::new("alice/admin@EXAMPLE.COM").unwrap();
+    let valid = AuditPrincipal::from_untrusted(valid_name.as_str().as_bytes());
+    assert_eq!(valid, AuditPrincipal::Named(valid_name));
+    assert_eq!(render(&valid), "alice/admin@EXAMPLE.COM");
+
+    let max = "p".repeat(AUDIT_PRINCIPAL_MAX);
+    let max_name = AuditPrincipalName::new(&max).unwrap();
+    let max_principal = AuditPrincipal::from_untrusted(max.as_bytes());
+    assert_eq!(max_principal, AuditPrincipal::Named(max_name));
+
+    let too_long = [b'a'; AUDIT_PRINCIPAL_MAX + 1];
+    for bad in [
+        &b""[..],
+        b"-",
+        b"alice bob",
+        "alice\u{e9}".as_bytes(),
+        b"\xff\xfe",
+        &too_long,
+        b"[unusable-principal:len=5]",
+        b"[unusable-principal:len=27]",
+    ] {
+        let derived = AuditPrincipal::from_untrusted(bad);
+        assert_eq!(derived, AuditPrincipal::Unusable { len: bad.len() });
+        let rendered = render(&derived);
+        let expected = format!("[unusable-principal:len={}]", bad.len());
+        assert_eq!(rendered, expected);
+        assert!(rendered.len() <= 45, "{rendered}");
+        assert_eq!(
+            AuditPrincipalName::new(&rendered),
+            Err(AuditFieldError::ReservedPrincipal)
+        );
+    }
 }
 
 #[test]
@@ -324,6 +378,19 @@ fn audit_envelope_debug_hides_raw_values_and_daemon_only_predicate() {
     assert!(daemon.is_daemon_only());
     assert_eq!(daemon.sequence(), 42);
     assert_eq!(daemon.outcome(), AuditOutcome::Recorded);
+
+    let unusable = AuditEnvelope::new(
+        CorrelationId::from_bytes([0x33; 16]),
+        AuditHost::new("client1").unwrap(),
+        AuditActor::Daemon,
+        AuditPrincipal::from_untrusted(b"alice bob"),
+        AuditOutcome::Failure,
+        7,
+    );
+    assert!(!unusable.is_daemon_only());
+    let shown_unusable = format!("{unusable:?}");
+    assert!(shown_unusable.contains("unusable"), "{shown_unusable}");
+    assert!(!shown_unusable.contains('9'), "{shown_unusable}");
 }
 
 #[test]
