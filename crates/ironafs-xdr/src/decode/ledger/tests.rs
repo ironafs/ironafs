@@ -85,7 +85,7 @@ fn reserve_whose_size_overflows_is_over_budget() {
 }
 
 #[test]
-fn aggregate_check_rejects_before_reservation() {
+fn aggregate_check_rejects_over_limit_without_recording_reservation() {
     const ITEMS: AggregateCap = AggregateCap {
         name: "test.m.items",
         limit: 4,

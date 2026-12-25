@@ -19,7 +19,7 @@ use ironafs_xdr::{
 };
 
 use crate::support::heap::{Append, Gather, Text};
-use crate::support::{assert_empty_in_place, encoded, traced, traced_with_budget};
+use crate::support::{assert_empty_in_place, encoded, hex, traced, traced_with_budget};
 
 const EXT_VALUE: Cap = Cap {
     name: "ipc.extension.value",
@@ -1187,4 +1187,182 @@ fn secret_nested_extensions_refuse_over_aggregate_on_encode_into() {
         check(encode_into(value, &mut reused).unwrap_err());
         assert_empty_in_place(&reused, before);
     }
+}
+
+// ---- Unpadded aggregate byte-count types ----
+
+const UNPADDED_ITEM: Cap = Cap {
+    name: "test.unpadded.item",
+    bound: Some(8),
+    bytes: 8,
+};
+
+const UNPADDED_LIST: Cap = Cap {
+    name: "test.unpadded.list",
+    bound: Some(4),
+    bytes: 64,
+};
+
+const UNPADDED_BYTES: AggregateCap = AggregateCap {
+    name: "test.unpadded.bytes",
+    limit: 6,
+};
+
+const UNPADDED_MESSAGE: Message = Message {
+    name: "test.unpadded",
+    cap: 64,
+    budget: 1_024,
+};
+
+#[derive(Debug, PartialEq, Eq)]
+struct UnpaddedBorrowed<'a>(&'a [u8]);
+
+impl<'a> Decode<'a> for UnpaddedBorrowed<'a> {
+    const S_MIN: u64 = 4;
+    const DEPTH: u32 = 0;
+    const HEAP_RATIO: Option<u64> = Some(0);
+    const RESERVATIONS: Option<u64> = Some(0);
+
+    fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+        decoder
+            .opaque_aggregate(&UNPADDED_ITEM, &UNPADDED_BYTES)
+            .map(Self)
+    }
+}
+
+impl Classified for UnpaddedBorrowed<'_> {
+    const SECRET: bool = false;
+}
+
+impl Encode for UnpaddedBorrowed<'_> {
+    fn size(&self, sizer: &Sizer) -> Result<(), Error> {
+        sizer.opaque_aggregate(&UNPADDED_ITEM, self.0.len(), &UNPADDED_BYTES)
+    }
+
+    fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), Error> {
+        encoder.put_opaque_aggregate(&UNPADDED_ITEM, self.0, &UNPADDED_BYTES)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct UnpaddedOwned(Vec<u8>);
+
+impl<'a> Decode<'a> for UnpaddedOwned {
+    const S_MIN: u64 = 4;
+    const DEPTH: u32 = 0;
+    const HEAP_RATIO: Option<u64> = Some(1);
+    const RESERVATIONS: Option<u64> = Some(1);
+
+    fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+        decoder
+            .opaque_owned_aggregate(&UNPADDED_ITEM, &UNPADDED_BYTES)
+            .map(Self)
+    }
+}
+
+impl Classified for UnpaddedOwned {
+    const SECRET: bool = false;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct UnpaddedList<T>(Vec<T>);
+
+impl<'a, T: Decode<'a>> Decode<'a> for UnpaddedList<T> {
+    const S_MIN: u64 = 4;
+    const DEPTH: u32 = 1 + T::DEPTH;
+    const HEAP_RATIO: Option<u64> = array_heap_ratio::<T>();
+    const RESERVATIONS: Option<u64> = array_reservations::<T>();
+
+    fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+        decoder.array(&UNPADDED_LIST).map(Self)
+    }
+}
+
+impl<T: Classified> Classified for UnpaddedList<T> {
+    const SECRET: bool = T::SECRET;
+}
+
+impl<T: Classified> MessageType for UnpaddedList<T> {
+    const MESSAGE: Message = UNPADDED_MESSAGE;
+}
+
+impl<T: Encode> Encode for UnpaddedList<T> {
+    fn size(&self, sizer: &Sizer) -> Result<(), Error> {
+        sizer.array(&UNPADDED_LIST, &self.0)
+    }
+
+    fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), Error> {
+        encoder.put_array(&UNPADDED_LIST, &self.0)
+    }
+}
+
+const _: () = assert!(proven::<UnpaddedList<UnpaddedBorrowed<'static>>>());
+const _: () = assert!(proven::<UnpaddedList<UnpaddedOwned>>());
+
+#[test]
+fn opaque_aggregate_counts_unpadded_data_bytes_not_padding() {
+    // Two 3-byte values total 6 data bytes (8 padded bytes): must pass
+    // under limit 6 on encoded_len, encode, opaque_aggregate and
+    // opaque_owned_aggregate.
+    let exact = UnpaddedList(vec![UnpaddedBorrowed(b"abc"), UnpaddedBorrowed(b"def")]);
+    assert_eq!(encoded_len(&exact), Ok(20));
+    let wire = encode(&exact).unwrap();
+    let expected_wire = hex("00000002 00000003 61626300 00000003 64656600");
+    assert_eq!(wire, expected_wire);
+    let borrowed = decode::<UnpaddedList<UnpaddedBorrowed<'_>>>(&wire).unwrap();
+    assert_eq!(borrowed, exact);
+    let owned = decode::<UnpaddedList<UnpaddedOwned>>(&wire).unwrap();
+    assert_eq!(owned.0.len(), 2);
+    assert_eq!(owned.0[0].0, *b"abc");
+    assert_eq!(owned.0[1].0, *b"def");
+
+    // A third 1-byte value pushes data bytes to 7 > 6 and fails with
+    // CapExceeded on encode and both decode paths without reserving it.
+    let over = UnpaddedList(vec![
+        UnpaddedBorrowed(b"abc"),
+        UnpaddedBorrowed(b"def"),
+        UnpaddedBorrowed(b"g"),
+    ]);
+    assert_encode_refuses_before_allocating(
+        &over,
+        ErrorKind::CapExceeded,
+        "test.unpadded.bytes",
+        6,
+    );
+    let over_hex = "00000003 00000003 61626300 00000003 64656600 00000001 67000000";
+    let over_wire = hex(over_hex);
+
+    let borrowed_res = decode::<UnpaddedList<UnpaddedBorrowed<'_>>>(&over_wire);
+    let borrowed_err = borrowed_res.unwrap_err();
+    assert_eq!(borrowed_err.kind(), ErrorKind::CapExceeded);
+    assert_eq!(borrowed_err.name(), Some("test.unpadded.bytes"));
+    assert_eq!(borrowed_err.limit_value(), Some(6));
+    assert_eq!(borrowed_err.offset(), Some(20));
+
+    let (owned_res, seen) = traced::<UnpaddedList<UnpaddedOwned>>(&over_wire);
+    let owned_err = owned_res.unwrap_err();
+    assert_eq!(owned_err.kind(), ErrorKind::CapExceeded);
+    assert_eq!(owned_err.name(), Some("test.unpadded.bytes"));
+    assert_eq!(owned_err.limit_value(), Some(6));
+    assert_eq!(owned_err.offset(), Some(20));
+    assert_eq!(
+        decode::<UnpaddedList<UnpaddedOwned>>(&over_wire).unwrap_err(),
+        owned_err
+    );
+    let slots = u64::try_from(3 * size_of::<UnpaddedOwned>()).unwrap();
+    let expected_seen = [
+        Reservation {
+            bytes: slots,
+            name: "test.unpadded.list",
+        },
+        Reservation {
+            bytes: 3,
+            name: "test.unpadded.item",
+        },
+        Reservation {
+            bytes: 3,
+            name: "test.unpadded.item",
+        },
+    ];
+    assert_eq!(seen, expected_seen);
 }

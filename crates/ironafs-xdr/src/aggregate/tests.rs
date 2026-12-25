@@ -88,6 +88,11 @@ fn conflicting_limit_for_same_cap_name_is_refused() {
     assert_eq!(counters.charge(&COUNT, 1), Ok(()));
     let error = counters.charge(&RAISED, 0).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::MessageTooLarge);
+
+    let lowered = AggregateCounters::new();
+    assert_eq!(lowered.charge(&RAISED, 1), Ok(()));
+    let error = lowered.charge(&COUNT, 0).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::MessageTooLarge);
 }
 
 #[test]

@@ -1069,6 +1069,92 @@ fn array_aggregate_rejects_before_reserving_and_before_truncated() {
 }
 
 #[test]
+fn array_aggregate_checks_bound_cap_and_enclosing_before_aggregate() {
+    const COUNT: AggregateCap = AggregateCap {
+        name: "test.m.items",
+        limit: 2,
+    };
+    const LIST: Cap = Cap {
+        name: "test.m.list",
+        bound: Some(4),
+        bytes: 12,
+    };
+    const OUTER: Cap = Cap {
+        name: "test.m.outer",
+        bound: None,
+        bytes: 12,
+    };
+    const INNER_LIST: Cap = Cap {
+        name: "test.m.list",
+        bound: Some(8),
+        bytes: 32,
+    };
+    #[derive(Debug)]
+    struct Inner;
+    impl<'a> super::Decode<'a> for Inner {
+        const S_MIN: u64 = 4;
+        const DEPTH: u32 = 1;
+        const HEAP_RATIO: Option<u64> = super::array_heap_ratio::<u32>();
+        const RESERVATIONS: Option<u64> = super::array_reservations::<u32>();
+
+        fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+            decoder
+                .array_aggregate::<u32>(&INNER_LIST, &COUNT)
+                .map(|_| Self)
+        }
+    }
+
+    // Count 5 exceeds declared bound (4) before own cap (12) and aggregate (2).
+    let (result, seen) = decode_with!(&MESSAGE, &[0, 0, 0, 5], |decoder| {
+        decoder.array_aggregate::<u32>(&LIST, &COUNT)
+    });
+    let error = result.unwrap_err();
+    assert_error(
+        &error,
+        ErrorKind::LengthOverBound,
+        Some("test.m.list"),
+        Some(0),
+    );
+    assert_eq!(error.limit_value(), Some(4));
+    assert_eq!(seen, []);
+
+    // Count 4 fits bound (4) but 4 * 4 = 16 > 12 bytes before aggregate (2).
+    let (result, seen) = decode_with!(&MESSAGE, &[0, 0, 0, 4], |decoder| {
+        decoder.array_aggregate::<u32>(&LIST, &COUNT)
+    });
+    let error = result.unwrap_err();
+    assert_error(&error, ErrorKind::CapExceeded, Some("test.m.list"), Some(0));
+    assert_eq!(error.limit_value(), Some(12));
+    assert_eq!(seen, []);
+
+    // Inside OUTER (12 bytes), count 3 needs 4 + 12 = 16 > 12 bytes before aggregate (2).
+    let nested = [
+        [0, 0, 0, 1],
+        [0, 0, 0, 3],
+        [0, 0, 0, 1],
+        [0, 0, 0, 2],
+        [0, 0, 0, 3],
+    ]
+    .concat();
+    let (result, seen) = decode_with!(&MESSAGE, &nested, |decoder| {
+        decoder.array::<Inner>(&OUTER)
+    });
+    let error = result.unwrap_err();
+    assert_error(
+        &error,
+        ErrorKind::CapExceeded,
+        Some("test.m.outer"),
+        Some(4),
+    );
+    assert_eq!(error.limit_value(), Some(12));
+    let expected = [Reservation {
+        bytes: 0,
+        name: "test.m.outer",
+    }];
+    assert_eq!(seen, expected);
+}
+
+#[test]
 fn opaque_aggregate_checks_bound_cap_enclosing_then_aggregate_then_truncated() {
     const BYTES: AggregateCap = AggregateCap {
         name: "test.m.bytes",
@@ -1085,72 +1171,77 @@ fn opaque_aggregate_checks_bound_cap_enclosing_then_aggregate_then_truncated() {
         bytes: 6,
     };
     #[derive(Debug)]
-    struct Inner;
-    impl<'a> super::Decode<'a> for Inner {
+    struct Inner<const OWNED: bool>;
+    impl<'a, const OWNED: bool> super::Decode<'a> for Inner<OWNED> {
         const S_MIN: u64 = 4;
         const DEPTH: u32 = 0;
         const HEAP_RATIO: Option<u64> = Some(1);
         const RESERVATIONS: Option<u64> = Some(1);
 
         fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
-            decoder.opaque_owned_aggregate(&ITEM, &BYTES).map(|_| Self)
+            if OWNED {
+                decoder.opaque_owned_aggregate(&ITEM, &BYTES).map(|_| Self)
+            } else {
+                decoder.opaque_aggregate(&ITEM, &BYTES).map(|_| Self)
+            }
         }
     }
 
+    let check = |input: &[u8], kind: ErrorKind, name: &str, limit: u64| {
+        for owned in [true, false] {
+            let (result, seen) = decode_with!(&MESSAGE, input, |decoder| {
+                if owned {
+                    decoder.opaque_owned_aggregate(&ITEM, &BYTES).map(|_| ())
+                } else {
+                    decoder.opaque_aggregate(&ITEM, &BYTES).map(|_| ())
+                }
+            });
+            let error = result.unwrap_err();
+            assert_error(&error, kind, Some(name), Some(0));
+            assert_eq!(error.limit_value(), Some(limit));
+            assert_eq!(seen, []);
+        }
+    };
+
     // Length 9 exceeds declared bound (8) before own cap (6) and aggregate (4).
-    let over_bound = [0, 0, 0, 9];
-    let (result, seen) = decode_with!(&MESSAGE, &over_bound, |decoder| {
-        decoder.opaque_owned_aggregate(&ITEM, &BYTES)
-    });
-    assert_error(
-        &result.unwrap_err(),
-        ErrorKind::LengthOverBound,
-        Some("test.m.item"),
-        Some(0),
-    );
-    assert_eq!(seen, []);
+    check(&[0, 0, 0, 9], ErrorKind::LengthOverBound, "test.m.item", 8);
 
     // Length 7 fits bound (8) but exceeds own cap (6) before aggregate (4).
-    let over_own = [0, 0, 0, 7];
-    let (result, seen) = decode_with!(&MESSAGE, &over_own, |decoder| {
-        decoder.opaque_owned_aggregate(&ITEM, &BYTES)
-    });
-    assert_error(
-        &result.unwrap_err(),
-        ErrorKind::CapExceeded,
-        Some("test.m.item"),
-        Some(0),
-    );
-    assert_eq!(seen, []);
+    check(&[0, 0, 0, 7], ErrorKind::CapExceeded, "test.m.item", 6);
 
     // Inside OUTER (8 bytes remaining), a 5-byte item needs 4 + 8 = 12 bytes:
-    // enclosing array cap wins before aggregate (4).
+    // enclosing array cap wins before aggregate (4) for both owned and borrowed.
     let nested = [[0, 0, 0, 1], [0, 0, 0, 5], [1, 2, 3, 4], [5, 0, 0, 0]].concat();
-    let (result, seen) = decode_with!(&MESSAGE, &nested, |decoder| {
-        decoder.array::<Inner>(&OUTER)
-    });
-    assert_error(
-        &result.unwrap_err(),
-        ErrorKind::CapExceeded,
-        Some("test.m.outer"),
-        Some(4),
-    );
-    assert_eq!(seen.len(), 1);
+    for (result, seen) in [
+        decode_with!(&MESSAGE, &nested, |decoder| {
+            decoder.array::<Inner<true>>(&OUTER).map(|_| ())
+        }),
+        decode_with!(&MESSAGE, &nested, |decoder| {
+            decoder.array::<Inner<false>>(&OUTER).map(|_| ())
+        }),
+    ] {
+        let error = result.unwrap_err();
+        assert_error(
+            &error,
+            ErrorKind::CapExceeded,
+            Some("test.m.outer"),
+            Some(4),
+        );
+        assert_eq!(error.limit_value(), Some(8));
+        assert_eq!(seen.len(), 1);
+    }
 
     // Length 5 with no enclosing cap and no data bytes: aggregate (4) wins
-    // before Truncated and reserves nothing.
+    // before Truncated and reserves nothing, including on secret messages.
     let truncated_over = [0, 0, 0, 5];
-    let (result, seen) = decode_with!(&MESSAGE, &truncated_over, |decoder| {
-        decoder.opaque_owned_aggregate(&ITEM, &BYTES)
+    check(&truncated_over, ErrorKind::CapExceeded, "test.m.bytes", 4);
+    let (result, seen) = decode_with!(secret, &MESSAGE, &truncated_over, |decoder| {
+        decoder.opaque_aggregate(&ITEM, &BYTES).map(|_| ())
     });
     let error = result.unwrap_err();
-    assert_error(
-        &error,
-        ErrorKind::CapExceeded,
-        Some("test.m.bytes"),
-        Some(0),
-    );
+    assert_error(&error, ErrorKind::CapExceeded, Some("test.m.bytes"), None);
     assert_eq!(error.limit_value(), Some(4));
+    assert_eq!(error.extent(), None);
     assert_eq!(seen, []);
 }
 
