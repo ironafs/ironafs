@@ -28,6 +28,10 @@ pub(crate) const ROUTE_WAIT_HORIZON: Duration = Duration::from_secs(1);
 /// an expiry.
 pub(crate) const RECEIVE_BATCH: usize = 16;
 
+/// The most datagrams dropped in one turn from a socket that could not be
+/// replaced.
+pub(crate) const DISCARD_BATCH: usize = 1_024;
+
 /// A worker: the only sender, receiver and maker of its side's socket.
 pub(crate) struct Worker<S: Site> {
     side: Side,
@@ -108,7 +112,11 @@ impl<S: Site> Worker<S> {
         let timeout = match checked {
             Checked::Renew if self.renew()? => return Ok(()),
             // No socket could be made: the next try is a horizon away too.
-            Checked::Renew => ROUTE_WAIT_HORIZON,
+            // What the old one still holds must not end that wait.
+            Checked::Renew => {
+                self.discard(&look);
+                ROUTE_WAIT_HORIZON
+            }
             Checked::Again => return Ok(()),
             Checked::Wait(timeout) => timeout,
         };
@@ -171,6 +179,20 @@ impl<S: Site> Worker<S> {
             Ok(())
         })?;
         Ok(true)
+    }
+
+    /// Drops what is queued on a socket that is to be made again and could
+    /// not be: no attempt is live on it, and the generation is unavailable
+    /// until a dump on a fresh one, so none of it is news.
+    fn discard(&mut self, look: &Look<S>) {
+        for _ in 0..DISCARD_BATCH {
+            if matches!(
+                self.shared.site.receive(&look.socket, &mut self.buffer),
+                Ok(Receipt::NothingQueued | Receipt::Interrupted)
+            ) {
+                break;
+            }
+        }
     }
 
     /// Makes the send `look` committed, if any.

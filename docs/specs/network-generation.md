@@ -1168,6 +1168,13 @@ fills a gap in these points or differs from them.
       source. A request socket that cannot be made counts as one failed
       snapshot; a notify socket that cannot be made again stops the
       source (section 7).
+    - **What the old request socket still holds is received and dropped
+      before that wait,** up to 1,024 datagrams, when a new one could not
+      be made: the rest of an unfinished dump would otherwise end each
+      wait at once, and the eight tries would again fall in one instant.
+      It answers no live attempt, and the generation is unavailable until
+      a dump on a fresh socket completes. An error or a hangup that the
+      old socket keeps reporting still ends each wait at once.
     - **An interrupted send whose attempt has ended meanwhile waits for
       nothing:** the worker goes on as after step 5's hold.
     - **An unwind in `spawn` before "start" halts the source** in place
@@ -1176,7 +1183,7 @@ fills a gap in these points or differs from them.
       guard.
     - **A socket marked to be made again is not received on** once an
       expiry in step 7 marks it, unless a flag is pending, which its
-      receive must resolve.
+      receive must resolve; only the dropping above reads it.
     - **A replaced socket is closed after the lock is released,** as
       every other call on a descriptor is made without it.
     - **The check that a wake's owner side is not `Send`** (test 18) is a

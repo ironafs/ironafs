@@ -707,6 +707,41 @@ fn a_failed_send_or_socket_waits_before_the_next_try() {
 }
 
 #[test]
+fn what_the_replaced_socket_still_holds_does_not_shorten_the_wait_for_the_next_try() {
+    // An overflow and a bad sender among them: nothing on that socket is
+    // read as news any more.
+    let mut rig = Rig::started();
+    rig.resumed();
+    rig.script.set_silent(true);
+    rig.request.turn().unwrap();
+    for _ in 0..RECEIVE_BATCH {
+        rig.script.reply(Side::Request, Reply::Datagram(route()));
+        rig.script
+            .reply(Side::Request, Reply::Error(RouteError::BadSender));
+        rig.script.reply(Side::Request, Reply::Error(overflow()));
+    }
+    // Abandons the dump: its socket is to be made again, and cannot be.
+    rig.resumed();
+    rig.script.fail(|faults| faults.sockets.request = true);
+    let losses = rig.told.losses().len();
+    let made = rig.script.made(Side::Request);
+    for _ in 0..3 {
+        rig.request.clear().unwrap();
+        let look = rig.request.look().unwrap();
+        assert!(look.renew);
+        rig.request.turn().unwrap();
+        let waited = rig.request.wait(&look, ROUTE_WAIT_HORIZON).unwrap();
+        assert!(matches!(waited, Waited::TimedOut), "{waited:?}");
+    }
+    // One failure a turn, and nothing else.
+    assert_eq!(rig.told.losses().len(), losses + 3);
+    rig.script.fail(|faults| faults.sockets.request = false);
+    rig.script.set_silent(false);
+    rig.recover();
+    assert_eq!(rig.script.made(Side::Request), made + 1);
+}
+
+#[test]
 fn a_hook_that_panics_on_the_stop_of_a_failed_signal_leaves_no_worker_unsignalled() {
     for from_clear in [true, false] {
         let rig = Rig::with(|change| {
