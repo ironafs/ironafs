@@ -9,7 +9,10 @@
 //! layer resolves components one lookup at a time, and the core
 //! authorises each (5.4, point 2).
 
-use crate::{Mode, Name, NodeId, OpenFlags, ShareAccess};
+use crate::{Mode, Name, NodeId, OpenFlags, ShareAccess, VfsError};
+
+#[cfg(test)]
+mod tests;
 
 /// What an open does when the entry exists, and when it does not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,16 +45,32 @@ pub enum AccessMode {
     AttributesOnly,
 }
 
+/// How an open selects its object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// By a name in a directory.
+    Entry {
+        /// The directory the entry is in.
+        parent: NodeId,
+        /// The entry's name in it.
+        name: Name,
+    },
+    /// By a node the binding already holds, for a layer whose operating
+    /// system opens what it has looked up: a FUSE open names a node and
+    /// no name. Such an open never creates, replaces or truncates
+    /// ([`Open::refusal`]), and gives the binding no further reference to
+    /// the node.
+    Node(NodeId),
+}
+
 /// The payload of an `open` (the contract specification, 5.4).
 ///
 /// Every field has a type that holds only what the contract defines, so
 /// an `Open` carries no value over a cap (5.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Open {
-    /// The directory the entry is in.
-    pub parent: NodeId,
-    /// The entry's name in it.
-    pub name: Name,
+    /// The object to open.
+    pub target: OpenTarget,
     /// What to do when the entry exists, and when it does not.
     pub disposition: Disposition,
     /// What the handle may be used for.
@@ -67,4 +86,21 @@ pub struct Open {
     /// [`Reserved::NamedStream`](crate::Reserved::NamedStream) says (5.6,
     /// point 8).
     pub stream: Option<Name>,
+}
+
+impl Open {
+    /// The error the core refuses this open with for what it asks of its
+    /// target, if any: an open by node takes only [`Disposition::Open`]
+    /// and no [`OpenFlags::TRUNCATE`], and any other is out of range.
+    #[must_use]
+    pub fn refusal(&self) -> Option<VfsError> {
+        match self.target {
+            OpenTarget::Entry { .. } => None,
+            OpenTarget::Node(_) => {
+                let opens_only = self.disposition == Disposition::Open
+                    && self.flags.bits() & OpenFlags::TRUNCATE == 0;
+                (!opens_only).then_some(VfsError::OutOfRange)
+            }
+        }
+    }
 }

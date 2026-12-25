@@ -72,7 +72,7 @@ pub use invalidation::{
 pub use link::{LinkTarget, LinkTargetError, MAX_LINK_TARGET_BYTES};
 pub use listing::{Cookie, DirectoryEntry, Listing, ListingBudget, MAX_LISTING_BYTES};
 pub use name::{MAX_NAME_BYTES, Name, NameError, linux};
-pub use open::{AccessMode, Disposition, Open};
+pub use open::{AccessMode, Disposition, Open, OpenTarget};
 pub use operation::{Completion, Core, Envelope, ReadData, Reply};
 pub use range::{ByteRange, MAX_DATA_BYTES};
 pub use reserved::Reserved;

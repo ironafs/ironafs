@@ -150,7 +150,9 @@ pub enum Reply {
     Opened {
         /// The handle opened.
         handle: HandleCap,
-        /// The entry opened, a reference as for a `lookup`.
+        /// The entry opened. For an open by name it is a reference as
+        /// for a `lookup`; an open by node names the node the binding
+        /// already holds, and gives it no further reference.
         entry: Attributes,
         /// Whether the open created the file.
         created: bool,
