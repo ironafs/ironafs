@@ -530,10 +530,9 @@ typedef Extension ExtensionList<16>;
    7). A new major version is a new section of the endpoint
    specification, which states its own value.
 3. **Order and uniqueness.** Within one list, tags are nonzero and
-   strictly ascending: tag 0 is below the first legal tag (5.3.3,
-   point 3), and there is no duplicate and no disorder `[OWN]`, so that
-   each list has one encoding (xdr.md 5.5, point 1). Neither decoder nor
-   encoder ever reorders a malformed list into validity.
+   strictly ascending: no duplicate, no disorder `[OWN]`, so that each
+   list has one encoding (xdr.md 5.5, point 1). A list that breaks this
+   is refused, never sorted.
 4. **Registration.** Each tag is registered in the definition set for
    the types it may appear in, with its critical bit and the version that
    introduced it (5.6.1, point 4). A non-critical tag registered on a
@@ -549,46 +548,23 @@ typedef Extension ExtensionList<16>;
    carries (5.4, points 12 and 18). A known tag whose critical bit
    differs from its registration is refused as `ExtensionFlagMismatch`
    before any handler runs.
-6. **Per-list and aggregate bounds.** Every `ExtensionList` holds at
-   most 16 extensions, at most 1,024 value bytes per extension
-   (`ipc.extension.value`), and at most **4,096 value bytes** across its
-   entries (`ipc.extension_list.bytes`), which bounds its encoded
-   elements to at most `16 × 12 + 4,096 + 16 × 3 = 4,336` bytes
-   (`ipc.extension_list`; 4,340 with its 4-byte count word; 5.2,
-   point 3) `[OWN]`. **Control lists share this same 4,096-byte per-list
-   limit** with adapter lists, so one `ExtensionList` shape serves both
-   endpoints (ADR 0004, C44, point 1; N41, point 7) and matches
-   `ironafs-vfs` (`vfs-contract.md` 5.2, point 5).
+6. **List and aggregate bounds.** One list holds at most 4,096 bytes of
+   extension values, on both endpoints `[OWN]`: control and adapter
+   lists are one type, and `ironafs-vfs` holds no more (vfs-contract.md
+   5.2, point 5). A full list encodes to at most 4,096 + 16 × (12 + 3) =
+   4,336 bytes and its count word, and its heap is at most 4,096 + 16 ×
+   36 = 4,672 bytes. Sixteen full values would need 16,576 and 16,960
+   bytes in every list a layer keeps, and neither reserved arm asks for
+   it: N44's envelope is one small structure, and one value holds 63
+   hole extents of N46 (4 + 63 × 16 = 1,012 bytes). The largest message
+   is the same either way (5.2, point 6).
 
-   **Separate message aggregate bound.** One message still holds at most
-   64 extensions across all its lists, nested lists included
-   (`ipc.message.extensions`), and at most 16,384 bytes of extension
-   values in all (`ipc.message.extension_bytes`) (5.2, point 5) `[OWN]`.
-   Without it, a 64 KiB request could carry thousands of distinct
-   unknown tags, more than any reply could name, and a reply type with
-   many nested lists would have no useful size bound (5.6.1, point 3).
-   Four full lists (`4 × 16 = 64` entries; `4 × 4,096 = 16,384` value
-   bytes) reach the message budget while no single list can starve
-   sibling nested lists or raise per-list storage needs.
-
-   **Why this profile instead of widening the list.** Both currently
-   reserved adapter arms fit within 1,024 bytes per item and 4,096 bytes
-   per list: an N44, point 2 data-transform envelope in status
-   (transform id, key/version metadata, nonce/salt and wrapped key
-   metadata) fits comfortably under 1,024 bytes, and an N46, point 4
-   hole-extent list in a 1 MiB read reply carries up to 63
-   `(offset, length)` extents (`4 + 63 × 16 = 1,012` bytes) in one
-   1,024-byte extension. Under this profile one `ExtensionList` takes at
-   most 4,336 encoded element bytes (4,340 with count word; ~0.21% of
-   `ipc.frame.ceiling`'s 2,097,152 bytes), at most `16 × 32 + 4,096 =
-   4,608` actual heap bytes on 64-bit targets (`4,672` at the 36-byte
-   slot ceiling), and `4 × 4,336 = 17,344` bytes under the static `r =
-   4` proof (5.2, point 7). Widening a single list to `16 × 1,024 =
-   16,384` value bytes would raise one list to 16,576 encoded element
-   bytes (16,580 with count word), 16,896 to 16,960 actual heap bytes,
-   and `4 × 16,576 = 66,304` static proof bytes (~3.8× per-list cost),
-   while widening each item to 4,096 bytes across 16 items would reach
-   65,728 bytes, exceeding `ipc.frame.request` (65,536 bytes).
+   One message holds at most 64 extensions across all its lists, nested
+   lists included, and at most 16,384 bytes of extension values in all
+   (5.2, point 5) `[OWN]`. Without it, a 64 KiB request could carry
+   thousands of distinct unknown tags, more than any reply could name,
+   and a reply type with many nested lists would have no useful size
+   bound (5.6.1, point 3).
 7. **Open enumerations.** A field the definition set marks open decodes
    an undeclared value to an "unknown (n)" form that keeps n, and the
    encoder writes it back unchanged; the encoder refuses the unknown form
@@ -661,8 +637,8 @@ typedef Extension ExtensionList<16>;
    | `ipc.hello_reply` | message | message | none | 80 | both | 0 | | fixed: 4 + 4 + 8 + 8 + 8 + 16 + 32; no heap |
    | `ipc.envelope` | message | message | none | 16 | both | 0 | | fixed |
    | `ipc.extension.value` | `Extension.value` | opaque | 1,024 bytes | 1,024 | both | | | one extension holds a small structure, never bulk data |
-   | `ipc.extension_list` | `ExtensionList` | array | 16 elements | 4,336 | both | | | `16 × 12 + 4,096 + 16 × 3` (headers, 4,096 value bytes, at most 3 padding bytes per entry; 4,340 with count word; 5.1.7, point 6; point 5) |
-   | `ipc.extension_list.bytes` | all values of one `ExtensionList` | bytes | none | 4,096 | both | | | per-list payload cap shared by adapter and control lists, matching `ironafs-vfs` (5.1.7, point 6; point 5) |
+   | `ipc.extension_list` | `ExtensionList` | array | 16 elements | 16,576 | both | | | 16 × (4 + 4 + 4 + 1,024) |
+   | `ipc.extension_list.bytes` | all values of one `ExtensionList` | bytes | none | 4,096 | both | | | point 5 |
    | `ipc.message.extensions` | all lists of one message | count | none | 64 extensions | both | | | point 5 |
    | `ipc.message.extension_bytes` | all extension values of one message | bytes | none | 16,384 | both | | | point 5 |
    | `ipc.ignored.tags` | `IgnoredExtensions.tags` | array | 64 elements | 256 | both | | | one tag per extension a message can hold |
@@ -678,26 +654,21 @@ typedef Extension ExtensionList<16>;
    envelope `[OWN]`: the decoder decodes the envelope, then the body as
    one XDR message whose input is the rest of the frame (xdr.md 5.4,
    point 1).
-5. **Per-list and aggregate extension bounds** (5.1.7, point 6) are
-   checked by the generated decoder as it goes:
-   - before it reserves an `ExtensionList`'s slots, the list's count
-     must be at most 16 (`LengthOverBound`), its encoded elements must
-     stay within `ipc.extension_list` (4,336 bytes, `CapExceeded`), and
-     the message's running extension count plus the list's count must be
-     at most 64 (`CapExceeded` naming `ipc.message.extensions`);
-   - before it copies an extension's value, `value.len()` must be at
-     most 1,024 (`LengthOverBound` / `CapExceeded` naming
-     `ipc.extension.value`), the list's running value bytes plus
-     `value.len()` must be at most 4,096 (`CapExceeded` naming
-     `ipc.extension_list.bytes`), and the message's running value bytes
-     plus `value.len()` must be at most 16,384 (`CapExceeded` naming
-     `ipc.message.extension_bytes`), before any allocation for it `[OWN]`.
-   - checking each `Extension`'s `tag` (nonzero, not duplicated, strictly
-     greater than the preceding tag in the list) before copying `value`
-     rejects malformed tags without copying the rejected payload (5.4,
-     point 12).
-   The encoder refuses any list or message over any of these bounds
-   (xdr.md 5.5, point 2).
+5. **The extension rules** (5.1.7, points 3 and 6) are checked by the
+   generated decoder as it goes, each before any allocation for what it
+   refuses `[OWN]`:
+   - before it reserves an `ExtensionList`'s slots, the running extension
+     count plus the list's count must be at most 64: `CapExceeded` naming
+     `ipc.message.extensions`;
+   - when it has read a tag, and before it reads the rest of that
+     extension, the tag must be nonzero and above the tag before it in
+     the list: `ExtensionOrder` (section 7);
+   - after step 3 of xdr.md 5.4, point 3, for a value, the list's running
+     value bytes plus the value's length must be at most 4,096, then the
+     message's at most 16,384: `CapExceeded` naming
+     `ipc.extension_list.bytes` or `ipc.message.extension_bytes`.
+
+   The encoder refuses what breaks any of them.
 6. **Largest sizes the generator compares.** For each message type the
    generator computes its largest encoded size and compares it with the
    cap of the frame class it travels in (5.6.1, point 3) `[OWN]`. Every
@@ -706,27 +677,19 @@ typedef Extension ExtensionList<16>;
    then adds the **extension allowance** once: 64 extensions of 12 header
    bytes (tag, flag, value length), 16,384 value bytes, and at most 3
    padding bytes per value: 768 + 16,384 + 192 = 17,344 bytes. The
-   decoder and encoder enforce both the per-list cap (4,336 element
-   bytes) and the aggregate bound (17,344 bytes across all lists), so no
-   accepted message passes the sum. For `ErrorReplyBody`: `ignored`
-   4 + 64 × 4 = 260; the discriminant 4; `IpcError` 4 + 4 + 4 +
-   (4 + 512) + 4 = 532; the generator's uniform message allowance
-   17,344; in all 18,140, and with the envelope 18,156, framed 18,160
-   (with one `ExtensionList`, the largest legal `ErrorReplyBody` encodes
-   to `260 + 4 + 532 + 4,336 = 5,132` bytes, `5,148` with envelope,
-   `5,152` framed, well inside the 18,140-byte message cap). Both
-   framework deadline errors use this same bound.
+   decoder and encoder enforce the aggregate bound, so no accepted
+   message passes the sum. For `ErrorReplyBody`: `ignored` 4 + 64 × 4 =
+   260; the discriminant 4; `IpcError` 4 + 4 + 4 + (4 + 512) + 4 = 532;
+   the allowance 17,344; in all 18,140, and with the envelope 18,156,
+   framed 18,160. Both framework deadline errors use this same bound.
 7. **Memory budgets.** Each message's budget is set in its cap table and
    proved by the generator from the heap ratio of xdr.md 5.2, point 9
    `[D3 §5.2.9]`. For the framework's messages: `Hello` holds one opaque
    (heap ratio 1), so its budget is 1 × 92 = 92; `HelloReply` and the
    envelope request nothing. `ErrorReplyBody` holds arrays of
    extensions; with an `Extension` slot of at most 36 bytes and `s_min`
-   12, the ratio is at most ⌈36 ÷ 12⌉ + 1 = 4, so one `ExtensionList`
-   has a static proof bound of `4 × 4,336 = 17,344` bytes (and actual
-   requested heap of at most `16 × 32 + 4,096 = 4,608` bytes on 64-bit,
-   or `4,672` at the 36-byte slot ceiling), and `ErrorReplyBody`'s
-   message budget is 4 × 18,140 = 72,560, set at 73,728 (72 KiB) `[OWN]`. The generator's
+   12, the ratio is at most ⌈36 ÷ 12⌉ + 1 = 4, so its budget is 4 ×
+   18,140 = 72,560, set at 73,728 (72 KiB) `[OWN]`. The generator's
    compile-time assertion is the check on each target; a layout that
    breaks the budget does not build there, and this table changes.
    No tag is registered for `IpcError` in this version, so its budget
@@ -851,12 +814,8 @@ In [local-ipc-resources.md](local-ipc-resources.md), 5.2.1.
      adds who may send it.
 3. **Extension tags** form one registry over the whole definition set,
    so one tag number means one extension everywhere `[OWN]`. 0 is never a
-   tag (it is below the first legal tag, rejected as fatal
-   `ExtensionOrder` (8) on the wire in 5.4, point 12 and section 7, as
-   `ExtensionError::ZeroTag` in `ironafs-vfs` under `vfs-contract.md`
-   5.2, point 5, and refused by the generator in 5.6.1, point 3); 1 to
-   0xFFFEFFFF are assigned in order of registration; the test range is
-   as for message numbers.
+   tag (5.1.7, point 3); 1 to 0xFFFEFFFF are assigned in order of
+   registration; the test range is as for message numbers.
 4. **Once assigned, never reused** `[ADR 0004 C44.4: Firm]` and `[OWN]`
    for the reservation rule: a number, tag, code or value keeps its
    meaning for ever. One reserved and never used, or retired, is never
@@ -1038,25 +997,18 @@ free.
       live expiry (B4), stop here without reading or decoding the body.
     - Then it reads exactly `length` − 16 bytes under the frame deadline
       and decodes them with the row's generated decoder: xdr.md 5.4 in
-      full; each `version` field (5.1.7, point 2); the per-list and
-      aggregate extension bounds as it goes (5.2, point 5); no trailing
-      bytes. A failure is fatal `[OWN]`: a body that does not decode
-      means the client is broken or hostile.
+      full; each `version` field (5.1.7, point 2); the extension
+      rules as it goes (5.2, point 5); no trailing bytes. A failure is
+      fatal `[OWN]`: a body that does not decode means the client is
+      broken or hostile.
 12. **Walk every extension list** in the body, all of them to the end,
     before anything is decided `[ADR 0004 N41.4: Firm]`:
-    - tag 0 (below the first legal tag, 5.3.3, point 3), or tags
-      duplicated or out of order in a list: `ExtensionOrder`, fatal; a
-      malformed list is never reordered into validity, and duplicates
-      and invalid tags are rejected before copying payload bytes (5.2,
-      point 5);
     - a known tag (5.1.7, point 5) with the wrong critical bit:
       `ExtensionFlagMismatch`, fatal;
     - a known tag's value is decoded as its registered type (5.1.7,
       point 8); a failure is `Malformed`, fatal;
-    - an unknown critical tag (on a well-formed list that passed every
-      check above): refuse the whole request before any application
-      effect, keeping the connection open and distinct from the fatal
-      wire failures above. Offer `UnknownCriticalExtension` to its slot
+    - an unknown critical tag: refuse the whole request before any
+      application effect. Offer `UnknownCriticalExtension` to its slot
       (S1/S2/S4/S12 or B1/B2/B4/B5). A reply to the walked request
       names every unknown non-critical tag found. A `NOTICE` with
       one is dropped whole and counted, never applied in part;
@@ -1189,17 +1141,15 @@ free.
 ### 5.5 Encoding
 
 1. The encoder writes the canonical form of xdr.md 5.5 `[D3 §5.5]`, and
-   in each extension list nonzero, strictly ascending tags with no
-   duplicate (5.1.7, point 3).
+   in each extension list nonzero, ascending tags with no duplicate
+   (5.1.7, point 3).
 2. It refuses, with a typed error and no partial frame: a value above
-   its bound or cap; a message above its frame class's cap or the
-   per-list or aggregate extension bound (5.2, point 5); an extension
-   list carrying tag 0, duplicate tags or descending tags (never
-   reordering an invalid list into validity); a `REQUEST` with
-   `request_id` 0 or not above the last one sent; a `version` other
-   than 1; an open field's unknown form whose number is declared
-   (5.1.7, point 7) `[OWN]`, after the `wire-format` skill's "the
-   encoder refuses what the decoder rejects".
+   its bound or cap; a message above its frame class's cap; a break of
+   the extension rules (5.2, point 5); a `REQUEST` with `request_id` 0
+   or not above the last one sent; a `version` other than 1; an open
+   field's unknown form whose number is declared (5.1.7, point 7)
+   `[OWN]`, after the `wire-format` skill's "the encoder refuses what
+   the decoder rejects".
 3. A frame is written whole: the encoder computes the message's size,
    reserves the framed size once, writes the prefix and the message, and
    hands the buffer to the transport (xdr.md 5.5, point 3) `[D3 §5.5.3]`.
@@ -1327,17 +1277,14 @@ free.
      a lone CR; a file that does not end with LF;
    - a number, tag or code used twice in its registry, or one listed as
      reserved or retired (5.3.3, point 4), or one outside its owner's
-     range (5.3.3, points 2, 3 and 5), including extension tag 0;
+     range (5.3.3, points 2, 3 and 5);
    - a body type without `version` first and `ext` last (5.1.7, point 1);
      an extension list in a handshake type;
    - a non-critical extension registered on a request type and not
      advisory (5.1.7, point 4);
    - an extension tag registered without a value type, or whose value
      type is above 1,024 bytes, holds an `ExtensionList` or holds a
-     secret field (5.1.7, point 8); an `ExtensionList` cap above
-     `ipc.extension_list` (4,336 encoded element bytes) or
-     `ipc.extension_list.bytes` (4,096 value bytes) on either endpoint
-     (5.1.7, point 6; 5.2, point 3);
+     secret field (5.1.7, point 8);
    - a streaming row without `parts_max` and `stream_bytes_max`, or with
      either above its ceiling (5.2, point 11); a notice row without an
      overload rule (5.2.1, rule 2);
@@ -1515,7 +1462,7 @@ In [local-ipc-resources.md](local-ipc-resources.md), 5.6.4.
 | framed size, `length` + 4 | `length` already ≤ the cap | `checked_add` all the same |
 | body input, `length` − 16 | after `length` ≥ 16 is checked (5.4, point 7) | `checked_sub` all the same; a failure is `BadFrameLength` |
 | every XDR length, count and offset | xdr.md section 6, A1 to A12 | as xdr.md says |
-| running extension count + a list's count; per-list value bytes + a value's length; message running value bytes + a value's length | ≤ 64; ≤ 4,096; ≤ 16,384 | `checked_add`; above the bound is `CapExceeded` |
+| running extension count + a list's count; a list's and the message's running value bytes + a value's length | ≤ 64; ≤ 4,096 and ≤ 16,384 | `checked_add`; above the bound is `CapExceeded` |
 | request id against the mark | u64 compare, no arithmetic | n/a |
 | version choice: the previous minor | computed only when `minor` ≥ 1 | n/a: at `M.0` only `M.0` is accepted |
 | client: the highest common version; the daemon range's shape | compares of (major, minor) pairs | `daemon_max.minor` − 1 is computed only when `daemon_max.minor` ≥ 1 |
@@ -1541,7 +1488,7 @@ through xdr.md's bounded cursor.
    | 5 | `MalformedEnvelope` | a rule of 5.4, point 8 | fatal | none changed |
    | 6 | `RequestIdNotIncreasing` | 5.4, point 8 | fatal | none changed |
    | 7 | `BadBodyVersion` | a `version` other than 1 | fatal | none changed |
-   | 8 | `ExtensionOrder` | tag 0, or tags duplicated or out of order in a list | fatal | none changed |
+   | 8 | `ExtensionOrder` | a zero tag, or tags out of order or duplicated | fatal | none changed |
    | 9 | `ExtensionFlagMismatch` | a known tag with the wrong critical bit | fatal | none changed |
    | 10 | `UnknownMessage` | a number with no row, or newer than the chosen version | open for a `REQUEST` (its body discarded, 5.2.1, rule 2); fatal for a `NOTICE` | none changed |
    | 11 | `NotSupported` | a reserved row the endpoint does not serve, a request in Open for a binding row of the chosen version (5.4, point 9a), or a secret-bearing row before its gate has passed (5.5, point 6) | open for a `REQUEST`; fatal for a `NOTICE` | none changed |
@@ -1597,7 +1544,7 @@ which is the daemon only if the daemon check passes.
 
 | Who | Could try | Stopped by |
 |---|---|---|
-| Any local user | malformed frames to crash the daemon or exhaust its memory | frame caps before allocation (5.2, point 2); xdr.md's caps, cursor and budgets; the aggregate extension bound (5.2, point 5); reservation before allocation (5.2.1); no panic (7, point 4); the fuzz targets (10.4) |
+| Any local user | malformed frames to crash the daemon or exhaust its memory | frame caps before allocation (5.2, point 2); xdr.md's caps, cursor and budgets; the extension rules (5.2, point 5); reservation before allocation (5.2.1); no panic (7, point 4); the fuzz targets (10.4) |
 | Any local user | claim another identity in a message | no message carries the caller; it comes from the operating system (5.4, point 1) |
 | A process that takes the endpoint while the daemon is down | receive secrets | the operating system's daemon check, on every connection, before any credential is read (5.4, point 16); sending bound to the checked handle (5.5, point 6); the endpoint's address permissions (endpoint specification) |
 | A process that replays the daemon's instance id | pass as the daemon | the id authenticates nothing; only the operating system's check does (5.4, point 16) |
@@ -1661,22 +1608,9 @@ is 32 bytes of 0xA5, a stand-in digest; `11×16` is 16 bytes of 0x11.
 | `cancel.bin` | `00000010` `00000005` `00000000` `00000000 00000007` | a `CANCEL` of request 7: exactly 16 bytes, number 0 |
 | `closing_notice.bin` | `0000002c` `00000002` `00000000` `00000000 00000000` `00000000` `00000001` `00000001` `00000005` `00000000` `00000000` `00000000` | the closing notice: `REPLY`, number 0, id 0; empty `ignored`; `RESULT_ERROR`; `IpcError` version 1, code 5 (`MalformedEnvelope`), contract 0, empty `text`, empty `ext`; length 44 |
 | `error_unknown_message.bin` | `0000002c` `00000002` `00000063` `00000000 00000009` `00000000` `00000001` `00000001` `0000000a` `00000000` `00000000` `00000000` | the common error reply for request 9 of number 99, which has no row: `UnknownMessage` (10), decoded without any row's schema (5.1.5, point 1) |
-| `request_advisory_extensions.bin` | `00000034` `00000001` `ffff0001` `00000000 00000001` `00000001` `00000002` `ffff0001` `00000000` `00000002` `aabb0000` `ffff0003` `00000000` `00000000` | canonical test `REQUEST` (row `0xFFFF0001`, id 1, body `{ version = 1, ext }`) with two unknown advisory tags `0xFFFF0001` (2 bytes `aa bb`, 2 zero pad bytes) and `0xFFFF0003` (empty) in strictly ascending order; length 52; both tags are ignored and named in `IgnoredExtensions` |
-| `request_unknown_critical_extension.bin` | `00000034` `00000001` `ffff0001` `00000000 00000002` `00000001` `00000002` `ffff0001` `00000000` `00000001` `cc000000` `ffff0002` `00000001` `00000000` | canonical well-formed test `REQUEST` (row `0xFFFF0001`, id 2) carrying unknown advisory tag `0xFFFF0001` (1 byte `cc`, 3 zero pad bytes) followed by unknown critical tag `0xFFFF0002` (empty); length 52; answered by `error_unknown_critical_extension.bin` with connection open |
-| `error_unknown_critical_extension.bin` | `00000030` `00000002` `ffff0001` `00000000 00000002` `00000001` `ffff0001` `00000001` `00000001` `0000000c` `00000000` `00000000` `00000000` | canonical non-fatal `ErrorReplyBody` answering request 2 (row `0xFFFF0001`): `ignored` names `[0xFFFF0001]` (advisory only, never the critical tag `0xFFFF0002`), `RESULT_ERROR`, `IpcError` version 1, code 12 (`UnknownCriticalExtension`), contract 0, empty `text`, empty `ext`; length 48 |
-| `closing_notice_extension_order.bin` | `0000002c` `00000002` `00000000` `00000000 00000000` `00000000` `00000001` `00000001` `00000008` `00000000` `00000000` `00000000` | canonical fatal closing notice for `ExtensionOrder` (code 8): `REPLY`, number 0, id 0, empty `ignored`, `RESULT_ERROR`, `IpcError` version 1, code 8, contract 0, empty `text`, empty `ext`; length 44 |
-
-**Rejected wire vectors for extension validation** (in `tests/vectors/`,
-each refused fatally with `ExtensionOrder` (8) and
-`closing_notice_extension_order.bin`, never answered with
-`UnknownCriticalExtension` (12) and never reordered into validity;
-10.3) `[OWN]`:
-
-| File | Frame, hexadecimal | Refused for |
-|---|---|---|
-| `reject_extension_zero_tag.bin` | `00000024` `00000001` `ffff0001` `00000000 00000003` `00000001` `00000001` `00000000` `00000000` `00000000` | test `REQUEST` (row `0xFFFF0001`, id 3, length 36) carrying tag 0 (`critical = FALSE`, empty value); fatal `ExtensionOrder` (8) |
-| `reject_extension_zero_tag_critical.bin` | `00000024` `00000001` `ffff0001` `00000000 00000004` `00000001` `00000001` `00000000` `00000001` `00000000` | test `REQUEST` (row `0xFFFF0001`, id 4, length 36) carrying tag 0 with `critical = TRUE`; fatal `ExtensionOrder` (8), distinct from `UnknownCriticalExtension` (12) |
-| `reject_extension_descending.bin` | `00000030` `00000001` `ffff0001` `00000000 00000005` `00000001` `00000002` `ffff0003` `00000000` `00000000` `ffff0001` `00000000` `00000000` | test `REQUEST` (row `0xFFFF0001`, id 5, length 48) with descending tags `0xFFFF0003` then `0xFFFF0001`; fatal `ExtensionOrder` (8), never reordered into validity |
+| `request_advisory_extensions.bin` | `00000034` `00000001` `ffff0001` `00000000 00000001` `00000001` `00000002` `ffff0001` `00000000` `00000002` `aabb0000` `ffff0003` `00000000` `00000000` | a request of test row 0xFFFF0001, whose body is `version` and `ext` alone, with two unknown non-critical tags: accepted, and the reply's `ignored` names both; length 52 |
+| `request_unknown_critical_extension.bin` | `00000034` `00000001` `ffff0001` `00000000 00000002` `00000001` `00000002` `ffff0001` `00000000` `00000001` `cc000000` `ffff0002` `00000001` `00000000` | the same row with an unknown critical tag after an unknown non-critical one: `UnknownCriticalExtension`, the connection open, and `ignored` names 0xFFFF0001 alone; length 52 |
+| `reject_extension_zero_tag.bin` | `00000024` `00000001` `ffff0001` `00000000 00000003` `00000001` `00000001` `00000000` `00000001` `00000000` | the same row with tag 0, marked critical: `ExtensionOrder`, fatal, and not `UnknownCriticalExtension`; length 36 |
 
 Endpoint golden vectors (control 1.0's bodies) are in the endpoint
 specifications.
@@ -1736,43 +1670,32 @@ Each input, its result and the section it breaks:
   18 (not a multiple of 4), 65,540 (above the request cap); kind 0, 2, 3,
   4, 7; a `REQUEST` with number 0, with id 0, with an id equal to the
   last; a `CANCEL` with number 1, with id 0, with a body; a `NOTICE` with
-  an id; a body `version` 0 and 2; tag 0 (both non-critical
-  `reject_extension_zero_tag.bin` and critical
-  `reject_extension_zero_tag_critical.bin`, 10.1), tags 5 then 3
-  (`reject_extension_descending.bin`), and 4 twice, in one list (each
-  fatal `ExtensionOrder` (8), never reordered and distinct from
-  `UnknownCriticalExtension` (12)); 17 extensions in one list; a
-  1,025-byte value; 4,097 value bytes in one list (four 1,024-byte
-  values plus a 1-byte fifth value: fatal `Malformed`, `CapExceeded`
-  naming `ipc.extension_list.bytes`); 4,340 encoded element bytes in one
-  list (above `ipc.extension_list` = 4,336: fatal `Malformed`); 65
-  extensions over nested lists; 16,385 value bytes over five nested
-  lists (four full 4,096-byte lists plus 1 byte in a fifth); a known tag
-  with its critical bit flipped; a known tag whose value is not a whole
+  an id; a body `version` 0 and 2; tag 0
+  (`reject_extension_zero_tag.bin`), tags 5 then 3, and 4 twice, in one
+  list; 4,097 value bytes in one list (four full values and one byte);
+  17 extensions in one list; 65 extensions over nested lists; 16,385
+  value bytes over several lists; a 1,025-byte value; a known tag with
+  its critical bit flipped; a known tag whose value is not a whole
   message of its registered type (short, trailing bytes, non-zero
-  padding); an array count of 0xFFFFFFFF; trailing bytes after a body;
-  a `REQUEST` of an unknown number, of an unauthorised row and of a row
+  padding); an array count of 0xFFFFFFFF; trailing bytes after a body; a
+  `REQUEST` of an unknown number, of an unauthorised row and of a row
   over the in-flight budget, each with a 60,000-byte body, each
   followed by a valid request that must be answered (5.4, points 7 to
   12);
 - client: a `REPLY` for an id never sent, a second `REPLY` for one id, a
   `PART` for a non-streaming row, a `REPLY` whose number differs from
   its request's, an `EVENT` the endpoint does not allow in this state, a
-  `REQUEST` from the daemon, a reply above the aggregate bound, a
-  `HelloReply` whose `chosen` lies outside the client's range, or
-  inside both ranges and below their highest common version, or whose
-  daemon range is reversed, spans two majors, spans three minors, or
-  is the single version 1.1 (chosen 1.1); on
-  the adapter endpoint a `HelloReply` with a two-version daemon range or
-  another digest; a secret-bearing frame on an unchecked connection; a
+  `REQUEST` from the daemon, a reply that breaks each rule of 5.2,
+  point 5, a `HelloReply` whose `chosen` lies outside the client's
+  range, or inside both ranges and below their highest common version,
+  or whose daemon range is reversed, spans two majors, spans three
+  minors, or is the single version 1.1 (chosen 1.1); on the adapter
+  endpoint a `HelloReply` with a two-version daemon range or another
+  digest; a secret-bearing frame on an unchecked connection; a
   stream of `parts_max` + 1 parts, and one of `stream_bytes_max` + 4
   bytes (5.4, points 15, 16 and 19);
 - encoder: a listed value in an open field's unknown form; a request id
-  0; a message one byte over its cap (5.5, point 2); an extension list
-  with tag 0, duplicate tags, descending tags, 17 entries, a 1,025-byte
-  value, 4,097 value bytes across five entries in one list, or a message
-  with 65 extensions or 16,385 value bytes across lists (xdr.md 5.5,
-  point 2; 5.5, point 2); a `REQUEST` with
+  0; a message one byte over its cap (5.5, point 2); a `REQUEST` with
   number 0 or a number the chosen version lacks; a `RESULT_OK` reply to
   a number without a row; a closing notice with a body that is not an
   `ErrorReplyBody` (5.5, point 5). The closing notice (number 0) and an
@@ -1826,43 +1749,13 @@ cap in force:
 - `adapter_exact_version`: an adapter `Hello` with the daemon's version
   and digest is accepted; one with another version, a two-version range,
   or another digest is refused with the right result and closed.
-- `adapter_extension_round_trip` (issue #95 and the future S1 adapter
-  endpoint): exercises the common adapter extension profile across IPC
-  encode, wire framing, IPC decode and `ironafs-vfs::Extensions`
-  conversion in both directions:
-  - canonical round trips at every per-list boundary: an empty list; a
-    single 1,024-byte extension; 16 empty extensions with tags `1..=16`;
-    four full 1,024-byte extensions (4,096 value bytes); and the
-    worst-case encoded single list (15 values of 257 bytes plus one of
-    241 bytes = 4,096 value bytes and 4,336 encoded element bytes,
-    4,340 with count word), asserting `decode(encode(v)) == v`,
-    `encode(decode(b)) == b` and exact equality with
-    `ironafs-vfs::Extensions` without reordering;
-  - separate message aggregate across lists: four full lists totaling 64
-    extensions and 16,384 value bytes succeed, while a 65th extension or
-    16,385th value byte across lists fails with fatal `Malformed`
-    (`CapExceeded` on `ipc.message.extensions` /
-    `ipc.message.extension_bytes`);
-  - ignored advisory tags (`request_advisory_extensions.bin`): accepted,
-    ignored and echoed in ascending order in `IgnoredExtensions`,
-    matching `Extensions::ignored_tags`;
-  - unknown critical tag (`request_unknown_critical_extension.bin` ->
-    `error_unknown_critical_extension.bin`): refused whole with
-    non-fatal `UnknownCriticalExtension` (12), keeping the connection
-    open, naming only the unknown advisory tags in `ignored`, and
-    running no handler effect;
-  - malformed wire lists kept distinct from `UnknownCriticalExtension`
-    (12) and `VfsError::NotSupported`: tag 0
-    (`reject_extension_zero_tag.bin`,
-    `reject_extension_zero_tag_critical.bin`), descending tags
-    (`reject_extension_descending.bin`) and duplicate tags fail with
-    fatal `ExtensionOrder` (8) (`closing_notice_extension_order.bin`),
-    rejecting duplicates before copying and never reordering an incoming
-    frame into validity; 17 entries, a 1,025-byte item, or 4,097 value
-    bytes across five entries in one list fail with fatal `Malformed`
-    (4) before any handler or `Extensions` value is reached;
-  - encoder symmetry (xdr.md 5.5, point 2): the encoder refuses every
-    malformed list above with a typed error and no partial frame.
+- `adapter_extension_round_trip` (issue #95 and the adapter endpoint):
+  an `Extensions` list of `ironafs-vfs` encodes, decodes and converts
+  back to an equal list: empty; 16 empty extensions; four full values;
+  and 15 values of 257 bytes with one of 241, the longest encoding
+  (4,336 bytes). The extension vectors of 10.1 give the results stated
+  there. A list that breaks a rule of 5.2, point 5, fails the connection
+  before an `Extensions` is built, and the encoder refuses it.
 - `hello_reply_checks`: a client against a stand-in daemon that answers
   `ACCEPTED` with each bad reply of 10.3; every one fails the handshake
   and no request is sent. A 1.1 client against a stand-in that claims

@@ -161,3 +161,27 @@ anchor: if bytes.contains(&b'/') {
 change: if bytes.starts_with(b"/") {
 package: ironafs-vfs
 test: name::tests::name_refuses_a_slash_anywhere
+
+# ironafs-vfs: an extension list is bounded and in order before its bytes
+# are copied (ADR 0004, N41).
+
+guard: an extension over its byte cap is refused
+file: crates/ironafs-vfs/src/extension.rs
+anchor: if bytes.len() > MAX_EXTENSION_ITEM_BYTES {
+change: if bytes.len() > MAX_EXTENSION_BYTES {
+package: ironafs-vfs
+test: extension::tests::list_refuses_one_extension_over_its_byte_cap
+
+guard: an extension with tag zero is refused
+file: crates/ironafs-vfs/src/extension.rs
+anchor: if tag == 0 {
+change: if false {
+package: ironafs-vfs
+test: extension::tests::list_refuses_tag_zero
+
+guard: an extension with a tag below the last is refused
+file: crates/ironafs-vfs/src/extension.rs
+anchor: self.items.last().is_some_and(|last| tag < last.tag)
+change: false
+package: ironafs-vfs
+test: extension::tests::list_refuses_a_tag_below_the_last

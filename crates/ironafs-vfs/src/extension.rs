@@ -6,20 +6,15 @@
 //!
 //! The adapter contract uses the same shapes as control IPC, under its
 //! exact-version rule: it needs room to grow, not compatibility (N41,
-//! point 7). Both ends enforce the common per-list profile: at most
-//! [`MAX_EXTENSIONS`] entries, at most [`MAX_EXTENSION_ITEM_BYTES`]
-//! payload bytes per extension, at most [`MAX_EXTENSION_BYTES`] payload
-//! bytes across the list, and nonzero strictly increasing tags.
-//! [`Extensions::push`], the only way to add an extension, checks every
-//! bound and tag rule in precedence order before it copies the bytes and
-//! never reorders an invalid sequence into validity, so a list received
-//! from a layer cannot be a memory attack (N41, "Why"; the contract
-//! specification, 5.2, point 5). A malformed list ([`ExtensionError`]) is
-//! distinct from a well-formed list carrying an unknown critical
-//! extension: a receiver refuses the latter whole as not supported
+//! point 7). The list is bounded in count and in bytes, its tags are
+//! nonzero and ascending, and [`Extensions::push`], the only way to make
+//! an extension, checks every rule before it copies the bytes, so a list
+//! received from a layer cannot be a memory attack (N41, "Why"; the
+//! contract specification, 5.2, point 5). A receiver refuses a request
+//! whole if it holds an unknown critical extension
 //! ([`Extensions::first_unknown_critical`], N41, point 4), and names the
-//! unknown non-critical ones it ignored ([`Extensions::ignored_tags`],
-//! N41, point 9).
+//! unknown non-critical ones it ignored ([`Extensions::ignored_tags`], N41,
+//! point 9).
 
 use alloc::vec::Vec;
 
@@ -35,7 +30,7 @@ pub const MAX_EXTENSION_ITEM_BYTES: usize = 1024;
 /// The most payload bytes one list holds, over all its extensions.
 pub const MAX_EXTENSION_BYTES: usize = 4096;
 
-/// One extension: a nonzero tag, whether it is critical, and its bytes.
+/// One extension: a tag, whether it is critical, and its bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Extension {
     tag: u32,
@@ -44,7 +39,7 @@ pub struct Extension {
 }
 
 impl Extension {
-    /// The extension's nonzero tag.
+    /// The extension's tag.
     #[must_use]
     pub const fn tag(&self) -> u32 {
         self.tag
@@ -64,7 +59,7 @@ impl Extension {
     }
 }
 
-/// A bounded list of extensions with nonzero, strictly increasing tags.
+/// A bounded list of extensions, their tags nonzero and ascending.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Extensions {
     items: Vec<Extension>,
@@ -86,18 +81,14 @@ impl Extensions {
     ///
     /// # Errors
     ///
-    /// The first of these that applies:
-    /// [`ExtensionError::TooMany`] if the list already holds
-    /// [`MAX_EXTENSIONS`];
+    /// The first of these that applies: [`ExtensionError::TooMany`] if the
+    /// list already holds [`MAX_EXTENSIONS`];
     /// [`ExtensionError::ItemTooLarge`] if `bytes` passes
-    /// [`MAX_EXTENSION_ITEM_BYTES`];
-    /// [`ExtensionError::TooLarge`] if the payloads would pass
-    /// [`MAX_EXTENSION_BYTES`] together;
-    /// [`ExtensionError::ZeroTag`] if `tag` is zero (below the first legal
-    /// tag);
-    /// [`ExtensionError::Duplicate`] if the tag is already in the list;
-    /// [`ExtensionError::DescendingTag`] if `tag` is below the last tag in
-    /// the list.
+    /// [`MAX_EXTENSION_ITEM_BYTES`]; [`ExtensionError::TooLarge`] if the
+    /// payloads would pass [`MAX_EXTENSION_BYTES`] together;
+    /// [`ExtensionError::ZeroTag`]; [`ExtensionError::Duplicate`] if the tag
+    /// is already in the list; [`ExtensionError::DescendingTag`] if it is
+    /// below the last one.
     /// The list is unchanged on an error.
     pub fn push(&mut self, tag: u32, critical: bool, bytes: &[u8]) -> Result<(), ExtensionError> {
         if self.items.len() >= MAX_EXTENSIONS {
@@ -129,8 +120,7 @@ impl Extensions {
         Ok(())
     }
 
-    /// The extensions, in the strictly increasing tag order they were
-    /// added.
+    /// The extensions, in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = &Extension> {
         self.items.iter()
     }
@@ -156,24 +146,19 @@ impl Extensions {
     }
 }
 
-/// Why an extension or a list was refused.
-///
-/// A malformed extension list is kept distinct from an unsupported
-/// well-formed critical extension ([`Extensions::first_unknown_critical`]).
-/// Over the adapter IPC wire a malformed list is a fatal protocol error,
-/// never [`VfsError::NotSupported`](crate::VfsError::NotSupported); in
-/// process, a list that breaks these rules refuses the request whole as
+/// Why an extension or a list was refused. A request whose list breaks a
+/// rule is refused whole as
 /// [`VfsError::NotSupported`](crate::VfsError::NotSupported) (the contract
-/// specification, 5.2, point 5, and 5.12, point 4).
+/// specification, 5.12, point 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExtensionError {
     /// The list already holds its most extensions.
     TooMany,
-    /// One extension's payload passes the per-extension byte cap.
+    /// The payload passes the cap of one extension.
     ItemTooLarge,
-    /// The payloads together pass the list's byte cap.
+    /// The payload passes the list's byte cap.
     TooLarge,
-    /// The tag is zero, below the first legal tag.
+    /// The tag is zero.
     ZeroTag,
     /// The list already holds an extension with this tag.
     Duplicate,

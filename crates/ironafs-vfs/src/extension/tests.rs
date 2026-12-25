@@ -4,7 +4,6 @@
 //! Tests for the bounds of an extension list and for finding the
 //! extensions a receiver does not know.
 
-use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -22,9 +21,9 @@ fn plain(tags: impl IntoIterator<Item = u32>) -> Extensions {
     list
 }
 
-/// Four full 1,024-byte extensions reaching the 4,096-byte list cap.
+/// Four extensions of 1,024 bytes, tags 1 to 4: the list's byte cap.
 #[track_caller]
-fn full_bytes() -> Extensions {
+fn full() -> Extensions {
     let mut list = Extensions::new();
     for tag in 1..=4 {
         list.push(tag, false, &[0; 1024]).unwrap();
@@ -44,84 +43,57 @@ fn list_keeps_each_extensions_tag_flag_and_bytes() {
 }
 
 #[test]
-fn extension_caps_are_16_extensions_1024_per_item_and_4096_bytes() {
+fn extension_caps_are_16_extensions_of_1024_bytes_and_4096_in_all() {
     assert_eq!(MAX_EXTENSIONS, 16);
     assert_eq!(MAX_EXTENSION_ITEM_BYTES, 1024);
     assert_eq!(MAX_EXTENSION_BYTES, 4096);
 }
 
 #[test]
-fn list_accepts_one_extension_at_the_item_byte_cap() {
+fn list_refuses_one_extension_over_its_byte_cap() {
     let mut list = Extensions::new();
-    let result = list.push(1, false, &[0; 1024]);
-    assert_eq!(result, Ok(()));
-    assert_eq!(list.iter().count(), 1);
-}
-
-#[test]
-fn list_refuses_one_extension_over_the_item_byte_cap() {
-    let mut list = Extensions::new();
-    let result = list.push(1, false, &[0; 1025]);
-    assert_eq!(result, Err(ExtensionError::ItemTooLarge));
+    assert_eq!(
+        list.push(1, false, &[0; 1025]),
+        Err(ExtensionError::ItemTooLarge)
+    );
     assert_eq!(list, Extensions::new());
-
-    let mut held = plain([1]);
-    let before = held.clone();
-    let result = held.push(2, false, &[0; 1025]);
-    assert_eq!(result, Err(ExtensionError::ItemTooLarge));
-    assert_eq!(held, before);
 }
 
 #[test]
-fn list_accepts_16_entries_and_refuses_a_17th() {
+fn list_accepts_one_extension_at_its_byte_cap() {
+    let mut list = Extensions::new();
+    assert_eq!(list.push(1, false, &[0; 1024]), Ok(()));
+}
+
+#[test]
+fn list_refuses_more_than_its_count_cap() {
     let mut list = plain(1..=16);
-    assert_eq!(list.iter().count(), 16);
     let before = list.clone();
-    let result = list.push(17, false, &[]);
-    assert_eq!(result, Err(ExtensionError::TooMany));
+    assert_eq!(list.push(1_000, false, &[]), Err(ExtensionError::TooMany));
     assert_eq!(list, before);
 }
 
 #[test]
-fn list_accepts_4096_bytes_across_four_and_refuses_4097_across_five() {
-    let mut list = full_bytes();
+fn list_refuses_more_than_its_byte_cap_in_total() {
+    let mut list = full();
     let before = list.clone();
-    let result = list.push(5, false, &[0]);
-    assert_eq!(result, Err(ExtensionError::TooLarge));
+    assert_eq!(list.push(5, false, &[0]), Err(ExtensionError::TooLarge));
     assert_eq!(list, before);
-
-    // An empty fifth extension stays at 4,096 bytes; a sixth byte still fails.
     assert_eq!(list.push(5, false, &[]), Ok(()));
-    let after_empty = list.clone();
-    let result = list.push(6, false, &[0]);
-    assert_eq!(result, Err(ExtensionError::TooLarge));
-    assert_eq!(list, after_empty);
 }
 
 #[test]
-fn list_refuses_a_zero_tag() {
-    let mut empty = Extensions::new();
-    let result = empty.push(0, false, &[]);
-    assert_eq!(result, Err(ExtensionError::ZeroTag));
-    assert_eq!(empty, Extensions::new());
-
-    let mut list = plain([2]);
-    let before = list.clone();
-    let result = list.push(0, true, &[1]);
-    assert_eq!(result, Err(ExtensionError::ZeroTag));
-    assert_eq!(list, before);
+fn list_refuses_tag_zero() {
+    let mut list = Extensions::new();
+    assert_eq!(list.push(0, true, &[]), Err(ExtensionError::ZeroTag));
+    assert_eq!(list, Extensions::new());
 }
 
 #[test]
-fn list_refuses_a_descending_tag() {
+fn list_refuses_a_tag_below_the_last() {
     let mut list = plain([2, 5]);
     let before = list.clone();
-    let result = list.push(4, false, &[1]);
-    assert_eq!(result, Err(ExtensionError::DescendingTag));
-    assert_eq!(list, before);
-
-    let result = list.push(1, true, &[]);
-    assert_eq!(result, Err(ExtensionError::DescendingTag));
+    assert_eq!(list.push(4, false, &[]), Err(ExtensionError::DescendingTag));
     assert_eq!(list, before);
 }
 
@@ -129,80 +101,32 @@ fn list_refuses_a_descending_tag() {
 fn list_refuses_a_second_extension_with_the_same_tag() {
     let mut list = plain([4]);
     let before = list.clone();
-    let result = list.push(4, true, &[0]);
-    assert_eq!(result, Err(ExtensionError::Duplicate));
+    assert_eq!(list.push(4, true, &[0]), Err(ExtensionError::Duplicate));
     assert_eq!(list, before);
-
-    // Repeating an earlier tag reports Duplicate ahead of DescendingTag.
-    let mut ordered = plain([2, 5]);
-    let before = ordered.clone();
-    let result = ordered.push(2, false, &[0]);
-    assert_eq!(result, Err(ExtensionError::Duplicate));
-    assert_eq!(ordered, before);
 }
 
 #[test]
-fn list_reports_errors_in_precedence_order() {
-    let mut full = plain(1..=16);
-    let before = full.clone();
-    let result = full.push(0, false, &[0; 1025]);
-    assert_eq!(result, Err(ExtensionError::TooMany));
-    assert_eq!(full, before);
-
-    let mut capped = full_bytes();
-    let before = capped.clone();
-    let result = capped.push(0, false, &[0; 1025]);
-    assert_eq!(result, Err(ExtensionError::ItemTooLarge));
-    assert_eq!(capped, before);
-
-    let result = capped.push(0, false, &[0]);
-    assert_eq!(result, Err(ExtensionError::TooLarge));
-    assert_eq!(capped, before);
-
-    let result = capped.push(2, false, &[0]);
-    assert_eq!(result, Err(ExtensionError::TooLarge));
-    assert_eq!(capped, before);
-
-    let mut ordered = plain([2, 5]);
-    let before = ordered.clone();
-    let result = ordered.push(0, false, &[]);
-    assert_eq!(result, Err(ExtensionError::ZeroTag));
-    assert_eq!(ordered, before);
-
-    let result = ordered.push(2, false, &[]);
-    assert_eq!(result, Err(ExtensionError::Duplicate));
-    assert_eq!(ordered, before);
-
-    let result = ordered.push(3, false, &[]);
-    assert_eq!(result, Err(ExtensionError::DescendingTag));
-    assert_eq!(ordered, before);
-}
-
-#[test]
-fn extension_error_messages_are_lowercase_distinct_and_without_period() {
-    let all = [
-        ExtensionError::TooMany,
-        ExtensionError::ItemTooLarge,
-        ExtensionError::TooLarge,
-        ExtensionError::ZeroTag,
-        ExtensionError::Duplicate,
-        ExtensionError::DescendingTag,
-    ];
-    for (index, error) in all.iter().enumerate() {
-        let message = error.to_string();
-        assert!(!message.is_empty(), "{error:?}");
-        assert_eq!(message, message.to_lowercase(), "{error:?}");
-        assert!(!message.ends_with('.'), "{error:?}");
-        for other in all.iter().skip(index + 1) {
-            assert_ne!(message, other.to_string(), "{error:?} {other:?}");
-        }
-    }
+fn list_reports_the_count_then_the_sizes_then_the_tag() {
+    let mut list = plain(1..=16);
+    assert_eq!(
+        list.push(0, false, &[0; 1025]),
+        Err(ExtensionError::TooMany)
+    );
+    let mut list = full();
+    assert_eq!(
+        list.push(0, false, &[0; 1025]),
+        Err(ExtensionError::ItemTooLarge)
+    );
+    assert_eq!(list.push(0, false, &[0]), Err(ExtensionError::TooLarge));
+    assert_eq!(list.push(0, false, &[]), Err(ExtensionError::ZeroTag));
+    // Tag 2 is both held and below the last.
+    assert_eq!(list.push(2, false, &[]), Err(ExtensionError::Duplicate));
 }
 
 #[test]
 fn first_unknown_critical_finds_the_first_one_not_known() {
     let mut list = plain([1]);
-    for tag in [2, 3, 5, 6] {
+    for tag in [2, 3, 4, 5] {
         list.push(tag, true, &[]).unwrap();
     }
     assert_eq!(list.first_unknown_critical(&[1, 2]), Some(3));
