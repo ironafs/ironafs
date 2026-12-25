@@ -588,7 +588,11 @@ C13.2, C13.3: Firm].
    `NotSupported`, per operation, never by refusing the kind for the whole
    binding [ADR 0004 N46.1: Working; N43.1, N43.2: Working]. Each value a
    reserved operation carries is checked against 5.2's caps first, so a
-   refusal never follows an unchecked value. Copy-range, allocate and punch
+   refusal never follows an unchecked value. On a read-only mount a layer
+   may refuse a change that it does not decode, each request by its kind
+   alone and with its values unread, because the answer is the same for
+   every value and no value reaches the core [OWN; fuse-codec.md 5.4,
+   point 12]. Copy-range, allocate and punch
    are handle operations (two handles for a copy); extended-attribute
    writes and removals are caller operations (C7's rule) [OWN].
    A successful copy-range requires a reviewed enabling specification.
