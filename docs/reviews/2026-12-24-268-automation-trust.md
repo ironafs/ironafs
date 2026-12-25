@@ -20,6 +20,7 @@ Gemini ran three rounds on 2026-12-24. GLM read the whole change on 2026-12-25 a
 | 5, fix round 4 verified | `b4caf0c1` | GLM, max | `glm:glm-5.3` | PASS 0/0/1 (uncalibrated on IronAFS) |
 | 6, whole read in a new conversation | `b4caf0c1` | Gemini | `gemini:gemini-4-neon-high` | FAIL 0/4/4 (uncalibrated on IronAFS) |
 | 7, fix round 5 verified | `911790d6` | Gemini | `gemini:gemini-4-neon-high` | PASS 0/0/2 (uncalibrated on IronAFS) |
+| 7, the same | `911790d6` | GLM, max | `glm:glm-5.3` | FAIL 0/1/1 (uncalibrated on IronAFS) |
 
 Round 3 verified fix round 2 at `d2d78cf1c23cd286813b3d0d6fe1b0fe4ccccc77`. GLM checked the five round 3 dispositions against fix round 3 (`d293a96d76bbdce032cc78fe5b13d9853dbd1986` and `1802f8a2`). It read the diff from `ab44cd8c` to `84bbee30` covering the standards, both skills, the registry and this record. It also checked the relevant `xtask` readers and registry checks. It could not check the external issues. No candidate squash tree was reported.
 
@@ -91,6 +92,11 @@ GLM found all eight repairs of fix round 4 right. Its one minor finding, that ru
 
 Gemini's check of fix round 5 found the eight repairs and the refusal of finding 3 right, and agreed that this change need not decide the byte cap of the `cargo metadata` reader. Both of its minor findings came from fix round 5 and are fixed after it: item 12 of the `rust-review` skill names the byte limit, and the open check of the deferral named too few exclusions.
 
+GLM judged both refusals right that it had not raised itself: finding 6 of round 1, and finding 3 of rounds 5 and 6. Its two findings are fixed in fix round 6, by `claude-code:claude-opus-5-6`:
+
+- Major, pre-existing, consistency. A private function in `cell/archive.rs` was still named `trusted_index`, and its comment called the package index signed. Only the release file is signed. The function is `snapshot_index` now and the word is gone. Its two callers change with it, nothing else.
+- Minor, introduced by fix round 2, consistency. The reason of the `xtask` row in `fuzz/decoders.tsv` named only #268. It names #271 and #288 as well.
+
 ## Convergence
 
 Through round 3, Gemini's blocker/major counts fell from 2/6 to 0/1 to
@@ -111,14 +117,15 @@ right. Gemini's second whole read found four majors, two in the rules
 and two in the record. Six of its eight findings came from the text of
 earlier fix rounds. Fix round 5 changes a few sentences in the
 rules and adds no mechanism. If its check finds another major in the
-rules, the session splits the change instead of patching it again.
+rules, the session splits the change instead of patching it again. It
+found none in the rules: the one major is about a name in `xtask`.
 
 On 2026-12-24 the owner gave general permission to the session to decide
 how to proceed after two rounds.
 
 > if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else
 
-The session decided on fix rounds 3, 4 and 5 under that permission. No
+The session decided on fix rounds 3 to 6 under that permission. No
 separate request, recommendation or prior check of the note is recorded.
 
 ## Evidence
@@ -133,7 +140,8 @@ INSPECTED: #288 covers both kinds of reader. Its first point asks for a bound wh
 
 ## MISSING
 
-- GLM's check of fix round 5.
+- GLM's check of fix round 6.
+- Verdict lines for the renamed function and its two callers, checked by a second family.
 - The issue for the byte cap of the `cargo metadata` reader.
 - Hosted CI.
 - The consistency pass on `fuzz/decoders.tsv` and on the comments in `cell/archive.rs`, `workflows.rs` and `workflows/manifest.rs` by two families that did not write the change, and the test strategy's own comparison of the registry with the rules that govern it (section 9).

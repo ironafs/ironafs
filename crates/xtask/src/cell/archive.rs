@@ -973,7 +973,7 @@ pub(super) fn prepare_owned(
     let (image, platform) = held_base_image(run, def, arch, |_| Ok(()))?;
     let options = ["--platform", &platform, "-e", NONINTERACTIVE];
     let builder = owned.container(run, "start builder", "builder", &options, &image)?;
-    let index = trusted_index(run, def, arch, host, &builder)?;
+    let index = snapshot_index(run, def, arch, host, &builder)?;
     Ok((builder, index))
 }
 
@@ -1026,11 +1026,11 @@ pub(crate) fn prepare(
             ],
         ),
     )?;
-    trusted_index(run, def, arch, host, container)
+    snapshot_index(run, def, arch, host, container)
 }
 
 /// Makes the snapshot the only apt source of the started builder
-/// `container`, and returns its signed `Packages` index for `arch`.
+/// `container`, and returns its `Packages` index for `arch`.
 ///
 /// First the builder must report `host`, the host's boot id
 /// ([`machine::check_builder`]), before any package is fetched in it. By
@@ -1047,7 +1047,7 @@ pub(crate) fn prepare(
 /// # Errors
 ///
 /// Returns the first failed step or check.
-fn trusted_index(
+fn snapshot_index(
     run: &mut impl Run,
     def: &Definition,
     arch: Arch,
