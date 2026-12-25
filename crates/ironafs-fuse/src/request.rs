@@ -173,7 +173,7 @@ impl ForgetBatch<'_> {
 }
 
 /// A decoded request (fuse-codec.md 2, point 1), with the reply it takes.
-/// The three requests that take no reply carry none (5.6, point 1).
+/// The four requests that take no reply carry none (5.6, point 1).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request<'a> {
     /// INIT: answer with [`InitReply::answer`], which negotiates with the
@@ -249,7 +249,7 @@ pub enum Request<'a> {
     Readdir {
         /// The request.
         read: Read,
-        /// The reply.
+        /// The reply, of at most `read.size` bytes.
         reply: ReplyTo<shape::Readdir>,
     },
     /// RELEASE.
@@ -301,12 +301,9 @@ pub enum Request<'a> {
         /// The reply.
         reply: ReplyTo<shape::ErrorOnly>,
     },
-    /// `NOTIFY_REPLY`, whose body is not read. Whether it takes a reply is
-    /// unverified (section 13, Q9), so no table gives it an answer.
-    NotifyReply {
-        /// The reply.
-        reply: ReplyTo<shape::ErrorOnly>,
-    },
+    /// `NOTIFY_REPLY`, whose body is not read. No reply. The header's
+    /// `unique` is the tag of the notification it answers (5.6, point 1).
+    NotifyReply,
     /// An opcode the interface does not define. The layer answers
     /// [`Errno::EOPNOTSUPP`].
     Unknown {
@@ -642,10 +639,13 @@ fn decode_body(
                 reply: ReplyTo::new(session, unique, read.size),
             }
         }
-        Opcode::Readdir => Request::Readdir {
-            read: decode_read(body)?,
-            reply: ReplyTo::new(session, unique, 0),
-        },
+        Opcode::Readdir => {
+            let read = decode_read(body)?;
+            Request::Readdir {
+                read,
+                reply: ReplyTo::new(session, unique, read.size),
+            }
+        }
         Opcode::Release => Request::Release {
             release: decode_release(body)?,
             reply: ReplyTo::new(session, unique, 0),
@@ -711,9 +711,7 @@ fn decode_body(
         Opcode::Bmap => not_decoded(NotDecodedOpcode::Bmap),
         Opcode::Ioctl => not_decoded(NotDecodedOpcode::Ioctl),
         Opcode::Poll => not_decoded(NotDecodedOpcode::Poll),
-        Opcode::NotifyReply => Request::NotifyReply {
-            reply: ReplyTo::new(session, unique, 0),
-        },
+        Opcode::NotifyReply => Request::NotifyReply,
         Opcode::Fallocate => not_decoded(NotDecodedOpcode::Fallocate),
         Opcode::Readdirplus => not_decoded(NotDecodedOpcode::Readdirplus),
         Opcode::Rename2 => not_decoded(NotDecodedOpcode::Rename2),

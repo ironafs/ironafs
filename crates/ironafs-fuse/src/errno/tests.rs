@@ -7,6 +7,7 @@ use ironafs_vfs::{NameError, VfsError};
 
 use super::{Errno, for_error, for_name_error, for_read_only_mount, for_rename_with_flags};
 use crate::NotDecodedOpcode;
+use crate::opcode::NOT_DECODED;
 
 /// Every contract value with the Linux name vfs-contract 5.12, point 2,
 /// gives it.
@@ -64,23 +65,13 @@ fn rename_flags_is_einval() {
 
 #[test]
 fn a_read_only_mount_refuses_each_opcode_by_its_cause() {
-    // The first row of fuse-codec.md 5.4, point 12, by E70's numbers:
-    // SETATTR, SYMLINK, MKNOD, MKDIR, UNLINK, RMDIR, RENAME, LINK, WRITE,
-    // CREATE, RENAME2.
-    let changes = [4, 6, 8, 9, 10, 11, 12, 13, 16, 35, 45];
-    let mut read_only = 0;
-    let mut not_supported = 0;
     for &opcode in NotDecodedOpcode::ALL {
-        let expected = if changes.contains(&(opcode as u32)) {
-            read_only += 1;
-            Errno::EROFS
-        } else {
-            not_supported += 1;
-            Errno::EOPNOTSUPP
-        };
-        assert_eq!(for_read_only_mount(opcode), expected, "{opcode:?}");
+        let rows = NOT_DECODED
+            .iter()
+            .filter(|(_, opcodes)| opcodes.contains(&(opcode as u32)));
+        let expected: Vec<i32> = rows.map(|&(number, _)| number).collect();
+        assert_eq!([for_read_only_mount(opcode).get()], *expected, "{opcode:?}");
     }
-    assert_eq!((read_only, not_supported), (changes.len(), 21));
 }
 
 #[test]

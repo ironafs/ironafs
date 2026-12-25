@@ -6,9 +6,9 @@
 //! (`docs/specs/fuse-codec.md`).
 //!
 //! The codec is pure: a [`session::Session`] decodes the bytes of one read
-//! of `/dev/fuse` into a typed request carrying its one reply token, and
-//! turns each finished [`reply::Reply`] into the bytes to write back;
-//! [`init`] chooses the INIT flags from one reviewed allowlist, and
+//! of `/dev/fuse` into a typed request, with one reply token if it takes a
+//! reply, and turns each finished [`reply::Reply`] into the bytes to write
+//! back; [`init`] chooses the INIT flags from one reviewed allowlist, and
 //! [`errno`] maps the contract's errors to Linux's. It reads no clock and
 //! does no I/O. Every request is untrusted input, so nothing here panics
 //! on one.
