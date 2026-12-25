@@ -499,7 +499,7 @@ fn plan_answer_handles_lookup_success_and_refusals_with_undo() {
 }
 
 #[test]
-fn plan_answer_handles_open_readdir_data_readlink_and_mismatches() {
+fn plan_answer_handles_open_and_opendir() {
     let root = NodeId(100);
 
     // OPEN and OPENDIR produce AnswerPlan::Open.
@@ -534,6 +534,11 @@ fn plan_answer_handles_open_readdir_data_readlink_and_mismatches() {
             ..
         }
     ));
+}
+
+#[test]
+fn plan_answer_handles_data_readdir_readlink_and_mismatches() {
+    let root = NodeId(100);
 
     // READ data over limit fails with EIO.
     let data = ReadData::new(vec![b'a'; 10], Extensions::new()).unwrap();

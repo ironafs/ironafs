@@ -102,11 +102,11 @@ pub(super) enum Decision<'a> {
 
 /// Decides whether a decoded request is answered immediately or forwarded
 /// to the core, without touching locks, I/O or threads.
-pub(super) fn decide_request<'a>(
+pub(super) fn decide_request(
     root: NodeId,
     header: Header,
-    request: Request<'a>,
-) -> Result<Decision<'a>, DriverError> {
+    request: Request<'_>,
+) -> Result<Decision<'_>, DriverError> {
     if header.unique >= DRIVER_ID_FLOOR {
         return Err(DriverError::RequestIdOutOfRange(header.unique));
     }
@@ -147,7 +147,7 @@ pub(super) fn decide_request<'a>(
     })
 }
 
-fn decide_core_request<'a>(root: NodeId, nodeid: u64, request: Request<'a>) -> Decision<'a> {
+fn decide_core_request(root: NodeId, nodeid: u64, request: Request<'_>) -> Decision<'_> {
     match request {
         Request::Lookup { name, reply } => match swap_node_id(root, nodeid) {
             Some(parent) => Decision::Caller {
@@ -443,7 +443,7 @@ fn execute_decision<D: Device + ?Sized, A: Attachment + ?Sized>(
             reply,
         ),
         Decision::Binding(op) => {
-            run_binding(attachment, root, op);
+            run_binding(attachment, root, &op);
             true
         }
     }
@@ -752,9 +752,7 @@ fn handle_release<D: Device + ?Sized, A: Attachment + ?Sized>(
 ) -> bool {
     let action = {
         let mut guard = state.lock();
-        if !guard.is_running() {
-            ReleaseAction::Stopped
-        } else {
+        if guard.is_running() {
             match guard.handles.get(&fh).map(|entry| entry.kind) {
                 None => ReleaseAction::ReplyNow(reply.ok()),
                 Some(found) if found != kind => ReleaseAction::ReplyNow(reply.error(Errno::ESTALE)),
@@ -769,6 +767,8 @@ fn handle_release<D: Device + ?Sized, A: Attachment + ?Sized>(
                     _ => ReleaseAction::ReplyNow(reply.error(Errno::ESTALE)),
                 },
             }
+        } else {
+            ReleaseAction::Stopped
         }
     };
     match action {
@@ -781,11 +781,11 @@ fn handle_release<D: Device + ?Sized, A: Attachment + ?Sized>(
     }
 }
 
-fn run_binding<A: Attachment + ?Sized>(attachment: &A, root: NodeId, op: BindingOp<'_>) {
+fn run_binding<A: Attachment + ?Sized>(attachment: &A, root: NodeId, op: &BindingOp<'_>) {
     let binding = attachment.binding();
     let core = attachment.core();
     match op {
-        BindingOp::Forget { node, count } => core.forget(binding, node, count),
+        BindingOp::Forget { node, count } => core.forget(binding, *node, *count),
         BindingOp::BatchForget(batch) => {
             for item in batch.iter() {
                 if let Some(node) = swap_node_id(root, item.node) {
@@ -793,6 +793,6 @@ fn run_binding<A: Attachment + ?Sized>(attachment: &A, root: NodeId, op: Binding
                 }
             }
         }
-        BindingOp::Cancel(target) => core.cancel(binding, target),
+        BindingOp::Cancel(target) => core.cancel(binding, *target),
     }
 }

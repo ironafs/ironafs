@@ -261,6 +261,7 @@ pub struct InitConfig {
 /// The `/dev/fuse` driver's INIT configuration: no read-ahead under direct
 /// I/O, writes capped at [`MAX_DATA`], 1 ns timestamp granularity,
 /// `max_background = 64` and `congestion_threshold = 48`.
+#[cfg(test)]
 pub(crate) const DRIVER_INIT_CONFIG: InitConfig = InitConfig {
     max_readahead: 0,
     max_write: MAX_DATA,

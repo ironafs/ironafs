@@ -11,8 +11,8 @@
 //! back; [`init`] chooses the INIT flags from one reviewed allowlist, and
 //! [`errno`] maps the contract's errors to Linux's. It reads no clock and
 //! does no I/O. Every request is untrusted input, so nothing here panics
-//! on one. [`driver`] serves a `/dev/fuse` device over [`driver::Device`]
-//! and [`driver::Attachment`].
+//! on one. [`driver::convert`] translates between the codec's values and
+//! the contract's.
 //!
 //! ```
 //! use ironafs_fuse::init::InitConfig;
@@ -45,6 +45,17 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+#[cfg(not(test))]
+pub mod driver {
+    //! Pure value translations between the FUSE codec and `ironafs-vfs`.
+    //!
+    //! The `/dev/fuse` driver itself is compiled for tests alone until the
+    //! contract settles the fence step (`docs/specs/vfs-contract.md`
+    //! section 13, Q11), so no shipped build holds it.
+
+    pub mod convert;
+}
+#[cfg(test)]
 pub mod driver;
 pub mod errno;
 pub mod init;

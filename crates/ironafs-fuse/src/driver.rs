@@ -5,10 +5,13 @@
 //! against a core behind [`Attachment`], with zero entry and attribute
 //! timeouts and direct I/O on every open (ADR 0004, L2 to L5).
 //!
-//! This driver handles no invalidation events (`Attachment` carries none)
-//! and answers `STATFS` as not supported; it is only for a core that cannot
-//! break a promise (such as a test core) until invalidations and submission
-//! fencing are added (`docs/specs/vfs-contract.md` 5.9 and 5.10).
+//! Compiled for tests alone so that no shipped build holds it: the
+//! contract's fence step (`docs/specs/vfs-contract.md` section 13, Q11) is
+//! not yet settled, and the scripted core ends each request in one step so
+//! it does not exercise the races around submission fencing, invalidation
+//! and teardown. This driver handles no invalidation events (`Attachment`
+//! carries none) and answers `STATFS` as not supported
+//! (`docs/specs/vfs-contract.md` 5.9 and 5.10).
 //!
 //! Two threads share one mutex-guarded state: the caller's thread reads and
 //! decodes requests in order, and one scoped answerer thread waits in
@@ -23,6 +26,10 @@ mod answer;
 pub mod convert;
 mod reader;
 
+#[cfg(test)]
+mod channel_tests;
+#[cfg(test)]
+mod driver_support;
 #[cfg(test)]
 mod tests;
 
