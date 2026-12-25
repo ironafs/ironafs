@@ -60,14 +60,17 @@ The check matches text and runs none of the commands it reads. The module commen
 
 - a name put together from parts, spelled with escapes, or held in a UTF-16 file without a byte order mark;
 - code that changes or drops an accepted 0 before nextest gets it, such as `$(echo --retries 0 )1`;
-- a file that git ignores, a repository nested in this one, a script elsewhere that a command runs, a file that cargo's `--config <file>` names, or settings outside the repository.
+- anything that runs nextest again after a failure, such as a loop or a workflow action;
+- a file that git ignores, a repository nested in this one, or settings outside the repository;
+- the nextest configuration of another workspace in this repository. `fuzz/` is one. It has no such file, and neither CI nor `cargo xtask check` runs nextest there;
+- a cargo configuration outside a `.cargo` directory, which `CARGO_HOME` or cargo's `--config <file>` can name;
+- a script elsewhere that a command runs, or Rust code from outside the `xtask` package that is built into it.
 
 It refuses some harmless spellings, such as `retries = +0`, `"--retries=0"` in quotes, and `.arg("--retries").arg("0")`. The message says what to write.
 
 These limits are only here:
 
 - A command without the option passes, because the profiles cover it.
-- A `.config/nextest.toml` of another workspace is not read; the repository has none.
 - Names are folded for ASCII only. A file system that folds other letters could match a name that the check does not.
 - If another process deletes a planted file after the self-test has staged it and before the files are listed, the file counts as deleted and not as unread. The self-test then reports a mismatch, status 1, where 2 would be right. This needs a second process in the self-test's private scratch directory. It is Sol's last minor finding, and it is not fixed.
 - When the self-test fails and its scratch directory cannot be removed either, only the first error is shown.
@@ -161,8 +164,8 @@ Equal points of the two seats are one row. S is the GPT seat, N is Neon. "Before
 
 All are wording; kind: consistency between parts. All are fixed in `0439f127`.
 
-- "It runs nothing" was untrue, since the command runs `cargo metadata` (S). Introduced by fix round 3. Now: it does not execute the commands it reads.
-- The success message said that every setting found is 0 (S, N). Introduced by fix round 1. Now: no violation of the retry rule found.
+- "It runs nothing" was untrue, since the command runs `cargo metadata` (S). Introduced by fix round 3. `0439f127` said that it does not execute the commands it reads; since `1aaa1e44`, "None of those commands is run".
+- The success message said that every setting found is 0 (S, N). Introduced by fix round 1. `0439f127` said that no violation of the retry rule was found; since `1aaa1e44` the line gives the number of files passed.
 - `testing.md`, 10.6, did not name the limits (N). Introduced by fix round 1. The new sentence was close to Neon's wording; fix round 5 wrote it anew from the code, so none of Neon's text stays there.
 
 ### Whole-change read, on `0439f127`
@@ -215,6 +218,20 @@ All by S, and all fixed in fix round 5.
 
 `check-deps` reads documentation for source inclusion, and refused the words "include another file" in the module comment. The words came with fix round 1; kind: other. The rounds before had run `xtask` checks one by one, and `check-deps` was not among them. Reworded in `b47b6cc9`.
 
+### Fresh whole-change read, on `708a2b0d`
+
+By Neon in a new conversation, without running code: FAIL 0/4/3. It read the change beside `main` at `5d946ba84227f6d962fbcec62e95ddcb3fd88b75`. "The join" is `e17993af1326dc3324b3a57c5f1f93e3715e2264`, which brings that `main` into the branch.
+
+| Finding | Severity | Origin; kind | Disposition |
+|---|---|---|---|
+| The nextest configuration of another workspace, `fuzz/`, is not read. The module comment and rule 15 did not say so, and this record said that the repository has no other workspace | major | before, and this record; consistency between parts | the limit is stated in both, and this record is corrected. Nothing runs nextest in `fuzz/` |
+| A cargo configuration in a directory that `CARGO_HOME` names, and that is not called `.cargo`, is not read | major | before; consistency between parts | stated as a limit |
+| Rust code outside the `xtask` package that is built into it is not read | major | before; consistency between parts | stated as a limit |
+| The change conflicts with `main` in `args.rs` and `cell.rs`, and `main` moved a call into a new function, `checked` | major | `main` moved; consistency between parts | the join keeps both sides. The verdict lines are made again for the new head |
+| A loop, or a workflow action, that runs nextest again passes the check | minor | before; consistency between parts | stated as a limit |
+| Two "Now" sentences under round 4 gave wording that `1aaa1e44` had replaced | minor | the rewordings; consistency between parts | corrected |
+| Beside `main`, an error list in `cell.rs` and two parse tests repeat what `write_each` and `parses` do | minor | `main` moved; consistency between parts | all three use the helpers |
+
 ## Rulings
 
 No finding of a review seat was refuted as false. The controller made two rulings in the early rounds, and each was put to both seats.
@@ -233,8 +250,9 @@ No finding of a review seat was refuted as false. The controller made two ruling
 - **Fix round 7**, `63fa6712`. EXECUTED: 1367 `xtask` tests; each code fix failed its test with its guard broken.
 - **Fix round 8**, `98244573`: the three points of round 7, and four reuse findings of the consistency pass. EXECUTED: 1368 `xtask` tests; the planted defects for the three points each failed the test named for it. They were planted before a last edit that changed one parameter's name and one comment, both outside this module.
 - **The rewordings**, `b47b6cc9` and `1aaa1e44`: two sentences of the module comment, the line printed on success, and the self-test's expected text for it. EXECUTED: the full check on each.
+- **Fix round 9**, on the join, `95a9f260`, for the fresh read above: the stated limits, the use of two helpers that `main` now has, and corrections of this record. What the check reads, accepts and refuses is unchanged. EXECUTED on macOS arm64: format; `clippy` for macOS, Linux and Windows; 205 selected `xtask` tests (`retries`, `args`, `workflows`, `length`, the crate root, `cell::tests` and `cell::runtime`), 205 passed; `check-retries`, 263 files read, its self-test, 12 planted cases; `check-workflows`, so the pins hold after the join, and its self-test; `check-deps`; `check-length`. Each of the two changed parse tests failed on a defect planted in the parser: `check-retries` routed to `check-pure`, and an extra argument accepted. With the error list in `cell.rs` left out, no test of `cell` failed: no test covers that text, before or after this round. The new code is the call of `write_each`, whose loop is the one it replaces.
 
-The owner's permission of 2026-12-24 for rounds past the second is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Rounds 3 to 8 rest on it. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 114 is the pull request of the earlier draft of this change.
+The owner's permission of 2026-12-24 for rounds past the second is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Rounds 3 to 8 rest on it. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 114 is the pull request of the earlier draft of this change. Fix round 9 came later. It rests on the owner's standing permission for small fix rounds, of the same day: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...".
 
 **Convergence note, after round 8.** Eight fix rounds are many for this change, and the counts did not fall steadily. Blockers and majors:
 
