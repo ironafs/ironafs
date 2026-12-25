@@ -26,13 +26,13 @@ and so on) are in section 12.
 argument and result layouts of the callback procedures (section 12,
 "What was not used"). So every layout point in 5.1 is MISSING or
 UNVERIFIED, and no codec is written from it until the capture-backed
-revision (section 13, Q1). No service is registered before
-[rx.md](rx.md), Q28 is settled (5.1.1, point 2). What this version fixes
-is everything that does not depend on the byte layout: which procedures
-are answered, which are refused and with what, what each does to the
-cache's trust, the caps, the hostile-input rule for every field, the
-order of the service's steps against Rx's overload and pause, and the
-tests.
+revision (section 13, Q1). No code of the service is written or merged,
+and no service is registered, before [rx.md](rx.md), Q28 is settled
+(5.1.1, point 2). What this version fixes is everything that does not
+depend on the byte layout: which procedures are answered, which are
+refused and with what, what each does to the cache's trust, the caps,
+the hostile-input rule for every field, the order of the service's steps
+against Rx's overload and pause, and the tests.
 
 ## 1. What this implements
 
@@ -410,9 +410,9 @@ is broken.
 5. Work the service cannot do now (Rx's overload events, breaks over a
    server's rate limit) waits for one **advance tick**: at most once per
    second, the service advances every affected suspect epoch, and only
-   then confirms the overloads and acknowledges the calls. So no work is
-   dropped or acknowledged before the epoch moves, and a sustained flood
-   moves any one epoch at most once a second.
+   then confirms the overloads and acknowledges the calls. So no held or
+   waiting work is dropped or acknowledged before the epoch moves, and a
+   sustained flood moves any one epoch at most once a second.
 6. Identity and probe calls are answered only to addresses the client is
    talking to; they carry the host UUID, no addresses and no capability
    bit. Nothing the service receives raises trust.
@@ -512,13 +512,15 @@ is broken.
      any other index without a reply (`bad_security_index`);
    - request cap `cb.request_max` and reply cap `cb.reply_max` (5.2).
 
-   **Registration waits for [rx.md](rx.md), section 13, Q28.** Until that
-   is settled, this service is not registered, and this page does not
-   claim that ADR 0004, C31, point 2 holds across Rx. Rx can drop a start
-   while a call is live, and can end an incomplete request (row E1).
-   Either can be a break that never reaches the service and moves no
-   epoch. What this page says of breaks holds for the calls that reach
-   the service, for overload events and for pauses.
+   **The service waits for [rx.md](rx.md), section 13, Q28.** Until that
+   is settled, no code that receives, handles or answers these calls is
+   written or merged, this service is not registered, and this page does
+   not claim that ADR 0004, C31, point 2 holds across Rx. Rx can drop a
+   start while a call is live, and can end an incomplete request (row
+   E1). Either can be a break that never reaches the service and moves
+   no epoch. What this page says of breaks holds for the calls that
+   reach the service, for the work an overload event holds, and for what
+   a pause leaves unread.
 3. **What never reaches the service.** Rx drops, without a reply and
    counted under its own reasons ([rx.md](rx.md), 5.4 and 5.10, point 1):
    - a call for any service id the client does not register. Among them
@@ -1065,13 +1067,13 @@ point 7). The service never sends a datagram itself.
    epoch (point 6). That advance is C31's rate-limit row, which applies
    to whatever traffic reaches the cap, because Rx cannot tell a held
    probe from a held break.
-   A break from a known server that reaches the service is so never
-   discarded: it is either applied per file or covered by a server-wide
-   advance before its reply. For the others see 5.1.1, point 2. A call
-   from a source that matches no known server costs its units against
-   that source's entry in the unmatched table (an aggregate entry once
-   the table is full) and against the unmatched total; one whose units
-   are not available is discarded (point 9, row B4).
+   So a break from a known server that reaches the service takes effect
+   before it is answered or discarded (row M1): per file, or by a
+   server-wide advance. For the others see 5.1.1, point 2. A call from a
+   source that matches no known server costs its units against that
+   source's entry in the unmatched table (an aggregate entry once the
+   table is full) and against the unmatched total; one whose units are
+   not available is discarded (point 9, row B4).
 9. **C31's table, restated.** Each row says what is received, what it
    does, and what is sent. "Record first" means the change is made in
    the core before the reply is submitted and before any event is queued,
@@ -1269,7 +1271,7 @@ point 7). The service never sends a datagram itself.
    source can take is that source's own Rx budget and one source's
    refusal tokens; a flood from many sources can reach Rx's total, and
    then the overload path (5.6, point 9, rows O1 to O3) moves the
-   affected servers' epochs before anything of theirs is dropped.
+   affected servers' epochs before their held work is dropped.
 
 ### 5.8 Assumption A14: what the sources say
 
@@ -1392,9 +1394,11 @@ Every value read from a request is untrusted (coding standards rule 2).
    its key's pending advance is not, until the tick runs it (5.6, point
    7).
 5. **A tick that cannot run** (the service is stopped): nothing is
-   confirmed and nothing is answered, so Rx keeps holding, then pauses,
-   and the pause generation fences every server (5.6, point 4). Failing
-   to run the tick only ever delays work; it never drops a break unseen.
+   confirmed and nothing is answered, so Rx keeps the overload work it
+   holds, then pauses, and the pause generation fences every server for
+   what stays unread (5.6, point 4). Failing to run the tick drops none
+   of that work. Rx can still drop a start while a call waits
+   unanswered, or an incomplete request: 5.1.1, point 2.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The
@@ -1889,8 +1893,8 @@ evidence label EXECUTED.
   campaign with the VL and FS read specification's (#65, Q1), varying
   one input at a time: a break of one file, of many, on a read-only
   volume during a release, after a server restart. Blocks: every codec
-  of this specification. Registration also waits for [rx.md](rx.md), Q28
-  (5.1.1, point 2).
+  of this specification. All code of the service, and its registration,
+  also wait for [rx.md](rx.md), Q28 (5.1.1, point 2).
 - **Q2. The pending entries and the test cell** (#47). TC1 to TC5. Until
   then ProbeUuid's row is pending, and every "listed" row rests on leads.
   Recommendation: run TC1 first, since it settles whether the allowlist
@@ -1921,9 +1925,10 @@ evidence label EXECUTED.
   request at its receive deadline without an event (row E1;
   [rx.md](rx.md), 5.10, point 9). If it was a genuine break from a known
   server, the client never suspects that server for it. This is open
-  under [rx.md](rx.md), Q28 and blocks registration (5.1.1, point 2).
-  A14, an assumption, says that the server tells the client at its next
-  call; it does not close this. Recommendation: an rx.md amendment
+  under [rx.md](rx.md), Q28 and blocks the service (5.1.1, point 2). A14
+  only assumes that the client learns of the loss no later than its next
+  call to that server, through a reset of its callback state or an
+  error; it does not close this. Recommendation: an rx.md amendment
   (class S) that hands the service a notice, with the source, for each
   expired incomplete request on a service that asks for it, so the
   service advances the key afterwards. It cannot be "before", since the
