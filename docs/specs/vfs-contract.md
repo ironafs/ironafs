@@ -299,7 +299,7 @@ named, and nothing else happens.
 | `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
 | Open handles per binding | the context's budget (C27, point 4) | `Busy` | [ADR 0004 C11.10: Working] |
-| Pinned nodes | one for each node and binding, within the budget of the account that pays for the binding's hold, and the node table's | `Busy` | [ADR 0004 C11.10: Working]; [OWN] what counts and who pays, point 10 |
+| Pinned nodes | the budget of the account that pins, and the node table's; a node counts once for each binding that pins it | `Busy` | [ADR 0004 C11.10: Working]; [OWN] what counts, point 10 |
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
 1. **Ids from a layer.** A `RequestId` is unique among the binding's open
@@ -377,16 +377,15 @@ named, and nothing else happens.
    request is refused with `Busy` [OWN: both are core memory a layer could
    otherwise grow without limit; the figures are generous for one desktop
    and are revisited with C27's budgets].
-10. **What a pin costs.** A node is charged for one pin per binding,
-    whatever the number of pins, to the account that pays for that
-    binding's hold on the node. The charge ends with the binding's last
-    pin on it. Further pins on the same binding only raise a counter and
-    cost nothing; only a counter at its maximum refuses one, with `Busy`.
-    An `unpin` where the binding has no pin on the node is refused: it
-    changes nothing and is counted as a layer fault. The error it
-    completes with is settled with the node table (issue #91). A pin on
-    the dynamic root, held like any other node, succeeds and is never
-    charged: that node stays without pins [OWN].
+10. **What a pin costs.** The first pin on a node in a binding is charged
+    to the account that pins, whoever pays for the binding's hold on the
+    node [ADR 0004 C11.10: Working]. Further pins on that node in that
+    binding only raise a counter; only a counter at its maximum refuses
+    one, with `Busy`. The charge ends when the counter returns to zero or
+    the binding's hold on the node ends. The dynamic root is charged like
+    any other node. An `unpin` where the counter is zero is a layer fault:
+    it is counted, changes nothing, and completes with `OutOfRange`, the
+    error that reaches applications as an invalid argument (5.12) [OWN].
 
 ### 5.3 Capabilities
 
@@ -593,7 +592,7 @@ C13.2, C13.3: Firm].
    | `reclaim` | node | nothing |
    | `cancel` | `RequestId` | none: it has no reply |
    | `volume_sync` | node (any node of the volume), or the whole binding | nothing, or the commit errors of 5.12, point 6 |
-   | `pin`, `unpin` | node | nothing; `pin` may fail with `Busy` (C11, point 10) |
+   | `pin`, `unpin` | node | nothing; `pin` may fail with `Busy` (C11, point 10), `unpin` with `OutOfRange` (5.2, point 10) |
    | `acknowledge` | `Ack` (5.10) | none |
    | `purge_failed` | `PurgeFailed` (5.10, point 5): a node and the revision delivered, or a node the binding holds and the overflow's revision | none |
 
@@ -626,10 +625,12 @@ C13.2, C13.3: Firm].
    the commit path, only what the binding's handles already hold dirty,
    and is the one binding operation that waits: it has a request-table
    entry and a deadline as a commit has (5.8, point 3). `pin` has both
-   too, since it takes budget and can be refused (C11, point 10). If a pin
-   took effect but its completion lost the claim to a deadline or a cancel
-   (5.8, point 4), the core undoes the pin before the entry goes, so a
-   layer that is told of a failure holds no pin [OWN].
+   too, since it takes budget and can be refused (C11, point 10). A pin
+   that took effect is undone whenever its completion is not the
+   success: a claim lost to a deadline, a cancel or shutdown (5.8, points
+   4 and 9), or a failed fence (5.9). A worker that finds its claim lost
+   undoes the pin it applied itself, whether or not the entry is still
+   there [OWN].
    `reclaim` and `forget` drop the binding's references; `pin` and `unpin`
    move the binding's pins. None names a caller, so none can act for one
    [ADR 0004 C7.4: Working].
@@ -1554,10 +1555,13 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     extension beside it is `NotSupported`, and one that reaches its
     deadline is `TimedOut`; both name the tag.
 20. **A pin that is late.** Start: a `pin` that took effect and has not
-    been submitted. Events: its deadline passes; separately, a cancel.
-    Result: it completes once, with `TimedOut` or `Interrupted`; once its
-    entry has gone, the binding holds no pin from it and the paying
-    account's budget is what it was.
+    been submitted. Events: its deadline passes; separately, a cancel;
+    separately, its fence check fails until the retries end; separately,
+    the deadline's completion is written and the entry gone before the
+    worker applies the pin. Result: it completes once, with `TimedOut`,
+    `Interrupted`, `Stale` and `TimedOut`; once its worker has finished,
+    the binding holds no pin from it and the budget of the account that
+    pinned is what it was.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
