@@ -12,10 +12,11 @@
 //! rights. A link at the parent directory, or one that a test puts in the
 //! place of a copied file, redirects the probe's own writes or its clean-up.
 //!
-//! The command removes the directory when it ends. An interruption can leave
-//! it behind, `build` with all its compiled files included, and nextest and
-//! its test running. Do not count on a later run to clear it: delete it by
-//! hand once those processes are gone, or use `cargo clean`.
+//! The command tries to remove the directory once the probe returns. If that
+//! fails, or a run is interrupted, it can stay behind, `build` with all its
+//! compiled files included. An interruption can also leave nextest and its
+//! test running. Do not count on a later run to clear the directory: delete
+//! it by hand once those processes are gone, or use `cargo clean`.
 //!
 //! The named tests first run unplanted, together. Each that passes counts as
 //! green, also if another fails and nextest ends with 100. Then each plant
