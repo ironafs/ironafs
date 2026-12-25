@@ -1595,7 +1595,7 @@ callbacks (C4, point 4).
    already been admitted for is the same event, and the call keeps the
    bytes it was admitted with.
 5. **Hold until confirmed** (which work a confirmation may drop is open:
-   vfs-contract.md, Q10). The datagram is not discarded when the
+   vfs-contract.md, Q13). The datagram is not discarded when the
    overload is recorded. It is held, charged to `rx.in.held_bytes` and
    the total, under its event's id. It is not charged to its peer
    `[OWN]`: it was held because a cap refused it, often that peer's own,

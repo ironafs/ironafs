@@ -242,10 +242,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
    the chunk. Equal data version with other bytes, or a lower data
    version, is the reader's own observation of a different incarnation
    (point 3). So a restore that such an event could hide is never served
-   from the old bytes (subject to vfs-contract.md, Q10), and weak input
-   never destroys or re-epochs anything. A server reset therefore costs a
-   refetch, not an epoch change, unless the refetch shows a lower data
-   version, or other bytes under an equal one (5.6, point 12).
+   from the old bytes, and weak input never destroys or re-epochs
+   anything. A server reset therefore costs a refetch, not an epoch
+   change, unless the refetch shows a lower data version, or other bytes
+   under an equal one (5.6, point 12).
 6. The cost is stated in each place: a cold cache after every restart, a
    refetch of a whole volume after a move, a release, a replica switch
    the context's own VL entry shows (a failover with no new VL reply is
@@ -700,7 +700,11 @@ Not applicable: nothing is encoded or sent.
       epoch as part of this step, with the fence tuple they were sent
       under, in which only the volume's break counter and the local volume
       epoch take the values steps 1 and 2 gave them, and are not fetched
-      again;
+      again. The reply's ticket takes that tuple too. For this reply the
+      check, step 2 and this step are one hold of the fence table's lock,
+      so no break that comes between is taken over unseen. A handle opened
+      before the change fails at submission from here on, before step 4
+      reaches it (vfs-contract.md, 5.9, point 2);
    4. the incarnation change event names the context, its generation,
       the cell and the volume id, and is queued to the context's
       handles, directory snapshots and Windows identities, and to its
@@ -727,11 +731,9 @@ Not applicable: nothing is encoded or sent.
    change in a shared value of a chunk's fence tuple is a wide suspicion
    (section 4): point 6 applies. When a serve finds one, the record's
    `suspicion` field records it, with the instant, for display.
-6. **Revalidating a chunk under wide suspicion** `[OWN]`. The check and
-   the update below are part of the open fence step (vfs-contract.md,
-   Q10), and so is every claim here that no old bytes are served. A suspect
-   entry is revalidated by its reader under its own credentials (C24, point
-   2); for a clean data or directory chunk under wide suspicion, whatever
+6. **Revalidating a chunk under wide suspicion** `[OWN]`. A suspect entry
+   is revalidated by its reader under its own credentials (C24, point 2);
+   for a clean data or directory chunk under wide suspicion, whatever
    raised it (the callback service, a pause or suspend, or another
    context's ambiguity, point 4), this specification sets what that
    revalidation is:
@@ -745,8 +747,9 @@ Not applicable: nothing is encoded or sent.
      fails its fence (C16, point 2): no branch below applies, it triggers
      nothing, and the refetch is retried. The check and the branch it
      leads to are one step under the core's lock for the volume, the
-     fence table's lock taken inside it for the check, so nothing changes
-     between them;
+     fence table's lock taken inside it for the check (and kept as point 3,
+     step 3, says), so nothing changes between them. The bytes are compared
+     before either lock is taken;
    - if the reply's data version is higher than the chunk's, the chunk is
      stale: the new bytes are installed under the new version, as for any
      changed file;
@@ -851,9 +854,9 @@ Not applicable: nothing is encoded or sent.
     the server's suspect epoch, every chunk of that server is under wide
     suspicion, and point 6 revalidates each by refetch: an epoch changes
     only when a reader's own refetch shows a lower version or other
-    bytes (T7, T8). This keeps C24 and serves no old bytes (point 6); what
-    it does not do is invalidate a context's handles and journal records on
-    the reset alone. A restore hidden by a reset that raised every data
+    bytes (T7, T8). This keeps C24 and serves no old bytes; what it does
+    not do is invalidate a context's handles and journal records on the
+    reset alone. A restore hidden by a reset that raised every data
     version it touched is read as ordinary changes. Section 13, Q10,
     records the departure from C25, point 3's wording for the owner.
 
@@ -1121,11 +1124,13 @@ able to restore a volume from a dump it holds:
   an older dump in place and sends a callback reset; A reads F. Result:
   the chunk is under wide suspicion; verify by refetch returns equal data
   version and other bytes; T7; A's epoch changes; the new bytes are
-  served. Variant with equal bytes: the chunk is kept, A's epoch is
+  served through a new open, and a handle opened before gets `Stale` even
+  if step 4 of 5.6, point 3, has not run. Variant with equal bytes: the chunk is kept, A's epoch is
   unchanged, and no handle or journal record of A is touched. Variant
   with a break in flight: a break naming the volume arrives while A's
   refetch is in flight. Result: the refetch's reply fails its fence
   (5.6, point 6), triggers nothing, installs nothing, and is retried.
+  The same with the break aimed between the check and point 3, step 2.
 - **AC9. Fetch in flight.** A starts a fetch of F; T2 is observed in A
   before the reply is installed. Result: the reply fails its fence (C16,
   point 2) and is never served.

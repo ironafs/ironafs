@@ -22,12 +22,11 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (K1, X1, D1
 and so on) are in section 12.
 
-**Not claimed yet.** This page says what a break suspends. That no old
-data is delivered after a break also needs the fence step, which is open
-([vfs-contract.md](vfs-contract.md), section 13, Q10). Until it is
-settled, this page does not make that claim, the service is not
-registered with Rx, and no cached data is delivered that relies on a
-break to end it.
+**Not claimed yet.** This page says what a break suspends, and
+[vfs-contract.md](vfs-contract.md), 5.9, how a reply that a recorded break
+ended is stopped. Its section 13, Q13, keeps open whether Rx can drop a
+break unrecorded. Until that is settled, the service is not registered with
+Rx, and no cached data is delivered that relies on a break to end it.
 
 **This is the documents-only version.** No admissible document gives the
 argument and result layouts of the callback procedures (section 12,
@@ -415,7 +414,7 @@ is broken.
    path compares the C37 clocks, then every value of the tuple, on every
    serve, so a break during a fetch, an Rx pause, a sleep or a new volume
    incarnation fences the entry (what is still open: vfs-contract.md,
-   Q10). The
+   Q11 and Q13). The
    credential and rights generations are the request's ticket's, checked
    at submission, not the fence's.
 5. Work the service cannot do now (Rx's overload events, breaks over a
@@ -909,7 +908,8 @@ point 7). The service never sends a datagram itself.
    the load of the pause generation and the comparison are one step
    under it, which no other caller can come between. The lock is a leaf
    in C39, point 4's order: taken after any other lock the caller holds,
-   held for one operation, and no lock is taken while it is held. A
+   held for one operation (at submission, the check and the claim are one:
+   vfs-contract.md, 5.9, point 2), and no lock is taken while it is held. A
    clock sample through the clock seam, whose state the `Clock`
    implementation keeps (the seams specification, #71, its 5.3, point
    2), is not a lock of C39, point 4's order. The

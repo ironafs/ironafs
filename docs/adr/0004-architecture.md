@@ -1201,9 +1201,9 @@ The full record, with every finding and its disposition, is
     server's address. Each cached chunk is then fetched again whole at its
     next use, also when its data version is unchanged (callbacks.md,
     section 8).
-  - Not decided here. Whether a break that is recorded also stops every
-    reply is the fence step, open in
-    [vfs-contract.md](../specs/vfs-contract.md), Q10.
+  - Not decided here. How a recorded break stops a reply is
+    [vfs-contract.md](../specs/vfs-contract.md), 5.9, and what stays open
+    is there in Q10 to Q13.
   - Firm decisions it rests on, unchanged: C16, points 2 and 3; C18, point
     2; C19, point 1; C24, points 2, 3, 6 and 7.
   - Sweep on 2026-12-24: the repository, review records and research notes
@@ -1214,12 +1214,10 @@ The full record, with every finding and its disposition, is
     - Rewritten: callbacks.md, its quotations, sections 3 and 4, 5.1.3,
       5.2, 5.4, 5.6, 5.7, 7, 8, 9, 11 and 12, the tests C3, C5 to C9, C15
       and C17, and Q10; volume-incarnation.md, section 8's row on forged
-      breaks and three pointers to Q10; rx.md, its quotations, 5.10,
+      breaks; rx.md, its quotations, 5.10,
       points 5 and 6, and section 8; keepalive-and-server-time.md, 3 and
-      5.6; the quoted trigger in seams-and-scheduling.md and its pointers
-      to Q10; vfs-contract.md, section 1, 5.9 and Q10.
-    - Disagrees and is left: seams-and-scheduling.md, 5.4, point 7, has an
-      overload rule of its own (vfs-contract.md, Q10).
+      5.6; seams-and-scheduling.md, the quoted trigger and 5.4, point 7,
+      whose own overload rule is gone; vfs-contract.md, 5.9 and Q13.
     - Agree, unchanged: C31, points 1 to 4; C34, point 6; C16, C17, C23,
       C24 and C32; part 3's O23; part 4's N22, point 7; ADR 0006;
       and `ironafs-sim`, which implements no
