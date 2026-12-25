@@ -367,8 +367,8 @@ any byte it covers is read, and every sum uses checked arithmetic.
    driver sends a **barrier** on the notify socket: `NLMSG_NOOP` with
    `NLM_F_REQUEST | NLM_F_ACK` and a sequence of its own, which the kernel
    acknowledges on that socket, after every notification queued before
-   it (EXECUTED on the guest's kernel: the acknowledgement is an
-   `NLMSG_ERROR` of error 0 and that sequence). The barrier outstanding
+   it: the acknowledgement is an `NLMSG_ERROR` of error 0 and that
+   sequence `[12.1 B2: OBSERVED]`. The barrier outstanding
    when a datagram arrives is the one that datagram is checked against,
    whole, before any of it is applied. It is accepted only when the
    datagram decodes whole, holds no `NLMSG_OVERRUN` (otherwise the bad
@@ -892,10 +892,10 @@ text it applies.
       barrier live. The header's port id is not read `[OWN]`: this socket
       sends nothing but barriers, one at a time, so a control reply of the
       live one's sequence is its own. That rests on the kernel answering a
-      request on the socket that sent it. Q10 counts the control replies
-      to another process that reach this one: more than 0 would mean the
-      port id has to be read too, or another process's no-op could pass
-      for the barrier's.
+      request only on the socket that sent it `[12.1 B3: OBSERVED]`. Q10
+      repeats the count on each supported kernel: more than 0 would mean
+      the port id has to be read too, or another process's no-op could
+      pass for the barrier's.
    7. **The terminal transition.** An attempt ends only through one
       function, under the lock, given the attempt's id and an outcome:
       completed, failed (a refusal or a bad answer, with its cause),
@@ -1418,28 +1418,36 @@ The E numbers refer to the [register of editions](README.md#register-of-editions
 | ADR 0004 | DECISION | C4, C12, C23, C30, C32, C33 and C37 | 1, 2, 5 |
 | ADR 0005 | DECISION | Row and sheet 23 | 1, 5, 7 |
 | B1 | OBSERVED | Raw link and address dumps (12.1) | 5.4, 5.6 |
+| B2 | OBSERVED | The acknowledged no-op on a joined socket (12.1) | 5.7 point 4 |
+| B3 | OBSERVED | Another process's acknowledgements (12.1) | 5.8 point 6, 13 Q10 |
 | OWN | OWN | Monitor policy, bounds and recovery rules | 5 to 7 |
 
 ### 12.1 Observed behaviour
 
-**B1 (EXECUTED, 2026-12-25): the dump requests and the widths.** One
-venue: Linux 7.1.4 (a Fedora 44 kernel) on Arm64, little-endian, in a
-network namespace of its own with no outside network. iproute2 7.3.0 set
-known values. A separate Python program, which shares no code with
-IronAFS, sent the requests and printed the replies' bytes by offset.
+All were EXECUTED on 2026-12-25, by one run of one program, in one venue:
+Linux 7.1.4 (a Fedora 44 kernel) on Arm64, little-endian, in a network
+namespace of its own with no outside network. iproute2 7.3.0 set known
+values. The program is in Python, shares no code with IronAFS, and printed
+the bytes by offset; its output is not kept here. One kernel release and one
+architecture show nothing about others. The privileged tests that come with
+the driver (13.1) repeat the exchanges on the kernels they run on.
+
+**B1. The dump requests and the widths.**
 
 - **Requests.** `RTM_GETLINK` and `RTM_GETADDR` were each sent in the
   20-byte form of 5.4, point 7, and with the full zeroed header (32 and
-  24 bytes). All four were answered with status 0. The 20-byte forms, with
-  sequence 7, were
+  24 bytes). All four ended in `NLMSG_DONE` with status 0. With sequence 7
+  the 20-byte forms were
   `1400000012000103070000000000000000000000` and
-  `1400000016000103070000000000000000000000`. Both forms of a request
-  returned the same messages, with the same values in every field below.
-- **Links.** Every link had `IFLA_OPERSTATE`, one byte: 0 where `ip`
-  shows UNKNOWN and 6 where it shows UP. Every link had `IFLA_GROUP`,
-  four bytes: a link put in group 16909060 (0x01020304) had `04030201`.
-  A link with a master had `IFLA_MASTER`, four bytes, equal to the
-  master's index (`02000000`); one without had no such attribute.
+  `1400000016000103070000000000000000000000`. Both forms returned the same
+  messages in the same order: type, flags, sequence, the whole fixed header
+  and every attribute were equal.
+- **Links.** Six links each had `IFLA_OPERSTATE`, one byte: 0 where `ip`
+  shows UNKNOWN, 2 where it shows DOWN, 3 for LOWERLAYERDOWN and 6 for UP.
+  Each had `IFLA_GROUP`, four bytes: the link put in group 16909060
+  (0x01020304) had `04030201`, the others 0. The link with a master had
+  `IFLA_MASTER`, four bytes, the master's index (`02000000`); the others had
+  no such attribute.
 - **Addresses.** Every value of `IFA_ADDRESS` and `IFA_LOCAL` was 4 bytes
   in a message of family 2 and 16 bytes in one of family 10: 192.0.2.7
   was `c0000207`, and 2001:db8:1::7 was
@@ -1447,9 +1455,20 @@ IronAFS, sent the requests and printed the replies' bytes by offset.
   `IFA_ADDRESS` held the peer and `IFA_LOCAL` the address, in both
   families. An IPv6 address without a peer had `IFA_ADDRESS` alone. Every
   address had `IFA_FLAGS`, four bytes.
-- **Limits.** One kernel release and one architecture. The privileged
-  tests that come with the driver (13.1) repeat the dumps on the kernels
-  they run on.
+
+**B2. The barrier.** A socket joined the eight groups of 5.1. An address was
+added and a link changed. Then the socket sent the barrier of 5.7, point 4,
+with sequence 0x01020304: `10000000010005000403020100000000`. Then the
+address was removed. The socket received, in this order: the notifications
+of the first two changes; one `NLMSG_ERROR` with that sequence and the
+socket's own port id, whose code was 0 and whose copied header had type
+`NLMSG_NOOP`; and the notifications of the removal.
+
+**B3. Another process's replies.** With that socket still joined, another
+process sent 1,000 of the same no-ops with the same sequence, and added and
+removed 20 addresses, every request with `NLM_F_ACK`. It received 1,040
+acknowledgements of code 0. The joined socket received 80 notifications of
+addresses and routes, and no control message at all.
 
 ## 13. Open questions
 
@@ -1524,9 +1543,10 @@ IronAFS, sent the requests and printed the replies' bytes by offset.
   a notification the kernel sends to the notify socket's groups carries
   the sequence of the request that caused it, in place of 0, and which
   port id. The barrier's rule holds either way, since no notification
-  answers a barrier. Two things rest on the measurement: whether that
-  chance is real, and that no control reply to another process's request
-  reaches this socket, without which the port id would have to be read.
+  answers a barrier. On the one kernel of 12.1, B3, no control reply to
+  another process's request reached this socket; if one did elsewhere, the
+  port id would have to be read. Still open: which sequence and port id each
+  kind of notification carries, and both points on the other kernels.
   The measurement: on each supported kernel, in a network namespace,
   another process changes a link, an address, a route and a rule, each
   request with a chosen sequence and `NLM_F_ACK`; the record is the
@@ -1538,10 +1558,9 @@ IronAFS, sent the requests and printed the replies' bytes by offset.
 
 The tests that measure use the socket site, which is not built yet. They
 come with the driver, and so do their results and how each was obtained.
-Until then, what this page says was measured (5.1, point 3; 5.7, point 4;
-5.8, point 9; Q5) has its evidence outside this repository. Of the code
-here only the barrier's rule rests on it (5.7, point 4), and that rule
-fails closed: a barrier not acknowledged so publishes nothing.
+Until then, what this page says was measured in 5.1, point 3, 5.8, point 9,
+and Q5 has its evidence outside this repository. No code here rests on it:
+it is about the site and the driver. What the code here rests on is in 12.1.
 
 ## 14. Review
 
