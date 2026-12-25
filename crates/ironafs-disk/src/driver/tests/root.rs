@@ -15,7 +15,7 @@ use ironafs_cache::{
 };
 
 use super::failures::io;
-use super::{Driver, Recorder, RootHandle, Scratch, StdHost, WHOLE, dir, make_pipe};
+use super::{Driver, Recorder, RootHandle, SET_GROUP_ID, Scratch, StdHost, WHOLE, dir, make_pipe};
 use crate::host::{Host, Kind};
 
 /// The name of [`temp`].
@@ -245,6 +245,9 @@ fn a_record_exchanged_for_a_directory_before_its_open_is_refused_as_one() {
 fn an_entry_of_the_root_on_another_volume_is_not_used() {
     let mut root = Root::new();
     fs::write(&root.record, b"x").unwrap();
+    // Only the first file handle differs from the entry, in device alone.
+    root.recorder.elsewhere(&["0"]);
+    assert_eq!(root.read(WHOLE), Err(io(DiskOp::Read)));
     root.recorder.elsewhere(&[A]);
     assert_eq!(root.read(WHOLE), Err(io(DiskOp::Read)));
     let rename = Err(io(DiskOp::Rename));
@@ -312,7 +315,7 @@ fn make_clean_syncs_the_root_only_when_it_made_the_directory() {
     );
     assert!(scratch.at("kept").exists());
     let mode = fs::metadata(scratch.at("")).unwrap().permissions().mode();
-    assert_eq!(mode & 0o7777, 0o700);
+    assert_eq!(mode & 0o7777 & !SET_GROUP_ID, 0o700);
 }
 
 #[test]

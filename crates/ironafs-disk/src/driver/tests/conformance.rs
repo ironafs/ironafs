@@ -12,7 +12,7 @@ use ironafs_cache::{Disk, DiskError, DiskOp, EntryKind, ReadRange, RootWriter};
 
 use super::failures::io;
 use super::root::{A, replace};
-use super::{Scratch, StdHost, WHOLE, dir, file, make_pipe, name, put, with_dir};
+use super::{SET_GROUP_ID, Scratch, StdHost, WHOLE, dir, file, make_pipe, name, put, with_dir};
 use crate::driver::Driver;
 
 #[test]
@@ -33,8 +33,6 @@ fn create_dir_is_exclusive() {
     put(&driver, &file("d", "a"), b"");
     assert_eq!(driver.create_dir(&dir("d/a")), Err(DiskError::Exists));
 }
-
-const SET_GROUP_ID: u32 = 0o2000;
 
 /// The mode of the entry at `path`, its set-id and sticky bits included.
 fn mode(path: PathBuf) -> u32 {
@@ -58,8 +56,8 @@ fn what_is_created_is_for_the_owner_only() {
     let scratch = Scratch::new();
     let (driver, root, _) = scratch.recorded_root();
     driver.create_dir(&dir("d")).unwrap();
-    assert_eq!(mode(scratch.at("d")), 0o700);
-    assert_eq!(mode(scratch.at("")), 0o700);
+    assert_eq!(mode(scratch.at("d")) & !SET_GROUP_ID, 0o700);
+    assert_eq!(mode(scratch.at("")) & !SET_GROUP_ID, 0o700);
     assert_owner_only(&scratch, &driver, root);
 }
 
@@ -295,22 +293,30 @@ fn list_pages_in_byte_order_to_the_end() {
 
 #[test]
 fn list_leaves_out_and_counts_a_name_the_interface_cannot_hold() {
+    use std::os::unix::ffi::OsStringExt;
+
     let scratch = Scratch::new();
-    let driver = with_dir(&scratch);
+    let (driver, recorder) = scratch.recorded();
+    driver.create_dir(&dir("d")).unwrap();
     for entry in ["CACHEDIR.TAG", "a", "b", "with space"] {
         fs::write(scratch.at("d").join(entry), b"").unwrap();
     }
     let (a, b) = ((name("a"), EntryKind::File), (name("b"), EntryKind::File));
     assert_eq!(driver.unlisted(), 0);
     assert_eq!(driver.list(Some(&dir("d")), None, 1), Ok(vec![a]));
+    assert_eq!(driver.unlisted(), 2);
     // The later pages of one listing count nothing again.
     assert_eq!(
         driver.list(Some(&dir("d")), Some(&name("a")), 1),
         Ok(vec![b])
     );
     assert_eq!(driver.unlisted(), 2);
-    // What was left out still keeps the directory from being removed.
     driver.remove(&file("d", "a")).unwrap();
     driver.remove(&file("d", "b")).unwrap();
+    // Not every filesystem takes a name that is not text.
+    recorder.list_also(std::ffi::OsString::from_vec(vec![0xff]));
+    assert_eq!(driver.list(Some(&dir("d")), None, 9), Ok(Vec::new()));
+    assert_eq!(driver.unlisted(), 5);
+    // What was left out still keeps the directory from being removed.
     assert_eq!(driver.remove_dir(&dir("d")), Err(DiskError::NotEmpty));
 }

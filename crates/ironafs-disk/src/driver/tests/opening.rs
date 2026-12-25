@@ -301,6 +301,10 @@ fn a_component_exchanged_before_its_open_is_missing() {
         drop(Driver::open(recorder.clone(), &path[2]).unwrap());
         recorder.take();
     }
+    // The same inode number on another volume is also an exchange.
+    let opened = recorder.clone();
+    recorder.before("open-above parent", move || opened.elsewhere(&["parent"]));
+    assert_missing(&recorder, &path[2], &path[1], Cause::Exchanged);
 }
 
 #[test]
@@ -373,22 +377,28 @@ fn a_directory_above_the_root_that_another_account_can_change_is_refused() {
         drop(Driver::open(recorder.clone(), &state).unwrap());
         recorder.take();
     }
-    for at in [&above, &parent] {
-        for right in [0o020, 0o002] {
+    let top = Path::new("/");
+    let access = |fault: &Fault| matches!(fault, Fault::Access);
+    for right in [0o020, 0o002] {
+        recorder.mode("dir-status /", 0o755 | right);
+        assert_refuses(&recorder, &state, top, access);
+        for at in [&above, &parent] {
             chmod(at, 0o755 | right);
-            assert_refuses(&recorder, &state, at, |fault| {
-                matches!(fault, Fault::Access)
-            });
+            assert_refuses(&recorder, &state, at, access);
+            chmod(at, 0o755);
         }
-        chmod(at, 0o755);
     }
-    for (at, name) in [(&above, "above"), (&parent, "parent")] {
+    for (at, name) in [(top, "/"), (&above, "above"), (&parent, "parent")] {
         // Nor may the daemon own it.
         for owner in [StdHost.account(), StdHost.account() + 1] {
             recorder.owned(name, owner);
             assert_refuses(&recorder, &state, at, |fault| matches!(fault, Fault::Owner));
         }
     }
+    // A missing child must not turn a refusal into a wait for the child.
+    chmod(&above, 0o775);
+    recorder.fail("entry parent", ErrorKind::NotFound);
+    assert_refuses(&recorder, &state, &above, access);
 }
 
 #[test]

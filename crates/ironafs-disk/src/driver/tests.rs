@@ -34,6 +34,9 @@ use std_host::{HeldDir, StdHost};
 /// The whole of a file: none of these tests writes a longer one.
 const WHOLE: ReadRange = ReadRange::Whole { max: 1 << 20 };
 
+/// A directory can inherit this bit without granting its group any rights.
+const SET_GROUP_ID: u32 = 0o2000;
+
 /// A state directory for one test, removed with everything in it.
 struct Scratch {
     base: PathBuf,
@@ -148,8 +151,12 @@ struct Script {
     link: BTreeSet<&'static str>,
     /// What the handle a call looks at is shown to be.
     shown: At<Kind>,
+    /// The permissions the next look at a handle reports.
+    mode: At<u32>,
     /// The size the next look at an open file reports.
     size: Option<u64>,
+    /// An extra file name for the next listing.
+    extra_name: Option<OsString>,
     /// The directory shown as belonging to this account.
     owner: Option<(&'static str, u32)>,
     /// Each open file's number, by its descriptor.
@@ -247,8 +254,16 @@ impl Recorder {
         self.script.lock().unwrap().shown.insert(call, kind);
     }
 
+    fn mode(&self, call: &'static str, mode: u32) {
+        self.script.lock().unwrap().mode.insert(call, mode);
+    }
+
     fn file_size(&self, size: u64) {
         self.script.lock().unwrap().size = Some(size);
+    }
+
+    fn list_also(&self, name: OsString) {
+        self.script.lock().unwrap().extra_name = Some(name);
     }
 
     /// Writes the call down, and fails it if that was asked.
@@ -282,6 +297,9 @@ impl Recorder {
         let mut script = self.script.lock().unwrap();
         if let Some(kind) = take_at(&mut script.shown, call, operands) {
             status.kind = kind;
+        }
+        if let Some(mode) = take_at(&mut script.mode, call, operands) {
+            status.mode = mode;
         }
         if let Some((_, owner)) = script.owner.filter(|(name, _)| *name == operands) {
             status.owner = owner;
@@ -445,7 +463,10 @@ impl Host for Recorder {
         dir: &Named,
     ) -> io::Result<impl Iterator<Item = io::Result<(OsString, Kind)>>> {
         self.note("entries", &dir.name)?;
-        StdHost.entries(&dir.dir)
+        let extra = self.script.lock().unwrap().extra_name.take();
+        Ok(StdHost
+            .entries(&dir.dir)?
+            .chain(extra.map(|name| Ok((name, Kind::File)))))
     }
 
     fn available(&self, dir: &Named) -> io::Result<u64> {

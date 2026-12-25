@@ -164,6 +164,13 @@ fn a_directory_on_another_volume_is_not_opened() {
     );
     let calls = recorder.take();
     assert_eq!(calls.last().unwrap(), "entry d mounted");
+    // Only the handle is on another volume, with the same inode number.
+    let opened = recorder.clone();
+    recorder.before("open-dir d", move || opened.elsewhere(&["d"]));
+    assert_eq!(
+        driver.create(&file("d", "a"), b"x"),
+        Err(io(DiskOp::Create))
+    );
 }
 
 #[test]

@@ -139,6 +139,7 @@ fn a_failed_or_short_read_leaves_nothing_of_the_file_in_memory() {
     assert_eq!(read(4), (Ok(()), *b"abcd\xEE\xEE"));
     let failed = (Err(io(DiskOp::Read)), [0; 6]);
     assert_eq!(read(6), failed);
+    assert_eq!(read(3), failed);
     recorder.fail("read", ErrorKind::Other);
     assert_eq!(read(4), failed);
 }
