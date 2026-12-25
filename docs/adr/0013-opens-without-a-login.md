@@ -7,10 +7,11 @@ Status: proposed (2026-12-24). Raised in issue #80, as question Q15 of the
 [namespace specification](../specs/namespace.md), which
 [ADR 0012](0012-authority-on-a-path-under-afs.md) left to an ADR of its
 own; until this one is accepted such an open is refused as `not supported`.
-Class S. Not accepted: four review rounds are recorded, and the second
-family's read is still owed (Review). If accepted it partly supersedes three firm
-points of [ADR 0004](0004-architecture.md), O23, C13, point 4 and C22, point
-7, and amends one working point, C20.
+Class S. Not accepted: five review rounds are recorded, and the fixes after
+the fifth are not yet verified (Review). If accepted it partly supersedes
+four firm points of [ADR 0004](0004-architecture.md), O23, C13, point 4,
+C16, point 3 and C22, point 7, and one of ADR 0012, decision 2, point 3, and
+amends one working point, C20.
 
 ## Context
 
@@ -41,10 +42,10 @@ Read from the project's own text (INSPECTED); nothing is measured.
 ## Decision
 
 **Scope.** These rules are for a front end that tells one open from
-another: the Linux layer and the SMB front end. Where a layer cannot (C13,
-point 3; L9), an open without a login stays refused until that layer has a
-decision of its own. They cover opens for reading and for attributes. A
-`create` without a login stays refused until writes are specified.
+another: the Linux layer, and the SMB front end once item H7 has settled its
+file identities. Until then, and where a layer cannot tell opens apart (C13,
+point 3; L9), an open without a login stays refused. The rules cover opens
+for reading and for attributes, not `create`, which stays refused.
 
 A **handle without a login** is a handle on an object in a cell, opened for
 a caller whose context there has no credential, where the cell's admission
@@ -75,36 +76,35 @@ Points 1 to 10 are **Firm**, as security invariants. Points 11 to 13 are
      binding ends.
 3. **The right is the server's, each time.** Except as point 8 says, an
    operation is allowed only if the open established its right and the
-   status record in the operation's own reply grants it. A right gained
-   since the open adds nothing. If that record denies the right or leaves it
-   undecided, the operation is refused and nothing of the reply is served.
-   No kept value ever stands for a right.
+   status record in the operation's own reply grants it. The open mode and
+   the rights at open are limits: a right gained since adds nothing. Where
+   the record denies the right or leaves it undecided, that operation is
+   refused and serves nothing; the handle and its other rights stay (C13,
+   point 2). No kept value stands for a right.
 4. **Kept values are compared.** For itself alone, until it is released or
-   revoked, the handle keeps its open mode, the rights its open
-   established, the object's key and kind, the object's data version as last
-   seen, and the evidence of the volume's incarnation that its own calls
-   observed, the serving site included. A reply that differs from them
-   revokes the handle before anything of it is served, with two exceptions:
-   - on a read/write volume a reply may show a data version other than the
-     last seen, if it is not lower than what was last seen when its call was
-     sent. A version higher than the last seen becomes the last seen. One
-     between the two, as when replies overtake each other, is served and
-     does not lower the last seen. One lower than was last seen when the
-     call was sent revokes. On a read-only or backup volume any other data
-     version revokes;
-   - on a read-only volume the serving site may change, under the conditions
-     of point 12 and never with another compared value or another data
-     version.
-5. **File data is never kept.** Every byte a read returns was fetched by
-   that read's own request, and the bytes of one reply are of one version.
+   revoked, the handle keeps point 3's limits and the values it compares: the
+   object's key, kind and last seen data version, and the evidence of the
+   volume's incarnation that its own calls observed, the serving site
+   included. A reply that differs from a compared value revokes
+   the handle before anything of it is served. An abort is no such reply: it
+   ends its operation and never revokes (ADR 0006, decision 1, point 5). On
+   a read-only or backup volume any other data version revokes. On a
+   read/write volume a reply may show another one, if it is not lower than
+   what was last seen when its call was sent. A higher one becomes the last
+   seen; a lower one, as when replies overtake each other, does not.
+5. **File data is never kept, and a read shows one version.** Every byte a
+   read returns was fetched by that read's own request, and all are of one
+   data version, across every fetch and contract call into which one read
+   request of the operating system is split. If the parts differ, the read
+   begins again, once; then it fails as `stale`. A program's read that its
+   kernel splits is several requests.
 6. **A listing is one snapshot, held by its handle.** It is fetched whole,
    from one version of the directory, by the handle's own request, and is
    held under the handle's context and generation, outside every cache.
    Every page needs points 2 and 4 and the handle's own fresh grant to list
    the directory. A listing begun again at the start takes a new snapshot
-   and ends the old one's cookies. C22, point 6 stands. Its point 7 stands
-   except where point 4 revokes the handle on a changed version: then the
-   listing ends.
+   and ends the old one's cookies. Where point 4 revokes the handle on a
+   changed version, the listing ends; else C22, points 6 and 7 stand.
 7. **Nothing crosses.** What a handle keeps is used only by operations on
    that handle. No lookup, other handle or other context finds it, and it
    never answers a request made under a credential. A descriptor that is
@@ -114,51 +114,51 @@ Points 1 to 10 are **Firm**, as security invariants. Points 11 to 13 are
    - `release` and `release_directory` always succeed, on a revoked handle
      too, and send no call.
    - On a live handle, `commit` with nothing to store and `unsubscribe` are
-     done locally: they check point 2's admission, which needs no call, send
-     no call, and do not fail because the cell is out. `unsubscribe` changes
-     nothing, for such a handle has no subscription (point 13). On a revoked
-     handle both fail, as every handle operation does (C13, point 2).
+     done locally, send no call, and do not fail because the cell is out.
+     They have no grant. At their start and at submission the live handle,
+     point 2's admission, the context and generation, the binding and the
+     node's state are checked.
    - `get_information` (`fstat`) and `seek` are answered from the
      operation's own fresh status reply, under points 2 and 4. They need no
-     right beyond the server's answering this caller.
+     right beyond the server's answering this caller. At submission that
+     reply, with its fence, stands where the grant would.
+   - A revocation before submission stops each of these answers (C16). On a
+     revoked handle all but the releases fail, as C13, point 2 has it.
 9. **Mappings get no promise of their own.** What is mapped or run follows
-   C15 and L4, behind their gate. When the handle is revoked, a login
-   included, the Linux layer asks the kernel to drop the file's pages (L4,
-   point 2). Pages already in a live mapping stay readable to it until it is
-   unmapped (C15, point 2; on SMB, C15, point 8): a program started without
-   a login goes on running on what it has mapped.
+   C15 and L4, behind their gate. When the handle is revoked, the Linux
+   layer asks the kernel to drop the file's pages (L4, point 2). Pages in a
+   live mapping stay readable until it is unmapped (C15, points 2 and 8): a
+   program started without a login goes on running on what it has mapped.
 10. **What this does not give.** The comparisons show a change that honest
     replies show. They authenticate nothing. A restore or a volume made anew
     can repeat every compared value. A completed release, or a backup volume
     replaced in place, that left the open object's data version alone is not
-    detected (volume-incarnation.md, Q1, Q2 and Q8). No IronAFS text claims
-    more.
+    detected (volume-incarnation.md, Q1, Q2 and Q8).
 11. **Working: the location is held for at most ten seconds.** A handle may
-    send its calls by the location reply it last compared, for no longer
-    than ten seconds and not past the first call that fails; then it asks
-    again and compares (point 4). A call that is tried again at the same
-    server (vl-fs-read.md, 5.9, R2, R4 and the rows marked "as R4"), or sent
-    there in its older form (R6, for F1), has not failed until that ends; the
-    ten seconds run on meanwhile. A routine refresh resolves the address of
-    the serving site only. Revisit if: the lab or M2a's measurements show
-    that a change of location is missed in a way that returns wrong data, or
-    that a shorter or longer time serves users better.
-12. **Working: another site of the same release may go on.** When its site
-    fails, a handle on a read-only volume, for a file or a directory, goes
-    on at another site that a fresh location reply names, if every compared
-    value but the serving site is the handle's, no site in that reply is
-    marked new release or old release, and the chosen site has no mark. A
-    site marked not released is never chosen (vl-fs-read.md, 5.4, point 11);
-    on another site that mark stops nothing. The first reply from the new
-    site must show the data version the handle last saw, or the handle is
-    revoked (point 4). The new site is then the handle's serving site.
-    Revisit if: the lab shows two unmarked sites that hold different releases
+    send its calls by the location reply it last compared for ten seconds on
+    the boot clock, counted from the sending of that location call, and not
+    past the first call that fails; then it asks again and compares (point
+    4). A call repeated at the same server, or in its older form
+    (vl-fs-read.md, 5.9), has not failed until that ends. The hold and its
+    resolved addresses end when the network or a discovery
+    generation they were obtained under changes, a lifetime they rest on
+    ends, or the clock is in doubt (C37, point 4). All this is checked
+    before every send, a repeated one too. Revisit if: measurements
+    show that a missed change of location returns wrong data, or that
+    another time serves users better.
+12. **Working: a handle stays at its site.** Its calls go only to the
+    serving site it was opened on. When that site fails, its operations fail;
+    the handle stays live, and works again when the site answers with the
+    same compared values. A new open may choose another site. A refusal, as
+    of a right or a missing object, is final for its operation. Revisit
+    if: a value is found that shows two sites to hold one release, also when
+    a release was completed between the two observations
     (volume-incarnation.md, Q6).
-13. **Working: `subscribe` is refused** as `not supported`. No callback
-    promise is tracked for such a handle (C20), so a change made elsewhere
-    could not be reported reliably. Revisit if: the SMB captures (L19, point
-    11) show that a target client needs change notification on a share read
-    without a login, and a design is shown that keeps C19 and C20.
+13. **Working: `subscribe` is refused** as `not supported`, after the checks
+    that every handle operation gets. No callback promise is tracked for
+    such a handle (C20), so a change made elsewhere could be missed. Revisit
+    if: the SMB captures (L19, point 11) show that a target client needs it
+    on a share read without a login, and a design keeps C19 and C20.
 
 ### What changes in other decisions
 
@@ -174,20 +174,26 @@ Points 1 to 10 are **Firm**, as security invariants. Points 11 to 13 are
 - The residuals, open to a network attacker on unauthenticated traffic, to
   a false DNS answer or cell configuration, and to a hostile fileserver of
   such a cell:
-  1. a forged directory stays the listing of the handle that fetched it
+  1. a reply forged during the open can choose another object or volume, or
+     the values the handle compares. The handle then serves that object
+     until it is released, with no further forgery: its path is not proven
+     again, and an honest location reply can confirm the wrong volume;
+  2. a forged directory stays the listing of the handle that fetched it
      until that handle is released or its listing begun again;
-  2. one forged location reply chooses the server of one handle's calls for
-     up to ten seconds, also after the forger has left the path;
-  3. a caller with a login who is passed such a descriptor reads
+  3. one forged location reply can choose the server of one handle's calls
+     for up to ten seconds, also after the forger has left the path;
+  4. a caller with a login who is passed such a descriptor reads
      unauthenticated data through it, and is not told.
-- Reason: no anonymous read is possible without the third; the first two
-  buy a usable listing and one call for each read in place of two.
+- Reason: no anonymous open is possible without the first and the fourth;
+  the second buys a usable listing, the third one call for each read in
+  place of two.
 - What an attacker gains: time. A forged reply already decides what its own
   request returns. Now it can outlast that request, inside one handle of
-  one user, bounded by the handle's life (1) or ten seconds (2).
+  one user, for the handle's life (1 and 2) or ten seconds (3).
 - The strongest case against: C20's merit was that a forgery died with its
-  request, and a rule that simple cannot be got wrong. The first two add
-  state that a later change could let leak, and (2) is a saving, not a need.
+  request, and a rule that simple cannot be got wrong. The kept values,
+  listing and location are state that a later change could let leak, and the
+  location is a saving, not a need.
 
 **C13, point 4 (Firm), partly superseded,** for a handle opened without a
 login only.
@@ -203,6 +209,21 @@ login only.
 - Reason: a grant kept between operations would be a right taken from an
   earlier unauthenticated reply (point 3). The new words give less, never
   more.
+
+**C16, point 3 (Firm), partly superseded,** and with it **ADR 0012, decision
+2, point 3 (Firm)**, for a handle opened without a login only.
+
+- Old words: "the binding checks the reply's context, generation, grant and
+  node state in the same step that writes it", and in ADR 0012: "A reply
+  that used anything of a cell has no exception."
+- New words: both points stay. The note under C16's heading gains, before
+  its bracket closes: "Partly superseded by ADR 0013, for a handle opened
+  without a login only: at point 3's last check a `commit` with nothing to
+  store and an `unsubscribe` have no grant to compare, and for attributes
+  and `seek` the operation's own status reply stands in its place (ADR 0013,
+  point 8)." ADR 0012 gets a note that says the same of its sentence.
+- Reason: these answers rest on no right, so no grant for them exists. Every
+  other part of the check stays, and a read or a listing has no exception.
 
 **C22, point 7 (Firm), partly superseded,** for a handle opened without a
 login only.
@@ -228,9 +249,9 @@ reuse. 2. Anonymous reads therefore fetch every time." New words:
 
 > 1. Data from an unauthenticated call lives only in that request's buffers:
 >    no cache entry, no shared fetch, no reuse. The one exception is what
->    ADR 0013 lets a handle opened without a login hold for itself: the
->    values it compares, the location it was last sent by, and a directory
->    handle's own snapshot of its listing.
+>    ADR 0013 lets a handle opened without a login hold for itself: its
+>    limits, the values it compares, the location it was last sent by, and a
+>    directory handle's own snapshot of its listing.
 > 2. Anonymous reads therefore fetch every time.
 >
 > Revisit if: measurements of anonymous reads of public cells show the
@@ -249,12 +270,13 @@ until a page has its item its refusal stays.
 
 | Item | Page | What it must say and test |
 |---|---|---|
-| H1, the evidence | volume-incarnation.md, 5.4 and 5.6, point 1 | which values the handle keeps and what counts as a difference, the data version included (C25, point 4); the hold of point 11; the sites of point 12. Cases, between two reads and between two pages: a move; a new id; a release seen in progress; a completed release that changed the object, and one that did not (not detected, stated); a backup volume replaced in place, with the object's data version changed (revoked) and equal (not detected, stated); a lower data version; another kind. Two calls on a read/write volume whose replies arrive in the other order, the older version last: it is served, the last seen stays, and a later call whose reply is below it revokes. The ten seconds pass; a call fails; a retried abort. A site fails and an unmarked one goes on; any site marked new release or old release (revoked); another site marked not released (goes on, never at that site); the new site has another data version. A revoked handle stays revoked |
-| H2, the calls | vl-fs-read.md, 5.4, 5.6, 5.7 and 5.9 | that a fetch is sent without a status call before it and its own status record decides; what each operation sends; that a held location reply never enters the location cache (5.6, point 3); that a routine refresh resolves the serving site only (5.4, point 11). Cases: a right taken away, left undecided, gained; replies of two versions in one read; another request finds no held location |
+| H1, the evidence | volume-incarnation.md, 5.4 and 5.6, point 1 | which values are compared and what counts as a difference, the data version included (C25, point 4); the hold of point 11; the one site of point 12. Cases, between two reads and between two pages: a move; a new id; a release seen in progress; a completed release that changed the object, and one that did not (not detected, stated); a backup volume replaced in place, with the object's data version changed (revoked) and equal (not detected, stated); a lower data version; another kind. Two calls on a read/write volume whose replies arrive in the other order, the older version last: it is served, the last seen stays, and a later call whose reply is below it revokes. The ten seconds pass, also between a call and its repetition; a call fails; the network, the resolver's view or the clock changes within the hold (nothing more is sent by it). The site fails while another would answer: the other is never asked, the handle works when its site is back, and is revoked if the site came back with another value. A revoked handle stays revoked |
+| H2, the calls | vl-fs-read.md, 5.1.4, point 6, 5.4, 5.6, 5.7 and 5.9 | that a fetch is sent without a status call or a grant before it, and its own status record decides; that with no planning record the asked range is sent, the kind comes from the handle, and the length and size rules of 5.4, point 9 use the reply's record alone; point 5's rule across fetches and contract calls; what each operation sends; which rows of 5.9 repeat a call at the same site, and that none tries another; that a held location never enters the location cache (5.6, point 3); that a routine refresh resolves the serving site only (5.4, point 11). Cases: a right taken away, left undecided, gained, each followed by an operation that still succeeds on the same handle; a read over the contract's cap whose two parts show two versions; R8, R21 and R22 while a second site would succeed (refused, the handle live); another request finds no held location |
 | H3, the listing | vfs-contract.md, 5.5 and 5.9; namespace.md, 5.6.2, point 6 and row V8 | when the snapshot is fetched, the bound on its decoded size and the account it is charged to (C27, point 4), the rewind, what a page's submission compares. Cases: one page; a second request while a read/write directory changes (goes on), and while one on a read-only or backup volume does (revoked); a page with the grant gone; a rewind to cookie 0, then an old cookie; a listing over the budget (busy); another handle's cookie; a lookup answered from a snapshot (planted) |
-| H4, the open and the end | namespace.md, 5.6.2 and 5.6.4, Q15; vfs-contract.md, 5.5, for `subscribe` | the open's order, the revocations of point 2, the operations of point 8. Cases: each refusal of admission before the open, and each revocation of point 2 after it; a login in the middle of a read; an open for attributes, then a read; `fstat` and `seek`; `commit`, `unsubscribe` and release while the cell is out, and on a revoked handle; `commit` and `unsubscribe` with the marker store or the cell's record unreadable (they fail); `create` and `subscribe` refused; a passed file and a passed directory |
-| H5, the fence | callbacks.md, 5.6 | the fence of replies that are never cached, and of the snapshot. Cases: a break of the object, and a suspend, while its reply is in flight (not served); a change of the local volume epoch alone (served); a break after the snapshot is held (the listing goes on, under a fresh grant) |
+| H4, the open and the end | namespace.md, 5.6.2, 5.6.4, section 8 and Q15; vfs-contract.md, 5.5, 5.9 and 5.12, point 6 | the open's order, the revocations of point 2, the operations of point 8 and their check at submission; residual 1 in the threat table, which now limits a forged choice to one request. Cases: each refusal of admission before the open, and each revocation of point 2 after it; a login in the middle of a read, and between the start and the submission of a `commit`, an `unsubscribe`, an `fstat` and a `seek` (none is answered as a success); an open for attributes, then a read; `commit`, `unsubscribe` and release while the cell is out; `commit` and `unsubscribe` with the marker store or the cell's record unreadable (they fail); on a revoked handle, `subscribe` and `unsubscribe` fail by the ordinary checks and release succeeds, which corrects the namespace case that has `unsubscribe` complete after a reload; `create`, and `subscribe` on a live handle, refused; a passed file and a passed directory |
+| H5, the fence | callbacks.md, 5.4, point 6 and 5.6 | the fence of replies that are never cached, and of the snapshot. That a break which names any file of a volume known to be read-only or backup raises that volume's break counter for a call of such a handle in flight, whether or not a promise is tracked. Cases: a break of the object, a break of another file of the same read-only volume, and a suspend, each while the reply is in flight (not served); a change of the local volume epoch alone (served); a break after the snapshot is held (the listing goes on, under a fresh grant) |
 | H6, the pages | the Linux layer's specification | the drop of pages at revocation (point 9), with its case |
+| H7, the gate for SMB | volume-incarnation.md, 5.6, point 3; the SMB front end's specification | the open question: how the evidence that one handle keeps for itself relates to the context's local volume epoch, which is part of the file identity that SMB shows (N38, point 8). Two anchors of one live object must show one identity, and an observed change must not leave an old identity on a new object, while point 7 holds. Cases: one file opened through two anchors in one context; two handles, one of which sees a move |
 
 ## Consequences
 
@@ -265,8 +287,8 @@ until a page has its item its refusal stays.
   That change lands first; then this ADR; then the items.
 - **Cost.** After the open, a read is one fetch. A location call comes at
   most every ten seconds, also during a long listing, with one address call
-  where the serving site is named by identity; only the open and a change of
-  site may resolve up to eight. A listing is one fetch of the directory (two
+  where the serving site is named by identity; only the open may resolve up
+  to eight. A listing is one fetch of the directory (two
   if it is over 1 MiB), and one status call for each later page, the empty
   last one included. A sequential read of 1 GiB in requests of 128 KiB, the
   size assumed while the Linux layer asks for no larger ones (fuse-codec.md,
@@ -282,15 +304,18 @@ until a page has its item its refusal stays.
   volume replaced in place, that left the object alone goes unnoticed (point
   10). A handle with a login compares only when its context fetches a new
   location entry.
-- **SMB change notification** is refused, so a program there has to list
-  again to see a change.
+- **A server that fails.** A program that reads from a replicated volume
+  gets errors until that server is back, though another could serve it, and
+  has to open the file again to use the other.
+- **SMB** waits for H7. Change notification there is refused after it too,
+  so a program has to list again to see a change.
 - **Memory.** An open directory holds its decoded listing, of a directory
   of up to 2 MiB, charged to its opener. Over the budget the listing is
   refused as busy.
-- **Residuals:** the administrator's guide states the three under O23 above
+- **Residuals:** the administrator's guide states the four under O23 above
   and the limit of point 10, which holds with a login too (O23, rule 3).
-- At acceptance the notes of O23, C13 and C22 and the text of C20 are
-  changed, and ADR 0012 gets a note.
+- At acceptance the notes of O23, C13, C16 and C22 and the text of C20 are
+  changed, and ADR 0012 gets its notes.
 
 ## Alternatives considered
 
@@ -315,8 +340,11 @@ until a page has its item its refusal stays.
   reply would then steer a handle for as long as it is open.
 - **A status call before each fetch.** The right is decided by the same
   record in either reply, so it only spares bytes that would be refused.
-- **Stay at the site of the open.** A long read of a replicated volume would
-  fail when one server does, which replication exists to prevent.
+- **Go on at another site when one fails.** It keeps a long read of a
+  replicated volume alive. But no known value shows that two sites hold one
+  release, so equal values and an equal data version could join the bytes of
+  two releases in one file; and replies of the old site would need an order
+  against those of the new one.
 - **Keep a file's bytes in its handle.** A cache under another name.
 
 ## Review
@@ -326,19 +354,22 @@ until a page has its item its refusal stays.
 the design decision...". So the author chooses a design, a seat of
 another family attacks it, and the controller settles it from both. Until
 then the status is proposed. Authors: `claude-code:claude-mythos-5-2` of the
-first two texts, `claude-code:claude-opus-5-6` of fix rounds 2 and 3.
+first two texts, `claude-code:claude-opus-5-6` of the later fixes.
 
 **The first draft,** `b8c8d09a`: files compared at every operation with
 three calls for each read, a kept listing, no firm point named as changed.
 
-Every seat was `gemini:gemini-4-neon-high`, effort high, Antigravity CLI.
-Counts are blockers, majors and minors.
+Rounds 1 to 4 were `gemini:gemini-4-neon-high`, effort high, Antigravity
+CLI; round 5 was `codex:gpt-6.3-astra`, effort xhigh, Codex CLI. Counts are
+blockers, majors and minors.
 
 | Round | Revision | Verdict |
 |---|---|---|
 | 1 | `b8c8d09a` | FAIL 3/7/2 |
 | 2, fix round 1 | `f9ab306c` | FAIL 3/4/1, "stand with named changes" |
 | 3, fix round 2 | `71392d77` | FAIL 1/4/3, "accept with named changes" |
+| 4, fix round 3 | `a0aa06e4` | PASS 0/0/2, "accept" |
+| 5 | `f6e34a3a` | FAIL 2/10/3, "accept with named changes" |
 
 **Round 1.** Ten findings were confirmed and fixed: O23 named as changed,
 admission at every operation (point 2), no promise for mapped files (point
@@ -346,36 +377,55 @@ admission at every operation (point 2), no promise for mapped files (point
 cost (points 3 and 11), the summary, the scope, wording and length. Two were
 partly refuted. Citations: the error name and the case cited exist in the
 change that follows ADR 0012, not in this branch's base, so the text cites
-the base and states the order of landing. Side effects: a variant memo is
-never shared with another context (vl-fs-read.md, 5.6, point 2), and the AFS
-identity is part of a context's key (C40, point 3), so it does not follow a
-caller into a login.
+the base and states the order of landing. Side effects: the variant memo was
+judged safe because no other context shares it, which round 5 corrected; the
+AFS identity is part of a context's key (C40, point 3), so it does not
+follow a caller into a login.
 
 **Round 2.** All eight findings were confirmed; seven came from fix round 1.
 The answers: a completed release is not promised to be seen, and the data
 version is kept and compared (points 4 and 10); the serving site may change
-(points 4 and 12); C13, point 2 is kept whole, and point 4 is named; C20's
-trigger; three more revocations (point 2); opens for attributes, and
-`subscribe`; costs and cases; wording.
+(points 4 and 12, undone after round 5); C13, point 2 is kept whole, and
+point 4 is named; C20's trigger; three more revocations (point 2); opens for
+attributes, and `subscribe`; costs and cases; wording.
 
 **Round 3.** All eight findings were confirmed at their sources, and the
 controller settled the choices. The answers of fix round 3: C22, point 7 is
 named as partly superseded (blocker); replies that overtake each other (point
-4); "not released" on another site does not stop a failover (point 12);
+4); "not released" on another site does not stop a failover (point 12,
+undone after round 5);
 `commit` and `unsubscribe` check admission (point 8); `subscribe` is a
 numbered working point with its right reason (point 13); the limits for a
 backup volume (Context, points 4 and 10, H1); citations (points 2 and 11,
 "Cost"); and repetitions cut, the summary among them.
-**Round 4.** The same seat, `gemini-4-neon-high` in a new conversation, at
-`a0aa06e4`: PASS 0/0/2, "accept". All eight findings are fixed, and no
-unnamed firm point changes. One minor was a word in H1, "a later call whose
-reply" in place of "a later reply", now corrected; the other was about the
-note to the owner. MISSING: one read by a second family that wrote neither
-this text nor the decisions it changes, on the strongest row.
+
+**Round 4.** Both minors were wording, one in H1 and one in the note to the
+owner; fixed.
+
+**Round 5.** The first read by a second family. All 15 findings were checked
+at the lines they cite and confirmed; their origin is the design, unless
+named. The fixes are **not yet verified**.
+
+| Finding | Answer |
+|---|---|
+| B1, blocker: rights compared for equality, against C13, point 2 | fixed: they are limits (points 3 and 4, H2) |
+| B2, blocker: no submission evidence for local and status-only operations | fixed: point 8, H4; C16, point 3 and ADR 0012, decision 2, point 3 named as partly superseded |
+| M1, M2, M4, majors: two releases in one file after a failover; a release in progress missed; a late reply of the old site | removed with the failover itself (point 12); what would reopen it is stated there |
+| M3, major: a failed operation taken for a failed site | fixed: points 4 and 12, H2 |
+| M5, major: a break that names another file of a read-only volume is missed | H5, a specification item |
+| M6, major: the file identity over SMB | a gate with its open question (Scope, H7) |
+| M7, major: one version for each part, not for the read | fixed: point 5, H2 |
+| M8, major: the hold outlives its network | fixed: point 11, H1 |
+| M9, major: a forged choice at the open lasts | fixed: residual 1 under O23, H4 |
+| M10, major, inherited: the variant memo outlives its connection, against N19 | fixed in vl-fs-read.md, 5.6, point 2, and its case C2 |
+| m1, minor: the order of `subscribe`'s refusal | fixed: point 13, H4 |
+| m2, minor: H2 omits the send rule | fixed: H2 |
+| m3, minor: the note to the owner says too much | the note is rewritten |
 
 **The sweep** is run when the status changes, and listed here: `docs/` for
-C20, O23, C13, point 4, C22, point 7, Q15, "not supported" beside an open,
-"until the ADR on such opens", "live version", volume-incarnation.md 5.4 and
-callbacks.md 5.6, with every file that states an old rule read in full.
+C20, O23, C13, point 4, C16, point 3, C22, point 7, Q15, "not supported"
+beside an open, "until the ADR on such opens", "live version",
+volume-incarnation.md 5.4 and callbacks.md 5.6, with every file that states
+an old rule read in full.
 The search made with fix round 3 found the old rules only in the points above
 and in the pages that the items name. Those stand as they are until then.
