@@ -39,16 +39,21 @@ impl HeldDir {
         Ok(dir)
     }
 
-    /// The path of `name` in this directory. Once another directory, or
-    /// none, is at the path this one was opened by, nothing is found in it,
-    /// as in a removed directory through its handle.
-    fn at(&self, name: &str) -> io::Result<PathBuf> {
+    /// The path of this directory. Once another directory, or none, is at
+    /// the path this one was opened by, nothing is found in it, as in a
+    /// removed directory through its handle.
+    fn live_path(&self) -> io::Result<&Path> {
         let identity = |metadata: fs::Metadata| Status::from(metadata).identity;
         let there = identity(fs::symlink_metadata(&self.path)?);
         if there != identity(self.file.metadata()?) {
             return Err(io::ErrorKind::NotFound.into());
         }
-        Ok(self.path.join(name))
+        Ok(&self.path)
+    }
+
+    /// The path of `name` in this directory, while it is [live](Self::live_path).
+    fn at(&self, name: &str) -> io::Result<PathBuf> {
+        Ok(self.live_path()?.join(name))
     }
 }
 
@@ -198,7 +203,7 @@ impl Host for StdHost {
     ) -> io::Result<impl Iterator<Item = io::Result<(OsString, Kind)>>> {
         // The standard library leaves out the two that a system lists.
         let own = [".", ".."].map(|name| Ok((name.into(), Kind::Dir)));
-        let entries = fs::read_dir(&dir.path)?;
+        let entries = fs::read_dir(dir.live_path()?)?;
         Ok(own.into_iter().chain(entries.map(|entry| {
             let entry = entry?;
             Ok((entry.file_name(), entry.file_type()?.into()))

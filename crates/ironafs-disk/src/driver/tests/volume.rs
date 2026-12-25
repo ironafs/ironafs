@@ -11,7 +11,7 @@ use std::path::Path;
 use ironafs_cache::{Disk, DiskError, DiskOp, ReadRange, RootWriter};
 
 use super::root::{A, TEMP, replace, temp};
-use super::{Scratch, StdHost, dir, file, put};
+use super::{Scratch, StdHost, dir, file, put, with_dir};
 use crate::driver::Driver;
 
 /// The path of an empty volume of one mebibyte, for one test at a time, that
@@ -30,8 +30,7 @@ fn on_the_volume() -> Scratch {
 #[ignore = "needs an empty volume of one mebibyte at IRONAFS_DISK_TEST_VOLUME: run on a configured machine"]
 fn a_full_volume_is_no_space_and_leaves_a_prefix() {
     let scratch = on_the_volume();
-    let driver = scratch.driver();
-    driver.create_dir(&dir("d")).unwrap();
+    let driver = with_dir(&scratch);
     put(&driver, &file("d", "kept"), b"kept");
     let bytes = vec![7_u8; TOO_MANY];
     assert_eq!(

@@ -237,11 +237,7 @@ fn a_failed_step_ends_the_removal_with_its_own_error() {
 fn a_record_exchanged_for_a_directory_before_its_open_is_refused_as_one() {
     let root = Root::new();
     fs::write(&root.record, b"x").unwrap();
-    let at = root.record.clone();
-    root.recorder.before("open-file", move || {
-        fs::remove_file(&at).unwrap();
-        fs::create_dir(&at).unwrap();
-    });
+    exchange(&root.recorder, "open-file", &root.record);
     assert_eq!(root.read(WHOLE), Err(DiskError::IsDir));
 }
 

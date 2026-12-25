@@ -395,7 +395,7 @@ fn open_error_messages_are_lowercase_without_a_trailing_period() {
         OpenError::Missing(PathBuf::from("/a"), Cause::Exchanged),
     ] {
         let message = error.to_string();
-        assert!(message.starts_with(char::is_lowercase), "{message}");
+        assert_eq!(message, message.to_lowercase());
         assert!(!message.ends_with('.'), "{message}");
     }
 }

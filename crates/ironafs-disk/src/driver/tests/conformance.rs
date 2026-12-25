@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use ironafs_cache::{Disk, DiskError, DiskOp, EntryKind, ReadRange, RootWriter};
 
+use super::failures::io;
 use super::root::{A, replace};
 use super::{Scratch, StdHost, WHOLE, dir, file, make_pipe, name, put, with_dir};
 use crate::driver::Driver;
@@ -234,18 +235,17 @@ fn a_pipe_is_never_opened_and_lists_as_other() {
     let driver = with_dir(&scratch);
     make_pipe(&scratch.at("d/p"));
     put(&driver, &file("d", "a"), b"x");
-    let io = |op| Err(DiskError::Io { op });
     let path = file("d", "p");
-    assert_eq!(driver.read(&path, WHOLE).map(|_| ()), io(DiskOp::Read));
+    assert_eq!(driver.read(&path, WHOLE).map(|_| ()), Err(io(DiskOp::Read)));
     // As a directory of the path.
     let below = driver.read(&file("d/p", "b"), WHOLE).map(|_| ());
-    assert_eq!(below, io(DiskOp::Read));
+    assert_eq!(below, Err(io(DiskOp::Read)));
     assert_eq!(driver.create(&path, b""), Err(DiskError::Exists));
-    assert_eq!(driver.remove(&path), io(DiskOp::Remove));
-    assert_eq!(driver.remove_dir(&dir("d/p")), io(DiskOp::RemoveDir));
+    assert_eq!(driver.remove(&path), Err(io(DiskOp::Remove)));
+    assert_eq!(driver.remove_dir(&dir("d/p")), Err(io(DiskOp::RemoveDir)));
     for (from, to) in [("p", "a"), ("a", "p")] {
         let renamed = driver.rename(&dir("d"), &name(from), &name(to));
-        assert_eq!(renamed, io(DiskOp::Rename));
+        assert_eq!(renamed, Err(io(DiskOp::Rename)));
     }
     let listed = driver.list(Some(&dir("d")), Some(&name("a")), 9);
     assert_eq!(listed, Ok(vec![(name("p"), EntryKind::Other)]));

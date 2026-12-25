@@ -12,6 +12,7 @@ use std::os::unix::fs::symlink;
 
 use ironafs_cache::{Disk, DiskError, DiskOp, EntryKind};
 
+use super::failures::io;
 use super::{Scratch, WHOLE, dir, file, name, put, with_dir};
 
 /// Renames in the directory `d`.
@@ -232,32 +233,34 @@ fn an_entry_on_another_volume_is_refused_by_every_call() {
     put(&driver, &file("d", "a"), b"x");
     put(&driver, &file("d", "b"), b"x");
     recorder.elsewhere(&["mounted"]);
-    let io = |op| Err(DiskError::Io { op });
     let (inside, below) = (file("d/mounted", "a"), dir("d/mounted/e"));
     let mounted = dir("d/mounted");
-    assert_eq!(driver.read(&inside, WHOLE).map(|_| ()), io(DiskOp::Read));
+    assert_eq!(
+        driver.read(&inside, WHOLE).map(|_| ()),
+        Err(io(DiskOp::Read))
+    );
     let create = driver.create(&inside, b"x");
-    assert_eq!(create, io(DiskOp::Create));
-    assert_eq!(driver.create_dir(&below), io(DiskOp::CreateDir));
+    assert_eq!(create, Err(io(DiskOp::Create)));
+    assert_eq!(driver.create_dir(&below), Err(io(DiskOp::CreateDir)));
     assert_eq!(
         driver.rename(&mounted, &name("a"), &name("b")),
-        io(DiskOp::Rename)
+        Err(io(DiskOp::Rename))
     );
-    assert_eq!(driver.remove(&inside), io(DiskOp::Remove));
-    assert_eq!(driver.remove_dir(&below), io(DiskOp::RemoveDir));
+    assert_eq!(driver.remove(&inside), Err(io(DiskOp::Remove)));
+    assert_eq!(driver.remove_dir(&below), Err(io(DiskOp::RemoveDir)));
     assert_eq!(
         driver.list(Some(&mounted), None, 9).map(|_| ()),
-        io(DiskOp::List)
+        Err(io(DiskOp::List))
     );
     // The volume's own top directory.
-    assert_eq!(driver.remove_dir(&mounted), io(DiskOp::RemoveDir));
+    assert_eq!(driver.remove_dir(&mounted), Err(io(DiskOp::RemoveDir)));
     assert!(scratch.at("d/mounted").is_dir());
     // A single file mounted over one.
     recorder.elsewhere(&["a"]);
     let path = file("d", "a");
-    assert_eq!(driver.read(&path, WHOLE).map(|_| ()), io(DiskOp::Read));
-    assert_eq!(driver.remove(&path), io(DiskOp::Remove));
-    assert_eq!(rename(&driver, "a", "b"), io(DiskOp::Rename));
-    assert_eq!(rename(&driver, "b", "a"), io(DiskOp::Rename));
+    assert_eq!(driver.read(&path, WHOLE).map(|_| ()), Err(io(DiskOp::Read)));
+    assert_eq!(driver.remove(&path), Err(io(DiskOp::Remove)));
+    assert_eq!(rename(&driver, "a", "b"), Err(io(DiskOp::Rename)));
+    assert_eq!(rename(&driver, "b", "a"), Err(io(DiskOp::Rename)));
     assert!(scratch.at("d/a").is_file());
 }
