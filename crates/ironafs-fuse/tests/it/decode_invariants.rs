@@ -4,8 +4,10 @@
 //! Per-input invariants for the FUSE codec tests and fuzz target
 //! (fuse-codec.md 10.4).
 
+use ironafs_fuse::Errno;
+use ironafs_fuse::errno::for_read_only_mount;
 use ironafs_fuse::init::InitConfig;
-use ironafs_fuse::request::{DecodeError, Header, Request};
+use ironafs_fuse::request::{DecodeError, Header, Read, Request};
 use ironafs_fuse::session::Session;
 
 /// The size of the input header (fuse-codec.md 5.1, point 2).
@@ -16,14 +18,14 @@ const INPUT_CAP: usize = 4096;
 type Decoded<'a> = Result<(Header, Request<'a>), DecodeError>;
 
 /// Decodes inputs within the harness budget twice in each phase, checks
-/// that the outcomes agree, and checks any accepted LOOKUP name against
-/// the wire bytes. Returns the phase outcomes for stable replay, or `None`
+/// that the outcomes agree, and checks what was accepted against the wire
+/// bytes ([`assert_wire_values`]). Returns the phase outcomes for stable replay, or `None`
 /// for an input over the budget.
 ///
 /// # Panics
 ///
 /// Panics if the fixture cannot negotiate, the outcomes differ within a
-/// phase, or a decoded name differs from the wire bytes.
+/// phase, or a decoded value differs from the wire bytes.
 #[track_caller]
 pub(super) fn check_input(input: &[u8]) -> Option<(Decoded<'_>, Decoded<'_>)> {
     if input.len() > INPUT_CAP {
@@ -39,10 +41,8 @@ pub(super) fn check_input(input: &[u8]) -> Option<(Decoded<'_>, Decoded<'_>)> {
     assert_same_decode(&before, &Session::new().decode(input));
     let after = decode_negotiated();
     assert_same_decode(&after, &decode_negotiated());
-    for outcome in [&before, &after] {
-        if let Ok((_, Request::Lookup { name, .. })) = outcome {
-            assert_lookup_name(input, name.as_bytes());
-        }
+    for (_, request) in [&before, &after].into_iter().flatten() {
+        assert_wire_values(input, request);
     }
     Some((before, after))
 }
@@ -166,13 +166,72 @@ fn assert_same_decode_rejects_different_forget_nlookup() {
     );
 }
 
+/// Checks an accepted LOOKUP, READDIR or request that is not decoded
+/// against the wire bytes (fuse-codec.md 10.2).
+///
+/// # Panics
+///
+/// Panics if a value differs from the wire bytes, or if a request that is
+/// not decoded is answered with another error than `EROFS` or
+/// `EOPNOTSUPP`.
+#[track_caller]
+pub(super) fn assert_wire_values(input: &[u8], request: &Request<'_>) {
+    match request {
+        Request::Lookup { name, .. } => assert_lookup_name(input, name.as_bytes()),
+        Request::Readdir { read, .. } => assert_readdir(input, read),
+        Request::NotDecoded { opcode, .. } => {
+            assert_eq!(wire_u32(input, 4), Some(*opcode as u32));
+            let errno = for_read_only_mount(*opcode);
+            assert!(
+                matches!(errno, Errno::EROFS | Errno::EOPNOTSUPP),
+                "{opcode:?} is answered {errno:?}"
+            );
+        }
+        _ => {}
+    }
+}
+
+/// Checks a decoded READDIR against its 40-byte body (fuse-codec.md 5.1,
+/// point 4) and its size cap (5.2).
+///
+/// # Panics
+///
+/// Panics if a field differs from the wire bytes or the size is over the
+/// cap.
+#[track_caller]
+fn assert_readdir(input: &[u8], read: &Read) {
+    assert_eq!(input.len(), HEADER_SIZE + 40);
+    assert_eq!(wire_u64(input, 40), Some(read.fh));
+    assert_eq!(wire_u64(input, 48), Some(read.offset));
+    assert_eq!(wire_u32(input, 56), Some(read.size));
+    assert!(read.size <= 1_048_576, "{} bytes", read.size);
+    // `read_flags` holds at most bit 1, which says `lock_owner` is set.
+    let read_flags = wire_u32(input, 60);
+    assert!(matches!(read_flags, Some(0 | 2)), "{read_flags:?}");
+    let lock_owner = wire_u64(input, 64).filter(|_| read_flags == Some(2));
+    assert_eq!(read.lock_owner, lock_owner);
+    assert_eq!(wire_u32(input, 72), Some(read.flags));
+}
+
+/// The little-endian u32 at `offset`, if the input holds it.
+fn wire_u32(input: &[u8], offset: usize) -> Option<u32> {
+    let bytes = input.get(offset..)?.first_chunk()?;
+    Some(u32::from_le_bytes(*bytes))
+}
+
+/// The little-endian u64 at `offset`, if the input holds it.
+fn wire_u64(input: &[u8], offset: usize) -> Option<u64> {
+    let bytes = input.get(offset..)?.first_chunk()?;
+    Some(u64::from_le_bytes(*bytes))
+}
+
 /// Checks that the decoded LOOKUP name is the wire body before its NUL.
 ///
 /// # Panics
 ///
 /// Panics if the input has no terminating NUL or the name bytes differ.
 #[track_caller]
-pub(super) fn assert_lookup_name(input: &[u8], name: &[u8]) {
+fn assert_lookup_name(input: &[u8], name: &[u8]) {
     let wire_name = input
         .get(HEADER_SIZE..)
         .and_then(|body| body.strip_suffix(&[0]));

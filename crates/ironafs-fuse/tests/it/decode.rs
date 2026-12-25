@@ -9,7 +9,7 @@ use ironafs_fuse::request::{DecodeError, Header, Request};
 use ironafs_fuse::session::Session;
 use ironafs_test_support::{Property, Source};
 
-use super::decode_invariants::{assert_lookup_name, settle};
+use super::decode_invariants::{assert_wire_values, settle};
 
 #[test]
 fn decode_never_panics_on_any_bytes() {
@@ -37,9 +37,33 @@ struct Framed {
     minor: u32,
 }
 
+/// A READDIR body (fuse-codec.md 5.1, point 4) around the size cap, with
+/// known or unknown `read_flags`.
+fn readdir_body(source: &mut Source) -> Vec<u8> {
+    let size = if source.bool() {
+        u32::try_from(source.u64_in(0..=1_048_576)).unwrap()
+    } else {
+        u32::try_from(source.u64_in(1_048_575..=1_048_578)).unwrap()
+    };
+    let read_flags: u32 = *source.pick(&[0, 2, 1]);
+    [
+        &source.u64().to_le_bytes()[..], // fh
+        &source.u64().to_le_bytes(),     // offset
+        &size.to_le_bytes(),
+        &read_flags.to_le_bytes(),
+        &source.u64().to_le_bytes(), // lock_owner
+        &source.u32().to_le_bytes(), // flags
+        &source.u32().to_le_bytes(), // padding
+    ]
+    .concat()
+}
+
 impl Framed {
     fn generate(source: &mut Source) -> Self {
-        let opcode = if source.bool() {
+        let readdir = source.weighted(&[3, 1]) == 1;
+        let opcode = if readdir {
+            28
+        } else if source.bool() {
             u32::try_from(source.u64_in(0..=60)).unwrap()
         } else {
             source.u32()
@@ -54,7 +78,11 @@ impl Framed {
                 pid: source.u32(),
             },
             extlen: if source.bool() { 0 } else { source.u16() },
-            body: source.bytes(0..=300),
+            body: if readdir {
+                readdir_body(source)
+            } else {
+                source.bytes(0..=300)
+            },
             minor: u32::try_from(source.u64_in(0..=46)).unwrap(),
         }
     }
@@ -77,26 +105,60 @@ impl Framed {
     }
 }
 
+impl Framed {
+    /// Decodes the framed bytes in a session at its minor.
+    fn decode<'a>(&self, bytes: &'a [u8]) -> Result<(Header, Request<'a>), DecodeError> {
+        let mut session = Session::new();
+        if self.minor >= 23 {
+            settle(&mut session, self.minor);
+        }
+        session.decode(bytes)
+    }
+
+    /// Marks which of the cases the property is about this one is.
+    fn mark(self, source: &mut Source) -> Self {
+        let bytes = self.bytes();
+        match self.decode(&bytes) {
+            Ok((_, Request::Readdir { .. })) => source.mark_label("a readdir"),
+            Ok((_, Request::NotDecoded { .. })) => source.mark_label("not decoded"),
+            _ => {}
+        }
+        self
+    }
+}
+
+/// The id the reply of a LOOKUP, a READDIR or a request that is not decoded
+/// carries.
+fn reply_unique(request: &Request<'_>) -> Option<u64> {
+    match request {
+        Request::Lookup { reply, .. } => Some(reply.unique()),
+        Request::Readdir { reply, .. } => Some(reply.unique()),
+        Request::NotDecoded { reply, .. } => Some(reply.unique()),
+        _ => None,
+    }
+}
+
 #[test]
 fn decode_reports_framed_requests_faithfully() {
-    Property::new("decode keeps the header and the name of a framed request")
+    Property::new("decode keeps the header and the values of a framed request")
         .cases(4096)
-        .check(Framed::generate, |framed| {
-            let bytes = framed.bytes();
-            let mut session = Session::new();
-            if framed.minor >= 23 {
-                settle(&mut session, framed.minor);
-            }
-            match session.decode(&bytes) {
-                Ok((header, request)) => {
-                    assert_eq!(header, framed.header);
-                    if let Request::Lookup { name, reply } = request {
-                        assert_eq!(reply.unique(), framed.header.unique);
-                        assert_lookup_name(&bytes, name.as_bytes());
+        .require_label("a readdir", 50)
+        .require_label("not decoded", 50)
+        .check(
+            |source| Framed::generate(source).mark(source),
+            |framed| {
+                let bytes = framed.bytes();
+                match framed.decode(&bytes) {
+                    Ok((header, request)) => {
+                        assert_eq!(header, framed.header);
+                        assert_wire_values(&bytes, &request);
+                        if let Some(unique) = reply_unique(&request) {
+                            assert_eq!(unique, framed.header.unique);
+                        }
                     }
+                    Err(DecodeError::Request(error)) => assert_eq!(error.header, framed.header),
+                    Err(DecodeError::Frame(error)) => panic!("a framed request: {error:?}"),
                 }
-                Err(DecodeError::Request(error)) => assert_eq!(error.header, framed.header),
-                Err(DecodeError::Frame(error)) => panic!("a framed request: {error:?}"),
-            }
-        });
+            },
+        );
 }
