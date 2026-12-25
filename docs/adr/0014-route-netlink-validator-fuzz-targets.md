@@ -113,8 +113,8 @@ targets stay dormant.
 **Split proposal**
 
 This ADR is reviewed together with the amendment of ADR 0005, row 23.
-Three rounds by two families are listed with every disposition in that
-ADR's Review section, and with every finding in [the review
+Four rounds by two families are summarised in that ADR's Review
+section, and listed with every finding in [the review
 record](../reviews/2026-12-25-97-monitor-socket.md). Review of the last
 fixes is MISSING.
 
