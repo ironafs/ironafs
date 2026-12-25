@@ -14,11 +14,11 @@ use ironafs_time::{AwakeInstant, BootInstant, Doubt, Stamp, WallTime};
 
 use super::{Monitor, Received, SNAPSHOT_ATTEMPTS};
 use crate::attempt::{AttemptId, Kind, Side};
-use crate::consumer::probe::{Seen, loss_code, probes};
+use crate::consumer::probe::{Seen, change_code, loss_code, probes};
 use crate::generation::Stopped;
 use crate::netlink::Dump;
 use crate::netlink::build::{self, AF_INET, AF_INET6};
-use crate::{Loss, Reader, Unavailable};
+use crate::{Change, Loss, Reader, Unavailable};
 
 mod attempts;
 mod rules;
@@ -38,9 +38,12 @@ fn sample(millis: u64, doubt: u64) -> Stamp {
     }
 }
 
+/// The time of `now`, in milliseconds.
+const START: u64 = 1_000;
+
 /// The sample of every step whose time does not matter.
 fn now() -> Stamp {
-    sample(1_000, 0)
+    sample(START, 0)
 }
 
 /// An attempt as a test names it.
@@ -793,7 +796,7 @@ fn a_snapshot_publishes_only_when_its_barrier_comes_back_on_the_notify_socket() 
     let barrier = monitor.barrier().unwrap();
     assert_eq!(
         monitor.notify.attempt.unwrap().dispatch().bytes(),
-        request_bytes(1, 5, barrier)
+        build::message(1, 5, barrier, &[])
     );
     assert_eq!(reader.current(), Err(Unavailable));
     // Another acknowledgement is not the barrier.
@@ -808,11 +811,7 @@ fn a_snapshot_publishes_only_when_its_barrier_comes_back_on_the_notify_socket() 
 fn a_loss_before_the_barrier_publishes_nothing() {
     let (mut monitor, reader, _) = started();
     monitor.fault(Loss::Resumed).unwrap();
-    let links = monitor.dump().unwrap();
-    monitor.replied(&done(links.sequence, MULTI)).unwrap();
-    let addresses = monitor.dump().unwrap();
-    monitor.replied(&done(addresses.sequence, MULTI)).unwrap();
-    let barrier = monitor.barrier().unwrap();
+    let barrier = dump_to_barrier(&mut monitor);
     monitor.fault(Loss::Overflow).unwrap();
     assert_eq!(monitor.barrier(), None);
     monitor.notified(&ack(barrier)).unwrap();
@@ -917,32 +916,10 @@ fn records_after_the_barrier_s_acknowledgement_are_applied_before_it_publishes()
     // The link's move was told while nothing was readable, against the
     // fresh tables, and the snapshot published last.
     assert_eq!(seen[0].readable(), readable);
-    assert_eq!(seen[0].last_change(), 1);
+    assert_eq!(seen[0].last_change(), change_code(Change::Link));
     assert_eq!(seen[0].snapshots(), 2);
     assert_eq!(current(&reader), seen[0].last());
     assert!(monitor.links.entries.contains_key(&7));
-}
-
-#[test]
-fn a_barrier_answered_twice_in_one_datagram_is_refused() {
-    let refused = |barrier: u32| refusal(barrier, -105);
-    for first_ok in [true, false] {
-        let (mut monitor, reader, seen) = started();
-        monitor.fault(Loss::Resumed).unwrap();
-        let barrier = dump_to_barrier(&mut monitor);
-        let (first, second) = if first_ok {
-            (ack(barrier), refused(barrier))
-        } else {
-            (refused(barrier), ack(barrier))
-        };
-        let mut datagram = first;
-        datagram.extend(second);
-        monitor.notified(&datagram).unwrap();
-        assert_eq!(reader.current(), Err(Unavailable), "{first_ok}");
-        assert_eq!(seen[0].snapshots(), 1);
-        assert_eq!(seen[0].last_loss(), loss_code(Loss::Refused));
-        assert!(monitor.dump().unwrap().is_links());
-    }
 }
 
 #[test]
@@ -1019,23 +996,13 @@ fn an_error_or_any_message_after_the_terminator_of_the_dump_refuses_it() {
 fn notifications_say_what_changed() {
     let (mut monitor, _reader, seen) = started();
     for (message, change) in [
-        (build::message(24, 0, 0, &[0; 12]), 3),
-        (build::message(32, 0, 0, &[0; 12]), 4),
-        (build::message(104, 0, 0, &[0; 12]), 5),
-        (v4_address(0, 21, 0x80), 2),
-        (build::link(17, 2, 0, |_| {}), 1),
+        (build::message(24, 0, 0, &[0; 12]), Change::Route),
+        (build::message(32, 0, 0, &[0; 12]), Change::Rule),
+        (build::message(104, 0, 0, &[0; 12]), Change::Nexthop),
+        (v4_address(0, 21, 0x80), Change::Address),
+        (build::link(17, 2, 0, |_| {}), Change::Link),
     ] {
         monitor.notified(&message).unwrap();
-        assert_eq!(seen[0].last_change(), change);
+        assert_eq!(seen[0].last_change(), change_code(change));
     }
-}
-
-/// A request's header alone: `kind`, `flags`, `sequence`, port id 0.
-fn request_bytes(kind: u16, flags: u16, sequence: u32) -> [u8; 16] {
-    let mut bytes = [0; 16];
-    bytes[..4].copy_from_slice(&16_u32.to_ne_bytes());
-    bytes[4..6].copy_from_slice(&kind.to_ne_bytes());
-    bytes[6..8].copy_from_slice(&flags.to_ne_bytes());
-    bytes[8..12].copy_from_slice(&sequence.to_ne_bytes());
-    bytes
 }

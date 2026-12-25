@@ -7,6 +7,8 @@
 
 use alloc::vec::Vec;
 
+use ironafs_test_support::Source;
+
 use super::{
     Address, AddressKey, Dump, Event, Link, LinkState, Malformed, dump_request, event, messages,
 };
@@ -31,7 +33,7 @@ fn events(datagram: &[u8]) -> Result<Vec<Event>, Malformed> {
 // Golden bytes, written by hand from 5.4 (little-endian hosts: the
 // x86_64 and aarch64 targets).
 
-/// `RTM_NEWADDR`, 48 bytes: 192.0.2.1/24 on link 2, flags 0x80
+/// `RTM_NEWADDR`, 40 bytes: 192.0.2.1/24 on link 2, flags 0x80
 /// (permanent), scope 0, with `IFA_ADDRESS` and `IFA_LOCAL`.
 #[cfg(target_endian = "little")]
 const NEW_ADDRESS_V4: [u8; 40] = [
@@ -360,15 +362,6 @@ fn messages_stop_after_the_first_error() {
     assert!(iterator.next().is_none());
 }
 
-/// A splitmix64 step: the sweep's seeded source.
-fn next(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
 #[test]
 fn every_truncation_and_changed_byte_decodes_or_is_refused_without_panic() {
     let parts = [
@@ -402,14 +395,14 @@ fn every_truncation_and_changed_byte_decodes_or_is_refused_without_panic() {
         }
     }
     let seed = 0x6e65_7467_656e_0001_u64;
-    let mut state = seed;
+    let mut source = Source::from_seed(seed);
     for round in 0..20_000 {
         let mut changed = whole.clone();
-        for _ in 0..=next(&mut state) % 4 {
-            let at = usize::try_from(next(&mut state) % changed.len() as u64).unwrap();
-            changed[at] = u8::try_from(next(&mut state) & 0xff).unwrap();
+        for _ in 0..source.usize_in(1..=4) {
+            let at = source.usize_in(0..=changed.len() - 1);
+            changed[at] = source.u8();
         }
-        let cut = usize::try_from(next(&mut state) % (changed.len() as u64 + 1)).unwrap();
+        let cut = source.usize_in(0..=changed.len());
         // A panic fails the test; an accepted input holds no more messages
         // than its headers can fill.
         if let Ok(found) = events(&changed[..cut]) {

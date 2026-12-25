@@ -71,6 +71,17 @@ impl Seen {
     }
 }
 
+/// A number for each change, for `Seen::last_change`.
+pub(crate) fn change_code(change: Change) -> u64 {
+    match change {
+        Change::Link => 1,
+        Change::Address => 2,
+        Change::Route => 3,
+        Change::Rule => 4,
+        Change::Nexthop => 5,
+    }
+}
+
 /// A number for each loss, for `Seen::last_loss`.
 pub(crate) fn loss_code(loss: Loss) -> u64 {
     match loss {
@@ -103,14 +114,9 @@ impl Consumer for Probe {
                 self.0.last.store(generation.get(), Ordering::SeqCst);
                 match cause {
                     Cause::Changed(change) => {
-                        let code = match change {
-                            Change::Link => 1,
-                            Change::Address => 2,
-                            Change::Route => 3,
-                            Change::Rule => 4,
-                            Change::Nexthop => 5,
-                        };
-                        self.0.last_change.store(code, Ordering::SeqCst);
+                        self.0
+                            .last_change
+                            .store(change_code(change), Ordering::SeqCst);
                     }
                     Cause::Snapshot => {
                         self.0.snapshots.fetch_add(1, Ordering::SeqCst);
