@@ -4,6 +4,8 @@
 //! A small reader for nextest's `JUnit` report: which test of which binary
 //! ran, and whether it passed.
 
+use std::collections::BTreeSet;
+
 use crate::json::{MAX_DEPTH, ParseError};
 
 #[cfg(test)]
@@ -25,7 +27,8 @@ const OUTPUT: &[&str] = &["system-out", "system-err"];
 /// `testsuite` per test binary, each holding its `testcase`s. A case passed
 /// only if it holds nothing but captured output; a failure, an error, a
 /// skip or anything else this reader does not know counts as not passed.
-/// Elements of a suite other than its cases are skipped.
+/// Elements of a suite other than its cases are skipped. A case that
+/// appears twice in one binary is refused.
 ///
 /// # Errors
 ///
@@ -34,11 +37,12 @@ const OUTPUT: &[&str] = &["system-out", "system-err"];
 pub(crate) fn parse(text: &str) -> Result<Vec<Case>, ParseError> {
     let mut reader = Reader { text, offset: 0 };
     let mut cases = Vec::new();
+    let mut seen = BTreeSet::new();
     // The open elements, outermost first.
     let mut stack: Vec<String> = Vec::new();
     let mut suite: Option<String> = None;
     let mut seen_root = false;
-    while let Some(event) = reader.next_event()? {
+    while let Some(event) = reader.next_event(!stack.is_empty())? {
         match event {
             Event::Start {
                 name,
@@ -65,6 +69,9 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Case>, ParseError> {
                             .ok_or_else(|| reader.error("testcase outside a testsuite"))?;
                         let case_name = attribute(&attributes, "name")
                             .ok_or_else(|| reader.error("testcase without a name"))?;
+                        if !seen.insert((binary.clone(), case_name.clone())) {
+                            return Err(reader.error("a testcase appears twice"));
+                        }
                         cases.push(Case {
                             binary,
                             name: case_name,
@@ -142,36 +149,52 @@ impl Reader<'_> {
         self.text.get(self.offset..).unwrap_or_default()
     }
 
-    /// Moves past `end`, which must follow somewhere in the rest.
-    fn skip_past(&mut self, end: &str, reason: &'static str) -> Result<(), ParseError> {
-        let at = self.rest().find(end).ok_or_else(|| self.error(reason))?;
-        self.offset += at + end.len();
+    /// Moves past `start`, which the rest starts with, and past the first
+    /// `end` after it.
+    fn skip(&mut self, start: &str, end: &str, reason: &'static str) -> Result<(), ParseError> {
+        let after = self.rest().get(start.len()..).unwrap_or_default();
+        let at = after.find(end).ok_or_else(|| self.error(reason))?;
+        self.offset += start.len() + at + end.len();
         Ok(())
     }
 
-    /// The next start or end tag, skipping text, comments, character data,
-    /// processing instructions and declarations; `None` at the end.
-    fn next_event(&mut self) -> Result<Option<Event>, ParseError> {
+    /// The next start or end tag, skipping comments, processing instructions
+    /// and, `inside` the root element, text and character data; `None` at
+    /// the end. A declaration, which nextest never writes, is refused.
+    fn next_event(&mut self, inside: bool) -> Result<Option<Event>, ParseError> {
+        const OUTSIDE: &str = "text outside the testsuites element";
         loop {
+            if !inside {
+                self.skip_whitespace();
+            }
             let Some(at) = self.rest().find('<') else {
+                if !inside && !self.rest().is_empty() {
+                    return Err(self.error(OUTSIDE));
+                }
                 self.offset = self.text.len();
                 return Ok(None);
             };
+            if !inside && at > 0 {
+                return Err(self.error(OUTSIDE));
+            }
             self.offset += at;
             let rest = self.rest();
             if rest.starts_with("<!--") {
-                self.skip_past("-->", "unterminated comment")?;
+                self.skip("<!--", "-->", "unterminated comment")?;
             } else if rest.starts_with("<![CDATA[") {
-                self.skip_past("]]>", "unterminated character data")?;
+                if !inside {
+                    return Err(self.error(OUTSIDE));
+                }
+                self.skip("<![CDATA[", "]]>", "unterminated character data")?;
             } else if rest.starts_with("<?") {
-                self.skip_past("?>", "unterminated processing instruction")?;
+                self.skip("<?", "?>", "unterminated processing instruction")?;
             } else if rest.starts_with("<!") {
-                self.skip_past(">", "unterminated declaration")?;
+                return Err(self.error("unexpected declaration"));
             } else if let Some(after) = rest.strip_prefix("</") {
                 let end = after
                     .find('>')
                     .ok_or_else(|| self.error("unterminated tag"))?;
-                let name = after.get(..end).unwrap_or_default().trim();
+                let name = after.get(..end).unwrap_or_default().trim_end_matches(SPACE);
                 if !is_name(name) {
                     return Err(self.error("invalid element name"));
                 }
@@ -186,15 +209,13 @@ impl Reader<'_> {
     }
 
     fn skip_whitespace(&mut self) {
-        let trimmed = self.rest().trim_start_matches([' ', '\t', '\r', '\n']);
+        let trimmed = self.rest().trim_start_matches(SPACE);
         self.offset = self.text.len() - trimmed.len();
     }
 
     fn take_name(&mut self) -> Result<String, ParseError> {
         let rest = self.rest();
-        let length = rest
-            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')))
-            .unwrap_or(rest.len());
+        let length = rest.find(|c| !is_name_character(c)).unwrap_or(rest.len());
         let name = rest.get(..length).unwrap_or_default();
         if !is_name(name) {
             return Err(self.error("invalid name"));
@@ -206,8 +227,9 @@ impl Reader<'_> {
 
     fn start_tag(&mut self) -> Result<Event, ParseError> {
         let name = self.take_name()?;
-        let mut attributes = Vec::new();
+        let mut attributes: Vec<(String, String)> = Vec::new();
         loop {
+            let before = self.offset;
             self.skip_whitespace();
             let rest = self.rest();
             if rest.starts_with("/>") {
@@ -226,7 +248,13 @@ impl Reader<'_> {
                     empty: false,
                 });
             }
+            if self.offset == before {
+                return Err(self.error("expected a space before an attribute"));
+            }
             let key = self.take_name()?;
+            if attributes.iter().any(|(name, _)| *name == key) {
+                return Err(self.error("an attribute appears twice"));
+            }
             self.skip_whitespace();
             if !self.rest().starts_with('=') {
                 return Err(self.error("expected '='"));
@@ -252,10 +280,28 @@ impl Reader<'_> {
     }
 }
 
+/// The characters XML counts as white space.
+const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
+fn is_name_character(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')
+}
+
 fn is_name(name: &str) -> bool {
-    name.chars()
-        .next()
-        .is_some_and(|first| first.is_alphabetic() || first == '_' || first == ':')
+    name.starts_with(|first: char| first.is_alphabetic() || first == '_' || first == ':')
+        && name.chars().all(is_name_character)
+}
+
+/// The character a reference's digits name, if XML 1.0 allows it.
+fn character(digits: &str, radix: u32) -> Option<char> {
+    // `from_str_radix` alone would accept a sign.
+    if !digits.chars().all(|digit| digit.is_digit(radix)) {
+        return None;
+    }
+    let found = char::from_u32(u32::from_str_radix(digits, radix).ok()?)?;
+    let refused =
+        (found < ' ' && !SPACE.contains(&found)) || matches!(found, '\u{fffe}' | '\u{ffff}');
+    (!refused).then_some(found)
 }
 
 /// Replaces the predefined entities and character references.
@@ -273,17 +319,10 @@ fn decode(raw: &str) -> Option<String> {
             "gt" => '>',
             "quot" => '"',
             "apos" => '\'',
-            _ => {
-                let code = if let Some(hex) = entity
-                    .strip_prefix("#x")
-                    .or_else(|| entity.strip_prefix("#X"))
-                {
-                    u32::from_str_radix(hex, 16).ok()?
-                } else {
-                    entity.strip_prefix('#')?.parse().ok()?
-                };
-                char::from_u32(code)?
-            }
+            _ => match entity.strip_prefix("#x") {
+                Some(hex) => character(hex, 16)?,
+                None => character(entity.strip_prefix('#')?, 10)?,
+            },
         };
         text.push(decoded);
         rest = after.get(end + 1..)?;
