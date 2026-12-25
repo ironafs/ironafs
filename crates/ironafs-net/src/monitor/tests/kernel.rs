@@ -22,9 +22,11 @@ use std::process::Stdio;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ironafs_net::{MonitorError, MonitorHandle};
 use ironafs_netgen::{Cause, Change, Consumer, Consumers, Loss, Move, NetworkGeneration, Reader};
 use ironafs_test_support::SeededClock;
+
+use super::super::MonitorError;
+use super::super::linux::{self, MonitorHandle};
 
 /// What a hook saw: its consumer's place in the order, the move, and the
 /// generation it read during the call.
@@ -76,7 +78,7 @@ type Command = std::process::Command;
 /// Starts the monitor on a clock that stands still, so no request to the
 /// running kernel expires however slow the host is.
 fn spawn(make: impl FnOnce(&Reader) -> Consumers) -> Result<(Reader, MonitorHandle), MonitorError> {
-    ironafs_net::spawn(Arc::new(SeededClock::from_seed(1)), make)
+    linux::spawn(Arc::new(SeededClock::from_seed(1)), make)
 }
 
 /// Seven hooks, one per consumer, all sending to one channel, all

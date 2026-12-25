@@ -147,7 +147,7 @@ pub(super) const RTNLGRP_IPV6_RULE: u32 = 19;
 
 /// `RTNLGRP_NEXTHOP`: the nexthop objects' group number (Linux 5.3 and
 /// later). On one kernel before 5.3 (`4.19.0-27-arm64`) a `bind` with its
-/// bit succeeds (docs/specs/network-generation.md, section 13, Q5).
+/// bit succeeds (docs/specs/network-generation.md, 13.1).
 pub(super) const RTNLGRP_NEXTHOP: u32 = 32;
 
 /// `sizeof(struct sockaddr_nl)` (proved against that expression).

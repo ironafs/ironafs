@@ -115,16 +115,18 @@ fn replay_every_seed_of_the_wait_s_validator() {
 fn replay_every_seed_of_the_sender_check() {
     let no_sender = Err(discriminant(&RouteError::BadSender));
     let truncated = Err(discriminant(&RouteError::Truncated));
+    let not_kernel = Err(discriminant(&RouteError::NotKernel(0)));
     let expected = [
         ("empty", Err(discriminant(&RouteError::Empty))),
         ("kernel", Ok(100)),
         ("long-address", no_sender),
         ("longer-than-buffer", truncated),
-        ("other-port", Err(discriminant(&RouteError::NotKernel(0)))),
+        ("other-port", not_kernel),
         ("picked-rules", Ok(100)),
         ("picked-rules-sentinel", Ok(100)),
         ("short-address", no_sender),
         ("truncated", truncated),
+        ("truncated-other-port", not_kernel),
         ("wrong-family", no_sender),
     ]
     .map(|(name, outcome)| (name.to_owned(), outcome));

@@ -42,7 +42,7 @@ mod tests;
 
 /// Why the monitor did not start.
 #[derive(Debug)]
-pub enum MonitorError {
+pub(crate) enum MonitorError {
     /// A monitor already runs in this process, or is still ending.
     AlreadyRunning,
     /// A route socket or a wake could not be made.
@@ -83,9 +83,6 @@ impl Error for MonitorError {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub use linux::{MonitorHandle, spawn};
-
 /// The driver over the real sockets.
 #[cfg(target_os = "linux")]
 mod linux {
@@ -110,7 +107,7 @@ mod linux {
     /// stop happens once the hook's move has been told to every consumer,
     /// before it is published, so the source may still read as live when
     /// the drop returns.
-    pub struct MonitorHandle(Running<Route>);
+    pub(crate) struct MonitorHandle(Running<Route>);
 
     impl fmt::Debug for MonitorHandle {
         fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -131,7 +128,7 @@ mod linux {
         /// [`Stopped`] once the source has stopped or if called from one of
         /// its hooks. A hook already holds the lock, so its call is refused
         /// without stopping the source.
-        pub fn resumed(&self) -> Result<(), Stopped> {
+        pub(crate) fn resumed(&self) -> Result<(), Stopped> {
             self.0.resumed()
         }
     }
@@ -141,13 +138,16 @@ mod linux {
     /// `clock` times the requests; `make` builds the consumers' hooks. The
     /// reader is unavailable until the first snapshot completes.
     ///
+    /// Only this crate's tests may call it until the measurements are in
+    /// (docs/specs/network-generation.md, 5.8, point 8).
+    ///
     /// # Errors
     ///
     /// [`MonitorError::AlreadyRunning`] while another monitor's state
     /// exists, before `make` is called; otherwise [`MonitorError`] if a
     /// socket or a wake cannot be made or a thread cannot start, and the
     /// consumers are then told the source stopped.
-    pub fn spawn(
+    pub(crate) fn spawn(
         clock: Arc<dyn Clock>,
         make: impl FnOnce(&Reader) -> Consumers,
     ) -> Result<(Reader, MonitorHandle), MonitorError> {

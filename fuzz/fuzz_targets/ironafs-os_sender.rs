@@ -10,9 +10,9 @@
 //! returns; the sender's port is read only after the address's length and
 //! family have passed, and then exactly once; `Ok` comes exactly for an
 //! address of the rules' length and family, port 0, no truncation flag
-//! and a count from 1 to the buffer's size, and carries that count; and
-//! the same input gives the same result. The error precedence is the unit
-//! tests'.
+//! and a count from 1 to the buffer's size, and carries that count; an
+//! error names the first check that fails, in the sheet's order (address,
+//! port, truncation, empty); and the same input gives the same result.
 
 use libfuzzer_sys::fuzz_target;
 

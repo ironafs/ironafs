@@ -557,7 +557,7 @@ jobs:
             a_hook_that_panics_on_the_stop_still_lets_both_threads_end \
             a_hook_that_drops_the_handle_stops_the_source_before_publishing \
             a_second_monitor_is_refused_until_the_first_one_s_state_is_gone; do
-            grep -Eq "PASS .* ironafs-net::it monitor::$test\$" monitor.log
+            grep -Eq "PASS .* ironafs-net monitor::tests::kernel::$test\$" monitor.log
           done
       - name: Run linux-udp6's kernel tests at bindv6only 0 and at 1, each in a network namespace of its own
         # The value is set in the namespace and checked from inside the test
@@ -620,7 +620,7 @@ jobs:
           test "$status" -eq 0
           for test in an_address_a_route_and_a_policy_rule_each_move_the_generation \
             an_overflow_moves_the_generation_then_a_snapshot_moves_it_again; do
-            grep -Eq "PASS .* ironafs-net::it monitor::$test\$" monitor-netns.log
+            grep -Eq "PASS .* ironafs-net monitor::tests::kernel::$test\$" monitor-netns.log
           done
 
   os-linux-glibc-2-28:

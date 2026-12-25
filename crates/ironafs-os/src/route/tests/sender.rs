@@ -70,10 +70,18 @@ fn check(input: &[u8]) -> Outcome {
     if let Ok(count) = &result {
         assert!(*count == received.count, "Ok carried another length");
     }
-    if !address {
+    if let Err(error) = &result {
+        let truncated = received.flags & rules.truncated != 0 || received.count > received.capacity;
+        let ordered = match error {
+            RouteError::BadSender => !address,
+            RouteError::NotKernel(from) => address && port != 0 && *from == port,
+            RouteError::Truncated => address && port == 0 && truncated,
+            RouteError::Empty => address && port == 0 && !truncated && received.count == 0,
+            _ => false,
+        };
         assert!(
-            matches!(result, Err(RouteError::BadSender)),
-            "an address of another length or family was not refused as no sender"
+            ordered,
+            "the refusal does not follow sheet 23's order: address, port, truncation, empty"
         );
     }
     result.map_err(|error| discriminant(&error))
@@ -84,7 +92,8 @@ fn check(input: &[u8]) -> Outcome {
 /// # Panics
 ///
 /// Panics if the check returns other than the kernel's whole datagram,
-/// reads the port before the address has passed, or the two runs differ.
+/// refuses out of the sheet's order, reads the port before the address has
+/// passed, or the two runs differ.
 #[track_caller]
 pub(super) fn check_input(input: &[u8]) -> Outcome {
     crate::determinism::check_twice(input, check)

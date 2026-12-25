@@ -6,7 +6,8 @@
 //!
 //! Most tests hold both workers on their own thread and take their turns,
 //! or single steps of a turn, in the order the test names, so no scheduler
-//! is involved. `startup` runs real threads.
+//! is involved. `startup` runs real threads, and `kernel` the monitor on
+//! the running Linux kernel.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,6 +21,8 @@ use super::site::split;
 use super::state::{Claim, Shared};
 use super::worker::Worker;
 
+#[cfg(all(target_os = "linux", not(miri)))]
+mod kernel;
 mod script;
 mod startup;
 mod turns;
