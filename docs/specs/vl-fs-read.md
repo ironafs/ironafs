@@ -1353,9 +1353,11 @@ decoder and site selection, and the others in the simulator (#96).
 - **E3 failure never looks like success.** Code 102 on a fetch of an open
   file fails the read with `stale`; it never returns zero bytes. (C46,
   point 4.)
-- **E4 `link_target_bounds`.** A link of 4 095 bytes without NUL is
-  returned whole, and the FUSE codec encodes it. R14, R15 and R21 fail
-  with `Protocol`. The bounds are those of `link_target_caps` in
+- **E4 `link_target_bounds`.** For a link read that is granted or
+  undecided: a link of 4 095 bytes without NUL is returned whole, and
+  the FUSE codec encodes it; R14, R15 and R21 fail with `Protocol`. A
+  denied link read fails with `access` and sends no fetch (G7). The
+  bounds are those of `link_target_caps` in
   `crates/ironafs-fuse/src/reply/tests.rs`. (C46, point 4.)
 
 ### 10.6 Gaps
@@ -1416,7 +1418,7 @@ This specification's own choices are reopened if:
 | V8 | DOCUMENTATION | OpenAFS Administration Guide, "How AFS Interprets the UNIX Mode Bits" (HDRWQ580) and "About Volumes" (HDRWQ177), register of editions row E11. A lead only | 5.7 |
 | B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, VL rows and “Limits” | 5.1.3, 5.4, 12.1, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); L1 ([part 2](../adr/0004-architecture-2-os-layers.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
 | D3 | DECISION | [rx.md](rx.md), [xdr.md](xdr.md), [directory-format.md](directory-format.md) and [vfs-contract.md](vfs-contract.md) | 4, 5, 7, 10 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 8, 15 and 20 | 5.4, 6, 7, 10, 12 |
