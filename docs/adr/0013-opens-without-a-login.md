@@ -5,7 +5,8 @@
 
 Status: proposed (2026-12-24). Class S. Issue #80,
 [namespace](../specs/namespace.md) Q15. Acceptance partly supersedes
-four Firm points and amends six Working points in five decisions.
+four Firm points and amends seven Working points, which belong to five
+decisions.
 
 ## Context
 
@@ -48,7 +49,8 @@ without a credential there. ADR 0012 covers the dynamic root.
    SMB awaits H7.
 5. **File mappings.** New faults can get old pages after grants end.
    Linux sends no mapping request (L4.2).
-   Released builds must refuse file opens for reading without a login
+   Released builds must refuse, without a login, file opens for reading
+   and every other open that point 3 counts as reading,
    unless a mechanism demonstrated on that kernel or build refuses all
    mappings of file data, private or shared, including mapped views
    through Windows' SMB client (C15.5), or the layer implements a later
@@ -175,6 +177,9 @@ and extend each decision's revisit trigger.
   confirmation of the same object. Suspended operations wait within
   their deadlines. Check rights per operation (decision 2).
   Revisit C14 also if such handles retain grants.
+- **C14.3.** A change of the volume's incarnation ends such a handle only
+  through a difference in its own reply (decisions 3.1 and 3.2). Every
+  other cause stands. Revisit with C25.5.
 - **C20.1.** Allow only decision 4.3's state to outlive the request,
   private to that handle. No shared fetch or other cache entry. Point 2
   stands. Revisit under the existing trigger with C19 and decisions
@@ -373,6 +378,7 @@ IronAFS for this kind of seat.
 | 7 | `glm:glm-5.3` at max | PASS 0/0/0 | the same text |
 | 8 | the same two seats, on the six repairs of round 7 | FAIL 0/1/1 and 0/1/1 | an open for attributes that can be mapped; this section; "at one version" for a listing in two parts |
 | 8 | `gemini:gemini-4-neon-high`, a second session | PASS 0/0/0 | the same text |
+| 9, the whole text in a new session, at `a8ea0c99` | `glm:glm-5.3` at max | FAIL 0/1/2 | C14.3 was not among the amendments; the sweep list; which opens a released build refuses. All fixed |
 
 **What changed the design.** Rounds 5 and 6 found no rule for mapped pages
 that holds on every system. So this ADR decides none. Released builds refuse
@@ -385,8 +391,9 @@ the end of a listing, and both rules are gone. The two of round 8 are the
 default for an attributes-only open and the sweep list below. Both are fixed.
 
 **The sweep** is run when the status changes. It covers `docs/` for O23, C13.4,
-C16.3, C9.5, O41.6, C14.1, C14.2, C20.1, C25.5 and ADR 0012 decision 2.3, for
+C16.3, C9.5, O41.6, C14.1, C14.2, C14.3, C20.1, C25.5 and ADR 0012 decision 2.3, for
 the triggers of the Working ones, for Q15 and for "until the ADR on such
 opens". Earlier searches found old rules or quotations in ADR 0004 (O41.6,
 L6.5 and L13), vfs-contract.md (C9), seams-and-scheduling.md (C9 and O41),
-volume-incarnation.md and vl-fs-read.md (C25), and nowhere else.
+volume-incarnation.md (C25 and C20.1), vl-fs-read.md (C25), callbacks.md and
+namespace.md (C20.1). The list is a start, not the sweep.
