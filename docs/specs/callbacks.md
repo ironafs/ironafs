@@ -22,11 +22,12 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (K1, X1, D1
 and so on) are in section 12.
 
-**Not claimed yet.** This page says what a break suspends, and
-[vfs-contract.md](vfs-contract.md), 5.9, how a reply that a recorded break
-ended is stopped. Its section 13, Q13, keeps open whether Rx can drop a
-break unrecorded. Until that is settled, the service is not registered with
-Rx, and no cached data is delivered that relies on a break to end it.
+**The first version caches nothing.** This page says what a break suspends,
+and [vfs-contract.md](vfs-contract.md), 5.9, how it stops a reply. In the
+first version every reply is fetched for its own request, so what this page
+says of entries, promises, trust and T as reasons to serve comes with the
+cache (#484), after that page's Q14. The service is not registered with Rx
+before its Q13 is settled.
 
 **This is the documents-only version.** No admissible document gives the
 argument and result layouts of the callback procedures (section 12,
@@ -414,7 +415,7 @@ is broken.
    path compares the C37 clocks, then every value of the tuple, on every
    serve, so a break during a fetch, an Rx pause, a sleep or a new volume
    incarnation fences the entry (what is still open: vfs-contract.md,
-   Q11 and Q13). The
+   Q13 and Q14). The
    credential and rights generations are the request's ticket's, checked
    at submission, not the fence's.
 5. Work the service cannot do now (Rx's overload events, breaks over a
@@ -701,7 +702,7 @@ Other limits `[OWN]`:
 |---|---|---|---|
 | `cb.request_max` | 65 536 bytes | the request cap the service registers with Rx | `rx.in.request_ceiling` ([rx.md](rx.md), 5.2): the largest break a server sends is MISSING (Q1), and a break above the cap costs every suspect epoch, so the cap is as high as Rx allows; Rx's per-peer and total caps bound the memory |
 | `cb.reply_max` | 1 024 bytes | the reply cap the service registers with Rx | the largest reply is `cb.identity.reply`; a small reply cap leaves Rx's per-peer budget to requests |
-| `cb.rate.key_units` | 4 096 work units per second | the rate at which one server key's break-class calls are processed at once; identity-class calls are not charged (5.6, point 8) | a work unit is one file id applied in one cell: one indexed lookup of that file id in the node table and of its volume in the fence table, and at most two counter changes (the object's and the volume's) per context that holds a record of either, so its work is bounded by the cache's count of contexts (#91); the genuine rate of a server's breaks is MISSING (Q4) |
+| `cb.rate.key_units` | 4 096 work units per second | the rate at which one server key's break-class calls are processed at once; identity-class calls are not charged (5.6, point 8) | a work unit is one file id applied in one cell: one indexed lookup of that file id in the node table and of its volume in the fence table, and at most two counter changes (the object's and the volume's) per context that holds a record of either, and one gate or overflow per binding (vfs-contract.md, 5.9, point 3), so its work is bounded by the counts of contexts (#91) and bindings, never by the files of a volume; the genuine rate of a server's breaks is MISSING (Q4) |
 | `cb.rate.key_burst` | 8 192 work units | the bucket size for one server key | holds one break at `cb.callback.request`'s largest from a source whose servers are in one cell (2 731 units if a file id is 12 bytes) with room for more; a largest break looked up in four or more cells (1 + 2 730 × 4 = 10 921 units; three cells is 8 191, within the burst), rare, passes the burst and goes to the over-limit path (row B3), which covers it with an advance of every key and never discards it |
 | `cb.rate.total_units` | 32 768 work units per second, burst 65 536 | all break-class calls from known servers together | bounds the callback thread's time per second, so breaks from one server cannot starve the others or the service's other work |
 | `cb.unmatched.table_entries` | 256 sources | the per-source table for sources that match no known server | a fixed table, as Rx's drop table ([rx.md](rx.md), 5.9, point 4); one aggregate entry beyond it |
@@ -966,27 +967,10 @@ point 7). The service never sends a datagram itself.
      is refused only when the table is exhausted, and then every check
      already fails and no call is sent under a new tuple (point 2;
      section 6, point 3).
-   - **A call sent with no copy** records no epoch, and its tuple fails
-     its check, with one exception: the install whose own observation
-     wrote or confirmed the epoch may adopt it into the recorded tuple.
-     The table adopts the volume record's current epoch only if no
-     record holding a copy has ever been evicted (the first such
-     eviction sets a latch that refuses every later adoption), the table
-     is not exhausted, and the context's volume record has the recorded
-     tuple's counter value. Together these show that the context had no
-     epoch for the volume when the call was sent, since every epoch it
-     had was written to the table and none was lost, and that no
-     ambiguity or volume break came since. They do not show which
-     observation wrote the epoch adopted: an epoch can be written with
-     no ambiguity and no break (an outcome "new" after the evidence
-     record was evicted). So the install makes its own observation's
-     write and the adoption one step under the volume's lock, with no
-     other write between; the table does not check that the epoch it
-     adopts is the one this install wrote (section 13, Q11). A refused
-     adoption fails the fence, and C16, point 2, applies: the retry
-     records the epoch the observation wrote. Once the latch is set,
-     the cost is a refetch whenever a call is sent while its context
-     holds no copy for the volume.
+   - **A call sent with no copy** records no epoch, and its tuple fails its
+     check unless the reply is never cached (below), as every reply is in
+     the first version. How an install takes an epoch comes with the cache
+     (vfs-contract.md, Q14).
    - **A reply that is never cached** `[ADR 0004 C16.2: Firm; C20.1:
      Working]`: data from an unauthenticated call, or from a volume the
      incarnation specification leaves unrecorded, is handed only to the
@@ -1436,7 +1420,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | Hiding a genuine break by flooding | a known server's break is applied, or covered by an advance of every key, before its reply (5.6, points 7 and 8); an overload moves the epoch before Rx drops (row O1); a pause moves every key before the kernel can drop, and again at its end (row P1; 5.6, point 4) |
 | Forcing the client to check all its cached data again | not stopped. One source, at any address, does it when its traffic goes over one of Rx's caps or the service's rate limit (rows O1 and B3); from a known server's address, one malformed break is enough (row M1). *Cost:* at its next use each cached chunk is fetched again whole, also when its data version is unchanged (volume-incarnation.md, 5.6, point 6); data that is not used costs nothing. A fetch fails its fence if an advance falls anywhere between the recording of its tuple and its last check, waits in the client included; after C16, point 2's retries the read ends in `Stale`. While a socket is paused, no read passes its fence, on either family. *How often at most:* one advance per `cb.advance_interval`, and only if a call recorded the current epoch (5.6, points 6 and 7); and two raises of each socket's pause generation in that time, since confirmations, and so resumes, happen only at ticks |
 | Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id; to reach a whole volume, the volume's number is enough (next row). A forged break can cost refetches, and here a failed read of that file or volume; it raises no trust and destroys nothing (section 13, Q10) |
-| Keeping a whole volume's fetches failing, from any address | not stopped: a break naming vnode 0 covers a volume of any type, from any source (5.4, point 6; rows B1 and B2). Anyone who can reach the client's port and knows or guesses a volume's number can make reads of that volume repeat, or fail with `Stale`, in every context the break covers. From an address that matches no known server the bound is `cb.unmatched.units`; beyond it every epoch moves (row B3). One unit reaches one volume in one cell: all its fetches in flight and all its cached entries. So the budget allows at most 1 024 such volume breaks per second from one source and 4 096 from all together, after the bursts. One break in each round trip is enough to hold a volume: at a round trip of 50 ms that is 20 units per second, so one source can hold about 50 volumes and all sources together about 200. That counts calls that each name many volumes, and a client that knows one cell: a call costs one unit, and each file id one more in every cell it is looked up in (5.4, point 6). With one volume in each call the figures halve; with more cells they fall further. The budget bounds the client's work, not this harm. A forged break raises no trust and destroys nothing (section 13, Q10) |
+| Keeping a whole volume's fetches failing, from any address | not stopped: a break naming vnode 0 covers a volume of any type, from any source (5.4, point 6; rows B1 and B2). Anyone who can reach the client's port and knows or guesses a volume's number can make reads of that volume repeat, or fail with `Stale`, in every context the break covers. From an address that matches no known server the bound is `cb.unmatched.units`; beyond it every epoch moves (row B3). One unit reaches one volume in one cell: all its fetches in flight and all its cached entries. So the budget allows at most 1 024 such volume breaks per second from one source and 4 096 from all together, after the bursts. One break in each round trip is enough to hold a volume: at a round trip of 50 ms that is 20 units per second, so one source can hold about 50 volumes and all sources together about 200. That counts calls that each name many volumes, and a client that knows one cell: a call costs one unit, and each file id one more in every cell it is looked up in (5.4, point 6). With one volume in each call the figures halve; with more cells they fall further. The budget bounds the client's work, not this harm. Each such break also makes every binding that holds the volume purge its files, and until then all its replies wait (vfs-contract.md, Q13). A forged break raises no trust and destroys nothing (section 13, Q10) |
 | Keeping one file's fetches failing, from any address | as the row above, for the files named (row B2), within the same budget |
 | Widening breaks with a forged VL entry that shows a read/write volume as read-only | bounded to the context whose own call fetched the entry, and to its cell (5.4, point 6; 5.6, point 3). It lasts until that context's next own observation, and is no worse than a kind not observed. A context with a credential is routed by no unauthenticated entry (C19, point 1); what is left is a forged reply under rxkad (O23, rule 4; A13), which costs that context refetches |
 | Hiding a break with a forged VL entry that shows a read-only volume as read/write | not stopped in the context whose own call fetched the entry: it takes the volume as read/write, so only a break naming the file itself, or vnode 0, is seen. Without a credential the forger can forge the data too (O23), and nothing is cached (C20); with one, the residual is rxkad's, as above (O23, rule 4; A13) |
@@ -1629,15 +1613,17 @@ with a callback state record on the family named.
 - **C7 The pause fence** (row P1; ADR 0006 is not involved). Entries of
   two servers on the IPv4 socket and one on IPv6 are validated; Rx
   pauses the IPv4 socket; with no event handled, a serve of each of the
-  three finds it suspect. A tick runs; then a call on IPv6 fetches file B
-  while the IPv4 socket is still paused: it fails its fence. The kernel
+  three finds it suspect. A fetch of file B on IPv6, sent before the pause,
+  fails its fence. A tick runs; a read of B that arrives during the pause
+  sends nothing until the resume (vfs-contract.md, 5.9, point 6). The kernel
   drops a break on the IPv4 socket that names B; after the resume no
   entry or tuple from before it is current. A keepalive sent before a
   raise does not raise trust when its reply arrives after it.
 - **C8 Sustained flood from one source.** For 60 simulated seconds,
   over-limit breaks and overloads from one address arrive at a high rate,
   below the threshold of a pause, while a reader reads with a round trip
-  of 50 ms: every epoch advances at most 61 times, and with C16, point 2's
+  of 50 ms and each purge is answered at once: every epoch advances at most
+  61 times, and with C16, point 2's
   retry bound at 3 every read completes. The same with one malformed break
   a second from a known server's address. With a round trip above
   `cb.advance_interval`, reads end in `Stale`.
@@ -1809,15 +1795,10 @@ with a callback state record on the family named.
   A fetch is sent; the context's epoch for the volume then changes
   without a break (its evidence record made again after eviction): the
   reply fails its fence on the local volume epoch, is not handed to its
-  request, and a retry is installed. A fetch sent while the context held
-  no copy: its install adopts the epoch its own observation wrote; the
-  same after the table has evicted a record holding a copy, or after the
-  volume's counter rose meanwhile, refuses the adoption and the fetch is
-  retried. A copy evicted while its evidence record lives is written
-  again by the next "confirmed" outcome. An anonymous read, and a read
-  of an unrecorded volume, succeed with no copy, and fail on a break of
-  the object. Another observation writing an epoch with no break between
-  a fetch's send and its install is open (section 13, Q11).
+  request, and a retry is installed. A copy evicted while its evidence
+  record lives is written again by the next "confirmed" outcome. An
+  anonymous read, and a read of an unrecorded volume, succeed with no copy,
+  and fail on a break of the object.
 - **C20 Rx's own drops.** Rx debug and version packets, and a call for an
   unregistered service id, from a known server's address: no packet in
   reply, no row reached (rx.md's tests carry the counters).
@@ -2032,17 +2013,7 @@ evidence label EXECUTED.
   its fence on the object's or the volume's counter alone may be
   answered from a fetch sent after the read began, which would need C16,
   point 2 (Firm) to allow it; until then the residual stands as stated.
-- **Q11. Which epoch an install adopts** (5.6, point 3). The fence
-  table adopts the volume record's current epoch without checking that
-  it is the one the installing reply's own observation wrote. Another
-  observation can write an epoch with no ambiguity and no volume break
-  (an outcome "new" after the evidence record was evicted), so adoption
-  is safe only while the install makes its own write and the adoption
-  one step under the volume's lock, a duty on the caller that the table
-  does not enforce. Recommendation: the cache (#91) takes the epoch the
-  install wrote and adopts only if the record's epoch equals it, with a
-  test in which another observation writes an epoch with no break
-  between a fetch's send and its install.
+- **Q11. Which epoch an install takes.** Moved to vfs-contract.md, Q14.
 
 ## 14. Review
 

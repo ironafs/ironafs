@@ -1203,7 +1203,7 @@ The full record, with every finding and its disposition, is
     section 8).
   - Not decided here. How a recorded break stops a reply is
     [vfs-contract.md](../specs/vfs-contract.md), 5.9, and what stays open
-    is there in Q10 to Q13.
+    is there in Q10 to Q14.
   - Firm decisions it rests on, unchanged: C16, points 2 and 3; C18, point
     2; C19, point 1; C24, points 2, 3, 6 and 7.
   - Sweep on 2026-12-24: the repository, review records and research notes
@@ -1217,7 +1217,7 @@ The full record, with every finding and its disposition, is
       breaks; rx.md, its quotations, 5.10,
       points 5 and 6, and section 8; keepalive-and-server-time.md, 3 and
       5.6; seams-and-scheduling.md, the quoted trigger and 5.4, point 7,
-      whose own overload rule is gone; vfs-contract.md, 5.9 and Q13.
+      whose own overload rule is gone; vfs-contract.md, 5.9, Q13 and Q14.
     - Agree, unchanged: C31, points 1 to 4; C34, point 6; C16, C17, C23,
       C24 and C32; part 3's O23; part 4's N22, point 7; ADR 0006;
       and `ironafs-sim`, which implements no
