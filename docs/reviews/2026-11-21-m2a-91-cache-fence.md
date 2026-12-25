@@ -392,6 +392,14 @@ by `gemini:gemini-4-neon-high`, read-only, without running cargo.
   findings fixed. The node table, read in the same run, has findings of its
   own; no fence code changed for them.
 
+| Round | Read at | Seat | Served model | Effort | Verdict |
+|---|---|---|---|---|---|
+| 1, review | `9b30ea1e` | gemini | gemini-4-neon-high | high | FAIL: 1 blocker, 4 major, 3 minor |
+| 2, check of fix round 1 | `5393550b` | gemini | gemini-4-neon-high (uncalibrated on IronAFS) | high | FAIL: 1 major, 1 minor |
+| 3, check of fix round 2 | `b4391449` | gemini | gemini-4-neon-high (uncalibrated on IronAFS) | high | PASS: 0 findings |
+
+The findings of round 2:
+
 | # | Severity | Kind | Finding | Origin | Disposition |
 |---|---|---|---|---|---|
 | 1 | major | contradiction | the incarnation specification had the reply that shows T7 or T8 installed with a changed tuple, which this table never allows | that specification | fixed there: the reply is discarded and the read tried again. No code changes a recorded tuple |
@@ -415,6 +423,26 @@ one test fail: `values_left` one short; the least context id and the least
 generation at 1; `remove_volume` keeping the record, or clearing its epoch
 alone; `check_uncached` ignoring the epoch; the pause generation loaded before
 the clocks are compared; and a lost resume generation that still matches.
+
+### Still owed
+
+The seats of the first version read another text, so they do not cover the
+fence as it now stands. Before a merge it needs:
+
+- a review of the rewritten fence by a second family that did not write it
+  (class S);
+- the security review that class S requires, on the strongest row, by a family
+  that wrote none of it;
+- the consistency pass, by two families, one writing the verdict lines and the
+  other checking them;
+- after the join with `main`, the contract re-check of workflow §3, step 3, on
+  the joined tree, and the full check;
+- the whole-change read in a fresh session (workflow §3, step 8), with its
+  pins: the target base, the pull request's head and the candidate squash tree.
+
+The full check at `fcbdd90d`, the convergence note and the permission for the
+fix rounds past the second are in the
+[node table's record](2026-11-21-m2a-91-cache.md).
 
 ## Open questions
 
