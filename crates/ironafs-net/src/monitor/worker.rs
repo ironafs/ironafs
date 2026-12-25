@@ -35,8 +35,8 @@ pub(crate) struct Worker<S: Site> {
     shared: Arc<Shared<S>>,
     wake: WakeOwner<S::Wake>,
     buffer: Vec<u8>,
-    /// Until when a barrier whose send failed is not sent again. The worker
-    /// receives meanwhile.
+    /// Until when a barrier whose send failed is not sent again, cleared by
+    /// the look that finds it over. The worker receives meanwhile.
     held: Option<AwakeDeadline>,
 }
 
@@ -152,8 +152,9 @@ impl<S: Site> Worker<S> {
 
     /// Waits a horizon on the wake alone, before the socket is made again.
     /// A signal made before it ends nothing: it is cleared, and the state then
-    /// read for a stop. An interrupted wait is made again for the time left;
-    /// without a clock to tell that time, it ends.
+    /// read for a stop. An interrupted wait is made again for the time left,
+    /// unless the source has stopped meanwhile; without a clock to tell that
+    /// time, it ends.
     ///
     /// The generation is unavailable already, and what made it so may have
     /// been counted: a failure of this wait then adds nothing. Otherwise it
@@ -170,6 +171,7 @@ impl<S: Site> Worker<S> {
         loop {
             match self.wake.pause(&self.shared.site, timeout) {
                 Ok(Waited::Interrupted) => {
+                    self.shared.hold(Some(self.side), |_| Ok(()))?;
                     let left = end
                         .zip(self.shared.clock.sample().ok())
                         .map(|(end, now)| end.remaining(now.awake));
@@ -200,17 +202,18 @@ impl<S: Site> Worker<S> {
 
     /// Ends the worker's attempt if it is late, and registers the one that
     /// is wanted, unless the socket must be made again first.
-    pub(crate) fn look(&self) -> Result<Look<S>, Stopped> {
+    pub(crate) fn look(&mut self) -> Result<Look<S>, Stopped> {
         self.shared.hold(Some(self.side), |state| {
             let now = self.shared.clock.sample();
             let monitor = &mut state.monitor;
             monitor.expire(self.side, &now)?;
             // A socket to be made again registers nothing, and neither does
             // one whose next send is held off.
+            if let Ok(now) = &now {
+                self.held = self.held.filter(|held| !held.has_passed(now.awake));
+            }
             let send = match &now {
-                Ok(now) if self.held.is_none_or(|held| held.has_passed(now.awake)) => {
-                    monitor.commit(self.side, now)?
-                }
+                Ok(now) if self.held.is_none() => monitor.commit(self.side, now)?,
                 _ => None,
             };
             let installed = state.sockets.of(self.side);
@@ -287,10 +290,9 @@ impl<S: Site> Worker<S> {
         match &sample {
             Ok(now) if !due.is_some_and(|due| due.has_ended(&sample)) => {
                 let due = due.map(|due| due.remaining(now));
-                let held = self
-                    .held
-                    .map(|held| held.remaining(now.awake))
-                    .filter(|left| !left.is_zero());
+                // Nothing is left of a hold that ended since the look: the
+                // next turn sends what it held off.
+                let held = self.held.map(|held| held.remaining(now.awake));
                 let left = [due, held].into_iter().flatten().min();
                 Ok(Checked::Wait(
                     left.unwrap_or(ROUTE_WAIT_HORIZON).min(ROUTE_WAIT_HORIZON),
@@ -335,9 +337,10 @@ impl<S: Site> Worker<S> {
         self.shared.hold(Some(self.side), |state| {
             let monitor = &mut state.monitor;
             monitor.flagged(self.side, ready.error, ready.hangup);
-            // The notify socket is always read, and that receive ends a late
-            // barrier: a failure of its own then counts once with it.
-            if self.side == Side::Request {
+            // The notify socket is always read, and so is a request socket
+            // with a flag: that receive ends a late attempt, so a failure of
+            // its own counts once with it.
+            if self.side == Side::Request && !monitor.is_flagged(self.side) {
                 monitor.expire(self.side, &self.shared.clock.sample())?;
             }
             // A fault is resolved by a receive, even on a socket that is

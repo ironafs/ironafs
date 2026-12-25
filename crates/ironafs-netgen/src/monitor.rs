@@ -437,8 +437,9 @@ impl Monitor {
     /// A receive on `side`'s socket returned `received`. `sample` was taken
     /// in this lock hold: a late attempt ends before the datagram is read,
     /// but a failed receive on the notify socket ends the barrier itself, late
-    /// or not, and is the one count. Nothing is read of a socket instance
-    /// since replaced.
+    /// or not, and is the one count, and so is any fault of the request
+    /// socket with its dump. Nothing is read of a socket instance since
+    /// replaced.
     ///
     /// # Errors
     ///
@@ -462,7 +463,10 @@ impl Monitor {
             (None, Received::Truncated) => Some(Loss::Truncated),
             (None, _) => None,
         };
-        if (side, fault) != (Side::Notify, Some(Loss::Failed)) {
+        if !matches!(
+            (side, fault),
+            (Side::Notify, Some(Loss::Failed)) | (Side::Request, Some(_))
+        ) {
             self.expire(side, sample)?;
         }
         match (fault, received) {
@@ -840,15 +844,17 @@ impl Monitor {
 enum Answer {
     /// Nothing, or the datagram is not whole (its bad message is a loss).
     None,
-    /// Exactly one record of the barrier's sequence: an acknowledgement of
-    /// error 0 echoing `NLMSG_NOOP`.
+    /// Exactly one control reply of the barrier's sequence: an
+    /// acknowledgement of error 0 echoing `NLMSG_NOOP`.
     Accepted,
-    /// Any other record of the barrier's sequence, whatever its type, or
-    /// more than one.
+    /// Any other control reply of the barrier's sequence, or more than one.
     Refused,
 }
 
-/// What `datagram` answers the barrier `pinned`.
+/// What `datagram` answers the barrier `pinned`. Only a control reply
+/// (`NLMSG_ERROR` or `NLMSG_DONE`) can: a change's notification answers
+/// nothing, whatever sequence it carries, which may be the one another
+/// process gave the request that made the change.
 fn answer(datagram: &[u8], pinned: Option<u32>) -> Answer {
     let Some(pinned) = pinned else {
         return Answer::None;
@@ -863,7 +869,11 @@ fn answer(datagram: &[u8], pinned: Option<u32>) -> Answer {
         if found == Event::Overrun {
             return Answer::None;
         }
-        if sequence == pinned {
+        let control = matches!(
+            found,
+            Event::Acknowledged(_) | Event::Error(_) | Event::Done
+        );
+        if control && sequence == pinned {
             answer = match (answer, found) {
                 (Answer::None, Event::Acknowledged(NLMSG_NOOP)) => Answer::Accepted,
                 _ => Answer::Refused,

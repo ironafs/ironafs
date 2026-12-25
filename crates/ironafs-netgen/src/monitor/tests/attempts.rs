@@ -5,6 +5,7 @@
 //! socket (docs/specs/network-generation.md, 5.8, points 6 to 8), on
 //! samples and receives the test chooses.
 
+use alloc::format;
 use alloc::vec::Vec;
 
 use ironafs_time::{ClockError, ClockKind};
@@ -233,11 +234,12 @@ fn notifications_are_applied_whatever_became_of_the_barrier() {
 }
 
 #[test]
-fn any_other_record_of_the_barrier_s_sequence_refuses_it_before_or_after_its_acknowledgement() {
-    let others: [fn(u32) -> Vec<u8>; 5] = [
+fn any_other_control_reply_of_the_barrier_s_sequence_refuses_it_before_or_after_its_acknowledgement()
+ {
+    let others: [fn(u32) -> Vec<u8>; 4] = [
         |sequence| done(sequence, 0),
-        |sequence| up_link(sequence, 2),
-        |sequence| build::message(68, 0, sequence, &[0; 4]),
+        // The acknowledgement of a request that is no barrier.
+        |sequence| refusal(sequence, 0),
         ack,
         |sequence| refusal(sequence, -105),
     ];
@@ -262,6 +264,63 @@ fn any_other_record_of_the_barrier_s_sequence_refuses_it_before_or_after_its_ack
             assert_eq!(monitor.failures, 1);
         }
     }
+}
+
+/// Changes another process made, whose notifications carry `sequence`: of
+/// a route, a rule, a nexthop and a type not read, then of a link and an
+/// address, which make the snapshot dirty.
+fn changes(sequence: u32) -> [(Vec<u8>, bool); 6] {
+    [
+        (build::message(24, 0, sequence, &[0; 12]), false),
+        (build::message(32, 0, sequence, &[0; 12]), false),
+        (build::message(104, 0, sequence, &[0; 8]), false),
+        (build::message(68, 0, sequence, &[0; 4]), false),
+        (up_link(sequence, 9), true),
+        (v4_address(sequence, 21, 0x80), true),
+    ]
+}
+
+#[test]
+fn a_change_whose_notification_carries_the_barrier_s_sequence_answers_nothing() {
+    for index in 0..changes(0).len() {
+        for ack_first in [true, false] {
+            let (mut monitor, reader, seen) = recovering!();
+            let barrier = dump_to_barrier(&mut monitor);
+            let (change, dirty) = changes(barrier)[index].clone();
+            let mut datagram = Vec::new();
+            for part in if ack_first {
+                [ack(barrier), change]
+            } else {
+                [change, ack(barrier)]
+            } {
+                datagram.extend(part);
+            }
+            monitor.notified(&datagram).unwrap();
+            let context = format!("{index}, acknowledgement first: {ack_first}");
+            assert_eq!(monitor.barrier(), None, "{context}");
+            assert_eq!((monitor.failures, seen[0].losses()), (0, 1), "{context}");
+            // A change read before the acknowledgement dirties the snapshot,
+            // which is then taken again.
+            let published = ack_first || !dirty;
+            assert_eq!(reader.current().is_ok(), published, "{context}");
+            assert_eq!(seen[0].snapshots(), 1 + u64::from(published), "{context}");
+        }
+    }
+}
+
+#[test]
+fn changes_carrying_the_live_barrier_s_sequence_never_add_up_to_a_stop() {
+    let (mut monitor, reader, seen) = recovering!();
+    let barrier = dump_to_barrier(&mut monitor);
+    for _ in 0..=SNAPSHOT_ATTEMPTS {
+        for (change, _) in &changes(barrier)[..4] {
+            monitor.notified(change).unwrap();
+            assert_eq!(monitor.barrier(), Some(barrier));
+        }
+    }
+    assert_eq!((monitor.failures, seen[0].losses()), (0, 1));
+    monitor.notified(&ack(barrier)).unwrap();
+    assert!(reader.current().is_ok());
 }
 
 #[test]
@@ -402,6 +461,37 @@ fn a_late_barrier_and_a_failure_of_its_socket_are_one_loss_and_one_count() {
             assert_eq!(monitor.failures, 1, "{flag:?}");
             // The resume's, and this one.
             assert_eq!(seen[0].losses(), 2, "{flag:?}");
+        }
+    }
+}
+
+#[test]
+fn a_late_dump_and_a_fault_of_its_socket_are_one_loss_and_one_count() {
+    let faults = [
+        (None, Received::Failed, Loss::Failed),
+        (None, Received::Overflow, Loss::Overflow),
+        (None, Received::Truncated, Loss::Truncated),
+        (Some((true, false)), Received::Overflow, Loss::Overflow),
+        (Some((true, false)), Received::Nothing, Loss::Failed),
+        (Some((false, true)), Received::Interrupted, Loss::Failed),
+    ];
+    for late in [Ok(sample(dump_deadline(), 0)), failed()] {
+        for (flag, received, loss) in faults {
+            let (mut monitor, _reader, seen) = recovering!();
+            commit(&mut monitor, Side::Request).unwrap();
+            if let Some((error, hangup)) = flag {
+                monitor.flagged(Side::Request, error, hangup);
+            }
+            receive_at(&mut monitor, Side::Request, &late, received).unwrap();
+            let context = format!("{flag:?} {received:?}");
+            assert!(monitor.request.attempt.is_none());
+            assert!(monitor.must_renew(Side::Request));
+            assert_eq!(monitor.failures, 1, "{context}");
+            // The resume's, and this one, of the fault's own cause.
+            assert_eq!(seen[0].losses(), 2, "{context}");
+            assert_eq!(seen[0].last_loss(), loss_code(loss), "{context}");
+            // It was counted: no wait bounds the next try.
+            assert!(!monitor.must_pause(Side::Request), "{context}");
         }
     }
 }

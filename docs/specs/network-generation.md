@@ -345,10 +345,12 @@ any byte it covers is read, and every sum uses checked arithmetic.
    whole, before any of it is applied. It is accepted only when the
    datagram decodes whole, holds no `NLMSG_OVERRUN` (otherwise the bad
    message is a loss, point 6, which abandons the snapshot), and holds
-   exactly one record of the barrier's sequence: an `NLMSG_ERROR` of
-   error 0, echoing an `NLMSG_NOOP`. Any other record of that sequence
-   in the datagram, whatever its type, before or after an
-   acknowledgement, fails the snapshot (refused; 5.8, point 6, item 6). Every record of the datagram is applied in order; at the
+   exactly one control reply (`NLMSG_ERROR` or `NLMSG_DONE`) of the
+   barrier's sequence: an `NLMSG_ERROR` of error 0, echoing an
+   `NLMSG_NOOP`. Any other control reply of that sequence in the datagram,
+   before or after an acknowledgement, fails the snapshot (refused; 5.8,
+   point 6, item 6). A change's notification answers nothing, whatever
+   sequence it carries. Every record of the datagram is applied in order; at the
    acknowledgement, with the snapshot not dirty, the fresh tables replace
    the live ones, so later records of the datagram apply to them, and
    their moves are told unpublished; after the datagram's last record the
@@ -689,14 +691,15 @@ points or differs from them.
       - an error of the wait itself: point 7, then start the turn
         again;
       - the socket ready (readable, error or hangup), with or without
-        the wake: take the lock; if stopped, release and end; end a dump
-        that is due as in step 2 (a barrier that is due is left to step
-        8's first receive, which ends it in its own hold, so that a
-        failure of that receive and the expiry count once: point 6, item
-        7); record any error and hangup flags as
+        the wake: take the lock; if stopped, release and end; record any
+        error and hangup flags as
         **pending** on that socket instance, in the locked state, which
         holds off the barrier's publication until they are resolved
-        (point 7); read the stop again; release; then receive (step
+        (point 7); with no flag pending, end a dump that is due as in
+        step 2 (a barrier that is due, and a dump that is due with a flag
+        pending, are left to step 8's first receive, which ends them in
+        its own hold, so that a fault of that receive and the expiry count
+        once: point 6, item 7); read the stop again; release; then receive (step
         8). A request socket that is to be made again is read only to
         resolve a flag. So the stop and every deadline change are handled
         before the socket is read (sheet 23: "the worker handles the
@@ -724,7 +727,9 @@ points or differs from them.
       start the turn again. First clear the wake, and take the lock to
       read the stop: a signal still in the counter would end the wait at
       once, and this worker's socket is to be made again whatever that
-      signal announced. An interrupted wait is made again with the time
+      signal announced. After an interrupted wait the worker takes the
+      lock and reads the stop again, since the stop's own signal may have
+      failed; then the wait is made again with the time
       left to a horizon from its start, on the awake clock; if the clock
       cannot tell that time, it is not made again. Only
       the request worker comes here, from steps 3, 4 and 8, with its
@@ -846,17 +851,27 @@ points or differs from them.
       negative status, and every other check of section 7's dump row end
       it as failed, with that row's cause.
    6. **The barrier's answer.** The datagram is checked whole first
-      (5.7, point 4). The barrier is accepted only if the datagram holds
-      **exactly one record of the barrier's sequence, and that record is
+      (5.7, point 4). Only a **control reply** can answer a barrier: an
+      `NLMSG_ERROR` (an acknowledgement or an error) or an `NLMSG_DONE`.
+      The barrier is accepted only if the datagram holds
+      **exactly one control reply of the barrier's sequence, and that is
       an `NLMSG_ERROR` of error 0 echoing an `NLMSG_NOOP` header.** Any
-      other record of that sequence, before or after it (a second
-      acknowledgement, an error, an `NLMSG_DONE`, a link or address
-      record, any type at all), ends the barrier as failed (refused). A
-      datagram with no record of the barrier's sequence neither accepts
-      nor refuses it: its notifications take the ordinary path (5.7,
-      point 5), and the barrier stays live. This replaces 5.7, point 4's "exactly one `NLMSG_ERROR` of the
-      barrier's sequence", which let other record types of that sequence
-      pass; section 7's barrier row follows it.
+      other control reply of that sequence, before or after it (a second
+      acknowledgement, an acknowledgement of another request type, an
+      error, an `NLMSG_DONE`), ends the barrier as failed (refused).
+      A record of any other type neither accepts nor refuses it, whatever
+      its sequence: it takes the ordinary path (5.7, point 5). Such a
+      record may carry the sequence of the request that made the change
+      (section 13, Q10), and another process chooses that sequence, so it
+      can equal the barrier's by chance. A
+      datagram with no control reply of the barrier's sequence leaves the
+      barrier live. The header's port id is not read `[OWN]`: this socket
+      sends nothing but barriers, one at a time, so a control reply of the
+      live one's sequence is its own. That rests on the kernel answering a
+      request on the socket that sent it. Q10 counts the control replies
+      to another process that reach this one: more than 0 would mean the
+      port id has to be read too, or another process's no-op could pass
+      for the barrier's.
    7. **The terminal transition.** An attempt ends only through one
       function, under the lock, given the attempt's id and an outcome:
       completed, failed (a refusal or a bad answer, with its cause),
@@ -874,7 +889,10 @@ points or differs from them.
       snapshot (5.5, point 4, and section 7). A receive on the notify
       socket that fails, or that resolves a flag as a failure (point 7),
       ends a live barrier as receive failed before its deadline is
-      looked at, so the two are one count and one loss, never two. Interrupted is not counted
+      looked at, so the two are one count and one loss, never two. A
+      receive on the request socket that is any fault (a failure, an
+      overflow, a truncation, or a flag resolved as one) ends a live dump
+      the same way, with the fault's cause, late or not. Interrupted is not counted
       (section 7's row for it). Abandoned, the end of an
       attempt whose snapshot a loss restarted (5.7, point 6), is not
       counted; whether the loss that abandoned it is counted, section 7's
@@ -1098,10 +1116,14 @@ points or differs from them.
         socket a loss and a fresh socket; on the request socket a
         failed dump, counted once, and a fresh socket; with no dump
         live, a loss of the request socket (test 28).
-    15. The barrier's datagram with a valid acknowledgement and an
-        `NLMSG_DONE`, and with a link record, of the barrier's sequence,
+    15. The barrier's datagram with a valid acknowledgement and another
+        control reply of the barrier's sequence (an `NLMSG_DONE`, an
+        error, a second acknowledgement, one of another request type),
         each before and after the acknowledgement: refused, nothing
-        published.
+        published. With a change's notification of that sequence in its
+        place: applied as any other, the barrier accepted, nothing
+        counted; and however many such notifications come without an
+        acknowledgement, the barrier stays live and the source runs.
     16. A hook that drops the handle during a move: the publisher never
         stores that move's value. The test reads every value the
         publisher stores (a store log kept for tests), not only the
@@ -1292,7 +1314,7 @@ source (5.5, point 4).
 | a link or address notification while a snapshot runs | the snapshot is dirty: taken again when its barrier comes back, never published; not a failed snapshot, and no move beyond the change's own |
 | dump interrupted (`NLM_F_DUMP_INTR` on a record of its sequence) | move (interrupted); the request socket is made again after a wait of at most a horizon on the wake alone (5.8, point 4, step 9), then a fresh snapshot; not counted, since the host's own changes cause it and that wait bounds the tries |
 | dump truncated, malformed, answered with `NLMSG_ERROR` of its sequence or `NLMSG_DONE` of a negative status, holding `NLMSG_OVERRUN` of any sequence, or holding anything of its sequence after its terminator | move (the cause); the snapshot restarts; 8 in a row: stopped. A dump datagram is checked whole before any of it is applied, so `NLMSG_DONE` never completes a snapshot ahead of bad bytes, and nothing after the link dump's terminator is applied to the address dump, whose request is not yet sent |
-| the barrier answered, in one datagram, with an `NLMSG_ERROR` other than error 0 echoing `NLMSG_NOOP`, or with any other or further record of the barrier's sequence, whatever its type and the order (5.8, point 6, item 6); a datagram with no record of that sequence takes the notification path | move (refused), after the datagram's records are applied; the snapshot restarts; counted as a failed snapshot |
+| the barrier answered, in one datagram, with an `NLMSG_ERROR` other than error 0 echoing `NLMSG_NOOP`, or with any other or further control reply (`NLMSG_ERROR`, `NLMSG_DONE`) of the barrier's sequence, in any order (5.8, point 6, item 6); every other record takes the notification path, whatever its sequence | move (refused), after the datagram's records are applied; the snapshot restarts; counted as a failed snapshot |
 | request socket receive failure, with a dump outstanding | as a failed dump: counted |
 | a dump that cannot be sent | as a failed dump: counted; the next try follows a wait of at most a horizon on the wake alone (5.8, point 4, steps 4 and 9) |
 | a barrier that cannot be sent | move (failed); the snapshot restarts at once, on the same notify socket, which is still read; its barrier is sent no sooner than a horizon after the failed one was registered (5.8, point 4, step 4); counted |
@@ -1398,9 +1420,9 @@ Not applicable: the monitor talks only to the local kernel.
 - **Q5. The nexthop bit**: whether the notify socket's bind with the
   nexthop bit succeeds, and whether the socket then receives each kind of
   change, on every supported kernel. On a kernel before 5.3, without the
-  nexthop backport, the bind succeeds (section 13.1). Open: the
-  measurement on Ubuntu 24.04, the oldest supported kernel, and on
-  26.04, each on x86-64 and Arm64. It settles a kernel if its one run
+  nexthop backport, the bind succeeds (section 13.1). Settled on Ubuntu
+  24.04, the oldest supported kernel, on x86-64. Open: the measurement on
+  24.04 on Arm64, and on 26.04 on both. It settles a kernel if its one run
   passes there: the bind succeeds, the kinds the test makes are each
   received, and the barrier's no-op is acknowledged.
 - **Q6.** Closed: every wait is finite and every request has a deadline
@@ -1450,19 +1472,19 @@ Not applicable: the monitor talks only to the local kernel.
   evidence for that time, recorded here, and feeds row 23's own
   qualification.
 
-- **Q10. The sequence of a notification** (5.8, point 6, item 6): whether
+- **Q10. What a notification carries** (5.8, point 6, item 6): whether
   a notification the kernel sends to the notify socket's groups carries
-  the sequence of the request that caused it, in place of 0. If it does,
-  a change another process makes can carry the live barrier's sequence by
-  chance (each socket's sequences start at 1), and the rule that any
-  other record of that sequence refuses the barrier then fails that
-  snapshot. That fails closed, but eight in a row stop the source, which
-  section 8 does not allow for. The measurement: on each supported
-  kernel, in a network namespace, a request with a known sequence and
-  `NLM_F_ACK` that adds an address, and the sequence and port of the
-  notification it causes, read from a second socket. If the sequence is
-  the request's, the rule needs a second test, such as the header's port
-  being this socket's own.
+  the sequence of the request that caused it, in place of 0, and which
+  port id. The barrier's rule holds either way, since no notification
+  answers a barrier. Two things rest on the measurement: whether that
+  chance is real, and that no control reply to another process's request
+  reaches this socket, without which the port id would have to be read.
+  The measurement: on each supported kernel, in a network namespace,
+  another process changes a link, an address, a route and a rule, each
+  request with a chosen sequence and `NLM_F_ACK`; the record is the
+  sequence and port id of every notification of each, the count of
+  control replies the notify socket received meanwhile (0 settles the
+  second), and the port id in the acknowledgement of a barrier of its own.
 
 ### 13.1 Measurements
 
@@ -1482,8 +1504,17 @@ unshare --net -- cargo test -p ironafs-os --lib --locked -- \
 | Question | Test | Settings |
 |---|---|---|
 | Q5 | `q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind` | none |
-| Q7, Q9 | `q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case` | `IRONAFS_MEASURE_ROUNDS=1000`; `IRONAFS_MEASURE_CHURN` unset, for both modes |
+| Q7, Q9 | `q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case` | `IRONAFS_MEASURE_ROUNDS=1000`; `IRONAFS_MEASURE_CHURN` unset, for both modes; `IRONAFS_MEASURE_RECEIVE_BUFFER`, see below |
 | Q8 | `q8_every_report_is_explained_by_its_receive_over_overflows_and_churn` | `IRONAFS_MEASURE_SECONDS=3600` |
+| Q10 | `q10_what_a_notification_of_another_process_s_change_carries` | none |
+
+Q7's backlog is three quarters of the notify socket's receive buffer,
+which is the size the kernel gives a new socket,
+`/proc/sys/net/core/rmem_default`. The kernel `6.8.0-147-generic` does not
+show that file in a network namespace of its own. There, set
+`IRONAFS_MEASURE_RECEIVE_BUFFER` to what the file holds outside, read
+before `unshare`; without either the test fails before it measures. Only
+the measurement reads the file, never the monitor.
 
 Times are from the awake clock; "max"
 is the longest of all rounds. EXECUTED 2026-11-24 unless marked pending.
@@ -1525,19 +1556,26 @@ All six passed:
   `an_overflow_moves_the_generation_then_a_snapshot_moves_it_again`.
 
 They show that the bind with the nexthop bit succeeds there and that each
-kind of change arrives. They are not the measurements of Q5, Q7 or Q8,
-which stay open. The code of the wait on a wake alone and of the
-monitor's workers has changed since that commit, so the tests run again
-on Linux before the change lands.
+kind of change arrives. The same six passed again on that kernel at
+`4a6c1798`, one run each, in a private network namespace. They are not the
+measurements of Q7, Q8 or Q10, which stay open. The code of the monitor's
+workers has changed since that commit too, so the tests run again on
+Linux before the change lands.
 
 **Q5. The nexthop bit.** On `4.19.0-27-arm64`,
 which has no nexthop objects (`ip nexthop add` fails), the notify
 socket's bind with the nexthop bit succeeds, and the socket then
 receives a link, an address, a route and a rule change, each seen; the
 barrier's no-op is acknowledged. On `7.1.4-200.fc44.aarch64` the same,
-with nexthop objects present. Ubuntu 24.04 and 26.04: pending.
+with nexthop objects present. On Ubuntu 24.04 x86-64
+(`6.8.0-147-generic`, EXECUTED 2026-12-24 at `4a6c1798`) the same: the
+bind succeeds, the link, address, route and rule changes are each seen,
+the no-op is acknowledged and nexthop objects are present, which settles
+Q5 there. Ubuntu 24.04 on Arm64, and 26.04: pending.
 
-**Q7. The deadline durations.** At the caps' worst case (1,024 links
+**Q7. The deadline durations.** On `6.8.0-147-generic` nothing was
+measured: the run of 2026-12-24 at `4a6c1798` stopped at the receive
+buffer's size, which its namespace did not show (above). At the caps' worst case (1,024 links
 and 4,096 addresses, counted in each dump), 1,000 rounds of each, on
 `7.1.4-200.fc44.aarch64` (the hosted runners: pending). The barrier's backlog: 24 address additions
 and removals before each no-op, queuing 161,280 of the receive buffer's

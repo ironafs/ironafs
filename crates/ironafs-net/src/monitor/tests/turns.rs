@@ -106,7 +106,7 @@ fn a_failed_clear_stops_the_source_at_once_and_signals_the_other_worker() {
 
 #[test]
 fn a_signal_after_the_state_was_read_ends_the_wait() {
-    let rig = Rig::started();
+    let mut rig = Rig::started();
     rig.request.clear().unwrap();
     let look = rig.request.look().unwrap();
     assert!(look.send.is_none());
@@ -293,7 +293,7 @@ fn eight_dumps_never_answered_stop_the_source_after_eight_deadlines() {
 
 #[test]
 fn the_eighth_expiry_ends_the_worker_before_its_wait_and_signals_the_other() {
-    let rig = Rig::new();
+    let mut rig = Rig::new();
     rig.script.set_silent(true);
     for round in 1..=8 {
         let look = rig.request.look().unwrap();
@@ -695,7 +695,7 @@ fn a_refused_dump_is_tried_again_on_a_fresh_socket_only() {
 
 #[test]
 fn a_send_abandoned_or_stopped_after_its_commit_is_made_and_its_failure_discarded() {
-    let rig = Rig::started();
+    let mut rig = Rig::started();
     rig.resumed();
     let look = rig.request.look().unwrap();
     rig.resumed();
@@ -826,6 +826,30 @@ fn notifications_are_received_while_a_barrier_is_held_off() {
 }
 
 #[test]
+fn a_hold_that_ends_between_the_look_and_the_wait_delays_the_barrier_no_further() {
+    let mut rig = Rig::started();
+    rig.resumed();
+    rig.dumps();
+    rig.script
+        .send_returns(Side::Notify, Err(RouteError::WouldBlock));
+    rig.notify.turn().unwrap();
+    let sends = rig.sent(Side::Notify);
+    // The barrier is wanted again, and its signal is cleared by this turn.
+    rig.dumps();
+    rig.clock.advance(Duration::from_millis(999)).unwrap();
+    rig.notify.clear().unwrap();
+    let look = rig.notify.look().unwrap();
+    assert!(look.send.is_none());
+    rig.clock.advance(Duration::from_millis(1)).unwrap();
+    assert_eq!(
+        rig.notify.check(look.due),
+        Ok(Checked::Wait(Duration::ZERO))
+    );
+    rig.notify.turn().unwrap();
+    assert_eq!(rig.sent(Side::Notify), sends + 1);
+}
+
+#[test]
 fn a_barrier_late_when_its_socket_fails_is_counted_once() {
     for ready in [BOTH, ERROR, HANGUP] {
         let (mut rig, look) = outstanding(Side::Notify);
@@ -845,14 +869,28 @@ fn a_barrier_late_when_its_socket_fails_is_counted_once() {
 }
 
 #[test]
-fn a_flag_reported_with_a_late_dump_is_resolved_by_one_receive() {
-    for ready in [ERROR, HANGUP] {
+fn a_flag_reported_with_a_late_dump_is_resolved_by_one_receive_and_counted_once() {
+    // Late before the wait's report is handled, or only at the receive.
+    for (ready, late_first) in [(ERROR, true), (HANGUP, true), (ERROR, false)] {
         let (mut rig, look) = outstanding(Side::Request);
-        rig.advance(10);
+        if late_first {
+            rig.advance(10);
+        }
         let receives = rig.script.receives(Side::Request);
         assert_eq!(rig.request.act(&Ok(Waited::Ready(ready))), Ok(true));
+        // The receive that resolves the flag ends the dump, once.
+        assert!(rig.is_live(Side::Request));
+        if !late_first {
+            rig.advance(10);
+        }
+        // It was counted, so no wait on the wake alone follows.
+        assert_eq!(rig.request.receive(&look), Ok(false));
         assert!(!rig.is_live(Side::Request));
-        rig.request.receive(&look).unwrap();
+        assert_eq!(
+            rig.told.losses(),
+            [Loss::Resumed, Loss::Failed],
+            "{ready:?} {late_first}"
+        );
         assert_eq!(rig.script.receives(Side::Request), receives + 1);
         let flagged = rig.shared.hold(Some(Side::Request), |state| {
             Ok(state.monitor.is_flagged(Side::Request))
@@ -896,6 +934,20 @@ fn a_stop_before_a_wait_on_the_wake_alone_ends_the_worker_without_it() {
     rig.shared.stop(None);
     assert_eq!(rig.request.pause(Counted::Yes), Err(Stopped));
     assert_eq!(rig.script.pauses(Side::Request), []);
+}
+
+#[test]
+fn a_stop_whose_signal_failed_ends_an_interrupted_wait_on_the_wake_alone() {
+    let rig = Rig::new();
+    let (script, shared) = (rig.script.clone(), Arc::clone(&rig.shared));
+    rig.script.at_pause(Side::Request, move || {
+        script.fail(|faults| faults.signals.request = true);
+        shared.stop(None);
+    });
+    rig.script
+        .pause_returns(Side::Request, Ok(Waited::Interrupted));
+    assert_eq!(rig.request.pause(Counted::Yes), Err(Stopped));
+    assert_eq!(rig.script.pauses(Side::Request), [ROUTE_WAIT_HORIZON]);
 }
 
 #[test]
