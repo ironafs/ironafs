@@ -250,11 +250,12 @@ number and is marked retired; new rules are appended.
           loop or a workflow action. Nor does it read a file that git
           ignores, a repository nested in this one, the nextest
           configuration of another workspace in this repository, such as
-          `fuzz/`, a cargo configuration outside a `.cargo` directory,
-          which `CARGO_HOME` or cargo's `--config <file>` can name, a
-          script elsewhere that a command runs, Rust code from outside the
-          xtask package that is built into it, or settings outside the
-          repository.
+          `fuzz/`, a script elsewhere that a command runs, Rust code from
+          outside the xtask package that is built into it, or settings
+          outside the repository. It does not follow `CARGO_HOME` or
+          cargo's `--config <file>` to find more input; a file they name
+          still gets the ordinary text scan if it is one of the files
+          above.
       - Nextest terminates a test that runs too long, so a deadlock fails
         instead of hanging (`.config/nextest.toml`).
       - A timeout override cites the measured times it rests on. Heavy
