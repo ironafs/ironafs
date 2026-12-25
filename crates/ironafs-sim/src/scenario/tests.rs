@@ -8,7 +8,7 @@
 use super::{Plant, SCENARIOS, find};
 use crate::replay::Replay;
 use crate::sched::Failure;
-use crate::sched::tests::assert_replays;
+use crate::sched::assert_replays;
 use crate::trace::{Decision, decisions, terminal};
 
 fn sample() -> &'static super::Scenario {
