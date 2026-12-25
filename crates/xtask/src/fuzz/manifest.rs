@@ -8,8 +8,10 @@
 //!
 //! Every member has one crate row; every `decoders` crate declares its
 //! decoders, each anchored to a public function of a tracked source file;
-//! every implemented OS site has the site rows the appendix gives it; every declared decoder, fuzzed site and property pairs
-//! with one registered target; every registered target pairs with one
+//! every implemented OS site has the site rows the appendix gives it.
+//! Each declared decoder, fuzzed site and property pairs with one registered
+//! target. A site's target includes its declared validator by path.
+//! Every registered target pairs with one
 //! `[[bin]]`, one tracked source and one non-empty seed directory, and
 //! declares one input-length bound, which its seeds meet. The shared
 //! registry parser checks the optional allocation limit and rejects
@@ -128,6 +130,12 @@ pub(crate) enum Violation {
     Unpaired { target: String, rows: usize },
     /// A target's `[[bin]]` path that is not its own tracked source.
     BinPath { target: String, path: String },
+    /// The target lacks a path attribute for its site's tracked validator.
+    Validator {
+        line: usize,
+        target: String,
+        validator: String,
+    },
     /// A directory under the seeds named for no registered target.
     StraySeeds { name: String },
     /// A target whose seeds do not meet its bound (D9).
@@ -234,6 +242,14 @@ impl fmt::Display for Violation {
                 formatter,
                 "{FUZZ_DIR}/{MANIFEST}: the target {target}'s path {path} is not \
                  {TARGETS_DIR}/{target}.rs as a tracked regular file"
+            ),
+            Self::Validator {
+                line,
+                target,
+                validator,
+            } => write!(
+                formatter,
+                "{file}:{line}: {target} must include the tracked validator {validator}"
             ),
             Self::StraySeeds { name } => write!(
                 formatter,
@@ -687,6 +703,13 @@ fn check_crates(registry: &Registry, members: &[String], violations: &mut Vec<Vi
     }
 }
 
+/// Whether a decoder or validator path names a tracked source in its crate.
+fn tracked_source(root: &Path, krate: &str, path: &str) -> Result<bool, Error> {
+    let path = Path::new(path);
+    let under = path.starts_with(Path::new("crates").join(krate).join("src"));
+    Ok(under && plain(path) && tracked_regular(root, path)?)
+}
+
 /// Item 3: each decoder row's source and anchor.
 fn check_decoders(
     root: &Path,
@@ -694,9 +717,7 @@ fn check_decoders(
     violations: &mut Vec<Violation>,
 ) -> Result<(), Error> {
     for decoder in &registry.decoders {
-        let path = Path::new(&decoder.path);
-        let under = path.starts_with(Path::new("crates").join(&decoder.krate).join("src"));
-        if !(under && plain(path) && tracked_regular(root, path)?) {
+        if !tracked_source(root, &decoder.krate, &decoder.path)? {
             violations.push(Violation::DecoderPath {
                 line: decoder.line,
                 path: decoder.path.clone(),
@@ -933,6 +954,29 @@ fn check_bins(
                 target: row.name.clone(),
                 path: path.clone(),
             });
+            continue;
+        }
+        for site in registry
+            .sites
+            .iter()
+            .filter(|site| site.target.name() == row.name)
+        {
+            let Some(validator) = &site.validator else {
+                continue;
+            };
+            let Some(source) = read(fuzz_dir, path, violations) else {
+                continue;
+            };
+            let anchor = format!(r#"#[path = "../../{validator}"]"#);
+            if !tracked_source(root, SITES_CRATE, validator)?
+                || !source.lines().any(|line| line.trim() == anchor)
+            {
+                violations.push(Violation::Validator {
+                    line: site.line,
+                    target: row.name.clone(),
+                    validator: validator.clone(),
+                });
+            }
         }
     }
     Ok(())

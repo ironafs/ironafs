@@ -134,6 +134,8 @@ pub(super) struct Faults {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ThreadFault {
     Refused,
+    /// The worker is slow to reach its handoff.
+    Delayed,
     /// The call unwinds.
     Unwinds,
     /// It starts, and ends before its worker does anything.
@@ -420,6 +422,7 @@ impl Site for Scripted {
     }
 
     fn receive(&self, socket: &Socket, buffer: &mut [u8]) -> Result<Receipt, RouteError> {
+        assert_eq!(buffer.len(), 65_536);
         self.happen(|script| script.at_receive.of_mut(socket.side));
         let mut script = self.script();
         *script.receives.of_mut(socket.side) += 1;
@@ -541,7 +544,12 @@ impl Site for Scripted {
         self.script().ended.push(ended);
         thread::Builder::new().spawn(move || {
             let _end = end;
-            if fault.is_none() {
+            if fault == Some(ThreadFault::Delayed) {
+                for _ in 0..10_000 {
+                    thread::yield_now();
+                }
+            }
+            if fault != Some(ThreadFault::EndsAtOnce) {
                 body();
             }
         })

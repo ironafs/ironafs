@@ -12,7 +12,7 @@ const VALID: &str = "# A comment.\n\
                      crate\tthree\ttooling\tRepository automation.\n\
                      crate\tironafs-os\tsites\n\
                      decoder\tone\tcrates/one/src/lib.rs\tdecode\tone_decode\n\
-                     site\tlinux-clock\tironafs-os_clock\n\
+                     site\tlinux-clock\tironafs-os_clock\tcrates/ironafs-os/src/clock.rs\n\
                      site\tmem-wipe\tnone\tWrites zeros (`zero`).\n\
                      target\tone_decode\tcap\t256\n\
                      target\tironafs-os_clock\tfixed_width\t18\n";
@@ -51,6 +51,10 @@ fn parse_reads_every_kind_of_row() {
     assert_eq!(
         registry.sites[0].target,
         SiteTarget::Target("ironafs-os_clock".to_owned())
+    );
+    assert_eq!(
+        registry.sites[0].validator.as_deref(),
+        Some("crates/ironafs-os/src/clock.rs")
     );
     assert_eq!(
         registry.sites[1].target,
@@ -94,7 +98,9 @@ fn parse_refuses_every_malformed_row_with_its_line_and_never_skips_one() {
         ("crate\tone\tdecoders\tA reason.", Refusal::UnexpectedReason),
         ("crate\tone\tsites\tA reason.", Refusal::UnexpectedReason),
         ("site\tid\tnone", Refusal::MissingReason),
-        ("site\tid\tt\tA reason.", Refusal::UnexpectedReason),
+        ("site\tid\tt", Refusal::FieldCount),
+        ("site\tid\tt\t", Refusal::EmptyField),
+        ("site\tid\tt\tv.rs\tA reason.", Refusal::FieldCount),
         ("target\tt\tlimit\t5", Refusal::BoundKind),
         ("target\tt\tcap\t0", Refusal::BoundValue),
         ("target\tt\tcap\t4294967297", Refusal::BoundValue),
@@ -133,16 +139,16 @@ fn parse_lists_every_refusal_and_refuses_a_duplicate_key() {
 
 #[test]
 fn parse_reads_a_site_s_targets_and_refuses_none_beside_one() {
-    let registry = parse("site\ts\tt\nsite\ts\tu\n").unwrap();
+    let registry = parse("site\ts\tt\tt.rs\nsite\ts\tu\tu.rs\n").unwrap();
     let names: Vec<_> = registry.sites.iter().map(|row| row.target.name()).collect();
     assert_eq!(names, ["t", "u"]);
     assert_eq!(
-        refusals("site\ts\tt\nsite\ts\tu\nsite\ts\tt\n"),
+        refusals("site\ts\tt\tt.rs\nsite\ts\tu\tu.rs\nsite\ts\tt\tt.rs\n"),
         [(3, Refusal::Duplicate { first: 1 })]
     );
     let beside = [(2, Refusal::NoneBesideTarget { first: 1 })];
-    assert_eq!(refusals("site\ts\tt\nsite\ts\tnone\tR.\n"), beside);
-    assert_eq!(refusals("site\ts\tnone\tR.\nsite\ts\tt\n"), beside);
+    assert_eq!(refusals("site\ts\tt\tt.rs\nsite\ts\tnone\tR.\n"), beside);
+    assert_eq!(refusals("site\ts\tnone\tR.\nsite\ts\tt\tt.rs\n"), beside);
 }
 
 #[test]

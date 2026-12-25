@@ -69,7 +69,7 @@ impl Start {
     /// Nothing was sent or waited for, the source stopped once, and once
     /// the state is dropped another monitor may run.
     #[track_caller]
-    fn never_ran(self) {
+    fn never_ran(self, started: usize) {
         assert_eq!(self.script.sends(), []);
         for side in [Side::Notify, Side::Request] {
             assert_eq!(self.script.timeouts(side), []);
@@ -83,6 +83,7 @@ impl Start {
         // No worker holds the state any more.
         assert!(Arc::into_inner(self.shared).is_some());
         assert!(Claim::take(self.flag).is_ok());
+        assert_eq!(self.script.threads_ended(), started);
     }
 }
 
@@ -233,21 +234,22 @@ fn a_worker_that_unwinds_outside_the_lock_halts_the_source_and_wakes_the_other()
     start.script.reply(Side::Notify, Reply::Datagram(route()));
     assert_eq!(start.script.threads_ended(), 2);
     assert!(start.reader.current().is_err());
+    assert_eq!(start.told.stops(), 0);
 }
 
 #[test]
 fn a_thread_that_does_not_start_aborts_the_one_that_did() {
     for (side, started) in [(Side::Notify, 0), (Side::Request, 1)] {
         let start = Start::new();
-        start
-            .script
-            .fail(|faults| *faults.threads.of_mut(side) = Some(ThreadFault::Refused));
+        start.script.fail(|faults| {
+            faults.threads.notify = Some(ThreadFault::Delayed);
+            *faults.threads.of_mut(side) = Some(ThreadFault::Refused);
+        });
         assert!(matches!(
             Startup::begin(&start.shared),
             Err(MonitorError::Thread(_))
         ));
-        assert_eq!(start.script.threads_ended(), started);
-        start.never_ran();
+        start.never_ran(started);
     }
 }
 
@@ -262,8 +264,7 @@ fn a_wake_that_cannot_be_made_aborts_both_workers() {
             Startup::begin(&start.shared),
             Err(MonitorError::Socket(_))
         ));
-        assert_eq!(start.script.threads_ended(), 2);
-        start.never_ran();
+        start.never_ran(2);
     }
 }
 
@@ -278,8 +279,7 @@ fn a_worker_that_ends_before_its_handoff_aborts_the_other() {
             Startup::begin(&start.shared),
             Err(MonitorError::Thread(_))
         ));
-        assert_eq!(start.script.threads_ended(), 2);
-        start.never_ran();
+        start.never_ran(2);
     }
 }
 
@@ -292,8 +292,7 @@ fn an_unwind_before_the_start_decision_aborts_and_joins_what_started() {
         .fail(|faults| faults.threads.request = Some(ThreadFault::Unwinds));
     let begun = catch_unwind(AssertUnwindSafe(|| Startup::begin(&start.shared).is_ok()));
     assert!(begun.is_err());
-    assert_eq!(start.script.threads_ended(), 1);
-    start.never_ran();
+    start.never_ran(1);
     // After both handoffs, immediately before "start".
     let start = Start::new();
     let begun = catch_unwind(AssertUnwindSafe(|| {
@@ -301,8 +300,7 @@ fn an_unwind_before_the_start_decision_aborts_and_joins_what_started() {
         panic!("a planted unwind");
     }));
     assert!(begun.is_err());
-    assert_eq!(start.script.threads_ended(), 2);
-    start.never_ran();
+    start.never_ran(2);
 }
 
 #[test]
@@ -340,7 +338,7 @@ fn a_handoff_never_waits_whether_or_not_its_receiver_is_still_held() {
             arrival.is_some_and(|arrival| matches!(arrival.try_recv(), Ok(Ok(_)))),
             held
         );
-        start.never_ran();
+        start.never_ran(0);
     }
 }
 

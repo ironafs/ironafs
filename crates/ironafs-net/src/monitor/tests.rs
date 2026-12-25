@@ -26,6 +26,60 @@ mod turns;
 
 use script::Scripted;
 
+#[cfg(all(target_os = "linux", not(miri)))]
+#[test]
+fn only_the_notify_worker_joins_the_change_groups() {
+    use super::site::{Route, Site};
+
+    // RouteSocket keeps its descriptor private. Find the new socket by
+    // inode, since its netlink port need not be the process id.
+    let sockets = || {
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| std::fs::read_link(entry.unwrap().path()).ok())
+            .collect::<Vec<_>>()
+    };
+    for (side, groups) in [(Side::Request, 0), (Side::Notify, 0x8004_05d1)] {
+        let before = sockets();
+        let _socket = Route.socket(side).unwrap();
+        let after = sockets();
+        let table = std::fs::read_to_string("/proc/net/netlink").unwrap();
+        let mut lines = table.lines();
+        let header = lines.next().unwrap();
+        let column = |name| header.split_whitespace().position(|s| s == name).unwrap();
+        let inode = column("Inode");
+        let joined = lines.find_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let link = std::path::PathBuf::from(format!("socket:[{}]", fields[inode]));
+            (after.contains(&link) && !before.contains(&link))
+                .then(|| u32::from_str_radix(fields[column("Groups")], 16).unwrap())
+        });
+        assert_eq!(joined, Some(groups), "{side:?}");
+    }
+}
+
+#[cfg(all(target_os = "linux", not(miri)))]
+#[test]
+fn the_request_workers_pause_waits_for_the_timeout_or_a_signal() {
+    use super::site::{Route, Site};
+    use ironafs_os::{OsClock, Ready, Waited, read_clock};
+
+    let wake = Route.wake(Side::Request).unwrap();
+    let timeout = Duration::from_millis(50);
+    let now = || read_clock(OsClock::Awake).unwrap();
+    let before = now();
+    assert_eq!(Route.pause(&wake, timeout).unwrap(), Waited::TimedOut);
+    assert!(Duration::from_nanos(now() - before) >= timeout);
+    Route.signal(&wake).unwrap();
+    assert_eq!(
+        Route.pause(&wake, timeout).unwrap(),
+        Waited::Ready(Ready {
+            woken: true,
+            ..Ready::default()
+        })
+    );
+}
+
 /// A hook that does what it was given.
 struct Hook<F>(F);
 

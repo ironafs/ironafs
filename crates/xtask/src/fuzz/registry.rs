@@ -102,6 +102,8 @@ pub(crate) struct SiteRow {
     pub(crate) line: usize,
     pub(crate) id: String,
     pub(crate) target: SiteTarget,
+    /// Repository-relative path of the validator included by a target.
+    pub(crate) validator: Option<String>,
 }
 
 /// A target's one input-length bound (testing.md D9).
@@ -336,9 +338,10 @@ fn row<'t>(
     };
     let refuse = |refusal| refuse(Some(kind), refusal);
     let required_count = match (kind, rest) {
-        ("crate" | "site", [_, _] | [_, _, _]) => 2,
+        ("crate", [_, _] | [_, _, _]) => 2,
+        ("site", [_, "none"]) => return Err(refuse(Refusal::MissingReason)),
         ("decoder", [_, _, _, _]) => 4,
-        ("property", [_, _, _]) | ("target", _) => 3,
+        ("site" | "property", [_, _, _]) | ("target", _) => 3,
         _ => return Err(refuse(Refusal::FieldCount)),
     };
     let (required, trailing) = rest
@@ -376,12 +379,9 @@ fn row<'t>(
             });
             Ok((kind, vec![*target]))
         }
-        ("site", [id, class]) => {
-            let reason = trailing.first().copied();
+        ("site", [id, class, detail]) => {
             let target = if *class == "none" {
-                SiteTarget::None(reason_of(reason).map_err(refuse)?.to_owned())
-            } else if reason.is_some() {
-                return Err(refuse(Refusal::UnexpectedReason));
+                SiteTarget::None((*detail).to_owned())
             } else {
                 SiteTarget::Target((*class).to_owned())
             };
@@ -396,6 +396,7 @@ fn row<'t>(
             registry.sites.push(SiteRow {
                 line,
                 id: (*id).to_owned(),
+                validator: (!is_none(&target)).then(|| (*detail).to_owned()),
                 target,
             });
             Ok((kind, vec![*id, *class]))

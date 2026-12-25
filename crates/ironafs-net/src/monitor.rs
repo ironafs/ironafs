@@ -128,7 +128,9 @@ mod linux {
         ///
         /// # Errors
         ///
-        /// [`Stopped`] once the source has stopped.
+        /// [`Stopped`] once the source has stopped or if called from one of
+        /// its hooks. A hook already holds the lock, so its call is refused
+        /// without stopping the source.
         pub fn resumed(&self) -> Result<(), Stopped> {
             self.0.resumed()
         }

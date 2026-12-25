@@ -480,6 +480,12 @@ fn two_signals_are_cleared_by_one_clear() {
     wake.signal().unwrap();
     assert!(wake.clear().unwrap());
     assert!(!wake.clear().unwrap());
+    // At the counter's maximum a further signal is already delivered.
+    (&wake.descriptor)
+        .write_all(&(u64::MAX - 1).to_ne_bytes())
+        .unwrap();
+    wake.signal().unwrap();
+    assert!(wake.clear().unwrap());
     assert_eq!(
         socket.wait(&wake, Duration::from_millis(10)).unwrap(),
         Waited::TimedOut

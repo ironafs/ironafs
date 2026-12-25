@@ -1595,10 +1595,13 @@ needed header here. The cell does not replace any platform proof.
         lock (sequence and deadline set, the deadline starting from the
         fresh sample taken at registration) before its send, which is
         then made with the lock released and is non-blocking. The
-        deadline's duration for a dump and for a barrier are named
-        constants of the monitor's specification: **open item**,
-        settled there before code, with the evidence of a dump's and a
-        barrier's round trip on the supported kernels.
+        dump and barrier deadlines are named constants, provisional
+        until the round trips are measured. No shipped program may start
+        the monitor until section 13.1 of the monitor's specification
+        records the measurements for Q5 and Q7 to Q10, including the hour
+        of churn, for every kernel that program supports. For row 23,
+        `implemented` in `sites.json` means only that the calls exist
+        and are checked.
       - **One terminal transition per attempt.** A send failure ("would
         block" included), an expiry and a terminal answer each end an
         attempt only through one transition taken under the state lock,

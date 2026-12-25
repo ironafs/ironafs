@@ -195,6 +195,9 @@ pub(crate) struct Running<S: Site> {
 
 impl<S: Site> Running<S> {
     pub(crate) fn resumed(&self) -> Result<(), Stopped> {
+        if self.shared.is_held_here() {
+            return Err(Stopped);
+        }
         self.shared.hold(None, |state| state.monitor.resumed())
     }
 }

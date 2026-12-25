@@ -148,6 +148,7 @@ fn a_late_attempt_ends_before_the_datagram_that_answers_it_is_read() {
     rig.dumps();
     rig.notify.clear().unwrap();
     let look = rig.notify.look().unwrap();
+    assert!(!rig.script.is_signalled(Side::Notify));
     // The send queues the acknowledgement.
     let sent = rig.notify.dispatch(&look).unwrap();
     assert_eq!(sent, Dispatched::Made(look.due));
@@ -164,6 +165,8 @@ fn a_late_attempt_ends_before_the_datagram_that_answers_it_is_read() {
     let mut rig = Rig::new();
     rig.request.clear().unwrap();
     let look = rig.request.look().unwrap();
+    assert_eq!(rig.script.signals(Side::Request), 0);
+    assert!(!rig.script.is_signalled(Side::Request));
     rig.request.dispatch(&look).unwrap();
     rig.advance(10);
     assert_eq!(rig.request.act(&Ok(Waited::Ready(BOTH))), Ok(None));
@@ -933,6 +936,12 @@ fn a_flag_reported_with_a_late_dump_is_resolved_by_one_receive_and_counted_once(
         assert_eq!(flagged, Ok(false));
         rig.recover();
     }
+    // A resume during the wait abandons the dump. The old socket still
+    // needs one receive to resolve the flag, then a pause before renewal.
+    let (mut rig, look) = outstanding(Side::Request);
+    rig.resumed();
+    assert_eq!(rig.request.act(&Ok(Waited::Ready(HANGUP))), Ok(Some(true)));
+    assert_eq!(rig.request.receive(&look, true), Ok(true));
 }
 
 #[test]
@@ -966,7 +975,9 @@ fn a_stop_before_a_wait_on_the_wake_alone_ends_the_worker_without_it() {
         .send_returns(Side::Request, Err(RouteError::WouldBlock));
     assert_eq!(rig.request.turn(), Err(Stopped));
     let rig = Rig::new();
-    rig.shared.stop(None);
+    let shared = Arc::clone(&rig.shared);
+    rig.script
+        .at_clear(Side::Request, move || shared.stop(None));
     assert_eq!(rig.request.pause(Counted::Yes), Err(Stopped));
     assert_eq!(rig.script.pauses(Side::Request), []);
 }
@@ -1352,18 +1363,18 @@ fn a_request_to_stop_made_in_a_hold_is_applied_before_the_lock_is_released() {
     assert!(rig.script.is_signalled(Side::Request));
 }
 
-/// A rig whose last hook, told of `cause`, drops the handle put in the
-/// returned slot: the slot is the test's, and the hook only looks into it.
-fn dropping_at(cause: Cause) -> (Rig, Arc<Mutex<Option<Running<super::Scripted>>>>) {
-    let slot: Arc<Mutex<Option<Running<_>>>> = Arc::default();
+type Slot = Arc<Mutex<Option<Running<super::Scripted>>>>;
+
+/// The test owns the handle's slot. Only the hook told of `cause` uses it.
+fn with_handle_at(cause: Cause, act: fn(&Slot)) -> (Rig, Slot) {
+    let slot = Slot::default();
     let seen = Arc::downgrade(&slot);
     let rig = Rig::with(move |change| {
         if let Move::To(_, told) = change
             && told == cause
             && let Some(slot) = seen.upgrade()
         {
-            let handle = slot.lock().unwrap().take();
-            drop(handle);
+            act(&slot);
         }
     });
     let running = Running {
@@ -1372,6 +1383,23 @@ fn dropping_at(cause: Cause) -> (Rig, Arc<Mutex<Option<Running<super::Scripted>>
     };
     *slot.lock().unwrap() = Some(running);
     (rig, slot)
+}
+
+fn dropping_at(cause: Cause) -> (Rig, Slot) {
+    with_handle_at(cause, |slot| {
+        let handle = slot.lock().unwrap().take();
+        drop(handle);
+    })
+}
+
+#[test]
+fn a_resume_from_a_hook_is_refused_and_the_snapshot_still_publishes() {
+    let (mut rig, _slot) = with_handle_at(Cause::Snapshot, |slot| {
+        let handle = slot.lock().unwrap();
+        assert_eq!(handle.as_ref().unwrap().resumed(), Err(Stopped));
+    });
+    rig.recover();
+    assert_eq!(rig.told.causes(), [Cause::Snapshot]);
 }
 
 #[test]

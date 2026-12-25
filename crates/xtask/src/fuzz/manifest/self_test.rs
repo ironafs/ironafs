@@ -35,7 +35,7 @@ crate\tironafs-os\tsites\n\
 crate\tquiet\tnone\tNo decoder.\n\
 crate\ttools\ttooling\tRepository automation.\n\
 decoder\talpha\tcrates/alpha/src/lib.rs\tdecode\talpha_decode\n\
-site\tlinux-clock\tironafs-os_clock\n\
+site\tlinux-clock\tironafs-os_clock\tcrates/ironafs-os/src/clock.rs\n\
 site\tmem-wipe\tnone\tWrites zeros locally (`zero`).\n\
 target\talpha_decode\tcap\t4\n\
 target\tironafs-os_clock\tfixed_width\t3\n";
@@ -105,16 +105,20 @@ fn two_targets(dir: &Path) -> Result<(), Error> {
         "| `linux-clock` | `ironafs-os_clock` | `fixed_width 3` | |\n\
          | `linux-clock` | `ironafs-os_tick` | `fixed_width 2` | |\n",
     )?;
-    add_row(dir, "site\tlinux-clock\tironafs-os_tick")?;
+    add_row(
+        dir,
+        "site\tlinux-clock\tironafs-os_tick\tcrates/ironafs-os/src/tick.rs",
+    )?;
     add_row(dir, "target\tironafs-os_tick\tfixed_width\t2")?;
     let mut manifest = PLANTED_MANIFEST.to_owned();
     manifest.push_str(
         "\n[[bin]]\nname = \"ironafs-os_tick\"\npath = \"fuzz_targets/ironafs-os_tick.rs\"\n",
     );
     write_file(&dir.join(MANIFEST), &manifest)?;
+    write_file(&dir.join("crates/ironafs-os/src/tick.rs"), "// validator\n")?;
     write_file(
         &dir.join("fuzz/fuzz_targets/ironafs-os_tick.rs"),
-        "// tick\n",
+        "#[path = \"../../crates/ironafs-os/src/tick.rs\"]\nmod invariants;\n",
     )?;
     write_file(&dir.join("fuzz/seeds/ironafs-os_tick/two"), "22")
 }
@@ -139,8 +143,12 @@ fn plant(dir: &Path) -> Result<(), Error> {
     )?;
     write_file(&dir.join("fuzz/fuzz_targets/alpha_decode.rs"), "// alpha\n")?;
     write_file(
+        &dir.join("crates/ironafs-os/src/clock.rs"),
+        "// validator\n",
+    )?;
+    write_file(
         &dir.join("fuzz/fuzz_targets/ironafs-os_clock.rs"),
-        "// clock\n",
+        "#[path = \"../../crates/ironafs-os/src/clock.rs\"]\nmod invariants;\n",
     )?;
     write_file(&dir.join("fuzz/seeds/alpha_decode/four"), "four")?;
     write_file(&dir.join("fuzz/seeds/alpha_decode/five"), "five!")?;
@@ -297,12 +305,12 @@ const CASES: &[Case] = &[
             edit(
                 dir,
                 REGISTRY,
-                "ironafs-os_clock\n",
-                "ironafs-os_clock\tIt is.\n",
+                "ironafs-os_clock\tcrates/ironafs-os/src/clock.rs\n",
+                "ironafs-os_clock\tcrates/ironafs-os/src/clock.rs\tIt is.\n",
             )
         },
         members: MEMBERS,
-        expect: |found| refused(found, 7, Refusal::UnexpectedReason),
+        expect: |found| refused(found, 7, Refusal::FieldCount),
     },
     Case {
         name: "an unknown bound kind",
@@ -673,7 +681,7 @@ const CASES: &[Case] = &[
             edit(
                 dir,
                 REGISTRY,
-                "site\tlinux-clock\tironafs-os_clock",
+                "site\tlinux-clock\tironafs-os_clock\tcrates/ironafs-os/src/clock.rs",
                 "site\tlinux-clock\tnone\tNo fixture.",
             )
         },
@@ -798,7 +806,12 @@ const CASES: &[Case] = &[
         when: When::Before,
         change: |dir| {
             two_targets(dir)?;
-            edit(dir, REGISTRY, "site\tlinux-clock\tironafs-os_tick\n", "")
+            edit(
+                dir,
+                REGISTRY,
+                "site\tlinux-clock\tironafs-os_tick\tcrates/ironafs-os/src/tick.rs\n",
+                "",
+            )
         },
         members: MEMBERS,
         expect: |found| {
@@ -824,6 +837,24 @@ const CASES: &[Case] = &[
                 if id == "linux-clock"
                     && what == "it is classified ironafs-os_tick, the appendix says ironafs-os_clock")
         },
+    },
+    Case {
+        name: "two targets of one site with their validators swapped",
+        when: When::Before,
+        change: |dir| {
+            two_targets(dir)?;
+            for (target, other) in [("clock", "tick"), ("tick", "clock")] {
+                edit(
+                    dir,
+                    &format!("fuzz/fuzz_targets/ironafs-os_{target}.rs"),
+                    &format!("/{target}.rs"),
+                    &format!("/{other}.rs"),
+                )?;
+            }
+            Ok(())
+        },
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Validator { line: 7, target, .. } if target == "ironafs-os_clock"),
     },
     Case {
         name: "a site's second target whose bound differs from the appendix's",

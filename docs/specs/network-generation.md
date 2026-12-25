@@ -1021,8 +1021,11 @@ points or differs from them.
 
 8. **Deadline durations,** named constants of `ironafs-netgen`
    `[OWN]`, provisional until section 13, Q7, is measured on every
-   supported kernel, which is before the change that adds the driver is
-   merged:
+   supported kernel. No shipped program may start the monitor until
+   section 13.1 records the measurements for Q5 and Q7 to Q10, including
+   the hour of churn, for every kernel that program supports. For row 23,
+   `implemented` in `sites.json` means only that the calls exist and are
+   checked.
    - `DUMP_DEADLINE`, 10 seconds, for each link and address dump: from
      the request's registration to its `NLMSG_DONE`.
    - `BARRIER_DEADLINE`, 10 seconds, from the barrier's registration to
@@ -1415,8 +1418,9 @@ Not applicable: the monitor talks only to the local kernel.
   through which interface the route toward an address leaves, asked with
   an `RTM_GETROUTE` request on the request socket. Later part of #97.
 - **Q2.** Closed: the fuzz target is section 10, point 5's.
-- **Q3. Resume detection**: who calls the resume input (the daemon's
-  clock-pair check, ADR 0004 C37, point 4).
+- **Q3. Resume detection.** The change that starts the monitor must
+  also call `MonitorHandle::resumed()` when the daemon's clock pair
+  detects a suspend (ADR 0004 C37, point 4).
 - **Q4. The crate row**: C4, point 1's table gains `ironafs-netgen`, and
   point 3's `ironafs-net` row gains the monitor. Decided: the amendment of
   C4 (Working) is written with the M2a amendments (#53), a cross-PR item;
@@ -1436,11 +1440,8 @@ Not applicable: the monitor talks only to the local kernel.
 - **Q6.** Closed: every wait is finite and every request has a deadline
   (5.8, points 5 and 6).
 - **Q7. The deadline durations** (5.8, point 8): `DUMP_DEADLINE` and
-  `BARRIER_DEADLINE` are provisional. Sheet 23 wants them "settled
-  there before code"; the code exists with the provisional values, and
-  the driver is not merged before the measurement settles them: on each
-  supported kernel (Ubuntu 24.04
-  and 26.04, x86-64 and Arm64; section 13.1), in a
+  `BARRIER_DEADLINE` are provisional. Measure on each supported kernel
+  (Ubuntu 24.04 and 26.04, x86-64 and Arm64, section 13.1), in a
   network namespace holding the caps' worst case (1,024 links and 4,096
   addresses, 5.5, point 3), the time from registration to `NLMSG_DONE`
   of each dump, and to the barrier's acknowledgement behind a backlog
@@ -1459,11 +1460,10 @@ Not applicable: the monitor talks only to the local kernel.
   route churn, logging every wait's `revents` with the receive that
   followed; a flag that no receive explained, or none ever, is
   recorded with its kernel. It does not block the code, which fails
-  closed either way (5.8, point 7). It blocks marking row 23
-  implemented: a kernel that raised such flags often would keep the
-  generation unavailable (a loss each time on the notify socket) or
-  stop the source (8 failed dumps on the request socket), and only the
-  measurement can rule that out.
+  closed either way (5.8, point 7). A kernel that raised such flags
+  often would keep the generation unavailable (a loss each time on the
+  notify socket) or stop the source (8 failed dumps on the request
+  socket), and only the measurement can rule that out.
 - **Q9. A send that waits inside the kernel** (5.8, point 3): whether
   `sendto` with `MSG_DONTWAIT` on a route socket can still wait inside
   the kernel, for a lock the kernel's own handler takes (ADR 0005,
@@ -1701,9 +1701,8 @@ overflow error. Every `POLLERR` was explained by the error return of
 the receive that followed: no unexplained flag. That run did not check
 that its churn, one `ip` process, lasted the hour; the test now does. It is
 not run again on this kernel: no rule rests on it. The code fails closed
-whatever a kernel reports (5.8, point 7), and marking row 23 implemented
-waits for the hour on the supported kernels, of which this is not one (ADR
-0004, L37). There it is pending, on Ubuntu 24.04 x86-64 too.
+whatever a kernel reports (5.8, point 7). The hour is pending on all
+supported kernels (ADR 0004, L37), including Ubuntu 24.04 x86-64.
 
 **Q9. A send that waits inside the kernel.** The same rounds as Q7, on
 `7.1.4-200.fc44.aarch64`; each send's own duration, 1,000 of each:
