@@ -170,6 +170,18 @@ fn halt_makes_reads_fail_and_tells_no_consumer() {
     }
 }
 
+#[test]
+fn a_stop_already_asked_for_prevents_even_the_first_hook_of_a_move() {
+    let (make, seen) = probes();
+    let (mut publisher, reader) = Publisher::new(make);
+    publisher.stop_request().ask();
+    assert_eq!(publisher.advance(Cause::Snapshot), Err(Stopped));
+    assert_eq!(reader.current(), Err(Unavailable));
+    for each in &seen {
+        assert_eq!((each.moves(), each.stops()), (0, 1));
+    }
+}
+
 /// Asks for a stop when told of a move.
 struct Asker(Arc<AtomicBool>);
 

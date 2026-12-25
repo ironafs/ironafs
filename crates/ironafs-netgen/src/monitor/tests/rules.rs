@@ -152,12 +152,12 @@ fn refresh_moves(monitor: &mut Monitor, reader: &Reader, number: usize) -> bool 
 fn the_address_table_tells_a_refresh_up_to_its_cap_and_again_after_a_snapshot_that_fits() {
     let (mut monitor, reader, _) = started();
     monitor.fault(Loss::Resumed).unwrap();
-    snapshot_of_addresses(&mut monitor, ADDRESSES_MAX);
-    assert_eq!(monitor.addresses.entries.len(), ADDRESSES_MAX);
+    snapshot_of_addresses(&mut monitor, 4096);
+    assert_eq!(monitor.addresses.entries.len(), 4096);
     assert!(!refresh_moves(&mut monitor, &reader, 0));
     // One more, by a notification: every message is then a change, and
     // nothing is kept.
-    assert!(refresh_moves(&mut monitor, &reader, ADDRESSES_MAX));
+    assert!(refresh_moves(&mut monitor, &reader, 4096));
     assert!(monitor.addresses.entries.is_empty());
     assert!(refresh_moves(&mut monitor, &reader, 0));
     assert!(refresh_moves(&mut monitor, &reader, 0));

@@ -597,6 +597,25 @@ fn a_dump_answered_with_an_error_is_refused_and_starts_again() {
 }
 
 #[test]
+fn an_acknowledgement_refuses_a_dump_even_after_its_terminator() {
+    for after_done in [false, true] {
+        let (mut monitor, reader, seen) = started();
+        monitor.resumed().unwrap();
+        let links = monitor.dump().unwrap();
+        let mut datagram = Vec::new();
+        if after_done {
+            datagram.extend(done(links.sequence, MULTI));
+        }
+        datagram.extend(refusal(links.sequence, 0));
+        monitor.replied(&datagram).unwrap();
+        assert_eq!(seen[0].last_loss(), loss_code(Loss::Refused));
+        assert_eq!(reader.current(), Err(Unavailable));
+        assert!(monitor.must_renew(Side::Request));
+        assert!(monitor.dump().unwrap().is_links());
+    }
+}
+
+#[test]
 fn a_malformed_or_truncated_dump_starts_again() {
     let (mut monitor, reader, seen) = started();
     monitor.fault(Loss::Overflow).unwrap();
@@ -616,7 +635,7 @@ fn a_malformed_or_truncated_dump_starts_again() {
 fn eight_failed_snapshots_in_a_row_stop_the_source() {
     let (make, seen) = probes();
     let (mut monitor, reader) = fresh(make);
-    for _ in 1..SNAPSHOT_ATTEMPTS {
+    for _ in 1..8 {
         monitor.dump_fault(Loss::Failed).unwrap();
     }
     assert_eq!(monitor.dump_fault(Loss::Failed), Err(Stopped));
@@ -693,7 +712,7 @@ fn a_table_over_its_cap_treats_every_message_of_its_kind_as_a_change() {
     resubscribe(&mut monitor);
     let links = monitor.dump().unwrap();
     let mut datagram = Vec::new();
-    for index in 0..=i32::try_from(super::LINKS_MAX).unwrap() {
+    for index in 0..=1024 {
         datagram.extend(up_link(links.sequence, index + 10));
     }
     datagram.extend(done(links.sequence, MULTI));
@@ -807,7 +826,7 @@ fn a_snapshot_publishes_only_when_its_barrier_comes_back_on_the_notify_socket() 
     let addresses = monitor.dump().unwrap();
     monitor.replied(&done(addresses.sequence, MULTI)).unwrap();
     // Dumped, but not published: the barrier has not come back.
-    assert_eq!(monitor.dump(), None);
+    assert_eq!(monitor.commit(Side::Request, &now()), Ok(None));
     assert!(monitor.is_wanted(Side::Notify));
     let barrier = monitor.barrier().unwrap();
     assert!(!monitor.is_wanted(Side::Notify));

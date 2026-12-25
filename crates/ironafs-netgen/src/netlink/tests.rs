@@ -156,7 +156,7 @@ fn dump_request_is_the_header_and_a_padded_rtgenmsg() {
 
 #[test]
 fn ifa_flags_replaces_the_one_byte_flags_and_ifa_local_wins() {
-    let datagram = build::address(20, AF_INET6, 3, 64, 0x20, |body| {
+    let datagram = build::address(20, AF_INET6, 3, 64, 0x80, |body| {
         build::attribute(body, 1, &[0xfe; 16]);
         build::attribute(body, 8, &0x0000_0220_u32.to_ne_bytes());
         build::attribute(
@@ -185,11 +185,12 @@ fn removed_link_and_address_route_rule_nexthop_and_control_types_are_told_apart(
         datagram.extend(build::message(kind, 0, 0, &[0; 12]));
     }
     datagram.extend(build::message(2, 0, 0, &error_body(-105)));
+    datagram.extend(build::message(2, 0, 0, &error_body(1)));
     datagram.extend(build::message(4, 0, 0, &[]));
     datagram.extend(build::message(1, 0, 0, &[]));
     datagram.extend(build::message(99, 0, 0, &[1, 2, 3]));
     let found = events(&datagram).unwrap();
-    assert_eq!(found.len(), 12);
+    assert_eq!(found.len(), 13);
     assert_eq!(found[0], Event::LinkGone(4));
     assert!(matches!(
         found[1],
@@ -212,6 +213,7 @@ fn removed_link_and_address_route_rule_nexthop_and_control_types_are_told_apart(
             Event::Nexthop,
             Event::Nexthop,
             Event::Error(-105),
+            Event::Error(1),
             Event::Overrun,
             Event::Skipped,
             Event::Skipped,

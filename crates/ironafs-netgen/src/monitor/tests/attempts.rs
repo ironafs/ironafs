@@ -74,7 +74,7 @@ fn a_dump_never_answered_ends_at_its_deadline_and_the_eighth_in_a_row_stops_the_
     for round in 1..=SNAPSHOT_ATTEMPTS {
         commit(&mut monitor, Side::Request).unwrap();
         let due = monitor.due(Side::Request).unwrap();
-        assert_eq!(due.remaining(&now()), DUMP_DEADLINE);
+        assert_eq!(due.remaining(&now()), Duration::from_secs(10));
         assert_eq!(due.remaining(&before), Duration::from_millis(1));
         assert_eq!(due.remaining(&deadline), Duration::ZERO);
         assert_eq!(due.remaining(&after), Duration::ZERO);
@@ -126,6 +126,8 @@ fn a_late_acknowledgement_never_publishes_whether_the_expiry_or_it_comes_first()
 fn an_acknowledgement_just_before_the_deadline_publishes() {
     let (mut monitor, reader, _) = recovering!();
     let barrier = dump_to_barrier(&mut monitor);
+    let due = monitor.due(Side::Notify).unwrap();
+    assert_eq!(due.remaining(&now()), Duration::from_secs(10));
     receive_at(
         &mut monitor,
         Side::Notify,
@@ -342,6 +344,7 @@ fn a_datagram_with_no_record_of_the_barrier_s_sequence_leaves_it_live() {
     let barrier = dump_to_barrier(&mut monitor);
     let mut datagram = build::message(24, 0, barrier + 1, &[0; 12]);
     datagram.extend(ack(barrier + 1));
+    datagram.extend(refusal(barrier + 2, -105));
     monitor.notified(&datagram).unwrap();
     assert_eq!(seen[0].last_change(), change_code(Change::Route));
     assert_eq!(monitor.barrier(), Some(barrier));
@@ -349,6 +352,35 @@ fn a_datagram_with_no_record_of_the_barrier_s_sequence_leaves_it_live() {
     assert_eq!(reader.current(), Err(Unavailable));
     monitor.notified(&ack(barrier)).unwrap();
     assert_eq!(current(&reader), 4);
+}
+
+#[test]
+fn an_earlier_control_reply_of_another_sequence_cannot_install_the_tables() {
+    let (mut monitor, reader, seen) = recovering!();
+    let barrier = dump_to_barrier(&mut monitor);
+    let mut datagram = ack(barrier + 1);
+    // The link precedes the real acknowledgement, so the snapshot is dirty.
+    datagram.extend(up_link(0, 9));
+    datagram.extend(ack(barrier));
+    monitor.notified(&datagram).unwrap();
+    assert_eq!(reader.current(), Err(Unavailable));
+    assert_eq!(seen[0].snapshots(), 1);
+    assert!(monitor.links.entries.contains_key(&2));
+    assert!(monitor.dump().unwrap().is_links());
+}
+
+#[test]
+fn a_bad_tail_keeps_the_acknowledgement_from_installing_even_empty_tables() {
+    for tail in [build::message(4, 0, 0, &[]), alloc::vec![0; 15]] {
+        let (mut monitor, reader, _) = recovering!();
+        let barrier = dump_to_barrier(&mut monitor);
+        let mut datagram = ack(barrier);
+        datagram.extend(tail);
+        monitor.notified(&datagram).unwrap();
+        assert_eq!(reader.current(), Err(Unavailable));
+        assert!(monitor.links.entries.contains_key(&2));
+        assert!(monitor.must_renew(Side::Notify));
+    }
 }
 
 /// The request socket, idle and with a dump live, and the notify socket,
