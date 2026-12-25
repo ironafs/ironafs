@@ -203,7 +203,7 @@ fn command_fixes_everything_but_the_filter() {
     };
     let packages = ["a", "b"].into();
     let built = |plants: &[&Plant]| {
-        let inherited = ["PATH", "NEXTEST_PROFILE", "nextest_Run_Ignored"];
+        let inherited = ["PATH", "NEXTEST", "NEXTEST_PROFILE", "nextest_Run_Ignored"];
         let command = command(
             Path::new("/tree"),
             Path::new("/build"),
@@ -255,6 +255,7 @@ fn command_fixes_everything_but_the_filter() {
 
     assert_eq!(variables.get("PATH"), None, "left as it is");
     for (name, value) in [
+        ("NEXTEST", None),
         ("NEXTEST_PROFILE", None),
         ("nextest_Run_Ignored", None),
         ("CARGO_BUILD_TARGET", None),

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A small JSON reader for the output of `cargo metadata` and nextest's
-//! test list.
+//! A small JSON reader.
 
 use std::fmt;
 

@@ -20,6 +20,7 @@ mod json;
 mod junit;
 mod length;
 mod metadata;
+mod nextest;
 mod os;
 mod plant;
 mod prepush;

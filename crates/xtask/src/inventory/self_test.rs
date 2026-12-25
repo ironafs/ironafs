@@ -9,7 +9,7 @@
 //! passes on the clean inventory and on a recorded removal.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::source::{self, Cargo};
 use super::{CHECK, DIR, Outcome, REMOVED, Run, TARGETS, Violation, check_against, verdict};
@@ -252,8 +252,7 @@ fn check_case(
     write_revision(root, base)?;
     let base = commit(root, None)?;
     write_revision(root, current)?;
-    // The report is the check's, not the self-test's.
-    check_against(root, scratch, &base, run, &mut Vec::new())
+    check_against(root, scratch, &base, run).map(|(_, outcome)| outcome)
 }
 
 /// The fixture's real run must show what the cases rest on.
@@ -285,6 +284,36 @@ fn check_run(run: &Run) -> Vec<String> {
     )]
 }
 
+fn prepare(dir: &Path) -> Result<(PathBuf, Run), Error> {
+    let manifest = fixture().write(dir)?;
+    let root = manifest
+        .parent()
+        .ok_or(Error::UnexpectedOutput("the fixture's manifest path"))?;
+    let root = root
+        .canonicalize()
+        .map_err(Error::path_io("locate planted repository", root))?;
+    let run = source::run(&Cargo::Fixture {
+        root: &root,
+        target: &dir.join("target"),
+    })?;
+    fixture::git(&root, &["init", "-q"])?;
+    Ok((root, run))
+}
+
+/// Checks the command's exit status in the fixture repository, which
+/// has no merge base. Only the xtask executable can invoke itself here.
+///
+/// # Errors
+///
+/// Returns the first unexpected result, setup or reporting error.
+pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
+    let root = cases(dir, output)?;
+    let child = fixture::xtask_command(&root, &[CHECK])
+        .and_then(|mut command| command.output().map_err(Error::io("run xtask inventory")))
+        .map_err(Error::could_not_run(CHECK))?;
+    fixture::expect_exit(CHECK, "no default base", &child, 2, "--base <rev>")
+}
+
 /// Runs every planted case against a fixture in `dir`. The fixture is built
 /// in a target directory outside its workspace, as `CARGO_TARGET_DIR` can
 /// ask for.
@@ -293,19 +322,8 @@ fn check_run(run: &Run) -> Vec<String> {
 ///
 /// Returns a self-test failure naming the first case that did not end as
 /// planted, or an error if the fixture cannot be built or run.
-pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let manifest = fixture().write(dir)?;
-    let root = manifest
-        .parent()
-        .ok_or(Error::UnexpectedOutput("the fixture's manifest path"))?;
-    let root = &root
-        .canonicalize()
-        .map_err(Error::path_io("locate planted repository", root))?;
-    let target = dir.join("target");
-    let mut run = source::run(&Cargo::Fixture {
-        root,
-        target: &target,
-    })?;
+pub(super) fn cases(dir: &Path, output: &mut impl Write) -> Result<PathBuf, Error> {
+    let (root, mut run) = prepare(dir).map_err(Error::could_not_run(CHECK))?;
     let found = check_run(&run);
     if !found.is_empty() {
         return Err(Error::self_test(CHECK, "the fixture's run", found));
@@ -317,10 +335,10 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         .copied()
         .unwrap_or_default()
         .clone_into(&mut run.target);
-    fixture::git(root, &["init", "-q"])?;
     let scratch = dir.join("scratch");
     for case in CASES {
-        let outcome = check_case(root, &scratch, &run, case.base, case.current)?;
+        let outcome = check_case(&root, &scratch, &run, case.base, case.current)
+            .map_err(Error::could_not_run(CHECK))?;
         if !(case.expect)(&outcome) {
             return Err(Error::self_test_findings(
                 CHECK,
@@ -332,7 +350,7 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
             .map_err(Error::io("report inventory --self-test"))?;
     }
     // A base with no inventory: a removal could not be seen.
-    match check_case(root, &scratch, &run, (&[], &[]), (CLEAN, &[])) {
+    match check_case(&root, &scratch, &run, (&[], &[]), (CLEAN, &[])) {
         Err(Error::Unverified { reasons, .. })
             if reasons.iter().any(|reason| reason.contains(DIR)) => {}
         other => {
@@ -349,7 +367,8 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let mut empty = run;
     empty.listed.retain(|test| test.name == "tests::guest");
     empty.results.clear();
-    let outcome = check_case(root, &scratch, &empty, elsewhere, elsewhere)?;
+    let outcome = check_case(&root, &scratch, &empty, elsewhere, elsewhere)
+        .map_err(Error::could_not_run(CHECK))?;
     if !matches!(verdict(&outcome), Err(Error::Unverified { .. })) {
         return Err(Error::self_test(
             CHECK,
@@ -362,5 +381,6 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         "inventory --self-test: {} planted cases, the base with no inventory and the empty run ended as planted",
         CASES.len()
     )
-    .map_err(Error::io("report inventory --self-test"))
+    .map_err(Error::io("report inventory --self-test"))?;
+    Ok(root)
 }

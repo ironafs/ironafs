@@ -12,11 +12,8 @@ use std::process::Stdio;
 
 use super::{Base, CHECK, DIR, FEATURE_SETS, Files, REMOVED, Run, listing};
 use crate::cell::read_capped;
-use crate::{Command, Error, files, junit, output_text, repository, retries, reuse_report};
-
-/// nextest's exit status when tests ran and some failed; the run still
-/// wrote its report.
-const TESTS_FAILED: i32 = 100;
+use crate::nextest::{self, TESTS_FAILED};
+use crate::{Command, Error, files, junit, output_text, repository, reuse_report};
 
 /// The nextest profile whose `JUnit` report the check reads (its `junit.path`
 /// in `.config/nextest.toml`).
@@ -54,29 +51,23 @@ impl Cargo<'_> {
 
     /// `cargo nextest <subcommand>` on the whole workspace, with the check's
     /// profile and none of the settings nextest takes from the environment.
-    pub(super) fn nextest(&self, subcommand: &str) -> Command {
-        let mut command = Command::new("cargo");
-        // nextest reads its configuration from the workspace it runs in.
-        command
-            .current_dir(self.root())
-            .args(["nextest", subcommand, "--workspace"])
-            .args(["--profile", PROFILE]);
-        for (name, _) in env::vars_os() {
-            if retries::strip_prefix_ignore_case(name.as_encoded_bytes(), b"NEXTEST").is_some() {
-                command.env_remove(name);
-            }
-        }
-        match self {
-            Self::Repository(_) => command.arg("--locked"),
-            Self::Fixture { target, .. } => {
-                command.arg("--offline").env("CARGO_TARGET_DIR", target)
-            }
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if Cargo cannot use the fixture's build directory.
+    pub(super) fn nextest(&self, subcommand: &str) -> Result<Command, Error> {
+        let (build, option) = match self {
+            Self::Repository(_) => (None, "--locked"),
+            Self::Fixture { target, .. } => (Some(*target), "--offline"),
         };
-        command
+        let inherited = env::vars_os().map(|(name, _)| name);
+        let mut command = nextest::command(self.root(), subcommand, build, inherited)?;
+        command.args(["--workspace", "--profile", PROFILE, option]);
+        Ok(command)
     }
 }
 
-/// Lists every test of the workspace for the host target with the default
+/// Lists every test of the workspace with the default
 /// feature set; nothing is run.
 ///
 /// # Errors
@@ -85,7 +76,7 @@ impl Cargo<'_> {
 pub(super) fn list(cargo: &Cargo<'_>) -> Result<Run, Error> {
     let text = output_text(
         cargo
-            .nextest("list")
+            .nextest("list")?
             .args(["--message-format", "json"])
             .stderr(Stdio::inherit()),
         listing::COMMAND,
@@ -131,7 +122,7 @@ fn execute(cargo: &Cargo<'_>) -> Result<(PathBuf, bool), Error> {
         _ => {}
     }
     let status = cargo
-        .nextest("run")
+        .nextest("run")?
         .args(["--retries", "0", "--no-tests", "fail", "--no-fail-fast"])
         .status()
         .map_err(Error::io(COMMAND))?;

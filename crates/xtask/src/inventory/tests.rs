@@ -389,6 +389,12 @@ fn inventory_check_ignores_entries_for_other_targets() {
 fn inventory_check_fails_on_malformed_lines() {
     let spaces = "separated by one space";
     for (text, reason) in [
+        (
+            "demo a\ndemo b\ndemo c\tz target=aarch64-apple-darwin\n",
+            "control character",
+        ),
+        ("demo a\r\n", "control character"),
+        ("demo::\x1b a\n", "control character"),
         ("demo b\ndemo a\n", "lines are sorted"),
         ("demo a\ndemo a\ndemo b\n", "each appears once"),
         (
@@ -461,19 +467,66 @@ fn update_writes_a_file_for_a_new_crate_and_nothing_when_complete() {
 }
 
 #[test]
-fn inventory_exits_2_when_it_could_not_run_and_1_on_violations() {
-    let unrun = Error::could_not_run(super::CHECK)(Error::UnexpectedOutput("cargo nextest list"));
+fn inventory_report_failure_preserves_the_verdict() {
+    let run = ordinary_run();
+    let current = files("demo a\ndemo b\n", None);
+    let report = |outcome: &Outcome| {
+        let mut full: &mut [u8] = &mut [];
+        super::report("base", &run, outcome, &mut full)
+    };
+    let found = reconcile(&files("demo a\n", None), &current, &run);
+    let error = report(&found).unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    assert!(
+        matches!(error, Error::Rules { violations: ref lines, .. } if *lines == violations(&found)),
+        "{error}"
+    );
+
+    let error = report(&reconcile(&current, &current, &run)).unwrap_err();
+    assert_eq!(error.exit_code(), 1);
     assert!(matches!(
-        unrun,
-        Error::Unverified {
-            check: "inventory",
+        error,
+        Error::Io {
+            operation: "report inventory",
             ..
         }
     ));
-    assert_eq!(unrun.exit_code(), 2);
+    assert_unverified(report(&Outcome::default()), "no inventory entry");
+}
 
-    let found = Error::could_not_run(super::CHECK)(Error::rule(super::CHECK, "x"));
-    assert_eq!(found.exit_code(), 1);
+#[test]
+fn inventory_self_test_exits_1_when_its_report_fails() {
+    use std::io;
+
+    // Leave a file where cleanup expects a directory, so both operations fail.
+    struct BrokenReport<'a>(&'a std::path::Path);
+
+    impl io::Write for BrokenReport<'_> {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            fixture::remove_dir(self.0).unwrap();
+            fixture::write_file(self.0, "blocks cleanup").unwrap();
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let executable = std::env::current_exe().unwrap();
+    let scratch =
+        fixture::fresh_dir(fixture::build_dir_of(&executable).unwrap(), super::CHECK).unwrap();
+    let result = super::run(&super::Mode::SelfTest, &mut BrokenReport(&scratch));
+    std::fs::remove_file(scratch).unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(error.exit_code(), 1, "{error}");
+    assert!(matches!(
+        error,
+        Error::Io {
+            operation: "report inventory --self-test",
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -614,7 +667,9 @@ fn nextest_takes_the_check_s_profile_and_nothing_from_the_environment() {
         fixture::rerun_test(
             "inventory::tests::nextest_takes_the_check_s_profile_and_nothing_from_the_environment",
             |child| {
-                child.env(MIXED, "default");
+                child
+                    .env(MIXED, "default")
+                    .env("CARGO_BUILD_TARGET", "foreign");
             },
         );
         return;
@@ -630,7 +685,27 @@ fn nextest_takes_the_check_s_profile_and_nothing_from_the_environment() {
     );
     let root = std::path::Path::new(".");
     for subcommand in ["list", "run"] {
-        let command = source::Cargo::Repository(root).nextest(subcommand);
+        let target = root.join("build");
+        let command = source::Cargo::Fixture {
+            root,
+            target: &target,
+        }
+        .nextest(subcommand)
+        .unwrap();
+        let changes: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        for (name, value) in [
+            ("CARGO_BUILD_TARGET", None),
+            ("CARGO_BUILD_BUILD_DIR", Some(target.as_os_str())),
+            ("RUSTC_WRAPPER", Some("".as_ref())),
+            ("RUSTC_WORKSPACE_WRAPPER", Some("".as_ref())),
+        ] {
+            assert_eq!(
+                changes.get(std::ffi::OsStr::new(name)),
+                Some(&value),
+                "{name}"
+            );
+        }
+        let command = source::Cargo::Repository(root).nextest(subcommand).unwrap();
         for name in &set {
             assert!(
                 command.get_envs().any(|change| change == (name, None)),
@@ -999,7 +1074,7 @@ fn update_tags_a_test_listed_only_for_another_target() {
 fn inventory_self_test_reads_a_run_built_outside_its_workspace() {
     let dir = fixture::test_dir("inventory-self-test").unwrap();
     let mut output = Vec::new();
-    let result = self_test::run(&dir, &mut output);
+    let result = self_test::cases(&dir, &mut output);
     fixture::remove_dir(&dir).unwrap();
     result.unwrap();
     let output = String::from_utf8(output).unwrap();

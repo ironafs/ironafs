@@ -26,17 +26,15 @@ use std::time::Duration;
 use super::record::Plant;
 use crate::fixture::write_file;
 use crate::json;
+use crate::nextest::{self, TESTS_FAILED};
 use crate::pure::first_error;
-use crate::{Command, Error, bans, os};
+use crate::{Command, Error, bans};
 
 #[cfg(test)]
 mod tests;
 
 /// nextest's exit code when no test ran.
 const NO_TESTS_RUN: i32 = 4;
-
-/// nextest's exit code when a test failed.
-const TESTS_FAILED: i32 = 100;
 
 /// nextest's exit code when the tests did not build.
 const BUILD_FAILED: i32 = 101;
@@ -117,10 +115,9 @@ fn command(
         .iter()
         .map(|plant| format!("(package(={}) & test(={}))", plant.package, plant.test))
         .collect();
-    let mut command = Command::new("cargo");
+    let mut command = nextest::command(tree, "run", Some(build), inherited)?;
     command
-        .current_dir(tree)
-        .args(["nextest", "run", "--locked"])
+        .arg("--locked")
         .args(["--no-fail-fast", "--retries", "0", "--no-tests", "fail"])
         // No test group of the workspace keeps two tests apart here.
         .args(["--test-threads", "1"])
@@ -132,16 +129,7 @@ fn command(
     for package in packages {
         command.args(["--package", package]);
     }
-    for name in inherited {
-        // Windows reads a variable by its name in any case.
-        let upper = name.to_string_lossy().to_ascii_uppercase();
-        if upper.starts_with("NEXTEST_") {
-            command.env_remove(name);
-        }
-    }
-    os::pin::without_wrappers(&mut command);
     bans::plain_terminal(&mut command);
-    bans::isolated_build(&mut command, build)?;
     command
         .env("NEXTEST_EXPERIMENTAL_LIBTEST_JSON", "1")
         // Set but empty, it also stands over the flags of a target or a
@@ -149,7 +137,6 @@ fn command(
         .env("CARGO_ENCODED_RUSTFLAGS", "")
         // A plant may leave a name unused.
         .env("CARGO_BUILD_WARNINGS", "warn")
-        .env_remove("CARGO_BUILD_TARGET")
         // With one thread, the harness prints the name before the test
         // runs, and what the test prints can split the line that
         // `failure` looks for.

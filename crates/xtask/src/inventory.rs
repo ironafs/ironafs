@@ -302,10 +302,13 @@ fn parse_inventory(crate_name: &str, text: &str, violations: &mut Vec<Violation>
                 reason,
             });
         };
-        if previous.is_some_and(|previous| previous >= line) {
+        if previous.replace(line).is_some_and(|prev| prev >= line) {
             format("lines are sorted and each appears once".to_owned());
         }
-        previous = Some(line);
+        if line.contains(char::is_control) {
+            format("a line must not contain a control character".to_owned());
+            continue;
+        }
         let fields: Vec<&str> = line.split(' ').collect();
         if fields.iter().any(|field| field.is_empty()) {
             format("fields are separated by one space, with no blank lines".to_owned());
@@ -315,11 +318,9 @@ fn parse_inventory(crate_name: &str, text: &str, violations: &mut Vec<Violation>
             format("a line is `<binary id> <test name>`, then its tags".to_owned());
             continue;
         };
-        if crate_of(binary) != crate_name {
-            format(format!(
-                "{binary} belongs in {DIR}/{}.txt",
-                crate_of(binary)
-            ));
+        let owner = crate_of(binary);
+        if owner != crate_name {
+            format(format!("{binary} belongs in {DIR}/{owner}.txt"));
             continue;
         }
         let mut entry = Entry {
@@ -797,6 +798,7 @@ fn verdict(outcome: &Outcome) -> Result<(), Error> {
 
 /// Prints the removed, newly quarantined and moved names first, then the
 /// quarantined tests skipped, the per-crate counts and what was left.
+/// Returns the verdict even if writing failed, or the write error on a pass.
 fn report(base: &str, run: &Run, outcome: &Outcome, output: &mut impl Write) -> Result<(), Error> {
     let mut lines = vec![format!(
         "inventory: target {}, features {}, {HOSTED}, base {base}",
@@ -825,9 +827,10 @@ fn report(base: &str, run: &Run, outcome: &Outcome, output: &mut impl Write) -> 
         outcome.compared
     ));
     lines.push(String::new());
-    output
+    let reported = output
         .write_all(lines.join("\n").as_bytes())
-        .map_err(Error::io("report inventory"))
+        .map_err(Error::io("report inventory"));
+    verdict(outcome).and(reported)
 }
 
 /// Refuses a run on a target the inventory keeps no entries for.
@@ -846,8 +849,8 @@ fn check_target(run: &Run) -> Result<(), Error> {
 }
 
 /// Reads the inventory at `root`, and at `base` through git, reconciles
-/// them with `run` and prints the report. `scratch` is space for git's
-/// answers.
+/// them with `run` and returns the base label and outcome.
+/// Git writes its answers in `scratch`.
 ///
 /// # Errors
 ///
@@ -858,30 +861,29 @@ fn check_against(
     scratch: &Path,
     base: &str,
     run: &Run,
-    output: &mut impl Write,
-) -> Result<Outcome, Error> {
+) -> Result<(String, Outcome), Error> {
     check_target(run)?;
     let current = source::read_files(root)?;
     let (shown, base_files) = source::base_files(root, scratch, base)?;
-    let outcome = reconcile(&current, &base_files, run);
-    report(&shown, run, &outcome, output)?;
-    Ok(outcome)
+    Ok((shown, reconcile(&current, &base_files, run)))
 }
 
 /// Runs `cargo xtask inventory` in `mode` on this repository.
 ///
 /// # Errors
 ///
-/// Returns the violations (exit status 1), or why it could not run (exit
-/// status 2).
+/// Returns findings or a reporting or cleanup error (exit status 1),
+/// or why the check could not run (exit status 2).
 pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
-    repository::with_scratch(CHECK, |root, scratch| match mode {
+    repository::with_scratch_settled(CHECK, |root, scratch| match mode {
         Mode::SelfTest => self_test::run(scratch, output),
         Mode::Update => {
-            let run = source::list(&source::Cargo::Repository(root))?;
+            let run = source::list(&source::Cargo::Repository(root))
+                .map_err(Error::could_not_run(CHECK))?;
             check_target(&run)?;
-            let changed = update(&source::read_files(root)?, &run);
-            source::write_files(root, &changed)?;
+            let current = source::read_files(root).map_err(Error::could_not_run(CHECK))?;
+            let changed = update(&current, &run);
+            source::write_files(root, &changed).map_err(Error::could_not_run(CHECK))?;
             for (name, _) in &changed {
                 writeln!(output, "inventory update: wrote {DIR}/{name}.txt")
                     .map_err(Error::io("report inventory update"))?;
@@ -900,10 +902,11 @@ pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
                 Some(base) => base.clone(),
                 None => source::default_base(root)?,
             };
-            let run = source::run(&source::Cargo::Repository(root))?;
-            let outcome = check_against(root, scratch, &base, &run, output)?;
-            verdict(&outcome)
+            let run = source::run(&source::Cargo::Repository(root))
+                .map_err(Error::could_not_run(CHECK))?;
+            let (shown, outcome) =
+                check_against(root, scratch, &base, &run).map_err(Error::could_not_run(CHECK))?;
+            report(&shown, &run, &outcome, output)
         }
     })
-    .map_err(Error::could_not_run(CHECK))
 }

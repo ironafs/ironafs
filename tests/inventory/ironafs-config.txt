@@ -120,6 +120,7 @@ ironafs-config::it schema::source_syntax_precedes_schema
 ironafs-config::it schema::source_walk_respects_definition_order
 ironafs-config::it schema::sysname_is_known_without_a_witness
 ironafs-config::it schema::sysname_refuses_explicit_values_pending_rules
+ironafs-config::it schema::untrusted_main_file_is_refused_beside_a_healthy_directory
 ironafs-config::it schema::valid_local_model_preserves_assignments
 ironafs-config::it schema::validation_never_inserts_defaults
 ironafs-config::it seed_replay::replay_accepted
