@@ -257,7 +257,8 @@ number and is marked retired; new rules are appended.
         the bound and decides which caps are too large.
         While a target waits for registration or a bound, the pull request
         that adds or changes the reader names the open issue that owes
-        the target. #271 owes the one for `cargo metadata`.
+        the target. #271 owes the one for `cargo metadata`, whose byte
+        cap waits for #545.
       - One whose input is all trusted needs no fuzz target. It gets
         property tests or accepted and rejected fixtures; for an on-disk
         format, rule 9 says which tests it needs. A new or changed one says

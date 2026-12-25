@@ -155,7 +155,6 @@ Commit: 34fac79445d09a9170db911d6d62bcd5c5a11001
 
 ## MISSING
 
-- The issue for the byte cap of the `cargo metadata` reader.
 - The test strategy's own comparison of the fuzz registry with the rules that govern it (section 9).
 - Hosted CI on the final head. At `adbfc499` all 18 checks passed.
 - If main moves before the merge, the join and a fresh basis for the whole read (`docs/workflow.md` §3, step 8).
