@@ -44,6 +44,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+pub mod driver;
 pub mod errno;
 pub mod init;
 pub mod opcode;
