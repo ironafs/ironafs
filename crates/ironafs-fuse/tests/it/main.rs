@@ -7,5 +7,4 @@
 
 mod decode;
 mod decode_invariants;
-mod directory;
 mod seed_replay;
