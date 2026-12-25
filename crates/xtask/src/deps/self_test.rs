@@ -1404,8 +1404,9 @@ const FIXTURE_THIRD_PARTY: ThirdPartyLists<'static> = &[
     ("ironafs-sim", &["relay"]),
 ];
 
-/// A workspace the rules allow, with one crate of each kind, a development
-/// dependency on a test-only crate, a foreign-function crate in
+/// A workspace the rules allow, with one crate of each kind, a layer crate
+/// that reaches `ironafs-time` only through the crates its list allows, a
+/// development dependency on a test-only crate, a foreign-function crate in
 /// `ironafs-os` and, through a crate its list names, in `ironafs-gss`, a
 /// pure crate whose source this check does not read, the
 /// `ironafs-client` of `clean_sources`, `ironafs-disk` in its gate-only
@@ -1456,7 +1457,6 @@ fn clean() -> Fixture {
                 "ironafs-ipc",
                 "ironafs-os",
                 "ironafs-crypto",
-                "ironafs-time",
             ],
         ),
         (
@@ -1602,6 +1602,14 @@ fn is_gate_only_table(violation: &Violation, declared: &str) -> bool {
 
 fn is_linked(violation: &Violation, from: &str, to: &str) -> bool {
     is_edge(violation, from, to, Rule::RealAndSimulatedLinked)
+}
+
+/// Whether the violation is the layer `ironafs-fuse` reaching `to`, which
+/// is behind the core, through exactly `via`.
+fn is_layer_bypass(violation: &Violation, via: &[&str], to: &str) -> bool {
+    matches!(violation, Violation::Edge { from, via: path, to: found, rule }
+        if *rule == Rule::LayerBypassesCore && from == "ironafs-fuse"
+            && path == via && found == to)
 }
 
 /// Whether the violation is a namesake `name`. Its id is compared exactly,
@@ -1759,7 +1767,8 @@ const CASES: &[Case] = &[
     Case {
         name: "a layer crate on ironafs-client",
         plant: |fixture| fixture.depend("ironafs-fuse", "ironafs-client"),
-        // ironafs-client brings ironafs-cache with it: both are reported.
+        // ironafs-client brings ironafs-cache, ironafs-proto and ironafs-rx
+        // with it: each is reported.
         expect: &[
             |found| {
                 is_edge(
@@ -1769,19 +1778,25 @@ const CASES: &[Case] = &[
                     Rule::LayerBypassesCore,
                 )
             },
-            |found| {
-                matches!(found, Violation::Edge { from, via, to, rule: Rule::LayerBypassesCore }
-                    if from == "ironafs-fuse" && to == "ironafs-cache" && via == &["ironafs-client"])
-            },
+            |found| is_layer_bypass(found, &["ironafs-client"], "ironafs-cache"),
+            |found| is_layer_bypass(found, &["ironafs-client"], "ironafs-proto"),
+            |found| is_layer_bypass(found, &["ironafs-client"], "ironafs-rx"),
         ],
     },
     Case {
         name: "a layer crate reaching ironafs-cache through a pure crate",
         plant: |fixture| fixture.depend("ironafs-ipc", "ironafs-cache"),
-        expect: &[|found| {
-            matches!(found, Violation::Edge { from, via, to, rule: Rule::LayerBypassesCore }
-                if from == "ironafs-fuse" && to == "ironafs-cache" && via == &["ironafs-ipc"])
-        }],
+        expect: &[
+            |found| is_layer_bypass(found, &["ironafs-ipc"], "ironafs-cache"),
+            |found| is_layer_bypass(found, &["ironafs-ipc", "ironafs-cache"], "ironafs-proto"),
+            |found| {
+                is_layer_bypass(
+                    found,
+                    &["ironafs-ipc", "ironafs-cache", "ironafs-proto"],
+                    "ironafs-rx",
+                )
+            },
+        ],
     },
     Case {
         name: "a layer crate on ironafs-cache under another name",
@@ -1791,14 +1806,18 @@ const CASES: &[Case] = &[
                 "state = { package = \"ironafs-cache\", path = \"../ironafs-cache\" }",
             );
         },
-        expect: &[|found| {
-            is_edge(
-                found,
-                "ironafs-fuse",
-                "ironafs-cache",
-                Rule::LayerBypassesCore,
-            )
-        }],
+        expect: &[
+            |found| {
+                is_edge(
+                    found,
+                    "ironafs-fuse",
+                    "ironafs-cache",
+                    Rule::LayerBypassesCore,
+                )
+            },
+            |found| is_layer_bypass(found, &["ironafs-cache"], "ironafs-proto"),
+            |found| is_layer_bypass(found, &["ironafs-cache", "ironafs-proto"], "ironafs-rx"),
+        ],
     },
     Case {
         name: "a layer crate on a workspace crate outside its list",
@@ -1811,6 +1830,54 @@ const CASES: &[Case] = &[
                 Rule::LayerOutsideList,
             )
         }],
+    },
+    Case {
+        name: "a layer crate on ironafs-time",
+        plant: |fixture| fixture.depend("ironafs-fuse", "ironafs-time"),
+        expect: &[|found| {
+            is_edge(
+                found,
+                "ironafs-fuse",
+                "ironafs-time",
+                Rule::LayerOutsideList,
+            )
+        }],
+    },
+    Case {
+        name: "a layer crate on each protocol client",
+        plant: |fixture| {
+            fixture.add_crate("ironafs-rxgk", &[]);
+            fixture.depend("ironafs-fuse", "ironafs-rx");
+            fixture.depend("ironafs-fuse", "ironafs-rxkad");
+            fixture.depend("ironafs-fuse", "ironafs-rxgk");
+            fixture.depend("ironafs-fuse", "ironafs-proto");
+        },
+        // Each is reported as behind the core, and not also as outside the
+        // layer's list.
+        expect: &[
+            |found| is_layer_bypass(found, &[], "ironafs-rx"),
+            |found| is_layer_bypass(found, &[], "ironafs-rxkad"),
+            |found| is_layer_bypass(found, &[], "ironafs-rxgk"),
+            |found| is_layer_bypass(found, &[], "ironafs-proto"),
+        ],
+    },
+    Case {
+        name: "a layer crate reaching each protocol client and ironafs-xdr through ironafs-ipc",
+        plant: |fixture| {
+            fixture.add_crate("ironafs-rxgk", &[]);
+            fixture.depend("ironafs-ipc", "ironafs-rx");
+            fixture.depend("ironafs-ipc", "ironafs-rxkad");
+            fixture.depend("ironafs-ipc", "ironafs-rxgk");
+            fixture.depend("ironafs-ipc", "ironafs-proto");
+            fixture.depend("ironafs-ipc", "ironafs-xdr");
+        },
+        // The IPC messages are XDR: ironafs-xdr is not behind the core.
+        expect: &[
+            |found| is_layer_bypass(found, &["ironafs-ipc"], "ironafs-rx"),
+            |found| is_layer_bypass(found, &["ironafs-ipc"], "ironafs-rxkad"),
+            |found| is_layer_bypass(found, &["ironafs-ipc"], "ironafs-rxgk"),
+            |found| is_layer_bypass(found, &["ironafs-ipc"], "ironafs-proto"),
+        ],
     },
     Case {
         name: "ironafs-rx on an AFS crate",
@@ -2001,14 +2068,20 @@ const CASES: &[Case] = &[
     Case {
         name: "ironafs-os on a workspace crate outside its list",
         plant: |fixture| fixture.depend("ironafs-os", "ironafs-proto"),
-        expect: &[|found| {
-            is_edge(
-                found,
-                "ironafs-os",
-                "ironafs-proto",
-                Rule::DriverOutsideList,
-            )
-        }],
+        // A layer uses ironafs-os, so what ironafs-os reaches, a layer
+        // reaches too.
+        expect: &[
+            |found| {
+                is_edge(
+                    found,
+                    "ironafs-os",
+                    "ironafs-proto",
+                    Rule::DriverOutsideList,
+                )
+            },
+            |found| is_layer_bypass(found, &["ironafs-os"], "ironafs-proto"),
+            |found| is_layer_bypass(found, &["ironafs-os", "ironafs-proto"], "ironafs-rx"),
+        ],
     },
     Case {
         name: "a cryptography crate outside ironafs-crypto and ironafs-os",
@@ -2953,10 +3026,7 @@ const CASES: &[Case] = &[
         plant: |fixture| fixture.depend("ironafs-ipc", "ironafs-disk"),
         expect: &[
             |found| is_edge(found, "ironafs-ipc", "ironafs-disk", Rule::PureOnNonPure),
-            |found| {
-                matches!(found, Violation::Edge { from, via, to, rule: Rule::LayerBypassesCore }
-                    if from == "ironafs-fuse" && to == "ironafs-disk" && via == &["ironafs-ipc"])
-            },
+            |found| is_layer_bypass(found, &["ironafs-ipc"], "ironafs-disk"),
         ],
     },
     Case {
@@ -3266,11 +3336,13 @@ const NAMED: &[Named] = &[
                 fixture.dependency_line("ironafs-fuse", "ironafs-net = \"1\"");
             },
             // The declaration is one of the workspace ironafs-net, which is
-            // outside a layer's list, whatever Cargo resolved it to.
+            // outside a layer's list, whatever Cargo resolved it to, and
+            // takes the layer on to ironafs-rx.
             expect: &[
                 |found| is_namesake(found, "ironafs-net"),
                 |found| is_third_party(found, "ironafs-fuse", "ironafs-net"),
                 |found| is_edge(found, "ironafs-fuse", "ironafs-net", Rule::LayerOutsideList),
+                |found| is_layer_bypass(found, &["ironafs-net"], "ironafs-rx"),
             ],
         },
         name: "ironafs-net",

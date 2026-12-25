@@ -97,19 +97,35 @@ const CLIENT_SIDE: &[&str] = &["ironafs-client", "ironafs-cache", "ironafs-vfs"]
 const RX_MAY_USE: &[&str] = &["ironafs-xdr", "ironafs-time", "ironafs-crypto"];
 const CRYPTO_MAY_USE: &[&str] = &["ironafs-time"];
 
-/// What a layer crate never reaches through normal or build dependencies
-/// (ADR 0004, C4, point 4).
-const BEHIND_THE_CORE: &[&str] = &["ironafs-client", "ironafs-cache", "ironafs-disk"];
+/// What a layer crate never reaches through normal or build dependencies,
+/// directly or through other crates (ADR 0004, C4, point 4, and L1): the
+/// core, the cache, the disk driver and the protocol clients, which are Rx,
+/// its security classes and the RPC clients. `ironafs-xdr` is not among
+/// them: the IPC messages are XDR (C44, point 1), so a layer reaches it
+/// through `ironafs-ipc`, though `LAYER_MAY_USE` keeps a layer from
+/// depending on it directly. A direct edge to one of these is reported
+/// once, under this rule: `direct_violations` leaves it out of
+/// `Rule::LayerOutsideList`.
+const BEHIND_THE_CORE: &[&str] = &[
+    "ironafs-client",
+    "ironafs-cache",
+    "ironafs-disk",
+    "ironafs-rx",
+    "ironafs-rxkad",
+    "ironafs-rxgk",
+    "ironafs-proto",
+];
 
 /// The only workspace crates a layer crate depends on directly (ADR 0004,
-/// C4, point 4): the contract, events, IPC, cryptography, time, and its
-/// own operating-system bindings.
+/// C4, point 4, and L1): the contract, events, IPC, cryptography and its
+/// own operating-system bindings. A crate one of these depends on, such as
+/// `ironafs-time` under `ironafs-vfs`, is reached through it and is not
+/// listed here.
 const LAYER_MAY_USE: &[&str] = &[
     "ironafs-vfs",
     "ironafs-events",
     "ironafs-ipc",
     "ironafs-crypto",
-    "ironafs-time",
     "ironafs-os",
 ];
 
@@ -422,13 +438,15 @@ impl Rule {
                 "a pure crate depends only on pure crates (ADR 0004, C4, points 1 and 4)"
             }
             Self::LayerBypassesCore => {
-                "no layer crate depends on ironafs-client or ironafs-cache, or reaches \
-                 ironafs-disk through normal or build dependencies (ADR 0004, C4, point 4)"
+                "no layer crate reaches ironafs-client, ironafs-cache, ironafs-disk or the \
+                 protocol clients (ironafs-rx, ironafs-rxkad, ironafs-rxgk, ironafs-proto) \
+                 through normal or build dependencies, directly or through other crates \
+                 (ADR 0004, C4, point 4, and L1)"
             }
             Self::LayerOutsideList => {
                 "of the workspace a layer crate depends only on ironafs-vfs, ironafs-events, \
-                 ironafs-ipc, ironafs-crypto, ironafs-time and its operating-system bindings, \
-                 ironafs-os (ADR 0004, C4, point 4)"
+                 ironafs-ipc, ironafs-crypto and its operating-system bindings, ironafs-os \
+                 (ADR 0004, C4, point 4, and L1)"
             }
             Self::RxKnowsAfs => {
                 "ironafs-rx knows nothing of AFS: of the workspace it uses only ironafs-xdr, \
