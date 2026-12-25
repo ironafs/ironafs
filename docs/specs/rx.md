@@ -3188,7 +3188,9 @@ column misread in both. They bear out these figures and no others:
 - SC6: the reply sizes of 002, and which first copies carry bit 1;
 - SC7: the 641 code-1 ACKs that each answer a DATA with bit 1, and the
   first ACK of the 157 replies;
-- SC8 and SC9: the distances, with their exceptions, and the zero echo;
+- SC8 and SC9: the distances, with their exceptions, and the zero echo.
+  For the smallest distance of a reason-8 ACK, 1, both programs count the
+  prototype's runs together with the two campaigns;
 - SC10: every count, and the order of the calls on a connection a
   fileserver opened; no delay and no quiet time;
 - SC11: the entry octets, the 538 ACKs, whether the first entry is a
