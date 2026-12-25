@@ -230,4 +230,3 @@ extension by the presence of a high word, and keys identities by label.
 The observations they bear on were also read from the word tables.
 
 The completeness pass after the round: PASS, with the counts of the join.
-
