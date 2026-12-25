@@ -190,6 +190,8 @@ EXECUTED on macOS, arm64, on 2026-12-24, at that tree: `cargo nextest run -p iro
 
 EXECUTED on Linux, on 2026-12-24, at `088c5ddb9ad5f54b1ce071b968f153459eb2226c`: `cargo xtask check` as a whole, exit 0; 2793 tests passed and 18 were skipped. It ran without `reuse` and `cargo-deny`, which are not installed there. The controller ran it.
 
+Join with `main` at `ab44cd8c56b802df59b2e5ef066583a983d2022c`: `74bcd97c34c0c59d61a348ad64783be8195ca4e4`, tree `4e5d4cbb4f086251909c03deb83ca5630a803a92`, no conflict. `main` brought nothing in `ironafs-fuse`, the specifications or the fuzz crate. EXECUTED on macOS, arm64, on 2026-12-24, at that tree: `cargo nextest run` for `ironafs-fuse` and `ironafs-vfs`, 174 passed; the doc-tests of `ironafs-fuse`, passed; `cargo clippy -p ironafs-fuse --all-targets` for macOS, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`, no warning; `cargo fmt --all --check`, `cargo xtask check-length` and `reuse lint`, passed. NOT EXECUTED: `cargo xtask check` as a whole on the join.
+
 Red runs. `decode_reports_framed_requests_faithfully` passed under each of these planted faults before the fix, and fails with it:
 
 | Planted fault | Other tests that fail |
@@ -257,9 +259,9 @@ No existing function has a changed production caller.
 
 ## Consistency pass
 
-Commit: af44ecf39793bca599e26d2e4a1a385a945d0720
+Commit: 74bcd97c34c0c59d61a348ad64783be8195ca4e4
 
-- **Writer:** `gemini:gemini-4-neon-high`, with the repository, in three sessions, on all 80 definitions at `86f4735875a7ee8e01b7aecb3cf6dd5736ce517e`: PASS each. One minor finding, the comment at the head of `reply/tests.rs`; fixed (round 6, finding 4). For the commit above, positions only were moved.
+- **Writer:** `gemini:gemini-4-neon-high`, with the repository, in three sessions, on all 80 definitions at `86f4735875a7ee8e01b7aecb3cf6dd5736ce517e`: PASS each. One minor finding, the comment at the head of `reply/tests.rs`; fixed (round 6, finding 4). For fix round 6, positions only were moved. The commit above is the join with `main`, which moved none.
 - Fix round 6 changed `Framed::expected` and `Framed::expected_readdir`. The same family wrote their two lines again in a new session, at `088c5ddb9ad5f54b1ce071b968f153459eb2226c`: PASS. It looked at the lines of `Expected` and `assert_expected` too, and kept them.
 - **Verifier:** MISSING. `codex` is to check all 80 lines, with the whole change.
 - Floor 40, cap 5; the highest score is 105. No definition with a top score of 100 or more is `[new]`.
