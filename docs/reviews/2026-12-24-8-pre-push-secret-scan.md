@@ -6,33 +6,33 @@
 Class I: the change is repository automation for contributors, and nothing in the AFS client changes. Part of [#8](https://github.com/ironafs/ironafs/issues/8). The earlier draft is [#111](https://github.com/ironafs/ironafs/pull/111).
 
 - Base of every round up to the thirteenth: `93150b39e2ae51599949e40b2acb39ce291c0f87`.
-- Reviewed head: `daf00a07b76226a16964d8af7f5d8ea3d56f752a`, tree `766e6ce6d5d133f2d835786dc9345edbb6f46d84`. Two joins with `main` and fix round 13 follow it, up to `26ab84cedf38a93667451daa666f52f1b282865b`, on base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`. Gemini read the whole change there again, at `f17abf7efdf8004beee8c8a83348c989db55d750`, which adds only this record. Fix round 14, `dcbbec1f73228cdb1eef52781f7f7a91c730de0b`, tree `5b070de1b020145db30e3d72ea66ecd3b5f1ff12`, then changes one test. After that only this record changes. MISSING: a check of fix round 14 by another family.
+- Reviewed head: `daf00a07b76226a16964d8af7f5d8ea3d56f752a`, tree `766e6ce6d5d133f2d835786dc9345edbb6f46d84`. Two joins with `main` and fix round 13 follow it, up to `26ab84cedf38a93667451daa666f52f1b282865b`, on base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`. Gemini read the whole change there again, at `f17abf7efdf8004beee8c8a83348c989db55d750`, which adds only this record. Fix round 14, `dcbbec1f73228cdb1eef52781f7f7a91c730de0b`, tree `5b070de1b020145db30e3d72ea66ecd3b5f1ff12`, then changes one test. Sol checked it in round 20 and found nothing in it. Fix round 15, `e1282b9c4e666f6c3c5df901e1925c060fc65d61`, tree `4875eef96165972d397f17298344882dda151d34`, shares two pieces of code. After that only this record changes. MISSING: a check of fix round 15 by another family. MISSING: the join with `main` after #480, and a whole read on the joined text.
 - Pins of the candidate: see "Whole-change read".
 
-`claude-code:claude-opus-5-6` wrote the code, the tests, the documentation and this record. A little text by `claude-code:claude-opus-5-5` from the earlier draft remains, such as `is_zero`, the constant `CHECK`, the first line of `run`'s comment, two test constants and three malformed updates in a test. Codex and Gemini wrote nothing in the change; several fixes follow repairs they proposed.
+`claude-code:claude-opus-5-6` wrote the code, the tests, the documentation and this record. A little text by `claude-code:claude-opus-5-5` from the earlier draft remains, such as the test for an all-zero id (now `is_zero_id`), the constant `CHECK`, the first line of `run`'s comment, two test constants and three malformed updates in a test. Gemini wrote the verdict lines of the consistency pass below; of the lines that Codex wrote for an earlier list none is left. Several fixes follow repairs that the two proposed. MISSING: who writes the lines still owed. If it is Codex, the squash message names it under `Assisted-by` again.
 
 ## What changes
 
 - **`cargo xtask pre-push`** is new. The opt-in `pre-push` hook calls it. It scans what the push sends with the installed gitleaks, and then runs `cargo xtask check`.
-- **What is scanned:** the changes of ordinary commits; the messages, authors and committers; annotated tags, nested ones too; and the whole files in which a merge differs from every parent. A secret in such a file is no finding if a parent's version of the file holds it.
+- **What is scanned:** the changes of ordinary commits; the messages, authors and committers; annotated tags that lead to a commit, also through other tags; and the whole files in which a merge differs from every parent. A secret in such a file is no finding if a parent's version of the file holds it. A ref or tag that leads to something other than a commit is refused.
 - **What is left out as already sent:** only commits that Git says, for this push, the remote has. Tracking branches are not trusted.
 - **The rules** are gitleaks' defaults. A `.gitleaks.toml` in the checkout, or a configuration the caller names, has no effect.
-- **When it refuses:** on a finding, and whenever the scan is seen to be incomplete. Each text is scanned with a made-up secret at its end, which gitleaks must find. The commits whose messages were read are compared with the list of outgoing commits. Any message from gitleaks refuses the push. Neither its messages nor Git's are shown, since they could quote a secret.
+- **When it refuses:** on a finding, and whenever the scan is seen to be incomplete. Each text is scanned with a made-up secret at its end, which gitleaks must find. The commits whose messages were read are compared with the list of outgoing commits. Anything but blank space on gitleaks' standard error refuses the push. What gitleaks and Git write there is not shown, since it could quote a secret.
 - **`hooks install`** brings a hook that an earlier version wrote up to date. Install and uninstall treat a hook as ours only if its text is exactly what a version on `main` wrote. An edited one is refused, or backed up with `--force`.
-- **`.gitleaksignore`** has 64 new lines. They are the published test vectors that the file already accepted, under the commit id that the change got when it landed.
-- `CONTRIBUTING.md` and `AGENTS.md` describe the hook. `git_in` in `fuzz.rs` shares its list of variables, and `repository::root` is taken out of `with_scratch`; both behave as before.
+- **`.gitleaksignore`** has 64 new fingerprints and three comment lines. The fingerprints are those of published test vectors that the file already accepted, under the commit id that the change got when it landed.
+- `CONTRIBUTING.md` and `AGENTS.md` describe the hook. In `fuzz.rs`, `git_in` now rests on `command_in`, which gives any program its directory and takes out Git's variables that name a repository. `workflows::hosted_event` uses `is_zero_id`, and `repository::root` is taken out of `with_scratch`. All of them behave as before.
 
-gitleaks is now required for everyone who installs the hooks. The owner accepts this and the 64 lines by approving the merge; both are named in the pull request.
+With the hook installed, a push that sends a commit or a tag now needs gitleaks on `PATH`; one that only deletes does not. The owner accepts this and the 64 fingerprints by approving the merge; both are named in the pull request.
 
 ## Stated limits
 
 The hook helps a contributor not to push a secret by accident. It is no barrier against the person who runs it.
 
 - Files that Git treats as binary are not read, except in a merge. If a parent's binary file already holds a secret, the merge does not report it.
-- File names, branch names and other commit headers, such as a signature, are not read. A refusal prints the file's name, so a secret in that name is shown on the contributor's own terminal.
+- No secret is looked for in the names of files, branches and lightweight tags, or in other commit headers, such as a signature. A refusal prints the file's name, so a secret in that name is shown on the contributor's own terminal.
 - gitleaks reads the lines that each ordinary commit adds. A secret whose parts come in different commits is found only where a merge makes it whole.
 - A finding in a message or in what a merge makes has no fingerprint, so `.gitleaksignore` cannot take it by commit.
-- A merge that copies a parent's secret into another file is refused. So is one that keeps a secret in a file it changed too much for Git to see a rename.
+- A merge can be refused for a secret that a parent already holds, if it is in another file there: the merge copied it, or renamed the file and changed it too much for Git to see that. Only the parents' versions of the same file are compared.
 - A merged file is held in memory. A very large one can end the hook, which refuses the push.
 - `.gitleaksignore` is read as the checkout holds it, so a local change to it can hide a finding.
 - That gitleaks read the patches is not proved. One that fails only there, with status 0 and no message, passes.
@@ -59,14 +59,16 @@ EXECUTED on the way:
 - At `cb5d50ee`, the full `cargo xtask check` passed: 2534 tests. At `d0782a51` too; nextest marked one test, `abi::tests::layout_of_a_wide_pointer_dag`, as leaky there. This change does not touch it.
 - **In fix round 1:** a scan of all 200 commits of the history found 64 findings in the changes, all in the published test vectors, and none in messages and names. With the 64 new lines, a scan of the branch's whole history found nothing.
 
-The other scan tests use a script in place of gitleaks, with real Git, a local remote and real pushes. They run on Unix only. They show what this code does, not what gitleaks does.
+The other tests of whole scans use a script in place of gitleaks, with real Git. Some take the update lines that Git gives the hook in a push to a local remote, others write those lines themselves. They run on Unix only. They show what this code does, not what gitleaks does.
 
 EXECUTED after fix round 13, at `26ab84ce`, which joins `main` at `6f362e30`:
 
 - **Linux x86-64**, a build machine without a network: the full `cargo xtask check` ended with exit 0 (2773 tests run: 2773 passed, 19 skipped). It skipped `reuse` and `cargo deny`, which are not installed there.
 - **macOS, arm64:** `clippy` for `xtask` gave no warning for macOS, Linux and Windows. The 75 tests of the touched modules passed, and so did the test against the real gitleaks. The full check was not run there.
 
-NOT EXECUTED: the tests on Windows. CI runs on the pull request. Windows has no test of a whole scan.
+EXECUTED on macOS, arm64, at the code of `e1282b9c`: see fix round 15.
+
+NOT EXECUTED: any test on Linux after `26ab84ce`, and the tests on Windows. MISSING: the hosted checks on the final head. Windows has no test of a whole scan.
 
 ## Seats
 
@@ -106,6 +108,8 @@ A Claude model wrote the change, so the first reviewer is GPT. "Sol" is `codex:g
 | 17, a larger message in that test | Astra, at high | `daf00a07` | PASS 0/0/0 |
 | 18, the whole change, before the joins | Neon, fresh session | `a5134c7e` | FAIL 0/3/8 |
 | 19, fix round 13, the joins and the whole change | Neon, fresh session | `f17abf7e` | FAIL 0/1/2 |
+| 20, the 132 verdict lines | Sol, xhigh, fresh session | `f73a0f5c` | FAIL 0/2/7 |
+| 20, fix round 14, this record and the squash message | Sol, the same session | `f73a0f5c` | FAIL 0/1/7 |
 
 Sol's round 5 names no open blocker or major. Its two minors were fixed in `80aababf` in the way it proposed.
 
@@ -232,6 +236,22 @@ Neon was asked about each of the eleven points of round 18 and for a fresh read 
 - **Minor, consistency between parts, from the join with `main`. Answered by the new list.** The verdict line of the constant `CHILD` in `scan_shows_nothing_of_git_and_takes_no_caller_settings` named a test that `main` had renamed, and left out a second `CHILD` that came with `main`.
 - **Minor, missing mechanism (a test), pre-existing. Fixed** in `dcbbec1f`. No test had an annotated tag that points to another annotated tag, so reading only the first tag would have passed.
 
+### Round 20, the new verdict lines, the texts and fix round 14
+
+Sol checked all 132 verdict lines and compared this record and the draft of the squash message with the code. It found nothing in fix round 14 and no push that sends a secret unseen. The author checked each point against the code, and all of them hold.
+
+On the verdict lines:
+
+- **Major, consistency between parts, pre-existing. Fixed** in `e1282b9c`. The scan and `workflows::hosted_event` each had their own test for an all-zero id. Both use `is_zero_id` now. They still accept different ids before it: 40 or 64 digits in the scan, 40 in the workflow check.
+- **Major, consistency between parts, pre-existing. Fixed** in `e1282b9c`. `git_command` and `Gitleaks::run` each set the directory and the same Git variables. Both now start from `scan_command`. The thread that feeds gitleaks stays, since it shows an incomplete write.
+- **Seven minors, consistency between parts, from the new list. Open.** The reasons for `parse`, `git_output`, `scan_changes`, `secrets`, `judge`, `parents` and `commit_large_message` are inexact. The author's family writes no reasons, so the lines stand as they are until a reviewer's family writes them anew. MISSING: those lines.
+
+On the texts:
+
+- **Major, contract, pre-existing. Fixed.** This record said that Codex and Gemini wrote nothing in the change, and the squash message credited both with verdict lines. Gemini wrote all lines of the present list. No reason of the earlier list, which Codex mostly wrote, is in it word for word, so the message no longer names Codex under `Assisted-by`.
+- **Seven minors, contract. Fixed** in this record and, where it says the same, in the message. Six are pre-existing: what happens to a tag that leads to no commit, what counts as a message of gitleaks, when gitleaks is needed and what `.gitleaksignore` gains, which names are not scanned, when a merge is refused for a parent's secret, and how the tests get their update lines. The seventh came with fix round 13: what `parse` and `blobs` refuse.
+- **From the author, the same point on names. Fixed** in `e1282b9c`. `CONTRIBUTING.md` said that file names are never read, and neither it nor the module text named lightweight tags.
+
 ## Fix rounds
 
 - **Fix round 1**, `c69e3ddf` and `2932c585`. EXECUTED: 1364 tests of `xtask`, the test against the real gitleaks, and `clippy` for three systems passed. Six fixes had a new test that failed on the old code. Three points had none there (the ref name and the two test gaps), so the final code was broken on purpose for them, and the tests failed.
@@ -249,16 +269,34 @@ Neon was asked about each of the eleven points of round 18 and for a fresh read 
   - **Two majors and a minor, consistency (the join).** The join met `main` in the usage line, in one test of `cell/tests.rs` and in a second helper that runs one test again. The usage line keeps both additions, and the test keeps `main`'s name and cases. `cell::runtime::tests::passes_alone` is gone; its two callers use `fixture::rerun_test`. `parse_pre_push_takes_no_argument` uses `main`'s `parses`.
   - **Major, missing mechanism (a test).** Nothing failed if `git_command` read local replacements. Its unit test now requires the variable.
   - **Minors, missing mechanism (tests).** Nine options in `LOG` could go without a red test, and so could the thread that feeds gitleaks, and the case of a file that a merge deletes from every parent. Each has a test now. Two options stay without one, `--no-notes` and `--no-diff-merges`: by Git's manual no setting shows notes when `--pretty` is given, or turns merge patches on by itself.
-  - **Minor, correctness.** `parse` took an empty ref name, and `blobs` a line without two parents or without its status. Git writes neither. Both are refused now, as any other form is.
+  - **Minor, correctness.** `parse` took an empty ref name, and `blobs` a line with fewer than two parents, or with no status or several. Git writes none of these. All are refused now. `blobs` does not check what a mode or the status says.
   - **Three minors, contract (one of them from the join).** Three statements of this record were false: the evidence of fix round 5, the program changes of `3551fab7`, and why `cell::runtime::collect` does not fit. They are corrected in place.
   - EXECUTED at `26ab84ce`, on Linux and macOS: see the end of the section on evidence.
   - EXECUTED on Linux, at the text of `fb0aa241` before the later join: `clippy` for `xtask` gave no warning and 75 tests of the touched modules passed. Then the guards were undone one at a time. Without the variable, either ref-name check, the parent count, the status count, the deleted-file case or the writing thread, exactly the named test failed, the last by nextest's 60-second limit. With one option at a time taken from the command, the settings test failed for 13 of the 15, all but the two above.
 
 - **Fix round 14**, `dcbbec1f`, answers round 19: one test and no other code. `scan_refuses_a_secret_only_in_an_annotated_tag_of_a_pushed_commit` now also pushes a clean tag of a tag, one whose inner tag holds the secret, and one whose outer tag holds it. EXECUTED on macOS, arm64: with `peel` stopping after one tag, this test failed at the inner tag's secret and the other 31 tests of the module passed; with `peel` restored all 32 passed. nextest marked two tests of `parse` as leaky in one of three runs; they start no process. `clippy` for `xtask` gave no warning for macOS, Linux and Windows. The full check was not run again, and nothing was run on Linux.
 
-Rounds 3 to 14, and the test fixes after round 12, are past the second. The owner's permission of 2026-12-24 is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 111 is the pull request of the earlier draft of this change. Fix rounds 13 and 14 came later and rest on the owner's standing permission for small fix rounds of the same day: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...".
+- **Fix round 15**, `e1282b9c`, answers round 20: the two shared items, one more case in the test of `hosted_event`, and two sentences on names. The rest of the round is text in this record. No behaviour changes. `hosted_event` had no test with an all-zero id; that case also passes on the old code, since it only covers what was there. EXECUTED on macOS, arm64:
+  - 224 tests of the touched modules and their callers passed (`prepush`, `hooks`, `workflows`, `fixture`, `fuzz`, `cell::runtime`, `repository`, `reuse_report`, `args`), and so did the test against the real gitleaks, 8.30.1.
+  - `clippy` for `xtask` gave no warning for macOS, Linux and Windows. `cargo fmt --all --check`, `check-length`, `check-workflows`, its self-test and `reuse lint` passed.
+  - Each shared item was broken on purpose, and the tests of `prepush`, `hooks`, `workflows` and `fixture` were run:
 
-**Convergence note.** After round 5: Sol's blockers and majors went 8, 5, 5, 2, 0, and Neon's majors in rounds 2 to 5 went 0, 1, 0, 0. Most findings of rounds 2 and 3 came from the fix before them, because fix rounds 1 and 2 each replaced the way merges are read. The whole-change read then found six more in parts that no earlier round had asked about: what Git prints, local configuration, and the order of the steps. Since then the blockers and majors went 6, 2, 1, 0, and the last three were all about tests. Then a fresh session of Neon found one more blocker, of a kind nobody had asked about: how gitleaks matches across joined texts. Following it through took rounds 9 to 12: Astra's blockers and majors went 4, 2, 2, 0 and Neon's stayed at 0. The repair that ended it was simpler than what it replaced: every text is scanned alone. The two whole reads since then, by fresh sessions of Neon, gave 3 and then 1 major. Two of the four came from the join with `main`, one was a missing test, and the last was a wrong line in this record. Neither read found a secret that the scan misses. The minors went from 8 to 2. What is open is the new verdict list, which answers two findings of round 19, and the check of fix round 14.
+    | Fault | Tests that failed |
+    |---|---|
+    | `is_zero_id` never true | `scan_reads_every_update_and_skips_a_deletion`, `scan_says_when_a_push_sends_nothing`, `hosted_inspection_reconciles_only_the_two_pinned_events` |
+    | `hosted_event` without it | `hosted_inspection_reconciles_only_the_two_pinned_events` |
+    | `scan` without it | the first two of the first row |
+    | `command_in` keeps the caller's variables | `scan_shows_nothing_of_git_and_takes_no_caller_settings` |
+    | `command_in` sets no directory | 22 tests of whole scans |
+    | `scan_command` reads local replacements | `scan_command_ignores_replacements_and_the_caller_s_diff_options`, `scan_refuses_a_secret_in_a_commit_whatever_the_git_configuration` |
+    | `scan_command` keeps `GIT_DIFF_OPTS` | the first of the row above, `scan_shows_nothing_of_git_and_takes_no_caller_settings` |
+    | gitleaks started by `command_in` alone | `scan_refuses_a_secret_in_a_commit_whatever_the_git_configuration`, `scan_shows_nothing_of_git_and_takes_no_caller_settings` |
+
+  - The full check was not run, and nothing was run on Linux.
+
+Rounds 3 to 15, and the test fixes after round 12, are past the second. The owner's permission of 2026-12-24 is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 111 is the pull request of the earlier draft of this change. Fix rounds 13 to 15 came later and rest on the owner's standing permission for small fix rounds of the same day: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...". MISSING: the maintainer's session confirms that this covers fix round 15, which also moves code.
+
+**Convergence note.** After round 5: Sol's blockers and majors went 8, 5, 5, 2, 0, and Neon's majors in rounds 2 to 5 went 0, 1, 0, 0. Most findings of rounds 2 and 3 came from the fix before them, because fix rounds 1 and 2 each replaced the way merges are read. The whole-change read then found six more in parts that no earlier round had asked about: what Git prints, local configuration, and the order of the steps. Since then the blockers and majors went 6, 2, 1, 0, and the last three were all about tests. Then a fresh session of Neon found one more blocker, of a kind nobody had asked about: how gitleaks matches across joined texts. Following it through took rounds 9 to 12: Astra's blockers and majors went 4, 2, 2, 0 and Neon's stayed at 0. The repair that ended it was simpler than what it replaced: every text is scanned alone. The two whole reads since then, by fresh sessions of Neon, gave 3 and then 1 major. Two of the four came from the join with `main`, one was a missing test, and the last was a wrong line in this record. Neither read found a secret that the scan misses. The minors went from 8 to 2. Round 20, by Sol, gave 3 majors and 14 minors, more than round 19, but it asked something new: each verdict line, and each sentence of the texts against the code. Two of its majors are code that was written twice, and the third is a statement on who wrote what. None of the 17 is about what the scan finds or misses, and none came from fix round 14. The kind of finding has moved from the scan to sharing and wording. Open are the seven verdict lines with inexact reasons, the lines that fix round 15 makes necessary, and the check of that round.
 
 ## Whole-change read
 
@@ -276,24 +314,31 @@ Required, because the change has more than two fix rounds. Astra did it first, a
 - **Pins:** target base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`; head `f17abf7efdf8004beee8c8a83348c989db55d750`; squash tree `80a3294377a8f8b2f746af68f13c8e951b529739`.
 - **Read:** it was given the complete diff and the difference since `a5134c7e`. It names gitleaks' source as not read, and it ran nothing.
 - **Verdict:** FAIL 0/1/2, with the results above.
-- **After it:** fix round 14, which changes one test, and this record.
+- **After it:** fix round 14, which changes one test, fix round 15, which shares two pieces of code, and this record. MISSING: a whole read by a fresh session after the join with `main`, since the code has changed.
 
 ## Consistency pass
 
 Commit: dcbbec1f73228cdb1eef52781f7f7a91c730de0b
 
+The list below is the one that Sol checked. It does not yet cover fix round 15. MISSING: eighteen lines written anew by a reviewer's family, a check of them by a second family, and the positions and the report at the final commit. The eighteen:
+
+- the seven with inexact reasons, named under round 20;
+- `is_zero_id`, `command_in` and `scan_command`, which are new, and the renamed test `scan_command_ignores_replacements_and_the_caller_s_diff_options`;
+- `REPOSITORY_ENV`, `git_in`, `scan`, `has_commit`, `Gitleaks::run`, `hosted_event` and its test, whose code or users changed. `git_output` changed too and is among the seven.
+
+The lines of `is_zero`, `git_command` and `git_command_ignores_replacements_and_the_caller_s_diff_options` go: the definitions are gone.
+
 - **Writer:** `gemini:gemini-4-neon-high`, through the Antigravity CLI, with the repository, in four new conversations of 33 definitions each, on the code of `26ab84ce`. It wrote all 132 lines below anew, from the code, the diff and the report's candidates, and then compared them with the lines that stood here: PASS 0/0/0 in each part, no reuse or consistency defect in the code. The author copied the lines and changed none. `dcbbec1f` after it adds steps to one test, `scan_refuses_a_secret_only_in_an_annotated_tag_of_a_pushed_commit`, and moves positions; the positions below are those at that commit.
-- **Verifier:** MISSING: a check of all 132 lines by a second family at its pin.
+- **Verifier:** `codex:gpt-6.2-sol` at xhigh, through the codex CLI, read-only, in a fresh session at `f73a0f5c`: all 132 lines checked, FAIL 0/2/7. The results are under round 20. MISSING: its check, or another second family's, of the lines written anew.
 - **What the new list replaces, and why.** Codex, `codex:gpt-6.2-sol`, wrote most lines of the first list at high effort, though the workflow (§2, "Model routing") pins the seat at xhigh, and the author, `claude-code:claude-opus-5-6`, wrote 13 after the joins, though the workflow keeps the author's family out of both seats. Neon had verified the first list at `daf00a07`: lines 1 to 66 FAIL 0/5/7, lines 67 to 131 PASS 0/0/1, all 13 points about a label or a reason. No line of the first list stands now.
 - **Report:** `cargo xtask reuse-report 6f362e30..dcbbec1f`, floor 40, cap 5: 109 added and 23 changed definitions. 35 have no candidate. The highest score is 100, for `impl(fmt,::,Display,for,UsageError) fmt`, `is_zero`, `planted::impl(Planted) new`.
 - **Cut by the cap:** 127 for `impl(fmt,::,Display,for,UsageError) fmt`; 92 for `planted::impl(Planted) new`; 64 for `impl(Gitleaks,<,'_,>) run`; 62 for `is_zero`; 58 for `run`; 55 for `parse`; 35 for `scan`; 31 for `hook_text`, `new_ref`; 30 for `planted::impl(Drop,for,Planted) drop`; 27 for `made_up_secret`; 21 for `parse`; 17 for `planted::scan_refuses_a_secret_in_a_commit_whatever_the_git_configuration read`; 11 for `install_adds_commit_msg_alongside_an_existing_managed_pre_push`, `install_and_uninstall_treat_an_edited_managed_hook_as_foreign`, `CHECK`; 10 for `foreign_hook_blocks_install_and_uninstall_without_overwriting_either_hook`, `forced_install_moves_both_foreign_hooks_and_refuses_an_existing_backup`, `forced_install_reports_a_failed_backup_report_and_leaves_nothing_staged`; 6 for `install_brings_a_managed_hook_with_old_contents_up_to_date`; 4 for `uninstall_removes_only_the_exact_text_of_a_version`, `scan_refuses_a_secret_only_in_a_message`, `scan_reads_every_update_and_skips_a_deletion`; 3 for `executable`, `uninstall_in`, `forced_install_succeeds_when_a_directory_then_holds_its_staged_name`, `FOUND`, `scan_then_check`, `id`, `refusal`, `planted::impl(Planted) id`; 2 for `messages_refuse_a_log_that_is_not_of_the_listed_commits`, `planted::impl(Planted) scan`, `script`, `in_the`; 1 for `installed_command`, `clean`, `git_failed`, `installed_gitleaks_passes_a_clean_push_and_refuses_each_secret`; none for the rest.
 - **Departures worth naming:**
-  - `is_zero` asks whether an id is all zeros; `is_oid` in `workflows.rs` asks whether a text is an id.
-  - `Gitleaks::run` clears the same Git variables as `git_in`, through the shared list, but starts gitleaks and not Git.
+  - `is_zero_id` asks whether an id is all zeros; its neighbour `is_git_id`, and `is_oid` in `workflows.rs`, ask whether a text is an id. `workflows::manifest` compares with a constant of 40 zeros, which it also uses as a pattern.
   - The thread that feeds gitleaks fits no helper: `workflows::blob_id` writes before it reads, and `cell::runtime::collect` takes a cell's `Step` and `Countdown`, caps the output and reports a cell's `Failure`.
   - `crate::output_text` and `repository::read_blobs` refuse text that is not UTF-8, which a pushed file may hold.
-- **Manual comparisons:** the first writer searched `crates/` and `fuzz/` for hook rendering and staged publication, Git commands and object ids, readers of revisions and of NUL-separated records, JSON extraction, fixture permissions and clean-up, commits of a prepared index, builders of updates, and tests that run themselves again. The report names one file it cannot rank, `.gitleaksignore`: its 64 lines repeat 64 earlier ones under another commit id.
-- **Findings:** fourteen on earlier commits. Four were fixed by using or sharing the existing item (`replace` in `publish_hook`, `hook_text`, `Error::rules`, `fixture::remove_dir`), one went away with its code, five became departures with their reasons, the repeated test launch is `fixture::rerun_test`, two texts that tests repeated are the shared `NOTHING` and `incomplete`, and the last is the test fix in `daa7627d`. None is open.
+- **Manual comparisons:** the first writer searched `crates/` and `fuzz/` for hook rendering and staged publication, Git commands and object ids, readers of revisions and of NUL-separated records, JSON extraction, fixture permissions and clean-up, commits of a prepared index, builders of updates, and tests that run themselves again. The report names one file it cannot rank, `.gitleaksignore`: 64 of its 67 new lines repeat earlier fingerprints under another commit id, and three are comments.
+- **Findings:** fourteen on earlier commits. Four were fixed by using or sharing the existing item (`replace` in `publish_hook`, `hook_text`, `Error::rules`, `fixture::remove_dir`), one went away with its code, five became departures with their reasons, the repeated test launch is `fixture::rerun_test`, two texts that tests repeated are the shared `NOTHING` and `incomplete`, and the last is the test fix in `daa7627d`. None of the fourteen is open. Round 20 added two, both fixed in `e1282b9c`.
 
 - [extends] crates/xtask/src/args.rs:16 - Task	enum	302..1369 | Extends args::Task by adding the PrePush variant beside InstallHook and UninstallHook.
 - [extends] crates/xtask/src/args.rs:107 impl(fmt,::,Display,for,UsageError) fmt	fn	2170..4635 | Extends UsageError::fmt by inserting pre-push into its usage line between hooks uninstall and trailers pr. The five displayed fmt candidates (cell::definition::Digest, ironafs_events::fit::CapError and EncodeError, ironafs_time::wait::DeadlineError, and fuzz::registry::Bound) format unrelated types.
