@@ -16,7 +16,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 
-use crate::{Command, Error, cell::read_capped};
+use crate::{Command, Error, cell::read_capped, fuzz::is_zero_id};
 
 #[cfg(test)]
 mod tests;
@@ -266,7 +266,7 @@ pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
 /// The hosted lint's event hints can cause refusal. Only a manifest can
 /// supply ref or provenance evidence for admission.
 fn hosted_event(event: &str, reference: &str, base: &str, sha: &str) -> Result<(), &'static str> {
-    if !is_oid(sha) || sha.bytes().all(|byte| byte == b'0') {
+    if !is_oid(sha) || is_zero_id(sha) {
         return Err("hosted workflow event does not carry a commit ID");
     }
     let approved = match event {
