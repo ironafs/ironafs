@@ -1003,8 +1003,8 @@ On F1: [O40](../adr/0004-architecture-3-operations.md), point 1, makes the
 server lacks" the 64-bit one. That a server lacks it is learned only from
 its abort (5.6, point 2); that the 64-bit procedures exist beside the
 32-bit ones is UNVERIFIED (Q3). A forged "unknown procedure" abort can at
-most make files of 2 GiB and more unreadable over one connection, for at
-most `fs.variant_memo_ttl` (section 8).
+most make the fetches whose `offset + len` is 2³¹ or more fail over one
+connection, for at most `fs.variant_memo_ttl` (section 8).
 
 ### 5.9 Abort codes
 
@@ -1143,7 +1143,7 @@ ADR 0006). They can try:
 | A short or long fetch served as the file | 5.4, point 9, against the reply's own status record |
 | A bulk reply with misaligned or missing items | count check; any rejected item discards the whole reply; per-file fallback (5.4, point 10; 5.8, F3) |
 | A VL reply naming another volume, or steering to loopback, link-local, multicast or reserved addresses | 5.4, points 11 and 12 |
-| A forged "unknown procedure" abort forcing the 32-bit fetch | the fallback keeps the same guarantees inside its range (5.8, F1); the effect is one connection, files of 2 GiB and more, for at most `fs.variant_memo_ttl` |
+| A forged "unknown procedure" abort forcing the 32-bit fetch | the fallback keeps the same guarantees inside its range (5.8, F1); the effect is one connection, fetches whose `offset + len` is 2³¹ or more, for at most `fs.variant_memo_ttl` |
 | A forged abort code used to make the client drop state or mark a server down | 5.9's preamble and ADR 0006, decision 1, point 5 |
 | A forged VL entry or status over the null class steering a read to a hostile server, or changing data | not stopped in M2a: that is the null class's residual (N5; O23; A13). Nothing from it is cached (C20) or reaches an authenticated path (C19) |
 | A data version that goes backwards to replay old bytes | never assumed monotonic; equality only; C25, point 4 handles a lower version (5.4, point 5) |
@@ -1292,7 +1292,8 @@ decoder and site selection, and the others in the simulator (#96).
   never sent `fs.fetch_data`. (O40, point 1.)
 - **C2 32-bit fallback.** A server that answers `fs.fetch_data64` with
   code −455: a read below 2³¹ uses `fs.fetch_data`; a read at 2³¹ and at
-  2³² fails with `not supported`; after `fs.variant_memo_ttl` the 64-bit
+  2³² fails with `not supported`, and so does a fetch whose `offset + len`
+  is exactly 2³¹, also of a file one byte shorter than that; after `fs.variant_memo_ttl` the 64-bit
   call is tried again; any other connection still tries it first, of
   another context or a new one of the same context to the same address,
   and a server that has gained it since then answers a read at 2³¹; so

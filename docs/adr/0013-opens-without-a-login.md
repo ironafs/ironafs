@@ -7,8 +7,8 @@ Status: proposed (2026-12-24). Raised in issue #80, as question Q15 of the
 [namespace specification](../specs/namespace.md), which
 [ADR 0012](0012-authority-on-a-path-under-afs.md) left to an ADR of its
 own; until this one is accepted such an open is refused as `not supported`.
-Class S. Not accepted: six review rounds are recorded, and the fixes after
-the sixth are not yet verified (Review). If accepted it partly supersedes
+Class S. Not accepted: eight review rounds are recorded, and the fixes after
+the eighth are not yet verified (Review). If accepted it partly supersedes
 four firm points of [ADR 0004](0004-architecture.md), O23, C13, point 4,
 C16, point 3 and C22, point 7, and one of ADR 0012, decision 2, point 3, and
 amends two working points of ADR 0004, C20 and C25, point 5.
@@ -59,8 +59,10 @@ Points 1 to 10 are **Firm**, as security invariants. Points 11 to 13 are
    proven, the cell admits the request, and the server's status reply to
    this caller in this request grants what the open mode asks. An undecided
    right refuses the open (ADR 0012, decision 4). An open for attributes
-   needs a valid status reply to this caller and no more, and gives no
-   right to read or list.
+   needs of the object itself only a valid status reply to this caller, which
+   at submission, with its fence, stands where the object's grant would. The
+   path to it needs every grant as before. Such an open gives no right to
+   read or list.
 2. **Admission at every operation.** Except as point 8 says, an operation
    on the handle passes the cell's admission as it is at that moment, before
    it sends a call or returns anything. The handle is revoked when:
@@ -91,21 +93,23 @@ Points 1 to 10 are **Firm**, as security invariants. Points 11 to 13 are
    reply is compared before its sites are filtered (vl-fs-read.md, 5.4,
    point 11): it differs too if it no longer names the serving site for the
    handle's volume, or shows that site with flag bits that make it unusable.
-   An abort is no such reply: it ends its operation and never revokes (ADR
-   0006, decision 1, point 5). On a read-only or backup volume any other
-   data version revokes. On a read/write volume a reply may show another
-   one, if it is not lower than what was last seen when its call was sent. A
-   higher one becomes the last seen; a lower one, as when replies overtake
-   each other, does not.
+   An abort is no such reply and never revokes: it ends one call (ADR 0006,
+   decision 1, point 5), and whether the operation then repeats it, takes the
+   older form or fails is for vl-fs-read.md, 5.9, within points 11 and 12.
+   On a read-only or backup volume any other data version revokes. On a
+   read/write volume a reply may show another one, if it is not lower than
+   what was last seen when its call was sent. A higher one becomes the last
+   seen; a lower one, as when replies overtake each other, does not.
 5. **File data is never kept, and a read shows one version.** Every byte a
    read returns was fetched by that read's own request, and all are of one
    data version, across every fetch into which one read of the contract is
-   split. If the parts differ, the read begins again, once; then it fails as
-   `stale`. So that one read request of the operating system is one read of
-   the contract, a front end that allows opens without a login uses a read
-   size no larger than the contract's largest read, 1 MiB (vfs-contract.md,
-   5.2, point 3). A program's read that its kernel splits is several
-   requests.
+   split. If the parts differ and point 4 has not revoked the handle, the
+   read begins again, once; then it fails as `stale`. On a read-only or
+   backup volume a difference revokes, so nothing begins again. So that one
+   read request of the operating system is one read of the contract, a front
+   end that allows opens without a login uses a read size no larger than the
+   contract's largest read, 1 MiB (vfs-contract.md, 5.2, point 3). A
+   program's read that its kernel splits is several requests.
 6. **A listing is one snapshot, held by its handle.** It is fetched whole,
    from one version of the directory, by the handle's own request, and is
    held under the handle's context and generation, outside every cache.
@@ -125,13 +129,15 @@ Points 1 to 10 are **Firm**, as security invariants. Points 11 to 13 are
      done locally, send no call, and do not fail because the cell is out.
      They have no grant. At their start and at submission the live handle,
      point 2's admission, the context and generation, the binding and the
-     node's state are checked.
+     node's state are checked. C9, point 5 stands: it speaks of a store, and
+     here there is none.
    - `get_information` (`fstat`) and `seek` are answered from the
      operation's own fresh status reply, under points 2 and 4. They need no
      right beyond the server's answering this caller. At submission that
      reply, with its fence, stands where the grant would.
-   - A revocation before submission stops each of these answers (C16). On a
-     revoked handle all but the releases fail, as C13, point 2 has it.
+   - A revocation that is effective at the binding before submission stops
+     each of these answers (C16, points 3 and 6). On a revoked handle all but
+     the releases fail, as C13, point 2 has it.
 9. **Mappings get no promise of their own.** What is mapped or run follows
    C15 and L4, behind their gate. When the handle is revoked, the Linux
    layer asks the kernel to drop the file's pages (L4, point 2). Pages in a
@@ -183,19 +189,23 @@ Points 1 to 10 are **Firm**, as security invariants. Points 11 to 13 are
 - The residuals, open to a network attacker on unauthenticated traffic, to
   a false DNS answer or cell configuration, and to a hostile fileserver of
   such a cell:
-  1. a reply forged during the open can choose another object or volume, or
-     the values the handle compares. The handle then serves that object
-     until it is released, with no further forgery: its path is not proven
-     again, and an honest location reply can confirm the wrong volume;
+  1. a reply forged during the open can choose another object or volume, the
+     values the handle compares, or which of the volume's servers it stays
+     at (point 12), for instance by leaving the others out. That lasts until
+     the handle is released, with no further forgery: its path is not proven
+     again, and honest location replies can confirm the wrong volume, and a
+     server that does hold the volume;
   2. a forged directory stays the listing of the handle that fetched it
      until that handle is released or its listing begun again;
-  3. one forged location reply can choose the server of one handle's calls
-     for up to ten seconds, also after the forger has left the path;
+  3. a forged location or address reply can send one handle's calls to a
+     server that no honest reply names, for up to ten seconds, also after
+     the forger has left the path;
   4. a caller with a login who is passed such a descriptor reads
      unauthenticated data through it, and is not told.
 - Reason: no anonymous open is possible without the first and the fourth;
   the second buys a usable listing, the third one call for each read in
-  place of two.
+  place of two. That the choice of server in the first lasts is the price of
+  point 12, which keeps two releases out of one file.
 - What an attacker gains: time. A forged reply already decides what its own
   request returns. Now it can outlast that request, inside one handle of
   one user, for the handle's life (1 and 2) or ten seconds (3).
@@ -228,13 +238,15 @@ login only.
 - New words: both points stay. The note under C16's heading gains, before
   its bracket closes: "Partly superseded by ADR 0013, for a handle opened
   without a login only: at point 3's last check a `commit` with nothing to
-  store and an `unsubscribe` have no grant to compare, and for
-  `get_information` (`fstat`) and `seek` the operation's own fenced status
-  reply stands in its place (ADR 0013, point 8)." ADR 0012 gets a note that
+  store and an `unsubscribe` have no grant to compare, and for the open
+  itself if it is for attributes only, for `get_information` (`fstat`) and
+  for `seek`, the request's own fenced status reply stands in place of the
+  object's grant (ADR 0013, points 1 and 8)." ADR 0012 gets a note that
   says the same of its sentence, directly under decision 2, point 3; its
   Status line and its row in the [index](README.md) name the point.
 - Reason: these answers rest on no right, so no grant for them exists. Every
-  other part of the check stays, and a read or a listing has no exception.
+  other part of the check stays, the grants on the path included. A read, a
+  listing, and an open for either have no exception.
 
 **C22, point 7 (Firm), partly superseded,** for a handle opened without a
 login only.
@@ -293,9 +305,9 @@ until a page has its item its refusal stays.
 | Item | Page | What it must say and test |
 |---|---|---|
 | H1, the evidence | volume-incarnation.md, 5.4 and 5.6, point 1 | which values are compared and what counts as a difference, the data version included (C25, point 4); the hold of point 11; the one site of point 12. Cases, between two reads and between two pages: a move; a new id; a release seen in progress; a completed release that changed the object, and one that did not (not detected, stated); a backup volume replaced in place, with the object's data version changed (revoked) and equal (not detected, stated); a lower data version; another kind; the serving site gone from the location entry while another site remains (revoked); the serving site marked as an old release, as not released or with flag bits that make it unusable (revoked, also when no usable site remains). Two calls on a read/write volume whose replies arrive in the other order, the older version last: it is served, the last seen stays, and a later call whose reply is below it revokes. The ten seconds pass, also between a call and its repetition; a call fails; the network, the resolver's view or the clock changes within the hold (nothing more is sent by it). The site fails while another would answer: the other is never asked, the handle works when its site is back, and is revoked if the site came back with another value. A revoked handle stays revoked |
-| H2, the calls | vl-fs-read.md, 5.1.4, point 6, 5.4, 5.6, 5.7 and 5.9 | that a fetch is sent without a status call or a grant before it, and its own status record decides; that with no planning record the asked range is sent, the kind comes from the handle, and the length and size rules of 5.4, point 9 use the reply's record alone; point 5's rule across the fetches inside one contract read; what each operation sends; which rows of 5.9 repeat a call at the same site, and that none tries another; that a held location never enters the location cache (5.6, point 3); that any refresh for an open handle resolves the serving site only, after point 4's comparison (5.4, point 11). Cases: a right taken away, left undecided, gained, each followed by an operation that still succeeds on the same handle; one contract read made of two fetches whose replies show two versions (begun again once, then `stale`); R8, R21 and R22 while a second site would succeed (refused, the handle live); another request finds no held location |
+| H2, the calls | vl-fs-read.md, 5.1.4, point 6, 5.4, 5.6, 5.7 and 5.9 | that a fetch is sent without a status call or a grant before it, and its own status record decides; that with no planning record the asked range is sent, the kind comes from the handle, and the length and size rules of 5.4, point 9 use the reply's record alone; point 5's rule across the fetches inside one contract read; that an abort ends a call, and 5.9 decides for the operation; what each operation sends; which rows of 5.9 repeat a call at the same site, and that none tries another; that a held location never enters the location cache (5.6, point 3); that any refresh for an open handle resolves the serving site only, after point 4's comparison (5.4, point 11). Cases: a right taken away, left undecided, gained, each followed by an operation that still succeeds on the same handle; one contract read made of two fetches whose replies show two versions, the later one higher, on a read/write volume (begun again once, then `stale`) and on a read-only and a backup volume (revoked, nothing sent again); R6 for the preferred fetch of a range that the older form can carry (the older form completes the read); R2, then an answer at the same site (the read succeeds); R8, R21 and R22 while a second site would succeed (refused, the handle live); another request finds no held location |
 | H3, the listing | vfs-contract.md, 5.5 and 5.9; namespace.md, 5.6.2, point 6 and row V8 | when the snapshot is fetched, the bound on its decoded size and the account it is charged to (C27, point 4), the rewind, what a page's submission compares. Cases: one page; a second request while a read/write directory changes (goes on), and while one on a read-only or backup volume does (revoked); a page with the grant gone; a rewind to cookie 0, then an old cookie; a listing over the budget (busy); another handle's cookie; a lookup answered from a snapshot (planted) |
-| H4, the open and the end | namespace.md, 5.6.2, 5.6.4, section 8 and Q15; vfs-contract.md, 5.5, 5.9 and 5.12, point 6 | the open's order, the revocations of point 2, the operations of point 8 and their check at submission; residual 1 in the threat table, which now limits a forged choice to one request. Cases: each refusal of admission before the open, and each revocation of point 2 after it; a login in the middle of a read, and between the start and the submission of a `commit`, an `unsubscribe`, an `fstat` and a `seek` (none is answered as a success); an open for attributes, then a read; `commit`, `unsubscribe` and release while the cell is out; `commit` and `unsubscribe` with the marker store or the cell's record unreadable (they fail); on a revoked handle, `subscribe` and `unsubscribe` fail by the ordinary checks and release succeeds, which corrects the namespace case that has `unsubscribe` complete after a reload; `create`, and `subscribe` on a live handle, refused; a passed file and a passed directory |
+| H4, the open and the end | namespace.md, 5.6.2, 5.6.4, section 8 and Q15; vfs-contract.md, 5.5, 5.9 and 5.12, point 6, which asks for a server's acceptance also where nothing is stored | the open's order, the revocations of point 2, the operations of point 8 and their check at submission; residual 1, the choice of the serving site included, in the threat table, which now limits a forged choice to one request. Cases: each refusal of admission before the open, and each revocation of point 2 after it; a login in the middle of a read, and one after the start of a `commit`, an `unsubscribe`, an `fstat`, a `seek` and an open for attributes, whose revocation is effective at the binding before the submission (none is answered as a success; the other order is C16, point 6's own case); an open for attributes of an object whose mask grants nothing (it succeeds), then a read (refused); the same open with a grant on its path missing (refused); `commit`, `unsubscribe` and release while the cell is out; `commit` and `unsubscribe` with the marker store or the cell's record unreadable (they fail); on a revoked handle, `subscribe` and `unsubscribe` fail by the ordinary checks and release succeeds, which corrects the namespace case that has `unsubscribe` complete after a reload; `create`, and `subscribe` on a live handle, refused; a passed file and a passed directory |
 | H5, the fence | callbacks.md, 5.4, point 6 and 5.6 | the fence of replies that are never cached, and of the snapshot. That a break which names any file of a volume known to be read-only or backup raises that volume's break counter, whether or not a promise is held, so that every call in flight on the volume is fenced. The page lacks this for calls with a login too. It must close the gap for every call, in a change of its own, before opens without a login are built. Cases: a break of the object, a break of another file of the same read-only volume and of the same backup volume, and a suspend, each while the reply is in flight (not served); a change of the local volume epoch alone (served); a break after the snapshot is held (the listing goes on, under a fresh grant) |
 | H6, the pages | the Linux layer's specification | the drop of pages at revocation (point 9), with its case |
 | H7, the gate for SMB | volume-incarnation.md, 5.6, point 3; the SMB front end's specification | the limit of point 5: the front end offers its clients no read size over 1 MiB. Then the open question: how the evidence that one handle keeps for itself relates to the context's local volume epoch, which is part of the file identity that SMB shows (N38, point 8). Two anchors of one live object must show one identity, and an observed change must not leave an old identity on a new object, while point 7 holds. Cases: the read size offered to a client that asks for more; one file opened through two anchors in one context; two handles, one of which sees a move |
@@ -314,11 +326,11 @@ until a page has its item its refusal stays.
   if it is over 1 MiB), and one status call for each later page, the empty
   last one included. A sequential read of 1 GiB in requests of 128 KiB, the
   size assumed while the Linux layer asks for no larger ones (fuse-codec.md,
-  5.5), is 8193 fetches and about forty refreshes: at a round trip of 50 ms
-  about seven minutes of waiting for replies alone. With the 1 MiB requests
-  of C36, point 5 it would be 1025 fetches and under a minute. A login's
-  readahead and cache are not to be had here, and a second read costs the
-  same again.
+  5.5), is 8193 fetches; with the 1 MiB requests of C36, point 5 it would be
+  1025. How long that takes is not measured: either fetch is larger than the
+  receive window (rx.md, 5.2), so each takes several round trips. A login's
+  readahead and cache are not to be had here, and a second read fetches
+  everything again.
 - **A volume that changes under an open file.** When a handle is revoked the
   program gets an error; nothing reopens the file for it, and a mapped
   program may be killed by a fault. A listing of a read-only directory that a
@@ -361,11 +373,13 @@ until a page has its item its refusal stays.
   SHA-256 beside the two that C5, point 1 allows. The version alone would
   show a listing mixed from two directories as one.
 - **Ask for the location at every operation.** A second call for every read,
-  on a public cell's location servers. A forged location would die with its
-  request, and an honest move be seen at once. The forger who is still on
+  on a public cell's location servers. A forged address would die with its
+  request, and an honest move be seen at once. A server chosen by a forgery
+  at the open would stay all the same (point 12). The forger who is still on
   the path loses nothing by it.
 - **Hold the location until a call fails,** with no time limit. One forged
-  reply would then steer a handle for as long as it is open.
+  reply could then keep a handle at a server that no honest reply names, for
+  as long as it is open.
 - **A status call before each fetch.** The right is decided by the same
   record in either reply, so it only spares bytes that would be refused.
 - **Go on at another site when one fails.** It keeps a long read of a
@@ -388,8 +402,8 @@ first two texts, `claude-code:claude-opus-5-6` of the later fixes.
 three calls for each read, a kept listing, no firm point named as changed.
 
 Rounds 1 to 4 were `gemini:gemini-4-neon-high`, effort high, Antigravity
-CLI, and so was round 6; round 5 was `codex:gpt-6.3-astra`, effort xhigh,
-Codex CLI. Counts are blockers, majors and minors.
+CLI, and so were rounds 6 and 7; rounds 5 and 8 were `codex:gpt-6.3-astra`,
+effort xhigh, Codex CLI. Counts are blockers, majors and minors.
 
 | Round | Revision | Verdict |
 |---|---|---|
@@ -399,6 +413,8 @@ Codex CLI. Counts are blockers, majors and minors.
 | 4, fix round 3 | `a0aa06e4` | PASS 0/0/2, "accept" |
 | 5 | `f6e34a3a` | FAIL 2/10/3, "accept with named changes" |
 | 6, fix round 4 | `7934714c` | FAIL 0/5/1 |
+| 7, fix round 5 | `3970a619` | PASS 0/0/0 |
+| 8, fix rounds 4 and 5 | `3970a619` | FAIL 0/3/6 |
 
 **Round 1.** Ten findings were confirmed and fixed: O23 named as changed,
 admission at every operation (point 2), no promise for mapped files (point
@@ -453,8 +469,8 @@ named. Round 6 checked the fixes.
 
 **Round 6.** All six findings were checked at the lines they cite and
 confirmed; the controller settled the choices in 4 and 5. The new sentences
-for C16, point 3 and C25, point 5 are close to the reviewer's own wording. The
-fixes are **not yet verified**.
+for C16, point 3 and C25, point 5 are close to the reviewer's own wording.
+Round 7 checked the fixes.
 
 | Finding | Origin | Answer |
 |---|---|---|
@@ -465,9 +481,29 @@ fixes are **not yet verified**.
 | 5, major: the gap of M5 is there for calls with a login and on backup volumes too | inherited, from callbacks.md | H5 is widened; callbacks.md is repaired in a change of its own, before such opens are built |
 | 6, minor: the rule that a refresh resolves only the serving site was lost | fix round 4 | fixed: point 11, H2 |
 
+**Round 7.** No finding on this ADR. Its three findings are on a separate
+proposal for the repair of callbacks.md that H5 asks for, not part of this
+change.
+
+**Round 8.** The second family checked the answers to its round 5: 12 fixed,
+three in part (M3, M9 and m3). All nine findings were checked at the lines they
+cite and confirmed. The fixes are **not yet verified**.
+
+| Finding | Origin | Answer |
+|---|---|---|
+| 1, major: an open for attributes has no grant to show at submission | fix round 4 | fixed: point 1, the notes for C16, point 3 and ADR 0012, decision 2, point 3, H4 |
+| 2, major: an abort ended the operation, against the repeats and the older form that point 11 allows | fix round 4 | fixed: point 4, H2 |
+| 3, major: a forgery at the open can fix the serving site for the handle's life, not for ten seconds | fix round 4 | fixed: residuals 1 and 3, two alternatives, H4, the note to the owner |
+| 4, minor: a read begun again on a handle that point 4 has revoked | fix round 4 | fixed: point 5, H2 |
+| 5, minor: a revocation recorded but not yet effective at the binding | fix round 4 | fixed: point 8, H4 |
+| 6, minor: C9, point 5 and a `commit` with nothing to store | fix round 4 | fixed: point 8 says how C9, point 5 is read, H4, the sweep; C9 is not amended |
+| 7, minor: a forged refusal concerns ranges, not file sizes | fix round 4 | fixed in vl-fs-read.md, 5.8, section 8 and case C2 |
+| 8, minor: the time estimates left out the receive window | design | the estimates are removed ("Cost") |
+| 9, minor: the note to the owner on who sees a change, whose login counts, and an unverified server behaviour | the note | the note is rewritten |
+
 **The sweep** is run when the status changes, and listed here: `docs/` for
-C20, O23, C13, point 4, C16, point 3, C22, point 7, C25, point 5, ADR 0012,
-decision 2, point 3 ("used anything of a cell"), Q15, "not supported"
+C9, point 5, C20, O23, C13, point 4, C16, point 3, C22, point 7, C25,
+point 5, ADR 0012, decision 2, point 3 ("used anything of a cell"), Q15, "not supported"
 beside an open, "until the ADR on such opens", "live version",
 volume-incarnation.md 5.4 and callbacks.md 5.6, with every file that states
 an old rule read in full.
