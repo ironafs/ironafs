@@ -715,7 +715,7 @@ beside the vector. Names and identifiers are IronAFS's own.
 | G3 | As G2, plus `ab` (bucket 111) in slot 14 | two entries, `a` then `ab` | enumeration order by first record (5.6, point 2) |
 | G4 | Two entries in one bucket, linked by `next` | both, in first-record order | chain walking (5.4, point 7) |
 | G5 | One entry with a 40-octet name: first record plus continuation records to the terminator | the full name | spans and continuation records (5.4, point 9) |
-| G6 | Names with octets 0x01 and 0x7F, the name 0x61 0xC3 0xA9 (`aé` in UTF-8; bucket 57 whether octets of 0x80 or more count as unsigned or signed), a name with a trailing space and one with a trailing `.` | each name's octets unchanged | raw names (5.4, point 10) |
+| G6 | Names with octets 0x01 and 0x7F, a name with a trailing space and one with a trailing `.`; and, once section 13, Q5 is settled, the name 0x61 0xC3 0xA9 (`aé` in UTF-8; bucket 57 whether octets of 0x80 or more count as unsigned or signed) | each name's octets unchanged. While section 13, Q1, row 5 is narrowed, the page with the high-octet name fails with `WrongBucket` | raw names (5.4, point 10) |
 | G7 | Two pages, page count 2, an entry in page 1 slot 1 (record index 65) | the entry | record index across pages (5.1, point 3) |
 | G8 | The name `hello`, whose 32-bit value is 0xCFFB95C8 (at least 2³¹), in bucket 56 | the entry | the bucket rule's second branch |
 | G9 | A 2003-octet name from page 1 slot 1 to slot 63 | the name | the longest span (5.1, point 13) |
@@ -727,7 +727,9 @@ Every vector that holds an entry (G2 to G12) places it on its name's
 chain, so all of them rest on the bucket rule of 5.1, point 12 and change
 if section 13, Q5 corrects it; G2, G3 and G8 also state bucket values.
 G6's high-octet name is chosen so that its bucket is the same under both
-readings that Q5 leaves open, so G6 does not wait on that part of Q5.
+readings that Q5 leaves open. It still waits on Q5: while section 13,
+Q1, row 5 is narrowed, a name with an octet of 128 or more is refused
+whatever its bucket, and G6's other names stand.
 
 ### 10.2 Round-trip properties
 
@@ -811,6 +813,8 @@ fixtures (section 13, Q1).
 
 - Every test above checks the decoder against UNVERIFIED values, but
   for those of 5.1, point 15, until section 13, Q1's rows open (#51).
+- G6's high-octet name waits on section 13, Q5; until then its page is
+  a reject case (`WrongBucket`).
 - No fixture from a real fileserver yet (#51).
 - The vectors and cases of a claim that waits in section 13, Q1 (G5,
   G7, G9 and G12 among them) are written with that claim's code, once
@@ -895,9 +899,13 @@ recording. 5.1, point 15 says what this shows and what it does not.
 
 Its limits are the record's own. It gives the expected server release
 from the lab's build record; the version line of the session's own
-logs was not read, so the release is MISSING as fixture provenance,
-and so are the client's operating system and version and the capture
-tool and its version. The checker had not passed its last review, and the maintainer ruled
+logs was not read, and neither the client's operating system and
+version nor the capture tool and its version is given. Read since, on
+2026-12-24 ([vl-fs-read.md](vl-fs-read.md), 12.1): the log of every
+file server read from prints the package line of the release, and
+every role's log, the client machine's among them, opens with the
+kernel string. The capture tool's version line is in no log: MISSING.
+The checker had not passed its last review, and the maintainer ruled
 that its result counts. One page, one server release, and names of
 at most 19 octets in the program's own tests. Neither the program
 nor the checker applies the rules for `.` and `..`.
@@ -1011,9 +1019,9 @@ merge, and which waits for what; the others block the point they name.
      rules 4 and 14; ADR 0001, "Test tools and test data"). Nothing
      merges from a fact that has no such fixture.
   3. A fact that rests on B2 or B3 also needs what 12.1 marks MISSING
-     for it (README, rule 4). For B2: the server release read from
-     that session's own log, the client's operating system and
-     version, and the capture tool and its version. For B3: the
+     for it (README, rule 4). For B2: the capture tool's version
+     line; its release line and kernel string are now recorded. For
+     B3: the
      version lines of the server release and of the capture tool read
      from the run itself, which [vl-fs-read.md](vl-fs-read.md), 12.1
      has from the lab's build record and the signed records only. A
@@ -1032,7 +1040,7 @@ merge, and which waits for what; the others block the point they name.
   |---|---|---|---|---|---|
   | 1 | The first page: a page of 2048 octets in records of 32; page 0's count and tag; the bucket heads; the slots of page 0 (5.1, points 2 and 4 to 6) | B2, for one page; B3, for seven. Of 5.1, point 5, B3 shows: the first entry in slot 13 of every page, slots 0 to 12 marked as taken, and the first octet of slots 1 to 4 following the count of free slots (12.1, P6 and P7). No recorded page 0 was full: the fullest held 22 entries | narrowed | That entries never take a slot below 13 when page 0 fills is not shown. The reader refuses an index into slots 1 to 12 of page 0 as 5.4, point 6 says (`IndexIntoHeader`), which fails closed if entries may start earlier. | A page 0 whose entries fill it, listed by the stock client (stage B) |
   | 2 | More than one page: record indexes across pages, the headers of later pages, the count against the length, and `dir.pages_max` (5.1, points 1, 3 and 7; 5.4, points 3 and 4 for later pages) | none | waits | `dir.pages_max` is 1: an object longer than one page is `BadLength` (5.4, point 2). | The stock client's listing of directories of 2, 3 and many pages, with the fetched bytes captured (Q4) |
-  | 3 | An entry's first record: the two identifier words and the start of the name, each most significant octet first; `next` (5.1, points 8 and 11; 5.4, point 8) | B2, for the one entry looked up. B3: 48 entries; 32 of them by the file service's answer to their two words, 27 with words that differ; three chains of two entries, with `next` 16, 19 and 20 (12.1, P2 and P3). Not shown: which identifier word is the vnode | narrowed | The decoder hands on the two identifier words in the entry's order and no code names either the vnode or the uniquifier. | An entry whose target's vnode and uniquifier are known from a record of the lab's own and differ (stage B; Q9). Q2 for values near the fields' limits, which no open code depends on |
+  | 3 | An entry's first record: the two identifier words and the start of the name, each most significant octet first; `next` (5.1, points 8 and 11; 5.4, point 8) | B2, for the one entry looked up. B3: 48 entries; 32 of them by the file service's answer to their two words, 25 with words that differ (24 files and one mount object); three chains of two entries, with `next` 16, 19 and 20 (12.1, P2 and P3). Not shown: which identifier word is the vnode | narrowed | The decoder hands on the two identifier words in the entry's order, each as its four octets, and no code names either the vnode or the uniquifier. Open code compares them for equality only (5.4, point 13) and never orders, counts with or prints them, so it does not depend on their byte order. | An entry whose target's vnode and uniquifier are known from a record of the lab's own and differ (stage B; Q9). Q2 for the byte order of values above 255: every recorded index and word was below 256, and no open code depends on it, since the words are carried as octets and an index of 64 or more is refused while `dir.pages_max` is 1 |
   | 4 | A name of 16 octets or more: the rest of the first record, continuation records, spans, the 16 to 19 octet case where the leads disagree, and `dir.name_max` (5.1, points 9, 10, 13 and 14; 5.4, point 9; section 6, point 4) | B3, for one name of 17 octets only: it ended in its first record, with a second slot marked (12.1, P4 and P7) | waits | The search for a name's end stops after the 16th octet from the name's start, at offset 27 of its first record: a name with no zero octet by then is `NameUnterminated`. Both leads agree that a name of up to 15 octets and its terminator lie there. | Names of 15, 16, 19, 20, 21 and 40 octets, and the longest that fits, created and listed by the stock client (Q7) |
   | 5 | The bucket of a name, and the check that an entry is on its name's chain (5.1, point 12; 5.4, point 11; section 6, point 5) | B3: the rule placed all 30 names of seven pages, of 1 to 17 octets, 16 by its second branch and 14 by its first. B2: the rule placed every name that one page's chains reach (program). No name held an octet of 128 or more, and none gave 128 | narrowed | The value of an octet of 128 or more in the rule is MISSING, so the bucket of a name that holds one cannot be computed: an entry with such a name is `WrongBucket`, and so, as 5.4, point 11 says, is one whose computed bucket is 128. | Crafted names, `baacy` and names with high octets among them, listed by the stock client (Q5) |
   | 6 | `.` and `..` (5.4, point 13) | B1 and B3, for `.` and `..` at four volume roots, in seven pages | narrowed | As 5.4, point 13 says: while the root's identity is MISSING, the caller passes false and a root whose `..` names itself is `SelfEntry`. | Q6, and the namespace specification's rule for a root's identity (#80) |

@@ -257,7 +257,7 @@ conditions and its citations of points by row are kept as it wrote them.
 | 2 | open, for a request's framing only | open; B4 and B5 added | The framing of a reply is row 6's |
 | 3 | open, four numbers | open, with 65536 | L1, L9 |
 | 4 | waits, five procedures | waits, four | 65536 is observed; its call stays unsent by row 6 |
-| 5 | narrowed; no file id encoded or sent | narrowed; a file id is sent only as a directory entry's two words in the entry's order, and no code depends on which is the vnode | L5: that order was served for 27 files whose two words differ. Its "settled by" asked for a vnode and uniquifier that are known: they are known from the directory page alone, so the naming stays a lead |
+| 5 | narrowed; no file id encoded or sent | narrowed; a file id is sent only as a directory entry's two words in the entry's order, and no code depends on which is the vnode | L5: that order was served for 24 files and one mount object whose two words differ. Its "settled by" asked for a vnode and uniquifier that are known: they are known from the directory page alone, so the naming stays a lead |
 | 6 | waits | narrowed, with refusals (a) to (h) of fix round 1 | L3, L4, L6, L7, L10 |
 | 7 | waits | waits; evidence added | No release state varied |
 | 8 | waits; no UUID encoded, `vl.get_addrs` not sent | narrowed: zero-extended in a request, sign-extended only in a reply | Its "settled by" asked for a request and reply with octets of 128 and more: L4 has eight, and three more from the prototype. Its reduced fixture is approved and not yet in the repository (below) |
@@ -311,3 +311,54 @@ makes cargo refuse the whole workspace (EXECUTED: `cargo metadata` with
 a probe directory, removed again). They go in with the change that
 creates the crate. Until then condition 2 of both Q1s lets nothing
 merge from these rows.
+
+## Fix round 2
+
+The joined branch (257efbd2) was read by `agy`:`gemini-4-neon-high`:
+FAIL, 0 blockers, 4 majors, 3 minors. It also found the twelve findings
+of round 1 fixed but for part of the fifth, which is its finding 1. Each
+finding was checked at the text and against the reduced tables. All
+seven hold; none is refuted. The owner's permission for fix rounds of
+wording and small changes, 2026-12-24: "And I believe I said that if
+it's wording and other stuff like that, you have my permission to do it?
+and smaller ones..."
+
+| # | Severity, kind, origin | Finding | Disposition |
+|---|---|---|---|
+| 1 | major, consistency between parts; introduced by the join | Rows 6 and 8 of `vl-fs-read.md` Q1 opened decoders whose guards sat in 5.4, point 11, held whole by waiting row 7; row 6(e) did not require a zero word in the name | Fixed. 5.4, point 11 is split in Q1: its first three items (the name, the count of site rows, a volume id of 0) are row 6's; its item on a site's address is row 8's, which point 13 applies; the rest stays in row 7. Row 6(e) now requires a zero word among w0 to w64. The check of every open and narrowed row follows below |
+| 2 | major, contract; pre-existing in part | No refusal for an id of 2³¹ or more while signedness is UNVERIFIED; `directory-format.md` row 3 misstated Q2 | Fixed. Row 5 does not send a file id with a word of 2³¹ or more (`RangeNotSupported`, whose "When" is widened); row 6(e) refuses such a volume id in an entry. In `directory-format.md` the two identifier words are carried as four octets each and compared for equality only; nothing orders or prints them (5.4, point 13 compares; section 7 bars values from errors), so values above 255 are not refused. Row 3's reference to Q2 is corrected |
+| 3 | major, consistency; introduced by fix round 1's row 5 | Golden vector G6 held a high-octet name that narrowed row 5 refuses | Fixed. G6's high-octet name waits on Q5 and is a reject case meanwhile; its other names stand |
+| 4 | major, consistency; introduced by the join | 5.1.1, point 2 kept its UNVERIFIED label while row 6 and 12.2 treated reply framing as observed | Fixed. 5.1.1, point 2 states what the five recorded replies showed, with the exception of point 4 |
+| 5 | minor, correctness; introduced by this change | "27 files whose two words differ" | Fixed. Counted from the tables by a script, `wordcount.py`, kept with the private tables: 34 entries besides `.` and `..`; 32 answered by the file service (27 files, 5 mount objects); 25 of the 32 have words that differ (24 files, one mount object); the two not asked for are one name in each campaign. The three places are corrected |
+| 6 | minor, consistency; introduced by the join | The prototype sessions' provenance differed between the two specifications; B3's limits contradicted L3 and L4; the reading of the sessions' recordings was not disclosed | Fixed. `directory-format.md` 12.1 and condition 3 take the same log reading, and say that every role's log, the client machine's among them, opens with the kernel string. `vl-fs-read.md` 12.1 says that the same program read the sessions' recordings under the same permission, and condition 3 names it |
+| 7 | minor, consistency | Four slips: Q8's last sentence, row 4's citation of 5.4, point 10, 12.2's Services row, "no padding" said of the 32-bit fetch | Fixed, each where named |
+
+Two of the reader's notes were taken as well: row 6(b) now says that
+5.5, point 2's own refusals stand beside it. Its note on the mode word
+is fix round 1's finding 10, already qualified.
+
+**No approved sample is touched.** The samples' ids are below 2³¹, their
+names are of octets below 128 with zero words after them, their site
+counts are 1 to 3, and no directory page among them holds a high octet,
+so every new refusal accepts them. None of the 18 files was changed.
+
+**Every open or narrowed row, checked by hand** for a rule it needs
+that sits in a waiting row. The completeness script only checks that
+each point is in a row; "rests on" is not a few lines of script, so
+this was read.
+
+| Specification, row | Needs | Where that sits | Result |
+|---|---|---|---|
+| vl, 1 | 5.4, point 9: the length and the data version; point 12: the entry's name | row 6, narrowed: the length open; the data version without a word, under refusal (b); the name open | holds, by a stated refusal |
+| vl, 2 and 3 | nothing of a peer but the number and the framing | themselves | holds |
+| vl, 5 | the two identifier words; a volume id for the call | `directory-format.md` row 3, narrowed; the VL entry (row 6) through site selection, row 7, which waits | the codec holds. No call can be composed from a lookup while row 7 waits: stated in row 8 and in the summary |
+| vl, 6 | the entry's structure rules; the fetch checks; who calls `vl.get_addrs`; how a failure arrives | now row 6 itself; row 1; 5.4, point 11's fan-out, row 7, waits; row 10, waits | holds after the split. `vl.get_addrs` is called by nothing but tests while row 7 waits; a refused call ends as `Timeout` while row 10 waits, as row 10 says |
+| vl, 8 | the address rule for the reply | now row 8 itself | holds after the split |
+| dr, 1 | 5.4, point 6 | row 8, open | holds |
+| dr, 3 | the range of an index; `dir.pages_max` | row 8; row 2's refusal, through 5.2, point 5 | holds, by a stated refusal |
+| dr, 5 | where a name ends | row 4, waits: 16 octets, through 5.2, point 5 | holds, by a stated refusal |
+| dr, 6 | whether the directory is a root | the namespace specification, MISSING | holds, by the row's own refusal |
+| dr, 8 | page 0's header | row 1, narrowed | holds |
+
+The completeness pass after the round: the same counts as at the join,
+exit 0.
