@@ -639,10 +639,10 @@ Not applicable: nothing is encoded or sent.
      the observation does not carry keeps the record's (5.4, point 3); a
      recorded value it does not carry becomes "not kept", with its
      provenance entry "none", because it belongs to the earlier `epoch`
-     (5.4, point 5). Its `holders`
-     is kept: the holders are still held until their owners release them
-     (point 3, step 4), and the record stays pinned while they are, so the
-     replacement never makes a held volume evictable (5.2, point 1);
+     (5.4, point 5). Its `holders` is kept: handles and snapshots lower
+     it at their release, and journal records when they are quarantined
+     at point 3, step 4; the record stays pinned while any remain, so
+     the replacement never makes a held volume evictable (5.2, point 1);
    - **unrecorded:** 5.2, point 5.
 
    **The fence table's copy of the epoch** `[OWN, under ADR 0004 C25.3:
@@ -746,29 +746,33 @@ Not applicable: nothing is encoded or sent.
 
    **Holders of an earlier epoch** `[OWN, under ADR 0004 C13.1: Firm]`. A
    handle, a directory snapshot and a pending journal record keep the
-   `epoch` the volume's record had when they became its holders (5.2,
-   point 7), and have authority only while it equals the record's. A
+   `epoch` the volume's record had when they became its holders, and
+   have authority only while it equals the record's. A
    holder pins the record, so the comparison is always possible; `epoch`
    is written with a sequentially consistent store and read with a
    sequentially consistent load, so a reader needs no lock above its own
    (the contract specification, 5.9, point 3).
    - **Handles and snapshots.** The comparison is part of "the handle is
      live", at the start of each handle operation and again at submission
-     (the contract specification, 5.3, point 3, and 5.9, point 2). An old
-     one fails with `Stale`, the read whose own refetch caused the change
-     included, or with the write error where C14, point 4, gives it. An
-     equal data version or equal bytes never bring it back; the file is
-     opened again. Its release ends it and lowers `holders` as any does.
-     A snapshot belongs to the directory handle that opened it (C22,
-     point 7), and that handle's check is the snapshot's.
+     (the contract specification, 5.3, point 3, and 5.9, point 2). On an
+     old handle that had uncommitted writes, the next operation fails
+     with `NotYetStored` (C14, point 4; the contract specification,
+     5.12); every operation after it, and every operation on an old
+     handle that had none (the read whose own refetch caused the change
+     included), fails with `Stale`. An equal data version or equal bytes
+     never bring it back; the file is opened again. Its release ends it
+     and lowers `holders` as any does. A snapshot belongs to the
+     directory handle that opened it (C22, point 7), and that handle's
+     check is the snapshot's.
    - **Windows identities** are not holders and pin nothing. An identity
      carries the epoch in its stable object key (N38, point 8), and each
      use of it compares that with the context's current record: another
      epoch, or no record, is `Stale`.
-   - **Journal records.** A store is marked as sent under the volume's
-     lock, after the comparison and before it is handed to Rx. A pending
-     record of an earlier epoch is never marked, so it is never sent, and
-     is kept for explicit recovery `[ADR 0004 C28.3: Firm]`. A record
+   - **Journal records.** Comparing a pending record's epoch with the
+     volume record's epoch and marking the store as sent are one step
+     under the volume's lock, before handoff to Rx: a mismatch leaves
+     the record unmarked, so it is never handed to Rx and is kept for
+     explicit recovery `[ADR 0004 C28.3: Firm]`. A record
      made after the change from an old handle's uncommitted writes, by its
      revocation (C14, point 4) or its release, is quarantined from the
      start and never a holder. A store marked before the change is
@@ -885,7 +889,11 @@ Not applicable: nothing is encoded or sent.
    call that shows a version lower than that of a chunk of the file under
    wide suspicion. The status reply is checked against its fence as
    point 6's refetch is, before this point applies, and carries no bytes,
-   so point 3, step 3, installs none. So the order of status and fetch
+   so point 3, step 3, installs none. A status reply that triggers T8 on
+   a caller operation continues under the new epoch; on a handle opened
+   before the change it fails as point 3 says (`Stale`, or
+   `NotYetStored` on the next operation of a handle with uncommitted
+   writes). So the order of status and fetch
    calls ([vl-fs-read.md](vl-fs-read.md), 5.6, point 1) does not decide
    whether the volume's epoch changes.
 9. **Shared incarnation state.** None exists in this version. Before
@@ -1264,10 +1272,11 @@ able to restore a volume from a dump it holds:
   sends a callback reset; A reads F. Result: wide suspicion; the refetch
   shows v − 1; T8; A's epoch changes, the incarnation change event names
   A, and the read, on a handle opened before, fails with `Stale`. Variant
-  with a status first: A's first call after the reset is a status call (a
-  lookup or an attribute read before the read) that shows v − 1. Result: T8
-  on the status reply (5.6, point 8); A's epoch changes; the status call
-  succeeds; a read on a new handle then fetches F under the new epoch.
+  with a status first: A's first call after the reset is a caller status
+  call (a `lookup` or `get_attributes` before the read) that shows v − 1.
+  Result: T8 on the status reply (5.6, point 8); A's epoch changes; the
+  status call succeeds; a read on a new handle then fetches F under the
+  new epoch.
   Variant with v + 1: the new bytes are served as an ordinary change, with
   A's epoch unchanged (5.6, point 12's residual).
 - **AC17. Journal record across a restart.** A has a journal record for
@@ -1281,36 +1290,75 @@ able to restore a volume from a dump it holds:
   epochs, each with `holders` 1; the release of the first handle leaves
   the other two at 1. 10.2's `generation_halves` covers the key's bits.
 - **AC19. Authority ends before the notification**
-  (`retire_before_notification`). A holds, for F in V, an open handle, a
-  directory snapshot, a Windows identity and a pending journal record; B
-  has F cached and open. The server sends a reset, which puts every chunk
-  under wide suspicion; A revalidates F's first chunk; the server then
-  restores V. From here the delivery of every queued event is held back.
-  Before the change, one read of the first chunk on A's handle has passed
-  the submission's check and claim (the contract specification, 5.9, point
-  2) with its write pending, and another has passed only its first check.
-  A's reply then shows the change: in one run T7, from a verify by refetch
-  on the old handle; in one T7, from a `lookup` whose directory chunk is
-  refetched; in one T8, from `get_attributes`. While delivery is held
-  back:
-  - the second read fails at submission, and it and every later use of the
-    old handle, snapshot and identity fail with `Stale`, also when the new
-    data version or bytes equal those A had; a `write` and a `commit` on
-    the old handle are among them, and no store reaches the server;
-  - releasing the old handle and snapshot succeeds and sends no store; the
-    pending record is never sent; a store marked as sent before the change
-    is read back, not repeated;
-  - the causing `lookup` or `get_attributes` has not failed and waits for
-    the acknowledgement;
+  (`retire_before_notification`). In order:
+  1. Context A caches two chunks of F (first and second, at data
+     version v) and F's directory chunk in V, and holds an open handle
+     on F (with no uncommitted writes), a directory snapshot on V, a
+     Windows identity for F and an unmarked pending journal record on V;
+     context B caches F, holds an open handle on F and has a pending
+     journal record on V.
+  2. The server sends a callback reset, putting every cached chunk under
+     wide suspicion. A revalidates F's first chunk, leaving F's second
+     chunk and the directory chunk unrevalidated under that reset's wide
+     suspicion; B revalidates F.
+  3. Before the restore, two reads of F's first chunk start on A's old
+     handle: read 1 passes the submission's check and claim (the
+     contract specification, 5.9, point 2) with its write pending, and
+     read 2 passes only its start check (its 5.3, point 3) and has not
+     reached submission. Also before the restore, one earlier store of
+     A's is marked as sent under the volume's lock with its reply
+     outstanding.
+  4. The server restores V in place with no further reset: in the T7
+     runs, F keeps data version v with equal bytes in its first chunk
+     and different bytes in its second chunk, and the directory keeps
+     its version with different bytes while still containing F; in the
+     T8 run, F has data version v − 1 with equal bytes in its first
+     chunk.
+  5. From here, delivery of every queued event is held back.
+  6. A's triggering operation runs and its reply shows the change: in
+     run 1 (T7, old-handle refetch), a read of F's second chunk on A's
+     old handle whose verify by refetch returns version v with different
+     bytes; in run 2 (T7, `lookup`), a `lookup` of F whose directory
+     chunk is refetched and returns the same version with different
+     bytes; in run 3 (T8, `get_attributes`), a `get_attributes` of F
+     whose status reply returns version v − 1 against the wide-suspect
+     second chunk.
+
+  While delivery is held back:
+  - in run 1, the causing read itself fails with `Stale` and no caller
+    operation waits; in runs 2 and 3, the causing `lookup` or
+    `get_attributes` has not failed and waits for the acknowledgement;
+  - read 2 fails with `Stale` at submission, and every later use of the
+    old handle (including a read of F's first chunk with equal bytes,
+    and equal data version in the T7 runs, and a `write` and a
+    `commit`), of the snapshot and of the identity fails with `Stale`,
+    and no store reaches the server;
+  - releasing the old handle and snapshot succeeds and sends no store;
+    the unmarked pending record is never marked or sent; the store
+    marked as sent before the change has its reply lost and its outcome
+    read back, not repeated (quarantining its record, C28, point 4);
   - B's epoch, handle and journal records are as before.
 
-  When delivery resumes, the first read's reply is written and counts as
-  delivered; each binding purges only after it, then acknowledges; the
-  waiting caller operation then succeeds under a new grant; B's next read
-  revalidates; the pending record is quarantined and `holders` is 0.
-  Variant: the handle has uncommitted writes. Result: it fails with the
-  write error (C14, point 4), and its release leaves a quarantined record
-  that is no holder.
+  When delivery resumes, read 1's reply is written and counts as
+  delivered; each binding drains it, purges only after it, then
+  acknowledges; in runs 2 and 3, the waiting caller operation then
+  succeeds under a new grant, and in run 1 a fresh `get_attributes`
+  succeeds under a new grant and a new `open` reads F's second chunk's
+  new bytes with no further data fetch; B's next read revalidates; the
+  unmarked pending record is quarantined and `holders` is 0.
+
+  **Variant (before step 4 queues):** as in run 2, except after 5.6,
+  point 3, steps 1 to 3 complete and before step 4 queues the
+  incarnation-change event, a use (`read`) and a `commit` on A's old
+  handle are admitted. Result: both fail with `Stale`, and no store is
+  marked as sent or sent to the server.
+
+  **Variant (uncommitted writes):** as in run 2, with uncommitted writes
+  on A's old handle and no reads in flight on it. Result: after the
+  change, the old handle's next operation fails with `NotYetStored`
+  (C14, point 4; the contract specification, 5.12), every operation
+  after it fails with `Stale`, no store reaches the server, and its
+  release leaves a quarantined record that is no holder.
 
 ### 10.6 Gaps
 
@@ -1332,6 +1380,9 @@ From the working decisions this rests on:
   unnecessarily broad. **This version shows the first:** no field is
   known to tell (5.7). The trigger is raised as section 13, Q5, for the
   owner's design review of C25.
+- **C14:** the M2b tests show that renewing a token interrupts I/O in
+  progress, or the ten-minute bound in point 5 proves too long or too
+  costly against the test cell.
 - **C26:** the specification gate of C25 shows a restore discriminator.
   Then clean chunks persist under point 4. Not met (5.7).
 - **C27:** M2a measurements show the filesystem-as-index layout or the

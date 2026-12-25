@@ -27,7 +27,7 @@ an ADR decides, and restates no decision as its own.
 | C10 | 6 | Working | 5.6, point 9; 5.12, point 2 |
 | C11 | 2, 4, 10 | Working | 5.2; 5.6, point 1 |
 | C13 | 1 to 5 | Firm | 5.3; 5.5 |
-| C14 | 1, 3, 4 | Working | 5.3, point 3; 5.8, point 9 |
+| C14 | 1, 3, 4 | Working | 5.3, point 3; 5.6, point 2; 5.8, point 9 |
 | C15 | 6 | Firm | 5.10, point 5 |
 | C16 | 1 to 6 | Firm | 5.9 |
 | C17 | 1 to 6 | Working | 5.10 |
@@ -375,9 +375,11 @@ named, and nothing else happens.
    handle, the handle is live (C13, point 2) and its generation current or
    suspended (C14). A handle whose recorded incarnation, the local volume
    epoch at its open, is no longer its volume's is not live, whether or not
-   an event has reached its owner, and is refused with `Stale`, or with the
-   write error where C14, point 4, gives it (the volume incarnation
-   specification, 5.6, point 3) [ADR 0004 C14.3, C14.4: Working]. A
+   an event has reached its owner: if it had uncommitted writes, its next
+   operation is refused with `NotYetStored` (5.12), and every operation
+   after it, and every operation on a handle that had none, is refused with
+   `Stale` (the volume incarnation specification, 5.6, point 3) [ADR 0004
+   C14.3, C14.4: Working]. A
    capability with no record is refused with `Stale`; a caller capability of
    a retired generation with `Stale`; a capability recorded for another
    binding with `Stale`, and the event is counted as a layer fault [ADR 0004
@@ -548,10 +550,10 @@ C13.2, C13.3: Firm].
 2. **Release never fails, and holds no wait.** `release` and
    `release_directory` end the handle in the core's table at once, and a
    commit they need (L6, point 5) continues on its own under the handle's
-   retained authority, save for a handle of an earlier incarnation, whose
-   commit is never sent (the volume incarnation specification, 5.6, point
-   3); its result goes to the side channel [ADR 0004 C9.4: Working; L6.5:
-   Working]. Releasing a handle the core recorded for this
+   retained authority; its result goes to the side channel, save for a
+   handle of an earlier incarnation, whose commit is never sent (the
+   volume incarnation specification, 5.6, point 3) [ADR 0004 C9.4:
+   Working; L6.5: Working]. Releasing a handle the core recorded for this
    binding that is no longer live (revoked, its generation retired, its
    node stale) is ordinary: it ends the record and is never a layer fault,
    since a FUSE kernel sends a release for every open, revoked or not.
