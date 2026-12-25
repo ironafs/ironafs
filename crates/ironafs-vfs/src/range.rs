@@ -21,7 +21,7 @@ pub const MAX_DATA_BYTES: u32 = 1_048_576;
 
 /// The last offset a file may have, and the most a range may reach:
 /// `i64::MAX` (5.2, point 4).
-const MAX_OFFSET: u64 = i64::MAX.unsigned_abs();
+pub(crate) const MAX_OFFSET: u64 = i64::MAX.unsigned_abs();
 
 /// The bytes a read asks for: `length` bytes from `offset`.
 ///

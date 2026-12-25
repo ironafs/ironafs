@@ -54,8 +54,8 @@ mod range;
 mod reserved;
 
 pub use attributes::{
-    Attributes, Displayed, FsStatistics, Mode, NodeKind, Promise, PromiseKind, PromiseScope,
-    StatusChange,
+    Attributes, Displayed, FileSize, FsStatistics, Mode, NodeKind, Promise, PromiseKind,
+    PromiseScope, StatusChange,
 };
 pub use bits::{AccessMask, OpenFlags, ShareAccess};
 pub use capability::{
@@ -63,16 +63,20 @@ pub use capability::{
 };
 pub use commit::CommitReason;
 pub use error::{Surface, VfsError};
-pub use extension::{Extension, ExtensionError, Extensions, MAX_EXTENSION_BYTES, MAX_EXTENSIONS};
+pub use extension::{
+    Extension, ExtensionError, Extensions, IgnoredExtensions, MAX_EXTENSION_BYTES, MAX_EXTENSIONS,
+};
 pub use ingress::{Ingress, RequestId};
 pub use invalidation::{
     Ack, Effects, Entries, Event, Invalidation, NodeId, Overflow, PurgeFailed, Revision, Rights,
     Scope,
 };
 pub use link::{LinkTarget, LinkTargetError, MAX_LINK_TARGET_BYTES};
-pub use listing::{Cookie, DirectoryEntry, EntryName, Listing, ListingBudget, MAX_LISTING_BYTES};
+pub use listing::{
+    Cookie, DirectoryEntry, ENTRY_FIXED_BYTES, EntryName, Listing, ListingBudget, MAX_LISTING_BYTES,
+};
 pub use name::{MAX_NAME_BYTES, Name, NameError, linux};
 pub use open::{AccessMode, Disposition, Open, OpenTarget};
-pub use operation::{Completion, Core, Envelope, ReadData, Reply};
+pub use operation::{Answered, Completion, Core, Envelope, ReadData, Reply};
 pub use range::{ByteRange, MAX_DATA_BYTES};
 pub use reserved::Reserved;

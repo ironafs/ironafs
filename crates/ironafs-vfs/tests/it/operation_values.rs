@@ -5,7 +5,7 @@
 //! independent statement of its cap, on random inputs around the cap.
 
 use ironafs_test_support::{Property, Source};
-use ironafs_vfs::{ByteRange, LinkTarget, ListingBudget, Mode, VfsError};
+use ironafs_vfs::{ByteRange, LinkTarget, LinkTargetError, ListingBudget, Mode, VfsError};
 
 /// A number near one of `edges`, or any number.
 fn near(source: &mut Source, edges: &[u64]) -> u64 {
@@ -47,9 +47,9 @@ fn byte_range_accepts_exactly_the_ranges_within_the_caps() {
 }
 
 #[test]
-fn listing_budget_and_mode_accept_exactly_the_values_within_their_caps() {
-    let edges = [0, 0o7777, 1 << 16, 1 << 20, 1 << 32];
-    Property::new("budgets and modes around their caps").check(
+fn listing_budget_accepts_exactly_the_values_within_its_cap() {
+    let edges = [0, 1 << 20, 1 << 32];
+    Property::new("budgets around the cap").check(
         |source: &mut Source| near(source, &edges),
         |value| {
             let budget = ListingBudget::new(*value).map(|budget| u64::from(budget.bytes()));
@@ -58,9 +58,20 @@ fn listing_budget_and_mode_accept_exactly_the_values_within_their_caps() {
             } else {
                 assert_eq!(budget, Err(VfsError::OutOfRange));
             }
-            let Ok(bits) = u32::try_from(*value) else {
-                return;
-            };
+        },
+    );
+}
+
+#[test]
+fn mode_accepts_exactly_the_values_within_its_cap() {
+    Property::new("modes of any width").check(
+        |source: &mut Source| {
+            // Every width is as likely, so that small values are too.
+            let width = source.u64_in(0..=32);
+            source.u64_in(0..=(1 << width) - 1)
+        },
+        |value| {
+            let bits = u32::try_from(*value).unwrap();
             let mode = Mode::new(bits).map(|mode| u32::from(mode.bits()));
             if bits <= 0o7777 {
                 assert_eq!(mode, Ok(bits));
@@ -92,14 +103,17 @@ fn link_target_accepts_exactly_the_bytes_within_its_cap_without_a_nul() {
             bytes
         },
         |bytes| {
-            let within = (1..=4095).contains(&bytes.len()) && !bytes.contains(&0);
-            match LinkTarget::new(bytes) {
-                Ok(target) => {
-                    assert!(within, "accepted {} bytes", bytes.len());
-                    assert_eq!(target.as_bytes(), &bytes[..]);
-                }
-                Err(_) => assert!(!within, "refused {} bytes", bytes.len()),
-            }
+            let expected = match bytes.len() {
+                0 => Err(LinkTargetError::Empty),
+                4096.. => Err(LinkTargetError::TooLong),
+                _ if bytes.contains(&0) => Err(LinkTargetError::Nul),
+                _ => Ok(&bytes[..]),
+            };
+            let target = LinkTarget::new(bytes);
+            assert_eq!(
+                target.as_ref().map(LinkTarget::as_bytes),
+                expected.as_ref().copied()
+            );
         },
     );
 }

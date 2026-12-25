@@ -30,13 +30,20 @@ impl Cookie {
     pub const START: Self = Self(0);
 }
 
-/// The most bytes of encoded entries one page of a listing may be asked
-/// to hold: 1 MiB, the cap of a read (the contract specification, 5.2,
-/// point 3).
+/// The most bytes of entries, counted as [`DirectoryEntry::counted_bytes`]
+/// counts them, one page of a listing may be asked to hold: 1 MiB, the cap
+/// of a read (the contract specification, 5.2, point 3).
 pub const MAX_LISTING_BYTES: u32 = 1_048_576;
 
-/// How many bytes of encoded entries a layer has room for in one page, at
-/// most [`MAX_LISTING_BYTES`].
+/// What an entry counts against a budget beside its name: the XDR size of
+/// its name's length (4), its number (8), its kind (4) and its cookie (8)
+/// (the contract specification, 5.5, point 3).
+pub const ENTRY_FIXED_BYTES: usize = 24;
+
+/// How many bytes of entries one page may hold, at most
+/// [`MAX_LISTING_BYTES`]. An entry counts
+/// [`DirectoryEntry::counted_bytes`] on every system, whatever the layer's
+/// own records take (the contract specification, 5.5, point 3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ListingBudget(u32);
 
@@ -102,6 +109,17 @@ pub struct DirectoryEntry {
     pub kind: Option<NodeKind>,
     /// Where the listing continues after this entry.
     pub next: Cookie,
+}
+
+impl DirectoryEntry {
+    /// What the entry counts against a [`ListingBudget`]:
+    /// [`ENTRY_FIXED_BYTES`] and its name's length, rounded up to a
+    /// multiple of four.
+    #[must_use]
+    pub fn counted_bytes(&self) -> usize {
+        // A name holds at most 255 bytes, so nothing here can overflow.
+        ENTRY_FIXED_BYTES + self.name.as_bytes().len().next_multiple_of(4)
+    }
 }
 
 /// One page of a listing: whole entries, in the directory's order.

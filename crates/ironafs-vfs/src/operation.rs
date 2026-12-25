@@ -21,25 +21,53 @@
 //!
 //! ```compile_fail,E0061
 //! // A binding operation takes no caller capability.
-//! use ironafs_vfs::{CallerCap, Core, Envelope, NodeId};
-//! fn misuse(core: &dyn Core, envelope: Envelope, caller: &CallerCap) {
-//!     core.forget(envelope, caller, NodeId(1), 1);
+//! use ironafs_vfs::{BindingId, CallerCap, Core, NodeId};
+//! fn misuse(core: &dyn Core, binding: BindingId, caller: &CallerCap) {
+//!     core.forget(binding, caller, NodeId(1), 1);
 //! }
 //! ```
 //!
 //! ```compile_fail,E0061
 //! // Nor a handle capability.
-//! use ironafs_vfs::{Core, Envelope, HandleCap, NodeId};
-//! fn misuse(core: &dyn Core, envelope: Envelope, handle: &HandleCap) {
-//!     core.forget(envelope, handle, NodeId(1), 1);
+//! use ironafs_vfs::{BindingId, Core, HandleCap, NodeId};
+//! fn misuse(core: &dyn Core, binding: BindingId, handle: &HandleCap) {
+//!     core.forget(binding, handle, NodeId(1), 1);
+//! }
+//! ```
+//!
+//! ```compile_fail,E0061
+//! // `cancel` takes no capability either.
+//! use ironafs_vfs::{BindingId, CallerCap, Core, RequestId};
+//! fn misuse(core: &dyn Core, binding: BindingId, caller: &CallerCap) {
+//!     core.cancel(binding, caller, RequestId(1));
+//! }
+//! ```
+//!
+//! ```compile_fail,E0061
+//! // Nor does `acknowledge`.
+//! use ironafs_vfs::{Ack, BindingId, CallerCap, Core};
+//! fn misuse(core: &dyn Core, binding: BindingId, caller: &CallerCap, ack: Ack) {
+//!     core.acknowledge(binding, caller, ack);
+//! }
+//! ```
+//!
+//! ```compile_fail,E0061
+//! // Nor does `purge_failed`.
+//! use ironafs_vfs::{BindingId, CallerCap, Core, PurgeFailed};
+//! fn misuse(core: &dyn Core, binding: BindingId, caller: &CallerCap, report: PurgeFailed) {
+//!     core.purge_failed(binding, caller, report);
 //! }
 //! ```
 //!
 //! ```
-//! // Without one, the same call compiles.
-//! use ironafs_vfs::{Core, Envelope, NodeId};
-//! fn forget(core: &dyn Core, envelope: Envelope) {
-//!     core.forget(envelope, NodeId(1), 1);
+//! // Without one, the same calls compile. They need no envelope, so no
+//! // clock sample either.
+//! use ironafs_vfs::{Ack, BindingId, Core, NodeId, PurgeFailed, RequestId};
+//! fn report(core: &dyn Core, binding: BindingId, ack: Ack, report: PurgeFailed) {
+//!     core.forget(binding, NodeId(1), 1);
+//!     core.cancel(binding, RequestId(1));
+//!     core.acknowledge(binding, ack);
+//!     core.purge_failed(binding, report);
 //! }
 //! ```
 //!
@@ -52,10 +80,16 @@
 //! ```
 //!
 //! ```
-//! // It takes a caller.
-//! use ironafs_vfs::{CallerCap, Core, Envelope, NodeId};
-//! fn get(core: &dyn Core, envelope: Envelope, caller: &CallerCap) {
-//!     core.get_attributes(envelope, caller, NodeId(1));
+//! // It takes a caller, as each of the others does.
+//! use ironafs_vfs::{AccessMask, CallerCap, Core, Envelope, Name, NodeId, Open};
+//! fn call(core: &dyn Core, next: fn() -> Envelope, caller: &CallerCap, name: Name, mask: AccessMask, open: Open) {
+//!     core.lookup(next(), caller, NodeId(1), name);
+//!     core.get_attributes(next(), caller, NodeId(1));
+//!     core.access(next(), caller, NodeId(1), mask);
+//!     core.open(next(), caller, open);
+//!     core.open_directory(next(), caller, NodeId(1));
+//!     core.read_link(next(), caller, NodeId(1));
+//!     core.statistics(next(), caller, NodeId(1));
 //! }
 //! ```
 //!
@@ -68,42 +102,70 @@
 //! ```
 //!
 //! ```
-//! // It takes a handle.
-//! use ironafs_vfs::{ByteRange, Core, Envelope, HandleCap};
-//! fn read(core: &dyn Core, envelope: Envelope, handle: &HandleCap, range: ByteRange) {
-//!     core.read(envelope, handle, range);
+//! // It takes a handle, as each of the others does.
+//! use ironafs_vfs::{ByteRange, Cookie, Core, Envelope, HandleCap, ListingBudget};
+//! fn call(core: &dyn Core, next: fn() -> Envelope, handle: &HandleCap, range: ByteRange, budget: ListingBudget) {
+//!     core.read(next(), handle, range);
+//!     core.read_directory(next(), handle, Cookie::START, budget);
+//!     core.get_information(next(), handle);
 //! }
 //! ```
 //!
 //! ```compile_fail,E0382
 //! // `release` takes the handle capability by value: the layer holds no
 //! // copy afterwards, and cannot read through it.
-//! use ironafs_vfs::{ByteRange, Core, Envelope, HandleCap};
-//! fn misuse(core: &dyn Core, first: Envelope, second: Envelope, handle: HandleCap, range: ByteRange) {
-//!     core.release(first, handle);
-//!     core.read(second, &handle, range);
+//! use ironafs_vfs::{BindingId, ByteRange, Core, Envelope, HandleCap};
+//! fn misuse(core: &dyn Core, binding: BindingId, envelope: Envelope, handle: HandleCap, range: ByteRange) {
+//!     core.release(binding, handle);
+//!     core.read(envelope, &handle, range);
 //! }
 //! ```
 //!
 //! ```
 //! // In the other order, both calls compile.
-//! use ironafs_vfs::{ByteRange, Core, Envelope, HandleCap};
-//! fn close(core: &dyn Core, first: Envelope, second: Envelope, handle: HandleCap, range: ByteRange) {
-//!     core.read(first, &handle, range);
-//!     core.release(second, handle);
+//! use ironafs_vfs::{BindingId, ByteRange, Core, Envelope, HandleCap};
+//! fn close(core: &dyn Core, binding: BindingId, envelope: Envelope, handle: HandleCap, range: ByteRange) {
+//!     core.read(envelope, &handle, range);
+//!     core.release(binding, handle);
+//! }
+//! ```
+//!
+//! ```compile_fail,E0382
+//! // `release_directory` takes it by value too.
+//! use ironafs_vfs::{BindingId, Core, Envelope, HandleCap};
+//! fn misuse(core: &dyn Core, binding: BindingId, envelope: Envelope, handle: HandleCap) {
+//!     core.release_directory(binding, handle);
+//!     core.get_information(envelope, &handle);
+//! }
+//! ```
+//!
+//! ```
+//! // In the other order, both calls compile.
+//! use ironafs_vfs::{BindingId, Core, Envelope, HandleCap};
+//! fn close(core: &dyn Core, binding: BindingId, envelope: Envelope, handle: HandleCap) {
+//!     core.get_information(envelope, &handle);
+//!     core.release_directory(binding, handle);
 //! }
 //! ```
 
 use alloc::vec::Vec;
+use core::fmt;
 
 use crate::{
     AccessMask, Ack, Attributes, BindingId, ByteRange, CallerCap, Cookie, Extensions, FsStatistics,
-    HandleCap, Ingress, LinkTarget, Listing, ListingBudget, Name, NodeId, Open, PurgeFailed,
-    RequestId, VfsError,
+    HandleCap, IgnoredExtensions, Ingress, LinkTarget, Listing, ListingBudget, MAX_DATA_BYTES,
+    Name, NodeId, Open, PurgeFailed, RequestId, VfsError,
 };
 
-/// What every contract request carries beside its operation's payload
-/// (the contract specification, 5.1, point 1).
+#[cfg(test)]
+mod tests;
+
+/// What every request with a completion carries beside its operation's
+/// payload (the contract specification, 5.1, point 1).
+///
+/// The binding operations of [`Core`] have no completion and take a
+/// [`BindingId`] instead, so a layer can call them when its clock sample
+/// failed and it has no [`Ingress`].
 ///
 /// It holds no capability and no deadline: the core builds the deadline
 /// itself, from the arrival the ingress recorded (5.8, point 2).
@@ -120,15 +182,55 @@ pub struct Envelope {
     pub extensions: Extensions,
 }
 
-/// The bytes a read returns (the contract specification, 5.5, point 1).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The bytes a read returns, at most [`MAX_DATA_BYTES`] (the contract
+/// specification, 5.5, point 1).
+///
+/// `Debug` shows how many bytes there are and none of them: they are a
+/// user's file data, and must not reach a log.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReadData {
-    /// Exactly the bytes of the range asked for, or fewer only where the
-    /// file ends inside it. A read that cannot return every one of them
-    /// fails; a hole reads as zeros (N46, point 4).
-    pub bytes: Vec<u8>,
-    /// The read result's extensions (N41, point 10).
-    pub extensions: Extensions,
+    bytes: Vec<u8>,
+    extensions: Extensions,
+}
+
+impl ReadData {
+    /// The result of a read: exactly the bytes of the range asked for, or
+    /// fewer only where the file ends inside it. A read that cannot return
+    /// every one of them fails; a hole reads as zeros (N46, point 4). The
+    /// extensions are the read result's own (N41, point 10).
+    ///
+    /// # Errors
+    ///
+    /// [`VfsError::Protocol`] if there are more than [`MAX_DATA_BYTES`]
+    /// bytes: a reply over its cap fails the operation (5.12, point 5).
+    pub fn new(bytes: Vec<u8>, extensions: Extensions) -> Result<Self, VfsError> {
+        match u32::try_from(bytes.len()) {
+            Ok(length) if length <= MAX_DATA_BYTES => Ok(Self { bytes, extensions }),
+            _ => Err(VfsError::Protocol),
+        }
+    }
+
+    /// The bytes read.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The read result's extensions.
+    #[must_use]
+    pub const fn extensions(&self) -> &Extensions {
+        &self.extensions
+    }
+}
+
+impl fmt::Debug for ReadData {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ReadData")
+            .field("len", &self.bytes.len())
+            .field("extensions", &self.extensions)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The payload of a completion that succeeded (the contract
@@ -143,8 +245,7 @@ pub enum Reply {
     Entry(Attributes),
     /// To `get_attributes` and `get_information`.
     Attributes(Attributes),
-    /// To `access`, `release` and `release_directory`: nothing but that
-    /// the request succeeded.
+    /// To `access`: nothing but that the request succeeded.
     Done,
     /// To `open`.
     Opened {
@@ -169,9 +270,20 @@ pub enum Reply {
     Statistics(FsStatistics),
 }
 
-/// How a request ends: its reply, or the error it failed with, never both
-/// (the contract specification, 5.1, point 2).
-pub type Completion = Result<Reply, VfsError>;
+/// A request that succeeded: its reply, and what the core ignored of the
+/// request (the contract specification, 5.1, point 2).
+#[derive(Debug)]
+pub struct Answered {
+    /// The operation's payload.
+    pub reply: Reply,
+    /// The tags of the request's unknown non-critical extensions (N41,
+    /// point 9; 5.6, point 5).
+    pub ignored_extensions: IgnoredExtensions,
+}
+
+/// How a request ends: answered, or with the error it failed with, never
+/// both (the contract specification, 5.1, point 2).
+pub type Completion = Result<Answered, VfsError>;
 
 /// The core, as a layer sees it (the contract specification, 5.1): the
 /// operations of the read-only milestone. The operations that change a
@@ -184,12 +296,12 @@ pub type Completion = Result<Reply, VfsError>;
 /// point 2). The request's one [`Completion`] reaches the binding the
 /// envelope names, from the worker that served it or from whoever claimed
 /// the request at its deadline, a cancel or shutdown (5.8, point 4).
-/// `forget`, `cancel`, `acknowledge` and `purge_failed` have no completion,
-/// and a layer never waits for one (5.6, point 6).
+/// The six binding operations have no completion, and a layer never waits
+/// for one (5.6, point 6).
 ///
 /// Every value a layer hands in is untrusted input. Its type has already
 /// refused what is over a cap (5.2). The core still looks up every id and
-/// capability, and refuses the ones it did not issue for the envelope's
+/// capability, and refuses the ones it did not issue for the call's
 /// binding (5.2, point 1; 5.3, point 3): the capability argument says
 /// which kind of authority an operation takes, not that the authority is
 /// valid.
@@ -256,27 +368,28 @@ pub trait Core {
     /// `node`. A count over what the binding holds gives them all up and
     /// is counted as a layer fault; it never wraps (5.6, point 4). No
     /// completion.
-    fn forget(&self, envelope: Envelope, node: NodeId, count: u64);
+    fn forget(&self, binding: BindingId, node: NodeId, count: u64);
 
     /// Binding operation: ends the open file's handle. It never fails and
-    /// waits for nothing (C9, point 4; 5.6, point 2). Completes with
-    /// [`Reply::Done`].
-    fn release(&self, envelope: Envelope, handle: HandleCap);
+    /// waits for nothing (C9, point 4; 5.6, point 2). No completion: a
+    /// layer whose system waits for an answer gives it success itself, once
+    /// this has returned.
+    fn release(&self, binding: BindingId, handle: HandleCap);
 
     /// Binding operation: ends the open directory's handle, as
-    /// [`Core::release`] does. Completes with [`Reply::Done`].
-    fn release_directory(&self, envelope: Envelope, handle: HandleCap);
+    /// [`Core::release`] does. No completion.
+    fn release_directory(&self, binding: BindingId, handle: HandleCap);
 
     /// Binding operation: fires the cancel token of the binding's open
     /// request `request`, and nothing else. One that names no open request
     /// is ignored (5.8, point 7). No completion.
-    fn cancel(&self, envelope: Envelope, request: RequestId);
+    fn cancel(&self, binding: BindingId, request: RequestId);
 
     /// Binding operation: the binding applied the purge of an event it
     /// was delivered (5.10, point 3). No completion.
-    fn acknowledge(&self, envelope: Envelope, ack: Ack);
+    fn acknowledge(&self, binding: BindingId, ack: Ack);
 
     /// Binding operation: a purge the binding was delivered failed (5.10,
     /// point 5). No completion.
-    fn purge_failed(&self, envelope: Envelope, report: PurgeFailed);
+    fn purge_failed(&self, binding: BindingId, report: PurgeFailed);
 }

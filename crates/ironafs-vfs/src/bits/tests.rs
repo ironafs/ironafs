@@ -54,17 +54,26 @@ fn open_flags_hold_exactly_the_five_defined_flags() {
 }
 
 #[test]
-fn bit_names_are_distinct_single_bits() {
-    for names in [
-        &[AccessMask::READ, AccessMask::WRITE, AccessMask::EXECUTE][..],
-        &[ShareAccess::READ, ShareAccess::WRITE, ShareAccess::DELETE],
-        &[
-            OpenFlags::TRUNCATE,
-            OpenFlags::APPEND,
-            OpenFlags::WRITE_THROUGH,
-            OpenFlags::DIRECTORY,
-            OpenFlags::NON_DIRECTORY,
-        ],
+fn bit_names_are_distinct_single_bits_that_make_up_the_set() {
+    for (names, all) in [
+        (
+            &[AccessMask::READ, AccessMask::WRITE, AccessMask::EXECUTE][..],
+            AccessMask::ALL,
+        ),
+        (
+            &[ShareAccess::READ, ShareAccess::WRITE, ShareAccess::DELETE],
+            ShareAccess::ALL,
+        ),
+        (
+            &[
+                OpenFlags::TRUNCATE,
+                OpenFlags::APPEND,
+                OpenFlags::WRITE_THROUGH,
+                OpenFlags::DIRECTORY,
+                OpenFlags::NON_DIRECTORY,
+            ],
+            OpenFlags::ALL,
+        ),
     ] {
         let mut seen = 0_u32;
         for bit in names {
@@ -72,5 +81,6 @@ fn bit_names_are_distinct_single_bits() {
             assert_eq!(seen & bit, 0, "{bit:#x}");
             seen |= bit;
         }
+        assert_eq!(seen, all);
     }
 }

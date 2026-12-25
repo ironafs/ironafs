@@ -69,6 +69,7 @@ fn link_target_errors_display_in_lower_case_with_no_period() {
     ] {
         let shown = format!("{error}");
         assert!(shown.starts_with("the link target "), "{shown}");
+        assert_eq!(shown, shown.to_lowercase(), "{shown}");
         assert!(!shown.ends_with('.'), "{shown}");
     }
 }

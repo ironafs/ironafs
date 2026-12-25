@@ -7,7 +7,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::{ExtensionError, Extensions, MAX_EXTENSION_BYTES, MAX_EXTENSIONS};
+use super::{ExtensionError, Extensions, IgnoredExtensions, MAX_EXTENSION_BYTES, MAX_EXTENSIONS};
 
 /// A list of non-critical extensions with these tags and a short payload.
 #[track_caller]
@@ -114,4 +114,32 @@ fn ignored_tags_names_unknown_plain_extensions_and_no_critical_one() {
     let mut list = plain([5, 6, 7]);
     list.push(8, true, &[]).unwrap();
     assert_eq!(list.ignored_tags(&[6]).collect::<Vec<_>>(), vec![5, 7]);
+}
+
+#[test]
+fn ignored_extensions_keep_the_tags_a_list_gives() {
+    let list = plain([5, 6, 7]);
+    let ignored = IgnoredExtensions::new(list.ignored_tags(&[6])).unwrap();
+    assert_eq!(ignored.tags(), [5, 7]);
+}
+
+#[test]
+fn ignored_extensions_hold_at_most_the_count_cap() {
+    let full: Vec<u32> = (0..16).collect();
+    let ignored = IgnoredExtensions::new(full.iter().copied()).unwrap();
+    assert_eq!(ignored.tags(), full);
+    assert_eq!(IgnoredExtensions::new(0..17), Err(ExtensionError::TooMany));
+    // The seventeenth is one too many, even if it is also a repeat.
+    assert_eq!(
+        IgnoredExtensions::new((0..16).chain([0])),
+        Err(ExtensionError::TooMany)
+    );
+}
+
+#[test]
+fn ignored_extensions_refuse_a_repeated_tag() {
+    assert_eq!(
+        IgnoredExtensions::new([4, 9, 4]),
+        Err(ExtensionError::Duplicate)
+    );
 }

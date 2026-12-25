@@ -11,8 +11,11 @@
 //! leaves it open until the file service's specification fixes it (5.7,
 //! point 1).
 
+use core::num::NonZeroU32;
+
 use ironafs_time::WallTime;
 
+use crate::range::MAX_OFFSET;
 use crate::{Extensions, NodeId, VfsError};
 
 #[cfg(test)]
@@ -55,6 +58,33 @@ impl Mode {
     }
 }
 
+/// A node's size in bytes, at most `i64::MAX` (the contract specification,
+/// 5.2, point 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FileSize(u64);
+
+impl FileSize {
+    /// The size a server gave for a node.
+    ///
+    /// # Errors
+    ///
+    /// [`VfsError::Protocol`] if `bytes` is over `i64::MAX`: a value from
+    /// the server that the contract cannot carry fails the operation
+    /// (5.12, point 5).
+    pub const fn new(bytes: u64) -> Result<Self, VfsError> {
+        if bytes > MAX_OFFSET {
+            return Err(VfsError::Protocol);
+        }
+        Ok(Self(bytes))
+    }
+
+    /// The size, in bytes.
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
+        self.0
+    }
+}
+
 /// What kind of node an entry is (the contract specification, 5.7,
 /// point 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -80,12 +110,31 @@ pub enum NodeKind {
 /// is unmapped, and the layer shows its platform's reserved unmapped id
 /// for it (L31, points 2 and 3). The Windows form of a mapped id comes
 /// with the SMB front end's specification.
+///
+/// No AFS identity is ever shown as uid or gid 0 (L30), so a mapped id
+/// cannot hold it:
+///
+/// ```compile_fail,E0308
+/// // A plain number, which could be 0, is not an id to show.
+/// let _ = ironafs_vfs::Displayed::Posix(0);
+/// ```
+///
+/// ```
+/// // A rule that names 0 maps nothing.
+/// use core::num::NonZeroU32;
+/// use ironafs_vfs::Displayed;
+/// fn show(id: u32) -> Displayed {
+///     NonZeroU32::new(id).map_or(Displayed::Unmapped, Displayed::Posix)
+/// }
+/// assert_eq!(show(0), Displayed::Unmapped);
+/// assert_ne!(show(1000), Displayed::Unmapped);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Displayed {
     /// No rule maps the AFS identity, or L30 forbids showing its mapping.
     Unmapped,
     /// The POSIX uid or gid an explicit rule maps the AFS identity to.
-    Posix(u32),
+    Posix(NonZeroU32),
 }
 
 /// A node's status-change token, separate from its data version (N47,
@@ -124,8 +173,9 @@ pub enum PromiseScope {
 pub struct Promise {
     /// The promise's kind.
     pub kind: PromiseKind,
-    /// What it covers.
-    pub scope: PromiseScope,
+    /// What it covers, or `None` where the kind is [`PromiseKind::None`]:
+    /// no promise covers nothing.
+    pub scope: Option<PromiseScope>,
 }
 
 /// The contract's status value for one node (the contract specification,
@@ -144,8 +194,8 @@ pub struct Attributes {
     pub node: NodeId,
     /// The node's kind.
     pub kind: NodeKind,
-    /// The size in bytes, at most `i64::MAX` (5.2, point 4).
-    pub size: u64,
+    /// The size.
+    pub size: FileSize,
     /// The link count.
     pub links: u32,
     /// The permission bits.
@@ -183,7 +233,7 @@ pub struct Attributes {
 ///
 /// Where the server gives no figure the operation fails; no field here is
 /// ever zero for "unknown", or a guess (C46, point 4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FsStatistics {
     /// The size of one block, in bytes.
     pub block_size: u32,
@@ -200,4 +250,6 @@ pub struct FsStatistics {
     /// The most bytes one name holds:
     /// [`MAX_NAME_BYTES`](crate::MAX_NAME_BYTES).
     pub name_bytes: u32,
+    /// Room to grow (N41, point 1).
+    pub extensions: Extensions,
 }
