@@ -34,6 +34,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironafs-disk"
+version = "0.0.0"
+dependencies = [
+ "ironafs-cache",
+]
+
+[[package]]
 name = "ironafs-events"
 version = "0.0.0"
 dependencies = [
