@@ -56,6 +56,17 @@ ADR 0004, C22, points 1 to 3 (**Firm**):
 >    data fetch decides.
 > 3. The client never infers a file's rights from its directory.
 
+ADR 0004, L1 (**Firm**), the lead-in and point 2:
+
+> On every OS a layer never:
+>
+> […]
+>
+> 2. turns an error into success, an empty or short listing, zero bytes or a
+>    made-up attribute;
+
+The core keeps it one step earlier: it hands the layer no such result.
+
 ADR 0004, C46, points 3 and 4 (**Working**):
 
 > 3. **An AFS abort code is classified by the RPC and the server that
@@ -1099,7 +1110,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
 
    | Kind | When | Contract error (C46) |
    |---|---|---|
-   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error | `Protocol`, for the reason in [vfs-contract.md](vfs-contract.md), 5.12, point 5: the server, not the caller, sent the value |
+   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error | the generic failure (Q11); `Protocol` for the checks of 5.4, point 9 on a link or a directory (R21, R22), as [vfs-contract.md](vfs-contract.md), 5.12, point 5 asks |
    | `UnknownFileType` | 5.4, point 3 | `not supported` |
    | `FetchLengthMismatch` | 5.4, point 9 | the generic failure (Q11) |
    | `FetchObjectMismatch` | 5.4, point 9: the reply's file type is not the kind planned | `stale` |
@@ -1159,6 +1170,7 @@ ADR 0006). They can try:
 | C22, point 1 | 5.4, point 10; 5.7, points 4 and 6 | G3, G4 (10.5) |
 | C22, point 2 | 5.4, point 9; 5.7, point 7 | G6, G7 (10.5) |
 | C22, point 3 | 5.4, point 7; 5.7, point 6 | G5 (10.5) |
+| L1, point 2 | 5.4, point 9; 5.7, point 7 | R21, R22 (10.3); G7 (10.5) |
 | C46, point 3 | 5.9 | E1, E2 (10.5) |
 | C46, point 4 | 5.4, points 9 and 10; 5.9; section 7, point 3 | R8, R9, R10, R14, R15, R21, R22 (10.3); E3, E4, G7 (10.5) |
 | N5, points 2 and 3 | 5.6, point 2; 5.8 | C1, C3 (10.5) |
@@ -1207,7 +1219,9 @@ reply's UUID in `vl.get_addrs` preserves all 16 octets (5.1.3, point 6).
 
 Each case is a reply or request that must fail, with the kind and the
 section. The layout-dependent bytes are built from the fixtures once
-they exist; the rules are fixed now.
+they exist; the rules are fixed now. Where a case is an operation, its
+caller is granted or undecided; a denied one gets `access` whatever the
+reply holds (G7).
 
 | Case | Input | Expected | Section |
 |---|---|---|---|
@@ -1232,7 +1246,7 @@ they exist; the rules are fixed now.
 | R19 | a volume status reply with a negative count, a count whose bytes overflow, a string holding NUL, or another volume's id | the count unusable and the answer failed, or `ReplyInvalid` | 5.4, point 14 |
 | R20 | once Q8 names the bits, a VL entry with 9 candidate sites of the version asked, each naming a different server identity | 8 `vl.get_addrs` calls; the ninth site unusable. Two candidate sites naming one identity: one call | 5.4, point 11 |
 | R21 | a symbolic link of length 0, on the planning status and on the reply's own; a target of 10 bytes that holds a NUL | `ReplyInvalid`; in the first case no fetch sent; nothing served | 5.4, point 9 |
-| R22 | a directory of length 0, 2 047, 2 049 or 2 097 152 (1 024 pages, one over the cap), on the planning status and on the reply's own | `ReplyInvalid`; on the planning status no fetch sent; no listing | 5.4, point 9 |
+| R22 | a directory of length 0, 2 047, 2 049, 3 072 or 2 097 152 (1 024 pages, one over the cap), on the planning status and on the reply's own | `ReplyInvalid`; on the planning status no fetch sent; no listing | 5.4, point 9 |
 
 ### 10.4 Fuzz targets
 
@@ -1300,8 +1314,8 @@ decoder and site selection, and the others in the simulator (#96).
     `access`. A reply of length 0 and no bytes is end of file. A reply of
     length 100 with 100 bytes delivers all 100. A read of 4 096 bytes at
     offset 50 sends that offset and length, and delivers bytes 50 to 99
-    of the grown file. A second read fetches again in each case: nothing
-    was cached.
+    of the grown file. A second undecided read fetches again in
+    each case: nothing was cached.
   - Granted and undecided: each length of R22 fails a listing with
     `Protocol`; a valid empty directory of 2 048 bytes lists no entries,
     and a valid one of 2 095 104 bytes (`dir.object_max`) lists its own.
