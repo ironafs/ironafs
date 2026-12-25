@@ -216,22 +216,38 @@ methods of one trait the core implements, `Core`, which each layer calls,
 and one trait each binding implements, `Binding`, which the core calls to
 submit replies and push events [ADR 0004 C7.1: Working].
 
-1. **Request envelope.** Every request that gets a completion (5.6,
-   point 6) carries, beside its operation's payload: the `BindingId`; the `Ingress` record (its
-   `RequestId`, its arrival `Stamp`, its cancel `WatchRef`); and an
-   `Extensions` list [ADR 0004 N41.7: Firm]. No operation carries a second
-   list in its payload. The six binding operations with no completion
-   (`forget`, `release`, `release_directory`, `cancel`, `acknowledge` and
-   `purge_failed`) carry no envelope: they take the `BindingId` and what
-   they name (5.6, point 1). They carry no extensions, because they give
-   no reply that could name an ignored tag [OWN].
+1. **Request envelope.** Every caller and handle operation, and
+   `volume_sync`, carries, beside its operation's payload: the
+   `BindingId`; the `Ingress` record (its `RequestId`, its arrival
+   `Stamp`, its cancel `WatchRef`); and an `Extensions` list [ADR 0004
+   N41.7: Firm]. No operation carries a second list in its payload. The
+   other binding operations carry no envelope, so no arrival, no cancel
+   token and no extensions [OWN]:
+   - `release`, `release_directory`, `reclaim`, `pin` and `unpin` take the
+     `BindingId`, the `RequestId` their completion answers, and what they
+     name. Neither a failed clock sample nor an unknown extension can fail
+     one, which `release` needs to keep C9, point 4;
+   - `forget`, `cancel`, `acknowledge` and `purge_failed` have no
+     completion. They take the `BindingId` and what they name.
+
+   On the adapter endpoint the first five are requests with a reply, and
+   the body of every message, a notice's too, has the extension list of
+   the local IPC specification, 5.1.7, point 1. That endpoint's decoder
+   deals with the list before the core is called (its 5.4, point 12), and
+   both ends have one schema, so only a faulty layer sends an unknown tag.
+   S1 says how the endpoint's own limits never refuse a release.
 2. **Completion envelope.** Every completion is
    `Result<Answered, VfsError>` for one `RequestId`, plus, for an
    out-of-process binding, the fence epoch of C16, point 6. `Answered` is
    the `Reply` and the tags of the request's extensions that the core
    ignored (5.6, point 5): at most 16, each once, as in the request's own
    list (5.2, point 5) [ADR 0004 N41.9: Firm]. No completion is both; no
-   `Reply` carries an error code [ADR 0004 C46.4: Working].
+   `Reply` carries an error code [ADR 0004 C46.4: Working]. In the
+   daemon's process an `Err(VfsError)` carries no ignored tags; on the
+   adapter endpoint the decoder that walked the request fills the reply's
+   `ignored`, for an error too (the local IPC specification, 5.4, point
+   12), and its cap of 64 tags covers a request with nested lists, as an
+   ACL and its entries will be (N41, point 1) [OWN].
 3. **Ids.** `BindingId`, `ContextId`, `CredentialGeneration`, `HandleId`,
    `NodeId`, `RequestId` and `Revision` are 64-bit unsigned. Capability
    nonces are 128-bit, drawn by the core from its `Rng` [OWN: 128 bits make
@@ -494,11 +510,16 @@ C13.2, C13.3: Firm].
 3. **`read_directory`** returns whole entries until the budget is reached;
    an entry that does not fit ends the reply. Every entry counts as **24
    bytes plus its name's length rounded up to a multiple of four**,
-   whatever the system: the XDR size of its fields, which are the name's
-   length (4), the node (8), the kind (4), the next cookie (8) and the
-   padded name. The core knows no system's record size (C2, point 3). A
-   layer whose own records are larger stops when its buffer is full and
-   continues from the cookie of the last entry it used [OWN]. A listing that fails after
+   whatever the system. That is a size for counting: 4 for the name's
+   length, 8 for the number, 4 for the kind, 8 for the next cookie, and
+   the padded name. It is not the size of any encoding, the adapter
+   endpoint's included. The core knows no system's record size (C2, point
+   3). A layer whose own records are larger stops when its buffer is full
+   and continues from the cookie of the last entry it used. A layer whose
+   buffer or records are smaller still passes a budget of at least 280
+   bytes, the most one entry counts, so that a page which has not ended
+   holds an entry; it never takes an empty page that has not ended for the
+   end of the directory [OWN]. A listing that fails after
    entries were returned in earlier replies fails its next call; a cookie
    the core did not issue for this handle, or one from before the
    directory changed, fails with `Stale` [OWN; ADR 0004 C46.4: Working].
@@ -535,14 +556,15 @@ C13.2, C13.3: Firm].
    capability to act with: never a `CallerCap`, never a `&HandleCap`.
    `release` and `release_directory` take the `HandleCap` they end, by
    value, so the layer holds no copy afterwards [ADR 0004 C7.4: Working].
-   The six with no completion (point 6) need no arrival sample, so a layer
-   can release, forget or cancel when its clock sample failed [OWN]:
+   All but `volume_sync` need no arrival sample, so a layer can release,
+   reclaim, unpin, forget or cancel when its clock sample failed (5.1,
+   point 1) [OWN]:
 
    | Operation | Request payload | Completion payload |
    |---|---|---|
    | `forget` | node, count | none: it has no reply |
-   | `release` | `HandleCap` by value | none: it has no reply, and never fails |
-   | `release_directory` | `HandleCap` by value | none: it has no reply, and never fails |
+   | `release` | `HandleCap` by value | nothing; it never fails |
+   | `release_directory` | `HandleCap` by value | nothing; it never fails |
    | `reclaim` | node | nothing |
    | `cancel` | `RequestId` | none: it has no reply |
    | `volume_sync` | node (any node of the volume), or the whole binding | nothing, or the commit errors of 5.12, point 6 |
@@ -558,7 +580,10 @@ C13.2, C13.3: Firm].
    `release_directory` end the handle in the core's table at once, and a
    commit they need (L6, point 5) continues on its own under the handle's
    retained authority; its result goes to the side channel [ADR 0004 C9.4:
-   Working; L6.5: Working]. Releasing a handle the core recorded for this
+   Working; L6.5: Working]. The completion comes once the core has ended
+   the handle in its table, and is always a success; it does not wait for
+   that commit. A layer answers its operating system only then, so a
+   request sent after the answer never meets the ended handle [OWN]. Releasing a handle the core recorded for this
    binding that is no longer live (revoked, its generation retired, its
    node stale) is ordinary: it ends the record and is never a layer fault,
    since a FUSE kernel sends a release for every open, revoked or not.
@@ -568,8 +593,6 @@ C13.2, C13.3: Firm].
    recorded for its nonce is also counted as a layer fault. In either
    case the release leaves the records alone and reports no error
    [OWN: release's contract is "the layer holds nothing now", which holds].
-   A layer whose operating system waits for an answer to a release answers
-   it with success itself, once the call has returned [OWN].
 3. **Binding operations change no data.** `volume_sync` flushes, through
    the commit path, only what the binding's handles already hold dirty,
    and is the one binding operation that waits: it has a request-table
@@ -584,9 +607,9 @@ C13.2, C13.3: Firm].
    critical tag the core does not know is refused whole with
    `NotSupported` before any effect; the reply to a request with unknown
    non-critical tags names them as ignored [ADR 0004 N41.4, N41.9: Firm].
-6. **One completion.** Every request except `forget`, `release`,
-   `release_directory`, `cancel`, `acknowledge` and `purge_failed` gets
-   exactly one completion (5.8). The six without a reply get none, and a layer never waits for one [OWN;
+6. **One completion.** Every request except `forget`, `cancel`,
+   `acknowledge` and `purge_failed` gets exactly one completion (5.8). The
+   four without a reply get none, and a layer never waits for one [OWN;
    for FUSE, a FUSE_INTERRUPT "requires no response" `[E61: CONFIRMED]`].
 7. **No made-up values.** A completion's every field comes from the core's
    state; a field the core cannot fill fails the operation rather than
@@ -670,7 +693,8 @@ C13.2, C13.3: Firm].
    is free from the moment of its claim, before its completion is written,
    so a kernel that reuses an id as soon as it reads the reply never meets
    it [OWN]. Claimed entries stay counted in the binding's **writing set**
-   until their completion is written, for teardown (point 9). The table is
+   until their completion is written, for teardown (point 9); the requests
+   point 3 names are counted there with no entry. The table is
    owned by the core's ingress side and lives in `ironafs-client`.
 2. **The deadline.** The ingress records the arrival sample (`Ingress`).
    The core, never the layer, builds the deadline from that sample: the
@@ -695,7 +719,13 @@ C13.2, C13.3: Firm].
    3). Every other binding operation (`forget`, `release`,
    `release_directory`, `reclaim`, `cancel`, `pin`, `unpin`, `acknowledge`,
    `purge_failed`) waits on nothing: it completes, or ends with no reply,
-   without a deadline wait and without a table entry.
+   without a deadline wait and without a table entry. So a full executor
+   or a full table refuses none of them (point 8), and no claim of a
+   deadline, a cancel or shutdown can complete one. The completion of
+   `release`, `release_directory`, `reclaim`, `pin` and `unpin` carries no
+   node's state, so it needs no fence check (5.9). The request is counted
+   in the binding's writing set from the moment the core takes it until
+   its completion is written, so teardown waits for it (point 9) [OWN].
 4. **The claim.** An entry moves from open to claimed once, by an atomic
    compare-and-set on its state, which never blocks. Whoever attempts it
    (the worker at submission, 5.9; the completion owner, point 6; a
@@ -762,7 +792,8 @@ C13.2, C13.3: Firm].
 8. **Executor full.** A request that finds the executor full is completed
    by the ingress at once with `Busy`, is counted, and never enters the
    table [ADR 0004 C39.2: Working]. A request that finds the table full is
-   treated the same way.
+   treated the same way. Neither applies to an operation without a table
+   entry (point 3).
 9. **Shutdown and binding teardown** attempt the claim on every open
    entry with `Interrupted` (point 4 still turns a passed deadline into the
    deadline's error), so each open request is completed once, never with a
@@ -802,9 +833,9 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
    | `unlink`, `remove_directory` | the parent and the removed node |
    | `read_directory` | the directory |
    | `copy_range` | both files |
-   | every other operation | the node it names, or its handle's node |
+   | every other operation with a table entry (5.8, point 3) | the node it names, or its handle's node |
 
-2. **The submission step.** `Binding::submit(request, Fenced<Reply>)`
+2. **The submission step.** `Binding::submit(request, Fenced<Answered>)`
    does, in order, with no yield from step 1 to step 5:
    1. **register:** take the binding's next **submission sequence number**
       by one atomic compare-and-swap that rises by 1 and refuses to pass
@@ -1272,8 +1303,9 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    credential context. Whether repeated faults tear a binding down is S1's
    for an out-of-process binding and the FUSE layer's for FUSE [OWN].
 4. A failed clock sample at ingress completes a request that carries an
-   envelope with `TimedOut` at once (5.8, point 2); a failed sample at the claim treats the
-   deadline as passed [the seams specification, 5.3, point 4].
+   envelope with `TimedOut` at once (5.8, point 2), and changes nothing
+   for one that carries none (5.1, point 1); a failed sample at the claim
+   treats the deadline as passed [the seams specification, 5.3, point 4].
 5. Every failure path fails closed: an uncertain fence, an unacknowledged
    purge, a drain that did not finish, an unreadable deadline and an
    unknown critical extension all end in a refusal or a purge failure,
@@ -1305,7 +1337,7 @@ act for the users it currently serves on its own bindings (ADR 0004 C8,
 |---|---|---|
 | C7, point 4 | 5.6, points 1 to 3 | `ironafs-vfs`: compile-fail `binding_op_takes_no_caller`; `ironafs-client`: `binding::volume_sync_flushes_only_held` |
 | C8, point 2 | 5.3; 5.11 | `ironafs-vfs`: the compile-fail doctests of `capability.rs`; `ironafs-client`: `capability::other_binding_refused`, `capability::foreign_mint_refused`; `xtask`: `mint_check_fires_on_canary` |
-| C9, point 4 | 5.6, point 2 | `ironafs-client`: `binding::release_never_fails` (including a stale cap) |
+| C9, point 4 | 5.6, point 2 | `ironafs-client`: `binding::release_never_fails` (including a stale cap, a failed clock and a teardown) |
 | C9, point 5 | 5.8, point 4; 5.12, point 6 | `ironafs-client`: `commit::not_yet_stored_at_deadline`, `commit::deadline_claim_by_worker_is_not_yet_stored` (M3) |
 | C13, point 2 | 5.3, point 3; 5.5 | `ironafs-client`: `handle::lost_right_refused_kept_right_works` |
 | C16, point 2 | 5.9, points 2 and 6 | `ironafs-client`: `read::break_before_submission_is_fenced` (the seams specification's) |
@@ -1431,6 +1463,12 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     Events: the kernel sends a new request with the same id before the
     write returns. Result: the new request enters the table (the id was
     freed at the claim) and is answered once.
+17. **A release when nothing else works.** Start: an open handle. Events:
+    a release while every clock sample fails; separately, one while the
+    executor and the table are full; separately, one whose completion is
+    not yet written when teardown begins. Result: each completes once,
+    with success, after the handle has ended; the teardown waits for that
+    write, and none is `TimedOut`, `Busy` or `Interrupted`.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
