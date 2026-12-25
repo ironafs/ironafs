@@ -22,7 +22,8 @@ No Firm line of ADR 0004 changes: C18, point 1, and C19, point 1, are kept, sinc
 | --- | --- | --- | --- |
 | 1 | `gemini:gemini-4-neon-high`, with a security review; uncalibrated on IronAFS for documents of this kind | `9c9097ff0f8e49d4bed6ffb0f01aadc23c4569da` | FAIL 1/4/2 |
 | 2 | the same seat | `1ea2b64e8f9619dda5f588ef2f98d788befc481a` | FAIL 0/2/1 |
-| 3 | MISSING | the whole change with the fixes of round 2 | MISSING |
+| 3 | the first seat | `081d7862db97111b90206c59bf1c01c767ad6a54` | FAIL 0/0/1 |
+| 3 | `glm:glm-5.3` at max, uncalibrated likewise, the whole change | the same | MISSING |
 
 Round 1, by what was done:
 
@@ -36,6 +37,8 @@ Round 1, by what was done:
 
 Round 2, `gemini:gemini-4-neon-high`:
 
-1. Major: "a layer that only tests use" had nothing that keeps it out of a shipped crate. Fixed: the exception is for code that is compiled for tests alone, which the compiler enforces. Q11 also says that such tests show no deadline. Completions out of order they do show: the scripted core can hold them back.
+1. Major: "a layer that only tests use" had nothing that keeps it out of a shipped crate. Fixed: the exception is for code that is compiled for tests alone, which the compiler enforces. Q11 also says that such tests show no deadline. The scripted core can hold completions back.
 2. Major: item 4 above was refused with a wrong reason: if a kernel forgets its root, a layer that passes this on makes the core count faults on a healthy mount. Fixed: a layer keeps the root's id whatever its system forgets, and fuse-codec.md, section 13, asks what kernels do. Test 19 counts a fault only for a count above zero.
 3. Minor: this record's list of changed sections, and two gaps in test 19. Fixed.
+
+Round 3, `gemini:gemini-4-neon-high`: minor: Q11 and this record disagreed on whether tests on the scripted core show completions out of order. Fixed: they do only if a test holds completions back, and Q11 asks a layer's tests to do so.

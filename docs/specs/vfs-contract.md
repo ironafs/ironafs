@@ -1797,8 +1797,11 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   `Core` of `ironafs-vfs` are free. **Excepted:** the scripted core of
   `ironafs-test-support`, and code of a read-only layer that is compiled
   for tests alone (`tests/`, or a module under `#[cfg(test)]`) and used
-  with that core. The scripted core ends each request in one step and has
-  no clock, so such tests show none of the races above and no deadline.
+  with that core. The scripted core submits each request in one step and
+  has no clock, so such tests show none of the races above and no
+  deadline. A layer's tests hold completions back and release them in
+  another order, or they hide a layer that expects a call of the core to
+  complete before it returns (C39, point 2).
   The code leaves the tests when Q11 is settled and it was checked against
   the answer.
 - **Q12. `open` by node and `open_directory` on a shared binding.**
