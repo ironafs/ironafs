@@ -252,6 +252,8 @@ impl Config {
     }
 }
 
+const VIRTUAL_TIME_OVERFLOW: &str = "virtual-time-overflow";
+
 /// Why a run failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -424,6 +426,15 @@ pub fn run(
     replay: Option<Replay>,
     scenario: impl FnOnce(&mut Setup),
 ) -> Outcome {
+    run_shared(config, sink, replay, scenario).0
+}
+
+fn run_shared(
+    config: &Config,
+    sink: Option<Box<dyn Write + Send>>,
+    replay: Option<Replay>,
+    scenario: impl FnOnce(&mut Setup),
+) -> (Outcome, Arc<Shared>) {
     let mut setup = Setup {
         tasks: Vec::new(),
         server: None,
@@ -432,9 +443,10 @@ pub fn run(
     };
     scenario(&mut setup);
     let mut run = Run::new(config, sink, replay, setup.server.take());
+    let shared = Arc::clone(&run.shared);
     run.start(setup.tasks);
     let failure = run.drive(&mut setup.each_step, &mut setup.at_end);
-    run.finish(failure)
+    (run.finish(failure), shared)
 }
 
 /// The state every task and the scheduler share, under one mutex.
@@ -610,6 +622,16 @@ impl State {
                 action,
             },
         );
+    }
+
+    /// `now` plus `delay`, or `None` after recording a virtual-time overflow.
+    fn due_after(&mut self, now: BootInstant, delay: Duration) -> Option<BootInstant> {
+        if let Some(due) = now.checked_add(delay) {
+            Some(due)
+        } else {
+            self.fail(Failure::Host(VIRTUAL_TIME_OVERFLOW));
+            None
+        }
     }
 
     /// A latency drawn from the network stream.
@@ -863,7 +885,9 @@ impl Run {
             let decision = state.decision;
             drop(state);
             if self.shared.clock.advance(self.config.step_cost).is_err() {
-                return Some(Failure::Host("virtual-time-overflow"));
+                let mut state = self.shared.lock();
+                state.fail(Failure::Host(VIRTUAL_TIME_OVERFLOW));
+                return state.failure.clone();
             }
             if let Some(name) = each_step.iter_mut().find_map(|check| check().err()) {
                 let mut state = self.shared.lock();
@@ -991,7 +1015,7 @@ impl Run {
         }
         clock
             .advance(left)
-            .map_err(|_| Failure::Host("virtual-time-overflow"))?;
+            .map_err(|_| Failure::Host(VIRTUAL_TIME_OVERFLOW))?;
         let decision = state.decision;
         state.emit(format!("d{decision} sched time +{}", left.as_nanos()));
         Ok(())
@@ -1124,17 +1148,20 @@ impl Run {
             return;
         }
         state.emit(format!("d{decision} world lose p{push} try {attempt}"));
-        if attempt < attempts {
-            let due = now.checked_add(interval).unwrap_or(now);
-            state.queue(
-                EventKind::Arrive,
-                due,
-                Action::Arrive {
-                    push,
-                    attempt: attempt.saturating_add(1),
-                },
-            );
+        if attempt >= attempts {
+            return;
         }
+        let Some(due) = state.due_after(now, interval) else {
+            return;
+        };
+        state.queue(
+            EventKind::Arrive,
+            due,
+            Action::Arrive {
+                push,
+                attempt: attempt.saturating_add(1),
+            },
+        );
     }
 
     /// Starts the pushes and releases the held calls the world asks for.
@@ -1144,6 +1171,18 @@ impl Run {
         };
         let decision = state.decision;
         for push in polled.pushes {
+            let Some(expiry) = state.due_after(now, push.timeout) else {
+                break;
+            };
+            let arrival = if push.attempts > 0 {
+                let latency = state.latency();
+                let Some(due) = state.due_after(now, latency) else {
+                    break;
+                };
+                Some(due)
+            } else {
+                None
+            };
             let number = state.next_push;
             state.next_push = number.saturating_add(1);
             state.emit(format!(
@@ -1151,9 +1190,7 @@ impl Run {
                 push.endpoint,
                 hex(&push.request)
             ));
-            let latency = state.latency();
-            if push.attempts > 0 {
-                let due = now.checked_add(latency).unwrap_or(now);
+            if let Some(due) = arrival {
                 state.queue(
                     EventKind::Arrive,
                     due,
@@ -1163,7 +1200,6 @@ impl Run {
                     },
                 );
             }
-            let expiry = now.checked_add(push.timeout).unwrap_or(now);
             state.queue(EventKind::Expire, expiry, Action::Expire { push: number });
             state.pushes.insert(
                 number,
