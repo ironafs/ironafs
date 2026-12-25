@@ -894,9 +894,8 @@ The first failure ends the decode and nothing from the reply is used
      credential context for `fs.variant_memo.per_context_max` `[OWN]`.
      Because `ConnId` identifies one live connection of a C30, point 3
      connection key (cell, protocol identifier and configuration
-     generation under N27, point 6; server, service and transport;
-     security class, level and suite under C40, point 3; credential
-     context and credential generation under C18, point 1), equal server
+     generation; server, service and transport; security class, level and
+     suite; credential context and its generation), equal server
      addresses and configuration generations do not identify one
      connection. A replacement connection after retirement, another
      credential context, a credential replacement (new generation or
@@ -919,8 +918,7 @@ The first failure ends the decode and nothing from the reply is used
    - **Lifetime (earliest end wins).** A memo is forgotten at the earliest
      of:
      - **connection retirement or close** (`Rpc::close`, idle retirement,
-       channel-number retirement, fencing, credential replacement retiring
-       the earlier generation's connection, or daemon restart:
+       channel-number retirement or daemon restart:
        [rx.md](rx.md), 5.6, points 2 and 3;
        [seams-and-scheduling.md](seams-and-scheduling.md), 5.4, point 1),
        which removes every memo for that `ConnId` at once (N19, point 2);
@@ -935,9 +933,7 @@ The first failure ends the decode and nothing from the reply is used
          decision 1, points 6 and 9); or
        - a callback reset for that server (`InitCallBackState`,
          `InitCallBackState2` or `InitCallBackState3` from a known server,
-         [callbacks.md](callbacks.md), 5.6, point 9, row R1, or a reply
-         to a client call showing the server reset the client's callback
-         state, [callbacks.md](callbacks.md), 5.6, point 11), which
+         [callbacks.md](callbacks.md), 5.6, point 9, row R1), which
          forgets the variant memos of live connections to each server the
          source could be (restoring the preferred procedure only; never
          evicting cached data, grants, handles or journal records, C24,
@@ -1442,8 +1438,7 @@ decoder and site selection, and the others in the simulator (#96).
     before `fs.variant_memo_ttl` elapses while connection 1 stays live,
     deliver `InitCallBackState` (and repeat for `InitCallBackState2` and
     `InitCallBackState3`, [callbacks.md](callbacks.md), 5.6, point 9,
-    row R1, and separately a reply showing a callback reset,
-    [callbacks.md](callbacks.md), 5.6, point 11) from that known server;
+    row R1) from that known server;
     a read at 2³¹ on connection 1 sends `fs.fetch_data64` and succeeds,
     while cached data, grants, handles and journal records are not
     evicted. Separately deliver an unknown-source reset
@@ -1505,7 +1500,8 @@ decoder and site selection, and the others in the simulator (#96).
   entry and creates nothing. Boot-clock expiry, clock doubt
   (`Stamp.doubt.boot` advance or failed `Clock::sample()`) and `u64`
   overflow in A9 delete or refuse the memo so no expired or doubtful
-  entry remains. (Constraint 4; C37, points 1, 4 and 5; N19, points 1 to
+  entry is used, and the next lookup of that memo deletes it.
+  (Constraint 4; C37, points 1, 4 and 5; N19, points 1 to
   3; ADR 0006, decision 1, points 6 and 9.)
 - **C4 no fallback for the VL lookups.** A VL server answering −455 to
   `vl.get_entry_by_name` fails the lookup with `not supported`; no other
@@ -1547,6 +1543,9 @@ From the working decisions this rests on:
 - **C25:** the specification gate (C6) shows no reply field tells a
   restored volume from the original, or shows one that makes point 3
   unnecessarily broad.
+- **C30:** (point 3, the connection key) the M2 tests show a NAT or
+  firewall that maps the callback port differently from the calling port,
+  or one `rx` thread limits measured throughput.
 - **C33:** (point 7, the location cache) the M2 tests show an
   out-of-scope query on any supported configuration.
 - **C37:** the M2 sleep, hibernation, Modern Standby and VM-pause tests

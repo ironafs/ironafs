@@ -482,9 +482,8 @@ clocks' wording.
    clocks, the boot clock and the awake clock, and says which each
    timer uses. Several sentences say "the monotonic clock" without
    saying which: the Rx specification for a call's deadline and for the
-   retirement window R (S4, 5.7, point 1, and 5.6, point 2), the VL and
-   FS read specification for the variant memo's expiry (S3, section 6,
-   A9), the callback specification for its rate buckets' refill and its
+   retirement window R (S4, 5.7, point 1, and 5.6, point 2), the
+   callback specification for its rate buckets' refill and its
    tick (S1, section 6, points 2 and 6), and the Rx specification for the
    instant its machine is given with each call into it (S4, 5.12, point
    6). The keepalive specification starts a keepalive call with a
