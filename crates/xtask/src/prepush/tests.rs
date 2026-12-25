@@ -602,6 +602,19 @@ exit 3
                 in_the(&format!("annotated tag {}", planted.id(tag)))
             );
         }
+        // A tag of a tag: each one on the way to the commit is read.
+        planted.git(&["tag", "-a", "-m", "fine", "over-one", "one"]);
+        assert_eq!(planted.push(&["origin", "over-one"]).unwrap(), clean(1));
+        planted.git(&["tag", "-a", "-m", "fine", "over-two", "two"]);
+        assert_eq!(
+            refusal(planted.push(&["origin", "over-two"])),
+            in_the(&format!("annotated tag {id}"))
+        );
+        planted.git(&["tag", "-a", "-m", &secret, "secret-over-one", "one"]);
+        assert_eq!(
+            refusal(planted.push(&["origin", "secret-over-one"])),
+            in_the(&format!("annotated tag {}", planted.id("secret-over-one")))
+        );
         // Moving a tag the remote holds sends the new tag and no commit.
         planted.git(&["push", "-q", "--no-verify", "origin", "one"]);
         planted.git(&["tag", "-f", "-a", "-m", "still fine", "one"]);
