@@ -13,12 +13,11 @@ use ironafs_sim::model::cell::{Cell, serve_in};
 use ironafs_sim::model::codes::{
     SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY, VOLUME_BUSY, VOLUME_MOVED,
 };
-use ironafs_sim::model::fs::{BulkFault, FileServer};
+use ironafs_sim::model::fs::{BulkFault, CallbackBreak, FileServer};
 use ironafs_sim::model::types::{
     Addr, Answer, Busy, ClientId, Fid, FileKind, ProcName, Procedure, Release, Results, Service,
     Site, SiteServer, Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
 };
-use ironafs_sim::scenario::pause;
 use ironafs_sim::sched::{Config, Outcome, TaskCx, run};
 use ironafs_time::Waited;
 
@@ -104,8 +103,9 @@ fn simulate(name: &'static str, seed: u64, tasks: &[Script]) -> (Outcome, (Vec<L
 #[track_caller]
 fn deterministic(name: &'static str, tasks: &[Script]) -> (Vec<Vec<Result<Answer, Waited>>>, Cell) {
     let (_, (logs, cell)) = support::deterministic(
+        None,
         |seed| simulate(name, seed, tasks),
-        |seed, trace| assert!(trace.contains(" world reply c0 "), "seed {seed}"),
+        |seed, trace, _| assert!(trace.contains(" world reply c0 "), "seed {seed}"),
     );
     let logs = logs.iter().map(|log| log.lock().unwrap().clone()).collect();
     (logs, cell)
@@ -342,29 +342,19 @@ fn a_busy_server_answers_busy_then_serves() {
     assert_eq!(sites(&log[3]), vec![SiteServer::Addr(FS1)]);
 }
 
-/// Yields until `ready` holds of the cell: the reader and the writer
-/// hand over through the server's own state, so one seed gives one
-/// outcome whatever the schedule between the handovers.
-#[track_caller]
-fn await_cell(cx: &TaskCx, cell: &Shared, ready: fn(&mut FileServer) -> bool) {
-    for _ in 0..10_000 {
-        if ready(cell.lock().unwrap().file_server(FS1).unwrap()) {
-            return;
-        }
-        pause(cx, Duration::ZERO).unwrap();
-    }
-    panic!("the cell never became ready");
-}
-
 #[test]
 fn a_second_clients_write_bumps_the_data_version_and_owes_a_break() {
     let reader: Script = |cx, cell, log| {
         fs(cx, log, FS1, fetch64(small(), 0, 10)).unwrap();
-        await_cell(cx, cell, |server| !server.owed_breaks().is_empty());
+        support::await_fs1(cx, cell, Duration::ZERO, Some(10_000), |server| {
+            !server.owed_breaks().is_empty()
+        });
         fs(cx, log, FS1, fetch64(small(), 0, 12)).unwrap();
     };
     let writer: Script = |cx, cell, log| {
-        await_cell(cx, cell, |server| server.promise_holders(small()) == [ME]);
+        support::await_fs1(cx, cell, Duration::ZERO, Some(10_000), |server| {
+            server.promise_holders(small()) == [ME]
+        });
         ask(
             cx,
             log,
@@ -395,7 +385,8 @@ fn a_second_clients_write_bumps_the_data_version_and_owes_a_break() {
     let server = cell.file_server(FS1).unwrap();
     // The write ended the reader's promise and owes it a break; the
     // reader's fetch after the write took a new one.
-    assert_eq!(server.owed_breaks(), &[(ME, small())]);
+    let expected = [CallbackBreak::new(ME, small(), 1)];
+    assert_eq!(server.owed_breaks(), &expected);
     assert_eq!(server.promise_holders(small()), vec![ME]);
 }
 

@@ -5,14 +5,17 @@
 //! offset a 64-bit file has, refuses, delays and fails on demand, and
 //! records promises and the breaks a peer's write owes.
 
-use super::{BulkFault, FETCH_MAX, FileServer, FileSpec, PROMISE_LIFETIME, VolumeState};
+use super::{
+    BulkFault, CallbackBreak, FETCH_MAX, FileServer, FileSpec, PROMISE_LIFETIME, VolumeState,
+};
 use crate::model::callback::{CbAnswer, CbProc, CbRequest, Reset};
 use crate::model::codes::{
     NO_VNODE, NOT_ON_SERVER, UNKNOWN_PROCEDURE, VOLUME_BUSY, VOLUME_MOVED, VOLUME_OFFLINE,
 };
 use crate::model::fixtures::{GIB2, GIB4, ME, PEER, VL, big, small, status_call};
 use crate::model::types::{
-    Answer, Busy, ContextId, Fid, FileKind, ProcName, Procedure, Promise, Results, Status, VolumeId,
+    Answer, Busy, ClientId, ContextId, Fid, FileKind, ProcName, Procedure, Promise, Results,
+    Status, VolumeId,
 };
 
 const CTX: ContextId = ContextId(10);
@@ -308,7 +311,7 @@ fn a_peer_write_bumps_the_data_version_changes_the_bytes_and_owes_breaks() {
     assert_eq!((status.data_version, status.length), (2, 12));
     assert!(status.server_mtime > 0);
     // The writer keeps its promise; the other holder is owed a break.
-    assert_eq!(server.owed_breaks(), &[(ME, small())]);
+    assert_eq!(server.owed_breaks(), &[CallbackBreak::new(ME, small(), 1)]);
     assert_eq!(server.promise_holders(small()), vec![ME, PEER]);
 }
 
@@ -446,7 +449,10 @@ fn a_break_never_delivered_makes_the_next_call_wait_for_a_reset() {
     server.deliver_breaks();
     let id = server.take_outgoing().first().unwrap().id;
     server.settled(id, None);
-    assert_eq!(server.failed_breaks(), &[(ME, small())]);
+    assert_eq!(
+        server.failed_breaks(),
+        &[CallbackBreak::new(ME, small(), 1)]
+    );
     assert_eq!(server.lost_clients(), vec![ME]);
     assert_eq!(server.promise_holders(small()), []);
 
@@ -506,7 +512,10 @@ fn with_a14_planted_off_a_lost_break_is_forgotten() {
     server.deliver_breaks();
     let id = server.take_outgoing().first().unwrap().id;
     server.settled(id, None);
-    assert_eq!(server.failed_breaks(), &[(ME, small())]);
+    assert_eq!(
+        server.failed_breaks(),
+        &[CallbackBreak::new(ME, small(), 1)]
+    );
     assert_eq!(server.lost_clients(), []);
     assert!(server.serve_call(1, ME, CTX, &status_call()).is_some());
     assert_eq!(server.take_outgoing(), []);
@@ -542,15 +551,23 @@ fn the_data_version_is_readable_without_a_call() {
     assert_eq!(server.promise_holders(small()), []);
 }
 
-/// Makes `ME` lost: its promise on `small()` is broken by a peer's write
-/// and the break fails.
-fn lost_server() -> FileServer {
-    let mut server = server();
+/// Takes `ME`'s promise on `small()`, breaks it with a peer's write,
+/// and fails the break delivery, leaving `ME` lost.
+#[track_caller]
+fn fail_small_break(server: &mut FileServer) {
     server.serve(ME, CTX, &status_call());
-    peer_write(&mut server, small());
-    server.deliver_breaks();
+    peer_write(server, small());
+    assert_eq!(server.deliver_breaks(), 1);
     let id = server.take_outgoing().first().unwrap().id;
     server.settled(id, None);
+}
+
+/// Makes `ME` lost: its promise on `small()` is broken by a peer's write
+/// and the break fails.
+#[track_caller]
+fn lost_server() -> FileServer {
+    let mut server = server();
+    fail_small_break(&mut server);
     server
 }
 
@@ -594,4 +611,146 @@ fn held_calls_are_dropped_only_when_every_reset_in_flight_has_failed() {
     assert_eq!(server.take_released(), []);
     server.settled(automatic, None);
     assert_eq!(server.take_released(), [(1, None)]);
+}
+
+#[test]
+fn failed_break_records_version_at_write_even_after_later_writes() {
+    let mut server = server();
+    server.serve(ME, CTX, &status_call());
+    peer_write(&mut server, small());
+    assert_eq!(server.owed_breaks(), &[CallbackBreak::new(ME, small(), 1)]);
+    // A second write before delivery advances the file without changing
+    // the already owed break's version.
+    peer_write(&mut server, small());
+    assert_eq!(server.deliver_breaks(), 1);
+    let first = server.take_outgoing().first().unwrap().id;
+    // A third write while the break is in flight does not change it either.
+    peer_write(&mut server, small());
+    server.settled(first, None);
+    assert_eq!(server.data_version(small()), Some(4));
+    assert_eq!(
+        server.failed_breaks(),
+        &[CallbackBreak::new(ME, small(), 1)]
+    );
+
+    // Coalesced breaks for the same file share one wire call while
+    // keeping every broken version when that call fails.
+    server.serve(ME, CTX, &status_call());
+    peer_write(&mut server, small());
+    server.serve(ME, CTX, &status_call());
+    peer_write(&mut server, small());
+    assert_eq!(server.deliver_breaks(), 1);
+    let sent = server.take_outgoing();
+    assert_eq!(sent.len(), 1);
+    let expected_proc = CbProc::CallBack {
+        fids: vec![small()],
+    };
+    assert_eq!(sent[0].request.procedure, expected_proc);
+    server.settled(sent[0].id, None);
+    let expected_failed = [
+        CallbackBreak::new(ME, small(), 1),
+        CallbackBreak::new(ME, small(), 4),
+        CallbackBreak::new(ME, small(), 5),
+    ];
+    assert_eq!(server.failed_breaks(), &expected_failed);
+}
+
+#[test]
+fn writer_promise_updates_version_for_later_break() {
+    let mut server = server();
+    server.serve(PEER, CTX, &status_call());
+    peer_write(&mut server, small());
+    assert_eq!(server.promise_holders(small()), vec![PEER]);
+    assert_eq!(server.owed_breaks(), []);
+    let me_write = Procedure::PeerWrite {
+        fid: small(),
+        offset: 0,
+        bytes: b"two".to_vec(),
+    };
+    server.serve(ME, CTX, &me_write);
+    assert_eq!(
+        server.owed_breaks(),
+        &[CallbackBreak::new(PEER, small(), 2)]
+    );
+}
+
+#[test]
+fn answered_reset_clears_client_promises_and_owed_breaks_across_all_files() {
+    let mut server = server();
+    let third = Fid::new(100, 6, 1);
+    assert!(server.add_file(third, FileSpec::file(10)));
+    let big_status = Procedure::FsFetchStatus { fid: big() };
+    let third_status = Procedure::FsFetchStatus { fid: third };
+    server.serve(ME, CTX, &big_status);
+    server.serve(ME, CTX, &third_status);
+    server.serve(PEER, CTX, &big_status);
+    server.serve(PEER, CTX, &third_status);
+    fail_small_break(&mut server);
+
+    // A write on `third` before the reset settles leaves an unsent break
+    // for both ME and PEER, while both still hold promises on `big()`.
+    let third_write = Procedure::PeerWrite {
+        fid: third,
+        offset: 0,
+        bytes: b"x".to_vec(),
+    };
+    server.serve(ClientId(2), CTX, &third_write);
+    let before_reset = [
+        CallbackBreak::new(ME, third, 1),
+        CallbackBreak::new(PEER, third, 1),
+    ];
+    assert_eq!(server.owed_breaks(), &before_reset);
+
+    let vol_status = Procedure::FsGetVolumeStatus {
+        volume: VolumeId(100),
+    };
+    assert_eq!(server.serve_call(1, ME, CTX, &vol_status), None);
+    let reset_id = server.take_outgoing().first().unwrap().id;
+    server.settled(reset_id, Some(CbAnswer::Empty));
+    assert_eq!(server.lost_clients(), []);
+    assert_eq!(server.promise_holders(big()), vec![PEER]);
+    assert_eq!(server.owed_breaks(), &[CallbackBreak::new(PEER, third, 1)]);
+    // A write by PEER on `big()` now owes no break to ME.
+    peer_write(&mut server, big());
+    assert_eq!(server.owed_breaks(), &[CallbackBreak::new(PEER, third, 1)]);
+}
+
+#[test]
+fn an_answered_reset_keeps_what_was_promised_after_it_was_sent() {
+    let mut server = lost_server();
+    server.reset(ME);
+    server.reset(ME);
+    let resets: Vec<u64> = server.take_outgoing().iter().map(|call| call.id).collect();
+    assert_eq!(server.serve_call(1, ME, CTX, &status_call()), None);
+    server.settled(resets[0], Some(CbAnswer::Empty));
+    assert_eq!(server.take_released().len(), 1, "the fetch is answered");
+    // The second reset left before that fetch's promise was granted.
+    server.settled(resets[1], Some(CbAnswer::Empty));
+    assert_eq!(server.promise_holders(small()), [ME]);
+
+    server.reset(ME);
+    let old = server.take_outgoing().first().unwrap().id;
+    server.serve(ME, CTX, &status_call());
+    peer_write(&mut server, small());
+    server.settled(old, Some(CbAnswer::Empty));
+    assert_eq!(server.owed_breaks(), [CallbackBreak::new(ME, small(), 2)]);
+}
+
+#[test]
+fn an_older_reset_does_not_end_the_loss_of_a_later_promise() {
+    let mut server = server();
+    server.reset(ME);
+    let old = server.take_outgoing().first().unwrap().id;
+    server.serve(ME, CTX, &status_call());
+    fail_small_break(&mut server);
+    assert_eq!(server.serve_call(1, ME, CTX, &status_call()), None);
+    assert_eq!(server.take_outgoing(), [], "the old reset is in flight");
+    server.settled(old, Some(CbAnswer::Empty));
+    assert_eq!(server.lost_clients(), [ME]);
+    assert_eq!(server.take_released(), []);
+    // The held call waits for a reset sent after the lost promise.
+    let new = server.take_outgoing().first().unwrap().id;
+    server.settled(new, Some(CbAnswer::Empty));
+    assert_eq!(server.lost_clients(), []);
+    assert_eq!(server.take_released().len(), 1);
 }

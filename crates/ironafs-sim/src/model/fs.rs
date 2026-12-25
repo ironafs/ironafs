@@ -53,6 +53,30 @@ pub struct Outgoing {
     pub request: CbRequest,
 }
 
+/// A callback break owed to, or failed to reach, a client for the
+/// promised version a write made stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallbackBreak {
+    /// The client whose promise ended.
+    pub client: ClientId,
+    /// The file broken.
+    pub fid: Fid,
+    /// The file's data version under the promise that ended.
+    pub version: u64,
+}
+
+impl CallbackBreak {
+    /// The break owed to `client` for `fid`, promised at `version`.
+    #[must_use]
+    pub const fn new(client: ClientId, fid: Fid, version: u64) -> Self {
+        Self {
+            client,
+            fid,
+            version,
+        }
+    }
+}
+
 /// What a new file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileSpec {
@@ -143,20 +167,48 @@ pub struct FileServer {
     refused: BTreeSet<ProcName>,
     busy: Option<Busy>,
     bulk_fault: Option<BulkFault>,
-    promises: BTreeSet<(Fid, ClientId)>,
-    owed: Vec<(ClientId, Fid)>,
+    promises: BTreeMap<(Fid, ClientId), Granted>,
+    owed: Vec<Ended>,
     clock: u64,
     outgoing: Vec<Outgoing>,
     next_out: u64,
-    in_flight: BTreeMap<u64, (ClientId, CbProc)>,
+    in_flight: BTreeMap<u64, InFlight>,
     delivered: Vec<(ClientId, CbProc)>,
-    failed: Vec<(ClientId, Fid)>,
-    lost: BTreeSet<ClientId>,
+    failed: Vec<CallbackBreak>,
+    /// The clients a break never reached, each with the latest `before`
+    /// of the promises those breaks ended.
+    lost: BTreeMap<ClientId, u64>,
     /// Per client, the resets in flight, whoever started them.
     resetting: BTreeMap<ClientId, u32>,
     held: Vec<Held>,
     released: Vec<(u64, Option<Answer>)>,
     a14: bool,
+}
+
+/// A promise as the server recorded it.
+#[derive(Clone, Copy, Debug)]
+struct Granted {
+    /// The file's data version under the promise.
+    version: u64,
+    /// The number of the first callback call that could start after the
+    /// grant: a reset with this number or a later one ends the promise.
+    before: u64,
+}
+
+/// A promise that a write ended, with the break it owes.
+#[derive(Clone, Copy, Debug)]
+struct Ended {
+    /// As in [`Granted`].
+    before: u64,
+    owed: CallbackBreak,
+}
+
+/// A callback call in flight toward a client.
+#[derive(Clone, Debug)]
+struct InFlight {
+    client: ClientId,
+    procedure: CbProc,
+    breaks: Vec<Ended>,
 }
 
 /// A call held until its client has been reset.
@@ -179,7 +231,7 @@ impl FileServer {
             refused: BTreeSet::new(),
             busy: None,
             bulk_fault: None,
-            promises: BTreeSet::new(),
+            promises: BTreeMap::new(),
             owed: Vec::new(),
             clock: 0,
             outgoing: Vec::new(),
@@ -187,7 +239,7 @@ impl FileServer {
             in_flight: BTreeMap::new(),
             delivered: Vec::new(),
             failed: Vec::new(),
-            lost: BTreeSet::new(),
+            lost: BTreeMap::new(),
             resetting: BTreeMap::new(),
             held: Vec::new(),
             released: Vec::new(),
@@ -273,7 +325,7 @@ impl FileServer {
             .into_iter()
             .filter_map(|fid| self.files.remove(&fid).map(|file| (fid, file)))
             .collect();
-        self.promises.retain(|(fid, _)| fid.volume != volume);
+        self.promises.retain(|(fid, _), _| fid.volume != volume);
         Some(MovedVolume {
             volume,
             data,
@@ -340,31 +392,33 @@ impl FileServer {
     pub fn promise_holders(&self, fid: Fid) -> Vec<ClientId> {
         self.promises
             .range((fid, ClientId(0))..=(fid, ClientId(u32::MAX)))
-            .map(|(_, client)| *client)
+            .map(|((_, client), _)| *client)
             .collect()
     }
 
     /// The breaks the server owes: each client whose promise a write by
-    /// another client ended, with the file, in the order owed.
+    /// another client ended, with the file and promised data version, in
+    /// the order owed.
     #[must_use]
-    pub fn owed_breaks(&self) -> &[(ClientId, Fid)] {
-        &self.owed
+    pub fn owed_breaks(&self) -> Vec<CallbackBreak> {
+        self.owed.iter().map(|ended| ended.owed).collect()
     }
 
     /// Sends every break owed now: one `cb.callback` per client, naming
     /// each file it owes that client a break on, in the order owed.
     /// Returns the number of calls started.
     pub fn deliver_breaks(&mut self) -> u32 {
-        let mut by_client: BTreeMap<ClientId, Vec<Fid>> = BTreeMap::new();
-        for (client, fid) in std::mem::take(&mut self.owed) {
-            let fids = by_client.entry(client).or_default();
-            if !fids.contains(&fid) {
-                fids.push(fid);
+        let mut by_client: BTreeMap<ClientId, (Vec<Fid>, Vec<Ended>)> = BTreeMap::new();
+        for item in std::mem::take(&mut self.owed) {
+            let (fids, breaks) = by_client.entry(item.owed.client).or_default();
+            if !fids.contains(&item.owed.fid) {
+                fids.push(item.owed.fid);
             }
+            breaks.push(item);
         }
         let mut started = 0_u32;
-        for (client, fids) in by_client {
-            self.send(client, CbProc::CallBack { fids });
+        for (client, (fids, breaks)) in by_client {
+            self.send_with_breaks(client, CbProc::CallBack { fids }, breaks);
             started = started.saturating_add(1);
         }
         started
@@ -385,13 +439,24 @@ impl FileServer {
     }
 
     fn send(&mut self, client: ClientId, procedure: CbProc) {
+        self.send_with_breaks(client, procedure, Vec::new());
+    }
+
+    fn send_with_breaks(&mut self, client: ClientId, procedure: CbProc, breaks: Vec<Ended>) {
         let id = self.next_out;
         self.next_out = id.saturating_add(1);
         if let CbProc::InitState(_) = procedure {
             let count = self.resetting.entry(client).or_insert(0);
             *count = count.saturating_add(1);
         }
-        self.in_flight.insert(id, (client, procedure.clone()));
+        self.in_flight.insert(
+            id,
+            InFlight {
+                client,
+                procedure: procedure.clone(),
+                breaks,
+            },
+        );
         self.outgoing.push(Outgoing {
             id,
             request: CbRequest {
@@ -412,25 +477,41 @@ impl FileServer {
     /// A break that failed ends with its client lost (assumption A14,
     /// `docs/specs/callbacks.md` 5.8): the promise was already ended by
     /// the write that owed the break, and the client's next call waits
-    /// for a reset. A reset that is answered clears the loss and answers
-    /// the client's held calls; once every reset in flight to it has
-    /// failed, they are dropped.
+    /// for a reset. A reset that is answered ends the promises the client
+    /// held when it was sent, with their unsent breaks and their part in
+    /// the loss. Once nothing of the loss is left, the client's held calls
+    /// are answered; if a later promise keeps it lost, they wait for
+    /// another reset. Once every reset in flight to it has failed, they
+    /// are dropped.
     pub fn settled(&mut self, id: u64, answer: Option<CbAnswer>) {
-        let Some((client, procedure)) = self.in_flight.remove(&id) else {
+        let Some(flight) = self.in_flight.remove(&id) else {
             return;
         };
+        let client = flight.client;
         let reached = answer.is_some();
-        match (&procedure, reached) {
-            (CbProc::CallBack { fids }, false) => {
-                self.failed.extend(fids.iter().map(|fid| (client, *fid)));
-                if self.a14 {
-                    self.lost.insert(client);
+        match (&flight.procedure, reached) {
+            (CbProc::CallBack { .. }, false) => {
+                let latest = flight.breaks.iter().map(|ended| ended.before).max();
+                self.failed
+                    .extend(flight.breaks.iter().map(|ended| ended.owed));
+                if let Some(before) = latest.filter(|_| self.a14) {
+                    let lost = self.lost.entry(client).or_insert(before);
+                    *lost = before.max(*lost);
                 }
             }
             (CbProc::InitState(_), true) => {
-                self.reset_settled(client);
-                self.lost.remove(&client);
-                self.release(client, true);
+                let left = self.reset_settled(client);
+                self.promises
+                    .retain(|(_, holder), granted| *holder != client || granted.before > id);
+                self.owed
+                    .retain(|item| item.owed.client != client || item.before > id);
+                self.lost
+                    .retain(|lost, before| *lost != client || *before > id);
+                if !self.lost.contains_key(&client) {
+                    self.release(client, true);
+                } else if left == 0 && self.held.iter().any(|held| held.client == client) {
+                    self.reset(client);
+                }
             }
             (CbProc::InitState(_), false) => {
                 if self.reset_settled(client) == 0 {
@@ -440,7 +521,7 @@ impl FileServer {
             (CbProc::CallBack { .. } | CbProc::Probe, true) | (CbProc::Probe, false) => {}
         }
         if reached {
-            self.delivered.push((client, procedure));
+            self.delivered.push((client, flight.procedure));
         }
     }
 
@@ -488,7 +569,7 @@ impl FileServer {
         context: ContextId,
         procedure: &Procedure,
     ) -> Option<Answer> {
-        if !self.lost.contains(&client) {
+        if !self.lost.contains_key(&client) {
             return Some(self.serve(client, context, procedure));
         }
         // Any reset in flight, a scenario's included, is the one the
@@ -512,16 +593,17 @@ impl FileServer {
         &self.delivered
     }
 
-    /// The breaks that never reached their client, by client and file.
+    /// The breaks that never reached their client, with each affected
+    /// file and the promised data version made stale.
     #[must_use]
-    pub fn failed_breaks(&self) -> &[(ClientId, Fid)] {
+    pub fn failed_breaks(&self) -> &[CallbackBreak] {
         &self.failed
     }
 
     /// The clients the server owes a reset before it answers them.
     #[must_use]
     pub fn lost_clients(&self) -> Vec<ClientId> {
-        self.lost.iter().copied().collect()
+        self.lost.keys().copied().collect()
     }
 
     /// A plant: a break that never reached its client is forgotten, as a
@@ -556,7 +638,7 @@ impl FileServer {
                 let (status, sync) = self.status(*fid, context)?;
                 Ok(Results::Status {
                     status,
-                    promise: self.promise(client, *fid),
+                    promise: self.promise(client, *fid, status.data_version),
                     sync,
                 })
             }
@@ -657,8 +739,12 @@ impl FileServer {
         ))
     }
 
-    fn promise(&mut self, client: ClientId, fid: Fid) -> Promise {
-        self.promises.insert((fid, client));
+    fn promise(&mut self, client: ClientId, fid: Fid, data_version: u64) -> Promise {
+        let granted = Granted {
+            version: data_version,
+            before: self.next_out,
+        };
+        self.promises.insert((fid, client), granted);
         Promise {
             lifetime: PROMISE_LIFETIME,
         }
@@ -673,8 +759,8 @@ impl FileServer {
             statuses.push(status);
             sync.get_or_insert(volume);
         }
-        for fid in fids {
-            promises.push(self.promise(client, *fid));
+        for (fid, status) in fids.iter().zip(&statuses) {
+            promises.push(self.promise(client, *fid, status.data_version));
         }
         match self.bulk_fault {
             Some(BulkFault::DropLast) => {
@@ -715,7 +801,7 @@ impl FileServer {
         Ok(Results::Data {
             data,
             status,
-            promise: self.promise(client, fid),
+            promise: self.promise(client, fid, status.data_version),
             sync,
         })
     }
@@ -742,9 +828,15 @@ impl FileServer {
         file.mtime = clock;
         self.clock = clock;
         for holder in self.promise_holders(fid) {
-            if holder != writer {
-                self.promises.remove(&(fid, holder));
-                self.owed.push((holder, fid));
+            if holder == writer {
+                if let Some(granted) = self.promises.get_mut(&(fid, holder)) {
+                    granted.version = data_version;
+                }
+            } else if let Some(granted) = self.promises.remove(&(fid, holder)) {
+                self.owed.push(Ended {
+                    before: granted.before,
+                    owed: CallbackBreak::new(holder, fid, granted.version),
+                });
             }
         }
         Ok(Results::Wrote { data_version })
