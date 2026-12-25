@@ -46,10 +46,11 @@ mod self_test;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::files::read_if_exists;
 use crate::{Error, repository};
 use nextest::{Ended, Outcome};
 use record::Plant;
@@ -214,13 +215,10 @@ fn probe(
     let mut refused = Vec::new();
     for plant in plants {
         let path = tree.join(&plant.file);
-        let original = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                refused.push(format!("no result: {plant}: there is no {}", plant.file));
-                continue;
-            }
-            Err(error) => return Err(Error::path_io("read guarded file", &path)(error)),
+        let unread = Error::path_io("read guarded file", &path);
+        let Some(original) = read_if_exists(&path, unread)? else {
+            refused.push(format!("no result: {plant}: there is no {}", plant.file));
+            continue;
         };
         match plant.apply(&original) {
             Ok(planted) => edits.push((plant, path, original, planted)),

@@ -9,7 +9,9 @@ use std::path::Path;
 use super::super::record::Plant;
 use super::{Ended, Outcome, command};
 
-const FAILED: &str = "    running 1 test\n    test tests::red ... FAILED\n";
+const ENDED: &str = "        FAIL [   0.010s] (1/1) a tests::red\n  stdout ───\n\n";
+const FAILED: &str = "        FAIL [   0.010s] (1/1) a tests::red\n  stdout ───\n\n    \
+    running 1 test\n    test tests::red ... FAILED\n";
 const STARTED: &str = r#"{"type":"test","event":"started","name":"a::a$tests::red"}"#;
 const OK: &str = r#"{"type":"test","event":"ok","name":"a::a$tests::red","exec_time":0.01}"#;
 const RED: &str =
@@ -46,16 +48,18 @@ fn outcome_is_what_the_report_and_the_harness_agree_on() {
         judged(Some(0), &format!("{STARTED}\n{OK}\n"), FAILED),
         Outcome::Passed
     );
-    for harness in [
-        FAILED,
-        "    test tests::red - should panic ... FAILED\n",
+    for stderr in [
+        FAILED.to_owned(),
+        // Without nextest's count, in a binary with a name of its own.
+        FAILED.replace("(1/1) a ", "a::it "),
+        format!("{ENDED}    test tests::red - should panic ... FAILED\n"),
         // What the test printed last shares the harness's line.
-        "    xtest tests::red ... FAILED\n",
+        format!("{ENDED}    xtest tests::red ... FAILED\n"),
     ] {
         assert_eq!(
-            judged(Some(100), &format!("{STARTED}\n{RED}\n"), harness),
+            judged(Some(100), &format!("{STARTED}\n{RED}\n"), &stderr),
             Outcome::Failed,
-            "{harness}"
+            "{stderr}"
         );
     }
 }
@@ -87,13 +91,17 @@ fn outcome_of_a_failure_the_harness_did_not_report_is_unproven() {
         judged(Some(100), &stopped, FAILED),
         unproven("the test was stopped: time limit exceeded")
     );
+    // The test of the same name in package `b` failed as it should.
+    let other = FAILED.replace(" a tests", " b tests");
     for stderr in [
-        "",
-        "    test tests::red ... ok\n",
-        "    test tests::red_too ... FAILED\n",
+        ENDED.to_owned(),
+        format!("{ENDED}    test tests::red ... ok\n"),
+        format!("{ENDED}    test tests::red_too ... FAILED\n"),
+        format!("{ENDED}{other}"),
+        format!("{other}{ENDED}"),
     ] {
         assert_eq!(
-            judged(Some(100), RED, stderr),
+            judged(Some(100), RED, &stderr),
             unproven("the harness did not report its failure on one line"),
             "{stderr}"
         );

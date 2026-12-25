@@ -10,12 +10,12 @@
 //! gives no result.
 //!
 //! A test failed if the report says so, nextest did not stop it, and the
-//! harness's own line for it says `FAILED`. That line, which nextest
-//! prints beside the report, is missing when the test's process exited or
-//! crashed. How the test failed is not judged: a panic, a returned error and
-//! an unmet `should_panic` count alike, wherever they arose. A test that
-//! prints the harness's line itself before it exits is taken for a failed
-//! one.
+//! harness's own line for it says `FAILED`. nextest prints that line beside
+//! the report, below its own line for the test and its package. It is
+//! missing when the test's process exited or crashed. How the test failed is
+//! not judged: a panic, a returned error and an unmet `should_panic` count
+//! alike, wherever they arose. A test that prints the harness's line itself
+//! before it exits is taken for a failed one.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -192,9 +192,7 @@ impl Ended {
             // A test's name is `package::binary$test`.
             let named = text("name")
                 .and_then(|name| name.split_once('$'))
-                .is_some_and(|(binary, test)| {
-                    test == plant.test && binary.split("::").next() == Some(plant.package.as_str())
-                });
+                .is_some_and(|(binary, test)| names(plant, binary, test));
             if named && text("type") == Some("test") {
                 match text("event") {
                     Some("ok") => ended.push(Outcome::Passed),
@@ -229,11 +227,34 @@ impl Ended {
         // Text the test printed can stand before it on the line.
         let reported = ["", " - should panic"]
             .map(|expected| format!("test {}{expected} ... FAILED", plant.test));
-        let mut lines = self.stderr.lines();
-        if lines.any(|line| reported.iter().any(|end| line.ends_with(end))) {
+        let mut own = false;
+        let harness = self.stderr.lines().any(|line| {
+            if let Some((binary, test)) = ended_test(line) {
+                own = names(plant, binary, test);
+            }
+            own && reported.iter().any(|end| line.ends_with(end))
+        });
+        if harness {
             Outcome::Failed
         } else {
             Outcome::Unproven("the harness did not report its failure on one line".to_owned())
         }
     }
+}
+
+/// Whether `test` in `binary` is the test of `plant`. nextest names a binary
+/// by its package, which `::` and a name of its own may follow.
+fn names(plant: &Plant, binary: &str, test: &str) -> bool {
+    test == plant.test && binary.split("::").next() == Some(plant.package.as_str())
+}
+
+/// The binary and the test in nextest's own line on how a test ended, such as
+/// `FAIL [   0.005s] (1/2) a::it tests::red`. The count is a setting of the
+/// user's and may be missing.
+fn ended_test(line: &str) -> Option<(&str, &str)> {
+    let (status, rest) = line.trim_start().split_once(" [")?;
+    let (_, named) = rest.split_once("] ")?;
+    let mut words = named.rsplit(' ');
+    let (test, binary) = (words.next()?, words.next()?);
+    (!status.contains(char::is_lowercase)).then_some((binary, test))
 }

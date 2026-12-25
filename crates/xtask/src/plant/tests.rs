@@ -68,7 +68,9 @@ impl Run {
                 .into(),
             stderr: plants
                 .iter()
-                .map(|plant| format!("test {} ... FAILED\n", plant.test))
+                .map(|Plant { package, test, .. }| {
+                    format!("FAIL [   0.010s] {package} {test}\ntest {test} ... FAILED\n")
+                })
                 .collect::<Vec<_>>()
                 .concat(),
         }

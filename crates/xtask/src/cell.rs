@@ -237,9 +237,7 @@ impl fmt::Display for Failure {
                     "the cell pins cannot be used, {} errors:",
                     errors.len()
                 )?;
-                errors
-                    .iter()
-                    .try_for_each(|error| write!(formatter, "\n  {error}"))
+                write_each(formatter, errors)
             }
             Self::EngineNotFound(wanted) => {
                 write!(formatter, "no container engine: wanted {wanted}")

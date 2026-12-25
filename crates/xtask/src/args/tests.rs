@@ -103,7 +103,7 @@ fn parse_rejects_missing_unknown_and_extra_trailer_arguments() {
 
 #[test]
 fn parse_routes_rule_checks_with_and_without_self_test() {
-    for (args, task) in [
+    let cases = [
         (&["check-deps"][..], Task::CheckDeps { self_test: false }),
         (
             &["check-deps", "--self-test"][..],
@@ -168,14 +168,13 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
             &["check-seams", "--self-test"][..],
             Task::CheckSeams { self_test: true },
         ),
-    ] {
-        assert_eq!(parse(args.iter().map(OsString::from)), Ok(task));
-    }
+    ];
+    parses(cases.map(|(args, task)| (args, Ok(task))));
 }
 
 #[test]
 fn parse_rejects_extra_rule_check_arguments() {
-    for (args, error) in [
+    let cases = [
         (
             &["check-deps", "--force"][..],
             UsageError::UnexpectedArgument("--force".into()),
@@ -216,9 +215,8 @@ fn parse_rejects_extra_rule_check_arguments() {
             &["plant", "ironafs-xdr"][..],
             UsageError::UnexpectedArgument("ironafs-xdr".into()),
         ),
-    ] {
-        assert_eq!(parse(args.iter().map(OsString::from)), Err(error));
-    }
+    ];
+    parses(cases.map(|(args, error)| (args, Err(error))));
 }
 
 #[test]

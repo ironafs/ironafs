@@ -114,6 +114,8 @@ fn guarded_source_is_a_crate_s_rust_source_without_its_tests() {
         "crates/a/src/tests.rs",
         "crates/a/src/x/tests.rs",
         "crates/a/src/tests/x.rs",
+        "crates/a/src/x/Tests.rs",
+        "crates/a/src/TESTS/x.rs",
         "crates/a/tests/it/main.rs",
         "fuzz/a/src/lib.rs",
     ] {
