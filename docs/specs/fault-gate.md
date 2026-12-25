@@ -203,8 +203,9 @@ target do not apply: there is no format and no decoder.
 - **O1.** A small package with the guard failed its `release` build with
   that one error, with `--features fault` and with the predicate passed in
   `RUSTFLAGS`. A trial `ironafs-disk` with driver code and a dependency on
-  `ironafs-cache` failed the same way with `--features fault`, and built
-  without it.
+  `ironafs-cache` failed the same way with `--features fault`, and in a
+  build of a workspace where another member asked for the feature; it
+  built without it.
 - **O2.** On that trial package the step of 5.2, point 3, ran one test and
   exited 0; with the name of no compiled test it exited 4.
 - **O3.** The first two plants built with exit 0; the third failed with
