@@ -149,6 +149,11 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
         (&["check-pure"][..], Task::CheckPure { self_test: false }),
         (&["fuzz"][..], Task::Fuzz { self_test: false }),
         (&["fuzz", "--self-test"][..], Task::Fuzz { self_test: true }),
+        (&["coverage"][..], Task::Coverage { self_test: false }),
+        (
+            &["coverage", "--self-test"][..],
+            Task::Coverage { self_test: true },
+        ),
         (
             &["check-pure", "--self-test"][..],
             Task::CheckPure { self_test: true },

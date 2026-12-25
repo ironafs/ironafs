@@ -8,6 +8,7 @@ mod args;
 mod bans;
 mod cell;
 mod check;
+mod coverage;
 mod deps;
 mod files;
 mod fixture;
@@ -224,6 +225,7 @@ fn run_task(
         args::Task::CheckFuzzDeny { self_test } => fuzz_deny::run(self_test, output),
         args::Task::CheckFuzzManifest { self_test } => fuzz::manifest::run(self_test, output),
         args::Task::Fuzz { self_test } => fuzz::run(self_test, output),
+        args::Task::Coverage { self_test } => coverage::run(self_test, output),
         args::Task::CheckGrants { self_test } => grants::run(self_test, output),
         args::Task::CheckLength { self_test } => length::run(self_test, output),
         args::Task::CheckPure { self_test } => pure::run(self_test, output),

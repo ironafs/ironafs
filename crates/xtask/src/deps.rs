@@ -45,7 +45,8 @@ pub(crate) enum Kind {
 }
 
 /// Every crate the architecture names. A new workspace crate must be added
-/// here before the check passes.
+/// here before the check passes. Its kind also decides its table in the
+/// coverage report (`coverage::scope`).
 pub(crate) const CRATES: &[(&str, Kind)] = &[
     ("ironafs-xdr", Kind::Pure),
     ("ironafs-rx", Kind::Pure),

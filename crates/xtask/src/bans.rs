@@ -85,6 +85,8 @@ mod canary;
 mod cargo_env;
 mod self_test;
 
+pub(crate) use canary::NAME as CANARY;
+
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;

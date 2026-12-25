@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Library source files left out of the coverage report (testing
+# specification 5.4, point 3). One file per line, from the repository's
+# root: `<path> # <reason>`. There are no wildcards. The first reviewer
+# checks each new line, and `cargo xtask coverage --self-test` checks the
+# list against the source.
+#
+# Unit-test files need no line: the tool leaves out `tests` directories and
+# files named `tests.rs`, and the report refuses one that gets through.
+
+crates/ironafs-crypto/src/hmac256/rfc4231.rs # compiled for the tests only: RFC 4231's test values
+crates/ironafs-os/src/descriptors.rs # compiled for the tests only: counts open descriptors
+crates/ironafs-os/src/dump/harness.rs # compiled for the tests only: the child-process harness
+crates/ironafs-sim/src/model/fixtures.rs # compiled for the tests only: the model's fixtures
