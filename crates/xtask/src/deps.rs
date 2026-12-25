@@ -60,6 +60,8 @@ pub(crate) const CRATES: &[(&str, Kind)] = &[
     ("ironafs-events", Kind::Pure),
     ("ironafs-crypto", Kind::Pure),
     ("ironafs-time", Kind::Pure),
+    // The network generation (docs/specs/network-generation.md).
+    ("ironafs-netgen", Kind::Pure),
     ("ironafs-client", Kind::Composition),
     ("ironafs-net", Kind::Driver),
     ("ironafs-gss", Kind::Driver),
@@ -96,6 +98,7 @@ const CLIENT_SIDE: &[&str] = &["ironafs-client", "ironafs-cache", "ironafs-vfs"]
 /// typed outcomes.
 const RX_MAY_USE: &[&str] = &["ironafs-xdr", "ironafs-time", "ironafs-crypto"];
 const CRYPTO_MAY_USE: &[&str] = &["ironafs-time"];
+const NETGEN_MAY_USE: &[&str] = &["ironafs-time"];
 
 /// What a layer crate never reaches through normal or build dependencies
 /// (ADR 0004, C4, point 4).
@@ -122,7 +125,10 @@ const NO_DEPENDENCIES: &[&str] = &["ironafs-time", "ironafs-events"];
 const DRIVER_MAY_USE: &[(&str, &[&str])] = &[
     // ADR 0005, point 1.4: no dependencies, in any dependency table.
     ("ironafs-os", &[]),
-    ("ironafs-net", &["ironafs-rx", "ironafs-time", "ironafs-os"]),
+    (
+        "ironafs-net",
+        &["ironafs-rx", "ironafs-time", "ironafs-os", "ironafs-netgen"],
+    ),
     ("ironafs-gss", &["ironafs-time", "ironafs-os"]),
     // ADR 0004, C4, point 3: none in the gate-only phase. The driver phase's
     // list replaces this one in the pull request that adds the driver.
@@ -152,6 +158,7 @@ const THIRD_PARTY: ThirdPartyLists<'static> = &[
     ("ironafs-events", &[]),
     ("ironafs-crypto", &[]),
     ("ironafs-time", &[]),
+    ("ironafs-netgen", &[]),
     ("ironafs-client", &[]),
     ("ironafs-net", &[]),
     ("ironafs-gss", &[]),
@@ -285,6 +292,7 @@ pub(crate) enum Rule {
     LayerOutsideList,
     RxKnowsAfs,
     CryptoBeyondTime,
+    NetgenBeyondTime,
     ProtocolOnClientSide,
     ShippedOnTestOnly,
     CoreOnDriver,
@@ -436,6 +444,10 @@ impl Rule {
             }
             Self::CryptoBeyondTime => {
                 "ironafs-crypto depends only on ironafs-time (ADR 0004, C5, point 1)"
+            }
+            Self::NetgenBeyondTime => {
+                "ironafs-netgen depends only on ironafs-time \
+                 (docs/specs/network-generation.md, 5.8, point 1)"
             }
             Self::ProtocolOnClientSide => {
                 "protocol crates depend on no client-side crate (ironafs-client, ironafs-cache, \
@@ -729,6 +741,8 @@ fn broken_rule(from: &str, from_kind: Kind, to: &str, to_kind: Kind) -> Option<R
         Some(Rule::RxKnowsAfs)
     } else if from == "ironafs-crypto" && !CRYPTO_MAY_USE.contains(&to) {
         Some(Rule::CryptoBeyondTime)
+    } else if from == "ironafs-netgen" && !NETGEN_MAY_USE.contains(&to) {
+        Some(Rule::NetgenBeyondTime)
     } else if PROTOCOL.contains(&from) && CLIENT_SIDE.contains(&to) {
         Some(Rule::ProtocolOnClientSide)
     } else {
