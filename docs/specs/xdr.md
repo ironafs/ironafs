@@ -728,11 +728,14 @@ the message, because every item is a whole number of units
       and 4): an offending list or value fails with `CapExceeded` naming
       the aggregate cap and its limit before storage is reserved for it,
       and without position in a secret-bearing message (7, point 2).
-    - On encode, the sizing pass checks the aggregate cap after the
-      item's bound, 32-bit width, own cap and active enclosing array
-      caps, before visiting an array's elements and before reserving the
-      output buffer (5.5, point 2); the write pass enforces the same
-      counters.
+    - On encode, the sizing pass checks the aggregate cap in the order
+      of 5.5, point 2, before reserving the output buffer. An opaque
+      field's or string's own cap is checked before the aggregate cap,
+      as on decode. An array's own cap is checked after it, as its
+      elements are visited, and enclosing arrays are charged only the
+      count word first. So for an array that breaks several caps,
+      encode and decode both refuse but may name different caps. The
+      write pass enforces the same counters.
     - Exceeding `xdr.aggregate_caps_max` distinct aggregate caps in one
       message, or reusing one cap name with a different limit, fails
       closed with `MessageTooLarge` (section 6, A15).

@@ -1773,6 +1773,19 @@ fn sizer_aggregate_checks_enclosing_cap_before_aggregate_and_refuses_before_rese
         }
     }
 
+    struct List<'a>(&'a [u32]);
+    sizing_message!(List<'_>, "agg_list", 32);
+
+    impl Encode for List<'_> {
+        fn size(&self, sizer: &Sizer) -> Result<(), Error> {
+            sizer.array_aggregate(&OUTER, self.0, &BYTES)
+        }
+
+        fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), Error> {
+            encoder.put_array_aggregate(&OUTER, self.0, &BYTES)
+        }
+    }
+
     // 5-byte item encodes to 12 bytes, crossing OUTER (8) and BYTES (4):
     // enclosing array cap wins over message-wide aggregate cap.
     let outer_error = Error::new(ErrorKind::CapExceeded)
@@ -1785,6 +1798,10 @@ fn sizer_aggregate_checks_enclosing_cap_before_aggregate_and_refuses_before_rese
         .named("test.sizing.agg.bytes")
         .limit(4);
     assert_layout_refusal(&Pair(Item(b"123"), Item(b"45")), agg_error);
+
+    // Five elements cross the array's own cap (8 bytes) and the aggregate
+    // limit (4): the aggregate cap is checked before any element is visited.
+    assert_layout_refusal(&List(&[1; 5]), agg_error);
 }
 
 #[test]
