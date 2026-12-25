@@ -41,7 +41,6 @@ fn effective_ids() -> (u32, u32) {
 
 /// The entry test a child runs; it does nothing without a role.
 #[test]
-#[ignore = "run only as a child of the peer-credential tests, which select its role"]
 fn child() {
     let Some(role) = role() else {
         return;

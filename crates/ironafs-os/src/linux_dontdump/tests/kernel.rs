@@ -23,7 +23,6 @@ const CONTROL: u8 = 22;
 
 /// The entry test a child runs; it does nothing without a role.
 #[test]
-#[ignore = "run only as a child of the dump-exclusion test, which selects its role"]
 fn child() {
     let Some(role) = role() else {
         return;

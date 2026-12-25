@@ -11,13 +11,17 @@ use super::{Command, Ended, run, supervise};
 
 const CHILD_READY: &[u8] = b"supervised child ready\n";
 
+/// The argument that makes [`child_waits_for_supervisor_kill`] wait. The
+/// test harness reads it as one more name to run, which no test has.
+const SUPERVISED: &str = "supervised";
+
 #[test]
 fn a_child_past_the_limit_is_killed_and_reported() {
     let program = std::env::current_exe().unwrap();
     let args = [
-        "--ignored",
         "--exact",
         "supervisor::tests::child_waits_for_supervisor_kill",
+        SUPERVISED,
     ]
     .map(str::to_owned);
     let supervised = run(&program, &args, b"", Duration::from_secs(1)).unwrap();
@@ -32,9 +36,13 @@ fn a_child_past_the_limit_is_killed_and_reported() {
     );
 }
 
+/// The program the test above supervises; it does nothing without
+/// [`SUPERVISED`].
 #[test]
-#[ignore = "subprocess fixture for the supervisor's outer limit"]
 fn child_waits_for_supervisor_kill() {
+    if !std::env::args().any(|argument| argument == SUPERVISED) {
+        return;
+    }
     let mut stdout = io::stdout().lock();
     stdout.write_all(CHILD_READY).unwrap();
     stdout.flush().unwrap();

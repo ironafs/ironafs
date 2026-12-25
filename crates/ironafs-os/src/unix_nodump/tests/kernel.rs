@@ -37,7 +37,6 @@ const SET_ID_TEST_ID: u32 = 59_421;
 
 /// The entry test a child runs; it does nothing without a role.
 #[test]
-#[ignore = "run only as a child of the dump-control tests, which select its role"]
 fn child() {
     let Some(role) = role() else {
         return;

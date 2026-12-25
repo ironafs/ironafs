@@ -6,9 +6,10 @@
 //! binary that take a role, markers they plant, and the collector their
 //! core dumps go to.
 //!
-//! **Children.** A test runs its own binary again, selecting one ignored
+//! **Children.** A test runs its own binary again, selecting one
 //! entry test by its exact name and a role by the environment variable
-//! [`ROLE`]. The entry test does nothing without the variable.
+//! [`ROLE`]. The entry test does nothing without the variable, so an
+//! ordinary run passes it.
 //!
 //! **Markers.** A marker is 64 bytes computed from a salt, one byte at a
 //! time, straight into the buffer that holds it, so no other copy exists
@@ -128,13 +129,7 @@ pub(crate) fn command(entry: &str, role: &str) -> Command {
 pub(crate) fn command_at(program: &Path, entry: &str, role: &str) -> Command {
     let mut command = Command::new(program);
     command
-        .args([
-            entry,
-            "--exact",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
+        .args([entry, "--exact", "--nocapture", "--test-threads=1"])
         .env(ROLE, role)
         .env_remove(CORE_DIR);
     command
