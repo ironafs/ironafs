@@ -182,12 +182,9 @@ impl Kind {
     }
 }
 
-/// A time as a FUSE reply carries it: signed 64-bit seconds since
-/// 1970-01-01T00:00:00Z and nanoseconds below one second (5.5, point 8).
-///
-/// STATX encodes every `Timestamp` directly into `struct fuse_sx_time`.
-/// LOOKUP and GETATTR carry unsigned `fuse_attr` seconds fields and
-/// refuse negative timestamps with [`EncodeError::NegativeTimestamp`].
+/// A time: seconds since the epoch, negative before it, and nanoseconds
+/// below one second (5.5, point 8). STATX carries every one; LOOKUP and
+/// GETATTR refuse one before the epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timestamp {
     seconds: i64,
@@ -201,8 +198,7 @@ impl Timestamp {
         nanos: 0,
     };
 
-    /// The time `seconds` after 1970-01-01T00:00:00Z (negative before it)
-    /// plus `nanos` nanoseconds, or `None` if `nanos` is a second or more.
+    /// The time, or `None` if `nanos` is a second or more.
     #[must_use]
     pub const fn new(seconds: i64, nanos: u32) -> Option<Self> {
         if nanos >= 1_000_000_000 {
@@ -268,8 +264,8 @@ pub enum EncodeError {
     DataTooLong,
     /// A link target empty, over 4,095 bytes, or holding a NUL.
     LinkTarget,
-    /// An attribute timestamp before 1970, which `fuse_attr`'s unsigned
-    /// seconds fields cannot carry (fuse-codec.md 5.5, point 8).
+    /// A time before 1970, which `fuse_attr`'s unsigned seconds cannot
+    /// carry.
     NegativeTimestamp,
 }
 
@@ -472,9 +468,8 @@ fn encode(
     }
 }
 
-/// The three `fuse_attr` second fields (`atime`, `mtime`, `ctime`) as
-/// unsigned integers, or `None` if any is before 1970 (fuse-codec.md 5.5,
-/// point 8).
+/// The seconds of `atime`, `mtime` and `ctime` as `fuse_attr` carries
+/// them, or `None` if one is before 1970 (fuse-codec.md 5.5, point 8).
 fn attr_seconds(attr: &Attr) -> Option<[u64; 3]> {
     Some([
         u64::try_from(attr.atime.seconds).ok()?,
@@ -483,8 +478,7 @@ fn attr_seconds(attr: &Attr) -> Option<[u64; 3]> {
     ])
 }
 
-/// Appends `fuse_attr` (88 bytes) with its three checked unsigned second
-/// fields.
+/// Appends `fuse_attr` (88 bytes), its seconds from [`attr_seconds`].
 fn put_attr(out: &mut Vec<u8>, attr: &Attr, [atime, mtime, ctime]: [u64; 3]) {
     put_u64(out, attr.ino);
     put_u64(out, attr.size);
@@ -518,9 +512,7 @@ impl ReplyTo<shape::Entry> {
     ///
     /// # Errors
     ///
-    /// [`EncodeError::NegativeTimestamp`] if `attr`'s `atime`, `mtime` or
-    /// `ctime` is before 1970 (fuse-codec.md 5.5, point 8). The unused
-    /// reply token is returned inside [`Refused`].
+    /// [`EncodeError::NegativeTimestamp`] for a time before 1970.
     pub fn entry(
         self,
         node: u64,
@@ -550,9 +542,7 @@ impl ReplyTo<shape::Attr> {
     ///
     /// # Errors
     ///
-    /// [`EncodeError::NegativeTimestamp`] if `attr`'s `atime`, `mtime` or
-    /// `ctime` is before 1970 (fuse-codec.md 5.5, point 8). The unused
-    /// reply token is returned inside [`Refused`].
+    /// [`EncodeError::NegativeTimestamp`] for a time before 1970.
     pub fn attr(self, attr: &Attr) -> Result<Reply, Refused<shape::Attr>> {
         let Some(seconds) = attr_seconds(attr) else {
             return Err(Refused {
@@ -572,8 +562,7 @@ impl ReplyTo<shape::Attr> {
 impl ReplyTo<shape::Statx> {
     /// STATX's reply (fuse-codec.md 5.1, point 5): the basic fields, and
     /// the birth time when there is one (ADR 0004, N47, point 6), with the
-    /// timeout zero. Encodes every [`Timestamp`], including instants
-    /// before 1970, directly into `struct fuse_sx_time`.
+    /// timeout zero.
     #[must_use]
     pub fn statx(self, attr: &Attr, birth: Option<Timestamp>) -> Reply {
         let mask = match birth {
@@ -607,8 +596,8 @@ impl ReplyTo<shape::Statx> {
     }
 }
 
-/// Appends `struct fuse_sx_time` (16 bytes): signed 64-bit seconds,
-/// nanoseconds below one second and a reserved word.
+/// Appends `struct fuse_sx_time` (16 bytes): signed seconds, nanoseconds
+/// and a reserved word.
 fn put_sx_time(out: &mut Vec<u8>, time: Timestamp) {
     put_i64(out, time.seconds);
     put_u32(out, time.nanos);
