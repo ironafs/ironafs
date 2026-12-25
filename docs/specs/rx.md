@@ -746,20 +746,14 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
       at sequence 1. Point 5 already refused call number 0. Count
       `stale_call` for a number above 2³¹ − 1 or at or below the
       remembered number on the channel if it has one. This includes
-      a repeat of the last call's number after that call has ended by
-      any cause—completion, local refusal (whether or not the initial
-      ABORT fit the send budget; 5.7, point 15), received ABORT (5.9,
-      point 6) or expiry—and sends no reply or repeated ABORT (5.6,
-      point 3). Other unmatched DATA reaches start selection only with
-      sequence 1, the client-initiated flag, and either no connection
-      or an incoming connection able to take new calls. A connection
-      retiring under 5.8, point 7 takes no new call. Without an
-      eligible path—including reply DATA on an outgoing connection
-      after local cancellation, whether the channel is idle or reused
-      by a later call—count `unmatched` (or `over_rate` above
-      `rx.unmatched_rate`; 5.9, point 4) and send no ABORT. Use 5.7,
-      point 14 to select the BUSY or admission path on an existing
-      incoming connection.
+      a repeat of the last call's number after that call has ended
+      (5.6, point 3). Other unmatched DATA reaches start selection
+      only with sequence 1, the client-initiated flag, and either no
+      connection or an incoming connection able to take new calls.
+      A connection retiring under 5.8, point 7 takes no new call.
+      Without an eligible path, count `unmatched` (5.9, point 4).
+      Use 5.7, point 14 to select the BUSY or admission path on an
+      existing incoming connection.
     - For a proposed new connection, check registration of the
       received service id (`no_service`), then acceptance of the
       received index (`bad_security_index`). Use the registered class
@@ -921,10 +915,7 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    - **outgoing:** the first call number on each channel is 1: not a
      fact of X1 but ADR 0006, item 4's fallback, kept until the test cell
      accepts a random first call number (section 13, Q2); each later
-     call is the channel's previous number plus 1. A channel remembers
-     its call number across every call end, including local cancellation
-     under 5.7, point 15, so reusing the channel never repeats a
-     cancelled number. The **keepalive
+     call is the channel's previous number plus 1. The **keepalive
      call** of C32 is the exception (C32, point 1; ADR 0006 D2.4): the
      user marks it; it takes a channel that has carried no call on its
      connection, and its call number is drawn from `Rng` in 1 to 2³⁰.
@@ -940,16 +931,11 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
      field as signed `[X1 "Rx Connections": UNVERIFIED]`. When a channel
      would need a number above 2³¹ − 1, the connection takes no new call
      and retires when its live calls end; the user opens another;
-   - **incoming:** an incoming channel records a call's number when the
-     call is admitted (5.10, point 3) and keeps it remembered after the
-     call ends by any cause—completion, local refusal (whether or not
-     the initial ABORT fit the send budget; 5.7, point 15), received
-     ABORT (5.9, point 6) or expiry—until a higher call is admitted on
-     that channel or the connection retires (5.10, point 10); a BUSY
-     response or a cap-refused start does not change the remembered
-     number. 5.4, point 15 checks the call number and remembered
+   - **incoming:** 5.4, point 15 checks the call number and remembered
      channel number before a new start. It applies the signed bound
-     above and rejects a repeat of an ended call. A qualified start
+     above and rejects a repeat of an ended call: the channel remembers
+     the number of the last call it admitted, however that call ended,
+     as long as the connection lives. A qualified start
      uses sequence 1 and a higher number if the channel has carried
      a call, subject to 5.7, point 14 and 5.10, point 3.
 4. **Serials.** IronAFS starts its send counter at 1 per connection
@@ -1109,12 +1095,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
      `[OWN]`, so a call still progresses one packet at a time and ends at
      its deadline if the peer never opens the window;
    - packets per jumbogram: ignored `[OWN]` (5.5, point 6).
-8. **Receiving DATA** for a live call in either role. Once a call has
-   ended (including by local refusal or cancellation under point 15), no
-   live call exists for its number and later DATA never reaches this
-   point or its duplicate and exceeds-window feedback; 5.4, point 15
-   drops it as `stale_call` (incoming) or `unmatched` (outgoing). The
-   captured DATA starts at sequence 1 and marks final DATA
+8. **Receiving DATA** for a live call in either role. The captured DATA
+   starts at sequence 1 and marks final DATA
    `[X1 "Rx Connections", "Call Layer": OBSERVED (12.1 SA6, SA11)]`. Use
    the receive cursor `E` from section 6 and the accepted final sequence
    `L`, if one has been recorded. A proposed incoming call starts with
@@ -1172,11 +1154,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    and other ACK request cases stay `[X1 "Call Layer": UNVERIFIED]`.
    IronAFS sends reason delay after `rx.ack_delay` while received
    DATA is unacknowledged. It sends at once when the last reply packet
-   completes a successful outgoing call, with reason requested if asked
-   and delay otherwise `[OWN]`: this one final ACK is built as the call
-   completes (point 5 and 5.12, point 4), is distinct from point 15's
-   termination ABORT, and is never repeated if later packets arrive for
-   that completed call number. The assignment of code 8 to reason delay stays
+   completes an outgoing call, with reason requested if asked and delay
+   otherwise `[OWN]`. The assignment of code 8 to reason delay stays
    `[X1 "Packet Formats and Protocol Constants": UNVERIFIED]`. IronAFS
    omits reasons idle and no space `[OWN]`. It holds
    only what its window allows. The captures show codes 8 and 9 during
@@ -1273,23 +1252,19 @@ wire fact, since it governs only what IronAFS sends.
     request packets into the assembled request, charged under 5.10,
     point 2. It gives the request to the service once, whole, when
     complete. The window bounds the DATA held beyond the contiguous
-    prefix. While the call is live and the service has not finished the
-    reply or refused the call (point 15),
-    a higher start on the same channel that passes 5.4, point 15 draws
+    prefix. While a call is live and the service has not finished its
+    reply, a higher start on the same channel that passes 5.4, point 15 draws
     one BUSY for that call number, sent within the unverified budget
     (5.10, point 7), and is dropped `[X1 "Packet Types": UNVERIFIED]`.
-    The BUSY path opens no call. Once a local refusal ends the call
-    (point 15), the channel has no live call, so a subsequent valid
-    higher start is admitted normally under 5.10, point 3 rather than
-    drawing BUSY or replacing a live call. The service submits the reply
+    The BUSY path opens no call. The service submits the reply
     whole; Rx takes it only if it is at most the service's reply cap and
     its bytes can be charged (5.10, point 2), and otherwise refuses the
     submission, counts it (`reply_refused`), sends no reply DATA, and
-    leaves the call to end as below `[OWN]`. A reply or refusal
-    submitted after the call ended (by the deadline below, by an
-    incoming ABORT under 5.9, point 6, or by a local refusal under
-    point 15) is refused the same way (`reply_refused`), sends nothing,
-    and tells the service the call had ended.
+    leaves the call to end as below `[OWN]`. Rx takes one answer per
+    call, a reply or a refusal (point 15). An answer submitted after Rx
+    took one, or after the call ended (by the deadline below or by an
+    ABORT, 5.9, point 6), is refused the same way, and the service is
+    told which `[OWN]`.
     The reply is sent as DATA with the last-packet flag on its final
     packet. The observed replies include a header-only final DATA
     `[X1 "Call Layer": OBSERVED (12.1 SA11)]`. The call completes
@@ -1308,77 +1283,40 @@ wire fact, since it governs only what IronAFS sends.
 
 **Aborts IronAFS sends.**
 
-15. IronAFS sends an ABORT only on a connection it holds, for a live
-    call on that connection, and only with a code its user supplies:
-    when the user cancels a live outgoing call, or a service refuses a
-    live incoming call. Rx itself sends no ABORT for its own failures
-    (timeout, deadline, protocol violation, caps, `request_expired`,
-    `reply_expired`, `KeyExhausted`, `ReplyTooLarge`) in this version
-    `[OWN]`, because the codes for them are MISSING (section 13, Q5):
-    the peer then ends the call at its own timeout.
+15. IronAFS sends an ABORT only on a connection it holds, to end a live
+    call of it, and only with a code its user supplies: when the
+    user cancels an outgoing call, or a service refuses an incoming call.
+    Rx itself sends no ABORT for its own failures (timeout, protocol
+    violation, caps) in this version `[OWN]`, because the codes for them
+    are MISSING (section 13, Q5): the peer then ends the call at its own
+    timeout.
 
-    **At most one ABORT at termination, never repeated** `[ADR 0006
-    D1.4: Firm]` `[OWN]`. A locally terminated call builds at most one
-    32-byte ABORT, once in the teardown transition as that live call
-    ends, within the applicable budgets and send gates:
-    - **incoming service refusal:** on a verified incoming connection,
-      or on an unverified incoming connection with at least 32 bytes
-      remaining in its per-connection send budget (5.10, point 7), Rx
-      builds one 32-byte ABORT and charges those 32 bytes once against
-      the unverified budget; if fewer than 32 bytes remain, Rx skips the
-      ABORT without queueing it and without triggering a reachability
-      PING, and still completes teardown. Any service-level refusal rate
-      limit belongs solely to the service's specification (C4, point 4).
-    - **outgoing user cancellation:** when the user cancels a live
-      outgoing call and supplies an abort code on a permitted
-      connection, Rx builds at most one 32-byte ABORT tagged with the
-      connection's current permit generation (5.12, point 4) and subject
-      to 5.5, point 9; if no code is supplied, or if the permit
-      generation changes before the send, no ABORT leaves.
+    An ABORT is sent at most once per call, as the call ends, and never
+    repeated. The ended call is not live, so a later packet of it is
+    dropped without a reply (5.4, point 15; 5.9, points 4 and 5)
+    `[ADR 0006 D1.4: Firm]`, and Rx keeps no record of the ABORT to
+    answer it from. If the ABORT is lost or skipped, the peer ends the
+    call at its own timeout `[OWN]`.
 
-    In both roles, teardown removes every queued DATA packet and PING of
-    that call before returning (5.12, point 4), releases the call's
-    charges (incoming `rx.in.call_charge` and request bytes; outgoing
-    call buffers), and keeps the old call number remembered on its
-    channel (5.6, point 3). Rx keeps no retained response cache for
-    ended calls and sends no repeated ABORT for later packets of that
-    call number. Later packets hit the ordinary post-teardown receive
-    rules (5.4, point 15; 5.9, points 4 and 5). The distinct final ACK
-    built once as a successful outgoing call completes (points 5 and 9;
-    5.12, point 4) is unchanged.
+    Ending a call this way is one transition `[OWN]`: Rx removes the
+    call's queued packets (5.12, point 4), releases its charges (5.10,
+    point 2), builds the ABORT if the table says so, and ends the call.
+    The channel keeps the call's number (5.6, point 3). A packet removed
+    before it was sent spends none of the budget of 5.10, point 7.
 
-    **Incoming call refusal, exhausted budget and channel reuse**
-    (incoming connection `C` open, holding `rx.in.conn_charge`, channel
-    `c`, remembered number `k` set at admission under 5.10, point 3):
+    | Event | ABORT | Result |
+    |---|---|---|
+    | A service refuses live incoming call `k`; the peer is verified, or the budget holds the ABORT's 32 bytes | one, for `k` | `k` ended |
+    | The same, with less than 32 bytes of budget left | none: skipped, never queued | `k` ended |
+    | The user cancels outgoing call `k` with a code, and request DATA of `k` was sent (`sent_any`) | one, for `k` | `Cancelled`, `sent_any` set |
+    | The user cancels outgoing call `k` without a code, or before any request DATA of it was sent | none | `Cancelled`; a start still waiting for a channel had no number and changes no channel |
+    | DATA arrives on the incoming channel for `k` or a lower number | none | `stale_call`; nothing reaches the service |
+    | Any other packet arrives for ended incoming call `k`, or any packet for ended outgoing call `k`, with the channel idle or carrying a later call | none | `unmatched`, or `over_rate` past the rate (5.9, point 4); a later call is unchanged |
+    | A valid start of `k' > k` arrives on the incoming channel | none | admitted under 5.10, point 3, with no BUSY; the channel then remembers `k'` |
+    | The user starts the next call on the outgoing channel | none | it takes `k + 1`, also if nothing of `k` was sent |
 
-    | Pre-state | Event | Queued DATA and PINGs | Packet sent and budget | Charges | Channel state and remembered number | Counter or outcome |
-    |---|---|---|---|---|---|---|
-    | Live incoming call `k` (request complete) | Service refuses `k` with code `e`; `C` verified or remaining unverified budget ≥ 32 bytes | Every queued DATA and PING of `k` removed in this transition (5.12, point 4) | One 32-byte ABORT (code `e`) built once; 32 bytes charged once to `C`'s unverified budget if unverified (5.10, point 7) | `rx.in.call_charge` and `k`'s request bytes released; `rx.in.conn_charge` kept until `C` retires | `k` ends; `c` idle; remembered number stays `k` | Normal termination (no drop counter) |
-    | Live incoming call `k` (request complete) | Service refuses `k` with code `e`; `C` unverified and remaining budget < 32 bytes | Every queued DATA and PING of `k` removed in this transition (5.12, point 4) | None; ABORT skipped, never queued, no reachability PING (5.10, point 7); remaining budget unchanged | `rx.in.call_charge` and `k`'s request bytes released; `rx.in.conn_charge` kept until `C` retires | `k` ends; `c` idle; remembered number stays `k` | Normal termination (no drop counter) |
-    | `c` idle or carrying `k' > k`, remembered `k` (or `k'`) | Service submits a reply or refusal for ended call `k` | None built; any live `k'` untouched | None | Unchanged | Unchanged | `reply_refused`; service told `k` had ended (point 14) |
-    | `c` idle or carrying `k' > k`, `C` open, remembered `k` (or `k'`) | Client-initiated DATA arrives for call number `≤ k` (any sequence, after sent or skipped refusal) | None built; any live `k'` untouched | None (no repeated ABORT, ACK or BUSY); no receive credit, no class `open`, no peer-heard update | Unchanged (no allocation; ADR 0006 D1.4) | Unchanged | `stale_call` (5.4, point 15) |
-    | `c` idle or carrying `k' > k`, `C` open, remembered `k` (or `k'`) | ACK, ABORT, BUSY or ACKALL arrives for ended call `k` | None built; any live `k'` untouched | None (no repeated ABORT or PING-RESPONSE) | Unchanged (no allocation; ADR 0006 D1.4) | Unchanged | `unmatched` within `rx.unmatched_rate`, else `over_rate` (5.9, points 4 and 5) |
-    | `c` idle, `C` open, remembered `k` | Valid sequence-1 client-initiated DATA arrives for `k'` (`k < k' ≤ 2³¹ − 1`) within caps | Normal sends for `k'` subject to `C`'s budget | `k'`'s DATA credited once (5.10, point 7); no BUSY (no live call) | `rx.in.call_charge` and `k'`'s request bytes charged before state creation (5.10, points 2 and 3) | `k'` admitted on `c`; remembered number advances to `k'` | Normal admission (no drop counter) |
-    | `c` idle, `C` open, remembered `k` | Valid sequence-1 client-initiated DATA for `k'` refused solely at a cap | None built | None; no receive credit | Datagram held under `rx.in.held_bytes` or socket paused (5.10, points 4 to 6) | `c` stays idle; remembered number stays `k` | `Overload` (and `overload_dropped` on confirmation) |
-
-    For a received matching ABORT on live incoming call `k` (5.9,
-    point 6; ADR 0006 D1.8), an incomplete request stays live until
-    `rx.in.request_deadline`; a complete request's effects stand, call
-    `k` ends with its queued DATA and PINGs removed and its call charge
-    released, no ABORT is sent, remembered number stays `k`, and later
-    packets and successor starts follow the post-teardown rows above.
-
-    **Outgoing call cancellation, post-cancellation packets and channel
-    reuse** (outgoing connection `C`, channel `c`, remembered number `k`
-    set when call `k` started under 5.6, point 3):
-
-    | Pre-state | Event | Queued DATA and PINGs | Packet sent and permit gate | Call state and remembered number | Counter or outcome |
-    |---|---|---|---|---|---|
-    | Live outgoing call `k` | User cancels `k` with code `e`; `C` permitted | Every queued DATA (first send and retransmission) and PING of `k` removed before return (5.12, point 4); purged first DATA does not set `sent_any` or advance `S` | At most one 32-byte ABORT (code `e`) built once with `C`'s permit generation; discarded by driver if permit generation changes before send (5.12, point 4) | `k` ends; `c` idle; remembered number stays `k`; `k`'s buffers released; `C` stays open | Outcome `Cancelled` with `sent_any` (section 7, point 2) |
-    | Live outgoing call `k` | User cancels `k` without code, or `C` already fenced or closed | Every queued DATA and PING of `k` removed before return (5.12, point 4) | None | `k` ends; `c` idle; remembered number stays `k`; `k`'s buffers released | Outcome `Cancelled` (or `Fenced`) with `sent_any` |
-    | `c` idle, `C` open, remembered `k < 2³¹ − 1` | User starts a new ordinary outgoing call on `c` | Normal sends for `k + 1` | Normal sends under `C`'s permit generation | New call starts with number `k + 1`; remembered number advances to `k + 1` (if `k = 2³¹ − 1`, `C` takes no new call and retires; 5.6, point 3) | Normal call start |
-    | `c` idle or carrying `k + 1`, `C` open, remembered `k` (or `k + 1`) | Reply DATA, ACK, ABORT, BUSY or ACKALL arrives for cancelled call `k` | None built; any live `k + 1` untouched | None (no repeated ABORT or ACK); no class `open` | Unchanged (no allocation; ADR 0006 D1.4); any live `k + 1` unaffected | `unmatched` within `rx.unmatched_rate`, else `over_rate` (5.4, point 15; 5.9, points 4 and 5); never `stale_call` |
-    | Live outgoing call `k` | Final reply DATA completes `k` (preserved distinct final ACK rule) | Any remaining queued DATA and PING of `k` removed before return (5.12, point 4) | One final ACK built once as `k` completes (points 5 and 9; 5.12, point 4), subject to `C`'s permit generation; later packets for `k` take `unmatched` | `k` ends; `c` idle; remembered number stays `k`; `k`'s buffers released | Outcome `Completed` (section 7, point 2) |
+    The final ACK of a completed outgoing call (point 9) is not an ABORT
+    and keeps its own rule.
 
 ### 5.8 The security-class interface and the null class
 
@@ -1552,27 +1490,18 @@ remain UNVERIFIED. Q1 and Q22 name the remaining observations.
    RESPONSE received by IronAFS as initiator, CHALLENGE received as
    acceptor, and RESPONSE received as acceptor with no CHALLENGE pending
    (always in this version) are dropped here
-   `[X1 "Packet Types": UNVERIFIED]`. Packets for a locally refused or
-   cancelled call that fail the live-call lookup after teardown
-   (non-DATA packets on an incoming connection, and all packets
-   including reply DATA on an outgoing connection) are dropped here
-   without sending a repeated ABORT or consulting any retained response
-   cache (5.7, point 15) `[OWN]`.
+   `[X1 "Packet Types": UNVERIFIED]`.
 5. **ABORT or BUSY on a connection whose call does not match** (a stale
-   or future call number, a locally refused or cancelled call after
-   teardown, or a channel with no live call) is point 4's.
+   or future call number, or a channel with no live call) is point 4's.
 6. **ABORT with a call number on an incoming connection** (D1.8; D2.3).
    The lookup is the call lookup, exact. A matching one is counted and
    stops only IronAFS's reply to that call and its retransmissions:
    - if the request was complete, it was already given to the service,
      whose effects stand; the ABORT never suppresses, delays or undoes
      them. The call then ends: its reply, whether queued, in flight or
-     not yet submitted, is never sent or sent again, its queued DATA and
-     PINGs are removed (5.12, point 4), its call charge is released, its
-     call number stays remembered on the channel (5.6, point 3), and no
-     ABORT is sent `[OWN]`, so the call holds no state without a timer;
-     later DATA for that number counts `stale_call` (5.4, point 15) and
-     later non-DATA counts `unmatched` or `over_rate` (point 4);
+     not yet submitted, is never sent or sent again, its queued sends are
+     dropped (5.12, point 4), and its charge is released `[OWN]`, so the
+     call holds no state without a timer;
    - if the request was incomplete, the call is kept until
      `rx.in.request_deadline` and given to the service if it completes;
    - the event `AbortReceived` is handed with `eligible = false`; it
@@ -1747,28 +1676,21 @@ callbacks (C4, point 4).
      no bytes in a connection's budget. Only `unused_type` is counted
      in the bounded drop counts (5.11) `[OWN]`.
    - To the peer of an incoming connection that is not yet verified: in
-     total across the whole connection, at most `rx.unverified_factor`
-     times the bytes received from it on that connection, counting each
-     credited datagram's full wire length including the header. Credit
-     DATA only when it enters receive state or is classified as valid
-     BUSY, duplicate or exceeds-window feedback. Apply the credit before
-     checking the reply budget for that feedback. A skipped response
-     retains its classification and credit. Every other DATA outcome
-     earns no credit, including payload and class refusals, rekey,
-     `stale_call`, `bad_sequence`, `early_reply`, `after_last` and
-     cap-only overload. A held datagram earns no credit on confirmation.
-     Because the budget is shared across every ACK, PING, BUSY, reply
-     DATA and refusal ABORT sent on that unverified connection, even a
-     32-byte termination ABORT (5.7, point 15) fits only when at least
-     32 bytes remain in that connection's budget; when it fits, those
-     32 bytes are charged once against the budget. Reply DATA and PINGs
-     that do not fit wait, at most until the call's
+     total, at most `rx.unverified_factor` times the bytes received from
+     it on that connection, counting each credited datagram's full
+     wire length including the header. Credit DATA only when it enters
+     receive state or is classified as valid BUSY, duplicate or
+     exceeds-window feedback. Apply the credit before checking the
+     reply budget for that feedback. A skipped response retains its
+     classification and credit. Every other DATA outcome earns no
+     credit, including payload and class refusals, rekey,
+     `bad_sequence`, `early_reply`, `after_last` and cap-only overload.
+     A held datagram earns no credit on confirmation. Reply DATA and
+     PINGs that do not fit wait, at most until the call's
      `rx.in.reply_deadline` (5.7, point 14), and are dropped with the
      call (5.12, point 4); ACK, BUSY and ABORT packets that do not fit
-     are skipped, never queued and never trigger a reachability PING
-     `[OWN]`, so nothing outlives the call or connection it answers and
-     a refusal whose ABORT does not fit still completes call teardown
-     (5.7, point 15).
+     are skipped, never queued `[OWN]`, so nothing outlives the call or
+     connection it answers.
    - **The reachability test** `[X1 "Introduction": UNVERIFIED]`: X1
      recommends a PING and PING-RESPONSE exchange before any response
      larger than the request. When a reply waits on the budget, Rx sends
@@ -2006,19 +1928,14 @@ call, so an event the queue does not hold never loses an outcome.
    wait in its queue until the driver performs them at the end of a loop
    (point 3), so a send built earlier in a batch could otherwise leave
    after a later datagram of the same batch ended its call. When a call
-   ends, by any outcome, by local refusal or cancellation (5.7,
-   point 15), or by an incoming ABORT (5.9, point 6), the machine
-   removes every queued DATA packet and PING of that call, first sends
-   and retransmissions alike, before it returns; and it never builds one
-   for a call that has ended. Only the one final ACK of 5.7, point 9 (as
-   a successful outgoing call completes) or at most one user-supplied
-   ABORT of 5.7, point 15 (as a live call ends by local refusal or
-   cancellation, within the applicable budgets and permit gate) is built
-   for a call as it ends; no packet is built for a call after it has
-   ended. So no request DATA of a call leaves after the call ended with
-   `Aborted`, `Cancelled` or `Timeout` (ADR 0006 D1.5: Firm), and no
-   reply DATA after a matching incoming ABORT or local refusal (ADR 0006
-   D1.8: Firm).
+   ends, by any outcome or by an incoming ABORT (5.9, point 6), the
+   machine removes every queued packet of that call, DATA, PING and ACK,
+   first sends and retransmissions alike, before it returns; and it never
+   builds one for a call that has ended. Only the final ACK of 5.7,
+   point 9, and the ABORT of 5.7, point 15, are built for a call, once,
+   as it ends, after that removal. So no request DATA of a call leaves after the call
+   ended with `Aborted` or `Timeout` (ADR 0006 D1.5: Firm), and no reply
+   DATA after a matching incoming ABORT (ADR 0006 D1.8: Firm).
 5. **The pause generation** of each socket is a 64-bit counter in the
    driver, readable by any thread with no lock, written only by the `rx`
    thread. A raise is a sequentially consistent store, made before the
@@ -2168,7 +2085,7 @@ anyone who can forge a source address (off the path) or see the traffic
 | Killing a connection with a call-0 ABORT | a hint only (5.9, point 2) |
 | Stalling a call with BUSY | only before acceptance, capped deferral inside the deadline (5.9, point 7) |
 | Drawing RESPONSEs to a victim, or a RESPONSE after a fence | only to the connection's own peer, after an identity match, rate limited, and checked against the permit generation at send time (5.9, point 3; 5.12, point 4) |
-| Using the client as a reflector or amplifier | no reply to unmatched packets that open nothing (5.4, point 7; 5.9, point 4); at most twice the bytes received to an unverified peer (5.10, point 7); at most one user-supplied ABORT at call termination within applicable budgets, never repeated after teardown (5.7, point 15); early silent drop for types 8 to 13 (5.4, point 4) |
+| Using the client as a reflector or amplifier | no reply to unmatched packets that open nothing (5.4, point 7; 5.9, point 4); at most twice the bytes received to an unverified peer (5.10, point 7); early silent drop for types 8 to 13 (5.4, point 4) |
 | Exhausting memory with new connections or calls | per-peer and total byte caps, a per-peer connection limit, all checked before state is made (5.10, points 2 and 3); the identity bound (5.6, point 1) |
 | Exhausting memory with large requests or replies | the per-call request and reply caps and the receive window (5.2; 5.7, points 5 and 8); on incoming calls, the service's caps under `rx.in.request_ceiling` and `rx.in.reply_ceiling`, every request and reply byte charged to the peer and the total (5.10, points 1 and 2), and a refused reply when its charge does not fit (5.7, point 14) |
 | Holding reply state by withholding ACKs | `rx.in.reply_deadline` ends the call, drops its queued sends and releases its charge (5.7, point 14; 5.12, point 4) |
@@ -2208,10 +2125,10 @@ anyone who can forge a source address (off the path) or see the traffic
 | ADR 0006 D1.1 and D1.5: call-level ABORT matches fully, ends one call, no transport resend | 5.9, point 1; 5.12, point 4 (a call's queued sends end with it) | A1, A2, A3, A4 |
 | ADR 0006 D1.2: call-0 ABORT is a hint | 5.9, point 2 | A6 |
 | ADR 0006 D1.3: CHALLENGE rules | 5.9, point 3 | A8 |
-| ADR 0006 D1.4: unmatched dropped, bounded, counted | 5.4; 5.7, point 15; 5.9, points 4 and 5 | A1, A10, A15, A28; fuzz target `ironafs-rx_machine` |
+| ADR 0006 D1.4: unmatched dropped, bounded, counted | 5.4; 5.7, point 15 (no ABORT for an ended call); 5.9, point 4 | A1, A10, A15; fuzz target `ironafs-rx_machine` |
 | ADR 0006 D1.6 and D1.9: trust lowered only on eligible connections | 5.9, points 1 and 2 (`eligible` flag); 5.11, "The event queue", point 1 (outgoing ABORT events in reserved slots, never lost) | A3; A26 |
 | ADR 0006 D1.7: BUSY | 5.9, point 7 | A7 |
-| ADR 0006 D1.8, D2.3: incoming ABORT and BUSY | 5.7, point 15; 5.9, points 6 and 8; 5.12, point 4 | A15 |
+| ADR 0006 D1.8, D2.3: incoming ABORT and BUSY | 5.9, points 6 and 8; 5.12, point 4 | A15 |
 | ADR 0006 D2.1: identity, reservation, bound, redraws | 5.6, points 1 and 2 | A9 |
 | ADR 0006 D2.2: ICMP and socket errors are hints | 5.9, point 9 | A16 |
 | ADR 0006 D2.4: keepalive identity | 5.6, point 3 | A18 |
@@ -2325,10 +2242,9 @@ In `fuzz/fuzz_targets/`, named under coding standards rule 20; where
    on an eligible connection; a mutated copy whose identity field matches
    no live call or connection leaves every outcome equal to the run
    without it, except counters; nothing is sent in reply to a packet that
-   matches no connection and opens none (5.10, point 3); no DATA or PING
-   of a call leaves after the call ended, at most one user-supplied
-   ABORT leaves for a locally terminated call, and no packet leaves in
-   reply to a packet for an ended call (5.7, point 15; 5.12, point 4).
+   matches no connection and opens none (5.10, point 3); no packet of a
+   call leaves after the call ended, except its one final ACK or its one
+   ABORT (5.12, point 4; 5.7, point 15).
 
 ### 10.5 Acceptance cases
 
@@ -2466,73 +2382,41 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   service's tests). An entry validated before a pause is suspect when
   served after the pause generation was raised, with no event handled
   in between; the same after the resume raise.
-- **A15 Incoming ABORT, BUSY and local call termination** (test 10;
-  5.7, point 15).
-  - **Received ABORT and BUSY on an incoming call:** a complete incoming
-    request then a matching ABORT, in both orders against the reply:
-    before the reply is submitted no reply is sent; after, no further
-    retransmission, including a reply DATA or PING already queued
-    earlier in the same read batch as the ABORT (5.12, point 4). The
-    request was given to the service in both and its effects stand; the
-    call then ends, its call charge is released, its call number stays
-    remembered on the channel, and no ABORT is sent. Subsequent repeated
-    client-initiated DATA for that call number increments `stale_call`
-    by one per packet (`unmatched` unchanged) with no response;
-    subsequent non-DATA packets (ACK, ABORT, BUSY, ACKALL) within
-    `rx.unmatched_rate` increment `unmatched` by one per packet
-    (`stale_call` unchanged) with no response; and a valid higher call
-    number on the same channel is admitted normally. An ABORT between
-    packets of a multi-packet request: the request still completes
-    within `rx.in.request_deadline` and is given to the service. A BUSY
-    on an incoming call: a counter only.
-  - **Local incoming refusal, exhausted budget and successor call:**
-    (a) on a verified incoming connection, and separately on an
-    unverified incoming connection with at least 32 bytes remaining in
-    its per-connection send budget, the service refuses live call `k`
-    with a user-supplied code: queued DATA and PINGs of `k` are removed
-    before return, `k`'s call charge is released (`rx.in.conn_charge`
-    remains), `k` stays remembered on its channel, and exactly one
-    32-byte ABORT is sent (charged once against the unverified
-    connection budget); a late reply or second refusal for `k` counts
-    `reply_refused` and sends nothing; (b) on an unverified incoming
-    connection whose remaining budget is below 32 bytes (for example
-    after an earlier ACK or reply on the same connection spent the
-    budget), refusing `k` skips the 32-byte ABORT without queueing it or
-    sending a reachability PING, still removes queued DATA and PINGs of
-    `k`, releases `k`'s call charge, and keeps `k` remembered; (c) after
-    either refusal (sent or budget-skipped), N repeated client-initiated
-    DATA packets for call `k` (sequence 1 and continuation sequences)
-    yield exact `stale_call = N` and `unmatched = 0` with no response,
-    no credit and no state change, and M non-DATA packets (ACK, PING,
-    ABORT, BUSY, ACKALL) for call `k` within `rx.unmatched_rate` yield
-    exact `unmatched = M` and `stale_call = 0` with no response; (d) a
-    valid successor `k' > k` (sequence-1 client-initiated DATA within
-    caps) on the same channel is admitted normally on the idle channel
-    (no BUSY), earns receive credit once, charges `rx.in.call_charge`
-    and its request bytes, advances the remembered number to `k'`, and
-    delivers its request; while `k'` is live, another repeated DATA for
-    old `k` still counts exact `stale_call` with no response and leaves
-    `k'` untouched.
-  - **Local outgoing cancellation, channel reuse and distinct final
-    ACK:** cancel a live outgoing call `k` (with queued DATA and PINGs)
-    on a permitted connection with a user-supplied code: outcome is
-    `Cancelled` with exact `sent_any` (a purged first send neither
-    advances `S` nor sets `sent_any`), queued DATA and PINGs disappear
-    before return, exactly one 32-byte ABORT is sent once, and `k` stays
-    remembered on the channel. Separately, cancel without a code, and
-    cancel with the connection's permit generation raised before send:
-    no ABORT leaves. After cancellation, while the channel is idle, N
-    old reply DATA and M control packets (ACK, ABORT, BUSY, ACKALL) for
-    `k` within `rx.unmatched_rate` yield exact `unmatched = N + M` and
-    `stale_call = 0`, with no repeated ABORT or other response. Starting
-    a new ordinary call on the same channel assigns call number `k + 1`
-    and runs normally; further old reply DATA and control packets for
-    `k` arriving while `k + 1` is live still yield exact `unmatched`
-    (`stale_call = 0`), draw no response, and leave `k + 1` untouched.
-    Positive control: a successful outgoing call completing on its final
-    reply DATA still builds and sends its one final ACK immediately at
-    completion (5.7, points 5 and 9), and drops any later retransmitted
-    packet for that call number as `unmatched` with no reply.
+- **A15 Incoming ABORT and BUSY** (test 10). A complete incoming request
+  then a matching ABORT, in both orders against the reply: before the
+  reply is submitted no reply is sent; after, no further retransmission,
+  including a reply DATA already queued earlier in the same read batch
+  as the ABORT (5.12, point 4). The request was given to the service in
+  both; the call then ends and its charge is released. An ABORT between
+  packets of a multi-packet request: the request still completes within
+  `rx.in.request_deadline` and is given to the service. A BUSY on an
+  incoming call: a counter only.
+  **Local termination** (5.7, point 15). Each case ends call `k` and
+  then delivers, below `rx.unmatched_rate`, 3 repeats of DATA of `k` and
+  one each of ACK, ACKALL, BUSY and ABORT for `k`. After the end,
+  nothing for `k` is sent but the ABORT named.
+  (a) An unverified peer's 36-byte request that asks for an ACK is
+  complete, and the service refuses it before the queued 65-byte ACK is
+  sent: the ACK is removed, one 32-byte ABORT is sent, the call charge
+  and the request's bytes are released, and the later packets count
+  `stale_call=3` and `unmatched=4`.
+  (b) The same after the ACK was sent, which leaves 7 of the 72 bytes
+  credited: no ABORT is sent or queued, and the rest is as in (a).
+  (c) After (a) and after (b), a valid start of `k + 1` on the channel
+  is admitted with no BUSY and gets its reply. A repeat of DATA of `k`
+  still counts `stale_call` and changes nothing of `k + 1`.
+  (d) A refusal after a reply was taken, and a second refusal, are each
+  refused (`reply_refused`), and the first answer stands.
+  (e) An outgoing call is cancelled with a code after its request was
+  sent, with a retransmission and an ACK queued: both are removed and
+  one ABORT is sent. The later packets, reply DATA here, count
+  `unmatched=7` and `stale_call=0`, with the channel idle and again with
+  `k + 1` live on it, which completes.
+  (f) An outgoing call cancelled with a code while its first DATA is
+  still queued, and one that waits for a free channel: no packet of
+  either is sent, and `sent_any` is clear.
+  Mutations: an ABORT for a later packet; a skipped ABORT queued; a
+  charge kept; the channel's number forgotten; a queued ACK left.
 - **A16 ICMP and socket errors** (test 13). Attributed and unattributed
   errors on both families alongside traffic: a call whose reply arrives
   completes; a new call is served; a call with no reply ends at its
@@ -2660,8 +2544,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Higher start before or after the previous service reply is finished | An invalid start draws no BUSY or implicit ACK. A valid BUSY candidate follows 5.7, point 14. A valid replacement refused solely at a cap holds or enters pause while the old reply and charges stand. Successful replacement completes the old call once. |
   | R11 on a fixture class | Only `bad_sequence` is counted. The class does not run, and there is no new diagnostic or receive credit. |
   | Valid duplicate, exceeds-window or higher-call BUSY feedback on an incoming connection, with and without a reply fitting the send budget | Credit the datagram once even when the response is skipped. Only duplicate and exceeds-window feedback refresh the matched call. No class-state update or new receive charge. |
-  | Ended incoming call number repeated (after completion, local refusal with sent or budget-skipped ABORT, received ABORT or expiry), or new start on a connection retiring from key exhaustion | Exact `stale_call` count (one per repeated DATA packet, `unmatched` unchanged) for the repeat, and `unmatched` for the retiring connection's new start. Neither invokes open, earns receive credit, emits a repeated ABORT or other response, or alters the connection. A subsequent valid higher start `k' > k` on the idle channel after refusal or received ABORT is admitted normally (no BUSY), earns credit once, charges its call state, and advances the remembered number to `k'`. |
-  | Old reply DATA for a locally cancelled outgoing call (while the channel is idle or reused by `k + 1`), or non-DATA control packet (ACK, ABORT, BUSY, ACKALL) for a locally refused incoming call after teardown, within `rx.unmatched_rate` | Exact `unmatched` count (one per packet, `stale_call` unchanged). No class `open`, no receive credit, no repeated ABORT or other response, and no effect on any live successor call. |
+  | Ended incoming call number repeated, whether the call completed, expired, was refused or got an ABORT, or new start on a connection retiring from key exhaustion | `stale_call` for the repeat and `unmatched` for the retiring connection's new start. Neither invokes open or alters the connection. |
   | Header-only null DATA with the last-packet flag and all other checks satisfied | The transport accepts it. The service applies its own request contract. |
   | Fixture non-null open rejection, oversized plaintext, empty non-final plaintext, or rekey | Count `class_reject`, `data_too_long` or `empty_data` on the respective refusals. No new publication, credit or partial class-state update. Rekey on an existing connection emits only its class event; on an unpublished connection it counts as `class_reject`. |
   | Unmatched nonstarter, stale incoming call number, or matched control packet with a mismatching service or index | Unmatched traffic does not invoke open. Preserve the relevant match refusal and the control diagnostic under ADR 0006 D1.1. |

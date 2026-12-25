@@ -691,7 +691,7 @@ Other limits `[OWN]`:
 | `cb.unmatched.table_entries` | 256 sources | the per-source table for sources that match no known server | a fixed table, as Rx's drop table ([rx.md](rx.md), 5.9, point 4); one aggregate entry beyond it |
 | `cb.unmatched.units` | 1 024 work units per second per source, burst 4 096; 4 096 per second in total, burst 8 192 | break-class calls from sources that match no known server | such a break only suspends the files it names (5.6, point 9, row B2), so a low rate costs little; beyond it, the call is discarded (row B4) |
 | `cb.refuse.table_entries` | 256 sources | the per-source table for refusals | a fixed table; one aggregate entry beyond it |
-| `cb.refuse.rate` | 10 aborts per second per source, burst 20; 100 per second in total, burst 200 | the unsupported-operation aborts the service sends (5.7, point 1); charged once per refused call and kept solely in this specification (ADR 0004, C4, point 4) | a refusal is 32 bytes, no larger than the smallest request that can carry a procedure number, so it is no amplifier; the rate makes the client a negligible reflector even then, while Rx's remaining per-connection unverified budget still controls whether the 32-byte abort leaves (5.7, point 1) |
+| `cb.refuse.rate` | 10 aborts per second per source, burst 20; 100 per second in total, burst 200 | the unsupported-operation aborts the service sends (5.7, point 1) | a refusal is 32 bytes, no larger than the smallest request that can carry a procedure number, so it is no amplifier; the rate makes the client a negligible reflector even then |
 | `cb.fair_batch` | 16 calls | break-class calls the callback thread takes before it takes one waiting identity-class call (5.6, point 14) | a break flood cannot starve identity replies, while breaks keep almost all of the thread |
 | `cb.advance_interval` | 1 s | the least time between two advance ticks (5.6, point 7) | bounds how often a sustained flood can move any one suspect epoch, and so how often it can fence a validation in flight (5.6, point 7); a genuine reset or over-limit call waits at most this long for its reply |
 | `cb.promise.lifetime_max` | 7 200 s | the longest promise lifetime the client relies on | a hostile server's expiry can be any value; cutting a promise only lowers trust (C24); a genuine promise longer than two hours costs one revalidation |
@@ -1089,7 +1089,7 @@ point 7). The service never sends a datagram itself.
    | I1 | an identity-class call from a known server, within its message cap | none: counted; never raises trust, and is never authority over any data `[ADR 0004 C24.7: Firm; C31, row 5: Working]` | 5.5, points 2 to 5 |
    | I4 | an identity-class call from a known server longer than `cb.identity.request` | none: counted; no advance (5.4, point 4) | none: discarded (5.7, point 3) |
    | I2 | an identity-class call from a source that matches no known server | none: counted. The client answers identity calls only from servers it has called `[OWN]`: a server that calls them first has already been called by the client (a record exists from the first call sent, point 1), and anyone else learns nothing (O15, "Why") | none: discarded (5.7, point 3) |
-   | U1 | a call to a procedure not in the allowlist | none (N21, point 2): counted by number class (5.9) | at most one unsupported-operation abort at termination, charged once to `cb.refuse.rate` and subject to Rx's remaining unverified-source connection budget (5.7, point 1) |
+   | U1 | a call to a procedure not in the allowlist | none (N21, point 2): counted by number class (5.9) | the unsupported-operation abort, at most once, within `cb.refuse.rate` and Rx's budget (5.7, point 1) |
    | A1 | a matching ABORT on an incoming call ([rx.md](rx.md), 5.9, point 6) | none here: the effects the call's row applied stand, and an advance its row left pending still runs at the tick `[ADR 0006 D1.8: Firm; D2.3: Working]` | Rx stops the reply and its retransmissions |
    | A2 | a BUSY on an incoming call | none: Rx counts it ([rx.md](rx.md), 5.9, point 8) | none |
    | E1 | an incomplete incoming request that Rx drops at its receive deadline | none here: Rx counts it (`request_expired`); section 13, Q6 | none |
@@ -1228,29 +1228,19 @@ point 7). The service never sends a datagram itself.
    "rxgen error codes": UNVERIFIED]`, and the capabilities draft says a
    caller learns that a peer lacks a procedure from that error
    `[K2 §1.2: UNVERIFIED]`: two leads that agree, neither allowlisted
-   (Q3). Each refused call charges `cb.refuse.rate` once: one token from
-   the source's entry in the refusal table and one from the refusal
-   total. `cb.refuse.rate` belongs solely to this service (`ironafs-rx`
-   knows nothing of AFS; ADR 0004, C4, point 4). Without a token, the
-   call is discarded instead (point 3) and counted (`refuse_suppressed`).
-   With a token, the service submits one refusal with code −455 to Rx,
-   which terminates the call, removes its queued DATA and PINGs,
-   releases its call charge, keeps its call number remembered on the
-   channel, and sends at most one 32-byte ABORT at termination without
-   repeating it for later packets ([rx.md](rx.md), 5.7, point 15). Later
-   packets for that ended call number are dropped by Rx (`stale_call`
-   for DATA, `unmatched` or `over_rate` for non-DATA) and never reach
-   the service or spend another `cb.refuse.rate` token. On an unverified
-   incoming connection, Rx sends that 32-byte ABORT only if at least 32
-   bytes remain in the connection's unverified-source budget
-   ([rx.md](rx.md), 5.10, point 7): although a request carrying a
-   procedure number is at least 32 bytes (28 of header and 4 of number),
-   the budget is per connection and shared across all sends on that
-   connection (such as ACKs, PINGs, BUSYs, replies or earlier calls), so
-   the remaining connection budget controls even a 32-byte refusal; if
-   fewer than 32 bytes remain, Rx skips the ABORT without queueing it
-   and still completes call teardown. A refusal reads nothing past the
-   number and changes no state but counters (N21, point 2).
+   (Q3). Each refused call costs, once, one token from the source's entry
+   in the refusal table and from the refusal total (`cb.refuse.rate`,
+   which Rx does not know: C4, point 4). Without
+   a token, the call is discarded instead (point 3) and counted
+   (`refuse_suppressed`). Rx sends the ABORT at most once, as it
+   ends the call, and only if what is left of the connection's
+   unverified-source budget holds its 32 bytes ([rx.md](rx.md), 5.7,
+   point 15, and 5.10, point 7). The request alone earns enough for it,
+   but another send on the connection, such as an ACK, may have spent
+   that. The token is spent either way, and no later packet of the call
+   reaches the service or costs a token. A refusal reads
+   nothing past the number and changes no state but counters (N21,
+   point 2).
 2. **What Rx drops** before the service: 5.1.1, point 3. Those packets
    and calls get no reply at all (O15, point 3).
 3. **Discarded without a reply.** A call is discarded (it ends with
@@ -1324,9 +1314,9 @@ of a break, or the host UUID.
   extended callbacks (X1, X2); malformed calls (M1,
   M2); overloads taken and confirmed, by row (O1 to O3); advances made
   and advances skipped (5.6, point 6); ticks; identity calls answered
-  and discarded (I1, I2, I4); refusals sent and `refuse_suppressed`, by
-  number class (diagnostic, extension, reserved, unassigned); trust
-  lowered, by cause, the lapse included (5.6, point 11); hold entered
+  and discarded (I1, I2, I4); refusals given to Rx and
+  `refuse_suppressed`, by number class (diagnostic, extension, reserved,
+  unassigned); trust lowered, by cause, the lapse included (5.6, point 11); hold entered
   and ended.
 - **Events:** one `CallbackSummary` per `cb.report_interval` with the
   counts since the last, if any is non-zero; one `CallbackHold` when a
@@ -1418,7 +1408,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id. A forged break can cost refetches, and here a failed read of that file; it never serves stale data and never destroys anything (section 13, Q10) |
 | The same, from the attacker's own address | no epoch moves: its address matches no known server (row O2); its breaks name only files (row B2) at its own rate |
 | Forcing global revalidation through Rx's unknown-source events and pauses | bounded: confirmations, and so resumes, happen only at ticks, so a family's pause generation rises at most twice per `cb.advance_interval` whatever the flood's bandwidth (5.6, point 7) |
-| Using the client as a reflector or amplifier | every reply goes through Rx's unverified-source budget (5.5); at most one 32-byte refusal ABORT is sent per refused call at termination, charged once to `cb.refuse.rate` per source and in total, gated by Rx's remaining per-connection unverified budget, and never repeated on later packets (5.7, point 1; [rx.md](rx.md), 5.7, point 15); identity calls from sources that match no known server get nothing (row I2) |
+| Using the client as a reflector or amplifier | every reply goes through Rx's unverified-source budget (5.5); a refusal is 32 bytes and rate-limited per source and in total (5.7, point 1); identity calls from sources that match no known server get nothing (row I2) |
 | Forcing revalidation with forged probes | the service moves no epoch for a probe (5.6, point 8). A probe flood that fills Rx's caps is an overload like any other, and moves the affected keys at most once per `cb.advance_interval`, only if a call recorded the current epoch (rows O1 to O3; 5.6, points 6 and 7): the same bound as section 8's other floods |
 | Spending the client's time and bandwidth on probes | not capped by the service: each answer is O(1), prebuilt and allocation-free, and the identity queue is served after breaks (5.6, point 14). To a peer Rx has not verified, replies are at most twice the bytes received ([rx.md](rx.md), 5.10, point 7); a peer that answers Rx's reachability test (a real host at that address, such as a hostile server) can draw replies at its own rate, bounded only by Rx's caps and the callback thread. Neither changes trust, epochs or data |
 | Serving data cached before a sleep or a clock jump | the serve path compares the C37 clocks first and raises the resume generation, which is in every fence tuple (5.6, points 2 and 4; C32, point 5) |
@@ -1632,41 +1622,21 @@ with a callback state record on the family named.
   Rx's per-peer cap: Rx hands `Overload` events naming that address, and
   the server's epoch advances at most once per `cb.advance_interval`
   (row O1), never more.
-- **C12 ABORT, BUSY and local refusal on an incoming call** (ADR 0006,
-  test 10, the service's part; 5.7, point 1).
-  - **Received ABORT and BUSY:** a complete CallBack, then a matching
-    ABORT, before and after the reply is submitted: the break's counters
-    stand in both and the affected entries remain suspect (a received
-    ABORT never undoes a completed callback's effects). An over-limit
-    break aborted while it waits: the key still advances at the tick.
-    After the received ABORT ends the completed call, N repeated DATA
-    packets for that call number raise Rx's `stale_call` by exactly N
-    (`unmatched` by 0) with no response, M non-DATA packets (ACK, ABORT,
-    BUSY, ACKALL) within `rx.unmatched_rate` raise `unmatched` by
-    exactly M (`stale_call` by 0) with no response, and a valid higher
-    call number on the same channel is admitted normally and applies its
-    effects. A BUSY on an incoming call: counters only.
-  - **Local service refusal, exhausted budget and subsequent packets:**
-    (a) on an unverified incoming connection with at least 32 bytes
-    remaining in its connection budget, a non-allowlisted call `k`
-    charges `cb.refuse.rate` once, ends at termination with its Rx call
-    charge released and queued DATA and PINGs removed, and sends exactly
-    one 32-byte ABORT (−455), charging 32 bytes once against the
-    connection budget; (b) on an unverified incoming connection whose
-    remaining budget is below 32 bytes (for example after an earlier ACK
-    or call on the same connection spent the budget), refusing call `k`
-    still charges `cb.refuse.rate` once, ends `k` and releases its Rx
-    call charge, skips the 32-byte ABORT without queueing it, and
-    changes no state beyond counters; (c) after either refusal (sent or
-    budget-skipped), N repeated DATA packets for call `k` raise
-    `stale_call` by exactly N (`unmatched` by 0) with no response, no
-    further `cb.refuse.rate` token spent, and no re-delivery to the
-    service; M non-DATA packets (ACK, ABORT, BUSY, ACKALL) for call `k`
-    within `rx.unmatched_rate` raise `unmatched` by exactly M
-    (`stale_call` by 0) with no response; (d) a subsequent valid higher
-    call `k' > k` (a CallBack break) on the same channel is admitted
-    normally on the idle channel (no BUSY), records its break effects in
-    the core before replying, and answers normally.
+- **C12 ABORT and BUSY on an incoming call** (ADR 0006, test 10, the
+  service's part). A complete CallBack, then a matching ABORT, before and
+  after the reply is submitted: the break's counters stand in both. An
+  over-limit break aborted while it waits: the key still advances at the
+  tick. A BUSY on an incoming call: counters only.
+  A refused call (row U1), with Rx's budget holding the ABORT and,
+  separately, spent by an ACK as in [rx.md](rx.md), A15(b): one ABORT of
+  −455 in the first run and none in the second; one token spent from the
+  source's entry and one from the total in both. The call's DATA is then
+  repeated 3 times: Rx counts `stale_call=3`, sends nothing, and the
+  service sees no call and spends no token. A CallBack with the next
+  call number on the same channel then applies and is answered. A
+  completed CallBack whose reply a matching ABORT stopped, and whose
+  DATA is then repeated: `stale_call`, and the break's effects stand,
+  applied once.
 - **C13 The hold and its exit** (ADR 0006, test 3, the hold and its
   exit; with Rx's A3 for Rx's part). A trusted server gains a fixture
   connection that fails D1.9's condition: while it lives, with and
