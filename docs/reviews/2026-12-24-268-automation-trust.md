@@ -19,6 +19,7 @@ Gemini ran three rounds on 2026-12-24. GLM read the whole change on 2026-12-25 a
 | 4, whole read after the join with main | `84bbee30` | GLM, max | `glm:glm-5.3` | FAIL 0/4/4 (uncalibrated on IronAFS) |
 | 5, fix round 4 verified | `b4caf0c1` | GLM, max | `glm:glm-5.3` | PASS 0/0/1 (uncalibrated on IronAFS) |
 | 6, whole read in a new conversation | `b4caf0c1` | Gemini | `gemini:gemini-4-neon-high` | FAIL 0/4/4 (uncalibrated on IronAFS) |
+| 7, fix round 5 verified | `911790d6` | Gemini | `gemini:gemini-4-neon-high` | PASS 0/0/2 (uncalibrated on IronAFS) |
 
 Round 3 verified fix round 2 at `d2d78cf1c23cd286813b3d0d6fe1b0fe4ccccc77`. GLM checked the five round 3 dispositions against fix round 3 (`d293a96d76bbdce032cc78fe5b13d9853dbd1986` and `1802f8a2`). It read the diff from `ab44cd8c` to `84bbee30` covering the standards, both skills, the registry and this record. It also checked the relevant `xtask` readers and registry checks. It could not check the external issues. No candidate squash tree was reported.
 
@@ -88,6 +89,8 @@ GLM found all eight repairs of fix round 4 right. Its one minor finding, that ru
 | 7 | Minor | Introduced by fix round 4 | Other | The open consistency pass did not name the three Rust files | Fixed below |
 | 8 | Minor | Introduced by fix round 4 | Other | The evidence of fix round 4 lacked commands and the skipped test | Replaced by the run of fix round 5 |
 
+Gemini's check of fix round 5 found the eight repairs and the refusal of finding 3 right, and agreed that this change need not decide the byte cap of the `cargo metadata` reader. Both of its minor findings came from fix round 5 and are fixed after it: item 12 of the `rust-review` skill names the byte limit, and the open check of the deferral named too few exclusions.
+
 ## Convergence
 
 Through round 3, Gemini's blocker/major counts fell from 2/6 to 0/1 to
@@ -130,8 +133,8 @@ INSPECTED: #288 covers both kinds of reader. Its first point asks for a bound wh
 
 ## MISSING
 
-- The check of fix round 5.
-- The issue for the byte cap of the `cargo metadata` reader, and a check of that deferral by a family that did not raise the finding.
+- GLM's check of fix round 5.
+- The issue for the byte cap of the `cargo metadata` reader.
 - Hosted CI.
 - The consistency pass on `fuzz/decoders.tsv` and on the comments in `cell/archive.rs`, `workflows.rs` and `workflows/manifest.rs` by two families that did not write the change, and the test strategy's own comparison of the registry with the rules that govern it (section 9).
 - The full check on the final change against the latest `main`.

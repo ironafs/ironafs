@@ -56,8 +56,8 @@ Cite a rule number in any `#[expect(..., reason)]`.
     evidence; the most specific assertion, no `#[should_panic]`;
     deterministic; evidence lists the expected tests, the result, the exit
     status, the revision and the machine. Each new or changed parser,
-    decoder or validator, in `xtask` too, has the property tests, fixtures,
-    fuzz target and doc comment that rule 15 asks of it.
+    decoder or validator, in `xtask` too, has the byte limit, property
+    tests, fixtures, fuzz target and doc comment that rule 15 asks of it.
 13. **Lint inheritance**: every crate's `Cargo.toml` has
     `[lints] workspace = true`.
 
