@@ -103,6 +103,7 @@ fn stop_tells_every_consumer_once_and_reads_fail() {
     );
     for each in &seen {
         assert_eq!(each.stops(), 1);
+        assert_eq!(each.readable(), 0);
     }
 }
 

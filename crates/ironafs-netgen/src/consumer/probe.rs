@@ -31,7 +31,7 @@ pub(crate) struct Seen {
     pub(crate) late: AtomicU64,
     /// The last change's code (`change_code`).
     pub(crate) last_change: AtomicU64,
-    /// Moves during whose call the reader showed some generation.
+    /// Hook calls during which the reader showed some generation.
     pub(crate) readable: AtomicU64,
     /// The generation the reader showed during the last move's call, 0 if
     /// none.
@@ -99,14 +99,14 @@ struct Probe(Arc<Seen>, Reader);
 
 impl Consumer for Probe {
     fn moved(&mut self, change: Move) {
+        let read = self.1.current().ok();
+        if read.is_some() {
+            self.0.readable.fetch_add(1, Ordering::SeqCst);
+        }
         match change {
             Move::To(generation, cause) => {
-                if self.1.current() == Ok(generation) {
+                if read == Some(generation) {
                     self.0.late.fetch_add(1, Ordering::SeqCst);
-                }
-                let read = self.1.current().ok();
-                if read.is_some() {
-                    self.0.readable.fetch_add(1, Ordering::SeqCst);
                 }
                 let read = read.map_or(0, NetworkGeneration::get);
                 self.0.last_read.store(read, Ordering::SeqCst);

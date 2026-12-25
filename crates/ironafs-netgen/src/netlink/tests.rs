@@ -413,19 +413,21 @@ fn every_truncation_and_changed_byte_decodes_or_is_refused_without_panic() {
 
 #[test]
 fn a_link_s_group_master_and_name_are_read_and_their_sizes_checked() {
-    let datagram = build::link(16, 3, 0, |body| {
-        build::attribute(body, 27, &7_u32.to_ne_bytes());
-        build::attribute(body, 10, &2_u32.to_ne_bytes());
-        build::attribute(body, 3, b"vpn0\0");
-    });
-    let found = events(&datagram).unwrap();
-    let [Event::Link(link)] = found.as_slice() else {
-        panic!("{found:?}");
-    };
-    assert_eq!(link.state.group, Some(7));
-    assert_eq!(link.state.master, Some(2));
-    let (name, length) = link.state.name.unwrap();
-    assert_eq!(name[..length], *b"vpn0\0");
+    for expected in [b"vpn0\0".as_slice(), b"0123456789abcde\0"] {
+        let datagram = build::link(16, 3, 0, |body| {
+            build::attribute(body, 27, &7_u32.to_ne_bytes());
+            build::attribute(body, 10, &2_u32.to_ne_bytes());
+            build::attribute(body, 3, expected);
+        });
+        let found = events(&datagram).unwrap();
+        let [Event::Link(link)] = found.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_eq!(link.state.group, Some(7));
+        assert_eq!(link.state.master, Some(2));
+        let (name, length) = link.state.name.unwrap();
+        assert_eq!(&name[..length], expected);
+    }
     for (kind, value) in [
         (27, &[0_u8; 2][..]),
         (10, &[0; 8][..]),

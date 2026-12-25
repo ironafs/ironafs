@@ -7,6 +7,7 @@
 
 use alloc::format;
 use alloc::vec::Vec;
+use core::time::Duration;
 
 use ironafs_time::{ClockError, ClockKind};
 
@@ -14,11 +15,11 @@ use super::{
     Drive, Monitor, START, ack, current, done, dump_to_barrier, fresh, now, refusal, renew, sample,
     started, up_link, v4_address,
 };
-use crate::attempt::{BARRIER_DEADLINE, DUMP_DEADLINE, Dispatch, Sample, Side};
+use crate::attempt::{BARRIER_DEADLINE, DUMP_DEADLINE, Dispatch, Kind, Sample, Side};
 use crate::consumer::probe::{change_code, loss_code, probes};
 use crate::generation::Stopped;
 use crate::monitor::{Received, SNAPSHOT_ATTEMPTS};
-use crate::netlink::build;
+use crate::netlink::{Dump, build};
 use crate::{Change, Loss, Unavailable};
 
 fn dump_deadline() -> u64 {
@@ -67,14 +68,20 @@ macro_rules! recovering {
 fn a_dump_never_answered_ends_at_its_deadline_and_the_eighth_in_a_row_stops_the_source() {
     let (make, seen) = probes();
     let (mut monitor, reader) = fresh(make);
+    let before = sample(dump_deadline() - 1, 0);
+    let deadline = sample(dump_deadline(), 0);
+    let after = sample(dump_deadline() + 1, 0);
     for round in 1..=SNAPSHOT_ATTEMPTS {
         commit(&mut monitor, Side::Request).unwrap();
-        monitor
-            .expire(Side::Request, &Ok(sample(dump_deadline() - 1, 0)))
-            .unwrap();
+        let due = monitor.due(Side::Request).unwrap();
+        assert_eq!(due.remaining(&now()), DUMP_DEADLINE);
+        assert_eq!(due.remaining(&before), Duration::from_millis(1));
+        assert_eq!(due.remaining(&deadline), Duration::ZERO);
+        assert_eq!(due.remaining(&after), Duration::ZERO);
+        monitor.expire(Side::Request, &Ok(before)).unwrap();
         assert_eq!(monitor.failures, round - 1);
         assert!(!monitor.must_renew(Side::Request));
-        let late = Ok(sample(dump_deadline(), 0));
+        let late = Ok(deadline);
         let ended = monitor.expire(Side::Request, &late);
         if round < SNAPSHOT_ATTEMPTS {
             assert_eq!(ended, Ok(()));
@@ -157,22 +164,30 @@ fn a_send_failure_and_an_expiry_of_one_attempt_count_once_and_spare_the_next() {
 
 #[test]
 fn a_clock_failure_since_the_registration_ends_the_attempt_even_at_a_good_sample() {
-    for bad in [Ok(sample(START, 1)), failed()] {
+    let mut awake = now();
+    awake.doubt.awake = 1;
+    let mut boot = now();
+    boot.doubt.boot = 1;
+    for (reading, failures) in [
+        (Ok(awake), 1),
+        (Ok(boot), 0),
+        (Ok(sample(START, 1)), 1),
+        (failed(), 1),
+    ] {
         let (mut monitor, _reader, _) = recovering!();
         commit(&mut monitor, Side::Request).unwrap();
-        monitor.expire(Side::Request, &bad).unwrap();
-        monitor.expire(Side::Request, &bad).unwrap();
-        assert_eq!(monitor.failures, 1);
-        assert!(monitor.request.attempt.is_none());
+        monitor.expire(Side::Request, &reading).unwrap();
+        monitor.expire(Side::Request, &reading).unwrap();
+        assert_eq!(monitor.failures, failures, "{reading:?}");
+        assert_eq!(monitor.request.attempt.is_none(), failures == 1);
     }
     // An attempt registered after the failure latches the moved count.
     let (mut monitor, _reader, _) = recovering!();
     commit(&mut monitor, Side::Request).unwrap();
-    let returned = sample(START, 1);
-    monitor.expire(Side::Request, &Ok(returned)).unwrap();
+    monitor.expire(Side::Request, &Ok(awake)).unwrap();
     monitor.installed(Side::Request).unwrap();
-    monitor.commit(Side::Request, &returned).unwrap().unwrap();
-    monitor.expire(Side::Request, &Ok(returned)).unwrap();
+    monitor.commit(Side::Request, &awake).unwrap().unwrap();
+    monitor.expire(Side::Request, &Ok(awake)).unwrap();
     assert_eq!(monitor.failures, 1);
     assert!(monitor.request.attempt.is_some());
 }
@@ -444,21 +459,30 @@ fn a_fault_of_the_idle_request_socket_withholds_the_generation_uncounted() {
 }
 
 #[test]
-fn a_late_barrier_and_a_failure_of_its_socket_are_one_loss_and_one_count() {
-    let flags = [None, Some((true, false)), Some((false, true))];
+fn a_late_barrier_and_a_fault_of_its_socket_count_once() {
+    // A failed receive ends the barrier itself. Overflow and truncation
+    // are separate losses after expiry. The first loss is the resume.
+    let faults = [
+        (None, Loss::Failed, 2),
+        (Some((true, false)), Loss::Failed, 2),
+        (Some((false, true)), Loss::Failed, 2),
+        (None, Loss::Overflow, 3),
+        (Some((true, false)), Loss::Overflow, 3),
+        (None, Loss::Truncated, 3),
+    ];
     for late in [Ok(sample(barrier_deadline(), 0)), failed()] {
-        for flag in flags {
+        for (flag, loss, losses) in faults {
             let (mut monitor, _reader, seen) = recovering!();
             dump_to_barrier(&mut monitor);
             if let Some((error, hangup)) = flag {
                 monitor.flagged(Side::Notify, error, hangup);
             }
-            receive_at(&mut monitor, Side::Notify, &late, Received::Failed).unwrap();
+            receive_at(&mut monitor, Side::Notify, &late, super::failure(loss)).unwrap();
             assert!(monitor.notify.attempt.is_none());
             assert!(monitor.must_renew(Side::Notify));
-            assert_eq!(monitor.failures, 1, "{flag:?}");
-            // The resume's, and this one.
-            assert_eq!(seen[0].losses(), 2, "{flag:?}");
+            assert_eq!(monitor.failures, 1, "{flag:?} {loss:?}");
+            assert_eq!(seen[0].losses(), losses, "{flag:?} {loss:?}");
+            assert_eq!(seen[0].last_loss(), loss_code(loss), "{flag:?}");
         }
     }
 }
@@ -684,7 +708,7 @@ fn an_interrupted_send_is_committed_again_only_while_its_attempt_is_in_time() {
 
 #[test]
 fn a_socket_instance_issues_each_sequence_once_and_none_after_the_last() {
-    let (mut monitor, _reader, _) = recovering!();
+    let (mut monitor, _reader, seen) = recovering!();
     // The abandoned snapshots take the first sequences of one instance,
     // and barriers others on the notify socket's.
     let first = dump_to_barrier(&mut monitor);
@@ -702,10 +726,12 @@ fn a_socket_instance_issues_each_sequence_once_and_none_after_the_last() {
     }
     // Exhausted: a loss, uncounted, and a fresh socket before any attempt.
     assert_eq!(monitor.commit(Side::Notify, &now()), Ok(None));
+    assert_eq!(seen[0].last_loss(), loss_code(Loss::Failed));
     assert!(monitor.must_renew(Side::Notify));
     assert_eq!(monitor.failures, 0);
     renew(&mut monitor);
     assert_ne!(monitor.notify.instance, old);
+    assert!(monitor.dump().unwrap().is_links());
     assert_eq!(dump_to_barrier(&mut monitor), 1);
     // The request socket, at no cost: no loss, and only it made again.
     monitor.resumed().unwrap();
@@ -719,14 +745,17 @@ fn a_socket_instance_issues_each_sequence_once_and_none_after_the_last() {
 
 #[test]
 fn a_request_socket_that_cannot_be_made_is_a_failed_snapshot_and_a_notify_socket_a_stop() {
-    let (mut monitor, _reader, _) = started();
+    let (mut monitor, reader, seen) = started();
     monitor.not_installed(Side::Request).unwrap();
+    assert_eq!(reader.current(), Err(Unavailable));
+    assert_eq!(seen[0].last_loss(), loss_code(Loss::Failed));
     assert_eq!(monitor.failures, 1);
     // Still to be made, and nothing is sent on the old one.
     assert!(monitor.must_renew(Side::Request));
     assert_eq!(monitor.commit(Side::Request, &now()), Ok(None));
-    // A failed replacement after an uncounted pause is counted too.
     monitor.installed(Side::Request).unwrap();
+    assert_eq!(monitor.wanted(Side::Request), Some(Kind::Dump(Dump::Links)));
+    // A failed replacement after an uncounted pause is counted too.
     monitor.receive(Side::Request, Received::Failed).unwrap();
     assert!(monitor.must_pause(Side::Request));
     monitor.not_installed(Side::Request).unwrap();
@@ -734,6 +763,7 @@ fn a_request_socket_that_cannot_be_made_is_a_failed_snapshot_and_a_notify_socket
     assert!(!monitor.must_pause(Side::Request));
     assert_eq!(monitor.not_installed(Side::Notify), Err(Stopped));
     assert!(monitor.is_stopped());
+    assert_eq!(seen[0].stops(), 1);
 }
 
 #[test]
