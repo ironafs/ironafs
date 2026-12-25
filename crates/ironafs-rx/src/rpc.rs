@@ -43,7 +43,7 @@ pub trait Rpc: Send + Sync {
     ///
     /// `NotSent` only if the call owner ruled out transmission; `NoReply`
     /// if it may have been sent and no conclusive outcome exists; `Aborted`
-    /// if the peer ended the call with an abort that matched it (5.4,
+    /// if an unprotected abort that matched the call ended it (5.4,
     /// point 2).
     fn call(
         &self,
@@ -175,9 +175,10 @@ pub enum RpcError {
     NotSent(NotSentCause),
     /// Transmission may have occurred and no conclusive outcome exists.
     NoReply(NoReplyCause),
-    /// The peer ended the call with an abort that matched the live call.
-    /// The call is over; whether the procedure took effect is not
-    /// established by the abort.
+    /// An unprotected abort matched the live call, on an eligible
+    /// connection (ADR 0006, decision 1, point 9). The call is over; the
+    /// abort establishes neither who sent it nor whether the procedure
+    /// took effect.
     Aborted {
         /// The abort code, classified by the RPC and the server that
         /// returned it, never by its number alone (C46, point 3).
