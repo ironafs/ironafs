@@ -226,10 +226,12 @@ specification fixes (5.2, point 4).
    writer of `ironafs-xdr`. Each carries in its own source what the [XDR
    profile](../specs/xdr.md) asks of a generated codec, by direction (its
    section 2). Every type has its caps and a compile-time limit on its
-   inline size. A type the client decodes also states its depth and the
-   constants of the static proof, and a whole message it decodes its
+   inline size, and keeps a fixed-length opaque longer than 64 bytes out
+   of line. The author works out the nesting depth of every message, and
+   review checks it. A type the client decodes also states its depth and
+   the constants of the static proof, and a whole message it decodes its
    memory budget and that proof. A type it only encodes states none of
-   these, and review counts its depth. The crate is created with the
+   these. The crate is created with the
    allocation bans of `ironafs-xdr`, and review checks what they miss. The
    author also writes, in the crate's integration tests, the tests that
    the [test strategy](../specs/testing.md), 5.3, point 2, has a generator

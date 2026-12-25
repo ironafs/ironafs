@@ -644,6 +644,9 @@ Everything in 5.2.1, plus:
    secret-bearing message without D8, or a padding byte, reserved byte or
    discriminant left out of D6 is found by review only, which compares
    the tests with the cap table, message by message and field by field.
+   For a message that is only encoded, no test here shows its nesting
+   depth, or that a long fixed-length opaque is out of line. The XDR
+   profile, 10.6, gives both to review.
 3. **The simulator matrix.** A run is a scenario, a topology, a profile
    and a seed.
    - Scenario families cover reads, callback breaks, forged callbacks,

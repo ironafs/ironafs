@@ -629,7 +629,9 @@ invariant.
     callback procedures. Each codec still waits for the captures its own
     specification asks for.
   - Unchanged: C44, point 1 (Firm), which has `xtask` generate the IPC
-    codecs; C6 and N31 (Firm), which decide where a wire fact comes from.
+    codecs; C6 and N31 (Firm), which decide where a wire fact comes from;
+    and the inline and depth limits that the owner closed as Q7 of the XDR
+    profile, which hold in both directions.
   - Sweep. Searched the whole repository for `ironafs-proto`, "generated
     codec", "codec generator", "C4, point 1" and "C4, point 3". Checked
     for each actor: the maintainer's session, and contributors and their

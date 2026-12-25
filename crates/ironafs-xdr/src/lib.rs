@@ -76,7 +76,8 @@
 //! not build: [`decode`] and [`decode_traced`] check a type's depth and
 //! inline size when they are compiled for it, so no input is ever recursed
 //! into past the limit (5.2, point 10.3). [`encode`] and [`encode_into`]
-//! have no such check when they are compiled (10.6). Sixteen levels build:
+//! have no such check when they are compiled, so review checks the depth
+//! of a message that is only encoded (10.6). Sixteen levels build:
 //!
 //! ```
 //! # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, decode};

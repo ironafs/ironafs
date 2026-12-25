@@ -43,11 +43,13 @@ ADR 0004, C4, point 3 (**Working**), on the codecs that use this one:
 > writer of `ironafs-xdr`. Each carries in its own source what the
 > [XDR profile](../specs/xdr.md) asks of a generated codec, by direction
 > (its section 2). Every type has its caps and a compile-time limit on
-> its inline size. A type the client decodes also states its depth and
-> the constants of the static proof, and a whole message it decodes its
-> memory budget and that proof. A type it only encodes states none of
-> these, and review counts its depth. The crate is created with the
-> allocation bans of `ironafs-xdr`, and review checks what they miss.
+> its inline size, and keeps a fixed-length opaque longer than 64 bytes
+> out of line. The author works out the nesting depth of every message,
+> and review checks it. A type the client decodes also states its depth
+> and the constants of the static proof, and a whole message it decodes
+> its memory budget and that proof. A type it only encodes states none
+> of these. The crate is created with the allocation bans of
+> `ironafs-xdr`, and review checks what they miss.
 
 ADR 0004, C4, point 4, first item (**Working**):
 
@@ -122,15 +124,18 @@ Section 9 shows where each is kept and which test fails if it is broken.
      stands in the codec's source, as it does in the test types of section
      10, by direction:
      - **every type:** its cap constants, the assertion on its inline size
-       (5.2, point 10.1) and, if it is a whole message, its descriptor;
-     - **a type that is decoded,** also: `s_min`, the depth, the heap ratio
-       and the reservation count, and out-of-line storage where 5.2,
-       point 10.2, asks for it. A whole message also has its memory budget
-       and the proofs of 5.2, points 9.3, 9.5 and 10 (`proven`);
-     - **a type that is only encoded:** none of those. It has no ledger, so
-       5.2, points 9 and 10.2, do not apply, and its descriptor gives the
-       budget as 0. The depth limit holds for it too (5.2, point 10.3), but
-       the `Encode` trait has no depth to assert, so review counts it.
+       (5.2, point 10.1) and out-of-line storage where 5.2, point 10.2,
+       asks for it. If it is a whole message, also its descriptor, and a
+       nesting depth that the author works out and review checks (5.2,
+       point 10.3);
+     - **a type that is decoded,** also: `s_min`, the depth as a constant,
+       the heap ratio and the reservation count. A whole message also has
+       its memory budget and the proofs of 5.2, points 9.3, 9.5 and 10
+       (`proven`);
+     - **a type that is only encoded:** none of what the second item adds.
+       It has no ledger, so 5.2, point 9, does not apply, and its
+       descriptor gives the budget as 0. The `Encode` trait has no depth
+       to assert.
 
      Whatever else 5.1 and 5.2 have the generator refuse or keep right is
      a named item of the codec's review, checked against its cap table.
@@ -713,11 +718,16 @@ the message, because every item is a whole number of units
        Each type has a compile-time constant assertion, emitted by the
        generator or written by a handwritten codec's author, evaluated on
        each target; a type above the limit does not build there;
-    2. in a type that is decoded, a fixed-length opaque longer than 64
-       bytes is always held out of line, in a buffer reserved through the
-       ledger and boxed only at exactly its count (points 9.2 and 9.4), or,
-       in a secret-bearing message, borrowed from the input (5.1, point 8); a
-       definition may also mark a union arm or a structure component
+    2. a fixed-length opaque longer than 64 bytes is always held out of
+       line, in either direction. A decoder holds it in a buffer reserved
+       through the ledger and boxed only at exactly its count (points 9.2
+       and 9.4), or, in a secret-bearing message, borrows it from the
+       input (5.1, point 8). A type that is only encoded has no ledger and
+       reserves nothing here: it borrows the bytes, or takes over heap
+       storage that already holds them, and either way their number is
+       exactly the declared length. In a secret-bearing message, 5.1,
+       point 8, binds it as well.
+       A definition may also mark a union arm or a structure component
        out of line, held in a one-element buffer reserved the same way.
        That is how a type with a large arm meets point 1. The generator
        refuses to hold out of line a type whose `s_min` is 0 (5.1,
@@ -730,7 +740,9 @@ the message, because every item is a whole number of units
     3. a message's nesting depth, counted in structures, unions and
        arrays from the message down, is at most `xdr.depth_max`, 16. The
        type graph is acyclic (5.1, point 4), so the generator computes
-       the depth and refuses a deeper definition;
+       the depth and refuses a deeper definition. For a handwritten codec
+       the author computes it, for messages of either direction, and
+       review checks it;
     4. the decoder holds at most one value in progress per nesting level,
        on the stack, and moves it into its parent's storage when it is
        complete. Its stack use is then bounded by the depth limit times
@@ -1835,21 +1847,22 @@ are its tests.
   the sizing pass refuses only arrays nested past the limit. 5.2, points
   9.3 and 9.5, are checked only where the codec asserts them. Nothing
   checks, so review does:
-  - the depth of a type that is only encoded (5.2, point 10.3);
+  - the nesting depth of every message, decoded or only encoded, counted
+    from its definition (5.2, point 10.3);
   - that no decoder allocates outside the ledger (5.2, point 9.2) in a way
     the Clippy bans miss, such as `Vec::from`, or a `push` onto a buffer
     that was not reserved;
   - that no type contains itself, and that array elements are decoded and
     encoded by a loop (5.1, point 4);
-  - that a decoded type holds a fixed-length opaque longer than 64 bytes
-    out of line, or borrowed in a secret-bearing message (5.2, point
-    10.2);
+  - that every type, also one that is only encoded, holds a fixed-length
+    opaque longer than 64 bytes out of line, in one of the ways 5.2, point
+    10.2, gives for its direction;
   - that a cap, a declared bound, a message cap, a memory budget or a cap
     name equals its row of the cap table (a budget of 0 where the
     message is only encoded), that a variable-length item has a row at
     all, and that no cap is above its declared bound;
-  - that `s_min`, the depth, the heap ratio and the reservation count
-    follow from the type's components;
+  - that `s_min`, the depth constant, the heap ratio and the reservation
+    count follow from the type's components;
   - that every decoded message has its proofs, and every type the
     assertion on its inline size;
   - that a type's own secrecy flag follows its rows marked Secret, that
@@ -1963,8 +1976,7 @@ observations, under section 11.
 
 - **Q7. The inline and depth limits.** Closed by the owner:
   profile-wide values. `xdr.inline_max` is 256 bytes per type,
-  fixed-length opaque data longer than 64 bytes is held out of line (since
-  the amendment of ADR 0004, C4, point 3, in decoded types only), and
+  fixed-length opaque data longer than 64 bytes is held out of line, and
   `xdr.depth_max` is 16 levels, with `decode_fits_small_stack` run on a
   64 KiB stack (5.2, point 10). One profile-wide pair is the simplest to
   check and review. Revisited when the first protocol specifications
