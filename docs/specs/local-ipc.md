@@ -643,9 +643,7 @@ typedef Extension ExtensionList<16>;
    point 1).
 5. **The aggregate extension bound** (5.1.7, point 6) is checked by the
    generated decoder as it goes through the XDR codec's message-wide
-   aggregate cap checks (xdr.md 5.2, point 11), integrated with the
-   decoder's ledger and the encoder's sizing and writing contexts with
-   no IPC-specific constants in `ironafs-xdr`: before it reserves an
+   aggregate cap checks (xdr.md 5.2, point 11): before it reserves an
    `ExtensionList`'s slots, the running extension count plus the list's
    count must be at most 64; before it copies or borrows an extension's
    value, the running value bytes plus the value's length must be at
@@ -1447,8 +1445,8 @@ In [local-ipc-resources.md](local-ipc-resources.md), 5.6.4.
 | `length` against a frame cap | caps ≤ 2,097,152 | refused before allocation |
 | framed size, `length` + 4 | `length` already ≤ the cap | `checked_add` all the same |
 | body input, `length` − 16 | after `length` ≥ 16 is checked (5.4, point 7) | `checked_sub` all the same; a failure is `BadFrameLength` |
-| every XDR length, count and offset | xdr.md section 6, A1 to A12 | as xdr.md says |
-| running extension count + a list's count; running value bytes + a value's length | ≤ 64; ≤ 16,384 | `checked_add`; above the bound is `CapExceeded` |
+| every XDR length, count and offset | xdr.md section 6 | as xdr.md says |
+| running extension count + a list's count; running value bytes + a value's length | ≤ 64; ≤ 16,384 | `checked_add`; above the bound is `CapExceeded` (xdr.md section 6, A15) |
 | request id against the mark | u64 compare, no arithmetic | n/a |
 | version choice: the previous minor | computed only when `minor` ≥ 1 | n/a: at `M.0` only `M.0` is accepted |
 | client: the highest common version; the daemon range's shape | compares of (major, minor) pairs | `daemon_max.minor` − 1 is computed only when `daemon_max.minor` ≥ 1 |
@@ -1705,25 +1703,15 @@ Each input, its result and the section it breaks:
     value's length word; `decode_traced` records reservations for the
     first four lists and the fifth list's 1-element slot vector only and
     proves the 1-byte value buffer is never reserved;
-  - **exact boundaries:** 64 items (for example four lists of 13 and a
-    fifth of 12, or four lists of 16 and an empty fifth) and 16,384
-    value bytes (four lists of four 1,024-byte items, with an empty
-    fifth list or a 0-byte fifth-list item) succeed and round-trip where
-    the enclosing frame cap permits them, and fail with
-    `MessageTooLarge` before reservation or output allocation where a
-    tighter frame cap forbids them;
-  - **encoder symmetry, secret redaction and fresh counters:**
-    `encoded_len`, `encode` and `encode_into` refuse count 65 and byte
-    16,385 with the same `CapExceeded` before output allocation (leaving
-    a fresh caller buffer at zero capacity and a reused buffer empty in
-    place); secret-bearing nested messages borrow extension values and
-    return `CapExceeded` without offset or extent; counters start fresh
-    on every message decode and encode;
-  - **XDR fixtures for #95's generator:** `crates/ironafs-xdr/tests/it/aggregate.rs`
-    holds the hand-written XDR fixtures and regression suite (including
-    the per-list control that lacks aggregate rejection) that #95's
-    generator must emit and pass for generated IPC messages carrying
-    nested `ExtensionList` fields.
+  - **encoder and secrets:** `encoded_len`, `encode` and `encode_into`
+    refuse count 65 and byte 16,385 with the same `CapExceeded` before
+    output allocation (a fresh caller buffer stays at zero capacity and a
+    reused one empty in place); a secret-bearing nested message returns
+    `CapExceeded` without offset or extent;
+  - **XDR fixtures for #95's generator:**
+    `crates/ironafs-xdr/tests/it/aggregate.rs` holds hand-written
+    fixtures; the generator's code for messages with nested
+    `ExtensionList` fields must give the same results.
 
 ### 10.4 Fuzz targets
 
@@ -1809,13 +1797,14 @@ cap in force:
 - `ext_value_typed`: a known tag's value is decoded as its type before
   the handler runs; a bad value is fatal and the recording endpoint
   shows no handler call.
-- `ext_aggregate_bound` (including 10.3's `nested_extension_caps`),
-  `ext_recognition`, `critical_ext_refused_whole`,
+- `ext_aggregate_bound`, `ext_recognition`, `critical_ext_refused_whole`,
   `noncritical_ext_named`, `client_ext_tolerance`,
   `unknown_error_passthrough`: N41's cases, with a recording endpoint
   showing no state change on refusal, and a request with 64 extensions
   (one unknown critical and 63 unknown non-critical) refused and naming
-  all 63.
+  all 63. Exactly 64 extensions and exactly 16,384 value bytes,
+  spread over nested lists, round-trip where the frame cap permits them,
+  and each message starts with fresh counters.
 - `cancel_cases`: a `CANCEL` for a running read, for a committed change,
   for a stream, for an unknown id, for an answered id, and for id 100
   when the mark is 5 (a later `REQUEST` with id 6 is accepted).

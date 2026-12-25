@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The profile-wide limits on inline storage and nesting
-//! (`docs/specs/xdr.md`, 5.2, point 10, and section 13, Q7).
+//! The profile-wide limits on inline storage, nesting and aggregate caps
+//! (`docs/specs/xdr.md`, 5.2, points 10 and 11, and section 13, Q7).
 //!
 //! They hold for every message of every protocol. Changing one moves
 //! these constants only; the code that checks them reads them from here.
