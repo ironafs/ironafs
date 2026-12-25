@@ -1099,7 +1099,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
 
    | Kind | When | Contract error (C46) |
    |---|---|---|
-   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error | `Protocol` for a directory's length and a link's length or target (5.4, point 9; [vfs-contract.md](vfs-contract.md), 5.12, point 5); else the generic failure (Q11) |
+   | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error | `Protocol` ([vfs-contract.md](vfs-contract.md), 5.12, point 5) |
    | `UnknownFileType` | 5.4, point 3 | `not supported` |
    | `FetchLengthMismatch` | 5.4, point 9 | the generic failure (Q11) |
    | `FetchObjectMismatch` | 5.4, point 9: the reply's file type is not the kind planned | `stale` |
@@ -1232,7 +1232,7 @@ they exist; the rules are fixed now.
 | R19 | a volume status reply with a negative count, a count whose bytes overflow, a string holding NUL, or another volume's id | the count unusable and the answer failed, or `ReplyInvalid` | 5.4, point 14 |
 | R20 | once Q8 names the bits, a VL entry with 9 candidate sites of the version asked, each naming a different server identity | 8 `vl.get_addrs` calls; the ninth site unusable. Two candidate sites naming one identity: one call | 5.4, point 11 |
 | R21 | a symbolic link of length 0, on the planning status and on the reply's own; a target of 10 bytes that holds a NUL | `ReplyInvalid`; in the first case no fetch sent; nothing served | 5.4, point 9 |
-| R22 | a directory of length 0, 2 047 or 2 049, on the planning status and on the reply's own | `ReplyInvalid`; on the planning status no fetch sent; no listing | 5.4, point 9 |
+| R22 | a directory of length 0, 2 047, 2 049 or 2 097 152 (1 024 pages, one over the cap), on the planning status and on the reply's own | `ReplyInvalid`; on the planning status no fetch sent; no listing | 5.4, point 9 |
 
 ### 10.4 Fuzz targets
 
@@ -1296,12 +1296,17 @@ decoder and site selection, and the others in the simulator (#96).
   - The known-bit table empty, as in G6: one fetch of 4 096 bytes and no
     second status call. An abort with code 13 fails the read with
     `access`. A reply of length 0 and no bytes is end of file. A reply of
-    length 100 with 100 bytes delivers all 100. A second read fetches
-    again in each case: nothing was cached.
-  - A directory of length 0 fails as R22 says and never lists as empty;
-    the same 0 octets given to the directory decoder are `BadLength`
-    ([directory-format.md](directory-format.md), 10.3, R1). Its valid
-    empty page (10.1 there, G1) lists no entries.
+    length 100 with 100 bytes delivers all 100. A read of 4 096 bytes at
+    offset 50 sends that offset and length, and delivers bytes 50 to 99
+    of the grown file. A second read fetches again in each case: nothing
+    was cached.
+  - Each length of R22 fails a listing with `Protocol`, and a directory
+    of length 0 never lists as empty. With `read_directory` denied, a
+    directory of length 0 fails with `access`, and so does a link of
+    length 0 or 4 096 with `read_link` denied; no fetch is sent.
+  - In [directory-format.md](directory-format.md), 0 octets given to the
+    decoder are `BadLength` (10.3, R1), and the valid empty page (10.1,
+    G1) lists no entries.
   (C22, point 2; C46, point 4.)
 - **C1 64-bit default.** A server that answers `fs.fetch_data64` is
   never sent `fs.fetch_data`. (O40, point 1.)
@@ -1520,8 +1525,9 @@ otherwise. Q1 blocks all code written from this specification.
   unit, and the order of the results around the data. Settled by
   fetches at offsets 0, 2³¹ − 1, 2³¹, 2³² − 1 and 2³², of files across
   those sizes (O40, point 1's boundaries), and by a fetch of 4 096 bytes
-  at offset 0 of an empty file: 5.4, point 9 expects a reply with no
-  bytes, not an abort.
+  at offset 0 of an empty file, by a caller who may read it and by one
+  who may not: 5.4, point 9 expects a reply with no bytes for the first
+  and an abort for the second.
 - **Q4. The 64-bit data version on the wire.** Whether, and how, the
   status record carries more than 32 bits of it. A version above 2³²
   cannot be reached by stores in a lab. Recommendation: craft a volume
