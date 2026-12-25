@@ -359,10 +359,13 @@ specification fixes (5.2, point 4).
      tests reach the simulator other than through a seam. Nothing needs
      one: the conformance bodies reach both sides through
      `ironafs-test-support` (seams specification, 5.9, point 1);
-   - `ironafs-clock` stays out of a simulated run: neither `ironafs-sim`
-     nor `ironafs-test-support` declares a dependency of any kind on it,
-     or reaches it through normal or build dependencies, and it declares
-     none of any kind on `ironafs-sim`.
+   - neither `ironafs-sim` nor `ironafs-test-support` declares a
+     dependency of any kind on `ironafs-clock`, or reaches it through
+     normal or build dependencies, and `ironafs-clock` declares none of
+     any kind on `ironafs-sim`. This is a rule on those edges only. It
+     does not see a development dependency that leads to `ironafs-clock`
+     through another crate, or a clock read through `ironafs-os`, so it
+     does not show that a simulated run is free of real time.
 
    `check-deps` refuses each declaration and graph path these rules
    forbid; for the rules on `ironafs-disk` and `ironafs-sim`, from the

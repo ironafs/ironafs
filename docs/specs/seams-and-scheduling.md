@@ -70,10 +70,13 @@ sentence that starts "The simulator is":
 >   another, in any of the six directions: none declares a dependency of
 >   any kind on another, development included, and none reaches another
 >   through normal or build dependencies.
-> - `ironafs-clock` stays out of a simulated run: neither `ironafs-sim`
->   nor `ironafs-test-support` declares a dependency of any kind on it,
->   or reaches it through normal or build dependencies, and it declares
->   none of any kind on `ironafs-sim`.
+> - neither `ironafs-sim` nor `ironafs-test-support` declares a
+>   dependency of any kind on `ironafs-clock`, or reaches it through
+>   normal or build dependencies, and `ironafs-clock` declares none of
+>   any kind on `ironafs-sim`. This is a rule on those edges only. It
+>   does not see a development dependency that leads to `ironafs-clock`
+>   through another crate, or a clock read through `ironafs-os`, so it
+>   does not show that a simulated run is free of real time.
 
 > The simulator is a test-only workspace crate, `ironafs-sim`, which is
 > never shipped.
@@ -511,7 +514,9 @@ encoding is the simulator's specification's.
    - neither `ironafs-sim` nor `ironafs-test-support` declares a
      dependency of any kind on `ironafs-clock`, or reaches it through
      normal or build dependencies, and `ironafs-clock` declares none of
-     any kind on `ironafs-sim` [ADR 0004 C4.4: Working].
+     any kind on `ironafs-sim`. This covers those edges only: not a
+     development dependency that leads there through another crate, and
+     not a clock read through `ironafs-os` [ADR 0004 C4.4: Working].
 
    What a lint cannot see (an address, or a hashed order reaching a
    decision by arithmetic) is caught at run time by strict replay (5.6,

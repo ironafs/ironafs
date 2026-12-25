@@ -617,9 +617,11 @@ invariant.
   - What changed. The production `Clock` with its `Waker` moves from
     `ironafs-os` to a new driver crate, `ironafs-clock`, over
     `ironafs-time` and `ironafs-os`. `ironafs-os` keeps the reads.
-    Point 4 keeps the new crate out of simulated runs, and point 3
-    counts it among the crates known by their names, so that rule also
-    sees a declaration Cargo has not resolved.
+    Point 4 forbids named dependency edges between the new crate and the
+    simulator and `ironafs-test-support`, and says which routes to real
+    time it does not see. Point 3 counts the crate among those known by
+    their names, so that rule also sees a declaration Cargo has not
+    resolved.
   - Evidence. Two Working rules excluded each other. Point 7 put the
     production clocks in `ironafs-os`, and ADR 0005, point 1.4, gives that
     crate no dependency, so it cannot name the `Clock` trait of
