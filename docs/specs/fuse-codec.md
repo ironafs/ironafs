@@ -469,9 +469,10 @@ In this order; the first failure is the result.
       read-only option, where MKDIR and UNLINK did not come either
       [OBSERVED: 12.1, FM16; other kernels: section 13, Q11];
     - after `EOPNOTSUPP` to an FSYNC, an FSYNCDIR or an LSEEK, the next
-      request of the same kind still came [OBSERVED: 12.1, FM14 and FM15];
-      for every other opcode, and for `EROFS`, that a refusal holds for that
-      request only is [UNVERIFIED: section 13, Q10];
+      request of the same kind still came [OBSERVED: 12.1, FM14 and FM15;
+      other kernels: section 13, Q11]; for every other opcode, and for
+      `EROFS`, that a refusal holds for that request only is [UNVERIFIED:
+      section 13, Q10];
     - which system call sends a MKNOD or a RENAME2, and with which flags
       [UNVERIFIED: section 13, Q10];
     - that each error is one its system call documents [UNVERIFIED: section
@@ -1015,7 +1016,7 @@ with `EINVAL` and changed nothing.
 | FM12 | A retrieve notification (code 5) for a cached page (twice), for a file never read, and for an unknown inode; each NOTIFY_REPLY answered with `error` 0, `EOPNOTSUPP`, or both | A NOTIFY_REPLY came for the first three, and none before them. Its `unique` was the notification's tag, and its body 40 bytes and then the page, or no more for the unread file. The connection's count of waiting requests did not rise, as it did for a GETATTR held back. Every answer failed with `ENOENT`, and the mount went on. For the unknown inode the notification failed with `ENOENT` |
 | FM13 | `getxattr` and `listxattr` with sizes 0, 2, 100, 65,536 and 70,000 | GETXATTR's body was the size as a u32, a zero u32, the name and a NUL; LISTXATTR's the first 8 bytes alone. For size 0, a reply of a u32 size and a zero u32 gave the program that size, and five raw bytes failed (FM19). For the rest, the reply's bytes were the value or the list. `ENODATA`, `ERANGE` and `EOPNOTSUPP` reached the program. 70,000 arrived as 65,536. `system.posix_acl_access` arrived, with size 4,096 where the program gave 100 |
 | FM14 | `lseek` with `whence` 0 to 6, at 7.39; with 3 and 4 also on a mount that negotiated 7.23 | LSEEK came for 3 and 4 only, on both mounts, with the program's offset and that `whence`: `fh` u64, `offset` u64, `whence` u32, a zero u32. 5 and 6 failed with `EINVAL`. The reply's u64 reached the program as sent, past the file's size too. `ENXIO` and `EOPNOTSUPP` reached the program, and each came again for a second call |
-| FM15 | `fsync` and `fdatasync` on a file and on a directory, and `syncfs`, on a mount with the read-only option and on one without | FSYNC and FSYNCDIR came on both: `fh` u64, a u32 that was 0 for `fsync` and 1 for `fdatasync`, a zero u32. `EIO` and `EOPNOTSUPP` reached the program, and a second `fsync` sent a second request. `syncfs` returned success and sent nothing |
+| FM15 | `fsync` and `fdatasync` on a file and on a directory, and `syncfs`, on a mount with the read-only option and on one without | FSYNC and FSYNCDIR came on both: `fh` u64, a u32 that was 0 for `fsync` and 1 for `fdatasync`, a zero u32. On each mount, FSYNC and FSYNCDIR were each answered `EIO` for two `fsync` calls and then `EOPNOTSUPP` for two: every call sent a request, the one after an `EOPNOTSUPP` too, and the program got the error each time. `syncfs` returned success and sent nothing |
 | FM16 | `open` with `O_RDONLY` and `O_CREAT` of a file present, one present and just looked up, and one absent; `mkdir`; `unlink`; on both kinds of mount | Present: LOOKUP and OPEN, no CREATE, and the open succeeded. Absent, read-only: LOOKUP, then `EROFS` from the kernel. Absent, writable: LOOKUP and CREATE. MKDIR and UNLINK came on the writable mount only; on the other the program got `EROFS`. An `EROFS` answer to CREATE, MKDIR and UNLINK reached the program |
 | FM17 | A reply written to a FORGET and to a BATCH_FORGET of 11 records | Both writes failed with `ENOENT`, and the mount went on |
 | FM18 | INIT answered with `EPROTO` | The write was accepted. An `lstat` of the mount point failed with `ECONNREFUSED`, and no second INIT came |
@@ -1109,7 +1110,8 @@ matter. Section 13, Q11, lists the kernels still to be measured.
   (FM16): an open for reading only that also asks to create sends LOOKUP
   and OPEN when the file exists, so 5.4, point 12's `EROFS` to every CREATE
   refuses no such open. Not observed: a file that another client creates
-  between the LOOKUP and the CREATE, which concerns a writable mount only.
+  between the LOOKUP and the CREATE. It matters only where the kernel sends
+  CREATE, which this one did only on a mount without the read-only option.
   On a kernel that does send a CREATE for a file that exists (Q11), it has
   to be decoded, and the layer looks the name up before it refuses.
 - **Q9. NOTIFY_REPLY.** Settled for the kernel of 12.1 (FM12): it came only
@@ -1117,8 +1119,8 @@ matter. Section 13, Q11, lists the kernels still to be measured.
   is refused. It takes no reply (5.6, point 1).
 - **Q10. The refusals of 5.4, point 12, on a mount.** Observed for
   `EOPNOTSUPP` to FSYNC, FSYNCDIR and LSEEK: the next request came (12.1,
-  FM14 and FM15). To be observed for the rest at the
-  first mount (M2a-30): for each opcode a program can cause, whether the
+  FM14 and FM15), on that one kernel (Q11). To be observed for the rest at
+  the first mount (M2a-30): for each opcode a program can cause, whether the
   same call made again after the refusal arrives again, and what the
   program sees; which calls arrive as MKNOD and as RENAME2, and a rename
   with each flag. A kind that does not arrive again would be a lasting
@@ -1133,8 +1135,10 @@ matter. Section 13, Q11, lists the kernels still to be measured.
     whose kernel is the oldest.
 
   What the codec rests on there: FM1 to FM7 for a listing, FM12 and FM17
-  for the requests that take no reply, and FM16 for CREATE. A different
-  answer on one of them changes this specification, not only that row.
+  for the requests that take no reply, and FM16 for CREATE. The contract
+  rests on FM11, for a notification about an entry or inode that is not
+  cached (vfs-contract 5.10, point 4). A different answer on one of them
+  changes the specification that rests on it, not only that row.
 
 ## 14. Review
 

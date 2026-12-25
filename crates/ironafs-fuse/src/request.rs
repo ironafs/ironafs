@@ -173,7 +173,7 @@ impl ForgetBatch<'_> {
 }
 
 /// A decoded request (fuse-codec.md 2, point 1), with the reply it takes.
-/// The three requests that take no reply carry none (5.6, point 1).
+/// The four requests that take no reply carry none (5.6, point 1).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request<'a> {
     /// INIT: answer with [`InitReply::answer`], which negotiates with the
