@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The file calls the driver makes, each on a held directory and one name
+//! The file calls the driver makes, each on an open directory and one name
 //! in it.
 //!
 //! The trait is what the driver needs of a system. A production
@@ -13,7 +13,6 @@ use std::ffi::OsString;
 use std::fs::{File, FileType, Metadata, TryLockError};
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 
 /// What an entry is, itself: a link is never followed to say it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +38,21 @@ impl From<FileType> for Kind {
     }
 }
 
+/// Why an open was refused.
+#[derive(Debug)]
+pub(crate) enum Refused {
+    /// The entry is a symbolic link.
+    Link,
+    /// Anything else.
+    Io(io::Error),
+}
+
+impl From<io::Error> for Refused {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
 /// Which object an entry or a handle is: its filesystem and its number
 /// there. No other object has it while a handle on this one is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +67,10 @@ pub(crate) struct Status {
     pub(crate) kind: Kind,
     pub(crate) identity: Identity,
     pub(crate) size: u64,
+    /// The account that owns it.
+    pub(crate) owner: u32,
+    /// The mode's rights: of the owner, the group and all others.
+    pub(crate) mode: u32,
 }
 
 impl From<Metadata> for Status {
@@ -64,45 +82,47 @@ impl From<Metadata> for Status {
                 inode: metadata.ino(),
             },
             size: metadata.len(),
+            owner: metadata.uid(),
+            mode: metadata.mode() & 0o777,
         }
     }
 }
 
-/// The calls. A `name` is one component, or `..` where the driver's
-/// construction says so. None follows a link at `name`: a production
-/// `open_dir` and `open_file` refuse one in the open itself. The driver
-/// compares the opened handle's identity with the entry's as a second
-/// barrier only: nothing holds the entry between the look and the open, so
-/// its number can be used again.
+/// The calls. A `name` is one component, never `.` or `..`. None follows a
+/// link at `name`: a production `open_dir` and `open_file` refuse one in the
+/// open itself, and say so with [`Refused::Link`] whatever error the system
+/// gives for it. The driver compares the opened handle's identity with the
+/// entry's as a second barrier only: nothing holds the entry between the
+/// look and the open, so its number can be used again.
 pub(crate) trait Host: Send + Sync {
-    /// A held directory.
+    /// An open directory, closed when dropped.
     type Dir: Send + Sync;
 
-    /// What `path` names itself, a link included.
-    fn root_entry(&self, path: &Path) -> io::Result<Status>;
-    /// Opens a directory and nothing else, without waiting on what is
-    /// there; refuses a link as the last component of `path`.
-    fn open_root(&self, path: &Path) -> io::Result<Self::Dir>;
-    /// Takes the exclusive lock on a held directory, without waiting.
+    /// The account the daemon runs as.
+    fn account(&self) -> u32;
+    /// Opens the top directory, `/`.
+    fn open_top(&self) -> io::Result<Self::Dir>;
+    /// Takes the exclusive lock on an open directory, without waiting.
     fn try_lock(&self, dir: &Self::Dir) -> Result<(), TryLockError>;
-    /// Opens a directory and nothing else.
-    fn open_dir(&self, dir: &Self::Dir, name: &str) -> io::Result<Self::Dir>;
+    /// Opens a directory and nothing else, without waiting on what is
+    /// there.
+    fn open_dir(&self, dir: &Self::Dir, name: &str) -> Result<Self::Dir, Refused>;
     fn dir_status(&self, dir: &Self::Dir) -> io::Result<Status>;
     fn entry(&self, dir: &Self::Dir, name: &str) -> io::Result<Status>;
     /// Opens for reading, without waiting on what is there.
-    fn open_file(&self, dir: &Self::Dir, name: &str) -> io::Result<File>;
+    fn open_file(&self, dir: &Self::Dir, name: &str) -> Result<File, Refused>;
     fn file_status(&self, file: &File) -> io::Result<Status>;
     /// The bytes from `offset`, at most `limit` of them, fewer only at the
     /// file's end.
     fn read(&self, file: &File, offset: u64, limit: u64) -> io::Result<Vec<u8>>;
-    /// Creates exclusively, for the owner only.
+    /// Creates exclusively, open to the owner only from its creation.
     fn create_file(&self, dir: &Self::Dir, name: &str) -> io::Result<File>;
     /// Writes all of `bytes`, or fails: a short write is continued, never
     /// reported as success.
     fn write(&self, file: &File, bytes: &[u8]) -> io::Result<()>;
     fn sync_file(&self, file: &File) -> io::Result<()>;
     fn sync_dir(&self, dir: &Self::Dir) -> io::Result<()>;
-    /// Creates exclusively, for the owner only.
+    /// Creates exclusively, open to the owner only from its creation.
     fn make_dir(&self, dir: &Self::Dir, name: &str) -> io::Result<()>;
     fn rename(&self, dir: &Self::Dir, from: &str, to: &str) -> io::Result<()>;
     fn remove_file(&self, dir: &Self::Dir, name: &str) -> io::Result<()>;

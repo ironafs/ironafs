@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use ironafs_cache::{Disk, DiskError, DiskOp, Durability, ReadRange};
+use ironafs_cache::{Disk, DiskError, DiskOp, ReadRange};
 
 use super::{Scratch, StdHost, dir, file, put};
 use crate::driver::Driver;
@@ -24,7 +24,7 @@ fn a_full_volume_is_no_space_and_leaves_a_prefix() {
     put(&driver, &file("d", "kept"), b"kept");
     let bytes = vec![7_u8; 2 << 20];
     assert_eq!(
-        driver.create(&file("d", "big"), &bytes, Durability::Synced),
+        driver.create(&file("d", "big"), &bytes),
         Err(DiskError::NoSpace)
     );
     let left = std::fs::read(scratch.at("d/big")).unwrap();
@@ -38,15 +38,16 @@ fn a_full_volume_is_no_space_and_leaves_a_prefix() {
 }
 
 #[test]
-#[ignore = "needs an empty tmpfs of one mebibyte at IRONAFS_DISK_TEST_TMPFS: run on a configured Linux machine"]
+#[ignore = "needs an empty tmpfs of one mebibyte at IRONAFS_DISK_TEST_TMPFS, in the directory clean of a directory only this account can use: run on a configured Linux machine"]
 fn a_volume_mounted_in_the_state_directory_is_not_used() {
     let mounted = std::env::var(TMPFS).unwrap();
     let mounted = Path::new(&mounted);
-    let driver = Driver::open(StdHost, mounted.parent().unwrap()).unwrap();
+    let state = mounted.parent().unwrap().parent().unwrap();
+    let (driver, _root) = Driver::open(StdHost, state).unwrap();
     let name = mounted.file_name().unwrap().to_str().unwrap();
     let op = DiskOp::Create;
     assert_eq!(
-        driver.create(&file(name, "a"), b"x", Durability::Unsynced),
+        driver.create(&file(name, "a"), b"x"),
         Err(DiskError::Io { op })
     );
     assert!(!mounted.join("a").exists());

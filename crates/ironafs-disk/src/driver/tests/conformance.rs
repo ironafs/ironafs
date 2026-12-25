@@ -7,7 +7,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use ironafs_cache::{Disk, DiskError, DiskOp, Durability, EntryKind, ReadRange};
+use ironafs_cache::{Disk, DiskError, DiskOp, EntryKind, ReadRange};
 
 use super::{Scratch, WHOLE, dir, file, name, put, with_dir};
 
@@ -16,11 +16,8 @@ fn create_is_exclusive_and_never_replaces() {
     let scratch = Scratch::new();
     let driver = with_dir(&scratch);
     let path = file("d", "a");
-    driver.create(&path, b"one", Durability::Synced).unwrap();
-    assert_eq!(
-        driver.create(&path, b"two", Durability::Synced),
-        Err(DiskError::Exists)
-    );
+    driver.create(&path, b"one").unwrap();
+    assert_eq!(driver.create(&path, b"two"), Err(DiskError::Exists));
     assert_eq!(driver.read(&path, WHOLE), Ok(b"one".to_vec()));
 }
 
@@ -53,7 +50,7 @@ fn a_missing_parent_fails_a_creation_as_its_own_step() {
     let scratch = Scratch::new();
     let driver = scratch.driver();
     assert_eq!(
-        driver.create(&file("d", "a"), b"", Durability::Unsynced),
+        driver.create(&file("d", "a"), b""),
         Err(DiskError::Io { op: DiskOp::Create })
     );
     let op = DiskOp::CreateDir;
@@ -117,8 +114,10 @@ fn a_missing_entry_is_not_found() {
         assert_eq!(driver.rename(&dir(parent), &name("a"), &name("b")), missing);
     }
     assert_eq!(driver.remove_dir(&dir("gone")), missing);
-    assert_eq!(driver.sync_dir(&dir("gone")), missing);
-    assert_eq!(driver.list(&dir("gone"), None, 9).map(|_| ()), missing);
+    assert_eq!(
+        driver.list(Some(&dir("gone")), None, 9).map(|_| ()),
+        missing
+    );
 }
 
 /// Reads a part of the file `d/a`.
@@ -177,10 +176,19 @@ fn read_refuses_what_is_not_a_file() {
 }
 
 #[test]
+fn list_without_a_directory_is_of_the_clean_trees_top() {
+    let scratch = Scratch::new();
+    let driver = with_dir(&scratch);
+    fs::write(scratch.root().join("beside"), b"").unwrap();
+    let listed = driver.list(None, None, 9);
+    assert_eq!(listed, Ok(vec![(name("d"), EntryKind::Dir)]));
+}
+
+#[test]
 fn list_pages_in_byte_order_to_the_end() {
     let scratch = Scratch::new();
     let driver = with_dir(&scratch);
-    assert_eq!(driver.list(&dir("d"), None, 9), Ok(Vec::new()));
+    assert_eq!(driver.list(Some(&dir("d")), None, 9), Ok(Vec::new()));
     for entry in ["b", "a-1", "a.1", "10", "9", "a_1"] {
         put(&driver, &file("d", entry), b"");
     }
@@ -188,7 +196,7 @@ fn list_pages_in_byte_order_to_the_end() {
     let mut listed = Vec::new();
     let mut after = None;
     loop {
-        let page = driver.list(&dir("d"), after.as_ref(), 3).unwrap();
+        let page = driver.list(Some(&dir("d")), after.as_ref(), 3).unwrap();
         assert!(page.len() <= 3);
         let Some((last, _)) = page.last() else { break };
         after = Some(last.clone());
@@ -206,7 +214,7 @@ fn list_pages_in_byte_order_to_the_end() {
     ]
     .map(|(entry, kind)| (name(entry), kind));
     assert_eq!(listed, expected);
-    assert_eq!(driver.list(&dir("d"), None, 0), Ok(Vec::new()));
+    assert_eq!(driver.list(Some(&dir("d")), None, 0), Ok(Vec::new()));
 }
 
 #[test]
@@ -218,9 +226,12 @@ fn list_leaves_out_and_counts_a_name_the_interface_cannot_hold() {
     }
     let (a, b) = ((name("a"), EntryKind::File), (name("b"), EntryKind::File));
     assert_eq!(driver.unlisted(), 0);
-    assert_eq!(driver.list(&dir("d"), None, 1), Ok(vec![a]));
+    assert_eq!(driver.list(Some(&dir("d")), None, 1), Ok(vec![a]));
     // The later pages of one listing count nothing again.
-    assert_eq!(driver.list(&dir("d"), Some(&name("a")), 1), Ok(vec![b]));
+    assert_eq!(
+        driver.list(Some(&dir("d")), Some(&name("a")), 1),
+        Ok(vec![b])
+    );
     assert_eq!(driver.unlisted(), 2);
     // What was left out still keeps the directory from being removed.
     driver.remove(&file("d", "a")).unwrap();

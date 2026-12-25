@@ -9,10 +9,11 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use crate::host::{Host, Kind, Status};
+use crate::host::{Host, Kind, Refused, Status};
 
 /// A held directory of [`StdHost`].
 pub(crate) struct HeldDir {
@@ -54,32 +55,50 @@ impl fmt::Debug for HeldDir {
 impl Host for StdHost {
     type Dir = HeldDir;
 
-    fn root_entry(&self, path: &Path) -> io::Result<Status> {
-        fs::symlink_metadata(path).map(Status::from)
+    /// The owner of a file this process makes.
+    fn account(&self) -> u32 {
+        static ACCOUNT: OnceLock<u32> = OnceLock::new();
+        *ACCOUNT.get_or_init(|| {
+            let name = format!("ironafs-disk-{}-account", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let owner = File::create_new(&path).unwrap().metadata().unwrap().uid();
+            fs::remove_file(&path).unwrap();
+            owner
+        })
     }
 
-    fn open_root(&self, path: &Path) -> io::Result<HeldDir> {
-        HeldDir::open(path)
+    fn open_top(&self) -> io::Result<HeldDir> {
+        HeldDir::open(Path::new("/"))
     }
 
     fn try_lock(&self, dir: &HeldDir) -> Result<(), TryLockError> {
         dir.file.try_lock()
     }
 
-    fn open_dir(&self, dir: &HeldDir, name: &str) -> io::Result<HeldDir> {
-        HeldDir::open(&dir.at(name)?)
+    fn open_dir(&self, dir: &HeldDir, name: &str) -> Result<HeldDir, Refused> {
+        Ok(HeldDir::open(&dir.at(name)?)?)
     }
 
+    /// The system's directory for temporary files is open to every account.
+    /// The driver rightly refuses to work below it, so it is shown here as
+    /// closed: it is the one with the sticky bit.
     fn dir_status(&self, dir: &HeldDir) -> io::Result<Status> {
-        self.file_status(&dir.file)
+        const STICKY: u32 = 0o1000;
+        let metadata = dir.file.metadata()?;
+        let open_to_all = metadata.mode() & STICKY != 0;
+        let mut status = Status::from(metadata);
+        if open_to_all {
+            status.mode &= !0o022;
+        }
+        Ok(status)
     }
 
     fn entry(&self, dir: &HeldDir, name: &str) -> io::Result<Status> {
         fs::symlink_metadata(dir.at(name)?).map(Status::from)
     }
 
-    fn open_file(&self, dir: &HeldDir, name: &str) -> io::Result<File> {
-        File::open(dir.at(name)?)
+    fn open_file(&self, dir: &HeldDir, name: &str) -> Result<File, Refused> {
+        Ok(File::open(dir.at(name)?)?)
     }
 
     fn file_status(&self, file: &File) -> io::Result<Status> {
