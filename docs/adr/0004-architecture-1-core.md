@@ -362,10 +362,14 @@ specification fixes (5.2, point 4).
    - neither `ironafs-sim` nor `ironafs-test-support` declares a
      dependency of any kind on `ironafs-clock`, or reaches it through
      normal or build dependencies, and `ironafs-clock` declares none of
-     any kind on `ironafs-sim`. This is a rule on those edges only. It
-     does not see a development dependency that leads to `ironafs-clock`
-     through another crate, or a clock read through `ironafs-os`, so it
-     does not show that a simulated run is free of real time.
+     any kind on `ironafs-sim`. The rule refuses those edges and no
+     others, so it is no proof that a simulated run gets only simulated
+     time. Three examples of what it does not refuse: a development
+     dependency on a crate that itself depends on `ironafs-clock`; a test
+     of another crate that uses both `ironafs-clock` and `ironafs-sim`; a
+     clock read through `ironafs-os`. What has to show it is open, and is
+     settled before the change that creates `ironafs-clock` (seams
+     specification, section 13, Q20).
 
    `check-deps` refuses each declaration and graph path these rules
    forbid; for the rules on `ironafs-disk` and `ironafs-sim`, from the

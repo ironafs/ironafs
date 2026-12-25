@@ -618,10 +618,11 @@ invariant.
     `ironafs-os` to a new driver crate, `ironafs-clock`, over
     `ironafs-time` and `ironafs-os`. `ironafs-os` keeps the reads.
     Point 4 forbids named dependency edges between the new crate and the
-    simulator and `ironafs-test-support`, and says which routes to real
-    time it does not see. Point 3 counts the crate among those known by
-    their names, so that rule also sees a declaration Cargo has not
-    resolved.
+    simulator and `ironafs-test-support`, says that this is no proof that
+    a simulated run gets only simulated time, and leaves that proof to
+    Q20 of the seams specification. Point 3 counts the crate among those
+    known by their names, so that rule also sees a declaration Cargo has
+    not resolved.
   - Evidence. Two Working rules excluded each other. Point 7 put the
     production clocks in `ironafs-os`, and ADR 0005, point 1.4, gives that
     crate no dependency, so it cannot name the `Clock` trait of

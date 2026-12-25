@@ -73,10 +73,14 @@ sentence that starts "The simulator is":
 > - neither `ironafs-sim` nor `ironafs-test-support` declares a
 >   dependency of any kind on `ironafs-clock`, or reaches it through
 >   normal or build dependencies, and `ironafs-clock` declares none of
->   any kind on `ironafs-sim`. This is a rule on those edges only. It
->   does not see a development dependency that leads to `ironafs-clock`
->   through another crate, or a clock read through `ironafs-os`, so it
->   does not show that a simulated run is free of real time.
+>   any kind on `ironafs-sim`. The rule refuses those edges and no
+>   others, so it is no proof that a simulated run gets only simulated
+>   time. Three examples of what it does not refuse: a development
+>   dependency on a crate that itself depends on `ironafs-clock`; a test
+>   of another crate that uses both `ironafs-clock` and `ironafs-sim`; a
+>   clock read through `ironafs-os`. What has to show it is open, and is
+>   settled before the change that creates `ironafs-clock` (seams
+>   specification, section 13, Q20).
 
 > The simulator is a test-only workspace crate, `ironafs-sim`, which is
 > never shipped.
@@ -514,9 +518,15 @@ encoding is the simulator's specification's.
    - neither `ironafs-sim` nor `ironafs-test-support` declares a
      dependency of any kind on `ironafs-clock`, or reaches it through
      normal or build dependencies, and `ironafs-clock` declares none of
-     any kind on `ironafs-sim`. This covers those edges only: not a
-     development dependency that leads there through another crate, and
-     not a clock read through `ironafs-os` [ADR 0004 C4.4: Working].
+     any kind on `ironafs-sim` [ADR 0004 C4.4: Working]. `check-deps`
+     has neither this rule nor its planted self-test yet: both come with
+     the change that creates `ironafs-clock`. The rule refuses those
+     edges and no others, so it is no proof that a simulated run gets
+     only simulated time. Three examples of what it does not refuse: a
+     development dependency on a crate that itself depends on
+     `ironafs-clock`; a test of another crate that uses both
+     `ironafs-clock` and `ironafs-sim`; a clock read through
+     `ironafs-os`. Section 13, Q20, holds what is missing.
 
    What a lint cannot see (an address, or a hashed order reaching a
    decision by arithmetic) is caught at run time by strict replay (5.6,
@@ -2399,7 +2409,8 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
 6. The danger here is a false pass: a blocking point the scheduler cannot
    see, a task that reads the host, or a test that cannot fail. 5.2,
    point 5, 5.3, point 6, 5.6, points 9 to 11, and the planted tests of
-   10.5 close them.
+   10.5 close them, but for one gap: nothing shows yet that a simulated
+   run gets only simulated time (section 13, Q20).
 
 ## 9. How the invariants are kept
 
@@ -2411,7 +2422,7 @@ listed with its crate.
 | C3, points 1 and 3 | 5.2 to 5.5 | `xtask`: `seams::core_names_no_real_io` (planted, one per banned item, through a re-export and a wrapper) |
 | C3, points 4 and 5; O45, point 5 | 5.6, point 13; 5.7, point 3 | `xtask`: `seams::core_spawns_no_thread` (planted) |
 | C3, point 6, and its trigger | 5.6, points 4 and 11 | `ironafs-sim`: `replay::sample_read_replays_byte_identically`, `replay::planted_divergence_is_caught_at_its_decision` |
-| C4, points 1, 3, 4 and 7 | 5.2, points 1, 2, 4 and 5 | `xtask`: `check-deps --self-test`, `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
+| C4, points 1, 3, 4 and 7 | 5.2, points 1, 2, 4 and 5 | `xtask`: `check-deps --self-test` (for the rules on `ironafs-clock`, from the change that creates it), `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
 | C16, points 2 and 3 | 5.8, points 2 and 3 | `ironafs-client`: `read::break_before_submission_is_fenced` (both binding roles) |
 | C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_recorded_before_drop`, `read::overload_fences_install`, `read::no_ticket_over_pending_overload`; `binding::overload_pushes_epoch_advance` |
 | C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
@@ -2798,11 +2809,15 @@ Mutations listed with a case are each run and must be caught.
 
 ### 10.6 Gaps
 
-None in this page's requirements. The tests above are written by the
-issues that implement each crate: the simulator (issue #79), the
-production `Disk` driver (issue #99), `ironafs-rx` (issue #90), and the
-conformance bodies after both the simulator and the production drivers
-exist.
+One in this page's requirements: no check or test shows that a simulated
+run, its test entry points included, gets only simulated time. Section 13,
+Q20, holds it.
+
+The tests above are written by the issues that implement each crate: the
+simulator (issue #79), the production `Disk` driver (issue #99),
+`ironafs-rx` (issue #90), the production `Clock` in `ironafs-clock` (no
+issue yet), and the conformance bodies after both the simulator and the
+production drivers exist.
 
 ## 11. Revisit if
 
@@ -3074,6 +3089,16 @@ real platforms.
   unserved when a measurement ends. Blocks: the conformance body's wake
   bound case (5.9, point 4), which is #156's, so #156 waits on #263.
   Tracked in issue #263.
+- **Q20. Only simulated time in a simulated run.** Open. The rule on
+  `ironafs-clock` in C4, point 4, refuses named dependency edges and is no
+  proof of this (5.2, point 5), and no other check gives one. To settle:
+  what counts as a simulated run, the test entry points of every crate
+  that uses `ironafs-sim` included; which sources of real time have to be
+  kept out of it; and what shows that they are, with a planted case that
+  fails. `ironafs-clock` keeps its development dependency on
+  `ironafs-test-support`, which its conformance tests need. Decision
+  needed before the change that creates `ironafs-clock`. Blocks: that
+  change. Tracked here until the issue for `ironafs-clock` is filed.
 
 ## 14. Review
 
