@@ -3,11 +3,7 @@
 
 # The network-generation source
 
-Status: draft (2026-11-21). Raised in issue #97. Built so far: the crate
-`ironafs-netgen`, which holds the counter, the hooks, the decoder and the
-state machine. Not built: the driver `ironafs-net` and the socket site it
-uses (5.8, points 1 to 5, 7 and 11; section 10, points 4 and 6). They come
-in a later change of #97.
+Status: draft (2026-11-21). Raised in issue #97.
 
 Kind: behaviour. It has a protocol part, the route-netlink messages the
 Linux monitor reads from the kernel, a peer IronAFS does not control
@@ -120,8 +116,8 @@ Not covered, and where it is:
    route change moves it `[OWN]`. Narrowing would need the route answer
    (section 2) and a list of servers; the cost is more moves on a host
    whose routes change often (C23's "Revisit if").
-3. **Nexthop objects** `[OWN]`. ADR 0005's row 23 and sheet 23 are to hold
-   the group set, by an amendment that comes with the driver (5.8, point 9);
+3. **Nexthop objects** `[OWN]`. ADR 0005's row 23 and sheet 23 hold the
+   group set, by an amendment proposed on 2026-12-24 (5.8, point 9);
    this point gives the reason for its nexthop group. Routes can point at
    a nexthop object (Linux 5.3 and later), and a change to that object
    changes where those routes lead. Whether the
@@ -411,14 +407,14 @@ any byte it covers is read, and every sum uses checked arithmetic.
 
 ### 5.8 Stop, wake and barrier model
 
-Status: the attempts and their deadlines are built in `ironafs-netgen`;
-the driver is not, and the two durations of point 8 are provisional. This
+Status: built, with the two durations of point 8 still provisional. This
 subsection is the design of the monitor's driver under ADR 0005, sheet
 23, as amended on 2026-11-22 (row 23: the bounded wait, the wake
-descriptor and non-blocking sends and receives) and by an amendment that
-comes with the driver (the group set of point 9 and the wait on a wake
+descriptor and non-blocking sends and receives) and by the amendment
+proposed on 2026-12-24 (the group set of point 9 and the wait on a wake
 alone, point 4, step 9). Where a point applies sheet 23, it quotes the
-text it applies.
+text it applies. Point 12 lists where the code fills a gap in these
+points or differs from them.
 
 1. **The parts** `[OWN]`.
    - **Two workers,** each a thread of `ironafs-net` that owns one route
@@ -1022,8 +1018,7 @@ text it applies.
 8. **Deadline durations,** named constants of `ironafs-netgen`
    `[OWN]`, provisional until section 13, Q7, is measured on every
    supported kernel, which is before the change that adds the driver is
-   merged. No driver runs the monitor before that change, and it may
-   change both values:
+   merged:
    - `DUMP_DEADLINE`, 10 seconds, for each link and address dump: from
      the request's registration to its `NLMSG_DONE`.
    - `BARRIER_DEADLINE`, 10 seconds, from the barrier's registration to
@@ -1041,8 +1036,8 @@ text it applies.
      an attempt at least once before it expires.
 
 9. **The group set and the nexthops.** The group set is the one ADR 0005
-   is to state in row 23 and in sheet 23's first obligation, by the
-   amendment that comes with the driver (#97): the eight groups of 5.1, points 1 and 3,
+   states in row 23 and in sheet 23's first obligation, by the amendment
+   proposed on 2026-12-24 (#97): the eight groups of 5.1, points 1 and 3,
    as the constant mask `0x8004_05d1`. It is final once the owner accepts
    that amendment (ADR 0005, point 7.1). The bind with the nexthop bit
    was measured on a kernel before 5.3; section 13, Q5, says which
@@ -1262,9 +1257,30 @@ text it applies.
         while the clock fails: each is followed by one wait on the wake
         alone, and none is counted.
     The Linux tests of section 10, point 4, stay, and gain: the
-    handle's drop on an idle host returns.
+    handle's drop on an idle host returns. The rebuild also moves the
+    burst in `ironafs-os`'s kernel test
+    (`a_burst_the_socket_does_not_read_is_an_overflow`), which today
+    writes a file in the temporary directory named by the process id,
+    to `ip -batch -` on its standard input, as `ironafs-net`'s own
+    overflow test does, so no test writes a file at a path another
+    user could predict.
 
-12. **As built:** comes with the driver.
+12. **As built** `[OWN]`: what the points above leave open, and where
+    the code or its tests differ from them.
+    - **An interrupted send whose attempt has ended meanwhile waits for
+      nothing:** the worker goes on as after step 5's hold.
+    - **An unwind in `spawn` before "start" halts the source** in place
+      of stopping it (5.2, point 4): a thread that unwinds calls no hook.
+      A worker that had started has by then told the stop through its exit
+      guard.
+    - **A socket marked to be made again is not received on** once an
+      expiry in step 7 marks it, unless a flag is pending, which its
+      receive must resolve.
+    - **A replaced socket is closed after the lock is released,** as
+      every other call on a descriptor is made without it.
+    - **The check that a wake's owner side is not `Send`** (test 18) is a
+      unit test that does not compile if it becomes `Send`, in place of a
+      compile-fail doc-test, which could not name a private type.
 
 ## 6. Arithmetic
 
@@ -1413,9 +1429,9 @@ Not applicable: the monitor talks only to the local kernel.
   (5.8, points 5 and 6).
 - **Q7. The deadline durations** (5.8, point 8): `DUMP_DEADLINE` and
   `BARRIER_DEADLINE` are provisional. Sheet 23 wants them "settled
-  there before code"; `ironafs-netgen` holds provisional values, which no
-  driver uses yet, and the change that adds the driver is not merged
-  before the measurement settles them: on each supported kernel (Ubuntu 24.04
+  there before code"; the code exists with the provisional values, and
+  the driver is not merged before the measurement settles them: on each
+  supported kernel (Ubuntu 24.04
   and 26.04, x86-64 and Arm64; section 13.1), in a
   network namespace holding the caps' worst case (1,024 links and 4,096
   addresses, 5.5, point 3), the time from registration to `NLMSG_DONE`
@@ -1473,12 +1489,260 @@ Not applicable: the monitor talks only to the local kernel.
 
 ### 13.1 Measurements
 
-The tests that measure use the socket site, which is not built yet. They
-come with the driver, and so do their results and how each was obtained.
-Until then, what this page says was measured (5.1, point 3; 5.7, point 4;
-5.8, point 9; Q5) has its evidence outside this repository. Of the code
-here only the barrier's rule rests on it (5.7, point 4), and that rule
-fails closed: a barrier not acknowledged so publishes nothing.
+Made with the ignored tests of
+`crates/ironafs-os/src/linux_rtnetlink/tests/kernel/measure.rs`, through
+row 23's site alone, each as root in a network namespace of its own.
+On the hosted runners the same tests need a manually dispatched
+workflow, which the repository's workflow policy has still to admit.
+From the repository's root:
+
+```sh
+unshare --net -- cargo test -p ironafs-os --lib --locked -- \
+  --ignored --exact --nocapture --test-threads 1 \
+  linux_rtnetlink::tests::kernel::measure::<test>
+```
+
+| Question | Test | Settings |
+|---|---|---|
+| Q5 | `q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind` | none |
+| Q7, Q9 | `q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case` | `IRONAFS_MEASURE_ROUNDS=1000`; `IRONAFS_MEASURE_CHURN` unset, for both modes; `IRONAFS_MEASURE_RECEIVE_BUFFER`, see below |
+| A drained socket, below | `a_drained_socket_is_told_of_changes_again_after_an_overflow` | `IRONAFS_MEASURE_SECONDS=60` |
+| Q8 | `q8_every_report_is_explained_by_its_receive_over_overflows_and_churn` | `IRONAFS_MEASURE_SECONDS=3600` |
+| Q10 | `q10_what_a_notification_of_another_process_s_change_carries` | none |
+
+Q7's backlog is three quarters of the notify socket's receive buffer,
+which is the size the kernel gives a new socket,
+`/proc/sys/net/core/rmem_default`. The kernel `6.8.0-147-generic` does not
+show that file in a network namespace of its own. There, set
+`IRONAFS_MEASURE_RECEIVE_BUFFER` to what the file holds outside, read
+before `unshare`; without either the test fails before it measures. Only
+the measurement reads the file, never the monitor.
+
+**The churn** is a line of `ip -batch` processes, one after another, each
+adding and removing 2,000 routes ten times. One process that reads lines
+without end grew until the kernel killed it (Q7 below), so each has an end.
+No route changes while one process ends and the next starts: "under churn"
+means with these pauses. Each run under churn prints the number of
+processes, the most memory one had used, and the longest time from the last
+line written to one to the start of the next, which leaves out the start-up
+of `ip` itself. A process that fails, or used more than 512 MiB, ends the
+churn, and a measurement whose churn ended fails.
+
+**A barrier round ends at an overflow,** as the monitor gives its barrier up
+there (5.7, point 6), and is counted apart from a round with no answer
+within 10 seconds. An overflow round is a failed round of Q7 whose cause is
+known.
+
+**A drained socket.** Its test lets the notify socket overflow under churn,
+drains it, and looks whether the queue fills again with no further receive.
+If the queue stands still for a second although the churn runs, the test
+prints what a wait and a receive then return, and ends.
+
+Times are from the awake clock; "max"
+is the longest of all rounds. EXECUTED 2026-11-24 unless marked pending.
+
+**Venues.**
+
+- **Arm64 guest:** the podman Linux machine, kernel
+  `7.1.4-200.fc44.aarch64`, in a container with `CAP_NET_ADMIN`. Q8's
+  hour overlapped a software-emulated guest (the Q5 venue below) in a
+  second container; Q7 and Q9 ran alone.
+- **Kernel before 5.3:** Debian 10's generic arm64 cloud image, version
+  `20240703-1797` (`debian-10-generic-arm64.tar.xz`, SHA-512
+  `e3f7c27d539ea0a0c93dd6e9b6fd00e6967c48d5e43fc0b07236fc74ccf865fc2b6994877cad4666425ccb552cfb8472511ba91330aa729dd95528099fa10523`,
+  from cloud.debian.org), kernel `4.19.0-27-arm64` (Debian `4.19.316-1`),
+  booted under QEMU 10.0.13's software emulation (`virt`, Cortex-A72),
+  running the static musl build of the tests. Under the Apple
+  Hypervisor (`vfkit`), with the image's own boot loader and with the
+  kernel booted directly, the guest showed no output and never wrote its
+  disk, twice; that venue was not used.
+- **Hosted Ubuntu runners (24.04 and 26.04, x86_64 and Arm64):** the
+  only Linux rows of the supported matrix (ADR 0004, L37, point 1; L38
+  has none), so Ubuntu 24.04's is the oldest supported kernel. The
+  runs of November 2026 there, at `21e7723`, do not count: the measuring
+  tests have changed since. Runs of the present tests, once the pull request
+  is open, are to supply the evidence, by the workflow named above. The oldest candidate, RHEL 7.9's
+  `3.10.0-1160` series (L39, point 3), is x86_64 only and was not
+  measured: no x86_64 guest runs here.
+
+**The privileged tests on Ubuntu 24.04.** EXECUTED 2026-12-24, one run
+each, on x86-64 with the kernel `6.8.0-147-generic`, as root in a private
+network namespace, at `6da4aa35`. No other kernel ran them in that round.
+All six passed:
+
+- `ironafs-os`, in `linux_rtnetlink::tests::kernel`:
+  `each_change_of_link_address_route_and_rule_is_seen_on_the_notify_socket`,
+  `a_nexthop_object_added_and_removed_is_seen_on_the_notify_socket`,
+  `a_burst_the_socket_does_not_read_is_an_overflow` and
+  `a_datagram_another_netlink_socket_sends_to_the_group_is_not_the_kernel_s`;
+- `ironafs-net`, the monitor on a real kernel:
+  `an_address_a_route_and_a_policy_rule_each_move_the_generation` and
+  `an_overflow_moves_the_generation_then_a_snapshot_moves_it_again`.
+
+They show that the bind with the nexthop bit succeeds there and that each
+kind of change arrives. The same six passed again on that kernel at
+`4a6c1798`, one run each, in a private network namespace. They are not the
+measurements of Q7, Q8 or Q10, which are reported below. The six passed
+once more at `68a4e32f`, one run each, with the monitor's code as it is now.
+
+**Q5. The nexthop bit.** On `4.19.0-27-arm64`,
+which has no nexthop objects (`ip nexthop add` fails), the notify
+socket's bind with the nexthop bit succeeds, and the socket then
+receives a link, an address, a route and a rule change, each seen; the
+barrier's no-op is acknowledged. On `7.1.4-200.fc44.aarch64` the same,
+with nexthop objects present. On Ubuntu 24.04 x86-64
+(`6.8.0-147-generic`, EXECUTED 2026-12-24 at `4a6c1798` and again at
+`68a4e32f`) the same: the bind succeeds, the link, address, route and rule changes are each seen,
+the no-op is acknowledged and nexthop objects are present, which settles
+Q5 there. Ubuntu 24.04 on Arm64, and 26.04: pending.
+
+**Q7. The deadline durations.** On `6.8.0-147-generic` (x86-64, EXECUTED
+2026-12-24 at `3badc252`, receive buffer 212,992 bytes), without churn, no
+round of 1,000 failed and none overflowed:
+
+| Churn | Round trip | Failed | p50 | p99 | Max |
+|---|---|---|---|---|---|
+| none | link dump | 0 | 3.58 ms | 5.30 ms | 5.80 ms |
+| none | address dump | 0 | 1.18 ms | 1.55 ms | 1.90 ms |
+| none | barrier | 0 | 0.54 ms | 0.71 ms | 0.83 ms |
+
+Under churn, at `68a4e32f` (EXECUTED 2026-12-24, the same buffer), 1,000
+rounds of each, in 12.7 seconds:
+
+| Churn | Round trip | Failed | p50 | p99 | Max |
+|---|---|---|---|---|---|
+| routes | link dump | 0 | 4.08 ms | 10.30 ms | 21.89 ms |
+| routes | address dump | 0 | 1.34 ms | 1.67 ms | 11.39 ms |
+| routes | barrier | 288 | 0.58 ms | 0.75 ms | 0.84 ms (of 712) |
+
+- **Every round trip that ended** is far under a tenth of its deadline,
+  which is 1 second. The longest, 21.89 ms, is a link dump.
+- **The 288 failed rounds are explained.** In each, a receive returned the
+  overflow error, and the round ended there. The queue held 212,160 bytes
+  of 212,992 when the barrier was sent in 280 of them, and at least 205,440
+  in the other 8. No round failed without an overflow. Whether the kernel
+  would still have acknowledged such a barrier is not known, and the
+  monitor does not wait to see.
+- **How often is the test's doing.** It leaves the queue unread until it is
+  three quarters full, while routes change all the time. The monitor reads
+  all the time. So 288 of 1,000 is no rate to expect of it.
+- **What the monitor does** at such an overflow: it withholds the
+  generation, tells every consumer, makes the notify socket again and takes
+  a fresh snapshot (5.7, point 6). The barrier is abandoned at once, not at
+  its deadline, and nothing is counted (section 7), so overflows alone never
+  stop the source. While they go on, nothing is readable.
+- **So Q7 is settled for this kernel:** both durations stand, by the
+  question's own rule.
+- **What this does not show.** It is one virtual machine, one kernel build
+  and one run of each mode. It says nothing of Ubuntu 24.04 on Arm64 or of
+  26.04, which the question asks for too; nor of a slower or busier host,
+  another receive buffer, or churn of links and addresses. The longest of
+  1,000 rounds is no bound. The test times the socket site, not the monitor.
+
+An earlier run at `08e3656d`, 150 rounds of each, agrees: no dump failed
+(at most 15.22 ms), 122 barriers were acknowledged (at most 2.41 ms) and 28
+overflowed.
+
+Two earlier runs under churn, at `3badc252` and at `29847bc0`, gave nothing:
+the churn was then one `ip` process for the whole run, which grew to about
+31.8 GB and was killed for lack of memory. The queue stood at 0 because no
+route changed any more.
+
+**A drained socket** (`6.8.0-147-generic`, x86-64, EXECUTED 2026-12-24 at
+`29847bc0`, 60 seconds): in 3,488 rounds the socket overflowed 3,323 times,
+with at least 212,160 bytes unread each time. After each of the 3,322
+overflows that another round followed, the drained queue filled again with
+no further receive. No socket fell silent. Again at `08e3656d`: 3,449
+rounds, 3,261 overflows, 3,260 of 3,260 filled again, none silent. Other
+kernels: pending.
+
+At the caps' worst case (1,024 links
+and 4,096 addresses, counted in each dump), 1,000 rounds of each, on
+`7.1.4-200.fc44.aarch64`, which is not a supported kernel. The barrier's backlog: 24 address additions
+and removals before each no-op, queuing 161,280 of the receive buffer's
+212,992 bytes; under churn, the churn itself, left unread until it
+queued three quarters of the buffer. A round with no answer within 10
+seconds is a failed round.
+
+| Churn | Round trip | Failed | p50 | p99 | Max |
+|---|---|---|---|---|---|
+| none | link dump | 0 | 1.03 ms | 1.22 ms | 1.59 ms |
+| none | address dump | 0 | 0.41 ms | 0.49 ms | 0.81 ms |
+| none | barrier | 0 | 0.21 ms | 0.25 ms | 0.38 ms |
+| routes | link dump | 0 | 1.63 ms | 2.42 ms | 4.35 ms |
+| routes | address dump | 0 | 0.51 ms | 0.69 ms | 0.89 ms |
+| routes | barrier | 409 | 0.27 ms | 1.18 ms | 3.36 ms (of 591) |
+
+- `DUMP_DEADLINE` (10 seconds) **stands** on this kernel: the longest
+  round trip, 4.35 ms, is under a tenth of it, and no round failed.
+- `BARRIER_DEADLINE` (10 seconds) stands without churn (0.38 ms, no
+  failed round). Under route churn 409 rounds failed: in 412 rounds the
+  socket overflowed, the churn adding notifications faster than the
+  backlog was drained, and an overflow drops queued messages, the
+  acknowledgement among them. That run counted overflows and failures per
+  run, not per round, so that each failed round overflowed is a lead, not
+  shown for this kernel. They stay recorded as that and are not run again:
+  the kernel is not a supported one, so the question does not rest on it. An overflow is a loss to the monitor either way
+  (5.5, point 1), so no longer deadline would let such a barrier publish.
+
+**Q8. Error and hangup without a cause.** On `7.1.4-200.fc44.aarch64`,
+an hour of route churn with an unread 8,000-change address burst each
+minute (60): 979,291,405 waits reported the socket, 261,325 with
+`POLLERR` and none with `POLLHUP`; 265,447 receives returned the
+overflow error. Every `POLLERR` was explained by the error return of
+the receive that followed: no unexplained flag. That run did not check
+that its churn, one `ip` process, lasted the hour; the test now does. It is
+not run again on this kernel: no rule rests on it. The code fails closed
+whatever a kernel reports (5.8, point 7), and marking row 23 implemented
+waits for the hour on the supported kernels, of which this is not one (ADR
+0004, L37). There it is pending, on Ubuntu 24.04 x86-64 too.
+
+**Q9. A send that waits inside the kernel.** The same rounds as Q7, on
+`7.1.4-200.fc44.aarch64`; each send's own duration, 1,000 of each:
+
+| Churn | Send | p50 | p99 | Max |
+|---|---|---|---|---|
+| none | link dump request | 22 µs | 28 µs | 50 µs |
+| none | address dump request | 36 µs | 45 µs | 130 µs |
+| none | barrier | 5 µs | 11 µs | 20 µs |
+| routes | link dump request | 28 µs | 52 µs | 99 µs |
+| routes | address dump request | 47 µs | 69 µs | 210 µs |
+| routes | barrier | 11 µs | 48 µs | 337 µs |
+
+The longest send, 337 µs, is the evidence 5.8, point 3, names for this
+kernel: no send waited for longer than that.
+
+On `6.8.0-147-generic` (x86-64, EXECUTED 2026-12-24 at `3badc252`), 1,000 of
+each without churn; under churn, at `68a4e32f`, 1,000 of each:
+
+| Churn | Send | p50 | Max |
+|---|---|---|---|
+| none | link dump request | 71 µs | 252 µs |
+| none | address dump request | 17 µs | 130 µs |
+| none | barrier | 8 µs | 155 µs |
+| routes | link dump request | 82 µs | 354 µs |
+| routes | address dump request | 28 µs | 8.83 ms |
+| routes | barrier | 6 µs | 14 µs |
+
+The longest send of these is 8.83 ms, an address dump request; in the
+earlier run at `08e3656d` it was 9.54 ms, one of 150 of the same request.
+Whether they waited inside the kernel or the thread was not running is not
+known. Both are far below a deadline or a horizon.
+
+**Q10. What a notification carries.** On `6.8.0-147-generic` (x86-64,
+EXECUTED 2026-12-24 at `3badc252`), each of the other process's four
+changes succeeded and was seen:
+
+| Change | Sequence carried | Port id carried |
+|---|---|---|
+| link | 0 | 0 |
+| address, route, rule | the request's | the other process's |
+
+So the chance match of 5.8, point 6, item 6, is real there. Among the 7
+messages received, no control reply was one to the other process, which
+settles the second point on that kernel: the port id need not be read. The
+acknowledgement of the socket's own barrier carried its own port id. Other
+kernels: pending.
 
 ## 14. Review
 

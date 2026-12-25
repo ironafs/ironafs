@@ -292,16 +292,16 @@ const CASES: &[Case] = &[
     Case {
         name: "code for a row that is only approved",
         edits: &[add(
-            "src/linux_rtnetlink.rs",
-            "#[expect(unsafe_code, reason = \"linux-rtnetlink\")]\n\
-             unsafe extern \"C\" { fn eventfd(initval: c_uint, flags: c_int) -> c_int; }\n",
+            "src/linux_userns_probe.rs",
+            "#[expect(unsafe_code, reason = \"linux-userns-probe\")]\n\
+             unsafe extern \"C\" { fn unshare(flags: c_int) -> c_int; }\n",
             LINUX,
         )],
         expect: &[|violation| {
             matches!(
                 violation,
                 Violation::Mismatch { id, expected, found, .. }
-                    if id == "linux-rtnetlink" && expected.is_empty() && found.len() == 1
+                    if id == "linux-userns-probe" && expected.is_empty() && found.len() == 1
             )
         }],
     },

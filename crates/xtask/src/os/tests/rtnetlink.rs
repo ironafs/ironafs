@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The end-to-end cases of row 23 (`linux-rtnetlink`) through the whole
-//! comparison: the historical source at `bcd0495`, held to the amended
-//! row, and a conforming source written to a fixture contract that settles
-//! the notify group set, with the regression plan's departures this check
-//! establishes planted in it. The sources are fixtures (`tests/fixtures/os/`), never compiled.
+//! comparison: the historical source at `bcd0495`, held to the row in
+//! force, and a conforming source, with the regression plan's departures
+//! this check establishes planted in it. The sources are fixtures (`tests/fixtures/os/`), never compiled.
 
 use std::path::{Path, PathBuf};
 
@@ -26,20 +25,30 @@ fn settled(plants: &[Edit]) -> Vec<String> {
 }
 
 #[test]
-fn a_conforming_route_monitor_meets_the_settled_row() {
+fn a_conforming_route_monitor_meets_the_row() {
     assert_eq!(settled(&[]), [] as [String; 0]);
 }
 
 #[test]
-fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
+fn a_prerequisite_left_pending_refuses_the_same_source() {
     let files = fixture(&root(), "rtnetlink-settled", SETTLED, &[]).unwrap();
-    let adr = repository(ADR);
     let mut inventory = parse(&repository("crates/ironafs-os/sites.json")).unwrap();
     let row = inventory
         .rows
         .iter_mut()
         .find(|row| row.id == "linux-rtnetlink")
         .unwrap();
+    // The row's first text cell, in the ADR and in its copy.
+    let pending = "`targets(linux)`, `pending(fixture_prerequisite)`";
+    assert_eq!(row.columns[0], "`targets(linux)`");
+    pending.clone_into(&mut row.columns[0]);
+    let start = "| 23 | `linux-rtnetlink` | ";
+    let adr = repository(ADR);
+    assert_eq!(adr.matches(start).count(), 1);
+    let adr = adr.replace(
+        &format!("{start}`targets(linux)` |"),
+        &format!("{start}{pending} |"),
+    );
     for status in row.status.values_mut() {
         *status = Status::Implemented;
     }
@@ -54,7 +63,7 @@ fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
     assert!(
         found.iter().any(|problem| problem.contains(
             "linux-rtnetlink: implemented on x86_64-unknown-linux-gnu, but \
-             `pending(netlink_group_set)` leaves a prerequisite open"
+             `pending(fixture_prerequisite)` leaves a prerequisite open"
         )),
         "{found:?}"
     );
@@ -75,7 +84,7 @@ const DEPARTURES: &[(&str, &[Edit], &str)] = &[(
 )];
 
 #[test]
-fn each_departure_from_the_settled_row_is_named() {
+fn each_departure_from_the_row_is_named() {
     for (name, plants, expected) in DEPARTURES {
         let found = settled(plants);
         assert!(

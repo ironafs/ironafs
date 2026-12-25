@@ -1242,7 +1242,7 @@ fn valid_header_name(header: &str) -> bool {
 }
 
 /// An odd run of backslashes escapes the final pipe into the last cell.
-fn strip_closing_pipe(text: &str) -> Option<&str> {
+pub(crate) fn strip_closing_pipe(text: &str) -> Option<&str> {
     let inner = text.strip_suffix('|')?;
     (!ends_with_escape(inner)).then_some(inner)
 }

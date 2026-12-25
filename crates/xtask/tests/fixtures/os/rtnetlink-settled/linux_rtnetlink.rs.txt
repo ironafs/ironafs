@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A synthetic `linux-rtnetlink` site written to the row 23 contract with
-//! a settled notify group set, for check-os's tests: never compiled.
+//! A synthetic `linux-rtnetlink` site written to the row 23 contract, for
+//! check-os's tests: never compiled.
 
 mod abi;
 
@@ -12,10 +12,20 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 use abi::{
     AF_NETLINK, EFD_CLOEXEC, EFD_NONBLOCK, MSG_DONTWAIT, NETLINK_ROUTE, POLLIN, RTMGRP_IPV4_IFADDR,
-    RTMGRP_LINK, SOCK_CLOEXEC, SOCK_RAW, msghdr, nfds_t, pollfd, sockaddr, sockaddr_nl, socklen_t,
+    RTMGRP_IPV4_ROUTE, RTMGRP_IPV4_RULE, RTMGRP_IPV6_IFADDR, RTMGRP_IPV6_ROUTE, RTMGRP_LINK,
+    SOCK_CLOEXEC, SOCK_RAW, msghdr, nfds_t, pollfd, sockaddr, sockaddr_nl, socklen_t,
 };
 
-const GROUPS: u32 = RTMGRP_LINK | RTMGRP_IPV4_IFADDR;
+/// The IPv6 policy rules' group and the nexthop objects', which have no
+/// mask in the C header.
+const NUMBERED: u32 = 262_144 | 2_147_483_648;
+const GROUPS: u32 = RTMGRP_LINK
+    | RTMGRP_IPV4_IFADDR
+    | RTMGRP_IPV4_ROUTE
+    | RTMGRP_IPV4_RULE
+    | RTMGRP_IPV6_IFADDR
+    | RTMGRP_IPV6_ROUTE
+    | NUMBERED;
 const KIND: c_int = SOCK_RAW | SOCK_CLOEXEC;
 const WAKE_FLAGS: c_int = EFD_CLOEXEC | EFD_NONBLOCK;
 const FAMILY: u16 = 16;

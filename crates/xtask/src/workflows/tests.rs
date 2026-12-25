@@ -36,25 +36,6 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn approved_base_refuses_a_step_between_the_two_it_removes() {
-    let first = "        run: cargo --locked xtask check-retries\n";
-    for source in [
-        include_str!("../../../../.github/workflows/ci.yml"),
-        include_str!("../../../../.github/workflows/ci-main.yml"),
-    ] {
-        self_test::approved_base(source).unwrap();
-        let planted = source.replace(first, &format!("{first}      - run: \"true\"\n"));
-        assert_ne!(planted, source);
-        let found = self_test::approved_base(&planted);
-        assert!(
-            matches!(&found, Err(crate::Error::SelfTest { found, .. })
-                if *found == ["fixture replacement did not change the input"]),
-            "{found:?}"
-        );
-    }
-}
-
-#[test]
 fn hosted_inspection_reconciles_only_the_two_pinned_events() {
     use super::hosted_event;
     let sha = "1111111111111111111111111111111111111111";

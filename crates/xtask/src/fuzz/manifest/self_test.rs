@@ -5,7 +5,7 @@
 //! that the judgement the real run uses passes a registry that reconciles
 //! and fails each way one can drift: every refused registry line, every
 //! numbered check of the design (crates, decoders, their sources, sites,
-//! ADR 0008's appendix, targets, binaries, seeds and bounds), and a fuzz
+//! the appendix and its supplements, targets, binaries, seeds and bounds), and a fuzz
 //! manifest it cannot read.
 
 use std::io::Write;
@@ -24,6 +24,9 @@ const MANIFEST: &str = "fuzz/Cargo.toml";
 const SOURCE: &str = "crates/alpha/src/lib.rs";
 const SITES: &str = "crates/ironafs-os/sites.json";
 const ADR: &str = "docs/adr/0008-os-validator-fuzz-targets.md";
+/// The two supplements of the appendix. The first stays dormant.
+const DORMANT_ADR: &str = "docs/adr/0010-linux-role-id-and-capability-validators.md";
+const SUPPLEMENT_ADR: &str = "docs/adr/0014-route-netlink-validator-fuzz-targets.md";
 const OS_ADR: &str = crate::os::inventory::ADR;
 
 const PLANTED_REGISTRY: &str = "# A planted registry.\n\
@@ -80,6 +83,43 @@ const PLANTED_ADR: &str = "# 0008: planted\n\n## Appendix: site rows for #45\n\n
 | `linux-clock` | `ironafs-os_clock` | `fixed_width 3` | |\n\
 | `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |\n";
 
+/// Both supplements' appendix in the passing tree but for the site's ID,
+/// which no target implements.
+const PLANTED_SUPPLEMENT: &str = "# A planted supplement\n\n## Appendix: site rows for #45\n\n\
+| Site ID | Classification | Fixture bound | Reason for `none` and pinned code |\n\
+|---|---|---|---|\n\
+| `SITE` | `ironafs-os_dormant` | `cap 9` | |\n";
+
+/// Moves the site `linux-clock` from the base appendix to the second
+/// supplement and gives it a second target there and in the registry.
+fn two_targets(dir: &Path) -> Result<(), Error> {
+    edit(
+        dir,
+        ADR,
+        "| `linux-clock` | `ironafs-os_clock` | `fixed_width 3` | |\n",
+        "",
+    )?;
+    edit(
+        dir,
+        SUPPLEMENT_ADR,
+        "| `darwin-clock` | `ironafs-os_dormant` | `cap 9` | |\n",
+        "| `linux-clock` | `ironafs-os_clock` | `fixed_width 3` | |\n\
+         | `linux-clock` | `ironafs-os_tick` | `fixed_width 2` | |\n",
+    )?;
+    add_row(dir, "site\tlinux-clock\tironafs-os_tick")?;
+    add_row(dir, "target\tironafs-os_tick\tfixed_width\t2")?;
+    let mut manifest = PLANTED_MANIFEST.to_owned();
+    manifest.push_str(
+        "\n[[bin]]\nname = \"ironafs-os_tick\"\npath = \"fuzz_targets/ironafs-os_tick.rs\"\n",
+    );
+    write_file(&dir.join(MANIFEST), &manifest)?;
+    write_file(
+        &dir.join("fuzz/fuzz_targets/ironafs-os_tick.rs"),
+        "// tick\n",
+    )?;
+    write_file(&dir.join("fuzz/seeds/ironafs-os_tick/two"), "22")
+}
+
 /// Writes the passing tree under `dir`.
 fn plant(dir: &Path) -> Result<(), Error> {
     write_file(&dir.join(REGISTRY), PLANTED_REGISTRY)?;
@@ -88,6 +128,14 @@ fn plant(dir: &Path) -> Result<(), Error> {
     write_file(&dir.join(SITES), PLANTED_SITES)?;
     write_file(&dir.join(OS_ADR), PLANTED_OS_ADR)?;
     write_file(&dir.join(ADR), PLANTED_ADR)?;
+    write_file(
+        &dir.join(DORMANT_ADR),
+        &PLANTED_SUPPLEMENT.replace("SITE", "fixture-staged"),
+    )?;
+    write_file(
+        &dir.join(SUPPLEMENT_ADR),
+        &PLANTED_SUPPLEMENT.replace("SITE", "darwin-clock"),
+    )?;
     write_file(&dir.join("fuzz/fuzz_targets/alpha_decode.rs"), "// alpha\n")?;
     write_file(
         &dir.join("fuzz/fuzz_targets/ironafs-os_clock.rs"),
@@ -675,14 +723,186 @@ const CASES: &[Case] = &[
         when: When::Before,
         change: |dir| edit(dir, ADR, "`fixed_width 3` | |", "`fixed_width 3` |"),
         members: MEMBERS,
-        expect: |found| matches!(found, Violation::Appendix(_)),
+        expect: |found| matches!(found, Violation::Appendix { file: ADR, .. }),
+    },
+    Case {
+        name: "an appendix row without its closing pipe",
+        when: When::Before,
+        change: |dir| edit(dir, ADR, "`fixed_width 3` | |", "`fixed_width 3` |  x"),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: ADR, .. }),
+    },
+    Case {
+        name: "an appendix row whose closing pipe is escaped",
+        when: When::Before,
+        change: |dir| edit(dir, ADR, "`fixed_width 3` | |", "`fixed_width 3` | \\|"),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: ADR, .. }),
+    },
+    Case {
+        name: "an appendix row with a space after its closing pipe",
+        when: When::Before,
+        change: |dir| edit(dir, ADR, "`fixed_width 3` | |", "`fixed_width 3` | | "),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: ADR, .. }),
+    },
+    Case {
+        name: "an appendix whose header has another name",
+        when: When::Before,
+        change: |dir| edit(dir, ADR, "| Fixture bound |", "| Bound |"),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: ADR, .. }),
+    },
+    Case {
+        name: "a reason on an appendix row with a target",
+        when: When::Before,
+        change: |dir| {
+            edit(
+                dir,
+                ADR,
+                "`fixed_width 3` | |",
+                "`fixed_width 3` | A reason. |",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: ADR, .. }),
+    },
+    Case {
+        name: "a second appendix heading",
+        when: When::Before,
+        change: |dir| {
+            let mut text = PLANTED_ADR.to_owned();
+            text.push_str("\n## Appendix: site rows for #45\n");
+            write_file(&dir.join(ADR), &text)
+        },
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: ADR, .. }),
+    },
+    Case {
+        name: "a subheading within the appendix",
+        when: When::Before,
+        change: |dir| edit(dir, ADR, "| Site ID |", "### More\n\n| Site ID |"),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: ADR, .. }),
     },
     Case {
         name: "an appendix with a site twice",
         when: When::Before,
         change: |dir| edit(dir, ADR, "| `mem-wipe` |", "| `linux-clock` |"),
         members: MEMBERS,
-        expect: |found| matches!(found, Violation::Appendix(_)),
+        expect: |found| matches!(found, Violation::Appendix { file: ADR, .. }),
+    },
+    Case {
+        name: "a site with a target the registry lacks",
+        when: When::Before,
+        change: |dir| {
+            two_targets(dir)?;
+            edit(dir, REGISTRY, "site\tlinux-clock\tironafs-os_tick\n", "")
+        },
+        members: MEMBERS,
+        expect: |found| {
+            matches!(found, Violation::AppendixMismatch { id, what }
+                if id == "linux-clock" && what == "it has no site row for ironafs-os_tick")
+        },
+    },
+    Case {
+        name: "a site with a target its appendix lacks",
+        when: When::Before,
+        change: |dir| {
+            two_targets(dir)?;
+            edit(
+                dir,
+                SUPPLEMENT_ADR,
+                "| `linux-clock` | `ironafs-os_tick` | `fixed_width 2` | |\n",
+                "",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| {
+            matches!(found, Violation::AppendixMismatch { id, what }
+                if id == "linux-clock"
+                    && what == "it is classified ironafs-os_tick, the appendix says ironafs-os_clock")
+        },
+    },
+    Case {
+        name: "a site's second target whose bound differs from the appendix's",
+        when: When::Before,
+        change: |dir| {
+            two_targets(dir)?;
+            edit(dir, SUPPLEMENT_ADR, "`fixed_width 2`", "`cap 2`")
+        },
+        members: MEMBERS,
+        expect: |found| {
+            matches!(found, Violation::AppendixMismatch { id, what }
+                if id == "linux-clock" && what.starts_with("ironafs-os_tick's bound"))
+        },
+    },
+    Case {
+        name: "a site classified none beside its target in the registry",
+        when: When::Before,
+        change: |dir| add_row(dir, "site\tlinux-clock\tnone\tNo fixture."),
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::NoneBesideTarget { first: 7 }),
+    },
+    Case {
+        name: "a site classified none beside its target in an appendix",
+        when: When::Before,
+        change: |dir| {
+            two_targets(dir)?;
+            edit(
+                dir,
+                SUPPLEMENT_ADR,
+                "`ironafs-os_tick` | `fixed_width 2` | |",
+                "`none` | — | No fixture. |",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| {
+            matches!(
+                found,
+                Violation::Appendix {
+                    file: SUPPLEMENT_ADR,
+                    ..
+                }
+            )
+        },
+    },
+    Case {
+        name: "a supplement naming a site of the base appendix",
+        when: When::Before,
+        change: |dir| edit(dir, SUPPLEMENT_ADR, "`darwin-clock`", "`mem-wipe`"),
+        members: MEMBERS,
+        expect: |found| {
+            matches!(
+                found,
+                Violation::Appendix {
+                    file: SUPPLEMENT_ADR,
+                    ..
+                }
+            )
+        },
+    },
+    Case {
+        name: "a dormant supplement whose table cannot be read",
+        when: When::Before,
+        change: |dir| edit(dir, DORMANT_ADR, "`cap 9` | |", "`cap 9` | A reason. |"),
+        members: MEMBERS,
+        expect: |found| {
+            matches!(
+                found,
+                Violation::Appendix {
+                    file: DORMANT_ADR,
+                    ..
+                }
+            )
+        },
+    },
+    Case {
+        name: "a supplement that is missing",
+        when: When::Before,
+        change: |dir| remove(dir, SUPPLEMENT_ADR),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Unreadable { file, .. } if file == SUPPLEMENT_ADR),
     },
     // Item 5.
     Case {
@@ -1082,6 +1302,11 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
             Err(found) => return Err(Error::self_test_findings(CHECK, name, &found)),
         }
     }
+    let supplement = "a site with two targets, both from a supplement in force";
+    match judge(&dir, When::Before, two_targets, MEMBERS)? {
+        Ok(_) => report(format!("passed: {supplement}"))?,
+        Err(found) => return Err(Error::self_test_findings(CHECK, supplement, &found)),
+    }
     let staged = "staged Linux headers leave the site rows and targets unchanged";
     match judge(&dir, When::Before, stage_headers, MEMBERS)? {
         Ok(census) => {
@@ -1135,7 +1360,7 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
     }
     report(format!(
         "{CHECK} --self-test: all {} clean cases passed and all {} planted cases failed as planted",
-        allocation_limits.len() + 2,
+        allocation_limits.len() + 3,
         CASES.len() + 1
     ))
 }

@@ -10,6 +10,9 @@ use crate::Error;
 
 const PR: &str = include_str!("../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../.github/workflows/ci-main.yml");
+/// The approved base workflows, without the route-socket tests.
+const PR_BASE: &str = include_str!("../../tests/fixtures/workflows/prior-ci.yml");
+const MAIN_BASE: &str = include_str!("../../tests/fixtures/workflows/prior-ci-main.yml");
 const PARKED: &str = include_str!("../../tests/fixtures/workflows/stage-a.yml");
 const PARKED_MIRI: &str = include_str!("../../tests/fixtures/workflows/stage-a-miri.yml");
 const MIXED: &str = include_str!("../../tests/fixtures/workflows/mixed-ci.yml");
@@ -624,40 +627,23 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// An approved base workflow: `source` without the two retries checks.
-pub(super) fn approved_base(source: &str) -> Result<String, Error> {
-    replace(
-        "approved base without the retries checks",
-        source,
-        concat!(
-            "      - name: Check that no test is retried\n",
-            "        run: cargo --locked xtask check-retries\n",
-            "      - name: Prove the retries check catches planted retries\n",
-            "        run: cargo --locked xtask check-retries --self-test\n",
-        ),
-        "",
-    )
-}
-
 /// Each approved base workflow passes in the base, as at the parent commit
 /// of the change that moved the pins, and is refused as a candidate.
 fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(), Error> {
     let [pr, main] = SPLIT;
-    let base = approved_base(PR)?;
-    let base_main = approved_base(MAIN)?;
-    let base_main = ("ci-main.yml", base_main.as_str());
-    let (base_without_ci_ok, _) = base
+    let base_main = ("ci-main.yml", MAIN_BASE);
+    let (base_without_ci_ok, _) = PR_BASE
         .split_once(COMPATIBILITY)
         .ok_or_else(|| Error::self_test(CHECK, "approved PR base without ci-ok", Vec::new()))?;
     for (contents, positive, refusal) in [
         (
-            base.as_str(),
-            "approved PR base without the retries checks",
+            PR_BASE,
+            "approved PR base without the route-socket tests",
             "approved PR base as a candidate",
         ),
         (
             base_without_ci_ok,
-            "approved PR base without the retries checks or ci-ok",
+            "approved PR base without the route-socket tests or ci-ok",
             "approved PR base without ci-ok as a candidate",
         ),
     ] {

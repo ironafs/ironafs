@@ -1,0 +1,1307 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The measurements of `docs/specs/network-generation.md`, section 13,
+//! made through row 23's site alone (no new call): Q5, the notify socket's
+//! bind with the nexthop bit and what it then receives; Q7, the round trip
+//! of each dump and of the barrier behind a backlog, with the caps' worst
+//! case of links and addresses; Q8, every wait's report with the receive
+//! that followed, over overflows and churn; Q9, the duration of each send
+//! while another process keeps the routing tables busy; and Q10, the
+//! sequence and the port id in the notification of a change another process
+//! made.
+//!
+//! Each is an ignored test, run as root in a network namespace of its own
+//! (`unshare --net`), one at a time, with `--nocapture`: it prints one
+//! summary line per result, with key=value fields. Q7 also prints one line
+//! per barrier attempt. A test of its own looks whether a drained socket is
+//! told of changes again after an overflow. The tests fail only when the
+//! measurement could not be made, which includes a churn that ended. Counts and durations come from
+//! `IRONAFS_MEASURE_ROUNDS` (Q7 and Q9; 1–1,000, default 1,000) and
+//! `IRONAFS_MEASURE_SECONDS` (1–4,800; Q8, default 3,600, and the drained socket,
+//! default 60). Q7 and Q9 run both churn modes by default.
+//! `IRONAFS_MEASURE_CHURN` selects only `none` or `routes`. Q7 takes the
+//! size of a new socket's receive buffer from
+//! `IRONAFS_MEASURE_RECEIVE_BUFFER`, read outside the namespace, where the
+//! namespace does not show it.
+//! Times are read from the awake clock (`CLOCK_MONOTONIC`), in
+//! nanoseconds.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{Read as _, Write as _};
+use std::os::fd::AsRawFd;
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use super::super::super::{RouteSocket, Wake};
+use super::{
+    AF_INET, AF_INET6, Event, FRA_SRC, HEADER, IFA_ADDRESS, IFLA_MTU, NLM_F_REQUEST, NLMSG_DONE,
+    NLMSG_ERROR, PATIENCE, RTA_DST, RTM_GETADDR, RTM_GETLINK, RTM_NEWADDR, RTM_NEWLINK,
+    RTM_NEWROUTE, RTM_NEWRULE, batch, dump, events, ip, link_mtu, listed, messages, now, object,
+    whole_messages,
+};
+use crate::dump::harness::{Command, command, role, run};
+use crate::route::{Ready, Receipt, RouteError, Waited};
+
+/// `NLMSG_NOOP`, and `NLM_F_ACK`: the barrier is a no-op that asks for an
+/// acknowledgement (`netlink(7)`).
+const NLMSG_NOOP: u16 = 1;
+const NLM_F_ACK: u16 = 4;
+
+/// The caps' worst case (spec 5.5, point 3).
+const LINKS: usize = 1024;
+const ADDRESSES: usize = 4096;
+
+/// How long one round waits for its answer before it is a failed round:
+/// the provisional deadlines' 10 seconds (spec 5.8, point 8), past which
+/// the monitor would have ended the attempt anyway.
+const ROUND_LIMIT: Duration = Duration::from_secs(10);
+
+/// The awake time allowed to drain queued notifications before a barrier.
+const PREP_DRAIN_LIMIT_NS: u64 = 100_000_000;
+
+/// The awake time allowed to refill the notify queue after draining it.
+const PREP_REFILL_LIMIT_NS: u64 = 10_000_000_000;
+
+/// How long an unread notify queue may stay as it is under churn: far longer
+/// than the pause between two of the churn's processes.
+const STALL_LIMIT: Duration = Duration::from_secs(1);
+
+/// The receive buffer, as the monitor's (spec 5.5, point 1).
+const BUFFER: usize = 65_536;
+
+/// The kernel's release, as `uname -r` prints it.
+fn kernel() -> String {
+    fs::read_to_string("/proc/sys/kernel/osrelease")
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+/// A positive number up to the measurement's budget, or the default if unset.
+fn setting(name: &str, default: u64, max: u64) -> u64 {
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse()
+            .ok()
+            .filter(|value| (1..=max).contains(value))
+            .unwrap_or_else(|| panic!("{name} must be an integer from 1 through {max}")),
+        Err(std::env::VarError::NotPresent) => default,
+        Err(error) => panic!("cannot read {name}: {error}"),
+    }
+}
+
+/// A request of `kind` with sequence `sequence` and `flags`.
+fn request(kind: u16, flags: u16, sequence: u32) -> Vec<u8> {
+    let mut bytes = if kind == NLMSG_NOOP {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&16_u32.to_ne_bytes());
+        bytes.extend_from_slice(&kind.to_ne_bytes());
+        bytes.extend_from_slice(&flags.to_ne_bytes());
+        bytes.extend_from_slice(&0_u32.to_ne_bytes());
+        bytes.extend_from_slice(&0_u32.to_ne_bytes());
+        bytes
+    } else {
+        dump(kind)
+    };
+    bytes[8..12].copy_from_slice(&sequence.to_ne_bytes());
+    bytes
+}
+
+/// The `NLMSG_ERROR` answers in one datagram: each its error and the
+/// sequence of the header it echoes.
+fn answers(datagram: &[u8]) -> Vec<(i32, u32)> {
+    messages(datagram)
+        .into_iter()
+        .filter(|(kind, payload)| *kind == NLMSG_ERROR && payload.len() >= 4 + HEADER)
+        .map(|(_, payload)| {
+            (
+                i32::from_ne_bytes(payload[0..4].try_into().unwrap()),
+                u32::from_ne_bytes(payload[12..16].try_into().unwrap()),
+            )
+        })
+        .collect()
+}
+
+/// The sequence of each `NLMSG_DONE` in one datagram, and how many
+/// messages of `kind` it holds.
+fn dones_and_count(datagram: &[u8], kind: u16) -> (Vec<u32>, usize) {
+    let mut dones = Vec::new();
+    let mut count = 0;
+    let mut rest = datagram;
+    while rest.len() >= HEADER {
+        let length = u32::from_ne_bytes(rest[0..4].try_into().unwrap()) as usize;
+        let found = u16::from_ne_bytes(rest[4..6].try_into().unwrap());
+        if found == NLMSG_DONE {
+            dones.push(u32::from_ne_bytes(rest[8..12].try_into().unwrap()));
+        } else if found == kind {
+            count += 1;
+        }
+        rest = &rest[((length + 3) & !3).min(rest.len())..];
+    }
+    (dones, count)
+}
+
+/// The outcome of one waited receive: a datagram's length, or the error.
+enum Got {
+    Datagram(usize),
+    Error(RouteError),
+    Nothing,
+}
+
+/// One wait on `socket` (with a wake no one signals) for at most `limit`,
+/// then, if the socket was reported, one receive.
+fn waited_receive(socket: &RouteSocket, wake: &Wake, buffer: &mut [u8], limit: Duration) -> Got {
+    match socket.wait(wake, limit) {
+        Ok(Waited::Ready(ready)) if ready.socket() => match socket.receive(buffer) {
+            Ok(Receipt::Datagram(count)) => Got::Datagram(count),
+            Ok(Receipt::NothingQueued | Receipt::Interrupted) => Got::Nothing,
+            Err(error) => Got::Error(error),
+        },
+        Ok(_) => Got::Nothing,
+        Err(error) => Got::Error(error),
+    }
+}
+
+/// The longest, median and 99th percentile of `samples`, in nanoseconds.
+fn summary(samples: &mut [u64]) -> String {
+    if samples.is_empty() {
+        return "n=0".to_owned();
+    }
+    samples.sort_unstable();
+    let at = |fraction: f64| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a percentile's index into a measurement's samples"
+        )]
+        let index = ((samples.len() - 1) as f64 * fraction).round() as usize;
+        samples[index]
+    };
+    format!(
+        "n={} p50_ns={} p99_ns={} max_ns={}",
+        samples.len(),
+        at(0.5),
+        at(0.99),
+        samples[samples.len() - 1]
+    )
+}
+
+/// The caps' worst case in this namespace: `LINKS` links (lo and dummy
+/// links, down, so they hold no link-local address) and `ADDRESSES`
+/// addresses (lo's two and IPv6 addresses on the dummies).
+fn worst_case() {
+    ip("link set lo up");
+    let mut lines = String::new();
+    for index in 0..LINKS - 1 {
+        writeln!(lines, "link add d{index} type dummy").unwrap();
+    }
+    batch(&lines);
+    let mut lines = String::new();
+    for index in 0..ADDRESSES - 2 {
+        let link = index % (LINKS - 1);
+        writeln!(
+            lines,
+            "address add 2001:db8:{:x}::{:x}/128 dev d{link}",
+            index / 0x1_0000,
+            index % 0x1_0000 + 1
+        )
+        .unwrap();
+    }
+    batch(&lines);
+}
+
+/// The passes over its lines one process of the churn makes. An `ip` that
+/// reads lines without end grows without end, so each is given an end.
+const CHURN_PASSES: usize = 10;
+
+/// The most memory a process of the churn may have used, in KiB.
+const CHURN_MEMORY_LIMIT: u64 = 512 * 1024;
+
+/// Processes that add and remove routes, one after another until this is
+/// dropped: the route churn of Q7 to Q9. No route changes while one process
+/// ends and the next starts.
+struct Churn {
+    stop: Arc<AtomicBool>,
+    driver: Option<thread::JoinHandle<()>>,
+    shared: Arc<Mutex<ChurnState>>,
+}
+
+#[derive(Default)]
+struct ChurnState {
+    child: Option<Child>,
+    processes: u64,
+    /// The most memory a process had used once its lines were written, in
+    /// KiB.
+    memory: u64,
+    /// The longest time from the last line written to one process to the
+    /// start of the next, in nanoseconds.
+    pause: u64,
+    /// Why the churn ended by itself.
+    ended: Option<String>,
+}
+
+impl Churn {
+    fn start() -> Self {
+        Self::of("ip", &["-batch", "-"], CHURN_MEMORY_LIMIT)
+    }
+
+    /// The churn whose lines go to processes of `program`, none of which may
+    /// fail or use more memory than `limit`.
+    fn of(program: &'static str, arguments: &'static [&'static str], limit: u64) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Mutex::new(ChurnState::default()));
+        let (stopping, state) = (Arc::clone(&stop), Arc::clone(&shared));
+        let driver = thread::spawn(move || {
+            let mut lines = String::new();
+            for action in ["add", "del"] {
+                for index in 0..2000 {
+                    writeln!(
+                        lines,
+                        "route {action} 198.18.{}.{}/32 dev lo",
+                        index / 250,
+                        index % 250
+                    )
+                    .unwrap();
+                }
+            }
+            let mut written = None;
+            while !stopping.load(Ordering::Relaxed) {
+                let ended = churn_process(
+                    Command::new(program).args(arguments),
+                    &lines,
+                    &stopping,
+                    &state,
+                    &mut written,
+                    limit,
+                );
+                if let Err(reason) = ended {
+                    state.lock().unwrap().ended = Some(reason);
+                    return;
+                }
+            }
+        });
+        Self {
+            stop,
+            driver: Some(driver),
+            shared,
+        }
+    }
+
+    /// Why the churn ended by itself, if it did.
+    fn ended(&self) -> Option<String> {
+        self.shared.lock().unwrap().ended.clone()
+    }
+
+    /// The churn must still run: what was measured under one that ended was
+    /// not measured under churn.
+    fn check(&self) {
+        if let Some(reason) = self.ended() {
+            panic!("the churn ended: {reason}");
+        }
+    }
+
+    /// What its processes were, for a summary line.
+    fn report(&self) -> String {
+        let state = self.shared.lock().unwrap();
+        format!(
+            "churn_processes={} churn_memory_max_kib={} churn_pause_max_ns={}",
+            state.processes, state.memory, state.pause
+        )
+    }
+}
+
+/// One process of the churn, from its start to its end: the reason if the
+/// churn ends with it. `written` is when the last line was written to the
+/// process before it, and then to this one.
+fn churn_process(
+    command: &mut Command,
+    lines: &str,
+    stopping: &AtomicBool,
+    state: &Mutex<ChurnState>,
+    written: &mut Option<u64>,
+    limit: u64,
+) -> Result<(), String> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut input = child.stdin.take().unwrap();
+    let mut errors = child.stderr.take().unwrap();
+    {
+        let mut state = state.lock().unwrap();
+        state.child = Some(child);
+        state.processes += 1;
+        if let Some(written) = *written {
+            state.pause = state.pause.max(now() - written);
+        }
+    }
+    for _ in 0..CHURN_PASSES {
+        // A process that ended early says why by its status.
+        if stopping.load(Ordering::Relaxed) || input.write_all(lines.as_bytes()).is_err() {
+            break;
+        }
+    }
+    // Still there, since its input is open; `None` if it ended early.
+    let memory = memory_used(pid).unwrap_or(0);
+    *written = Some(now());
+    drop(input);
+    let status = loop {
+        let mut state = state.lock().unwrap();
+        state.memory = state.memory.max(memory);
+        if let Some(status) = state.child.as_mut().unwrap().try_wait().unwrap() {
+            break status;
+        }
+        drop(state);
+        thread::sleep(Duration::from_millis(1));
+    };
+    // The first error ends an `ip -batch`, so this is short.
+    let mut said = String::new();
+    errors.read_to_string(&mut said).unwrap();
+    if !status.success() {
+        return Err(format!("{status}, saying {said:?}"));
+    }
+    if memory > limit {
+        return Err(format!("a process used {memory} KiB, more than {limit}"));
+    }
+    Ok(())
+}
+
+/// The most memory process `pid` has used, in KiB (`VmHWM`, proc(5)).
+fn memory_used(pid: u32) -> Option<u64> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?;
+    line.trim().strip_suffix("kB")?.trim().parse().ok()
+}
+
+impl Drop for Churn {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let Some(driver) = self.driver.take() else {
+            return;
+        };
+        // The process reads what it was given, to leave no route behind; one
+        // that does not end is killed.
+        let started = now();
+        while !driver.is_finished() && u128::from(now() - started) < PATIENCE.as_nanos() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        if !driver.is_finished()
+            && let Ok(mut state) = self.shared.lock()
+            && let Some(child) = state.child.as_mut()
+        {
+            let _ = child.kill();
+        }
+        let _ = driver.join();
+    }
+}
+
+/// Waits until `churn` ends by itself: why.
+fn churn_end(churn: &Churn) -> String {
+    let started = now();
+    loop {
+        if let Some(reason) = churn.ended() {
+            return reason;
+        }
+        assert!(u128::from(now() - started) < PATIENCE.as_nanos());
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_churn_goes_on_from_process_to_process_and_tells_how_it_ended() {
+    let churn = Churn::of("sh", &["-c", "exec cat"], CHURN_MEMORY_LIMIT);
+    let started = now();
+    while churn.shared.lock().unwrap().processes < 3 {
+        churn.check();
+        assert!(u128::from(now() - started) < PATIENCE.as_nanos());
+        thread::sleep(Duration::from_millis(1));
+    }
+    churn.check();
+    assert!(churn.shared.lock().unwrap().memory > 0);
+    drop(churn);
+    let failed = Churn::of("sh", &["-c", "echo no >&2; exit 3"], CHURN_MEMORY_LIMIT);
+    assert_eq!(churn_end(&failed), "exit status: 3, saying \"no\\n\"");
+    let grown = Churn::of("sh", &["-c", "exec cat"], 1);
+    let reason = churn_end(&grown);
+    assert!(reason.ends_with("KiB, more than 1"), "{reason}");
+}
+
+/// The bytes queued on the socket whose descriptor is `descriptor`
+/// (`/proc/net/netlink`'s `Rmem`, found by the socket's inode).
+fn queued(descriptor: i32) -> Option<u64> {
+    let link = fs::read_link(format!("/proc/self/fd/{descriptor}")).ok()?;
+    let inode = link
+        .to_str()?
+        .strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .to_owned();
+    let table = fs::read_to_string("/proc/net/netlink").ok()?;
+    table.lines().skip(1).find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        (fields.get(9) == Some(&inode.as_str()))
+            .then(|| fields.get(4).and_then(|rmem| rmem.parse().ok()))
+            .flatten()
+    })
+}
+
+/// The bytes queued on `socket`, which the kernel must list.
+fn queue(socket: &RouteSocket) -> u64 {
+    queued(socket.socket.as_raw_fd()).expect("measure the socket's queue")
+}
+
+/// The first size of `socket`'s unread queue other than `from`, or `None` if
+/// it stays so for `limit`.
+fn queue_change(socket: &RouteSocket, from: u64, limit: Duration) -> Option<u64> {
+    let started = now();
+    while u128::from(now() - started) < limit.as_nanos() {
+        thread::sleep(Duration::from_millis(1));
+        let size = queue(socket);
+        if size != from {
+            return Some(size);
+        }
+    }
+    None
+}
+
+/// The notify socket's receive buffer: the size the kernel gives a new
+/// socket (`rmem_default`, socket(7)), as the row leaves it. Some kernels
+/// show that file only in the first network namespace (Linux
+/// 6.8.0-147-generic does), so a run in another is told the value read
+/// outside.
+fn receive_buffer() -> u64 {
+    let shown = fs::read_to_string("/proc/sys/net/core/rmem_default")
+        .ok()
+        .and_then(|size| size.trim().parse().ok());
+    let size = setting(
+        "IRONAFS_MEASURE_RECEIVE_BUFFER",
+        shown.unwrap_or_default(),
+        u64::from(u32::MAX),
+    );
+    assert!(
+        size > 0,
+        "this namespace does not show /proc/sys/net/core/rmem_default: set \
+         IRONAFS_MEASURE_RECEIVE_BUFFER to what it holds outside"
+    );
+    size
+}
+
+/// What a wait reported and the receive that followed show: `None` if the
+/// report is explained, or why it is not (ADR 0005, sheet 23: `POLLERR` is
+/// explained only by an error return of that receive, an overflow or
+/// another failed receive; `POLLHUP` by no receive outcome).
+fn unexplained(ready: Ready, outcome: &Result<Receipt, RouteError>) -> Option<&'static str> {
+    if ready.hangup {
+        return Some("hangup");
+    }
+    let error_return = matches!(
+        outcome,
+        Err(RouteError::Overflow(_) | RouteError::Receive(_))
+    );
+    (ready.error && !error_return).then_some("error with no error return")
+}
+
+#[test]
+fn the_q8_logger_finds_each_report_its_receive_does_not_explain() {
+    let error = Ready {
+        error: true,
+        ..Ready::default()
+    };
+    let hangup = Ready {
+        hangup: true,
+        ..Ready::default()
+    };
+    let readable = Ready {
+        readable: true,
+        ..Ready::default()
+    };
+    let overflow = || Err(RouteError::Overflow(std::io::Error::from_raw_os_error(105)));
+    assert_eq!(unexplained(error, &overflow()), None);
+    assert_eq!(
+        unexplained(
+            error,
+            &Err(RouteError::Receive(std::io::Error::from_raw_os_error(9)))
+        ),
+        None
+    );
+    assert_eq!(unexplained(readable, &Ok(Receipt::Datagram(20))), None);
+    assert_eq!(unexplained(readable, &Ok(Receipt::NothingQueued)), None);
+    for outcome in [
+        Ok(Receipt::Datagram(20)),
+        Ok(Receipt::NothingQueued),
+        Err(RouteError::Empty),
+    ] {
+        assert_eq!(
+            unexplained(error, &outcome),
+            Some("error with no error return")
+        );
+    }
+    assert_eq!(unexplained(hangup, &overflow()), Some("hangup"));
+    assert_eq!(
+        unexplained(hangup, &Ok(Receipt::NothingQueued)),
+        Some("hangup")
+    );
+}
+
+#[test]
+#[ignore = "a measurement (spec Q5): as root in a network namespace of its own, with iproute2"]
+fn q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind() {
+    ip("link set lo up");
+    let bound = RouteSocket::notify();
+    let mut line = format!("measure q5 kernel={} bind=", kernel());
+    match &bound {
+        Ok(_) => line.push_str("ok"),
+        Err(error) => write!(line, "failed({error})").unwrap(),
+    }
+    let Ok(socket) = bound else {
+        println!("{line}");
+        return;
+    };
+    let wake = Wake::new().unwrap();
+    let mut buffer = vec![0_u8; BUFFER];
+    for (name, add, delete, wanted) in [
+        (
+            "links",
+            "link set lo mtu 1500",
+            "link set lo mtu 65536",
+            link_mtu(1500),
+        ),
+        (
+            "addresses",
+            "address add 192.0.2.1/24 dev lo",
+            "address del 192.0.2.1/24 dev lo",
+            object(RTM_NEWADDR, AF_INET, "192.0.2.1", 24),
+        ),
+        (
+            "routes",
+            "-6 route add 2001:db8:2::/64 dev lo",
+            "-6 route del 2001:db8:2::/64 dev lo",
+            object(RTM_NEWROUTE, AF_INET6, "2001:db8:2::", 64),
+        ),
+        (
+            "rules",
+            "rule add from 203.0.113.0/24 table 100",
+            "rule del from 203.0.113.0/24 table 100",
+            object(RTM_NEWRULE, AF_INET, "203.0.113.0", 24),
+        ),
+    ] {
+        ip(add);
+        let started = now();
+        let mut seen = false;
+        while !seen && now() - started < 5_000_000_000 {
+            if let Got::Datagram(count) =
+                waited_receive(&socket, &wake, &mut buffer, Duration::from_secs(1))
+            {
+                seen = events(&buffer[..count]).contains(&wanted);
+            }
+        }
+        ip(delete);
+        write!(line, " {name}={}", if seen { "seen" } else { "missed" }).unwrap();
+    }
+    // The barrier's acknowledgement on this kernel (spec, open items).
+    let started = now();
+    socket
+        .send(&request(NLMSG_NOOP, NLM_F_REQUEST | NLM_F_ACK, 7))
+        .unwrap();
+    let mut acknowledged = false;
+    while !acknowledged && now() - started < 5_000_000_000 {
+        if let Got::Datagram(count) =
+            waited_receive(&socket, &wake, &mut buffer, Duration::from_secs(1))
+        {
+            acknowledged = answers(&buffer[..count]).contains(&(0, 7));
+        }
+    }
+    let nexthop = Command::new("ip")
+        .args(["nexthop", "add", "id", "7", "dev", "lo"])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    write!(
+        line,
+        " noop_ack={} nexthop_objects={}",
+        if acknowledged { "yes" } else { "no" },
+        if nexthop { "yes" } else { "no" }
+    )
+    .unwrap();
+    println!("{line}");
+}
+
+/// One dump round trip on `socket`: from the send to the `NLMSG_DONE`
+/// that answers `sequence`, the send's own duration, and the count of
+/// `kind` messages; `None` for a failed round.
+fn dump_round(
+    socket: &RouteSocket,
+    wake: &Wake,
+    buffer: &mut [u8],
+    kind: u16,
+    sequence: u32,
+) -> Option<(u64, u64, usize)> {
+    let message = request(kind, NLM_F_REQUEST | 0x300, sequence);
+    let started = now();
+    if socket.send(&message).is_err() {
+        return None;
+    }
+    let sent = now() - started;
+    let answered = if kind == RTM_GETLINK {
+        RTM_NEWLINK
+    } else {
+        RTM_NEWADDR
+    };
+    let mut count = 0;
+    loop {
+        if now() - started > u64::try_from(ROUND_LIMIT.as_nanos()).unwrap() {
+            return None;
+        }
+        match waited_receive(socket, wake, buffer, Duration::from_secs(1)) {
+            Got::Datagram(length) => {
+                let (dones, found) = dones_and_count(&buffer[..length], answered);
+                count += found;
+                if dones.contains(&sequence) {
+                    return Some((now() - started, sent, count));
+                }
+            }
+            Got::Error(_) => return None,
+            Got::Nothing => {}
+        }
+    }
+}
+
+/// How a barrier attempt ended, with its elapsed time on acknowledgement.
+enum BarrierOutcome {
+    Acknowledged(u64),
+    /// The socket overflowed first. The monitor gives its barrier up there
+    /// (spec 5.7, point 6), so the round ends too: an acknowledgement that
+    /// still came would answer nothing.
+    Overflowed,
+    TimedOut,
+    SendFailed,
+}
+
+/// A barrier attempt with its send duration, and the queue's fill and the
+/// overflows before the send.
+struct BarrierRound {
+    outcome: BarrierOutcome,
+    send_time: u64,
+    fill: u64,
+    pre_send_overflows: u64,
+}
+
+/// Drain the notify socket before building a fresh backlog for this sequence.
+fn drain_before_barrier(socket: &RouteSocket, buffer: &mut [u8], sequence: u32) -> u64 {
+    let started = now();
+    let mut overflows = 0;
+    loop {
+        assert!(
+            now() - started < PREP_DRAIN_LIMIT_NS,
+            "barrier sequence={sequence} preparation drain exhausted, pre_send_overflows={overflows}"
+        );
+        match socket.receive(buffer) {
+            Ok(Receipt::NothingQueued) => return overflows,
+            Ok(Receipt::Datagram(_) | Receipt::Interrupted) => {}
+            Err(RouteError::Overflow(_)) => overflows += 1,
+            Err(error) => panic!("barrier sequence={sequence} preparation drain failed: {error}"),
+        }
+    }
+}
+
+/// Refill the drained queue and return the size observed at or above the target.
+fn refill_before_barrier(
+    socket: &RouteSocket,
+    churn: Option<&Churn>,
+    target: u64,
+    sequence: u32,
+) -> u64 {
+    let waiting = now();
+    let mut fill = queue(socket);
+    while fill < target {
+        assert!(
+            now() - waiting < PREP_REFILL_LIMIT_NS,
+            "barrier sequence={sequence} preparation refill exhausted, fill={fill}, target={target}"
+        );
+        if let Some(churn) = churn {
+            let Some(size) = queue_change(socket, fill, STALL_LIMIT) else {
+                churn.check();
+                panic!(
+                    "barrier sequence={sequence}: the queue stands at {fill} bytes and the \
+                     churn runs: {}",
+                    churn.report()
+                );
+            };
+            fill = size;
+        } else {
+            batch(
+                "address add 2001:db8:ff::1/128 dev lo\n\
+                 address del 2001:db8:ff::1/128 dev lo\n",
+            );
+            fill = queue(socket);
+        }
+    }
+    fill
+}
+
+/// One barrier round after verifying the notify queue's prepared backlog.
+fn barrier_round(
+    socket: &RouteSocket,
+    wake: &Wake,
+    buffer: &mut [u8],
+    churn: Option<&Churn>,
+    target: u64,
+    sequence: u32,
+) -> BarrierRound {
+    let pre_send_overflows = drain_before_barrier(socket, buffer, sequence);
+    let fill = refill_before_barrier(socket, churn, target, sequence);
+    let started = now();
+    let sent = socket.send(&request(NLMSG_NOOP, NLM_F_REQUEST | NLM_F_ACK, sequence));
+    let send_time = now() - started;
+    let outcome = if sent.is_err() {
+        BarrierOutcome::SendFailed
+    } else {
+        loop {
+            if now() - started > u64::try_from(ROUND_LIMIT.as_nanos()).unwrap() {
+                break BarrierOutcome::TimedOut;
+            }
+            match waited_receive(socket, wake, buffer, Duration::from_secs(1)) {
+                Got::Datagram(length) => {
+                    if answers(&buffer[..length]).contains(&(0, sequence)) {
+                        break BarrierOutcome::Acknowledged(now() - started);
+                    }
+                }
+                Got::Error(RouteError::Overflow(_)) => break BarrierOutcome::Overflowed,
+                Got::Error(_) | Got::Nothing => {}
+            }
+        }
+    };
+    BarrierRound {
+        outcome,
+        send_time,
+        fill,
+        pre_send_overflows,
+    }
+}
+
+#[test]
+#[ignore = "a measurement (spec Q7 and Q9): as root in a network namespace of its own, with iproute2"]
+fn q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case() {
+    let rounds = setting("IRONAFS_MEASURE_ROUNDS", 1000, 1000);
+    let modes: &[bool] = match std::env::var("IRONAFS_MEASURE_CHURN").as_deref() {
+        Ok("none") => &[false],
+        Ok("routes") => &[true],
+        Err(std::env::VarError::NotPresent) => &[false, true],
+        _ => panic!("IRONAFS_MEASURE_CHURN must be none or routes"),
+    };
+    let receive_buffer = receive_buffer();
+    worst_case();
+    let kernel = kernel();
+    let request_socket = RouteSocket::request().unwrap();
+    let notify = RouteSocket::notify().unwrap();
+    let wake = Wake::new().unwrap();
+    let mut buffer = vec![0_u8; BUFFER];
+
+    let target = receive_buffer
+        .checked_mul(3)
+        .map(|bytes| bytes / 4)
+        .filter(|target| *target > 0)
+        .expect("compute a positive backlog target from the notify receive-buffer size");
+    println!(
+        "measure q7 kernel={kernel} backlog_target_bytes={target} receive_buffer={receive_buffer}"
+    );
+
+    for &churn in modes {
+        // Keep sequence identities the same when either mode runs on its own.
+        let mut sequence = if churn {
+            1 + 3 * u32::try_from(rounds).unwrap()
+        } else {
+            1
+        };
+        let active_churn = churn.then(Churn::start);
+        let label = if churn { "routes" } else { "none" };
+        let mut dump_summaries = String::new();
+        for (name, kind) in [("links", RTM_GETLINK), ("addresses", RTM_GETADDR)] {
+            let mut times = Vec::new();
+            let mut sends = Vec::new();
+            let mut failed = 0;
+            let mut counted = 0;
+            for _ in 0..rounds {
+                sequence += 1;
+                match dump_round(&request_socket, &wake, &mut buffer, kind, sequence) {
+                    Some((time, send, count)) => {
+                        times.push(time);
+                        sends.push(send);
+                        counted = count;
+                    }
+                    None => failed += 1,
+                }
+            }
+            writeln!(
+                dump_summaries,
+                "measure q7 kernel={kernel} churn={label} dump={name} objects={counted} \
+                 failed={failed} {}\nmeasure q9 kernel={kernel} churn={label} send=dump-{name} {}",
+                summary(&mut times),
+                summary(&mut sends)
+            )
+            .unwrap();
+        }
+        let mut records = Vec::with_capacity(usize::try_from(rounds).unwrap());
+        for _ in 0..rounds {
+            sequence += 1;
+            records.push((
+                sequence,
+                barrier_round(
+                    &notify,
+                    &wake,
+                    &mut buffer,
+                    active_churn.as_ref(),
+                    target,
+                    sequence,
+                ),
+            ));
+        }
+        if let Some(churn) = active_churn {
+            churn.check();
+            println!(
+                "measure q7 kernel={kernel} churn={label} {}",
+                churn.report()
+            );
+        }
+        print!("{dump_summaries}");
+
+        report_barriers(&kernel, label, records);
+    }
+}
+
+/// Report barrier evidence after the round loop and churn have ended.
+fn report_barriers(kernel: &str, label: &str, records: Vec<(u32, BarrierRound)>) {
+    let mut times = Vec::new();
+    let mut sends = Vec::new();
+    let (mut overflowed, mut failed) = (0, 0);
+    let mut fills = Vec::new();
+    for (sequence, round) in records {
+        let BarrierRound {
+            outcome,
+            send_time,
+            fill,
+            pre_send_overflows,
+        } = round;
+        sends.push(send_time);
+        fills.push(fill);
+        let outcome = match outcome {
+            BarrierOutcome::Acknowledged(time) => {
+                times.push(time);
+                "acknowledged"
+            }
+            BarrierOutcome::Overflowed => {
+                overflowed += 1;
+                "overflowed"
+            }
+            BarrierOutcome::TimedOut => {
+                failed += 1;
+                "timed_out"
+            }
+            BarrierOutcome::SendFailed => {
+                failed += 1;
+                "send_failed"
+            }
+        };
+        println!(
+            "measure q7-round kernel={kernel} churn={label} sequence={sequence} \
+             outcome={outcome} pre_send_overflows={pre_send_overflows} \
+             fill_bytes={fill} send_ns={send_time}"
+        );
+    }
+    fills.sort_unstable();
+    println!(
+        "measure q7 kernel={kernel} churn={label} barrier overflowed={overflowed} \
+         failed_without_overflow={failed} fill_min={} fill_max={} {}",
+        fills.first().copied().unwrap_or(0),
+        fills.last().copied().unwrap_or(0),
+        summary(&mut times)
+    );
+    println!(
+        "measure q9 kernel={kernel} churn={label} send=barrier {}",
+        summary(&mut sends)
+    );
+}
+
+#[test]
+#[ignore = "a measurement (spec 13.1): as root in a network namespace of its own, with iproute2"]
+fn a_drained_socket_is_told_of_changes_again_after_an_overflow() {
+    let seconds = setting("IRONAFS_MEASURE_SECONDS", 60, 4800);
+    ip("link set lo up");
+    let socket = RouteSocket::notify().unwrap();
+    let wake = Wake::new().unwrap();
+    let mut buffer = vec![0_u8; BUFFER];
+    let churn = Churn::start();
+    let started = now();
+    let (mut rounds, mut overflowed, mut resumed) = (0_u32, 0_u32, 0_u32);
+    let mut least_unread = None;
+    let mut after_overflow = false;
+    let mut silent = "none".to_owned();
+    while now() - started < seconds * 1_000_000_000 {
+        // The queue was drained: does it fill again with no receive?
+        let left = queue(&socket);
+        let Some(mut fill) = queue_change(&socket, left, STALL_LIMIT) else {
+            churn.check();
+            // What the monitor would see of it: a wait, then a receive.
+            let waited = socket.wait(&wake, Duration::from_millis(1));
+            let received = socket.receive(&mut buffer);
+            silent = format!("after_overflow={after_overflow},{waited:?},{received:?}");
+            break;
+        };
+        resumed += u32::from(after_overflow);
+        // Left unread until it takes no more, or the churn pauses.
+        while let Some(size) = queue_change(&socket, fill, Duration::from_millis(10)) {
+            fill = size;
+        }
+        rounds += 1;
+        after_overflow = drain_before_barrier(&socket, &mut buffer, rounds) > 0;
+        if after_overflow {
+            overflowed += 1;
+            least_unread = Some(least_unread.map_or(fill, |least: u64| least.min(fill)));
+        }
+    }
+    churn.check();
+    println!(
+        "measure q7-stall kernel={} rounds={rounds} overflowed={overflowed} \
+         least_unread_at_overflow={} resumed_without_receive={resumed} silent={silent} {}",
+        kernel(),
+        least_unread.unwrap_or(0),
+        churn.report()
+    );
+}
+
+#[test]
+#[ignore = "a measurement (spec Q8): as root in a network namespace of its own, with iproute2"]
+fn q8_every_report_is_explained_by_its_receive_over_overflows_and_churn() {
+    let seconds = setting("IRONAFS_MEASURE_SECONDS", 3600, 4800);
+    ip("link set lo up");
+    let kernel = kernel();
+    let socket = RouteSocket::notify().unwrap();
+    let wake = Wake::new().unwrap();
+    let mut buffer = vec![0_u8; BUFFER];
+    let churn = Churn::start();
+    let started = now();
+    let mut next_burst = 0_u64;
+    let (mut waits, mut errors, mut hangups, mut overflows, mut bursts) = (0, 0, 0, 0, 0);
+    let mut unexplained_reports = Vec::new();
+    while now() - started < seconds * 1_000_000_000 {
+        // Each minute, a burst the socket does not read: the overflow the
+        // tests provoke.
+        if now() - started >= next_burst {
+            churn.check();
+            let mut lines = String::new();
+            for index in 0..4000 {
+                writeln!(lines, "address add 2001:db8:9::{index:x}/128 dev lo").unwrap();
+            }
+            for index in 0..4000 {
+                writeln!(lines, "address del 2001:db8:9::{index:x}/128 dev lo").unwrap();
+            }
+            batch(&lines);
+            bursts += 1;
+            next_burst += 60_000_000_000;
+        }
+        let Ok(Waited::Ready(ready)) = socket.wait(&wake, Duration::from_secs(1)) else {
+            continue;
+        };
+        waits += 1;
+        errors += u64::from(ready.error);
+        hangups += u64::from(ready.hangup);
+        let outcome = socket.receive(&mut buffer);
+        overflows += u64::from(matches!(outcome, Err(RouteError::Overflow(_))));
+        if let Some(reason) = unexplained(ready, &outcome) {
+            let outcome = match &outcome {
+                Ok(receipt) => format!("{receipt:?}"),
+                Err(error) => format!("{error}"),
+            };
+            unexplained_reports.push(format!("{reason}: {outcome}"));
+        }
+    }
+    churn.check();
+    println!(
+        "measure q8 kernel={kernel} seconds={seconds} bursts={bursts} waits={waits} \
+         pollerr={errors} pollhup={hangups} overflows={overflows} unexplained={} {}",
+        unexplained_reports.len(),
+        churn.report()
+    );
+    for report in unexplained_reports.iter().take(20) {
+        println!("measure q8 unexplained {report}");
+    }
+}
+
+/// The entry test the other process of Q10 runs, and its role.
+const OTHER_PROCESS: &str =
+    "linux_rtnetlink::tests::kernel::measure::q10_the_other_process_makes_its_changes";
+const OTHER_PROCESS_ROLE: &str = "q10-changes";
+
+/// The first link of a network namespace, its loopback.
+const LOOPBACK: u32 = 1;
+
+/// `NLM_F_REQUEST | NLM_F_ACK`, and `NLM_F_CREATE | NLM_F_EXCL` for a new
+/// object (`netlink(7)`).
+const CHANGE: u16 = NLM_F_REQUEST | NLM_F_ACK;
+const CREATE: u16 = CHANGE | 0x600;
+
+/// `IFA_LOCAL` and `RTA_OIF` (`rtnetlink(7)`).
+const IFA_LOCAL: u16 = 2;
+const RTA_OIF: u16 = 4;
+
+/// One change the other process of Q10 makes.
+struct Change {
+    name: &'static str,
+    /// The sequence of the request, chosen so that no notification has it
+    /// by chance.
+    sequence: u32,
+    request: Vec<u8>,
+    /// The notification of the change.
+    wanted: Event,
+}
+
+/// The change `name`: its request is one message of `kind` and `flags`, the
+/// fixed part, then the attributes.
+fn change(
+    name: &'static str,
+    sequence: u32,
+    (kind, flags): (u16, u16),
+    fixed: &[u8],
+    attributes: &[(u16, &[u8])],
+    wanted: Event,
+) -> Change {
+    let mut body = fixed.to_vec();
+    for (tag, value) in attributes {
+        body.extend(u16::try_from(4 + value.len()).unwrap().to_ne_bytes());
+        body.extend(tag.to_ne_bytes());
+        body.extend(*value);
+    }
+    // Every value here is a multiple of four bytes: nothing is padded.
+    let length = u32::try_from(HEADER + body.len()).unwrap();
+    let mut request = length.to_ne_bytes().to_vec();
+    request.extend(kind.to_ne_bytes());
+    request.extend(flags.to_ne_bytes());
+    request.extend(sequence.to_ne_bytes());
+    request.extend(0_u32.to_ne_bytes());
+    request.extend(body);
+    Change {
+        name,
+        sequence,
+        request,
+        wanted,
+    }
+}
+
+/// Q10's changes, those of Q5: the loopback's MTU, an address on it, a route
+/// through it and a policy rule, each a message of `rtnetlink(7)`.
+fn q10_changes() -> [Change; 4] {
+    let index = LOOPBACK.to_ne_bytes();
+    // `struct ifinfomsg`: only the index is set, and no flag changes.
+    let mut link = [0; 16];
+    link[4..8].copy_from_slice(&index);
+    // `struct ifaddrmsg`: family, prefix length, flags, scope, index.
+    let mut address = [AF_INET, 24, 0, 0, 0, 0, 0, 0];
+    address[4..].copy_from_slice(&index);
+    // `struct rtmsg`: family, destination and source lengths, TOS, table,
+    // protocol, scope, type, then the flags: the main table (254), protocol
+    // "static" (4), everywhere (0), unicast (1).
+    let route = [AF_INET6, 64, 0, 0, 254, 4, 0, 1, 0, 0, 0, 0];
+    // A rule's is the same structure: look in table 100 (type unicast).
+    let rule = [AF_INET, 0, 24, 0, 100, 0, 0, 1, 0, 0, 0, 0];
+    let destination = object(RTM_NEWROUTE, AF_INET6, "2001:db8:2::", 64);
+    [
+        change(
+            "links",
+            0x5100_0001,
+            (RTM_NEWLINK, CHANGE),
+            &link,
+            &[(IFLA_MTU, &1500_u32.to_ne_bytes())],
+            link_mtu(1500),
+        ),
+        change(
+            "addresses",
+            0x5100_0002,
+            (RTM_NEWADDR, CREATE),
+            &address,
+            &[(IFA_LOCAL, &[192, 0, 2, 1]), (IFA_ADDRESS, &[192, 0, 2, 1])],
+            object(RTM_NEWADDR, AF_INET, "192.0.2.1", 24),
+        ),
+        change(
+            "routes",
+            0x5100_0003,
+            (RTM_NEWROUTE, CREATE),
+            &route,
+            &[(RTA_DST, &destination.address), (RTA_OIF, &index)],
+            object(RTM_NEWROUTE, AF_INET6, "2001:db8:2::", 64),
+        ),
+        change(
+            "rules",
+            0x5100_0004,
+            (RTM_NEWRULE, CREATE),
+            &rule,
+            &[(FRA_SRC, &[203, 0, 113, 0])],
+            object(RTM_NEWRULE, AF_INET, "203.0.113.0", 24),
+        ),
+    ]
+}
+
+/// The type, the sequence and the port id of a whole message's header.
+fn header(message: &[u8]) -> (u16, u32, u32) {
+    (
+        u16::from_ne_bytes(message[4..6].try_into().unwrap()),
+        u32::from_ne_bytes(message[8..12].try_into().unwrap()),
+        u32::from_ne_bytes(message[12..16].try_into().unwrap()),
+    )
+}
+
+#[test]
+fn each_request_of_q10_names_the_object_whose_notification_it_waits_for() {
+    for change in q10_changes() {
+        // One whole message, whose length and attributes the reader checks.
+        assert_eq!(whole_messages(&change.request), [&change.request[..]]);
+        assert_eq!(events(&change.request), [change.wanted], "{}", change.name);
+        assert_eq!(header(&change.request).1, change.sequence);
+    }
+}
+
+/// The other process of Q10: makes each change with a socket of its own and
+/// prints the kernel's answer to each (0, or the error), and its port id.
+#[test]
+#[ignore = "run only as a child of Q10's measurement, which selects its role"]
+fn q10_the_other_process_makes_its_changes() {
+    if role().as_deref() != Some(OTHER_PROCESS_ROLE) {
+        return;
+    }
+    let socket = RouteSocket::request().unwrap();
+    let wake = Wake::new().unwrap();
+    let mut buffer = vec![0_u8; BUFFER];
+    // The harness has begun a line of its own.
+    println!();
+    for change in q10_changes() {
+        socket.send(&change.request).unwrap();
+        let started = now();
+        let mut answer = None;
+        while answer.is_none() && now() - started < 5_000_000_000 {
+            if let Got::Datagram(count) =
+                waited_receive(&socket, &wake, &mut buffer, Duration::from_secs(1))
+            {
+                answer = answers(&buffer[..count])
+                    .into_iter()
+                    .find_map(|(error, echoed)| (echoed == change.sequence).then_some(error));
+            }
+        }
+        match answer {
+            Some(error) => println!("{}={error}", change.name),
+            None => println!("{}=unanswered", change.name),
+        }
+    }
+    println!("port={}", listed(&socket, "Pid"));
+}
+
+/// Receives on `socket` until nothing comes for a second, for at most ten:
+/// the messages, each whole.
+fn received_until_quiet(socket: &RouteSocket, wake: &Wake) -> Vec<Vec<u8>> {
+    let mut buffer = vec![0_u8; BUFFER];
+    let mut found = Vec::new();
+    let started = now();
+    while now() - started < 10_000_000_000 {
+        match waited_receive(socket, wake, &mut buffer, Duration::from_secs(1)) {
+            Got::Datagram(count) => found.extend(
+                whole_messages(&buffer[..count])
+                    .into_iter()
+                    .map(<[u8]>::to_vec),
+            ),
+            Got::Error(error) => panic!("the notify socket failed: {error}"),
+            Got::Nothing => break,
+        }
+    }
+    found
+}
+
+#[test]
+#[ignore = "a measurement (spec Q10): as root in a network namespace of its own, with iproute2"]
+fn q10_what_a_notification_of_another_process_s_change_carries() {
+    ip("link set lo up");
+    let socket = RouteSocket::notify().unwrap();
+    let wake = Wake::new().unwrap();
+    // What bringing the loopback up still tells is not Q10's.
+    received_until_quiet(&socket, &wake);
+    let other = run(&mut command(OTHER_PROCESS, OTHER_PROCESS_ROLE));
+    assert!(other.status.success(), "the other process: {other:?}");
+    let told = received_until_quiet(&socket, &wake);
+    let mut line = format!(
+        "measure q10 kernel={} own_port={} other_port={}",
+        kernel(),
+        listed(&socket, "Pid"),
+        other.value("port").unwrap()
+    );
+    let changes = q10_changes();
+    for change in &changes {
+        // Every notification of the object: its sequence and its port id.
+        let carried: Vec<String> = told
+            .iter()
+            .filter(|message| events(message).contains(&change.wanted))
+            .map(|message| {
+                let (_, sequence, port) = header(message);
+                format!("{sequence}:{port}")
+            })
+            .collect();
+        let name = change.name;
+        write!(
+            line,
+            " {name}={} {name}_answer={} {name}_sent={} {name}_carried={}",
+            if carried.is_empty() { "missed" } else { "seen" },
+            other.value(name).unwrap(),
+            change.sequence,
+            if carried.is_empty() {
+                "none".to_owned()
+            } else {
+                carried.join(",")
+            }
+        )
+        .unwrap();
+    }
+    // Whether a control reply to the other process reaches this socket too.
+    let control = told
+        .iter()
+        .filter(|message| matches!(header(message).0, NLMSG_ERROR | NLMSG_DONE))
+        .count();
+    // This socket's own barrier, for the port id its acknowledgement carries.
+    socket.send(&request(NLMSG_NOOP, CHANGE, 7)).unwrap();
+    let own = received_until_quiet(&socket, &wake)
+        .iter()
+        .filter(|message| answers(message).contains(&(0, 7)))
+        .map(|message| header(message))
+        .map(|(_, sequence, port)| format!("{sequence}:{port}"))
+        .collect::<Vec<_>>();
+    write!(
+        line,
+        " records={} control_replies={control} noop_ack={} noop_carried={}",
+        told.len(),
+        if own.is_empty() { "no" } else { "yes" },
+        if own.is_empty() {
+            "none".to_owned()
+        } else {
+            own.join(",")
+        }
+    )
+    .unwrap();
+    // Undone where it was made, for the tests that share the namespace.
+    for (name, undo) in [
+        ("links", "link set lo mtu 65536"),
+        ("addresses", "address del 192.0.2.1/24 dev lo"),
+        ("routes", "-6 route del 2001:db8:2::/64 dev lo"),
+        ("rules", "rule del from 203.0.113.0/24 table 100"),
+    ] {
+        if other.value(name) == Some("0") {
+            ip(undo);
+        }
+    }
+    println!("{line}");
+}

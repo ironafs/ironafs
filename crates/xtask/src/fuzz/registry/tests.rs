@@ -115,7 +115,7 @@ fn parse_lists_every_refusal_and_refuses_a_duplicate_key() {
                 decoder\tone\tp\ti\tu\n\
                 decoder\tone\tp\tj\tt\n\
                 site\ts\tnone\tR.\n\
-                site\ts\tt\n\
+                site\ts\tnone\tS.\n\
                 target\tt\tcap\t1\n\
                 target\tt\tfixed_width\t1\n\
                 nonsense\n";
@@ -129,6 +129,20 @@ fn parse_lists_every_refusal_and_refuses_a_duplicate_key() {
             (10, Refusal::UnknownKind),
         ]
     );
+}
+
+#[test]
+fn parse_reads_a_site_s_targets_and_refuses_none_beside_one() {
+    let registry = parse("site\ts\tt\nsite\ts\tu\n").unwrap();
+    let names: Vec<_> = registry.sites.iter().map(|row| row.target.name()).collect();
+    assert_eq!(names, ["t", "u"]);
+    assert_eq!(
+        refusals("site\ts\tt\nsite\ts\tu\nsite\ts\tt\n"),
+        [(3, Refusal::Duplicate { first: 1 })]
+    );
+    let beside = [(2, Refusal::NoneBesideTarget { first: 1 })];
+    assert_eq!(refusals("site\ts\tt\nsite\ts\tnone\tR.\n"), beside);
+    assert_eq!(refusals("site\ts\tnone\tR.\nsite\ts\tt\n"), beside);
 }
 
 #[test]

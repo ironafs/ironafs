@@ -65,7 +65,7 @@ fn the_crate_s_row_files_pass_the_grammar() {
         assert_eq!(file.grammar.problems, [], "{}", path.display());
         checked += 1;
     }
-    assert_eq!(checked, 33);
+    assert_eq!(checked, 38);
 }
 
 #[test]

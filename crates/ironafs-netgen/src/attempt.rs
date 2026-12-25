@@ -17,14 +17,12 @@ use crate::netlink::{Dump, acknowledged_noop, dump_request};
 
 /// How long a dump may take, from its registration to its `NLMSG_DONE`.
 /// Provisional until measured (docs/specs/network-generation.md, section
-/// 13, Q7): no driver runs the monitor yet, and the change that adds one
-/// may change this value.
+/// 13, Q7).
 pub const DUMP_DEADLINE: Duration = Duration::from_secs(10);
 
 /// How long a barrier's acknowledgement may take, from its registration,
 /// the backlog queued before it included. Provisional until measured
-/// (docs/specs/network-generation.md, section 13, Q7): no driver runs the
-/// monitor yet, and the change that adds one may change this value.
+/// (docs/specs/network-generation.md, section 13, Q7).
 pub const BARRIER_DEADLINE: Duration = Duration::from_secs(10);
 
 /// What the driver's clock gave it: a sample, or the failure.

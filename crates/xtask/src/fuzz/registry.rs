@@ -86,7 +86,17 @@ pub(crate) enum SiteTarget {
     None(String),
 }
 
-/// A `site` row.
+impl SiteTarget {
+    /// The target, or `none`.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Target(target) => target,
+            Self::None(_) => "none",
+        }
+    }
+}
+
+/// A `site` row. A site has one `none` row, or one row for each target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SiteRow {
     pub(crate) line: usize,
@@ -182,6 +192,9 @@ pub(crate) enum Refusal {
     MallocLimitValue,
     /// A key another row already has, first at that line.
     Duplicate { first: usize },
+    /// A site's `none` row beside a target's row of the same site, first at
+    /// that line.
+    NoneBesideTarget { first: usize },
 }
 
 /// A refused line.
@@ -242,6 +255,10 @@ impl fmt::Display for Refused {
             Refusal::Duplicate { first } => {
                 write!(formatter, "a {row} row repeating the key of line {first}")
             }
+            Refusal::NoneBesideTarget { first } => write!(
+                formatter,
+                "a site classified both none and with a target, first at line {first}"
+            ),
         }
     }
 }
@@ -359,21 +376,29 @@ fn row<'t>(
             });
             Ok((kind, vec![*target]))
         }
-        ("site", [id, target]) => {
+        ("site", [id, class]) => {
             let reason = trailing.first().copied();
-            let target = if *target == "none" {
+            let target = if *class == "none" {
                 SiteTarget::None(reason_of(reason).map_err(refuse)?.to_owned())
             } else if reason.is_some() {
                 return Err(refuse(Refusal::UnexpectedReason));
             } else {
-                SiteTarget::Target((*target).to_owned())
+                SiteTarget::Target((*class).to_owned())
             };
+            let is_none = |target: &SiteTarget| matches!(target, SiteTarget::None(_));
+            if let Some(first) = registry
+                .sites
+                .iter()
+                .find(|row| row.id == *id && is_none(&row.target) != is_none(&target))
+            {
+                return Err(refuse(Refusal::NoneBesideTarget { first: first.line }));
+            }
             registry.sites.push(SiteRow {
                 line,
                 id: (*id).to_owned(),
                 target,
             });
-            Ok((kind, vec![*id]))
+            Ok((kind, vec![*id, *class]))
         }
         ("target", [name, bound, value]) => {
             let bound = parse_bound(bound, value).map_err(refuse)?;
