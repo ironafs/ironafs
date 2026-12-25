@@ -337,15 +337,16 @@ pub struct Completion {
     /// The operation's payload, or why it failed.
     pub outcome: Result<Reply, VfsError>,
     /// The tags of the request's unknown non-critical extensions (N41,
-    /// point 9; 5.6, point 5). Empty for a release, which carries none.
+    /// point 9; 5.6, point 5). Empty for a release: it carries no envelope,
+    /// so the core sees no list (5.1, points 1 and 2).
     pub ignored_extensions: IgnoredExtensions,
 }
 
 /// The core, as a layer sees it (the contract specification, 5.1): the
 /// operations of the read-only milestone. The operations that change a
-/// volume, locks, ACLs, extended attributes, `control`, change
-/// notification, `reclaim`, `volume_sync`, `pin` and `unpin` are not here
-/// yet.
+/// volume, locks, ACLs, `rights`, extended attributes, `seek`, `commit`,
+/// `control`, change notification, `reclaim`, `volume_sync`, `pin` and
+/// `unpin` are not here yet.
 ///
 /// Each call with an envelope hands one request on and returns without
 /// waiting for its outcome, so a layer's reader calls it and goes back to
@@ -361,7 +362,9 @@ pub struct Completion {
 /// point 1).
 ///
 /// Every value a layer hands in is untrusted input. Its type has already
-/// refused what is over a cap (5.2). The core still looks up every id and
+/// refused what is over a cap (5.2). What an open by node may ask is the
+/// one rule its type does not hold: the core applies [`Open::refusal`]
+/// before it does anything else. The core still looks up every id and
 /// capability, and refuses the ones it did not issue for the call's
 /// binding (5.2, point 1; 5.3, point 3): the capability argument says
 /// which kind of authority an operation takes, not that the authority is
@@ -391,7 +394,8 @@ pub trait Core {
     /// [`VfsError::Access`] if not.
     fn access(&self, envelope: Envelope, caller: &CallerCap, node: NodeId, mask: AccessMask);
 
-    /// Caller operation: opens a file. Completes with [`Reply::Opened`].
+    /// Caller operation: opens a file. The core first refuses what
+    /// [`Open::refusal`] names. Completes with [`Reply::Opened`].
     fn open(&self, envelope: Envelope, caller: &CallerCap, open: Open);
 
     /// Caller operation: opens the directory `node` for listing. Completes

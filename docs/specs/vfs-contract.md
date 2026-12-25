@@ -216,8 +216,8 @@ methods of one trait the core implements, `Core`, which each layer calls,
 and one trait each binding implements, `Binding`, which the core calls to
 submit replies and push events [ADR 0004 C7.1: Working].
 
-1. **Request envelope.** Every contract request carries, beside its
-   operation's payload: the `BindingId`; the `Ingress` record (its
+1. **Request envelope.** Every contract request but the six named below
+   carries, beside its operation's payload: the `BindingId`; the `Ingress` record (its
    `RequestId`, its arrival `Stamp`, its cancel `WatchRef`); and an
    `Extensions` list [ADR 0004 N41.7: Firm]. No operation carries a second
    list in its payload. Binding operations carry no capability to act
@@ -236,13 +236,13 @@ submit replies and push events [ADR 0004 C7.1: Working].
    `RequestId`, plus, for an out-of-process binding, the fence epoch of
    C16, point 6. It holds the outcome, a `Result<Reply, VfsError>`, and
    the tags of the request's extensions that the core ignored (5.6, point
-   5), for a success and an error alike [ADR 0004 N41.9: Firm]: at most
-   16, each once, as in the request's own list (5.2, point 5). There are
-   none if the core ignored none, if the operation carries no extensions
-   (point 1), or if the request was refused before its list was walked. On
-   the adapter endpoint the decoder names them (the local IPC
-   specification, 5.4, point 12); its cap of 64 also covers lists nested
-   in a request [OWN]. No outcome
+   5), for a success [ADR 0004 N41.9: Firm] and for an error alike [OWN]:
+   at most 16, each once, as in the request's own list (5.2, point 5).
+   There are none if the core ignored none, if the request carries no
+   envelope (point 1), or if it was refused before its list was walked. On
+   the adapter endpoint the decoder names them, also for a request without
+   an envelope (the local IPC specification, 5.4, point 12); its cap of 64
+   also covers lists nested in a request [OWN]. No outcome
    is both a reply and an error; no `Reply` carries an error code [ADR
    0004 C46.4: Working]. `Answered` is a success on its way to the fence
    check: the `Reply` and the same tags (5.9, point 2).
@@ -478,7 +478,12 @@ value (5.7, point 1).
    (5.2).
 6. **`open` by node** is only for a layer whose system asks for a lookup by
    the caller before each open by name (L5, point 1). A FUSE open names
-   only a node ([fuse-codec.md](fuse-codec.md), 5.1).
+   only a node ([fuse-codec.md](fuse-codec.md), 5.1). This target is an
+   addition to ADR 0004's C7, point 2, which names only an open's
+   disposition and share access [OWN]. How the binding's reference is
+   checked at the claim is open (section 13, Q10), and so is how a lookup
+   is recorded (Q11); until both are settled, no core opens by node.
+
    The binding must hold a reference to the node at admission and still
    hold one when the open claims its reply. Otherwise the core refuses
    the open with `Stale` and releases anything the open acquired, as for
@@ -626,9 +631,9 @@ C13.2, C13.3: Firm].
    wraps [OWN].
 5. **Unknown critical extensions.** A request whose `Extensions` holds a
    critical tag the core does not know is refused whole with
-   `NotSupported` before any effect; the reply to a request with unknown
-   non-critical tags names them as ignored, whether it is a success or an
-   error [ADR 0004 N41.4, N41.9: Firm]. The core walks the whole list
+   `NotSupported` before any effect [ADR 0004 N41.4: Firm]. The completion
+   of a request with unknown non-critical tags names them as ignored,
+   whether it succeeded [ADR 0004 N41.9: Firm] or failed [OWN]. The core walks the whole list
    before the request enters the table, so that whoever completes the
    request can name them [OWN].
 6. **One completion.** Every request except `forget`, `cancel`,
@@ -675,7 +680,7 @@ C13.2, C13.3: Firm].
    creation time with whether the server supplied it (N47, point 6), the
    data version, the status-change token (N47, point 1; "none" under
    `afs3`), the coherency promise's kind and scope (N47, point 2; no scope
-   where the kind is "none"), and
+   where the kind is "none" [OWN]), and
    `Extensions` [ADR 0004 N41.1: Firm]. Its full field list is fixed with
    the file service's specification (issue #65).
 2. **`SetAttributes`:** each of mode, size, access time, modification time
@@ -733,8 +738,8 @@ Until that is settled, nothing is built on them.
    samples when the request arrives on the adapter endpoint, and the front
    end keeps its own deadline for the request its operating system sees
    (point 6) [OWN]. An ingress whose clock sample failed records no arrival
-   and completes the request at once with `TimedOut`, never entering it in
-   the table: no deadline is set without a valid sample [ADR 0004 C37.5:
+   and completes a request that carries an envelope (5.1, point 1) at once
+   with `TimedOut`, never entering it in the table: no deadline is set without a valid sample [ADR 0004 C37.5:
    Working].
 3. **The request deadline.** One value for every caller and handle
    operation and for `volume_sync`: 60 seconds by default, configurable
@@ -1339,7 +1344,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 |---|---|---|
 | A buggy or compromised layer | to act for a caller it does not serve | 5.3: no minting outside the core, the record check per binding (C8, point 2; C45, point 4) |
 | The same | to use a capability of another binding | 5.3, point 3 |
-| The same, or a local user on a shared binding | to open a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: the binding's reference at admission and claim, the lookup by the caller's own context, and the caller's rights on the node |
+| The same, or a local user on a shared binding | to open a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: no core opens by node until Q10 and Q11 are settled; then the binding's reference at admission and claim, the lookup by the caller's own context, and the caller's rights on the node |
 | A buggy or compromised layer | to exhaust the daemon's memory with large values or many requests | 5.2's caps, the bounded table (5.8, point 1), the bounded slots (5.10, point 9) |
 | The same | to clear an invalidation it never applied | 5.10, points 3 and 6: an acknowledgement clears only up to its revision; a forged one only hides the purge in its own operating system, which it already controls |
 | The same | to revoke other users' handles, in other bindings, with forged failure reports | 5.10, point 6: a report naming no delivery the core made to this binding changes nothing and is counted |

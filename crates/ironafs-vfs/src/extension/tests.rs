@@ -118,9 +118,10 @@ fn ignored_tags_names_unknown_plain_extensions_and_no_critical_one() {
 
 #[test]
 fn ignored_extensions_keep_the_tags_a_list_gives() {
-    let list = plain([5, 6, 7]);
+    // The request's own order, not a sorted one.
+    let list = plain([7, 6, 5, 9]);
     let ignored = IgnoredExtensions::new(list.ignored_tags(&[6])).unwrap();
-    assert_eq!(ignored.tags(), [5, 7]);
+    assert_eq!(ignored.tags(), [7, 5, 9]);
 }
 
 #[test]

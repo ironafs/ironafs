@@ -4,7 +4,7 @@
 //! Tests for what an open by node may ask.
 
 use super::{AccessMode, Disposition, Open, OpenTarget};
-use crate::{Name, NodeId, OpenFlags, ShareAccess, VfsError};
+use crate::{Mode, Name, NodeId, OpenFlags, ShareAccess, VfsError};
 
 const DISPOSITIONS: [Disposition; 6] = [
     Disposition::Open,
@@ -41,6 +41,21 @@ fn open_by_node_takes_only_the_disposition_open_without_truncate() {
             assert_eq!(refusal, expected, "{disposition:?} {flags:#b}");
         }
     }
+}
+
+#[test]
+fn open_by_node_is_not_refused_for_a_mode_or_a_stream() {
+    let plain = open(OpenTarget::Node(NodeId(5)), Disposition::Open, 0);
+    let with_mode = Open {
+        mode: Some(Mode::new(0o644).unwrap()),
+        ..plain.clone()
+    };
+    let with_stream = Open {
+        stream: Some(Name::new(b"stream").unwrap()),
+        ..plain
+    };
+    assert_eq!(with_mode.refusal(), None);
+    assert_eq!(with_stream.refusal(), None);
 }
 
 #[test]
