@@ -37,7 +37,8 @@
 //!   such as `fuzz/`;
 //! - a cargo configuration that only `CARGO_HOME` or cargo's
 //!   `--config <file>` names: the check does not follow either to find more
-//!   input. One among the files above still gets the ordinary text scan;
+//!   input. A file they name still gets the ordinary text scan if it is one
+//!   of the files selected for that scan;
 //! - a script elsewhere that a command runs, or Rust code from outside the
 //!   xtask package that is built into it;
 //! - settings outside the repository.
