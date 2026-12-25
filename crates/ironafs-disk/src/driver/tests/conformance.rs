@@ -4,11 +4,13 @@
 //! What each call returns (seams and scheduling specification, 5.5, point
 //! 1, and the cases of 10.5, point 1), on a real directory.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 
-use ironafs_cache::{Disk, DiskError, DiskOp, EntryKind, ReadRange};
+use ironafs_cache::{Disk, DiskError, DiskOp, EntryKind, ReadRange, RootWriter};
 
+use super::root::{A, replace};
 use super::{Scratch, WHOLE, dir, file, make_pipe, name, put, with_dir};
 
 #[test]
@@ -30,19 +32,66 @@ fn create_dir_is_exclusive() {
     assert_eq!(driver.create_dir(&dir("d/a")), Err(DiskError::Exists));
 }
 
+/// The mode of the entry at `path`, its set-id and sticky bits included.
+fn mode(path: PathBuf) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// Asserts that what each creating call makes in `d` and in the root is for
+/// the owner only. A directory can take the set-group-id bit from its
+/// parent: it opens nothing, as the group has no right to it.
+fn assert_owner_only(scratch: &Scratch, driver: &impl Disk, mut root: impl RootWriter) {
+    driver.create_dir(&dir("d/e")).unwrap();
+    put(driver, &file("d", "a"), b"x");
+    root.replace_root(replace(), b"x").unwrap();
+    let set_group_id = 0o2000;
+    assert_eq!(mode(scratch.at("d/e")) & !set_group_id, 0o700);
+    assert_eq!(mode(scratch.at("d/a")), 0o600);
+    assert_eq!(mode(scratch.root().join(A)), 0o600);
+}
+
 #[test]
 fn what_is_created_is_for_the_owner_only() {
     let scratch = Scratch::new();
-    let driver = with_dir(&scratch);
-    put(&driver, &file("d", "a"), b"x");
-    let mode = |below| {
-        fs::metadata(scratch.at(below))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o7777
-    };
-    assert_eq!((mode("d"), mode("d/a")), (0o700, 0o600));
+    let (driver, root, _) = scratch.recorded_root();
+    driver.create_dir(&dir("d")).unwrap();
+    assert_eq!(mode(scratch.at("d")), 0o700);
+    assert_eq!(mode(scratch.at("")), 0o700);
+    assert_owner_only(&scratch, &driver, root);
+}
+
+#[test]
+fn a_parent_that_passes_its_group_on_opens_nothing() {
+    let scratch = Scratch::new();
+    let (driver, root, _) = scratch.recorded_root();
+    driver.create_dir(&dir("d")).unwrap();
+    for at in [scratch.root(), scratch.at("d")] {
+        fs::set_permissions(at, Permissions::from_mode(0o2700)).unwrap();
+    }
+    assert_owner_only(&scratch, &driver, root);
+}
+
+/// Runs the two tests above again in a process whose default rights are the
+/// widest: a mode that asks for too much passes under a narrower one.
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "rule 7: the default rights are the whole process's, so only another process can \
+              have others; the child's clock and randomness are not inputs to any assertion"
+)]
+fn the_widest_default_rights_open_nothing() {
+    let ran = std::process::Command::new("sh")
+        .args(["-c", "umask 000 && exec \"$0\" --exact \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "driver::tests::conformance::what_is_created_is_for_the_owner_only",
+            "driver::tests::conformance::a_parent_that_passes_its_group_on_opens_nothing",
+        ])
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{told}");
+    assert!(told.contains("2 passed"), "{told}");
 }
 
 #[test]

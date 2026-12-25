@@ -27,7 +27,6 @@ mod links;
 mod opening;
 mod root;
 mod std_host;
-#[cfg(target_os = "linux")]
 mod volume;
 
 use std_host::{HeldDir, StdHost};
