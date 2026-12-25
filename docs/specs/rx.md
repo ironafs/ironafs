@@ -1054,9 +1054,9 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
 4. **Reply.** Keep reply DATA under point 8 and assemble it in order; the
    user gets it once, whole, with `Completed` (point 16, rule 4). At
    point 8’s reply-phase check, drop `early_reply` if IronAFS’s last
-   request DATA has yet to reach its send attempt. This limits an early
-   reply to a drop `[OWN]`. The draft says the acceptor waits for a
-   complete request `[X1 "RPC Layer": UNVERIFIED]`.
+   request DATA has yet to be accepted by the socket. This limits an
+   early reply to a drop `[OWN]`. The draft says the acceptor waits for
+   a complete request `[X1 "RPC Layer": UNVERIFIED]`.
 5. **Completion.** The call completes when every reply packet up to and
    including the one with the last-packet flag is received `[X1 "RPC
    Layer": UNVERIFIED]`. In every reply to a client's call in the two
@@ -1310,26 +1310,31 @@ wire fact, since it governs only what IronAFS sends.
     - **time comes first on outgoing calls** `[OWN]`. Every input to the
       machine has a stamp, or says that there is none (5.12, points 3
       and 6). Before the machine does anything else with an input, it
-      ends every outgoing call whose deadline has come by that stamp
-      with `DeadlineExceeded`, a start that still waits for a channel
-      and one that this input asks for included, and then every one
-      whose T has run out by then with `Timeout`. So a tie is
-      `DeadlineExceeded`, a datagram read too late finds no call and is
-      `unmatched`, and a start whose time is up takes no channel, call
-      number or serial. The return of a send attempt (5.12, point 4) is
-      not an input and ends no call; what it reports is recorded before
-      the next input.
+      ends outgoing calls, a start that still waits for a channel and
+      one that this input asks for included. Each call ends by the first
+      of these that holds, and by no later one: this input closes or
+      fences its connection (`Fenced`); this input cancels it
+      (`Cancelled`, with rule 8 of point 16); its deadline's clock
+      failed or is in doubt, then its deadline has come by the stamp
+      (both `DeadlineExceeded`; 5.12, point 6); its T has run out by the
+      stamp (`Timeout`). That is the order of the seams specification,
+      5.4, point 4 ("Arbitration"), with T last. So a tie of deadline
+      and T is `DeadlineExceeded`, a datagram read too late finds no
+      call and is `unmatched`, and a start whose time is up takes no
+      channel, call number or serial. The return of a send attempt
+      (5.12, point 4) is not an input and ends no call; what it reports
+      is recorded before the next input.
 13. **Rx never retries a call** `[OWN]`, from N45, point 4, and ADR 0006
-    D1.5. A failed call reports `sent_any`: whether any request DATA
-    packet of it was handed to the driver; a packet the call-end purge
-    removed before the driver performed it (5.12, point 4) was not
-    handed. Whether a call may be retried
-    is the user's decision. Rx's part of ADR 0006, item 8: a call that
-    ended by `Timeout` or `DeadlineExceeded`, including after a call-0
-    hint, is retried by the user, through N7, only on a connection opened
-    after it ended, so with a fresh wire identity (5.6, point 1). The old
-    connection keeps serving its other calls and new ones; neither a
-    timeout nor a hint closes it (ADR 0006 D1.2).
+    D1.5. A failed call reports `sent_any`: whether the socket accepted
+    any request DATA packet of it (5.12, point 4). A packet that the
+    call-end purge removed, or that the socket did not accept, does not
+    count. Whether a call may be retried is the user's decision. Rx's
+    part of ADR 0006, item 8: a call that ended by `Timeout` or
+    `DeadlineExceeded`, including after a call-0 hint, is retried by the
+    user, through N7, only on a connection opened after it ended, so
+    with a fresh wire identity (5.6, point 1). The old connection keeps
+    serving its other calls and new ones; neither a timeout nor a hint
+    closes it (ADR 0006 D1.2).
 
 **Incoming calls (IronAFS is the acceptor).**
 
@@ -1440,23 +1445,23 @@ wire fact, since it governs only what IronAFS sends.
        they are removed too, and only the ABORT of rule 8 is built for it
        afterwards.
     8. **ABORT.** When the user cancels the call with a code, and a DATA
-       packet of it has reached a send attempt, IronAFS queues one ABORT
-       after the removal of rule 7. It keeps nothing of the call, so a
-       later packet of it is `unmatched` and draws no second one.
+       packet of it has been accepted by the socket, IronAFS queues one
+       ABORT after the removal of rule 7. It keeps nothing of the call,
+       so a later packet of it is `unmatched` and draws no second one.
 
     Where the captured behaviour is counted, the rules follow it. The
-    previous packet is the echoed DATA's sequence on reasons 1 and 3, and
-    on reason 8 as rule 1 has it in 7,003 of 7,138
-    `[SC12: OBSERVED (12.1 SC12)]`. Reason 1 echoes DATA
-    `[SC7: OBSERVED (12.1 SC7)]`, reason 2 a DATA sent before
-    `[SC14: OBSERVED (12.1 SC14)]`, reason 3 the DATA beyond the gap
-    `[SC13: OBSERVED (12.1 SC13)]`, and reason 7 the ping
-    `[SA25: OBSERVED (12.1 SA21, SA25, SC16)]`. Reason 8 has no echo
-    `[SC9: OBSERVED (12.1 SA21, SC9)]`, and neither has reason 6 on a
-    fileserver's pings `[SA21: OBSERVED (12.1 SA21)]`; SC17 and SC18 do
-    not give that word for a client's pings. Elsewhere the rules are the
-    simplest that report every kept packet. That a server accepts them is
-    not shown (Q1). What they leave open is Q29.
+    previous packet is the echoed DATA's sequence on reasons 1 and 3,
+    and on most of a client's reason-8 ACKs it is as rule 1 has it
+    `[SC12: OBSERVED (12.1 SC12)]`. Reason 1 echoes DATA `[SC7: OBSERVED
+    (12.1 SC7)]`, reason 2 a DATA sent before `[SC14: OBSERVED (12.1
+    SC14)]`, reason 3 the DATA beyond the gap `[SC13: OBSERVED (12.1
+    SC13)]`, and reason 7 the ping `[SA25: OBSERVED (12.1 SA21, SA25,
+    SC16)]`. Reason 8 has no echo `[SC9: OBSERVED (12.1 SA21, SC9)]`,
+    and neither has reason 6 on a fileserver's pings `[SA21: OBSERVED
+    (12.1 SA21)]`; SC17 and SC18 do not give that word for a client's
+    pings. Elsewhere the rules are the simplest that report every kept
+    packet. That a server accepts them is not shown (Q1). What they
+    leave open is Q29.
 
 ### 5.8 The security-class interface and the null class
 
@@ -2066,30 +2071,34 @@ call, so an event the queue does not hold never loses an outcome.
    false. When the user fences a connection, the machine also drops
    every queued send on it. So no packet leaves on a connection after
    the user withdrew its permission, including a RESPONSE (5.9, point 3)
-   and a retransmission. First DATA send attempts reach the socket in
-   sequence order without gaps. After the permit check, count a first
-   send when the driver presents its datagram to the socket for a send
-   attempt. On the `rx` thread, the return from performing that
-   first-DATA send action tells the machine whether the socket call was
-   attempted. On an attempt the machine advances `S` to the action’s
-   sequence plus one before processing another received packet. Queued
-   or permit-discarded actions leave `S` unchanged. An attempt that
-   returns a socket error still counts as an attempt. The error remains
-   a hint under 5.9, point 9. This gives the machine a definite sent
-   prefix even when reads and queued sends share a batch `[OWN]`. **A
-   call's queued sends end with it** `[OWN]`. The machine's actions wait
-   in its queue until the driver performs them at the end of a loop
-   (point 3), so a send built earlier in a batch could otherwise leave
-   after a later datagram of the same batch ended its call. When a call
-   ends, by any outcome or by an incoming ABORT (5.9, point 6), the
-   machine removes every queued DATA packet and PING of that call, first
-   sends and retransmissions alike, before it returns; and it never
-   builds one for a call that has ended. For an outgoing call 5.7, point
-   16, rules 5, 7 and 8 say what else is removed and what may still
-   leave. For an incoming call (Q28) only an ABORT of 5.7, point 15, is
-   built as it ends or after. So no request DATA of a call leaves after
-   the call ended with `Aborted` or `Timeout` (ADR 0006 D1.5: Firm), and
-   no reply DATA after a matching incoming ABORT (ADR 0006 D1.8: Firm).
+   and a retransmission. First sends of DATA are accepted by the socket
+   in sequence order without gaps. On the `rx` thread, the return from a
+   first send of DATA tells the machine whether the socket accepted the
+   datagram. If it did, the machine advances `S` to the action’s
+   sequence plus one, and `sent_any` is true, before it processes
+   another received packet. Nothing else changes `S` or `sent_any`: not
+   a queued or discarded action, and not a send that would block or
+   returns an error. Such a first send stays queued, ahead of the call's
+   later ones, and is tried again after the same checks, when the seams
+   specification, 5.4, point 2, says. One exception is that page's too:
+   an error on the call's first packet that no retry can clear ends the
+   call. The driver cancels it in the machine, with `sent_any` false,
+   and reports `Unreachable`. Every error is also a hint under 5.9,
+   point 9. This gives the machine a definite sent prefix even when
+   reads and queued sends share a batch `[OWN]`. **A call's queued sends
+   end with it** `[OWN]`. The machine's actions wait in its queue until
+   the driver performs them at the end of a loop (point 3), so a send
+   built earlier in a batch could otherwise leave after a later datagram
+   of the same batch ended its call. When a call ends, by any outcome or
+   by an incoming ABORT (5.9, point 6), the machine removes every queued
+   DATA packet and PING of that call, first sends and retransmissions
+   alike, before it returns; and it never builds one for a call that has
+   ended. For an outgoing call 5.7, point 16, rules 5, 7 and 8 say what
+   else is removed and what may still leave. For an incoming call (Q28)
+   only an ABORT of 5.7, point 15, is built as it ends or after. So no
+   request DATA of a call leaves after the call ended with `Aborted` or
+   `Timeout` (ADR 0006 D1.5: Firm), and no reply DATA after a matching
+   incoming ABORT (ADR 0006 D1.8: Firm).
 5. **The pause generation** of each socket is a 64-bit counter in the
    driver, readable by any thread with no lock, written only by the `rx`
    thread. A raise is a sequentially consistent store, made before the
@@ -2116,12 +2125,13 @@ call, so an event the queue does not hold never loses an outcome.
    - **No stamp** `[OWN]`, from C37, point 5. When `Clock::sample`
      fails, the driver hands over an input that says so: alone, in place
      of a datagram or a timer step, or with a user's action. The machine
-     takes every deadline as come, so every outgoing call ends as 5.7,
-     point 12 says, a start that this input asks for included. The rest
-     of a user's action acts as always, a close or a cancel too. No
-     timer runs, and a time that would count from this input, such as R,
-     counts from the next stamp. The datagram is lost, as on the
-     network. Incoming calls wait for Q28.
+     takes every deadline as come and ends every outgoing call in the
+     order of 5.7, point 12: those that this input closes or cancels end
+     `Fenced` or `Cancelled`, all others `DeadlineExceeded`, a start
+     that this input asks for included. The rest of a user's action acts
+     as always. No timer runs, and a time that would count from this
+     input, such as R, counts from the next stamp. The datagram is lost,
+     as on the network. Incoming calls wait for Q28.
    - **The cause.** So `DeadlineExceeded` also covers a clock that
      failed or went back. The driver has the clock and reports that
      cause, `ClockFailed`, to the caller (seams specification, 5.4,
@@ -2160,20 +2170,20 @@ Every value read from a packet is untrusted (coding standards rule 2).
 2. **ACK ranges.** On each new call, initialise the transmit cursors `A`
    and `S` to 1. `A` is the first sequence that has not been
    cumulatively acknowledged. `S` is one past the contiguous prefix of
-   DATA that has reached a first send attempt at the socket under 5.12,
-   point 4. Thus `1 ≤ A ≤ S`, and the sent sequences are exactly
-   `1 ≤ s < S`, including sequences whose buffers have been released.
-   Allocating a sequence, building a datagram or queuing a send leaves
-   `S` unchanged. A retransmission also leaves `S` unchanged. A new
-   first send must have `0 ≤ s − A < rx.send_window_max`, currently 255,
-   in addition to the flow-control limits in 5.7, point 11. This keeps
-   the outstanding sequence span within the interpreted SACK table
-   `[OWN]`. Read the ACK body’s first packet `F` as an unsigned 32-bit
-   integer and compare it directly with `A` and `S`. For an interpreted
-   octet at offset `i`, compute `u64(F) + u64(i)` with checked,
-   nonwrapping addition and use that value for range comparisons before
-   any buffer access. This prevents an ACK from naming unsent DATA
-   through arithmetic wrap `[OWN]`.
+   DATA that the socket has accepted under 5.12, point 4. Thus `1 ≤ A ≤
+   S`, and the sent sequences are exactly `1 ≤ s < S`, including
+   sequences whose buffers have been released. Allocating a sequence,
+   building a datagram or queuing a send leaves `S` unchanged. A
+   retransmission also leaves `S` unchanged. A new first send must have
+   `0 ≤ s − A < rx.send_window_max`, currently 255, in addition to the
+   flow-control limits in 5.7, point 11. This keeps the outstanding
+   sequence span within the interpreted SACK table `[OWN]`. Read the ACK
+   body’s first packet `F` as an unsigned 32-bit integer and compare it
+   directly with `A` and `S`. For an interpreted octet at offset `i`,
+   compute `u64(F) + u64(i)` with checked, nonwrapping addition and use
+   that value for range comparisons before any buffer access. This
+   prevents an ACK from naming unsent DATA through arithmetic wrap
+   `[OWN]`.
 3. **ACK lengths.** After the datagram cap and 28-byte header checks,
    obtain the body with a checked slice. Require `body_len ≥ 18` before
    reading `N` at body offset 17 with checked byte access. Use `usize`
@@ -2801,7 +2811,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | `E = 5`, no final marker, sequence 8 already held. New final DATA 7 | `after_last` only. The candidate does not install a final marker or disturb sequence 8. |
   | At an incoming cap, `E = 5`, no final marker. Independently send valid DATA 4, 37 or 5 | No ordinary drop at receipt. DATA 4 and 37 take duplicate and exceeds-window feedback and earn credit. DATA 5 takes the A12 or A13 overload path, with no feedback or credit. If held, it counts `overload_dropped` only on confirmation. |
   | First ACK before any DATA send, `A = S = 1`. Separately test `(F,N) = (0,0)`, `(2,0)` and `(1,0)` | `ack_invalid` for the first two. Accept `(1,0)` without a drop or buffer release. It refreshes liveness and can carry a PING exchange. Repeat the valid case on the incoming reachability path with a correct ACK body echo. |
-  | `A = 1`, DATA 1 queued earlier in the same read batch. Receive `F = 2, N = 0` before the attempt, then repeat after the driver attempts the send | First input `ack_invalid`, with the queued send intact. Second input accepted without a drop, advances `A` to 2 and releases DATA 1. A permit-discarded send leaves the repeat invalid. |
+  | `A = 1`, DATA 1 queued earlier in the same read batch. Receive `F = 2, N = 0` before the send, then repeat after the socket accepts it | First input `ack_invalid`, with the queued send intact. Second input accepted without a drop, advances `A` to 2 and releases DATA 1. A permit-discarded send leaves the repeat invalid. |
   | `A = 3, S = 6`. In separate runs, send `F = 2` with a positive entry for sequence 2 and `F = 2` with a positive entry for sequence 6 | `ack_backwards` for the former, even though sequence 2’s buffer was released. `ack_invalid` for the latter, which takes precedence over backwards. |
   | `A = 3, S = 6`. Independently test `F = 0`, `F = 2³² − 1`, `F = 6` with a positive entry at offset 0, and `F = 6` with two clear entries | `ack_invalid` for the first three. The last is accepted, ignores both clear entries outside the sent range and releases sequences 3–5 cumulatively. |
   | A short ACK with invalid first packet on a matched live call. Repeat with a wrong call number | `ack_short` on the live call and `unmatched` on the mismatched call below the rate limit. Neither reaches ACK range classification. |
@@ -2836,14 +2846,17 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Nothing heard for T, then DATA read at that instant, not final, handed over before any timer step | `Timeout`; the DATA is `unmatched`. |
   | A call completes by a DATA read at 10.005 s. A start waits for its channel with a deadline of 10.000 s | The waiting start ends `DeadlineExceeded` and takes no call number and no serial. |
   | A start handed over at its deadline, with a channel free. Repeat with a deadline 1 ns later | `DeadlineExceeded`, `sent_any` false; no channel, call number or serial is used. The repeat starts. |
-  | The attempt to send DATA 1 begins before the deadline and returns after it; then a timer step | The timer step ends the call: `DeadlineExceeded`, `sent_any` true. |
+  | The socket accepts DATA 1 in a send that begins before the deadline and returns after it; then a timer step | The timer step ends the call: `DeadlineExceeded`, `sent_any` true. |
   | The completing DATA, read on one socket before the deadline. Before it is handed over, a datagram is read on the other socket, and a user starts another call, both after the deadline | The completing DATA is handed over first: `Completed`. |
   | T = 60 s, the peer last heard 5 s ago; the machine sleeps for 300 s. The deadline is on the boot clock, 120 s away. Repeat with 600 s | `DeadlineExceeded` at the first timer step after waking. In the repeat that step sends nothing; the first PING comes when the awake clock shows KT since the peer was heard, and `Timeout` when it shows T. |
   | One live call, one waiting for a channel, first DATA queued for a third. A datagram's stamp fails | All three end `DeadlineExceeded`; the third has `sent_any` false and is not sent. The datagram changes nothing. |
   | The same, then a start and a `close` with no stamp, then a stamp and a start with a new deadline on another connection | The start ends `DeadlineExceeded`; the close acts. The last start is sent. |
   | Two live calls, one deadline on the boot clock and one on the awake clock. The next stamp has a higher boot doubt count only. Repeat with both counts higher | The first call ends `DeadlineExceeded`, the second goes on. In the repeat both end. |
   | In one read batch: a ping, then an ABORT for the call. The next call of the connection gets a ping 100 ms later | Nothing is sent for the first. The second ping is not answered: `rx.ping_reply_interval` runs from the removed response. |
-  | A cancelled call, before and after its first send attempt; then two more packets of it | No ABORT before; one after. The later packets are `unmatched` and draw nothing. |
+  | Three live calls, DATA 1 of each accepted, on two connections. An input with no stamp cancels the first with a code. Repeat with an input that closes its connection, which the second call shares. Repeat both with a stamp at the calls' deadline | Cancel: the first ends `Cancelled` with one ABORT, the others `DeadlineExceeded` with none. Close: the first two end `Fenced`, the third `DeadlineExceeded`. The same with the stamp. |
+  | The send of DATA 1 would block, then is accepted on the next try. Repeat with a cancel with a code before the next try, and with a deadline that comes before it | `S` stays 1 and `sent_any` false until the socket accepts DATA 1, which keeps its place. The cancelled call ends `Cancelled`, the late one `DeadlineExceeded`: `sent_any` false, DATA 1 not tried again, no ABORT. |
+  | DATA 1 and 2 of a request are queued, and the send of DATA 1 would block | DATA 2 is not tried before DATA 1 is accepted. |
+  | A call cancelled with a code, before and after the socket accepted its DATA 1; then two more packets of it | No ABORT before; one after. The later packets are `unmatched` and draw nothing. |
 
 ### 10.6 Gaps
 
