@@ -210,12 +210,20 @@ fn list_pages_in_byte_order_to_the_end() {
 }
 
 #[test]
-fn list_fails_on_a_name_the_interface_cannot_hold() {
+fn list_leaves_out_and_counts_a_name_the_interface_cannot_hold() {
     let scratch = Scratch::new();
     let driver = with_dir(&scratch);
-    fs::write(scratch.at("d/Upper"), b"").unwrap();
-    assert_eq!(
-        driver.list(&dir("d"), None, 9),
-        Err(DiskError::Io { op: DiskOp::List })
-    );
+    for entry in ["CACHEDIR.TAG", "a", "b", "with space"] {
+        fs::write(scratch.at("d").join(entry), b"").unwrap();
+    }
+    let (a, b) = ((name("a"), EntryKind::File), (name("b"), EntryKind::File));
+    assert_eq!(driver.unlisted(), 0);
+    assert_eq!(driver.list(&dir("d"), None, 1), Ok(vec![a]));
+    // The later pages of one listing count nothing again.
+    assert_eq!(driver.list(&dir("d"), Some(&name("a")), 1), Ok(vec![b]));
+    assert_eq!(driver.unlisted(), 2);
+    // What was left out still keeps the directory from being removed.
+    driver.remove(&file("d", "a")).unwrap();
+    driver.remove(&file("d", "b")).unwrap();
+    assert_eq!(driver.remove_dir(&dir("d")), Err(DiskError::NotEmpty));
 }

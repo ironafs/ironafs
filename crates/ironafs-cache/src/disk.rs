@@ -64,7 +64,8 @@ pub enum EntryKind {
 /// everything in it (5.5, point 10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Space {
-    /// Bytes an unprivileged account can still write.
+    /// Bytes an unprivileged account can still write on the filesystem. An
+    /// account's quota is not in it.
     pub available: u64,
 }
 
@@ -138,7 +139,8 @@ pub trait Disk: Send + Sync {
     fn remove_dir(&self, dir: &StoreDir) -> Result<(), DiskError>;
 
     /// At most `max` entries after `after`, in byte order of their names,
-    /// each with its kind, read without following a link.
+    /// each with its kind, read without following a link. An entry whose
+    /// name no [`StoreName`] can hold is left out.
     ///
     /// # Errors
     ///

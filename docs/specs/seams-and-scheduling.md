@@ -15,7 +15,7 @@ point 2 (the call-site check now covering
 function found by its full path, the exact fresh-sample form and its
 `Clock` parameter test, the second net's two configuration files, and
 which plants are judged by line), and section 9's plants. Amended with
-the logic of the `Disk` driver (issue #99): 5.5, points 1, 3 and 10,
+the logic of the `Disk` driver (issue #99): 5.5, points 1, 3, 6 and 10,
 10.5, point 1, section 12's sources, and section 13, Q16.
 
 Kind: behaviour (interface shapes and orderings, no byte layout). Class:
@@ -1518,7 +1518,11 @@ encoding is the simulator's specification's.
      `after`, so a startup sweep always finishes, whatever the
      directory's size. A sweep removes a `File` with `remove` and a `Dir`
      with `remove_dir` after emptying it, and leaves an `Other` in place
-     with an event: it never follows or removes a link.
+     with an event: it never follows or removes a link. An entry whose
+     name no `StoreName` can hold is left out and counted, and does not
+     fail the call; the directory that holds it is then `NotEmpty` for
+     `remove_dir` [OWN: one foreign file would otherwise stop every
+     sweep of its directory].
    - **Which errors each call returns:** `NotFound` from `read`,
      `rename` (its source), `remove`, `remove_dir`, `list` and
      `sync_dir`; `Exists` from `create` and `create_dir`; `NoSpace` from
@@ -1562,7 +1566,14 @@ encoding is the simulator's specification's.
    does not say which write failed or how many [UNVERIFIED], so a
    failed `sync_dir` marks every namespace change in the directory that
    no earlier successful `sync_dir` covered, never one change (points 4
-   and 7). The held handle also keeps the directory confined. On macOS a
+   and 7). The held handle also keeps the directory confined. The driver
+   drops it only when that very directory has ended, comparing the object
+   and never the name, so a late `create_dir` or `remove_dir` cannot drop
+   the handle on a directory made since. The driver holds at most 256
+   directories below the root, those on the way to another included; past
+   that a call into one more fails with its `Io`, no held handle is
+   dropped to make room, and a removed directory makes room [OWN: a
+   store's layout stays below this]. On macOS a
    plain directory sync is not a write barrier; the macOS driver uses the
    full-flush control on directories as on files [UNVERIFIED until O41,
    point 4's tests run there].
@@ -1629,7 +1640,9 @@ encoding is the simulator's specification's.
      `ironafs-disk` and in the simulated disk alike, takes the state
      directory's lock, opens the root, and syncs the root's parent at
      every start, whether or not this start found the root present; a
-     failure refuses the start. So a start that stopped before that sync
+     failure refuses the start. A symbolic link at the state directory's
+     own path is refused, since its entry can be in another directory,
+     which that sync does not reach. So a start that stopped before that sync
      leaves no later start skipping it. The simulated disk starts each
      run from a durable root [OWN: the root's own entry is the
      installation's, and a refused start is the only safe answer to a
@@ -1809,14 +1822,20 @@ encoding is the simulator's specification's.
     everything in it, the chunk store included, are on one volume: the one
     that holds the root [ADR 0004 O41.1: Working, "a qualified, local,
     writable, non-removable data volume"].
-    - The driver enforces it: a directory whose device is not the root's
-      is not opened, and a call through it fails with that call's `Io`.
-      So no write lands on a volume `space` does not measure.
+    - The driver enforces it: an entry whose device is not the root's,
+      a directory or a file, is not used, and a call through it or on it
+      fails with that call's `Io`. So no write lands on a volume `space`
+      does not measure.
     - **`space`** gives the bytes an unprivileged account can still write
       on that volume, from the root's held handle; on Linux through the
-      free-space site (ADR 0005, row 22), unchanged. Since the chunk
-      store is on the same volume, that is the chunk store's filesystem,
-      which row 22 measures.
+      free-space site (ADR 0005, row 22), its code unchanged. Since the
+      chunk store is on the same volume, that is the chunk store's
+      filesystem, which row 22 measures. Sheet 22 still says that a
+      descriptor of the state directory can be on another one; the driver
+      calls the site only after an amendment of ADR 0005 settles that.
+    - It is a figure of the whole filesystem and says nothing of an
+      account's quota: `create` can fail with `NoSpace` while `space`
+      still shows room.
     - It gives no total: the free-space floor (C27, point 3) compares
       bytes available, and no approved site supplies a volume's size
       [OWN]. A floor stated as a share of the volume would need one, by an

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,7 @@ use crate::host::{Host, Kind, Status};
 mod calls;
 mod conformance;
 mod failures;
+mod handles;
 mod links;
 mod opening;
 mod std_host;
@@ -103,25 +105,34 @@ fn put(driver: &impl Disk, path: &StorePath, bytes: &[u8]) {
     driver.create(path, bytes, Durability::Unsynced).unwrap();
 }
 
-/// Something to do just before a call.
-type Before = Box<dyn FnOnce() + Send>;
+/// Something to do just before or just after a call.
+type Action = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct Script {
     log: Vec<String>,
     fail: BTreeMap<&'static str, ErrorKind>,
-    before: BTreeMap<&'static str, Before>,
+    before: BTreeMap<&'static str, Action>,
+    after: BTreeMap<&'static str, Action>,
+    /// The calls that take effect and are reported as failed.
+    uncertain: BTreeMap<&'static str, ErrorKind>,
+    /// What the handle a call looks at is shown to be.
+    shown: BTreeMap<&'static str, Kind>,
+    /// Each open file's number, by its descriptor.
+    files: BTreeMap<RawFd, u32>,
     /// The entry shown as on another volume.
     elsewhere: Option<&'static str>,
 }
 
 /// [`StdHost`] with its calls written down. A handle on a directory is
 /// logged by its number, in the order they were opened, the root's being 0
-/// and its parent's 1.
+/// and its parent's 1. Files are numbered apart, from 0. No lock is held
+/// while an action runs, so an action can use the driver.
 #[derive(Clone, Default)]
 struct Recorder {
     script: Arc<Mutex<Script>>,
     opened: Arc<AtomicU32>,
+    opened_files: Arc<AtomicU32>,
 }
 
 struct Numbered {
@@ -151,17 +162,65 @@ impl Recorder {
         script.before.insert(call, Box::new(action));
     }
 
+    /// Runs `action` just after the next `call` took effect.
+    fn after(&self, call: &'static str, action: impl FnOnce() + Send + 'static) {
+        let mut script = self.script.lock().unwrap();
+        script.after.insert(call, Box::new(action));
+    }
+
+    /// Reports the next `call` as failed with `kind` after it took effect.
+    fn uncertain(&self, call: &'static str, kind: ErrorKind) {
+        self.script.lock().unwrap().uncertain.insert(call, kind);
+    }
+
+    /// Shows the handle the next `call` looks at as of `kind`.
+    fn show(&self, call: &'static str, kind: Kind) {
+        self.script.lock().unwrap().shown.insert(call, kind);
+    }
+
     /// Writes the call down, and fails it if that was asked.
     fn note(&self, call: &'static str, operands: &str) -> io::Result<()> {
         let mut script = self.script.lock().unwrap();
         script.log.push(format!("{call} {operands}"));
-        if let Some(action) = script.before.remove(call) {
+        let action = script.before.remove(call);
+        let failure = script.fail.remove(call);
+        drop(script);
+        if let Some(action) = action {
             action();
         }
-        script
-            .fail
-            .remove(call)
-            .map_or(Ok(()), |kind| Err(kind.into()))
+        failure.map_or(Ok(()), |kind| Err(kind.into()))
+    }
+
+    /// Follows a call that took effect.
+    fn done(&self, call: &'static str) -> io::Result<()> {
+        let mut script = self.script.lock().unwrap();
+        let action = script.after.remove(call);
+        let failure = script.uncertain.remove(call);
+        drop(script);
+        if let Some(action) = action {
+            action();
+        }
+        failure.map_or(Ok(()), |kind| Err(kind.into()))
+    }
+
+    /// `status` as `call` was asked to show it.
+    fn shown(&self, call: &'static str, mut status: Status) -> Status {
+        if let Some(kind) = self.script.lock().unwrap().shown.remove(call) {
+            status.kind = kind;
+        }
+        status
+    }
+
+    /// Numbers a file just opened.
+    fn number_file(&self, file: File) -> File {
+        let number = self.opened_files.fetch_add(1, Ordering::Relaxed);
+        let mut script = self.script.lock().unwrap();
+        script.files.insert(file.as_raw_fd(), number);
+        file
+    }
+
+    fn file_number(&self, file: &File) -> u32 {
+        self.script.lock().unwrap().files[&file.as_raw_fd()]
     }
 
     fn number(&self, dir: HeldDir) -> Numbered {
@@ -172,6 +231,11 @@ impl Recorder {
 
 impl Host for Recorder {
     type Dir = Numbered;
+
+    fn root_entry(&self, path: &Path) -> io::Result<Status> {
+        self.note("root-entry", "state")?;
+        StdHost.root_entry(path)
+    }
 
     fn open_root(&self, path: &Path) -> io::Result<Numbered> {
         self.note("open-root", "state")?;
@@ -191,7 +255,8 @@ impl Host for Recorder {
 
     fn dir_status(&self, dir: &Numbered) -> io::Result<Status> {
         self.note("dir-status", &dir.number.to_string())?;
-        StdHost.dir_status(&dir.dir)
+        let status = StdHost.dir_status(&dir.dir)?;
+        Ok(self.shown("dir-status", status))
     }
 
     fn entry(&self, dir: &Numbered, name: &str) -> io::Result<Status> {
@@ -205,27 +270,31 @@ impl Host for Recorder {
 
     fn open_file(&self, dir: &Numbered, name: &str) -> io::Result<File> {
         self.note("open-file", &format!("{} {name}", dir.number))?;
-        StdHost.open_file(&dir.dir, name)
+        let file = StdHost.open_file(&dir.dir, name)?;
+        Ok(self.number_file(file))
     }
 
     fn file_status(&self, file: &File) -> io::Result<Status> {
-        self.note("file-status", "opened")?;
-        StdHost.file_status(file)
+        self.note("file-status", &self.file_number(file).to_string())?;
+        Ok(self.shown("file-status", StdHost.file_status(file)?))
     }
 
     fn read(&self, file: &File, offset: u64, limit: u64) -> io::Result<Vec<u8>> {
-        self.note("read", &format!("{offset} {limit}"))?;
+        let number = self.file_number(file);
+        self.note("read", &format!("{number} {offset} {limit}"))?;
         StdHost.read(file, offset, limit)
     }
 
     fn create_file(&self, dir: &Numbered, name: &str) -> io::Result<File> {
         self.note("create-file", &format!("{} {name}", dir.number))?;
-        StdHost.create_file(&dir.dir, name)
+        let file = StdHost.create_file(&dir.dir, name)?;
+        Ok(self.number_file(file))
     }
 
     /// A failed write leaves the first half of the bytes.
     fn write(&self, file: &File, bytes: &[u8]) -> io::Result<()> {
-        if let Err(error) = self.note("write", &bytes.len().to_string()) {
+        let operands = format!("{} {}", self.file_number(file), bytes.len());
+        if let Err(error) = self.note("write", &operands) {
             StdHost.write(file, &bytes[..bytes.len() / 2])?;
             return Err(error);
         }
@@ -233,7 +302,7 @@ impl Host for Recorder {
     }
 
     fn sync_file(&self, file: &File) -> io::Result<()> {
-        self.note("sync-file", "created")?;
+        self.note("sync-file", &self.file_number(file).to_string())?;
         StdHost.sync_file(file)
     }
 
@@ -244,7 +313,8 @@ impl Host for Recorder {
 
     fn make_dir(&self, dir: &Numbered, name: &str) -> io::Result<()> {
         self.note("make-dir", &format!("{} {name}", dir.number))?;
-        StdHost.make_dir(&dir.dir, name)
+        StdHost.make_dir(&dir.dir, name)?;
+        self.done("make-dir")
     }
 
     fn rename(&self, dir: &Numbered, from: &str, to: &str) -> io::Result<()> {
@@ -259,7 +329,8 @@ impl Host for Recorder {
 
     fn remove_dir(&self, dir: &Numbered, name: &str) -> io::Result<()> {
         self.note("remove-dir", &format!("{} {name}", dir.number))?;
-        StdHost.remove_dir(&dir.dir, name)
+        StdHost.remove_dir(&dir.dir, name)?;
+        self.done("remove-dir")
     }
 
     fn entries(

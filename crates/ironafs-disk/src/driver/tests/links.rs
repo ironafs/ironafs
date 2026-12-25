@@ -4,14 +4,21 @@
 //! A path never leaves the state directory (seams and scheduling
 //! specification, 5.5, point 2): a link is refused at every component by
 //! every call, and an entry exchanged during a call or on another volume is
-//! not used.
+//! not used. The tests' host follows a link in an open; where a case needs
+//! the refusal of a production host, the call is made to fail.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
 
 use ironafs_cache::{Disk, DiskError, DiskOp, Durability, EntryKind};
 
 use super::{Scratch, WHOLE, dir, file, name, put, with_dir};
+
+/// Renames in the directory `d`.
+fn rename(driver: &impl Disk, from: &str, to: &str) -> Result<(), DiskError> {
+    driver.rename(&dir("d"), &name(from), &name(to))
+}
 
 /// Asserts that every call through the directory `parent` answers `IsLink`.
 #[track_caller]
@@ -87,9 +94,8 @@ fn a_link_as_the_named_entry_is_refused_and_left() {
         assert_eq!(driver.create_dir(&as_dir), refused);
         assert_eq!(driver.remove_dir(&as_dir), refused);
         assert_eq!(driver.remove(&path), refused);
-        let rename = |from, to| driver.rename(&dir("d"), &name(from), &name(to));
-        assert_eq!(rename(link, "b"), refused);
-        assert_eq!(rename("a", link), refused);
+        assert_eq!(rename(&driver, link, "b"), refused);
+        assert_eq!(rename(&driver, "a", link), refused);
     }
     assert_eq!(fs::read(&target).unwrap(), b"secret");
     assert_eq!(
@@ -164,4 +170,103 @@ fn a_directory_on_another_volume_is_not_opened() {
         driver.sync_dir(&dir("d/mounted")),
         Err(DiskError::Io { op })
     );
+}
+
+#[test]
+fn an_open_that_refuses_an_exchanged_entry_says_what_it_met() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = scratch.recorded();
+    driver.create_dir(&dir("d")).unwrap();
+    let target = scratch.base.join("target");
+    fs::write(&target, b"secret").unwrap();
+    // The entry is a link just before `call`, which refuses it.
+    let exchange = |call, at: &str| {
+        let (at, target) = (scratch.at(at), target.clone());
+        recorder.before(call, move || {
+            let _ = fs::remove_file(&at);
+            let _ = fs::remove_dir(&at);
+            symlink(&target, &at).unwrap();
+        });
+        recorder.fail(call, ErrorKind::Other);
+    };
+    let path = |entry| file("d", entry);
+    for entry in ["a", "b", "c"] {
+        put(&driver, &path(entry), b"x");
+    }
+    exchange("open-file", "d/a");
+    let read = driver.read(&path("a"), WHOLE).map(|_| ());
+    assert_eq!(read, Err(DiskError::IsLink));
+    exchange("remove-file", "d/b");
+    assert_eq!(driver.remove(&path("b")), Err(DiskError::IsLink));
+    exchange("rename", "d/c");
+    assert_eq!(rename(&driver, "c", "new"), Err(DiskError::IsLink));
+    driver.create_dir(&dir("e")).unwrap();
+    exchange("remove-dir", "e");
+    assert_eq!(driver.remove_dir(&dir("e")), Err(DiskError::IsLink));
+    driver.create_dir(&dir("f")).unwrap();
+    exchange("open-dir", "f");
+    assert_eq!(driver.sync_dir(&dir("f")), Err(DiskError::IsLink));
+}
+
+#[test]
+fn a_file_exchanged_for_a_directory_is_refused_as_one() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = scratch.recorded();
+    driver.create_dir(&dir("d")).unwrap();
+    let exchange = |call, at: &str| {
+        let at = scratch.at(at);
+        recorder.before(call, move || {
+            let _ = fs::remove_file(&at);
+            fs::create_dir(&at).unwrap();
+        });
+    };
+    for entry in ["a", "b", "c"] {
+        put(&driver, &file("d", entry), b"x");
+    }
+    exchange("remove-file", "d/a");
+    assert_eq!(driver.remove(&file("d", "a")), Err(DiskError::IsDir));
+    // The name replaced, then the name renamed.
+    exchange("rename", "d/new");
+    assert_eq!(rename(&driver, "b", "new"), Err(DiskError::IsDir));
+    fs::remove_dir(scratch.at("d/new")).unwrap();
+    put(&driver, &file("d", "new"), b"x");
+    exchange("rename", "d/c");
+    assert_eq!(rename(&driver, "c", "new"), Err(DiskError::IsDir));
+}
+
+#[test]
+fn an_entry_on_another_volume_is_refused_by_every_call() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = scratch.recorded();
+    driver.create_dir(&dir("d")).unwrap();
+    driver.create_dir(&dir("d/mounted")).unwrap();
+    put(&driver, &file("d", "a"), b"x");
+    put(&driver, &file("d", "b"), b"x");
+    recorder.elsewhere("mounted");
+    let io = |op| Err(DiskError::Io { op });
+    let (inside, below) = (file("d/mounted", "a"), dir("d/mounted/e"));
+    let mounted = dir("d/mounted");
+    assert_eq!(driver.read(&inside, WHOLE).map(|_| ()), io(DiskOp::Read));
+    let create = driver.create(&inside, b"x", Durability::Unsynced);
+    assert_eq!(create, io(DiskOp::Create));
+    assert_eq!(driver.create_dir(&below), io(DiskOp::CreateDir));
+    assert_eq!(
+        driver.rename(&mounted, &name("a"), &name("b")),
+        io(DiskOp::Rename)
+    );
+    assert_eq!(driver.sync_dir(&mounted), io(DiskOp::SyncDir));
+    assert_eq!(driver.remove(&inside), io(DiskOp::Remove));
+    assert_eq!(driver.remove_dir(&below), io(DiskOp::RemoveDir));
+    assert_eq!(driver.list(&mounted, None, 9).map(|_| ()), io(DiskOp::List));
+    // The volume's own top directory.
+    assert_eq!(driver.remove_dir(&mounted), io(DiskOp::RemoveDir));
+    assert!(scratch.at("d/mounted").is_dir());
+    // A single file mounted over one.
+    recorder.elsewhere("a");
+    let path = file("d", "a");
+    assert_eq!(driver.read(&path, WHOLE).map(|_| ()), io(DiskOp::Read));
+    assert_eq!(driver.remove(&path), io(DiskOp::Remove));
+    assert_eq!(rename(&driver, "a", "b"), io(DiskOp::Rename));
+    assert_eq!(rename(&driver, "b", "a"), io(DiskOp::Rename));
+    assert!(scratch.at("d/a").is_file());
 }

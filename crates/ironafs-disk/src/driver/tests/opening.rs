@@ -8,10 +8,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use ironafs_cache::Disk;
-
-use super::{Recorder, Scratch, StdHost, dir};
+use super::{Recorder, Scratch};
 use crate::driver::{Driver, OpenError};
+use crate::host::Kind;
 
 fn refusal(recorder: Recorder, root: &Path) -> OpenError {
     Driver::open(recorder, root).map(|_| ()).unwrap_err()
@@ -25,6 +24,7 @@ fn construction_locks_the_root_and_syncs_its_parent() {
     assert_eq!(
         recorder.take(),
         [
+            "root-entry state",
             "open-root state",
             "dir-status 0",
             "lock 0",
@@ -67,18 +67,48 @@ fn a_root_that_is_missing_or_a_file_is_refused() {
         "{missing:?}"
     );
     fs::write(scratch.at("file"), b"").unwrap();
-    let file = refusal(Recorder::default(), &scratch.at("file"));
+    let recorder = Recorder::default();
+    let file = refusal(recorder.clone(), &scratch.at("file"));
     assert!(matches!(file, OpenError::NotDirectory), "{file:?}");
+    // It is not opened: a pipe there would hold the open.
+    assert_eq!(recorder.take(), ["root-entry state"]);
 }
 
 #[test]
-fn a_link_to_the_root_holds_the_directory_it_leads_to() {
+fn a_root_exchanged_before_its_open_is_refused() {
+    let scratch = Scratch::new();
+    // The open that takes nothing but a directory finds something else.
+    let recorder = Recorder::default();
+    recorder.fail("open-root", ErrorKind::NotADirectory);
+    let refused = refusal(recorder, &scratch.root());
+    assert!(matches!(refused, OpenError::NotDirectory), "{refused:?}");
+    let recorder = Recorder::default();
+    recorder.show("dir-status", Kind::Special);
+    let refused = refusal(recorder, &scratch.root());
+    assert!(matches!(refused, OpenError::NotDirectory), "{refused:?}");
+    // Another directory: not the one whose parent the path names.
+    let (root, moved) = (scratch.root(), scratch.base.join("moved"));
+    let recorder = Recorder::default();
+    recorder.before("open-root", move || {
+        fs::rename(&root, moved).unwrap();
+        fs::create_dir(root).unwrap();
+    });
+    let refused = refusal(recorder, &scratch.root());
+    assert!(matches!(refused, OpenError::Root(_)), "{refused:?}");
+}
+
+#[test]
+fn a_link_as_the_root_is_refused_and_not_opened() {
     let scratch = Scratch::new();
     let link = scratch.base.join("link");
     std::os::unix::fs::symlink(scratch.root(), &link).unwrap();
-    let driver = Driver::open(StdHost, &link).unwrap();
-    driver.create_dir(&dir("d")).unwrap();
-    assert!(scratch.at("d").is_dir());
+    // A slash at the end of a path makes the system follow the link.
+    for path in [link.clone(), link.join("")] {
+        let recorder = Recorder::default();
+        let refused = refusal(recorder.clone(), &path);
+        assert!(matches!(refused, OpenError::Link), "{refused:?}");
+        assert_eq!(recorder.take(), ["root-entry state"]);
+    }
 }
 
 #[test]
@@ -86,6 +116,7 @@ fn open_error_messages_are_lowercase_without_a_trailing_period() {
     let cause = || ErrorKind::NotFound.into();
     for error in [
         OpenError::Root(cause()),
+        OpenError::Link,
         OpenError::NotDirectory,
         OpenError::Locked,
         OpenError::Lock(cause()),

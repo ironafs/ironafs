@@ -29,8 +29,8 @@ fn durable_replace_syncs_the_file_then_renames_then_syncs_the_held_directory() {
             "open-dir 0 d",
             "dir-status 2",
             "create-file 2 tmp",
-            "write 6",
-            "sync-file created",
+            "write 0 6",
+            "sync-file 0",
             "entry 0 d",
             "entry 2 tmp",
             "entry 2 a",
@@ -70,41 +70,9 @@ fn an_unsynced_create_makes_no_sync() {
     driver.create_dir(&dir("d")).unwrap();
     put(&driver, &file("d", "a"), b"x");
     let calls = recorder.take();
-    assert!(calls.contains(&"write 1".to_owned()), "{calls:?}");
+    assert!(calls.contains(&"write 0 1".to_owned()), "{calls:?}");
     assert!(
         !calls.iter().any(|call| call.starts_with("sync")),
         "{calls:?}"
-    );
-}
-
-#[test]
-fn every_sync_of_a_directory_uses_its_one_handle() {
-    let scratch = Scratch::new();
-    let (driver, recorder) = scratch.recorded();
-    driver.create_dir(&dir("d")).unwrap();
-    driver.create_dir(&dir("d/e")).unwrap();
-    for _ in 0..3 {
-        driver.sync_dir(&dir("d")).unwrap();
-        driver.sync_dir(&dir("d/e")).unwrap();
-    }
-    let calls = recorder.take();
-    let count = |wanted: &str| calls.iter().filter(|call| *call == wanted).count();
-    assert_eq!((count("open-dir 0 d"), count("sync-dir 2")), (1, 3));
-    assert_eq!((count("open-dir 2 e"), count("sync-dir 3")), (1, 3));
-}
-
-#[test]
-fn a_directory_made_again_gets_a_new_handle() {
-    let scratch = Scratch::new();
-    let (driver, recorder) = scratch.recorded();
-    driver.create_dir(&dir("d")).unwrap();
-    driver.sync_dir(&dir("d")).unwrap();
-    driver.remove_dir(&dir("d")).unwrap();
-    driver.create_dir(&dir("d")).unwrap();
-    recorder.take();
-    driver.sync_dir(&dir("d")).unwrap();
-    assert_eq!(
-        recorder.take(),
-        ["entry 0 d", "open-dir 0 d", "dir-status 3", "sync-dir 3"]
     );
 }

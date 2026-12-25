@@ -9,8 +9,10 @@
 //!   used only if it is the object the look at the entry saw.
 //! - **One handle per directory.** The walk opens a directory before the
 //!   first call in it and keeps that handle, so a sync goes through a
-//!   handle that was open when each change was made (5.5, point 3).
-//! - **One volume.** A directory on another volume than the root's is not
+//!   handle that was open when each change was made (5.5, point 3). Only
+//!   the end of that very directory drops the handle: never a change to
+//!   another one that has or had its name, and never a need for room.
+//! - **One volume.** An entry on another volume than the root's is not
 //!   used, so the free space of the root's is that of every write (5.5,
 //!   point 10).
 //! - **A failure is reported, never retried.** After a failed sync the
@@ -22,6 +24,7 @@ use std::fmt;
 use std::fs::TryLockError;
 use std::io::{self, ErrorKind};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ironafs_cache::{
@@ -34,12 +37,20 @@ use crate::host::{Host, Identity, Kind, Status};
 #[cfg(test)]
 mod tests;
 
+/// The most directories held open at once below the root. A handle is kept
+/// for its directory's whole life, so the table is bounded by refusal: a
+/// call into one directory more fails, and removing one makes room (5.5,
+/// point 3).
+pub(crate) const MAX_HELD: usize = 256;
+
 /// Why the state directory was not opened. The daemon does not start.
 #[derive(Debug)]
 pub(crate) enum OpenError {
     /// The directory cannot be opened or looked at.
     Root(io::Error),
-    /// The path leads to something that is not a directory.
+    /// The path itself names a symbolic link.
+    Link,
+    /// The path names something that is not a directory.
     NotDirectory,
     /// Another process holds the directory.
     Locked,
@@ -53,6 +64,7 @@ impl fmt::Display for OpenError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Root(error) => write!(formatter, "opening the state directory failed: {error}"),
+            Self::Link => formatter.write_str("the state directory's path is a symbolic link"),
             Self::NotDirectory => formatter.write_str("the state directory is not a directory"),
             Self::Locked => formatter.write_str("another process holds the state directory"),
             Self::Lock(error) => write!(formatter, "locking the state directory failed: {error}"),
@@ -68,7 +80,7 @@ impl Error for OpenError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Root(error) | Self::Lock(error) | Self::Parent(error) => Some(error),
-            Self::NotDirectory | Self::Locked => None,
+            Self::Link | Self::NotDirectory | Self::Locked => None,
         }
     }
 }
@@ -130,6 +142,7 @@ pub(crate) struct Driver<H: Host> {
     host: H,
     root: Shared<H>,
     held: Mutex<Handles<H>>,
+    unlisted: AtomicU64,
 }
 
 impl<H: Host> Driver<H> {
@@ -137,18 +150,33 @@ impl<H: Host> Driver<H> {
     ///
     /// It takes the directory's lock, which lasts as long as the driver,
     /// and syncs the directory's parent, so the directory's own entry is
-    /// durable before anything in it is (5.5, point 6). `path` may be a
-    /// link: the directory it leads to is held, and it is that directory's
-    /// parent that is synced.
+    /// durable before anything in it is (5.5, point 6). A link at `path`
+    /// itself is refused: its own entry is in another directory, which this
+    /// sync would not reach.
     ///
     /// # Errors
     ///
     /// An [`OpenError`]; nothing in the directory was changed.
     pub(crate) fn open(host: H, path: &Path) -> Result<Self, OpenError> {
-        let dir = host.open_root(path).map_err(OpenError::Root)?;
+        // Without a slash at its end, which would follow a link there.
+        let path = path.components().as_path();
+        let entry = host.root_entry(path).map_err(OpenError::Root)?;
+        match entry.kind {
+            Kind::Dir => {}
+            Kind::Link => return Err(OpenError::Link),
+            Kind::File | Kind::Special => return Err(OpenError::NotDirectory),
+        }
+        let dir = host.open_root(path).map_err(|error| match error.kind() {
+            ErrorKind::NotADirectory => OpenError::NotDirectory,
+            _ => OpenError::Root(error),
+        })?;
         let status = host.dir_status(&dir).map_err(OpenError::Root)?;
         if status.kind != Kind::Dir {
             return Err(OpenError::NotDirectory);
+        }
+        if status.identity != entry.identity {
+            let exchanged = io::Error::other("another directory took its place");
+            return Err(OpenError::Root(exchanged));
         }
         host.try_lock(&dir).map_err(|error| match error {
             TryLockError::WouldBlock => OpenError::Locked,
@@ -163,7 +191,15 @@ impl<H: Host> Driver<H> {
                 identity: status.identity,
             }),
             held: Mutex::new(BTreeMap::new()),
+            unlisted: AtomicU64::new(0),
         })
+    }
+
+    /// How many entries listings have left out because no [`StoreName`]
+    /// holds their names. Each listing counts an entry once, on its first
+    /// page.
+    pub(crate) fn unlisted(&self) -> u64 {
+        self.unlisted.load(Ordering::Relaxed)
     }
 
     /// The table of handles. A panic elsewhere leaves it whole: each use is
@@ -177,21 +213,41 @@ impl<H: Host> Driver<H> {
         let mut current = Arc::clone(&self.root);
         let mut walked = Vec::with_capacity(names.len());
         for name in names {
-            let entry = self.host.entry(&current.dir, name.as_str())?;
-            match entry.kind {
-                Kind::Dir => {}
-                Kind::Link => return Err(Miss::Link),
-                Kind::File | Kind::Special => return Err(Miss::Unusable),
-            }
-            // Everything the driver writes is on the volume `space`
-            // measures.
-            if entry.identity.device != self.root.identity.device {
-                return Err(Miss::Unusable);
-            }
+            let entry = self.directory(&current.dir, name)?;
             walked.push(name.clone());
             current = self.hold(&walked, &current, name, entry.identity)?;
         }
         Ok(current)
+    }
+
+    /// The entry `name` in `dir`, if it is on the root's volume, the one
+    /// `space` measures.
+    fn look(&self, dir: &H::Dir, name: &StoreName) -> Result<Status, Miss> {
+        let entry = self.host.entry(dir, name.as_str())?;
+        if entry.identity.device == self.root.identity.device {
+            Ok(entry)
+        } else {
+            Err(Miss::Unusable)
+        }
+    }
+
+    /// The directory `name` in `dir`.
+    fn directory(&self, dir: &H::Dir, name: &StoreName) -> Result<Status, Miss> {
+        let entry = self.look(dir, name)?;
+        match entry.kind {
+            Kind::Dir => Ok(entry),
+            Kind::Link => Err(Miss::Link),
+            Kind::File | Kind::Special => Err(Miss::Unusable),
+        }
+    }
+
+    /// Why a call on the directory `name` in `dir` failed. An entry
+    /// exchanged for a link since the look is told as one.
+    fn missed(&self, dir: &H::Dir, name: &StoreName, error: io::Error) -> Miss {
+        match self.host.entry(dir, name.as_str()) {
+            Ok(entry) if entry.kind == Kind::Link => Miss::Link,
+            _ => error.into(),
+        }
     }
 
     /// The one handle on the directory `seen`, which is `name` in `parent`
@@ -204,7 +260,7 @@ impl<H: Host> Driver<H> {
         seen: Identity,
     ) -> Result<Shared<H>, Miss> {
         // Locked until the handle is in the table, so two calls never open
-        // two.
+        // two, and `settle` sees every handle opened before a removal.
         let mut handles = self.handles();
         if let Some(held) = handles.get(walked) {
             // Another directory under the name is not one this driver made.
@@ -212,8 +268,17 @@ impl<H: Host> Driver<H> {
                 .then(|| Arc::clone(held))
                 .ok_or(Miss::Unusable);
         }
-        let dir = self.host.open_dir(&parent.dir, name.as_str())?;
-        if self.host.dir_status(&dir)?.identity != seen {
+        if handles.len() >= MAX_HELD {
+            return Err(Miss::Unusable);
+        }
+        let dir = self
+            .host
+            .open_dir(&parent.dir, name.as_str())
+            .map_err(|error| self.missed(&parent.dir, name, error))?;
+        let status = self.host.dir_status(&dir)?;
+        // The number alone is not enough: one freed since the look can be
+        // given to an object of another kind.
+        if status.kind != Kind::Dir || status.identity != seen {
             return Err(Miss::Unusable);
         }
         let held = Arc::new(Held {
@@ -224,11 +289,37 @@ impl<H: Host> Driver<H> {
         Ok(held)
     }
 
-    /// Closes the handles on `dir` and below it, once the name `dir` is
-    /// gone or names a new directory.
-    fn forget(&self, dir: &StoreDir) {
-        self.handles()
-            .retain(|walked, _| !walked.starts_with(dir.names()));
+    /// After a change that may have ended the directory held under `dir`,
+    /// whose parent the change was made in: drops its handle, and those
+    /// below it, if it is no longer there.
+    ///
+    /// By now another call may have made a directory of that name, changed
+    /// it and hold it. So what is compared is the object, never the name:
+    /// the handle of the directory that is there is kept. A held handle
+    /// keeps its object's number from being used again. If the look fails,
+    /// the handle is kept, and calls through it are refused until a later
+    /// change settles it.
+    fn settle(&self, dir: &StoreDir, parent: &Shared<H>) {
+        let Some((name, above)) = dir.names().split_last() else {
+            return;
+        };
+        let mut handles = self.handles();
+        // If the parent itself was made again since, what is held below
+        // that name is not from this change's parent.
+        let same_parent = above.is_empty()
+            || handles
+                .get(above)
+                .is_some_and(|now| Arc::ptr_eq(now, parent));
+        let Some(held) = handles.get(dir.names()).filter(|_| same_parent) else {
+            return;
+        };
+        let ended = match self.host.entry(&parent.dir, name.as_str()) {
+            Ok(entry) => entry.identity != held.identity,
+            Err(error) => error.kind() == ErrorKind::NotFound,
+        };
+        if ended {
+            handles.retain(|walked, _| !walked.starts_with(dir.names()));
+        }
     }
 
     /// The directory that holds `dir`, and `dir`'s name in it.
@@ -240,15 +331,27 @@ impl<H: Host> Driver<H> {
 
     /// The regular file `name` in `dir`, for a call named `op`.
     fn file(&self, dir: &H::Dir, name: &StoreName, op: DiskOp) -> Result<Status, DiskError> {
-        let entry = self
-            .host
-            .entry(dir, name.as_str())
-            .map_err(|error| Miss::from(error).of(op))?;
+        let entry = self.look(dir, name).map_err(|miss| miss.of(op))?;
         match entry.kind {
             Kind::File => Ok(entry),
             Kind::Dir => Err(DiskError::IsDir),
             Kind::Link => Err(DiskError::IsLink),
             Kind::Special => Err(DiskError::Io { op }),
+        }
+    }
+
+    /// Why `op` failed on the entry `name` in `dir`, a file at the look
+    /// before it. An entry exchanged since is told as what it is now.
+    fn refused(&self, dir: &H::Dir, name: &StoreName, op: DiskOp, error: &io::Error) -> DiskError {
+        match error.kind() {
+            ErrorKind::NotFound => return DiskError::NotFound,
+            ErrorKind::IsADirectory => return DiskError::IsDir,
+            _ => {}
+        }
+        match self.host.entry(dir, name.as_str()).map(|entry| entry.kind) {
+            Ok(Kind::Link) => DiskError::IsLink,
+            Ok(Kind::Dir) => DiskError::IsDir,
+            Ok(Kind::File | Kind::Special) | Err(_) => DiskError::Io { op },
         }
     }
 
@@ -265,7 +368,10 @@ impl<H: Host> Driver<H> {
         }
         match self.host.entry(dir, name.as_str()) {
             Ok(entry) if entry.kind == Kind::Link => DiskError::IsLink,
-            _ => DiskError::Exists,
+            Ok(_) => DiskError::Exists,
+            // It was there when the creation was refused.
+            Err(error) if error.kind() == ErrorKind::NotFound => DiskError::Exists,
+            Err(_) => DiskError::Io { op },
         }
     }
 }
@@ -294,9 +400,9 @@ impl<H: Host> Disk for Driver<H> {
         let file = self
             .host
             .open_file(&dir.dir, path.name().as_str())
-            .map_err(|error| Miss::from(error).of(OP))?;
+            .map_err(|error| self.refused(&dir.dir, path.name(), OP, &error))?;
         let status = self.host.file_status(&file).map_err(failed(OP))?;
-        if status.identity != entry.identity {
+        if status.kind != Kind::File || status.identity != entry.identity {
             return Err(DiskError::Io { op: OP });
         }
         match range {
@@ -309,10 +415,11 @@ impl<H: Host> Disk for Driver<H> {
                 // saturate.
                 let limit = max.saturating_add(1);
                 let bytes = self.host.read(&file, 0, limit).map_err(failed(OP))?;
-                if u64::try_from(bytes.len()).is_ok_and(|len| len <= max) {
-                    Ok(bytes)
-                } else {
-                    Err(DiskError::TooLarge)
+                match u64::try_from(bytes.len()) {
+                    Ok(len) if len == status.size => Ok(bytes),
+                    // Short, or grown: a failure, never a result.
+                    Ok(len) if len <= max => Err(DiskError::Io { op: OP }),
+                    _ => Err(DiskError::TooLarge),
                 }
             }
             ReadRange::Part { offset, len } => {
@@ -354,13 +461,13 @@ impl<H: Host> Disk for Driver<H> {
     fn create_dir(&self, dir: &StoreDir) -> Result<(), DiskError> {
         const OP: DiskOp = DiskOp::CreateDir;
         let (parent, name) = self.parent(dir).map_err(|miss| miss.of_new(OP))?;
-        self.host
-            .make_dir(&parent.dir, name.as_str())
-            .map_err(|error| self.not_created(&parent.dir, name, OP, &error))?;
-        // The name was free, so a handle still held under it is on a
-        // directory whose removal was reported as failed.
-        self.forget(dir);
-        Ok(())
+        let made = self.host.make_dir(&parent.dir, name.as_str());
+        // A handle still held under the name can be on a directory whose
+        // removal was reported as failed. A name that was taken ended none.
+        if !matches!(&made, Err(error) if error.kind() == ErrorKind::AlreadyExists) {
+            self.settle(dir, &parent);
+        }
+        made.map_err(|error| self.not_created(&parent.dir, name, OP, &error))
     }
 
     fn rename(&self, dir: &StoreDir, from: &StoreName, to: &StoreName) -> Result<(), DiskError> {
@@ -373,7 +480,7 @@ impl<H: Host> Disk for Driver<H> {
         }
         self.host
             .rename(&dir.dir, from.as_str(), to.as_str())
-            .map_err(|error| Miss::from(error).of(OP))
+            .map_err(|error| self.refused(&dir.dir, from, OP, &error))
     }
 
     fn sync_dir(&self, dir: &StoreDir) -> Result<(), DiskError> {
@@ -388,30 +495,25 @@ impl<H: Host> Disk for Driver<H> {
         self.file(&dir.dir, path.name(), OP)?;
         self.host
             .remove_file(&dir.dir, path.name().as_str())
-            .map_err(|error| Miss::from(error).of(OP))
+            .map_err(|error| self.refused(&dir.dir, path.name(), OP, &error))
     }
 
     fn remove_dir(&self, dir: &StoreDir) -> Result<(), DiskError> {
         const OP: DiskOp = DiskOp::RemoveDir;
         let (parent, name) = self.parent(dir).map_err(|miss| miss.of(OP))?;
-        let entry = self
-            .host
-            .entry(&parent.dir, name.as_str())
-            .map_err(|error| Miss::from(error).of(OP))?;
-        match entry.kind {
-            Kind::Dir => {}
-            Kind::Link => return Err(DiskError::IsLink),
-            Kind::File | Kind::Special => return Err(DiskError::Io { op: OP }),
+        self.directory(&parent.dir, name)
+            .map_err(|miss| miss.of(OP))?;
+        let removed = self.host.remove_dir(&parent.dir, name.as_str());
+        // rmdir(2): POSIX allows either.
+        if matches!(&removed, Err(error) if matches!(
+            error.kind(),
+            ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists
+        )) {
+            return Err(DiskError::NotEmpty);
         }
-        self.host
-            .remove_dir(&parent.dir, name.as_str())
-            .map_err(|error| match error.kind() {
-                // rmdir(2): POSIX allows either.
-                ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists => DiskError::NotEmpty,
-                _ => Miss::from(error).of(OP),
-            })?;
-        self.forget(dir);
-        Ok(())
+        // Another failure can hide a removal that took effect.
+        self.settle(dir, &parent);
+        removed.map_err(|error| self.missed(&parent.dir, name, error).of(OP))
     }
 
     fn list(
@@ -425,15 +527,19 @@ impl<H: Host> Disk for Driver<H> {
         // The system gives no order, so every call reads all the names and
         // keeps the first `max` after `after`.
         let mut page = BTreeMap::new();
+        let mut unlisted = 0;
         for entry in self.host.entries(&dir.dir).map_err(failed(OP))? {
             let (name, kind) = entry.map_err(failed(OP))?;
+            if name == "." || name == ".." {
+                continue;
+            }
             // The driver writes no name a `StoreName` cannot hold. One that
-            // is there cannot be listed, and leaving it out would show the
-            // directory emptier than it is.
-            let name = name
-                .to_str()
-                .and_then(StoreName::new)
-                .ok_or(DiskError::Io { op: OP })?;
+            // is there is counted: failing would keep the caller from every
+            // other entry for as long as it stays.
+            let Some(name) = name.to_str().and_then(StoreName::new) else {
+                unlisted += 1;
+                continue;
+            };
             if after.is_some_and(|after| name <= *after) {
                 continue;
             }
@@ -446,6 +552,9 @@ impl<H: Host> Disk for Driver<H> {
             if u32::try_from(page.len()).map_or(true, |len| len > max) {
                 page.pop_last();
             }
+        }
+        if after.is_none() {
+            self.unlisted.fetch_add(unlisted, Ordering::Relaxed);
         }
         Ok(page.into_iter().collect())
     }

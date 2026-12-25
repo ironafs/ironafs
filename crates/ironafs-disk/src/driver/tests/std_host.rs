@@ -29,8 +29,16 @@ impl HeldDir {
         })
     }
 
-    fn at(&self, name: &str) -> PathBuf {
-        self.path.join(name)
+    /// The path of `name` in this directory. Once another directory, or
+    /// none, is at the path this one was opened by, nothing is found in it,
+    /// as in a removed directory through its handle.
+    fn at(&self, name: &str) -> io::Result<PathBuf> {
+        let identity = |metadata: fs::Metadata| Status::from(metadata).identity;
+        let there = identity(fs::symlink_metadata(&self.path)?);
+        if there != identity(self.file.metadata()?) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(self.path.join(name))
     }
 }
 
@@ -46,6 +54,10 @@ impl fmt::Debug for HeldDir {
 impl Host for StdHost {
     type Dir = HeldDir;
 
+    fn root_entry(&self, path: &Path) -> io::Result<Status> {
+        fs::symlink_metadata(path).map(Status::from)
+    }
+
     fn open_root(&self, path: &Path) -> io::Result<HeldDir> {
         HeldDir::open(path)
     }
@@ -55,7 +67,7 @@ impl Host for StdHost {
     }
 
     fn open_dir(&self, dir: &HeldDir, name: &str) -> io::Result<HeldDir> {
-        HeldDir::open(&dir.at(name))
+        HeldDir::open(&dir.at(name)?)
     }
 
     fn dir_status(&self, dir: &HeldDir) -> io::Result<Status> {
@@ -63,11 +75,11 @@ impl Host for StdHost {
     }
 
     fn entry(&self, dir: &HeldDir, name: &str) -> io::Result<Status> {
-        fs::symlink_metadata(dir.at(name)).map(Status::from)
+        fs::symlink_metadata(dir.at(name)?).map(Status::from)
     }
 
     fn open_file(&self, dir: &HeldDir, name: &str) -> io::Result<File> {
-        File::open(dir.at(name))
+        File::open(dir.at(name)?)
     }
 
     fn file_status(&self, file: &File) -> io::Result<Status> {
@@ -86,7 +98,7 @@ impl Host for StdHost {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(dir.at(name))
+            .open(dir.at(name)?)
     }
 
     fn write(&self, mut file: &File, bytes: &[u8]) -> io::Result<()> {
@@ -102,30 +114,32 @@ impl Host for StdHost {
     }
 
     fn make_dir(&self, dir: &HeldDir, name: &str) -> io::Result<()> {
-        DirBuilder::new().mode(0o700).create(dir.at(name))
+        DirBuilder::new().mode(0o700).create(dir.at(name)?)
     }
 
     fn rename(&self, dir: &HeldDir, from: &str, to: &str) -> io::Result<()> {
-        fs::rename(dir.at(from), dir.at(to))
+        fs::rename(dir.at(from)?, dir.at(to)?)
     }
 
     fn remove_file(&self, dir: &HeldDir, name: &str) -> io::Result<()> {
-        fs::remove_file(dir.at(name))
+        fs::remove_file(dir.at(name)?)
     }
 
     fn remove_dir(&self, dir: &HeldDir, name: &str) -> io::Result<()> {
-        fs::remove_dir(dir.at(name))
+        fs::remove_dir(dir.at(name)?)
     }
 
     fn entries(
         &self,
         dir: &HeldDir,
     ) -> io::Result<impl Iterator<Item = io::Result<(OsString, Kind)>>> {
+        // The standard library leaves out the two that a system lists.
+        let own = [".", ".."].map(|name| Ok((name.into(), Kind::Dir)));
         let entries = fs::read_dir(&dir.path)?;
-        Ok(entries.map(|entry| {
+        Ok(own.into_iter().chain(entries.map(|entry| {
             let entry = entry?;
             Ok((entry.file_name(), entry.file_type()?.into()))
-        }))
+        })))
     }
 
     fn available(&self, _dir: &HeldDir) -> io::Result<u64> {

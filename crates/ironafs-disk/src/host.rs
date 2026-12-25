@@ -78,12 +78,18 @@ pub(crate) trait Host: Send + Sync {
     /// A held directory.
     type Dir: Send + Sync;
 
+    /// What `path` names itself, a link included.
+    fn root_entry(&self, path: &Path) -> io::Result<Status>;
+    /// Opens a directory and nothing else, without waiting on what is
+    /// there; refuses a link as the last component of `path`.
     fn open_root(&self, path: &Path) -> io::Result<Self::Dir>;
     /// Takes the exclusive lock on a held directory, without waiting.
     fn try_lock(&self, dir: &Self::Dir) -> Result<(), TryLockError>;
+    /// Opens a directory and nothing else.
     fn open_dir(&self, dir: &Self::Dir, name: &str) -> io::Result<Self::Dir>;
     fn dir_status(&self, dir: &Self::Dir) -> io::Result<Status>;
     fn entry(&self, dir: &Self::Dir, name: &str) -> io::Result<Status>;
+    /// Opens for reading, without waiting on what is there.
     fn open_file(&self, dir: &Self::Dir, name: &str) -> io::Result<File>;
     fn file_status(&self, file: &File) -> io::Result<Status>;
     /// The bytes from `offset`, at most `limit` of them, fewer only at the
@@ -91,6 +97,8 @@ pub(crate) trait Host: Send + Sync {
     fn read(&self, file: &File, offset: u64, limit: u64) -> io::Result<Vec<u8>>;
     /// Creates exclusively, for the owner only.
     fn create_file(&self, dir: &Self::Dir, name: &str) -> io::Result<File>;
+    /// Writes all of `bytes`, or fails: a short write is continued, never
+    /// reported as success.
     fn write(&self, file: &File, bytes: &[u8]) -> io::Result<()>;
     fn sync_file(&self, file: &File) -> io::Result<()>;
     fn sync_dir(&self, dir: &Self::Dir) -> io::Result<()>;
@@ -99,7 +107,7 @@ pub(crate) trait Host: Send + Sync {
     fn rename(&self, dir: &Self::Dir, from: &str, to: &str) -> io::Result<()>;
     fn remove_file(&self, dir: &Self::Dir, name: &str) -> io::Result<()>;
     fn remove_dir(&self, dir: &Self::Dir, name: &str) -> io::Result<()>;
-    /// Every entry, in no order.
+    /// Every entry, in no order. `.` and `..` may be among them.
     fn entries(
         &self,
         dir: &Self::Dir,

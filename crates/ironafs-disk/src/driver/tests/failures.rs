@@ -10,6 +10,7 @@ use ironafs_cache::{Disk, DiskError, DiskOp, Durability, ReadRange, Space};
 
 use super::{Recorder, Scratch, dir, file, name, put};
 use crate::driver::Driver;
+use crate::host::Kind;
 
 /// One call of the interface, its value left out.
 type Run<'a> = &'a dyn Fn() -> Result<(), DiskError>;
@@ -53,7 +54,10 @@ fn no_space_at_a_write_leaves_a_prefix_and_makes_no_sync() {
         Err(DiskError::NoSpace)
     );
     assert_eq!(std::fs::read(scratch.at("d/b")).unwrap(), b"ab");
-    assert_eq!(recorder.take(), ["entry 0 d", "create-file 2 b", "write 4"]);
+    assert_eq!(
+        recorder.take(),
+        ["entry 0 d", "create-file 2 b", "write 1 4"]
+    );
     // The caller's cleanup, and the same name again.
     driver.remove(&file("d", "b")).unwrap();
     put(&driver, &file("d", "b"), b"abcd");
@@ -64,17 +68,17 @@ fn a_failed_file_sync_is_reported_and_not_tried_again() {
     let scratch = Scratch::new();
     let (driver, recorder) = prepared(&scratch);
     // A full volume first seen by the sync is a failed sync too.
-    for (kind, entry) in [(ErrorKind::Other, "b"), (ErrorKind::StorageFull, "c")] {
+    let cases = [(ErrorKind::Other, "b", 1), (ErrorKind::StorageFull, "c", 2)];
+    for (kind, entry, number) in cases {
         recorder.fail("sync-file", kind);
         assert_eq!(
             driver.create(&file("d", entry), b"x", Durability::Synced),
             Err(io(DiskOp::Sync))
         );
+        // The sync is on the handle that wrote.
         let create = format!("create-file 2 {entry}");
-        assert_eq!(
-            recorder.take(),
-            ["entry 0 d", &create, "write 1", "sync-file created"]
-        );
+        let (write, sync) = (format!("write {number} 1"), format!("sync-file {number}"));
+        assert_eq!(recorder.take(), ["entry 0 d", &create, &write, &sync]);
     }
 }
 
@@ -139,6 +143,14 @@ fn a_file_that_changes_during_a_read_gives_no_short_or_long_result() {
         driver.read(&path, ReadRange::Part { offset: 0, len: 3 }),
         Err(io(DiskOp::Read))
     );
+    // Shrunk and grown, both within what the caller takes.
+    for bytes in [&b""[..], b"abc"] {
+        rewrite(bytes);
+        assert_eq!(
+            driver.read(&path, ReadRange::Whole { max: 4 }),
+            Err(io(DiskOp::Read))
+        );
+    }
     rewrite(b"abcdef");
     assert_eq!(
         driver.read(&path, ReadRange::Whole { max: 4 }),
@@ -155,4 +167,43 @@ fn a_failed_space_query_is_an_error_and_never_a_number() {
     // The root's own handle is asked, each time.
     assert_eq!(driver.space(), Ok(Space { available: 1000 }));
     assert_eq!(recorder.take(), ["available 0", "available 0"]);
+}
+
+#[test]
+fn an_opened_file_of_another_kind_is_not_read() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    // The number of a removed file can be given to a pipe or a directory.
+    for kind in [Kind::Special, Kind::Dir] {
+        recorder.show("file-status", kind);
+        assert_eq!(
+            driver.read(&file("d", "a"), ReadRange::Part { offset: 0, len: 2 }),
+            Err(io(DiskOp::Read))
+        );
+        assert!(!recorder.take().iter().any(|call| call.starts_with("read")));
+    }
+}
+
+#[test]
+fn an_opened_directory_of_another_kind_is_not_held() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = scratch.recorded();
+    driver.create_dir(&dir("d")).unwrap();
+    recorder.show("dir-status", Kind::Special);
+    let refused = Err(io(DiskOp::SyncDir));
+    assert_eq!(driver.sync_dir(&dir("d")), refused);
+    recorder.take();
+    driver.sync_dir(&dir("d")).unwrap();
+    let opened_again = ["entry 0 d", "open-dir 0 d", "dir-status 3", "sync-dir 3"];
+    assert_eq!(recorder.take(), opened_again);
+}
+
+#[test]
+fn a_failed_look_after_a_refused_creation_is_the_calls_failure() {
+    let scratch = Scratch::new();
+    let (driver, recorder) = prepared(&scratch);
+    recorder.fail("make-dir", ErrorKind::AlreadyExists);
+    recorder.fail("entry", ErrorKind::Other);
+    let refused = Err(io(DiskOp::CreateDir));
+    assert_eq!(driver.create_dir(&dir("e")), refused);
 }
