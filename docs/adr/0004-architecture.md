@@ -617,11 +617,9 @@ invariant.
   - What changed. The production `Clock` with its `Waker` moves from
     `ironafs-os` to a new driver crate, `ironafs-clock`, over
     `ironafs-time` and `ironafs-os`. `ironafs-os` keeps the reads.
-    Point 4 forbids any dependency of the simulator or
-    `ironafs-test-support` on the new crate, and of the new crate on the
-    simulator. It says that this is no proof that
-    a simulated run gets only simulated time, and leaves that proof to
-    Q20 of the seams specification. Point 3 counts the crate among those
+    See point 4 for the dependency rule on `ironafs-clock`. How to show
+    that a simulated run gets only simulated time remains open (seams
+    specification, Q20). Point 3 counts the crate among those
     known by their names, so that rule also sees a declaration Cargo has
     not resolved.
   - Evidence. Two Working rules excluded each other. Point 7 put the

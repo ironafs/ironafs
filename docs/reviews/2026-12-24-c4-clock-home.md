@@ -5,7 +5,7 @@
 
 Class S. **Draft. The owner has accepted nothing.** A proposed amendment of
 a Working decision: C4, point 7, one row and one paragraph of point 3, and
-one rule of point 4. Target base `96f9cf8a`. Its issue is MISSING.
+one rule of point 4. Target base `ab44cd8c`. Its issue is MISSING.
 
 C4 and C37 are Working. No line of a Firm decision changes, and ADR 0005
 does not change. The amendment stands alone: it needs no other open
@@ -61,9 +61,12 @@ NOT RUN: the three checks with the new crate listed.
 **`xtask`, with the code:**
 
 - `deps.rs`: a driver row in `CRATES`; its list in `DRIVER_MAY_USE`,
-  `ironafs-time` and `ironafs-os`; an empty row in `THIRD_PARTY`. The
-  development dependency on `ironafs-test-support` needs no row: these
-  rules follow normal and build dependencies only;
+  `ironafs-time` and `ironafs-os`; an empty row in `THIRD_PARTY`. Review
+  must check that `ironafs-test-support` is the only development
+  dependency (point 7). The two lists in `check-deps` cover normal and
+  build dependencies only. Its declaration rules can forbid a named
+  pair, as for the simulator below, but have no list of allowed
+  development dependencies for a driver.
 - also in `deps.rs`, point 4's rule on `ironafs-clock`: refuse it as a
   dependency of any kind of `ironafs-sim` or `ironafs-test-support`, and as
   one they reach through normal or build dependencies; refuse `ironafs-sim`
@@ -245,8 +248,7 @@ given the diffs, the earlier findings and the three texts.
   files that only the codecs amendment concerns. Its brief did not ask for
   a security review. The Gemini read of the same head was of the fixes.
 
-None is carried forward: fix round 11 changes rule text, and the base is not
-`main` and will move.
+None of these reads covers fix round 11 or the join with `ab44cd8c`.
 
 ## Findings on this part
 
@@ -255,7 +257,7 @@ None is carried forward: fix round 11 changes rule text, and the base is not
 | 2 | major | 1 | Two citations of C4, point 7, by sentence number were moved by the amendment | consistency | Fixed: cited by the sentence's words |
 | 9 | minor | 1 | A crate comment and a row in `xtask` kept the old home | consistency | Fixed with amendment 1 |
 | 17 | major | 1 | The clock's two-crate list left no edge to the shared conformance body | contract | Fixed: `ironafs-test-support` is a development dependency |
-| 18 | major | 1 | The author of the change wrote the consistency verdict | other | Fixed: the line is removed; a non-author writes it (MISSING) |
+| 18 | major | 1 | The author of the change wrote the consistency verdict | other | Fixed. See the non-author's line under "Consistency pass" |
 | 19 | minor | 1 | The reason against a daemon module was wrong | other | Fixed: the decision above says that no consumer outside the daemon can be named |
 
 The numbers and the "Amendment" column are the bundle's. Origin of all
@@ -328,19 +330,24 @@ exception for the wall clock read, which the root `clippy.toml` forbids.
 
 ## Consistency pass
 
-Commit: 2308270a1d0690e40a5dfbe1ea25dbbd76e48eba
+Commit: e1deb7203505b2ef7c09b4a94c714d72a2a6f62c
 
 - [extends] crates/xtask/src/seams.rs:95 - IMPLEMENTERS	const	4727..4894 | Extends the existing IMPLEMENTERS table in crates/xtask/src/seams.rs by updating the Clock row from "ironafs-os" to "ironafs-clock" to match docs/specs/seams-and-scheduling.md 5.2 point 3; no candidates at floor=40 cap=5 cut=0; compared neighbouring table SEAMS in the same file.
 
-Written by `gemini`, `gemini-4-neon-high` (uncalibrated on IronAFS), from
-the report `96f9cf8a..2308270a`. Its verification is MISSING, so this pass is
-not final: a second family, not the author's and not the controller's,
-owes it.
+The report for `ab44cd8c..e1deb720` and the rerun for
+`ab44cd8c..361952a0` agree on both rows. Only documents changed after
+the pinned commit. The ranked row has no candidates at floor 40, cap 5,
+cut 0. The verdict by `gemini:gemini-4-neon-high` (uncalibrated on
+IronAFS) at `2308270a` stands unchanged. At `e1deb720`,
+`glm:glm-5.3`, max (uncalibrated on IronAFS), verified its label, reason
+and position by inspection. GLM did not run the report.
 
 The report has one more row, manual: `crates/ironafs-time/src/lib.rs`,
-where only the crate comment changes. The same seat compared it with
+where only the crate comment changes. Gemini compared it with
 `crates/ironafs-os/src/clock.rs` and `crates/ironafs-crypto/src/random.rs`:
-consistent, no change of logic.
+consistent, no change of logic. GLM recorded no comparison of this row.
+Second-family verification of the manual row is **MISSING**. The pass
+remains open.
 
 For the bundle, `gemini:gemini-4-neon-high` (uncalibrated on IronAFS) wrote
 its line for the same definition at `acdb1f05`, and `codex:gpt-6.3-astra`
@@ -350,7 +357,13 @@ in for the verification.
 
 ## Checks
 
-All on macOS, 2026-12-24.
+On 2026-12-25, round 13 passed `cargo fmt --all --check`, `check-length`,
+`check-deps`, `check-seams`, `reuse lint` and `git diff --check`. In a
+disposable clone, `cargo xtask reuse-report --require` against `ab44cd8c`
+accepted one verdict on a scratch commit with the amended record.
+This checks the pin and verdict coverage. It cannot verify the manual row.
+
+Earlier checks on macOS, 2026-12-24.
 
 - At `679cc5ee` and again at `4f882536`: clippy for `ironafs-time` and
   `xtask` without a warning; the 40 tests and 11 doc-tests of
@@ -381,11 +394,12 @@ RUN for fix round 8.
 `glm:glm-5.3`, max (uncalibrated on IronAFS), read the whole change at
 `e1deb720`, base `ab44cd8c`, on 2026-12-25: PASS, 0 blockers, 0 majors, 4
 minors. It ran no check. It found the one verdict line of the consistency
-pass right in its label, reason and position. The four are fixed in fix round
+pass right in its label, reason and position. The four were answered in fix round
 12, by `claude-code:claude-opus-5-6`:
 
 - the Review entry said that no edge may join the new crate and
-  `ironafs-test-support`, against C4, point 7: it names the edges now;
+  `ironafs-test-support`, against C4, point 7. The replacement went too
+  far (finding 2 below).
 - the entry said that `check-deps` refuses the crate until its rules come:
   the checker refuses only a crate it does not know, and the entry says so;
 - the row in C4, point 3, cited point 7 for a read of the standard library,
@@ -397,15 +411,50 @@ The owner's general permission of 2026-12-24 covers fix rounds 11 and 12: "if
 we need more then 2, you can decide if you think a few more rounds might get us
 there or we need to do something else".
 
+## Review at `361952a0` and fix round 13
+
+Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), **FAIL**, 1
+blocker, 2 majors, 1 minor. Base `ab44cd8c`, tree
+`8667207aff6835d9d6475f6b3a8751703fd9e7c4`. The seat read the supplied
+diff and the files at the head, including the diff from `e1deb720`. It
+could not compare the earlier trees directly. It ran no build or checks
+and did not see the three external texts. No quota headroom was reported.
+
+The report cites point 4's counterexample and point 7's sole development
+dependency. It also confirms the exact verdict line. It gives no
+individual clearance of Z1 to Z3 or GLM's four answers. In particular
+it could not check Z2's pull request wording, and it challenges the
+answer to GLM's first minor.
+
+| # | Severity | Finding | Origin | Kind | Disposition and evidence |
+|---|---|---|---|---|---|
+| 1 | blocker | The base and consistency pin predate changes within the report's scope | join with main, before round 12 | contract | Fixed above. The old pin fails `--require` on `.config/nextest.toml`. The new pin shares the base and both report rows with the head |
+| 2 | major | The Review entry barred even indirect development paths | round 12 | consistency | Fixed. The entry refers to point 4, which gives an indirect development path as a counterexample |
+| 3 | major | The outstanding list dropped verification while the pass still called all verification missing | round 12 | contract | Corrected both sections. The verdict is verified. Verification of the manual comparison remains due |
+| 4 | minor | The implementation list left the sole development dependency unexplained | round 12 | contract | Fixed under “`xtask`, with the code”. Review checks point 7. In `deps.rs`, `direct_violations` uses `effective_dependencies` and `declared_edge_violations` checks specific pairs |
+
+**Convergence.** Gemini's blocker and major count went from two to
+three. Three findings concern contracts, one consistency. Round 12
+introduced three of the four. GLM's read had no blocker or major.
+The problems now concern the record and the summary of the rule.
+
+The maintainer requested this wording round on 2026-12-25. No prior
+controller check of the updated note or recommendation is recorded.
+`codex:gpt-6.3-astra` wrote the fixes, including the ADR edit. Its
+family now counts as an author under workflow §2. Earlier reads by that
+family cannot fill required seats on this text.
+
 ## Still owed
 
 - an issue, and the owner's decision;
-- the verification of fix round 11, by the seat that found Z1 to Z3, and by
-  `codex` of the answers to its Y1 and Y2;
+- verification of the fixes for Y1 and Y2, with the controller accounting
+  for the authorship change, and of Z1 to Z3 and rounds 12 and 13 by
+  their finding seats.
+- second-family verification of the manual row under "Consistency pass".
 - Q20 of the seams specification, before the change that creates the crate,
   not before this merge;
-- a check of fix round 12;
-- a whole-change read of the final head, against the base it will land on;
+- independent reviews on the strongest row, including security and a
+  fresh whole-change read of the final head against its landing base.
 - the full check on the final head;
 - at acceptance: the ADR's status line and the ADR index, and the word
   "Proposed" taken out of the Review entry.
