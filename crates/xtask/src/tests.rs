@@ -170,20 +170,27 @@ fn cut_short_keeps_the_violations_found_before_an_error() {
     const CHECK: &str = "check-example";
     let stopped = || Error::UnexpectedOutput("git");
     let none: &[&str] = &[];
-    let alone = Error::cut_short(CHECK, none, stopped());
+    let alone = Error::cut_short(CHECK, none, Vec::new(), stopped()).unwrap_err();
     assert_eq!(alone.exit_code(), 2);
     for (error, more) in [
         (stopped(), "unexpected output from git"),
         (Error::unverified(CHECK, &["a.rs: gone"]), "a.rs: gone"),
         (Error::rule(CHECK, "c.rs: refused"), "c.rs: refused"),
     ] {
-        let mixed = Error::cut_short(CHECK, &["b.rs: refused"], error);
+        let mixed = Error::cut_short(CHECK, &["b.rs: refused"], Vec::new(), error).unwrap_err();
         assert!(
             matches!(&mixed, Rules { violations, .. }
                 if *violations == ["b.rs: refused", more]),
             "{mixed:?}"
         );
     }
+    let unread = vec!["a.rs: gone".to_owned()];
+    let both = Error::cut_short(CHECK, none, unread, stopped()).unwrap_err();
+    assert!(
+        matches!(&both, Unverified { reasons, .. }
+            if *reasons == ["a.rs: gone", "unexpected output from git"]),
+        "{both:?}"
+    );
 }
 
 /// Set in the process [`expect_exit`] starts: the arguments to run there,
@@ -394,10 +401,23 @@ fn run_in_a_workspace_tells_a_violation_from_an_input_it_cannot_read() {
         "decoder\tironafs-os\tcrates/ironafs-os/src/lib.rs\tparse\tironafs-os_parse\n",
     )
     .unwrap();
-    expect(&["check-fuzz-manifest"], 1, "\n  git ls-files failed with ");
+    // It goes on to the fuzz manifest, which it refuses.
+    write_file(&root.join("fuzz/Cargo.toml"), "[package]\n").unwrap();
+    expect(
+        &["check-fuzz-manifest"],
+        1,
+        "fuzz/Cargo.toml names no fuzz target",
+    );
+    expect(&["check-fuzz-manifest"], 1, ": git ls-files failed with ");
     write_file(&root.join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
     for check in ["check-os", "check-wipe"] {
         expect(&[check], 2, "rust-toolchain.toml: no channel");
+    }
+    // A file it cannot read hides neither the next one nor what stops it.
+    std::fs::write(root.join("a.rs"), [0xff]).unwrap();
+    write_file(&root.join("b.rs"), "fn f() { unsafe { g() } }\n").unwrap();
+    for says in ["b.rs", "a.rs", "rust-toolchain.toml: no channel"] {
+        expect(&["check-os"], 1, says);
     }
     write_file(
         &root.join("rust-toolchain.toml"),

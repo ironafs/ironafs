@@ -1146,10 +1146,15 @@ fn outside_violations(
     root: &Path,
     crate_dir: &Path,
     violations: &mut Vec<Violation>,
-) -> Result<(), Error> {
-    for file in rust_files(root, &|path| path == crate_dir)? {
+    unread: &mut Vec<String>,
+) {
+    let files = Error::or_unread(rust_files(root, &|path| path == crate_dir), unread);
+    for file in files.into_iter().flatten() {
         let shown = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
-        let text = fs::read_to_string(&file).map_err(Error::path_io("read source file", &file))?;
+        let text = fs::read_to_string(&file).map_err(Error::path_io("read source file", &file));
+        let Some(text) = Error::or_unread(text, unread) else {
+            continue;
+        };
         match rust_source::tokens_with_strings(&text) {
             Ok(tokens) => {
                 violations.extend(scan::outside_crate(&tokens).into_iter().map(|problem| {
@@ -1165,7 +1170,6 @@ fn outside_violations(
             }),
         }
     }
-    Ok(())
 }
 
 /// Reads and scans the crate's files; a file that is not Rust source is a
@@ -1173,9 +1177,11 @@ fn outside_violations(
 pub(crate) fn crate_files(
     crate_dir: &Path,
     violations: &mut Vec<Violation>,
-) -> Result<Vec<CrateFile>, Error> {
+    unread: &mut Vec<String>,
+) -> Vec<CrateFile> {
     let mut files = Vec::new();
-    let (all, links) = crate::pure::package_files(crate_dir, &crate_dir.join("target"))?;
+    let found = crate::pure::package_files(crate_dir, &crate_dir.join("target"));
+    let (all, links) = Error::or_unread(found, unread).unwrap_or_default();
     for link in links {
         violations.push(Violation::Rule {
             file: link.strip_prefix(crate_dir).unwrap_or(&link).to_path_buf(),
@@ -1188,7 +1194,10 @@ pub(crate) fn crate_files(
         .filter(|file| file.extension().is_some_and(|extension| extension == "rs"))
     {
         let path = file.strip_prefix(crate_dir).unwrap_or(&file).to_path_buf();
-        let text = fs::read_to_string(&file).map_err(Error::path_io("read source file", &file))?;
+        let text = fs::read_to_string(&file).map_err(Error::path_io("read source file", &file));
+        let Some(text) = Error::or_unread(text, unread) else {
+            continue;
+        };
         match CrateFile::read(path.clone(), &text) {
             Ok(file) => files.push(file),
             Err(error) => violations.push(Violation::Unreadable {
@@ -1197,7 +1206,7 @@ pub(crate) fn crate_files(
             }),
         }
     }
-    Ok(files)
+    files
 }
 
 /// Why a symbolic link in the crate is refused.
@@ -1216,6 +1225,7 @@ pub(crate) fn compiled_files(
     crate_dir: &Path,
     build_dir: &Path,
     violations: &mut Vec<Violation>,
+    unread: &mut Vec<String>,
 ) -> Result<Compiled, Error> {
     let toolchain_path = workspace.root.join("rust-toolchain.toml");
     let toolchain = fs::read_to_string(&toolchain_path)
@@ -1234,18 +1244,26 @@ pub(crate) fn compiled_files(
     );
     let mut compiled = BTreeMap::new();
     let manifest = crate_dir.join("Cargo.toml");
+    let member = crate_member(workspace)?;
+    let build = |target: &str| {
+        files_for(Some(pinned), workspace, crate_dir, build_dir, target)
+            .map_err(|error| format!("{target}: {error}"))
+    };
     for target in &targets {
         if !ALLOWLIST.contains(&target.as_str()) {
             let run = gate::cargo_run(
                 pinned,
                 &workspace.root,
                 &manifest,
-                &crate_member(workspace)?.id,
+                &member.id,
                 true,
                 target,
                 build_dir,
-            )?;
-            if let Some(problem) = gate::cargo_problem(&run, target) {
+            )
+            .map_err(|error| format!("{target}: {error}"));
+            if let Some(run) = Error::or_unread(run, unread)
+                && let Some(problem) = gate::cargo_problem(&run, target)
+            {
                 violations.push(Violation::Target {
                     target: target.clone(),
                     what: format!("is outside ADR 0005's allowlist, but {problem}"),
@@ -1253,14 +1271,16 @@ pub(crate) fn compiled_files(
             }
             continue;
         }
-        match files_for(Some(pinned), workspace, crate_dir, build_dir, target)? {
-            Built::Files(files) if built_here(target) => {
+        match Error::or_unread(build(target), unread) {
+            Some(Built::Files(files)) if built_here(target) => {
                 compiled.insert(target.clone(), files);
             }
-            Built::Refused(error) if built_here(target) => violations.push(Violation::Target {
-                target: target.clone(),
-                what: error,
-            }),
+            Some(Built::Refused(error)) if built_here(target) => {
+                violations.push(Violation::Target {
+                    target: target.clone(),
+                    what: error,
+                });
+            }
             _ => {}
         }
     }
@@ -1268,14 +1288,15 @@ pub(crate) fn compiled_files(
         .iter()
         .filter(|target| target.ends_with("-musl") && pinned.has_target(target))
     {
-        match files_for(Some(pinned), workspace, crate_dir, build_dir, target)? {
-            Built::Files(files) => {
+        match Error::or_unread(build(target), unread) {
+            Some(Built::Files(files)) => {
                 compiled.insert((*target).to_owned(), files);
             }
-            Built::Refused(error) => violations.push(Violation::Target {
+            Some(Built::Refused(error)) => violations.push(Violation::Target {
                 target: (*target).to_owned(),
                 what: error,
             }),
+            None => {}
         }
     }
     Ok(compiled)
@@ -1495,6 +1516,7 @@ fn target_violations(
     build_dir: &Path,
     cfgs: &BTreeMap<String, allowlist::Cfg>,
     violations: &mut Vec<Violation>,
+    unread: &mut Vec<String>,
 ) -> Result<Vec<String>, Error> {
     let root = &workspace.root;
     let member = crate_member(workspace)?;
@@ -1502,15 +1524,15 @@ fn target_violations(
     let targets: Vec<String> = cfgs.keys().cloned().collect();
     // The standalone gate goes to a directory of this process's own.
     let gate_dir = build_dir.join(format!("gate-{}", std::process::id()));
-    let found = gate_violations(
+    let gate = gate_violations(
         pinned,
         root,
         &crate_dir.join(gate::BUILD_SCRIPT),
         &gate_dir,
         &targets,
+        violations,
     );
-    crate::fixture::remove_dir(&gate_dir)?;
-    violations.extend(found?);
+    Error::or_unread(gate.and(crate::fixture::remove_dir(&gate_dir)), unread);
     let lib = crate_dir.join("src").join("lib.rs");
     let text = fs::read_to_string(&lib).map_err(Error::path_io("read crate root", &lib))?;
     let guard = match allowlist::guard_of(&text) {
@@ -1527,8 +1549,11 @@ fn target_violations(
     violations.extend(found);
     let manifest = crate_dir.join("Cargo.toml");
     for target in &unlisted {
-        let run = gate::cargo_run(pinned, root, &manifest, &member.id, true, target, build_dir)?;
-        if let Some(problem) = gate::cargo_problem(&run, target) {
+        let run = gate::cargo_run(pinned, root, &manifest, &member.id, true, target, build_dir)
+            .map_err(|error| format!("{target}: {error}"));
+        if let Some(run) = Error::or_unread(run, unread)
+            && let Some(problem) = gate::cargo_problem(&run, target)
+        {
             violations.push(Violation::Target {
                 target: target.clone(),
                 what: format!(
@@ -1549,25 +1574,27 @@ pub(crate) fn gate_violations(
     script: &Path,
     out_dir: &Path,
     targets: &[String],
-) -> Result<Vec<Violation>, Error> {
+    violations: &mut Vec<Violation>,
+) -> Result<(), Error> {
     let gate_error = |what: String| Violation::Target {
         target: "the build script's gate".to_owned(),
         what,
     };
     let text =
         fs::read_to_string(script).map_err(Error::path_io("read the build script", script))?;
-    let mut violations: Vec<Violation> = match gate::listed(&text) {
-        Ok(listed) => gate::list_problems(&listed, ALLOWLIST)
-            .into_iter()
-            .map(gate_error)
-            .collect(),
-        Err(error) => vec![gate_error(error)],
-    };
+    match gate::listed(&text) {
+        Ok(listed) => violations.extend(
+            gate::list_problems(&listed, ALLOWLIST)
+                .into_iter()
+                .map(gate_error),
+        ),
+        Err(error) => violations.push(gate_error(error)),
+    }
     let gate = match gate::Gate::compile(pinned, root, script, out_dir)? {
         Ok(gate) => gate,
         Err(error) => {
             violations.push(gate_error(error));
-            return Ok(violations);
+            return Ok(());
         }
     };
     violations.extend(
@@ -1575,7 +1602,7 @@ pub(crate) fn gate_violations(
             .into_iter()
             .map(|(target, what)| Violation::Target { target, what }),
     );
-    Ok(violations)
+    Ok(())
 }
 
 /// Why naming a key that tells musl from glibc is refused.
@@ -1591,17 +1618,21 @@ pub(crate) fn musl_key_violations(
     crate_dir: &Path,
     keys: &BTreeSet<String>,
     violations: &mut Vec<Violation>,
-) -> Result<(), Error> {
-    let (files, _) = crate::pure::package_files(crate_dir, &crate_dir.join("target"))?;
+    unread: &mut Vec<String>,
+) {
+    let found = crate::pure::package_files(crate_dir, &crate_dir.join("target"));
+    let (files, _) = Error::or_unread(found, unread).unwrap_or_default();
     for file in files
         .iter()
         .filter(|file| file.extension().is_some_and(|extension| extension == "rs"))
     {
         let path = file.strip_prefix(crate_dir).unwrap_or(file).to_path_buf();
-        let text = fs::read_to_string(file).map_err(Error::path_io("read source file", file))?;
+        let text = fs::read_to_string(file).map_err(Error::path_io("read source file", file));
+        let Some(text) = Error::or_unread(text, unread) else {
+            continue;
+        };
         violations.extend(musl_key_uses(&path, &text, keys));
     }
-    Ok(())
 }
 
 /// The uses of `keys` in one file's text.
@@ -1657,20 +1688,29 @@ pub(crate) fn crate_member(workspace: &Workspace) -> Result<&metadata::Member, E
 /// could not run.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
     let mut violations = Vec::new();
-    check_workspace(self_test, &mut violations, output)
-        .map_err(|error| Error::cut_short(CHECK, &violations, error))
+    let mut unread = Vec::new();
+    check_workspace(self_test, &mut violations, &mut unread, output)
+        .or_else(|error| Error::cut_short(CHECK, &violations, unread, error))
 }
 
-/// As [`run`]. An error may leave behind, in `violations`, what was found
-/// before it, which it does not repeat.
+/// As [`run`]. An error may leave behind what was found, and what could not
+/// be read, before it, which it does not repeat. The scans that need no
+/// compiler come first.
 fn check_workspace(
     self_test: bool,
     violations: &mut Vec<Violation>,
+    unread: &mut Vec<String>,
     output: &mut impl Write,
 ) -> Result<(), Error> {
     let workspace = metadata::load(None, &[])?;
     let member = crate_member(&workspace)?;
     let crate_dir = &member.dir;
+    let (mut files, mut outside) = (Vec::new(), 0);
+    if !self_test {
+        outside_violations(&workspace.root, crate_dir, violations, unread);
+        outside = unread.len();
+        files = crate_files(crate_dir, violations, unread);
+    }
     let registered = member.build_script.as_deref();
     // Nothing below compiles or runs the script before it is known to be
     // the crate's own `build.rs`, and the compiler before it is the pin.
@@ -1697,16 +1737,23 @@ fn check_workspace(
     };
     let build_dir = workspace.target_dir.join(PINNED_BUILD_DIR);
     let cfgs = allowlist::target_cfgs(&pinned, &workspace.root)?;
-    let unlisted = target_violations(&pinned, &workspace, &build_dir, &cfgs, violations)?;
-    let compiled = compiled_files(&pinned, &workspace, crate_dir, &build_dir, violations)?;
+    let unlisted = target_violations(&pinned, &workspace, &build_dir, &cfgs, violations, unread);
+    let unlisted = Error::or_unread(unlisted, unread).unwrap_or_default();
+    let compiled = compiled_files(
+        &pinned, &workspace, crate_dir, &build_dir, violations, unread,
+    );
+    let compiled = Error::or_unread(compiled, unread).unwrap_or_default();
+    if !self_test
+        && let Some(keys) = Error::or_unread(allowlist::musl_keys(&pinned, &workspace.root), unread)
+    {
+        musl_key_violations(crate_dir, &keys, violations, unread);
+    }
     let inventory = match read_inventory(&workspace.root, crate_dir)? {
         Ok(inventory) => inventory,
         Err(problems) => return Err(Error::rules(CHECK, &problems)),
     };
     if self_test {
-        if !violations.is_empty() {
-            return Err(Error::rules(CHECK, &std::mem::take(violations)));
-        }
+        Error::verdict(CHECK, &std::mem::take(violations), &std::mem::take(unread))?;
         return self_test::run(
             &self_test::Context {
                 pinned: &pinned,
@@ -1720,10 +1767,10 @@ fn check_workspace(
             output,
         );
     }
-    outside_violations(&workspace.root, crate_dir, violations)?;
-    let keys = allowlist::musl_keys(&pinned, &workspace.root)?;
-    musl_key_violations(crate_dir, &keys, violations)?;
-    let files = crate_files(crate_dir, violations)?;
+    // The comparison would take what is missing here for a mismatch.
+    if unread.len() > outside {
+        return Error::verdict(CHECK, &std::mem::take(violations), &std::mem::take(unread));
+    }
     let evidence = binding::CurrentEvidence::new();
     let compared = compare_with_evidence(&inventory, &files, &compiled, &evidence);
     violations.extend(compared.violations);
@@ -1734,9 +1781,7 @@ fn check_workspace(
             .into_iter()
             .map(Violation::Gap),
     );
-    if !violations.is_empty() {
-        return Err(Error::rules(CHECK, &std::mem::take(violations)));
-    }
+    Error::verdict(CHECK, &std::mem::take(violations), &std::mem::take(unread))?;
     let sites: usize = files.iter().map(|file| file.scan.sites.len()).sum();
     let implemented: Vec<&str> = inventory
         .rows

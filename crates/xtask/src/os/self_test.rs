@@ -1094,13 +1094,16 @@ impl Planting<'_> {
         let dir = self.scratch.join(case.replace(' ', "-"));
         let script = dir.join(BUILD_SCRIPT);
         fixture::write_file(&script, planted)?;
+        let mut found = Vec::new();
         gate_violations(
             self.context.pinned,
             self.context.root,
             &script,
             &dir.join("gate"),
             &self.targets,
-        )
+            &mut found,
+        )?;
+        Ok(found)
     }
 }
 
@@ -1192,7 +1195,9 @@ fn unscanned_case(
         }
 
         let mut found = Vec::new();
-        let scanned = crate_files(&workspace.root, &mut found)?;
+        let mut unread = Vec::new();
+        let scanned = crate_files(&workspace.root, &mut found, &mut unread);
+        Error::verdict::<Violation, _>(CHECK, &[], &unread)?;
         let compiled = BTreeMap::from([(TARGET.to_owned(), read)]);
         found.extend(compare(inventory, &scanned, &compiled).violations);
         if found != expected {
@@ -1609,6 +1614,15 @@ fn outside_cases(target_dir: &Path) -> Result<usize, Error> {
     fixture::with_fresh_dir(target_dir, CHECK, outside_in)
 }
 
+/// What the confinement rule finds under `dir`, all of which it must read.
+fn outside_found(dir: &Path, os_dir: &Path) -> Result<Vec<Violation>, Error> {
+    let mut found = Vec::new();
+    let mut unread = Vec::new();
+    outside_violations(dir, os_dir, &mut found, &mut unread);
+    Error::verdict::<Violation, _>(CHECK, &[], &unread)?;
+    Ok(found)
+}
+
 fn outside_in(dir: &Path) -> Result<usize, Error> {
     let os_dir = dir.join("crates/ironafs-os");
     fixture::write_file(
@@ -1619,8 +1633,7 @@ fn outside_in(dir: &Path) -> Result<usize, Error> {
         &dir.join("crates/other/src/lib.rs"),
         "//! Says unsafe only here.\nconst S: &str = \"unsafe extern\";\nextern crate alloc;\n",
     )?;
-    let mut clean = Vec::new();
-    outside_violations(dir, &os_dir, &mut clean)?;
+    let clean = outside_found(dir, &os_dir)?;
     if !clean.is_empty() {
         return Err(Error::self_test_findings(
             CHECK,
@@ -1649,8 +1662,7 @@ fn outside_in(dir: &Path) -> Result<usize, Error> {
     for (name, source) in planted {
         let file = dir.join("crates/other/tests/planted.rs");
         fixture::write_file(&file, source)?;
-        let mut found = Vec::new();
-        outside_violations(dir, &os_dir, &mut found)?;
+        let found = outside_found(dir, &os_dir)?;
         let all_planted = !found.is_empty()
             && found.iter().all(|violation| {
                 matches!(violation, Violation::Outside { file, .. }

@@ -174,23 +174,34 @@ impl Error {
         Ok(())
     }
 
-    /// The error of `check` when `error` stopped it after it found
-    /// `violations`: they come first, then what `error` says. With none it
-    /// is `error`, as [`Error::could_not_run`] gives it.
-    fn cut_short<V: fmt::Display>(check: &'static str, violations: &[V], error: Self) -> Self {
+    /// The verdict of `check` when `error` stopped it after it had found
+    /// `violations` and could not read `unread`. If there is neither, it is
+    /// `error`, as [`Error::could_not_run`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// Always.
+    fn cut_short<V: fmt::Display>(
+        check: &'static str,
+        violations: &[V],
+        mut unread: Vec<String>,
+        error: Self,
+    ) -> Result<(), Self> {
         let mut found = finding_lines(violations);
         match Self::could_not_run(check)(error) {
-            error if found.is_empty() => return error,
+            error if found.is_empty() && unread.is_empty() => return Err(error),
             Self::Rules {
                 violations: more, ..
-            }
-            | Self::Unverified { reasons: more, .. } => found.extend(more),
+            } => found.extend(more),
+            Self::Unverified { reasons, .. } => unread.extend(reasons),
             error => found.push(error.to_string()),
         }
-        Self::Rules {
-            check,
-            violations: found,
-        }
+        Self::verdict(check, &found, &unread)
+    }
+
+    /// The value of `result`, or none after its error was added to `unread`.
+    fn or_unread<T, E: fmt::Display>(result: Result<T, E>, unread: &mut Vec<String>) -> Option<T> {
+        result.map_err(|error| unread.push(error.to_string())).ok()
     }
 
     /// [`Error::verdict`] on `findings`, of which those that `unverified`

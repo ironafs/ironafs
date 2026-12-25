@@ -1032,7 +1032,10 @@ fn judge(
         change(dir)?;
     }
     let members: Vec<String> = members.iter().map(|member| (*member).to_owned()).collect();
-    check(dir, &members).map_err(|(_, error)| Error::unverified(CHECK, &[error]))
+    let mut unread = Vec::new();
+    let found = check(dir, &members, &mut unread);
+    Error::verdict::<Violation, _>(CHECK, &[], &unread)?;
+    Ok(found)
 }
 
 /// Runs the self-test, its planted repositories under `target_dir`.

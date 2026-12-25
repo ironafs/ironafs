@@ -402,16 +402,21 @@ fn compare_binds_an_implemented_row_s_code_to_its_clauses() {
 }
 
 #[test]
-fn outside_violations_keeps_what_it_found_before_an_unreadable_file() {
-    let dir = crate::fixture::test_dir("os-outside-unreadable").unwrap();
-    crate::fixture::write_file(&dir.join("a.rs"), "fn f() { unsafe { g() } }\n").unwrap();
-    std::fs::write(dir.join("b.rs"), [0xff]).unwrap();
-    let mut found = Vec::new();
-    let error = super::outside_violations(&dir, &dir.join("crate"), &mut found).unwrap_err();
+fn a_file_that_cannot_be_read_does_not_end_a_scan() {
+    let dir = crate::fixture::test_dir("os-scan-unreadable").unwrap();
+    crate::fixture::write_file(&dir.join("b.rs"), "fn f() { unsafe { g() } }\n").unwrap();
+    std::fs::write(dir.join("a.rs"), [0xff]).unwrap();
+    crate::fixture::write_file(&dir.join("c.rs"), "const C: bool = cfg!(musl_key);\n").unwrap();
+    let keys = std::collections::BTreeSet::from(["musl_key".to_owned()]);
+    let (mut outside, mut musl, mut unread) = (Vec::new(), Vec::new(), Vec::new());
+    super::outside_violations(&dir, &dir.join("crate"), &mut outside, &mut unread);
+    let read = super::crate_files(&dir, &mut Vec::new(), &mut unread);
+    super::musl_key_violations(&dir, &keys, &mut musl, &mut unread);
+    assert_eq!((outside.len(), read.len(), musl.len()), (1, 2, 1));
+    assert_eq!(unread.len(), 3, "{unread:?}");
     assert!(
-        matches!(&error, crate::Error::PathIo { path, .. } if path.ends_with("b.rs")),
-        "{error:?}"
+        unread.iter().all(|line| line.contains("a.rs")),
+        "{unread:?}"
     );
-    assert_eq!(found.len(), 1);
     crate::fixture::remove_dir(&dir).unwrap();
 }

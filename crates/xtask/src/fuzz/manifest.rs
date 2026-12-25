@@ -415,9 +415,12 @@ fn read(root: &Path, path: &str, violations: &mut Vec<Violation>) -> Option<Stri
 
 /// Whether `path`, relative to `dir`, is one regular file git's index holds
 /// as the working tree has it.
-fn tracked_regular(dir: &Path, path: &Path) -> Result<bool, Error> {
-    let tracked = git_ls_files(dir, &["--stage"], path)?;
-    let stray = git_ls_files(dir, &["--others", "--modified"], path)?;
+fn tracked_regular(dir: &Path, path: &Path) -> Result<bool, String> {
+    let list = |options: &[&str]| {
+        git_ls_files(dir, options, path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let tracked = list(&["--stage"])?;
+    let stray = list(&["--others", "--modified"])?;
     Ok(seed_list("", &tracked, &stray).is_ok_and(|files| files == [path]))
 }
 
@@ -433,37 +436,34 @@ fn plain(path: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// Returns why git could not run or a seed's size could not be read, with
-/// the violations found before that.
+/// Returns the violations. Each reason why git could not run or a seed's size
+/// could not be read goes to `unread`: only with none is the census whole.
 pub(crate) fn check(
     root: &Path,
     members: &[String],
-) -> Result<Result<Census, Vec<Violation>>, (Vec<Violation>, String)> {
+    unread: &mut Vec<String>,
+) -> Result<Census, Vec<Violation>> {
     let mut violations = Vec::new();
     let Some(text) = read(root, registry::FILE, &mut violations) else {
-        return Ok(Err(violations));
+        return Err(violations);
     };
     let registry = match registry::parse(&text) {
         Ok(registry) => registry,
         Err(refused) => {
-            return Ok(Err(refused.into_iter().map(Violation::Registry).collect()));
+            return Err(refused.into_iter().map(Violation::Registry).collect());
         }
     };
     check_crates(&registry, members, &mut violations);
     check_pairs(&registry, &mut violations);
     let fuzz_dir = root.join(FUZZ_DIR);
-    let targets = match check_decoders(root, &registry, &mut violations)
-        .and_then(|()| check_sites(root, &registry, &mut violations))
-        .and_then(|()| check_bins(root, &fuzz_dir, &registry, &mut violations))
-        .and_then(|()| check_seeds(&fuzz_dir, &registry, &mut violations))
-    {
-        Ok(targets) => targets,
-        Err(error) => return Err((violations, error.to_string())),
-    };
+    check_decoders(root, &registry, &mut violations, unread);
+    check_sites(root, &registry, &mut violations, unread);
+    check_bins(root, &fuzz_dir, &registry, &mut violations, unread);
+    let targets = check_seeds(&fuzz_dir, &registry, &mut violations, unread);
     if !violations.is_empty() {
-        return Ok(Err(violations));
+        return Err(violations);
     }
-    Ok(Ok(Census {
+    Ok(Census {
         crates: registry
             .crates
             .iter()
@@ -491,7 +491,7 @@ pub(crate) fn check(
             })
             .collect(),
         targets,
-    }))
+    })
 }
 
 /// Items 1 and 2: the crate rows against the members, and the decoder and
@@ -560,11 +560,20 @@ fn check_decoders(
     root: &Path,
     registry: &Registry,
     violations: &mut Vec<Violation>,
-) -> Result<(), Error> {
+    unread: &mut Vec<String>,
+) {
     for decoder in &registry.decoders {
         let path = Path::new(&decoder.path);
         let under = path.starts_with(Path::new("crates").join(&decoder.krate).join("src"));
-        if !(under && plain(path) && tracked_regular(root, path)?) {
+        let regular = if under && plain(path) {
+            tracked_regular(root, path)
+        } else {
+            Ok(false)
+        };
+        let Some(regular) = Error::or_unread(regular, unread) else {
+            continue;
+        };
+        if !regular {
             violations.push(Violation::DecoderPath {
                 line: decoder.line,
                 path: decoder.path.clone(),
@@ -582,7 +591,6 @@ fn check_decoders(
             });
         }
     }
-    Ok(())
 }
 
 /// Items 4 and 4a: the site rows against the implemented sites and
@@ -591,7 +599,8 @@ fn check_sites(
     root: &Path,
     registry: &Registry,
     violations: &mut Vec<Violation>,
-) -> Result<(), Error> {
+    unread: &mut Vec<String>,
+) {
     let crate_dir = root.join("crates").join(SITES_CRATE);
     match os::read_inventory(root, &crate_dir) {
         Ok(Ok(sites)) => {
@@ -630,16 +639,16 @@ fn check_sites(
                 .to_string(),
             error: source.to_string(),
         }),
-        Err(error) => return Err(error),
+        Err(error) => unread.push(error.to_string()),
     }
     let Some(adr) = read(root, APPENDIX_ADR, violations) else {
-        return Ok(());
+        return;
     };
     let rows = match appendix(&adr) {
         Ok(rows) => rows,
         Err(problem) => {
             violations.push(Violation::Appendix(problem));
-            return Ok(());
+            return;
         }
     };
     let mismatch = |id: &str, what: String| Violation::AppendixMismatch {
@@ -688,7 +697,6 @@ fn check_sites(
             )),
         }
     }
-    Ok(())
 }
 
 fn classification(target: &SiteTarget) -> &str {
@@ -756,15 +764,16 @@ fn check_bins(
     fuzz_dir: &Path,
     registry: &Registry,
     violations: &mut Vec<Violation>,
-) -> Result<(), Error> {
+    unread: &mut Vec<String>,
+) {
     let Some(manifest) = read(root, &format!("{FUZZ_DIR}/{MANIFEST}"), violations) else {
-        return Ok(());
+        return;
     };
     let bins = match plan(&manifest).and_then(|_| bin_paths(&manifest)) {
         Ok(bins) => bins,
         Err(violation) => {
             violations.push(Violation::Fuzz(violation));
-            return Ok(());
+            return;
         }
     };
     for (name, _) in &bins {
@@ -783,14 +792,18 @@ fn check_bins(
             continue;
         };
         let expected = format!("{TARGETS_DIR}/{}.rs", row.name);
-        if *path != expected || !tracked_regular(fuzz_dir, Path::new(path))? {
+        let regular = if *path == expected {
+            tracked_regular(fuzz_dir, Path::new(path))
+        } else {
+            Ok(false)
+        };
+        if Error::or_unread(regular, unread) == Some(false) {
             violations.push(Violation::BinPath {
                 target: row.name.clone(),
                 path: path.clone(),
             });
         }
     }
-    Ok(())
 }
 
 /// Items 7 (the seeds) and 8: each registered target's tracked seeds,
@@ -800,10 +813,15 @@ fn check_seeds(
     fuzz_dir: &Path,
     registry: &Registry,
     violations: &mut Vec<Violation>,
-) -> Result<Vec<TargetCensus>, Error> {
+    unread: &mut Vec<String>,
+) -> Vec<TargetCensus> {
     let mut census = Vec::new();
     for row in &registry.targets {
-        let found = match seeds(fuzz_dir, &row.name)? {
+        let listed = seeds(fuzz_dir, &row.name).map_err(|error| format!("{}: {error}", row.name));
+        let Some(listed) = Error::or_unread(listed, unread) else {
+            continue;
+        };
+        let found = match listed {
             Ok(found) if found.is_empty() => {
                 violations.push(Violation::Fuzz(super::Violation::NoSeeds {
                     target: row.name.clone(),
@@ -816,10 +834,11 @@ fn check_seeds(
                 continue;
             }
         };
-        let mut sizes = Vec::new();
-        for seed in &found {
-            sizes.push(seed_size(fuzz_dir, seed)?);
-        }
+        let sizes: Result<Vec<_>, _> = found.iter().map(|seed| seed_size(fuzz_dir, seed)).collect();
+        // A bound needs every size.
+        let Some(sizes) = Error::or_unread(sizes, unread) else {
+            continue;
+        };
         violations.extend(
             seed_gaps(row.bound, &sizes)
                 .into_iter()
@@ -834,12 +853,14 @@ fn check_seeds(
             seeds: found.len(),
         });
     }
-    for name in seed_dirs(fuzz_dir)? {
+    let names = seed_dirs(fuzz_dir).map_err(|error| format!("{SEEDS}: {error}"));
+    let names = Error::or_unread(names, unread);
+    for name in names.into_iter().flatten() {
         if registry.bound(&name).is_none() {
             violations.push(Violation::StraySeeds { name });
         }
     }
-    Ok(census)
+    census
 }
 
 /// The names under the seed directory, in the working tree or in git's
@@ -883,14 +904,15 @@ pub(crate) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         .iter()
         .map(|member| member.name.clone())
         .collect();
-    let (found, unread) = match check(&workspace.root, &members) {
-        Ok(Ok(census)) => {
+    let mut unread = Vec::new();
+    let found = match check(&workspace.root, &members, &mut unread) {
+        Ok(census) if unread.is_empty() => {
             return census
                 .write(output)
                 .map_err(Error::io("report check-fuzz-manifest"));
         }
-        Ok(Err(found)) => (found, Vec::new()),
-        Err((found, error)) => (found, vec![error]),
+        Ok(_) => Vec::new(),
+        Err(found) => found,
     };
     Error::settle(CHECK, found, unread, |violation| {
         matches!(violation, Violation::Unreadable { .. })
