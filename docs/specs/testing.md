@@ -1168,9 +1168,10 @@ arithmetic, which D7 tests.
    - **1, fail:** the check proved a violation, including a value it read
      and refuses. A violation found while another input could not be read
      still fails with 1: the violations come first, then what was not
-     read. A report that cannot be written after the verdict is 1; a
-     command that writes its report as it runs (each `--self-test`,
-     `lint-workflows`) gives 2 then.
+     read. A report that cannot be written after the verdict is 1. A
+     command that writes its report as it runs (`lint-workflows`,
+     `check-os`, `check-wipe`, the census of `check-seams`, each
+     `--self-test` but those of `check-retries` and `plant`) gives 2 then.
    - A usage error is 2 for every command.
 
    | Command | 0 | 1 | 2 |
@@ -1179,14 +1180,15 @@ arithmetic, which D7 tests.
    | `check-length` | every staged Rust file's note holds and its working copy matches | a missing, stale or empty note; a working copy that differs; a staged link or conflict | no repository; no Rust file staged; a staged blob git cannot give; a working copy that cannot be read; git output it cannot read |
    | `lint-workflows` | each workflow proved clean by actionlint with ShellCheck | a finding; a workflow entry it refuses | no workflow directory or no workflow in it; actionlint or ShellCheck missing or failing; output that does not prove a file clean |
    | `check-workflows` | every workflow, or the manifest's route, admitted | a definition, route, syntax or manifest field it refuses | the workflow directory or the manifest missing or unreadable; `git hash-object` failing |
-   | `reuse-report` | the report written; with `--require`, every verdict present | a source or range it refuses; a verdict missing or refused | no repository; git or cargo failing or answering unexpectedly |
+   | `reuse-report` | the report written; with `--require`, every verdict present | a source or range it refuses; a verdict missing or refused | no repository; git or cargo failing or answering unexpectedly; a committed blob git cannot give; no workspace manifest, member or Rust source in a revision |
    | `check-seams` | every seam and deadline rule and the census hold | a seam, deadline or census violation; a source it cannot lex | no workspace; a source that cannot be read; no source read at all |
    | `fuzz` | every seed of every target ran clean | a crash; a seed over its bound; an untracked seed; a target without a bound; a manifest line it refuses | no workspace; manifest or registry unreadable; `cargo fetch` or `cargo fuzz build` failing; no target; a target without seeds; a seed the engine did not report running; seeds git cannot list |
    | `check-fuzz-deny` | the two policies differ only in the named entries | drift; an anchor; the engine's licence in the root policy | no workspace; a policy file that cannot be read |
    | `check-fuzz-manifest` | the registry reconciles | a registry, site, appendix, binary, seed or bound violation | no workspace; a file it reads that cannot be read; git failing |
-   | `check-os` | confinement, inventory, gate and targets hold | a site, inventory, gate, target or gap violation; a compiler that is not the pin | no workspace; the toolchain file, site list or a source unreadable; cargo or a compiler that cannot run |
-   | `check-abi` | the C compiler accepted every row | a row the C compiler refuses; a declaration or inventory mismatch; the crate not building for the target | no workspace; a target outside ADR 0005's list; a target with no row to prove; a source, compiler or build that cannot be read or started |
-   | `check-wipe` | the gate passed on every installed Linux target, at least one | a target where `wipe` is not inlined, stores are missing, the control keeps its stores or the profile differs; a compiler that is not the pin | no workspace; no `[profile.release]`; no Linux target installed; a build that cannot run; Cargo output it cannot read |
+   | `check-os` | confinement, inventory, gate and targets hold | a site, inventory, gate, target or gap violation; the crate not building for a target; a compiler that is not the pin | no workspace; the toolchain file (or its channel), site list, build script or a source unreadable; cargo or a compiler that cannot run, or does not show its release or what it read |
+   | `check-abi` | the C compiler accepted every row | a row the C compiler refuses; a declaration or inventory mismatch; the crate not building for the target | no workspace; a target outside ADR 0005's list; a target with no row to prove; a source that cannot be read; cargo or the C compiler that cannot run, crashes or names no error; a build that does not show what it read |
+   | `check-wipe` | the gate passed on every installed Linux target, at least one | a target where `wipe` is not inlined, stores are missing, the control keeps its stores or the profile differs; a crate that does not compile; a compiler that is not the pin | no workspace; no `[profile.release]`; no Linux target installed; a build that fails without a compile error; Cargo output it cannot read; no assembly written |
+   | `plant` | every recorded plant was caught | a refused record; a plant that does not fit its file or survived; some caught and others without a result | no repository; no readable record; cargo or nextest failing; no plant with a result; the last unplanted run not green |
    | each `--self-test` | every planted case ended as planted | a case that did not | a fixture that cannot be written; a tool or git that cannot run |
 
    `check-pure`, `check-grants`, `check-deps` and `check-bans` predate this
