@@ -25,19 +25,20 @@ pub const BREAK_ORDER: &str = "break-order";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PromiseId(u64);
 
-/// One failed break delivery for a `(server, client)` pair, and whether
-/// that client has completed a call to that server since the failure.
+/// One failed break delivery for a `(server, client)` pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Obligation {
     fid: Fid,
     version: u64,
-    called_after: bool,
 }
 
 /// Failed-break obligations recorded for one `(server, client)` pair.
 #[derive(Clone, Debug, Default)]
 struct PeerState {
     obligations: Vec<Obligation>,
+    /// How many of them, from the first, the client has completed a call
+    /// after.
+    closed: usize,
 }
 
 /// One granted promise tracked by [`Continuity`].
@@ -47,9 +48,8 @@ struct TrackedPromise {
     client: ClientId,
     fid: Fid,
     version: u64,
-    /// Number of prior failed-break obligations for `(server, client)`
-    /// when this promise was granted; earlier failures do not taint a
-    /// fresh promise obtained after recovery.
+    /// The pair's `closed` count when this promise was granted: the
+    /// client had recovered from those failures, so they do not taint it.
     created_at: usize,
 }
 
@@ -73,7 +73,8 @@ pub struct Continuity {
 
 impl Continuity {
     /// Records a callback promise granted by `server` to `client` for
-    /// `fid` at data version `version`.
+    /// `fid` at data version `version`. If the reply that grants it
+    /// completes a call, feed [`Self::call_completed`] first.
     #[must_use]
     pub fn promise_granted(
         &mut self,
@@ -85,7 +86,7 @@ impl Continuity {
         let id = PromiseId(self.next_promise);
         self.next_promise = self.next_promise.saturating_add(1);
         let peer = self.peers.get(&(server, client));
-        let created_at = peer.map_or(0, |state| state.obligations.len());
+        let created_at = peer.map_or(0, |state| state.closed);
         self.promises.insert(
             id,
             TrackedPromise {
@@ -103,19 +104,13 @@ impl Continuity {
     /// promised version `version`: every attempt was lost.
     pub fn break_failed(&mut self, server: Addr, client: ClientId, fid: Fid, version: u64) {
         let peer = self.peers.entry((server, client)).or_default();
-        peer.obligations.push(Obligation {
-            fid,
-            version,
-            called_after: false,
-        });
+        peer.obligations.push(Obligation { fid, version });
     }
 
     /// A call of `client` to `server` completed with a reply.
     pub fn call_completed(&mut self, server: Addr, client: ClientId) {
         if let Some(peer) = self.peers.get_mut(&(server, client)) {
-            for obligation in &mut peer.obligations {
-                obligation.called_after = true;
-            }
+            peer.closed = peer.obligations.len();
         }
     }
 
@@ -131,11 +126,8 @@ impl Continuity {
         let Some(peer) = self.peers.get(&(tracked.server, tracked.client)) else {
             return;
         };
-        let obligations = peer.obligations.get(tracked.created_at..).unwrap_or(&[]);
-        for ob in obligations {
-            if !ob.called_after {
-                continue;
-            }
+        let closed = tracked.created_at..peer.closed;
+        for ob in peer.obligations.get(closed).unwrap_or(&[]) {
             let same_break = ob.fid == tracked.fid && ob.version == tracked.version;
             if tracked.version != version_now || same_break {
                 self.broken = true;

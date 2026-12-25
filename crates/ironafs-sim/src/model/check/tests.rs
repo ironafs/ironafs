@@ -82,6 +82,21 @@ fn continuity_fresh_promise_after_recovery_does_not_inherit_old_failure() {
 }
 
 #[test]
+fn continuity_promise_granted_before_the_next_completed_call_is_in_doubt_too() {
+    let mut check = Continuity::default();
+    let _broken = check.promise_granted(FS1, ME, small(), 1);
+    check.break_failed(FS1, ME, small(), 1);
+    // No call has completed since the failure, so the client has not
+    // recovered when it gets this promise.
+    let other = check.promise_granted(FS1, ME, big(), 1);
+    check.read(other, 2, true);
+    assert_eq!(check.check(), Ok(()));
+    check.call_completed(FS1, ME);
+    check.read(other, 2, true);
+    assert_eq!(check.check(), Err(CONTINUITY));
+}
+
+#[test]
 fn continuity_failed_break_puts_other_files_on_same_server_in_doubt() {
     let mut check = Continuity::default();
     let _small = check.promise_granted(FS1, ME, small(), 1);
