@@ -7,11 +7,13 @@ Status: proposed (2026-12-24). Raised in issue #80, as question Q15 of the
 [namespace specification](../specs/namespace.md), which
 [ADR 0012](0012-authority-on-a-path-under-afs.md) left to an ADR of its
 own; until this one is accepted such an open is refused as `not supported`.
-Class S. Not accepted: nine review rounds are recorded, and the fixes after
-the ninth are not yet verified (Review). If accepted it partly supersedes
-four firm points of [ADR 0004](0004-architecture.md), O23, C13, point 4,
-C16, point 3 and C22, point 7, and one of ADR 0012, decision 2, point 3, and
-amends three working points of ADR 0004, C9, point 5, C20 and C25, point 5.
+Class S. Not accepted: eleven review rounds are recorded, and the fixes
+after them are not yet verified (Review). Accepting it changes nine points
+of two earlier ADRs. Five are firm and are partly superseded: O23, C13,
+point 4, C16, point 3 and C22, point 7 of [ADR 0004](0004-architecture.md),
+and decision 2, point 3 of ADR 0012. Four are working points of ADR 0004,
+rewritten where they stand: point 5 of C9, C20, point 5 of C25, and point 6
+of O41.
 
 ## Context
 
@@ -129,16 +131,16 @@ Points 1 to 10 are **Firm**, as security invariants. Points 11 to 13 are
      done locally, send no call, and do not fail because the cell is out.
      They have no grant. At their start and at submission the live handle,
      point 2's admission, the context and generation, the binding and the
-     node's state are checked. Then a `commit` succeeds without a server's
-     acceptance, by the amendment of C9, point 5 below. A store, where there
-     is one, still needs it.
+     node's state are checked. When they hold, `commit` reports success. C9,
+     point 5 has a commit wait until the server took the data; its new words
+     below say that a handle with no data has nothing to wait for.
    - `get_information` (`fstat`) and `seek` are answered from the
      operation's own fresh status reply, under points 2 and 4. They need no
      right beyond the server's answering this caller. At submission that
      reply, with its fence, stands where the grant would.
-   - A revocation that is effective at the binding before submission stops
-     each of these answers (C16, points 3 and 6). On a revoked handle all but
-     the releases fail, as C13, point 2 has it.
+   - None of these answers is submitted once the binding has put a
+     revocation of the handle into effect (C16, points 3 and 6). On a revoked
+     handle all but the releases fail, as C13, point 2 has it.
 9. **Mappings get no promise of their own.** What is mapped or run follows
    C15 and L4, behind their gate. When the handle is revoked, the Linux
    layer asks the kernel to drop the file's pages (L4, point 2). Pages in a
@@ -206,7 +208,9 @@ Points 1 to 10 are **Firm**, as security invariants. Points 11 to 13 are
 - Reason: no anonymous open is possible without the first and the fourth;
   the second buys a usable listing, the third one call for each read in
   place of two. That the choice of server in the first lasts is the price of
-  point 12, which prevents mixing releases by switching replicas.
+  point 12. Were a handle free to move, one file could begin in the release
+  that one server holds and end in another server's, and no compared value
+  would tell. What happens at the one server stays under point 10.
 - What an attacker gains: time. A forged reply already decides what its own
   request returns. Now it can outlast that request, inside one handle of
   one user, for the handle's life (1 and 2) or ten seconds (3).
@@ -270,19 +274,30 @@ login only.
 
 - Old words: "A commit reports success only when the server has accepted the
   store (point 1)."
-- New words: the same, and after them: "The one exception is a commit on a
-  handle opened without a login that has nothing to store: it succeeds
-  locally after the checks of ADR 0013, point 8. Every store that is needed
-  still needs the server's acceptance."
-- O41, point 6 repeats the rule and follows it. Old words: "A commit reports
-  success only when the server's store commits (C9, point 5), never because
-  the data is in the journal." New words: "A commit reports success only when
-  the server's store commits (C9, point 5, which also states the one
-  exception, for a commit with nothing to store), never because the data is
-  in the journal."
-- Reason: such a handle has no data that could be lost, so there is no store
-  for a server to accept. Read as it stands, the rule would make every clean
-  `commit` on it fail.
+- New words: the same, and after them: "A handle opened without a login and
+  holding no written data has no store to wait for, so its commit asks the
+  server nothing: the checks of ADR 0013, point 8 decide it. For every other
+  commit the sentence before this one stands."
+- Its trigger gains, before the full stop: ", or that a handle opened without
+  a login can hold written data, or that a commit owes the server something
+  besides the store."
+- Reason: the rule keeps a program from being told that its data is safe
+  when it is not. A handle that never took a write has no such data. Read as
+  it stands, the rule would make every `commit` on it fail.
+
+**O41, point 6 (Working), amended in place,** because it states the same rule
+in words of its own.
+
+- Old words: "A commit reports success only when the server's store commits
+  (C9, point 5), never because the data is in the journal."
+- New words: "A commit reports success only when the server's store commits,
+  except where C9, point 5 finds no store to wait for, and never because the
+  data is in the journal."
+- Its trigger gains, before the full stop: ", or C9, point 5 changes which
+  commits succeed without a store."
+- Reason: left alone, it would still refuse what C9, point 5 now allows. The
+  journal's part of the rule does not change: such a handle writes no journal
+  record.
 
 **C20 (Working), amended in place.** Old words: "Revisit if: measurements of
 anonymous reads of public cells show the refetch cost matters to users, and
@@ -310,6 +325,11 @@ reuse. 2. Anonymous reads therefore fetch every time." New words:
 - New words: the same, and after them: "For a handle opened without a login,
   an incarnation change it observes ends only that handle and its own
   snapshot (ADR 0013, points 4 and 7)."
+- Its trigger gains, before the full stop: ", or measurements show that a
+  handle opened without a login misses, at its own next location reply, a
+  change that another handle on the volume saw, or location replies without a
+  login can be authenticated, so that what one handle saw can count for
+  others."
 - Reason: what such a handle saw is unauthenticated and its own. Each other
   handle compares for itself, at its own next location reply.
 
@@ -327,7 +347,7 @@ until a page has its item its refusal stays.
 | H1, the evidence | volume-incarnation.md, 5.4 and 5.6, point 1 | which values are compared and what counts as a difference, the data version included (C25, point 4); the hold of point 11; the one site of point 12. Cases, between two reads and between two pages: a move; a new id; a release seen in progress; a completed release that changed the object, and one that did not (not detected, stated); a backup volume replaced in place, with the object's data version changed (revoked) and equal (not detected, stated); a lower data version; another kind; the serving site gone from the location entry while another site remains (revoked); the serving site marked as an old release, as not released or with flag bits that make it unusable (revoked, also when no usable site remains). Two calls on a read/write volume whose replies arrive in the other order, the older version last: it is served, the last seen stays, and a later call whose reply is below it revokes. The ten seconds pass, also between a call and its repetition; a call fails; the network, the resolver's view or the clock changes within the hold (nothing more is sent by it). The site fails while another would answer: the other is never asked, the handle works when its site is back, and is revoked if the site came back with another value. A revoked handle stays revoked |
 | H2, the calls | vl-fs-read.md, 5.1.4, point 6, 5.4, 5.6, 5.7 and 5.9 | that a fetch is sent without a status call or a grant before it, and its own status record decides; that with no planning record the asked range is sent, the kind comes from the handle, and the length and size rules of 5.4, point 9 use the reply's record alone; point 5's rule across the fetches inside one contract read; that an abort ends a call, and 5.9 decides for the operation; what each operation sends; which rows of 5.9 repeat a call at the same site, and that none tries another; that a held location never enters the location cache (5.6, point 3); that any refresh for an open handle resolves the serving site only, after point 4's comparison (5.4, point 11). Cases: a right taken away, left undecided, gained, each followed by an operation that still succeeds on the same handle; one contract read made of two fetches whose replies show two versions, the later one higher, on a read/write volume (begun again once, then `stale`) and on a read-only and a backup volume (revoked, nothing sent again); R6 for the preferred fetch of a range that the older form can carry (the older form completes the read); R2, then an answer at the same site (the read succeeds); R8, R21 and R22 while a second site would succeed (refused, the handle live); another request finds no held location |
 | H3, the listing | vfs-contract.md, 5.5 and 5.9; namespace.md, 5.6.2, point 6 and row V8 | when the snapshot is fetched, the bound on its decoded size and the account it is charged to (C27, point 4), the rewind, what a page's submission compares. Cases: one page; a second request while a read/write directory changes (goes on), and while one on a read-only or backup volume does (revoked); a page with the grant gone; a rewind to cookie 0, then an old cookie; a listing over the budget (busy); another handle's cookie; a lookup answered from a snapshot (planted) |
-| H4, the open and the end | namespace.md, 5.6.2, 5.6.4, section 8 and Q15; vfs-contract.md, 5.5, 5.9 and 5.12, point 6, which asks for a server's acceptance also where nothing is stored, and the places there that quote or test C9, point 5 | the open's order, the revocations of point 2, the operations of point 8 and their check at submission; residual 1, the choice of the serving site included, in the threat table, which now limits a forged choice to one request. Cases: each refusal of admission before the open, and each revocation of point 2 after it; a login in the middle of a read, and one after the start of a `commit`, an `unsubscribe`, an `fstat`, a `seek` and an open for attributes, whose revocation is effective at the binding before the submission (none is answered as a success; the other order is C16, point 6's own case); an open for attributes of an object whose mask grants nothing (it succeeds), then a read (refused); the same open with a grant on its path missing (refused); `commit` with nothing to store, `unsubscribe` and release while the cell is out (they succeed and send no call); a planted `commit` with something to store (no success before the server accepts it); `commit` and `unsubscribe` with the marker store or the cell's record unreadable (they fail); on a revoked handle, `subscribe` and `unsubscribe` fail by the ordinary checks and release succeeds, which corrects the namespace case that has `unsubscribe` complete after a reload; `create`, and `subscribe` on a live handle, refused; a passed file and a passed directory |
+| H4, the open and the end | namespace.md, 5.6.2, 5.6.4, section 8 and Q15; vfs-contract.md, 5.5, 5.9 and 5.12, point 6, which asks for a server's acceptance also where nothing is stored, and the places there that quote or test C9, point 5 | the open's order, the revocations of point 2, the operations of point 8 and their check at submission; residual 1, the choice of the serving site included, in the threat table, which now limits a forged choice to one request. Cases: each refusal of admission before the open, and each revocation of point 2 after it; a login in the middle of a read, and one after the start of a `commit`, an `unsubscribe`, an `fstat`, a `seek` and an open for attributes, where the binding has put the revocation into effect when the answer comes to be submitted (none is answered as a success; the other order is C16, point 6's own case); an open for attributes of an object whose mask grants nothing (it succeeds), then a read (refused); the same open with a grant on its path missing (refused); `commit` with nothing to store, `unsubscribe` and release while the cell is out (they succeed and send no call); a planted `commit` with something to store (no success before the server accepts it); `commit` and `unsubscribe` with the marker store or the cell's record unreadable (they fail); on a revoked handle, `subscribe` and `unsubscribe` fail by the ordinary checks and release succeeds, which corrects the namespace case that has `unsubscribe` complete after a reload; `create`, and `subscribe` on a live handle, refused; a passed file and a passed directory |
 | H5, the fence | callbacks.md, 5.4, point 6 and 5.6 | the fence of replies that are never cached, and of the snapshot. That a break which names any file of a volume known to be read-only or backup raises that volume's break counter, whether or not a promise is held, so that every call in flight on the volume is fenced. The page lacks this for calls with a login too. It must close the gap for every call, in a change of its own, before opens without a login are built. Cases: a break of the object, a break of another file of the same read-only volume and of the same backup volume, and a suspend, each while the reply is in flight (not served); a change of the local volume epoch alone (served); a break after the snapshot is held (the listing goes on, under a fresh grant) |
 | H6, the pages | the Linux layer's specification | the drop of pages at revocation (point 9), with its case |
 | H7, the gate for SMB | volume-incarnation.md, 5.6, point 3; the SMB front end's specification | the limit of point 5: the front end offers its clients no read size over 1 MiB. Then the open question: how the evidence that one handle keeps for itself relates to the context's local volume epoch, which is part of the file identity that SMB shows (N38, point 8). Two anchors of one live object must show one identity, and an observed change must not leave an old identity on a new object, while point 7 holds. Cases: the read size offered to a client that asks for more; one file opened through two anchors in one context; two handles, one of which sees a move |
@@ -374,9 +394,9 @@ until a page has its item its refusal stays.
   and the limit of point 10, which holds with a login too (O23, rule 3).
 - **Calls with a login** have the gap that H5 names today. Its repair in
   callbacks.md does not wait for this ADR.
-- At acceptance the notes of O23, C13, C16 and C22 and the texts of C9,
-  point 5, C20 and C25, point 5 are changed, with O41, point 6 and the pages
-  that quote them, and ADR 0012 gets its notes.
+- At acceptance O23, C13, C16 and C22 get their notes, and ADR 0012 its own.
+  C9, C20, C25 and O41 get their new words and triggers, and the pages that
+  quote any of these follow.
 
 ## Alternatives considered
 
@@ -417,13 +437,18 @@ until a page has its item its refusal stays.
 the design decision...". So the author chooses a design, a seat of
 another family attacks it, and the controller settles it from both. Until
 then the status is proposed. Authors: `claude-code:claude-mythos-5-2` of the
-first two texts, `claude-code:claude-opus-5-6` of the later fixes.
+first two texts, `claude-code:claude-opus-5-6` of the later fixes. Words
+proposed by `gemini:gemini-4-neon-high` in its reviews also stand in the text:
+most of the new words for C22, point 7 and for C25, point 5 (before its
+trigger), part of those for C16, point 3, and part of a case in H1. Words
+proposed by `codex:gpt-6.3-astra` stood in it after fix round 7 and were
+written anew in fix round 8.
 
 **The first draft,** `b8c8d09a`: files compared at every operation with
 three calls for each read, a kept listing, no firm point named as changed.
 
 Rounds 1 to 4 were `gemini:gemini-4-neon-high`, effort high, Antigravity
-CLI, and so were rounds 6 and 7; rounds 5, 8 and 9 were
+CLI, and so were rounds 6, 7 and 11; rounds 5, 8, 9 and 10 were
 `codex:gpt-6.3-astra`, effort xhigh, Codex CLI. Counts are blockers, majors
 and minors.
 
@@ -438,6 +463,8 @@ and minors.
 | 7, fix round 5 | `3970a619` | PASS 0/0/0 |
 | 8, fix rounds 4 and 5 | `3970a619` | FAIL 0/3/6 |
 | 9, fix round 6 | `866f1fd5` | FAIL 0/1/4 |
+| 10, fix round 7 | `43f6f77a` | FAIL 0/2/3 |
+| 11, fix round 7 | `43f6f77a` | PASS 0/0/0 |
 
 **Round 1.** Ten findings were confirmed and fixed: O23 named as changed,
 admission at every operation (point 2), no promise for mapped files (point
@@ -519,34 +546,64 @@ cite and confirmed. Round 9 checked the fixes.
 | 3, major: a forgery at the open can fix the serving site for the handle's life, not for ten seconds | fix round 4 | fixed: residuals 1 and 3, two alternatives, H4, the note to the owner |
 | 4, minor: a read begun again on a handle that point 4 has revoked | fix round 4 | fixed: point 5, H2 |
 | 5, minor: a revocation recorded but not yet effective at the binding | fix round 4 | fixed: point 8, H4 |
-| 6, minor: C9, point 5 and a `commit` with nothing to store | fix round 4 | point 8 said how C9, point 5 is read, without amending it; round 9 found that not enough |
+| 6, minor: C9, point 5 and a `commit` with nothing to store | fix round 1 | point 8 said how C9, point 5 is read, without amending it; round 9 found that not enough |
 | 7, minor: a forged refusal concerns ranges, not file sizes | fix round 4 | fixed in vl-fs-read.md, 5.8, section 8 and case C2 |
 | 8, minor: the time estimates left out the receive window | design | the estimates are removed ("Cost") |
 | 9, minor: the note to the owner on who sees a change, whose login counts, and an unverified server behaviour | the note | the note is rewritten |
 
 **Round 9.** The same family checked the answers to round 8: eight fixed, one
-in part (6). It found no unintended widening of a firm exception. All five
-findings were checked at the lines they cite and confirmed; the controller
-settled the first. The fixes, fix round 7, are **not yet verified**.
+in part (6). In its view no exception to a firm point had grown by accident.
+All five findings were checked at the lines they cite and confirmed; the
+controller settled the first. Rounds 10 and 11 checked the fixes, fix round 7.
 
 | Finding | Origin · kind | Answer |
 |---|---|---|
-| 1, major: C9, point 5 binds every `commit`, so point 8 contradicts it unless it is amended | fix round 4, kept by fix round 6 · contract | fixed: C9, point 5 is amended in place and O41, point 6 follows; Status, point 8, H4, Consequences, the index and the sweep say so |
-| 2, minor: residual 1's reason said that point 12 keeps two releases out of one file, against point 10 | fix round 6 · consistency | fixed: "prevents mixing releases by switching replicas" |
-| 3, minor: the fetch counts included an optional read at the end, and the receive window was compared with every fetch | fix round 1 (counts), fix round 6 (window) · correctness | fixed: 8192 and 1024, one more when read past the end; only full replies ("Cost") |
-| 4, minor: the note to the owner had the open file end at any logout | the note · correctness | the note says when the last session and any lingering services end |
+| 1, major: C9, point 5 binds every `commit`, so point 8 contradicts it unless it is amended | fix round 1, kept by the later ones · contract | fixed: C9, point 5 is amended in place and O41, point 6 with it; Status, point 8, H4, Consequences, the index and the sweep say so |
+| 2, minor: residual 1's reason had point 12 rule out every mix of releases, against point 10 | fix round 6 · consistency | fixed: the reason speaks only of a handle that moves to another server |
+| 3, minor: the fetch counts included an optional read at the end, and the receive window was compared with every fetch | fix round 1 (the count for 128 KiB), fix round 2 (the count for 1 MiB), fix round 6 (window) · correctness | fixed: 8192 and 1024, one more when read past the end; only full replies ("Cost") |
+| 4, minor: the note to the owner had the open file end at any logout | the note · correctness | the note says that it lasts as long as anything of the opener's logon does |
 | 5, minor: the note to the owner said "the first milestone" for M2a | the note · correctness | the note names it |
 
-**Convergence note,** after round 9. Blockers and majors by seat: Gemini 3/7,
-3/4, 1/4, 0/0 (rounds 1 to 4), then 0/5 and 0/0 (rounds 6 and 7); Codex 2/10,
-0/3, 0/1 (rounds 5, 8 and 9). Codex's open confirmed findings of any severity
-went from 15 to 9 to 5. Of the last five, fix round 6 introduced or kept
-three, one of them (the counts) with a part from fix round 1, and two are in
-the note to the owner. The kinds have narrowed, from missing mechanism and
-rules that contradicted firm points to one working point left unamended and
-to wording and arithmetic. No finding of round 9 asks for a new mechanism.
-This record does not yet hold the permissions for fix rounds 3 to 7 that
-`docs/workflow.md`, section 3, step 7 asks for.
+**The major of round 9** came from one seat alone, and the controller settled
+it without the judgement seat that `docs/workflow.md`, section 3, step 7
+names. The amendment makes the question moot. The finding was that point 8
+and C9, point 5 set two conditions for one `commit`, so that either the point
+or the rule had to give way. It was accepted in full: C9, point 5, and O41,
+point 6 with it, now say what point 8 says, and the seat that raised it
+found it fixed in round 10. A ruling that the finding holds would ask for
+this same fix. A ruling that it does not would leave an amendment that only
+repeats point 8. Neither would change what the ADR decides.
+
+**Round 10.** The second family checked the answers to round 9 and found all
+five fixed. Its five new findings were checked at their sources and confirmed.
+The fixes, fix round 8, are **not yet verified**.
+
+| Finding | Origin · kind | Answer |
+|---|---|---|
+| 1, major: wording that this family proposed stands in the text, so it cannot be the independent reader of it | fix round 7 · other | fixed: the Status, the reason under O23, the new words for C9, point 5 and O41, point 6, point 8 and a case in H4 are written anew; Authors names what remains of the other family's words |
+| 2, major: a major of one seat was closed by the controller alone, and the permissions for fix rounds 3 to 7 are missing | fix round 7 · other | fixed: the two paragraphs around this table |
+| 3, minor: O41, point 6 states the rule by itself, so its change is a fourth amendment | fix round 7 · consistency | fixed: it has its own entry, and Status, Consequences, the index and the note to the owner count four |
+| 4, minor: the amendments of C9, O41 and C25 have no new trigger | fix round 7 (C9, O41), fix round 5 (C25) · contract | fixed: each has one |
+| 5, minor: the origins of the `commit` rule and of the count 1025 are wrong in this record | fix round 7 · correctness | fixed: fix rounds 1 and 2, in round 9's table, and the first also in round 8's |
+
+**Round 11.** The first family read the same text and had no finding.
+
+**Permission for the fix rounds.** `docs/workflow.md`, section 3, step 7 asks
+for the owner's permission after the second. The owner gave it on 2026-12-24:
+"All fix rounds so far on the client branches are approved, plus one more each
+for ADR 0013, callbacks, outgoing Rx, operations and the fault gate." That
+covers fix rounds 3 to 7, after they were made, and one more, which is fix
+round 8. Another would need a new permission.
+
+**Convergence note,** after round 11. Blockers and majors by seat: Gemini 3/7,
+3/4, 1/4, 0/0 (rounds 1 to 4), then 0/5, 0/0 and 0/0 (rounds 6, 7 and 11);
+Codex 2/10, 0/3, 0/1, 0/2 (rounds 5, 8, 9 and 10). Codex's open confirmed
+findings of any severity went from 15 to 9 to 5 to 5, so the last count did
+not fall. Fix round 7 brought in all of the last five, the missing triggers
+only in part. The kinds have narrowed, from missing mechanism and rules that
+contradicted firm points to one working point left unamended, and then to
+authorship, this record and the form of the amendments. No finding of rounds
+9 and 10 asks for a new mechanism or for another decision.
 
 **The sweep** is run when the status changes, and listed here: `docs/` for
 C9, point 5, O41, point 6, C20, O23, C13, point 4, C16, point 3, C22,
@@ -561,5 +618,11 @@ volume-incarnation.md, which quotes it and cites it in sections 3, 5.6, 5.8,
 8, 9 and 13, and the second nowhere else. A search made with fix round 7 for
 C9, point 5 and its words found them in ADR 0004, part 3, O41, point 6, and in
 vfs-contract.md: the table of rules at its head, the quotation in the list
-after it, 5.12, points 2 and 6, and section 9. All these stand as they are
+after it, 5.12, points 2 and 6, and section 9. A search made with fix round 8
+for O41, point 6 and for the triggers of C9, C25 and O41 found the point also
+in L6, point 5, in L13, in the list in ADR 0004, part 3, of what users are
+told, and in seams-and-scheduling.md, 5.5, none of which
+speaks of a commit with nothing to store. The triggers are quoted in
+vfs-contract.md (C9), seams-and-scheduling.md (C9 and O41),
+volume-incarnation.md and vl-fs-read.md (C25). All these stand as they are
 until then.
