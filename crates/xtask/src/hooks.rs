@@ -148,6 +148,8 @@ fn publish_hook(
 
     // A hard link publishes the complete hook and fails if a hook is at the
     // path. One that an install wrote is replaced, which brings it up to date.
+    // A custom hook saved there between the look and the rename is lost, here
+    // and with `force`.
     match fs::hard_link(staged.path(), path) {
         Err(error)
             if error.kind() == io::ErrorKind::AlreadyExists

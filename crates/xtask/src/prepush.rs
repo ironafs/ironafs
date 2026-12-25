@@ -39,8 +39,9 @@
 //! A clean scan proves that Git could make every patch, that every outgoing
 //! commit's names and message were read, and that gitleaks read those texts
 //! to their end. Two things escape that proof: what follows a NUL byte in a
-//! message, which Git's own commands never write, and the rest of a text that
-//! itself holds the made-up secret that marks the end. Nor does it prove that
+//! message, which `git commit` refuses but an imported or directly written
+//! commit can hold, and the rest of a text that itself holds the made-up
+//! secret that marks the end. Nor does it prove that
 //! gitleaks read the patches: one that fails only there, with status 0, an
 //! empty report and no message, passes.
 //!
@@ -306,8 +307,8 @@ fn has_commit(root: &Path, id: &str) -> Result<bool, Error> {
 /// first commit that has it, from a `log` in the form of [`MESSAGES`]. It
 /// must hold the commits that `git rev-list` `listed`, in
 /// the same order. Git writes nothing past a NUL in a message, so only a NUL
-/// that starts an entry is in the log. Git makes no commit with one, and the
-/// rest of such a message is not read.
+/// that starts an entry is in the log. `git commit` refuses one; the rest
+/// of such a message is not read.
 fn messages(log: &str, listed: &str) -> Result<Vec<Text>, Error> {
     let entries: Vec<_> = log
         .split('\0')
@@ -485,9 +486,9 @@ impl Gitleaks<'_> {
     /// also find a made-up one after the text: it shows that the rules are
     /// on and, unless the text itself holds the same made-up secret, that it
     /// is read to its end. The line between them keeps a rule from reading
-    /// the made-up secret as the value of a last word, and the first line
-    /// keeps gitleaks from passing over a text that starts as a binary file
-    /// does.
+    /// the made-up secret as the value of a last word. The first line is
+    /// there because gitleaks passes over a text that starts as a binary
+    /// file does; if it still skips one, it misses the made-up secret too.
     fn secrets(&self, text: &str) -> Result<Vec<String>, Error> {
         let made_up = made_up_secret();
         let input = format!("#\n{text}\n#\n{made_up}\n");
