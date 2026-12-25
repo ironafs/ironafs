@@ -292,7 +292,7 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
 | READDIR `size` | 1,048,576 bytes | `EINVAL` | [vfs-contract 5.2, read-directory budget] |
 | BATCH_FORGET `count` | the body: `8 + 16 × count` must equal its length (6, point 4) | `EIO`, but no reply (5.6) | [OWN] |
 | INIT `max_write` replied | 1,048,576 bytes | refused when the configuration is built | [vfs-contract 5.2, point 3] |
-| READ reply data | 1,048,576 bytes | refused by the encoder | [vfs-contract 5.2, point 3] |
+| READ reply data | the request's `size`, at most 1,048,576 bytes | refused by the encoder | [vfs-contract 5.2, point 3] |
 | READDIR reply | whole records, padding included, in at most the request's `size` | the reply stops before the record; if it is the first, the encoder refuses (5.5, point 12) | [vfs-contract 5.5, point 3]; [OWN: the refusal] |
 | READLINK reply | 1 to 4,095 bytes, no NUL | refused by the encoder | [vfs-contract 5.2, link target] |
 

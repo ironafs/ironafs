@@ -3,7 +3,7 @@
 
 # Refusals of a read-only mount, NOTIFY_REPLY and READDIR in the FUSE codec (#92)
 
-Round 6 passed fix round 5 with three minors, and the writer of the consistency lines found one more. Round 7 passed fix round 6 with no finding. In round 8 the second family read the whole change with the consistency lines and failed both, with one major; fix round 8 answers it. Round 9 passed fix round 8 with two minors, both references in the text, and wrote again the lines that fix round 8 made stale. In round 10 the second family found those lines and the change without a major, and a third family passed the whole change in a new session, also for security. Fix round 10 answers their seven minors, and round 11 passed it. Round 12 found three points of wording in this record, corrected here.
+Round 6 passed fix round 5 with three minors, and the writer of the consistency lines found one more. Round 7 passed fix round 6 with no finding. In round 8 the second family read the whole change with the consistency lines and failed both, with one major; fix round 8 answers it. Round 9 passed fix round 8 with two minors, both references in the text, and wrote again the lines that fix round 8 made stale. In round 10 the second family found those lines and the change without a major, and a third family passed the whole change in a new session, also for security. Fix round 10 answers their seven minors, and round 11 passed it. Round 12 found three points of wording in this record. In round 13 the first family read the whole change in a new session and found four minors, which fix round 13 answers; its check found four points of wording, corrected here.
 
 Class S. Part of [#92](https://github.com/ironafs/ironafs/issues/92), which stays open.
 
@@ -261,16 +261,18 @@ Fix round 10 changes tests, words of the specification and this record, and no p
 
 ## Findings of round 13
 
-All four hold; none concerns what the codec accepts or answers.
+All four are pre-existing and hold; none concerns what the codec accepts or answers. The fixes are in `1d66e2c40e8fac397857363b90bb866988a4a6ef`.
 
 | # | Severity, kind | Finding | Disposition |
 | --- | --- | --- | --- |
 | 1 | minor, consistency | fuse-codec.md 5.3, point 3, does not name STATX among the uses of the negotiated minor | Fixed |
-| 2 | minor, consistency | The index row and section 11 of fuse-codec.md lack N47, point 6; those of vfs-contract.md lack C10, point 6 | Fixed for fuse-codec.md. The change for #67 corrects vfs-contract.md, which it edits |
+| 2 | minor, consistency | The index row and section 11 of fuse-codec.md lack N47, point 6; those of vfs-contract.md lack C10, point 6 | Fixed for fuse-codec.md. The change for #67 adds C10, point 6, to section 11 of vfs-contract.md and to its index row |
 | 3 | minor, consistency | `EncodeError::DataTooLong` and 7, point 4, blame the 1 MiB cap also when the reply is over a smaller size asked for | Fixed: the comment, the message and the sentence |
 | 4 | minor, consistency | Q6 names the wrong register rows | Fixed: E61 and E62 |
 
-EXECUTED on macOS, arm64, on 2026-12-25, with these fixes: `cargo nextest run -p ironafs-fuse`, 110 passed. MISSING: a check of the fixes and of the lines for `EncodeError` and its `Display`.
+EXECUTED on macOS, arm64, on 2026-12-25, at `1d66e2c40e8fac397857363b90bb866988a4a6ef`: `cargo nextest run -p ironafs-fuse`, 110 passed. The change to `reply.rs` is one comment and one message; no caller reads the message.
+
+The same seat checked the fixes there (0/0/4). It asked for the two verdict lines of `EncodeError` and its `Display`, which it wrote again; for the same limit in the caps table of fuse-codec.md, section 5.2; for this record to name round 13 throughout; and for the index row in finding 2. All four are done. MISSING: a second family's check of the two lines.
 
 ## Convergence
 
@@ -286,6 +288,8 @@ EXECUTED on macOS, arm64, on 2026-12-25, with these fixes: `cargo nextest run -p
 | 10 | `glm:glm-5.3`, its first read, the whole change | 0/0/2 |
 | 11 | `gemini:gemini-4-neon-high`, on fix round 10 | 0/0/0 |
 | 12 | `codex:gpt-6.2-sol`, on ten lines and the record | 0/0/3 |
+| 13 | `gemini:gemini-4-neon-high`, the whole change in a new session | 0/0/4 |
+| 14 | the same seat, on fix round 13 | 0/0/4 |
 
 The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. Round 6 found no blocker and no major, and three minors, one of them wholly from fix round 5 and one in part; the consistency lines brought a fourth. All four concern a test's independence or the reach of a sentence. Round 7 found nothing. Round 8, the second family's second read, found no blocker, where its first had one, and one major, where it had three. It found no defect in the decoder or the encoder: what it named is one condition stated in one place of three, tests that could not fail for a named fault, sentences, and the consistency lines.
 
@@ -293,7 +297,9 @@ Fix rounds 5 and 6 are past the second. The owner allowed them on 2026-12-24: "C
 
 Fix round 8 rests on what the owner wrote on 2026-12-24 about rounds past the second: "if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else". The controller decided on this round because no defect was found in the decoder, and what is left is one gate sentence, tests and record lines.
 
-Rounds 9 to 11 found no blocker and no major. The second family went from three majors to one to none. Round 10 named one gap in the tests, sentences and record lines, and nothing in the decoder or the encoder. The controller decided on fix round 10 on the owner's same words, because only minors were left. Round 12's three minors are wording of this record: two verdict lines and the count of finding 1 of round 10. They are fixed as the seat gave them, with nothing else changed, and the rounds stop there.
+Rounds 9 to 11 found no blocker and no major. The second family went from three majors to one to none. Round 10 named one gap in the tests, sentences and record lines, and nothing in the decoder or the encoder. The controller decided on fix round 10 on the owner's same words, because only minors were left. Round 12's three minors are wording of this record: two verdict lines and the count of finding 1 of round 10. They are fixed as the seat gave them, with nothing else changed.
+
+Rounds 13 and 14 found no blocker and no major either. The controller decided on fix round 13 on the owner's same words. What round 14 found is wording, fixed as the seat gave it, and the rounds stop there.
 
 ## Evidence
 
@@ -347,7 +353,7 @@ No existing function has a changed production caller.
 
 ## Consistency pass
 
-Commit: e4aa236ee3319d4939b7909c35a5eaf5050cf2b6
+Commit: 1d66e2c40e8fac397857363b90bb866988a4a6ef
 
 - **Writer:** `gemini:gemini-4-neon-high`, with the repository, in three sessions, on all 80 definitions at `86f4735875a7ee8e01b7aecb3cf6dd5736ce517e`: PASS each. One minor finding, the comment at the head of `reply/tests.rs`; fixed (round 6, finding 4). For fix round 6, positions only were moved. The join with `main`, `74bcd97c34c0c59d61a348ad64783be8195ca4e4`, moved none.
 - Fix round 6 changed `Framed::expected` and `Framed::expected_readdir`. The same family wrote their two lines again in a new session, at `088c5ddb9ad5f54b1ce071b968f153459eb2226c`: PASS. It looked at the lines of `Expected` and `assert_expected` too, and kept them.
@@ -367,8 +373,8 @@ Commit: e4aa236ee3319d4939b7909c35a5eaf5050cf2b6
 - [new] crates/ironafs-fuse/src/reply.rs:192 impl(Kind) record_type	fn	7305..7473 | New private method mapping `Kind` to `fuse_dirent` type values (`4`, `8`, `10`), distinct from `Kind::type_bits` (`crates/ironafs-fuse/src/reply.rs`, score 42, mode bits), `InitFlags::low`/`high` (`crates/ironafs-fuse/src/init.rs`, 40), and `Opcode::number` (`crates/ironafs-fuse/src/opcode.rs`, 40; 1 cut). Candidate `Entry::type_byte` in `crates/ironafs-fuse/tests/it/directory.rs` (40) is a separate integration-test oracle that cannot call this private helper.
 - [new] crates/ironafs-fuse/src/reply.rs:278 - DirEntry	struct	9445..9964 | New public borrowed entry struct holding `ino`, `next`, `Kind`, and `&Name` beside `Attr` and `StatFs` in `crates/ironafs-fuse/src/reply.rs`, with no candidates above floor 40. Compared with `crates/ironafs-vfs/src/lib.rs` (exports `Name` but no directory-entry struct) and owned test struct `Entry` in `crates/ironafs-fuse/tests/it/directory.rs`.
 - [new] crates/ironafs-fuse/src/reply.rs:295 - Listing	enum	10108..10332 | New public two-variant enum (`Ended`, `Continues`) carrying whether a directory listing continues for `ReplyTo::<shape::Readdir>::directory`, with no candidates above floor 40. Compared with `crates/ironafs-vfs/src/lib.rs` (no directory-listing completion type exists yet) and sibling enums `Kind` and `InitAnswer` in `crates/ironafs-fuse/src/reply.rs`.
-- [extends] crates/ironafs-fuse/src/reply.rs:305 - EncodeError	enum	10397..10726 | Extends `EncodeError` in `crates/ironafs-fuse/src/reply.rs` with the `DirectoryTooSmall` variant for `ReplyTo::<shape::Readdir>::directory`. Candidate `EncodeError` in `crates/ironafs-events/src/fit.rs` (score 40) reports event-sink size-limit refusals in another crate.
-- [extends] crates/ironafs-fuse/src/reply.rs:316 impl(core,::,fmt,::,Display,for,EncodeError) fmt	fn	10774..11163 | Extends `core::fmt::Display::fmt` for `EncodeError` in `crates/ironafs-fuse/src/reply.rs` with the `Self::DirectoryTooSmall` arm. Top candidate `Display` for `ConfigError` (`crates/ironafs-fuse/src/init.rs`, score 105) and shown siblings `FinishError` (`crates/ironafs-fuse/src/session.rs`, 95), `ExtensionError` (`crates/ironafs-vfs/src/extension.rs`, 91), `InitRefused` (`crates/ironafs-fuse/src/init.rs`, 82), and `FrameError` (`crates/ironafs-fuse/src/request.rs`, 82; 127 cut) format other error types.
+- [extends] crates/ironafs-fuse/src/reply.rs:305 - EncodeError	enum	10397..10726 | Extends `EncodeError` in `crates/ironafs-fuse/src/reply.rs` with the `DirectoryTooSmall` variant for `ReplyTo::<shape::Readdir>::directory` and updates `DataTooLong`'s doc comment from `MAX_DATA` to the size the request asks for. Candidate `EncodeError` in `crates/ironafs-events/src/fit.rs` (score 40, cut 0) reports event-sink size-limit refusals in another crate.
+- [extends] crates/ironafs-fuse/src/reply.rs:316 impl(core,::,fmt,::,Display,for,EncodeError) fmt	fn	10774..11163 | Extends `core::fmt::Display::fmt` for `EncodeError` in `crates/ironafs-fuse/src/reply.rs` with the `Self::DirectoryTooSmall` arm and updates `Self::DataTooLong` from `"reply data over the 1 MiB cap"` to `"reply data over the read size"`. Top candidate `Display` for `ConfigError` (`crates/ironafs-fuse/src/init.rs`, score 105) and shown siblings `FinishError` (`crates/ironafs-fuse/src/session.rs`, 95), `ExtensionError` (`crates/ironafs-vfs/src/extension.rs`, 91), `InitRefused` (`crates/ironafs-fuse/src/init.rs`, 82), and `FrameError` (`crates/ironafs-fuse/src/request.rs`, 82; 127 cut) format other error types.
 - [reuses] crates/ironafs-fuse/src/reply.rs:680 impl(ReplyTo,<,shape,::,Readdir,>) directory	fn	22543..23304 | Calls `put_dirent` and `encode` in `crates/ironafs-fuse/src/reply.rs` to pack directory records up to `self.limit` and refuse an empty reply when `Listing::Continues`. Matches sibling `ReplyTo::<shape::Data>::data` and `ReplyTo::<shape::Readlink>::readlink` (score 40) in returning `Result<Reply, Refused<_>>`.
 - [reuses] crates/ironafs-fuse/src/reply.rs:707 - put_dirent	fn	23452..24130 | Calls `put_u64` and `put_u32` (`crates/ironafs-fuse/src/wire.rs`) and `Kind::record_type` (`crates/ironafs-fuse/src/reply.rs`) to append one aligned `fuse_dirent` record within `limit`, matching sibling `put_attr`, `put_time` (score 44), and `put_sx_time` in `reply.rs`. Candidate `Sink::put` for `Vec<u8>` in `crates/ironafs-events/src/sink.rs` (66) only appends raw ASCII slices.
 - [new] crates/ironafs-fuse/src/reply/tests.rs:277 - TWO_RECORDS	const	7997..8475 | New 64-byte hand-written golden vector of two `fuse_dirent` records (non-UTF-8 padded directory name with high-bit cookie, plus 8-byte unpadded symlink name), with no candidates above floor 40. Compared with `RECORDED_RECORDS` in `crates/ironafs-fuse/src/session/tests.rs` (three kernel-observed records) and `sample_attr_bytes`/`sample_statx_bytes` in `crates/ironafs-fuse/src/reply/tests.rs`.
