@@ -407,6 +407,8 @@ stays closed until then. A redesign starts a new count of rounds
 | 13, the same | `codex:gpt-6.3-astra`, for its own round 12 | FAIL 1/5/2 | all confirmed; see "Round 13" |
 | 14, the fixes of round 13, at `c40cdf4307a31cf37a36cc98e2502cb655e05576` | `gemini:gemini-4-neon-high` | FAIL 0/1/3 | all confirmed; see "Round 14" |
 | 14, the whole text in a fresh session, at the same commit | the same | FAIL 1/4/3 | all confirmed; see "Round 14" |
+| 15, the fixes of round 14 and points 1 to 6, at `c7e178344bfab2d1802406184837046f0fc5f7e2` | `gemini:gemini-4-neon-high` | FAIL 1/3/3 | all confirmed; see "Round 15" |
+| 15, the same | `codex:gpt-6.3-astra` | FAIL 1/4/1 | all confirmed; see "Round 15" |
 
 Rounds 1 to 6 read drafts that were not committed, so they have no commit.
 `codex:gpt-6.2-sol` ran through the codex CLI at effort xhigh. That is the pin
