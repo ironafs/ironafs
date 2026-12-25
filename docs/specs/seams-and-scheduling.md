@@ -2236,8 +2236,7 @@ pub fn read_chunk<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
     -> Result<Option<Fenced<Bytes>>, VfsError>
 {
     // A pure decision under locks, released before any yield (5.3, point 6).
-    // It records the fence tuple, so it takes the server's lock, the object
-    // lock, the one lock and the fence table's, in C39, point 4's order.
+    // It records the fence tuple; its locks are the contract's (5.9, point 3).
     let (plan, ticket) = cx.cache.plan_read(req.fid, req.range, req.context)?;
     if let ReadPlan::TryChunk(path) = &plan {
         if let Ok(bytes) = cx.disk.read(path, ReadRange::Whole { max: CHUNK_CAP }) { // yield
@@ -2254,8 +2253,7 @@ pub fn read_chunk<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
     // Installed only if no value of the fence tuple moved since the
     // ticket (C16, point 2; C26, point 1). The callback lifetime counts from
     // `reply.first_sent`'s boot time (C26, point 2); none if `None`.
-    // The install observes the volume, so its locks are the server's, the
-    // volume's, the object's and the chunk's, the one lock, the fence table's.
+    // The install observes the volume; its locks are the contract's (5.9, point 3).
     let Some(install) = cx.cache.finish_fetch(ticket, &data, reply.first_sent) else {
         return Ok(None);                                                // discarded, never served
     };
@@ -2283,24 +2281,20 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    `binding.submit`. Between them, other tasks and world events run in an
    order drawn from the seed, breaks included. `plan_read` and
    `finish_fetch` each take the locks their step needs, in C39, point 4's
-   order (server, volume, object, chunk, the one lock, a leaf), and
-   release them all before they return. Which locks a recording and an
-   install need is the callback specification's (5.6, points 2, 3 and
-   11) and the incarnation specification's (5.6, point 1).
+   order, and release them all before they return. Which locks a
+   recording and an install take is said in one place, the contract
+   specification's 5.9, point 3.
 
-2. **The fence goes to the binding.** `Fenced<T>` carries the ticket:
-   every entry the request read, with the fence tuple of each object (the
-   break counters of object and volume, the server's suspect epoch, the
-   pause and resume generations and the local volume epoch), and the
-   credential and rights generations (C16, point 3; the contract
-   specification, section 4).
+2. **The fence goes to the binding.** `Fenced<T>` carries the ticket,
+   which the contract specification defines (its section 4): what the
+   request read, and what its reply is compared with at submission (C16,
+   point 3).
    Nothing before submission is the fence; an earlier check is only a
    hint. `binding.submit` yields first; when the task next holds the
    baton, in that one step and with no further yield:
    - for a binding in the daemon's process: the core takes the locks of
-     the contract specification's 5.9, point 1, in their order (the
-     servers', then the object locks, then the one lock), and inside
-     them the fence table's lock, a leaf, for the fence check. It
+     a submission (the contract specification's 5.9, point 3), in their
+     order. It
      compares the clocks (C32, point 5) and then the ticket, and, if they
      match, records the submission start, claiming the request's entry
      (5.7, point 4). It keeps the locks until it has claimed. So the

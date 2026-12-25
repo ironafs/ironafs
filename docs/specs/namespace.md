@@ -1015,7 +1015,9 @@ follows is the table, `[OWN]` where a row says so.
    again. A retired context's step authority is void at once (C18, point
    7). Where a layer makes several calls for one request, the value
    recorded for the first holds for all of them
-   ([vfs-contract.md](vfs-contract.md), 5.3, point 9).
+   ([vfs-contract.md](vfs-contract.md), 5.3, point 9). A command at the
+   control endpoint that names a path is checked the same way, against
+   the record the core keeps for its peer (its 5.3, point 2).
 
    **This ends more than the decision asks** `[OWN]`. ADR 0012 ends a
    request when the selection changes in a cell the request uses. One
@@ -1780,17 +1782,29 @@ follows is the table, `[OWN]` where a row says so.
    to is not settled (Q15). Until the ADR on such opens is accepted, an
    operation that would give a handle (`open`, `open_directory` or
    `create`) on an object in a cell where the caller has no credential
-   fails with `OpenWithoutCredential` (`not supported`). The path is
-   proven first, as for every caller operation (5.6.2, point 9): a shared
-   node's record decides nothing, so a caller who may not walk to the
-   object gets the walk's own error, and learns nothing of what lies
-   behind. The refusal is decided when the walk has reached the object's
-   cell and that cell's admission has passed (5.6.2, point 3), and before
-   the cell is used for the open itself: no name is looked up for it, no
-   status is asked for its grant, and nothing is fetched. For a cell's
-   entry the walk needs no contact, so nothing is sent at all. An
-   `open_directory` on the dynamic root is not such an open (5.6.3, point
-   6).
+   fails with `OpenWithoutCredential` (`not supported`). The order is
+   that of any open, as the caller sees it:
+   1. **The path is proven** (5.6.2, point 9), every edge of it, with each
+      cell's admission as the walk enters it. A shared node's record
+      decides nothing. A caller who may not walk to the object gets the
+      walk's own error (`access` at the directory that denies it, a
+      cell's refusal, `TokenRequired`, `ProtectionMixed`), and learns
+      nothing of what lies behind.
+   2. **The name is resolved,** for an `open` or a `create` by name: it
+      is looked up in the proven parent, under the parent's lookup right,
+      and where it leads into another cell (a mount point that the open
+      enters, a link the core resolves) that cell's admission is decided
+      as for any step. Its errors are the answer.
+   3. **Then the refusal.** If the object so reached lies in a cell where
+      the caller has no credential, the operation fails with
+      `OpenWithoutCredential`: before the grant for the open is asked
+      for, before anything is fetched for it, and before a handle is
+      made.
+
+   For a cell's entry the walk needs no contact, so nothing is sent at
+   all. For a mount point whose target names such a cell, the target is
+   read and nothing is sent to that cell. An `open_directory` on the
+   dynamic root is not such an open (5.6.3, point 6).
 4. **A mount point that fails to resolve** fails each operation that
    needs its root, with the error of section 7. It is never presented as
    an empty directory, a symbolic link or a file (C46, point 4).
@@ -1947,9 +1961,9 @@ existed whatever this specification said.
 | L1 | [vl-fs-read.md](vl-fs-read.md), 5.1.3, point 2; 5.4, points 3 and 11; 5.6, point 3 | the amendments 5.1, point 1 and 5.6.2, point 4 here ask for. If Q1 finds a file type of its own for a mount point: its status record is decoded and not refused, its target has a data fetch, and the evaluator can grant that fetch, as it does for a link today; a kept location entry is private to its context and generation (row I3) | carried: the order of the entry's checks and the private location entry. **Open** for the mount point's own kind: it waits for the capture of Q1, and is stated there as a condition |
 | L2 | vl-fs-read.md, 5.7, point 7 and its case G6 | the reader's own fetch decides a lookup, a link read, a target read and a step of a path whose right is undecided. A read and a listing come only through a handle, and an open under an undecided right is refused (5.6.2, point 8) | carried, as ADR 0012, decision 4 decided |
 | K1 | [callbacks.md](callbacks.md), 5.4, point 6 and 5.6, point 9, rows B1 and B2 | 5.6.2, point 6, "Where a change is sent"; the other volume cases unchanged | carried |
-| K2 | callbacks.md, 5.6, points 2, 11 and 12; [keepalive-and-server-time.md](keepalive-and-server-time.md), 5.6, point 10 | every step that records, or may record, a value a reply is checked against takes the one lock after its server lock and before the fence table's; the exit of a hold takes every key of the server | carried |
+| K2 | callbacks.md, 5.6, points 2, 11 and 12; [keepalive-and-server-time.md](keepalive-and-server-time.md), 5.6, point 10; vfs-contract.md, 5.9, point 3 | every step that records, or may record, a value a reply is checked against takes the one lock, and a step over a server's callback state takes every key of the server. The contract's 5.9, point 3 lists each step and its locks, and the other pages point there | carried |
 | I1 | [volume-incarnation.md](volume-incarnation.md), 5.2, point 7 | the reservation of 5.6.4, point 3: a holder on a named record and epoch, refused if either is gone, moved or given back by the request | carried |
-| I2 | volume-incarnation.md, 5.6, points 1, 3, 6 and 8 | all four take the one lock, inside the volume's lock and before the fence table's. Nothing else: its 5.6, point 1 already has an evicted record leave "its last copy in the table" until "the next 'new' outcome replaces it", and a cached read is served under that rule as it is today; an open does not rely on the copy (5.6.4, point 3) | carried |
+| I2 | volume-incarnation.md, 5.6, points 1, 3, 6, 8 and 11; vfs-contract.md, 5.9, point 3 | each of these steps takes the one lock, in the order the contract's 5.9, point 3 gives. Nothing else: its 5.6, point 1 already has an evicted record leave "its last copy in the table" until "the next 'new' outcome replaces it", and a cached read is served under that rule as it is today; an open does not rely on the copy (5.6.4, point 3) | carried |
 | I3 | volume-incarnation.md, 5.4, point 3 and 13, Q11; vl-fs-read.md, 5.6, point 3. Apart: it said the location cache "is not said to be per context", and C18, point 1 makes location data private | a kept location entry belongs to the context and generation that fetched it; a file-service observation still carries no compared value | carried |
 | I4 | volume-incarnation.md, 5.4, point 1 | Q15's answer | **Open:** it waits for the ADR on opens without a login |
 | S1 | [seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 5 | a level for the one lock, below chunk, and a leaf level | carried |
@@ -1996,7 +2010,7 @@ contract promises no more than that sample ([vfs-contract.md](vfs-contract.md),
    | `VlEntryInconsistent` | 5.6.2, point 4: two versions with one id, or a site for a version whose id is 0 | `Protocol` |
    | `CellRefused` | 5.6.2, point 7: an operation that uses the state of a refused cell, or step 4 of 5.6.3, point 3; never local clean-up | `SecurityFloor`, with the refusal's reason in the side channel |
    | `CellDiscoveryLimit` | 5.6.2, point 11: one discovery too many in one request | `not supported`, until the contract has a value for an exhausted bound |
-   | `CellUnknown` | 5.6.2, point 7: a conclusive "not a cell" answer for the name, listed or not; or `DiscoveryOff` or `NotLookedUp` where the name is not a listed one; or step 2 of 5.6.3, point 3 | `not found` |
+   | `CellUnknown` | 5.6.2, point 7: a conclusive "not a cell" answer for the name, listed or not; or `DiscoveryOff` or `NotLookedUp` where the name is not a listed one; or step 2 of 5.6.3, point 3; or 5.6.3, point 5: a name that is not listed, looked up for a link's text read without authentication | `not found` |
    | `CellDiscoveryFailed` | 5.6.2, point 7: discovery ended without an answer, or a listed cell has no source of servers | `busy` for the DNS client's `Busy`, `timed out` for its `Timeout`, else `unreachable` |
    | `NodeUnproven` | 5.6.2, point 9: the caller's own results, kept or obtained again in this request, do not give the node's record for some edge of its path | `stale` |
    | `DirectoryCycle` | 5.6.4, point 2: an entry whose object is the root of its volume, its own directory, or a directory above it in that volume | `Protocol` |
@@ -2601,8 +2615,12 @@ to remove what nothing holds (5.6.1, point 8).
   `/afs/<cell>/d/f` are served. `open_directory` on the entry fails with
   `OpenWithoutCredential`, and no packet is sent. `open_directory` on
   `d`, and an `open` of `f` by name and by node, fail the same way after
-  the caller's own walk to them, with no call sent for the open itself:
-  no lookup of `f` for the open by name, no status and no fetch. An
+  the caller's own walk to them and, by name, after `f` was looked up in
+  `d`: no grant is asked for the open, nothing is fetched for it, and no
+  handle is made. An `open` by name of an entry of `d` that is absent
+  fails with `not found`; of one that is a mount point into a refused
+  cell, opened as a directory, with that refusal's reason; with `d`
+  denying the caller the lookup right, with `access`. An
   `open_directory` on a mount point in a cell where the caller has a
   credential, whose target names this cell, reads the target and then
   fails the same way, with nothing sent to this cell. With the cell
@@ -2828,7 +2846,11 @@ to remove what nothing holds (5.6.1, point 8).
   the cell roots on the way: both are resolved, and nothing repeats. A
   link whose text, not read before, leads through `m2` back to `m1`: the
   link is fetched, and the repeat is refused when it is found, before
-  `m1`'s target is fetched again. A read that crosses `m` once is fenced
+  `m1`'s target is fetched again. A link in a cell where the caller has
+  no credential whose text is `/afs/<name>/x`, with the name a cell that
+  discovery would find and that is not listed: `CellUnknown`, no DNS
+  query, no entry node, and the name is still not listed. The same link
+  read with a credential is followed. A read that crosses `m` once is fenced
   on its first attempt: the second attempt crosses `m` again and
   succeeds.
 

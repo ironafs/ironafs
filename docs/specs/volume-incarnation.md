@@ -656,17 +656,14 @@ Not applicable: nothing is encoded or sent.
    the fence table keeps per context and volume (its 5.6, point 3):
    - **Write.** Each outcome that sets, confirms or changes the epoch
      writes the record's `epoch` into that copy, in the same step, under
-     the volume's lock. Inside it the step takes the one lock under which
-     a reply is last compared and claimed, and then the fence table's
-     lock (C39, point 4's order: volume, then the one lock, then a leaf;
-     the callback specification, 5.6, point 2). So an epoch change is
-     wholly before a reply's last comparison or wholly after its claim.
-     A step that also reads or changes cached state of a file (points 3,
-     6 and 8) takes the object and chunk locks it needs after the
-     volume's lock and before the one lock, never under it: volume,
-     object, chunk, the one lock, the fence table's. It reads a chunk's
-     bytes from disk before it takes any of them (C39, point 4), and
-     checks under the locks that the chunk is still the one it read.
+     the volume's lock, with the other locks of an install inside it, in
+     the order the contract specification gives
+     ([vfs-contract.md](vfs-contract.md), 5.9, point 3): the object and
+     chunk locks it needs, the one lock, then the fence table's. So an
+     epoch change is wholly before a reply's last comparison or wholly
+     after its claim. A step reads a chunk's bytes from disk before it
+     takes any lock (C39, point 4), and checks under the locks that the
+     chunk is still the one it read.
      The outcomes write: "new" its first epoch; "confirmed"
      the same epoch, which puts back a copy the table evicted while the
      record lived; "ambiguous" the new one (point 3, step 3). A write is
@@ -675,14 +672,13 @@ Not applicable: nothing is encoded or sent.
      more is done here. An evicted record (5.2, point 4) leaves its last
      copy in the table; the next "new" outcome replaces it, at the cost
      of one failed install of a fetch recorded under the old copy.
-   - **Adoption.** A call sent while its context holds no copy for the
-     volume records no epoch, and its tuple fails its check. The one
-     exception, and its conditions, are the callback specification's
-     (its 5.6, point 3, "A call sent with no copy"): only an outcome
-     "new" whose write is the first copy can adopt, and "confirmed" and
-     a write that replaces a copy never do. This page adds one duty: the
-     install makes its observation's comparison, its write and the
-     adoption one step under the volume's lock.
+   - **Before a call is sent.** The step that records a call's tuple
+     asks for the context's record of the volume, in a step under the
+     volume's lock, and writes the copy again if the record lives and
+     the table has lost it. A call sent while the context has no record
+     has no epoch, and its reply is never cached and never handed over:
+     the rule, its cost and its bound are the callback specification's
+     (its 5.6, point 3). No step adds an epoch to a tuple afterwards.
    - **A reply that is never cached.** A reply on a volume left
      unrecorded (5.2, point 5), or to an unauthenticated call (5.4,
      point 1), is never cached and is handed only to the request that
@@ -714,9 +710,9 @@ Not applicable: nothing is encoded or sent.
    section 13, Q3, Q4 and Q10, what settles them.
 3. **An incarnation change,** in this order `[ADR 0004 C16.1: Firm]`.
    Steps 1 to 3 change state in the core, in one step under the core's
-   lock for the volume, with the one lock taken inside it for all three,
-   and steps 2 and 3 under one hold of the fence table's lock inside
-   that (point 1, "Write"); only when all three are done does step 4 queue
+   lock for the volume, with the locks of point 1, "Write", inside it:
+   the one lock for all three, and steps 2 and 3 under one hold of the
+   fence table's lock; only when all three are done does step 4 queue
    anything, so every later operation, in any context, sees all three:
    1. the record's `epoch` takes the counter's next value, so every later
       operation of the context sees it; a chunk key under the old epoch
@@ -726,8 +722,7 @@ Not applicable: nothing is encoded or sent.
    2. the volume's break counter is raised, which is the weak input every
       other context gets (point 4);
    3. the fence table's copy of the context's epoch for the volume takes
-      the new value, taking the fence table's lock inside the volume's
-      lock and the one lock
+      the new value
       (point 1, "The fence table's copy of the epoch"). The epoch is a
       value of the fence tuple (the callback specification, 5.6, point 2),
       so every fetch of the context in flight for the volume whose reply
@@ -787,9 +782,8 @@ Not applicable: nothing is encoded or sent.
      fails its fence (C16, point 2): no branch below applies, it triggers
      nothing, and the refetch is retried. The check and the branch it
      leads to are one step under the core's lock for the volume, with
-     the locks of point 1, "Write", in its order: the file's object and
-     chunk locks, then the one lock, then the fence table's lock for the
-     check. So nothing changes between them. The cached chunk's bytes
+     the locks of point 1, "Write", inside it. So nothing changes
+     between them. The cached chunk's bytes
      are read before the step, and the step checks that the chunk is
      still that one; if it is not, the refetch is tried again;
    - if the reply's data version is higher than the chunk's, the chunk is
@@ -873,8 +867,8 @@ Not applicable: nothing is encoded or sent.
     path's chunks is suspect now is computed when the command runs, by
     comparing the chunk's recorded fence tuple with the current one, as
     a serve would, without serving it. That comparison is a fence check,
-    which may raise the resume generation, so it takes the same locks as
-    a serve's: the server's, then the one lock, then the fence table's. Server text never reaches it: no
+    which may raise the resume generation, so it takes the locks of a
+    serve's decision ([vfs-contract.md](vfs-contract.md), 5.9, point 3). Server text never reaches it: no
     value of the record is a string.
 12. **A server reset** `[OWN]`, within C24 (Firm). C25, point 3, names a
     server reset among the cases that need a fresh local epoch in "the
@@ -1056,7 +1050,7 @@ the user's own key (N5, point 2).
 | C26, point 3 | 5.8, point 6 (the callback specification) | the callback specification's restart case |
 | C26, point 4 | 5.7; 5.8 | AC1 |
 | C28, point 3 | 5.8, point 3 | AC17 |
-| C39, point 4 | 5.6, points 1, 3, 6, 8 and 11 (volume, object, chunk, the one lock, the fence table's) | none of this page's own: the simulator's lock observer (10.6) |
+| C39, point 4 | 5.6, points 1, 3, 6, 8 and 11, with [vfs-contract.md](vfs-contract.md), 5.9, point 3 | none of this page's own: the simulator's lock observer (10.6) |
 | C24, points 2 to 6 | 5.6, points 4 to 6 and 12 | AC7, AC8, AC10 |
 | C16, point 1 | 5.6, point 3, steps 1 to 3, before step 4 | AC9 |
 | C20, point 1 | 5.4, point 1 | AC13 |
@@ -1263,8 +1257,8 @@ able to restore a volume from a dump it holds:
 - The lock order of 5.6 (C39, point 4) has no case of this page's own:
   the simulator's lock observer checks it once the cache's code exists
   ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 5).
-- The first-copy adoption is tested in the callback specification (its
-  case C25), where the rule is stated.
+- A call sent without an epoch is tested in the callback specification
+  (its case C25), where the rule is stated.
 
 ## 11. Revisit if
 

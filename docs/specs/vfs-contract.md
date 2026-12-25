@@ -98,8 +98,12 @@ The invariants this page must keep, word for word:
   system's purge is applied; then the event is acknowledged."
 - **C39, point 2** (Working): "A request that finds the executor full gets
   a retryable error and is counted."
-- **C39, point 4** (Working): "**No lock is held across an RPC wait, a disk
-  write or a kernel notification.**"
+- **C39, point 4** (Working, as amended on 2026-12-24): "**No lock is held
+  across an RPC wait, a disk write or a kernel notification.** Lock order
+  is server, volume, object, chunk, then the one lock under which a reply
+  is last compared and claimed (the namespace specification, 5.6.2, point
+  6), then leaf locks, under which no other lock is taken. Locks of one
+  level are taken in ascending key order."
 - **C46, point 4** (Working): "**A failure never looks like success:**
   never an empty or short listing, zero bytes or a made-up attribute."
 - **L1, point 2** (Firm): a layer never "turns an error into success, an
@@ -235,8 +239,8 @@ The invariants this page must keep, word for word:
   operation carries the caller who asks (C16, point 3; ADR 0012,
   decisions 1, 2 and 4).
 - **The one lock:** the lock under which a reply is last compared and
-  claimed, after the object level of C39, point 4's order and before the
-  leaf locks (5.9).
+  claimed. Its place in C39, point 4's order, and who takes it, are in
+  5.9, point 3.
 - **Fence table:** the cache's table that holds each context's break
   counters and local volume epoch copies and the resume generation, behind
   one lock (the callback specification, 5.6, point 2).
@@ -455,7 +459,11 @@ named, and nothing else happens.
    `(binding, nonce)` with what the capability stands for:
    - for a caller, its caller record: the binding, the attested caller,
      and the selection revision of
-     [namespace.md](namespace.md), 5.6.2, point 3;
+     [namespace.md](namespace.md), 5.6.2, point 3. A command at the
+     control endpoint that names a path has no capability, and the core
+     keeps the same record for its peer, with the control endpoint in
+     the binding's place: it holds that caller's selection revision,
+     ends as point 8 says, and counts under 5.2's caps;
    - for a handle in a cell, the handle's whole authority of C13, point 1
      (context, generation, node, open mode, binding, rights at open, the
      volume's incarnation). Its context is the one the core selected for
@@ -1071,20 +1079,8 @@ says how the step is made.
    | `copy_range` | both files |
    | every other operation | the node it names, or its handle's node |
 
-   **The locks of a submission, in order** [ADR 0004 C39.4: Working]:
-   1. the record locks of every key of each server whose state the reply
-      used, in ascending key order: the server level. A cached object is
-      checked by its store's own serve decision, which is one step over
-      its server's record (the callback specification, 5.6, points 4, 5
-      and 11);
-   2. the lock set: the object level;
-   3. the one lock, under which the reply is compared and claimed;
-   4. leaf locks, each held for one operation and with no lock taken under
-      it. The fence table's lock is one (point 3). So are the locks of
-      the tables that step 3 reads and step 4 writes: the private stores,
-      the caller records, the handle table, the node table and the
-      binding's slots. A recorder takes the one lock before any of them,
-      never after.
+   A submission takes more than the lock set: point 3, "The locks, and
+   who takes them", gives all of them and their order.
 
 2. **The submission step.** `Binding::submit(request, Fenced<Reply>)`
    does, in order, with no yield from step 1 to step 5:
@@ -1093,8 +1089,7 @@ says how the step is made.
       `u64::MAX` (6, point 4). The advance itself puts the number in
       flight: every number below the counter is in flight until step 7
       marks it done, with no separate step that could be missed;
-   2. take the locks of point 1, in its order: the server locks, the lock
-      set, the one lock;
+   2. take the locks of a submission, in the order of point 3;
    3. **check**, each entry the ticket lists under its own cell, context
       and generation, never under another's:
       - for each recorded tuple, the fence check of the callback
@@ -1117,11 +1112,12 @@ says how the step is made.
         configuration's revision, the membership revision of the dynamic
         root's list and the DNS client's generation pair, where the
         request used them;
-      - for a caller operation that used a cell, the request's
-        selection revision ([namespace.md](namespace.md), 5.6.2, point 3;
-        5.3, point 9), and that its caller record is still live; for a
-        handle operation, the handle's state, and that the handle is
-        still live. A handle operation that carries the caller who asks
+      - for every caller operation, that its caller record is still
+        live, and, where the request used a cell, its selection revision
+        ([namespace.md](namespace.md), 5.6.2, point 3; 5.3, point 9); for
+        a handle operation, the handle's state, and that the handle is
+        still live, which for a handle on the dynamic root means that
+        its opener's caller record is (5.3, point 10). A handle operation that carries the caller who asks
         (`rename_handle`, 5.5, point 4) is checked for both;
       - that no node the reply names or returns, no handle's node and no
         node on its path has a gate in this binding for the state the
@@ -1167,22 +1163,36 @@ says how the step is made.
    fence table's lock; the pause generation is of the second, stored by
    Rx's driver with no lock and loaded by the fence check (the callback
    specification, 5.6, points 1 and 2; the Rx specification, 5.12, point 5).
-   **Every recorder takes the one lock** [ADR 0004 C39.4: Working]. Each
-   step that records, or may record, a value step 3 compares takes the one
-   lock while it records: after the server, volume and object locks it
-   holds, and before any leaf. So a recorded change is wholly before a
-   submission's comparison or wholly after its claim. The recorders are
-   the callback service's and the keepalive's steps (the callback
-   specification, 5.6, point 2), an incarnation change and an epoch write
-   (the incarnation specification, 5.6), a change of a caller's selection,
-   the end of a caller record (5.3, point 8), the end, the revocation and
-   the suspension of a handle, one on the dynamic root included, the
-   replacement and the eviction of a private entry, a change
-   of a credential or rights generation or of a grant, a change of the
-   network generation or of the DNS client's generation pair, a
-   configuration reload, a change of the dynamic root's list, and this
-   page's own gates, stale marks, overflows and acknowledgements (5.10,
-   point 11). Two things that step 3 compares
+   **The locks, and who takes them** [ADR 0004 C39.4: Working], and
+   [OWN] for the table. This is the one place that says it; the other
+   specifications point here. The order is C39, point 4's: server, volume,
+   object, chunk, the one lock, a leaf. Locks of one level are taken in
+   ascending key order, and no lock is taken under a leaf. Two rules hold
+   for every row:
+   - **Every key of the server.** A step that takes a server's record
+     lock takes the record lock of every key of that server, never of
+     one key alone: a serve reads `hold` of them all (the callback
+     specification, 5.6, point 12).
+   - **Every recorder takes the one lock.** A step that records, or may
+     record, a value step 3 compares takes the one lock while it
+     records, after every lock of a higher level it holds and before any
+     leaf. So a recorded change is wholly before a submission's
+     comparison or wholly after its claim.
+
+   | Step | Server | Volume | Object, chunk | The one lock | Leaf |
+   |---|---|---|---|---|---|
+   | A submission (point 2) | every key of each server whose state the reply used | none | the lock set (point 1) | kept from before the comparison until after the claim | the fence table's, for each fence check; the tables that step 3 reads and step 4 writes |
+   | The recording of a call when it is sent, with its look-up of the epoch (the callback specification, 5.6, point 3) | every key of the call's server | the volume, for the look-up; none for a keepalive | none | yes | the fence table's |
+   | A serve's decision outside a submission, and the fence check of `afs cache show` (the callback specification, 5.6, points 4 and 5; the incarnation specification, 5.6, point 11) | every key of the entry's server | none | the object served | yes | the fence table's |
+   | Every other step over a server's callback state: a lowering, an end and a raise of trust, an advance and the tick, a retirement, the start and the exit of a hold, a reset shown by a reply, and the effect of each row of the callback specification's 5.6, point 9 | every key of each server concerned | none | none | yes | the fence table's |
+   | The install of a reply with its observation, an incarnation change, a verify by refetch and a status reply under suspicion (the incarnation specification, 5.6, points 1, 3, 6 and 8) | none | the volume | the object and chunk it reads or changes | yes | the fence table's |
+   | This page's own recorders: a gate, a stale mark, an overflow and an acknowledgement (5.10, point 11); the end of a caller record and a change of a caller's selection (5.3, point 8); the end, the revocation and the suspension of a handle, one on the dynamic root included | none | none | none | yes | the table it writes |
+   | The other recorders: the replacement and the eviction of a private entry; a change of a credential or rights generation or of a grant; a change of the network generation or of the DNS client's generation pair; a configuration reload; a change of the dynamic root's list | none | none | the entry's object, where the store needs it | yes | the table it writes |
+
+   The leaves are the fence table's lock and the locks of the private
+   stores, the caller records, the handle table, the node table and the
+   binding's slots. A recorder takes the one lock before any of them,
+   never after. Two things that step 3 compares
    are ordered by no lock: the pause generation, which the comparison
    loads once, and the passing of time after the claim's clock sample
    ([namespace.md](namespace.md), 5.8, "What no lock orders").
@@ -1206,8 +1216,8 @@ says how the step is made.
    A change recorded under a node's object lock is also ordered by that
    lock against every submission whose lock set holds the node. A change
    recorded after step 5 finds the reply submitted, which counts as
-   delivered (C16, point 3). Steps 2 to 5 hold the locks of point 1, and
-   step 3 the fence table's lock within them, never across a wait or a
+   delivered (C16, point 3). Steps 2 to 5 hold the locks of a submission,
+   and step 3 the fence table's lock within them, never across a wait or a
    write.
 4. **The drain.** When the notifier takes an event for a binding, it reads
    the binding's sequence counter, then waits with `Clock::wait`, bounded

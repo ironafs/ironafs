@@ -50,11 +50,20 @@ ADR 0004, C11, point 5 (**Working**):
 >    ([OpenAFS administration guide, "About Volumes"](https://docs.openafs.org/AdminGuide/HDRWQ177.html)),
 >    so their paths are different nodes.
 
-ADR 0004, C19, point 1 (**Firm**), and C20, point 1 (**Working**), as
-[namespace.md](namespace.md), section 1 quotes them: nothing obtained
-without authentication answers a request made under a credential or
-enters the cache of a context that has one, and data from an
-unauthenticated call lives only in its request.
+ADR 0004, C19, point 1 (**Firm**):
+
+> 1. Bytes, status, lookups, routing and grants obtained without
+>    authentication (Rx's null class) are never used to answer a request
+>    made under a credential, and never enter the cache of a context that
+>    has one.
+
+(Partly superseded by ADR 0012, decision 5: the point is read for each cell
+of a request, in the one direction that decision allows.)
+
+ADR 0004, C20, point 1 (**Working**):
+
+> 1. Data from an unauthenticated call lives only in that request's buffers:
+>    no cache entry, no shared fetch, no reuse.
 
 ADR 0004, C18, point 1 (**Firm**), the sentences that bind the location
 cache:

@@ -926,20 +926,20 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    version's values. If A14 fails, this bound does not hold;
    callbacks.md, 5.8, point 3, says what then changes.
 10. **The K step, and order** `[OWN]`. Every read or change of K's
-    `trust` and `lowerings` is one **K step**: it runs under K's record
-    lock, the server level of C39, point 4's lock order, held for that
-    step only, with no RPC wait, disk write or kernel notification
-    under it (C39, point 4). The K steps are: every lowering of
+    `trust` and `lowerings` is one **K step**: it runs under the record
+    locks of every key of K's server, the server level of C39, point 4's
+    lock order, held for that step only, with no RPC wait, disk write or
+    kernel notification under it (C39, point 4). The K steps are: every lowering of
     callbacks.md, 5.6, point 11, including point 7's ends; every raise;
     a call's recording when it is sent, of its fence values and of
     `lowerings` (point 4; callbacks.md, 5.6, point 3); and a serve's
     decision, of any end that is due, the fence check and the branch
     from `trust`, `hold` and `lowerings` (callbacks.md, 5.6, points 4
-    and 5). A K step that records or checks a fence tuple, or changes
-    `trust` or `lowerings`, takes inside K's lock the one lock under
-    which a reply is last compared and claimed, and a step that reads the
-    fence table takes that table's lock inside it, last, as a leaf
-    (callbacks.md, 5.6, point 2; C39, point 4 as amended). A K step is
+    and 5). Inside those locks a K step takes the one lock under which a
+    reply is last compared and claimed, and then the fence table's lock.
+    The contract specification says which locks every step takes
+    ([vfs-contract.md](vfs-contract.md), 5.9, point 3); this page adds
+    nothing to it. A K step is
     the same kind of single step as the callback service's tick
     (callbacks.md, 5.6, point 14). The fence check's clock comparison
     and the fresh sample of condition 7 are reads, not waits, and run
@@ -1256,7 +1256,7 @@ cannot see it (ADR 0004, O23; ADR 0006, "Context").
 | C32, point 5: resume checked when data is served | 5.6, point 6, conditions 4 and 7 (the fence check compares the clocks first) | KA5 |
 | C32, point 6: shown in `afs status` and the logs | 5.9 | KA15 |
 | C37, points 1, 4, 5 and 6 | 5.6, point 5 (boot-clock due times); 5.6, point 6, condition 7; 5.7, point 5 | KA5, KA17 |
-| C39, point 4 | 5.6, point 10 (K's lock, then the one lock, then the fence table's) | none of this page's own: the simulator's lock observer (10.6) |
+| C39, point 4 | 5.6, point 10, with [vfs-contract.md](vfs-contract.md), 5.9, point 3 | none of this page's own: the simulator's lock observer (10.6) |
 | C38, points 1 to 4 | 5.8; 5.4, point 3; section 6, point 7 | the converter's tests (#82); KA19 |
 | N5, points 2 and 3: an rxnull reply is a hint, which raises no floor or pin | 5.6, point 6 (trust only, under C24, point 7); 5.7, point 5 | KA16 |
 | O12, point 2, O40, point 2, and O50, point 1, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field; a warning above `ka.skew.warn` of measured absolute skew; otherwise "not measured" with no value | 5.7, points 1, 3 and 4; 5.9 | KA16, KA19 |
