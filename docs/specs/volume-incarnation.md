@@ -64,12 +64,18 @@ ADR 0004, C13, point 1 (**Firm**):
 >    credential generation, the node, the open mode, the binding, the rights
 >    at open, and the volume's incarnation (C25).
 
-ADR 0004, C14, point 3 (**Working**), the part on the incarnation:
+ADR 0004, C14, points 3 and 4 (**Working**), the parts on the
+incarnation and on uncommitted writes:
 
 > 3. **Revoked** means every later operation fails. A handle is revoked when
 >    […] when the volume's incarnation changes; when
 >    the cell's protocol identifier or configuration generation changes
 >    (N27), in which case it fails with `Stale`; or when its binding dies.
+> 4. […] Data not yet committed goes
+>    to a recovery record owned by the writer's durable owner (C40, point 6;
+>    C29, point 5) and is never stored automatically (C28). From then on the
+>    handle has no dirty overlay: its next operation of any kind, read
+>    included, fails with the write error (as C29, point 7). […]
 
 ADR 0004, C26, points 3 and 4 (**Working**):
 
@@ -249,9 +255,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
    pending journal records made under the old one have lost their
    authority; it then emits an incarnation change for their owners (C25,
    points 3 and 5; N38, point 8). A volume with no record (never seen,
-   evicted, or after a restart) gets a new epoch, so nothing cached under an earlier one is reachable. A
-   reply that cannot be decoded is not an observation: it serves nothing
-   and changes no record. Fail safe: whenever the evidence cannot show
+   evicted, or after a restart) gets a new epoch, so nothing cached under
+   an earlier one is reachable. A reply that cannot be decoded is not an
+   observation: it serves nothing and changes no record. Fail safe: whenever the evidence cannot show
    the volume is the same, nothing cached under the old epoch is served.
 4. Nothing another context, the callback service or an Rx abort reports
    can change a context's epoch (C24; ADR 0006). Those inputs only mark
@@ -545,7 +551,6 @@ in this order `[OWN]`:
    fenced on the fence tuple's other five values (5.6, point 1, "A reply
    that is never cached").
 2. **Lookup.** The record of (context and generation, cell, volume id).
-   One whose `epoch` is 0 fails the observation (section 6, A1).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
    apply, and point 4's rule on caching does. A new record holds the
@@ -754,6 +759,8 @@ Not applicable: nothing is encoded or sent.
      included, or with the write error where C14, point 4, gives it. An
      equal data version or equal bytes never bring it back; the file is
      opened again. Its release ends it and lowers `holders` as any does.
+     A snapshot belongs to the directory handle that opened it (C22,
+     point 7), and that handle's check is the snapshot's.
    - **Windows identities** are not holders and pin nothing. An identity
      carries the epoch in its stable object key (N38, point 8), and each
      use of it compares that with the context's current record: another
@@ -761,10 +768,11 @@ Not applicable: nothing is encoded or sent.
    - **Journal records.** A store is marked as sent under the volume's
      lock, after the comparison and before it is handed to Rx. A pending
      record of an earlier epoch is never marked, so it is never sent, and
-     is kept for explicit recovery `[ADR 0004 C28.3: Firm]`. A commit
-     that a release of an old handle would start is recorded already
-     quarantined. A store marked before the change is completed or read
-     back (C28, point 4).
+     is kept for explicit recovery `[ADR 0004 C28.3: Firm]`. A record
+     made after the change from an old handle's uncommitted writes, by its
+     revocation (C14, point 4) or its release, is quarantined from the
+     start and never a holder. A store marked before the change is
+     completed or read back (C28, point 4).
 
    **Caller operations** (`get_attributes`, `lookup`, a new `open`) name
    no handle and go on, under a grant of the new epoch.
@@ -773,9 +781,9 @@ Not applicable: nothing is encoded or sent.
    so the contract specification, 5.9, points 3 to 7, and 5.10 apply, in
    every binding that holds such a node: the nodes are gated in the same
    step, with every effect merged into their slots (or the binding's
-   overflow), and step 4 queues these invalidations too. A read reply that
-   the gate or the change fences, the one that caused the change included,
-   is retried after the acknowledgement, within its deadline
+   overflow), and step 4 queues these invalidations too. A caller
+   operation's read reply that the gate or the change fences is retried
+   after the acknowledgement, within its deadline
    `[ADR 0004 C16.2, C16.5: Firm]`.
 4. **Another context's ambiguity** is weak input for every other context
    `[ADR 0004 C25.4: Working; C24.2: Firm]`. It reaches them through the
@@ -1010,7 +1018,7 @@ are fetched again before they are served (5.6, points 6 and 12).
 
 | Id | Operation | Operands' range | Bound and result at overflow |
 |---|---|---|---|
-| A1 | the next local volume epoch (5.6, points 1 and 3) | N38, point 8's `u64` counter | `checked_add`; at overflow the counter is exhausted and the observation fails with the generic failure ([vl-fs-read.md](vl-fs-read.md), section 13, Q11), the volume is unusable in that context, and an event is emitted. In an incarnation change the record's `epoch` then becomes 0, which the counter never gives, so every old holder loses its authority; while it is 0, every observation of the volume in that context fails the same way, installs nothing, and no holder is added; the counter never wraps, so no epoch repeats. At one new epoch per microsecond it lasts over 500 000 years |
+| A1 | the next local volume epoch (5.6, points 1 and 3) | N38, point 8's `u64` counter | `checked_add`; at overflow the counter is exhausted and the observation fails with the generic failure ([vl-fs-read.md](vl-fs-read.md), section 13, Q11), the volume is unusable in that context, and an event is emitted; the counter never wraps, so no epoch repeats. At one new epoch per microsecond it lasts over 500 000 years |
 | A2 | record counts against the caps, and the `holders` count (5.2) | `u32` counters | `checked_add` and `checked_sub`. A record count cannot exceed its cap, because a record is made only after the cap check, in the same atomic step (5.2, point 7). A `holders` add that would overflow refuses the new holder with the retryable busy error (5.2, point 6); a subtract below zero is a fault in IronAFS, counted and reported, and leaves the count at zero, never wrapped |
 | A3 | the table's bytes, `inc.record_max × (inc.records.total_max + inc.records.floors_max × inc.records.floor_per_context)` (5.2) | constants | a compile-time assertion that the product fits in `usize` and equals 24 MiB (16 MiB shared, 8 MiB floors); a floor is granted only while fewer than `inc.records.floors_max` are held, a count checked with `checked_add` |
 | A4 | comparing bytes in verify by refetch (5.6, point 6) | two chunks, each at most `fs.fetch.chunk_max` | the data versions are compared first (a lower one is T8); under an equal data version, equal lengths are checked first: a different length is T7; then a constant-memory comparison with no arithmetic on untrusted values |
@@ -1074,7 +1082,7 @@ the user's own key (N5, point 2).
 | C25, point 2 | 5.4; 5.6, point 1 | AC2, AC3 |
 | C25, point 3 | 5.6, points 2, 3 and 12 (the server reset, with its departure in Q10) | AC3 to AC6, AC8, AC9, AC16 |
 | C25, point 4 | 5.6, point 8 (the cache applies it) | AC11 |
-| C25, point 5; C14, point 3 | 5.6, point 3, steps 1 and 4 | AC4 (the event names only the observing context); AC19 |
+| C25, point 5; C14, points 3 and 4 | 5.6, point 3, steps 1 and 4 | AC4 (the event names only the observing context); AC19 |
 | C13, point 1 | 5.6, point 3, "Holders of an earlier epoch" | AC8, AC16, AC19 |
 | N27, point 6 | 5.1.2 (the key); old handles are [state-directory.md](state-directory.md)'s, G15 | the generation property (10.2); AC18 |
 | C25, point 6 | 5.6, point 10 (vl-fs-read.md, 5.4, point 11) | vl-fs-read.md's acceptance cases |
@@ -1268,22 +1276,27 @@ able to restore a volume from a dump it holds:
   stores it automatically.
 - **AC18. The protocol identifier changes and returns.** With a test-only
   second identifier, A opens F under `afs3`; the cell changes to the
-  second identifier and back. Result: three generations, three records
-  for the volume, no epoch or holder shared; the release of the first
-  handle lowers no other record's `holders`.
+  second identifier and back, and A opens F again after each change.
+  Result: three generations, three records for the volume with three
+  epochs, each with `holders` 1; the release of the first handle leaves
+  the other two at 1. 10.2's `generation_halves` covers the key's bits.
 - **AC19. Authority ends before the notification**
   (`retire_before_notification`). A holds, for F in V, an open handle, a
   directory snapshot, a Windows identity and a pending journal record; B
-  has F cached and open. The delivery of every queued event is held back.
-  Before the change, one read on A's handle has been submitted, and
-  another has passed its first check and is stopped before submission.
+  has F cached and open. The server sends a reset, which puts every chunk
+  under wide suspicion; A revalidates F's first chunk; the server then
+  restores V. From here the delivery of every queued event is held back.
+  Before the change, one read of the first chunk on A's handle has passed
+  the submission's check and claim (the contract specification, 5.9, point
+  2) with its write pending, and another has passed only its first check.
   A's reply then shows the change: in one run T7, from a verify by refetch
   on the old handle; in one T7, from a `lookup` whose directory chunk is
   refetched; in one T8, from `get_attributes`. While delivery is held
   back:
-  - the stopped read fails at submission, and it and every later use of
-    the old handle, snapshot and identity fail with `Stale`, also when
-    the new data version or bytes equal those A had;
+  - the second read fails at submission, and it and every later use of the
+    old handle, snapshot and identity fail with `Stale`, also when the new
+    data version or bytes equal those A had; a `write` and a `commit` on
+    the old handle are among them, and no store reaches the server;
   - releasing the old handle and snapshot succeeds and sends no store; the
     pending record is never sent; a store marked as sent before the change
     is read back, not repeated;
@@ -1291,15 +1304,13 @@ able to restore a volume from a dump it holds:
     the acknowledgement;
   - B's epoch, handle and journal records are as before.
 
-  When delivery resumes, each binding lets the read already submitted
-  finish, purges, and only then acknowledges; the waiting caller operation
-  then succeeds under a new grant; B's next read revalidates; the pending
-  record is quarantined and `holders` is 0. Variant: the handle has
-  uncommitted writes. Result: it fails with the write error (C14, point
-  4), and its release leaves a quarantined record that is no holder.
-  Variant: the counter is exhausted (A1). Result: the observation, the old
-  handle, a second observation and a new open all fail, and nothing is
-  served or stored.
+  When delivery resumes, the first read's reply is written and counts as
+  delivered; each binding purges only after it, then acknowledges; the
+  waiting caller operation then succeeds under a new grant; B's next read
+  revalidates; the pending record is quarantined and `holders` is 0.
+  Variant: the handle has uncommitted writes. Result: it fails with the
+  write error (C14, point 4), and its release leaves a quarantined record
+  that is no holder.
 
 ### 10.6 Gaps
 
@@ -1359,7 +1370,7 @@ This specification's own choices are reopened if:
 | I3 | DOCUMENTATION | OpenAFS Administration Guide, "Dumping and Restoring Volumes" (HDRWQ240), section "About Restoring Volumes", register of editions row E11. A lead only | 5.1.1, 5.7 |
 | I4 | DOCUMENTATION | J. Altman, "AFS Dump Stream Format", last updated 4 August 2024, AFS Assigned Numbers Registry, register of editions row E55: "Summary", "Volume ID", "Volume Name", "Volume IDs", "Volume Timestamps", "Volume Next Uniquifier", "Full vs Incremental Volume dumps", "Vnode Data Version". A lead only | 5.1.1, 5.7 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[ADR-008]` and `[DES-057]`, re-read on 2026-11-21 (section 12.2) | 12.2 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C6, C11, C13, C14, C16, C18, C20, C21, C24, C25, C26, C27, C28, C29, C33, C37, C40 ([part 1](../adr/0004-architecture-1-core.md)); O13, O42, O45, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N27, N38, N39 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C6, C11, C13, C14, C16, C18, C20, C21, C22, C24, C25, C26, C27, C28, C29, C33, C37, C40 ([part 1](../adr/0004-architecture-1-core.md)); O13, O42, O45, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N27, N38, N39 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 8, 9 |
 | D3 | DECISION | [vl-fs-read.md](vl-fs-read.md): 5.1.3, 5.1.4, 5.2, 5.4, 5.9 and section 7; the callback specification (#66): 5.2 and 5.6, points 1 to 7 and 11; [vfs-contract.md](vfs-contract.md): 5.3 and 5.9; [state-directory.md](state-directory.md): G15 | 2, 4, 5, 8 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1, 2 and 15 | 6, 7, 10, 12 |
@@ -1462,8 +1473,8 @@ was found and is raised as section 13, Q3.
   restore experiment shows a release cannot be mimicked.
 - **Q7. The counter.** N38, point 8's counter and its persistence are
   S5's (the stable object key) and the state directory's. This
-  specification needs only that it never repeats and never gives 0
-  (A1). Blocks: nothing here.
+  specification needs only that it never repeats (A1). Blocks: nothing
+  here.
 - **Q8. The volume server's dates.** The copy date is said not to be
   stored in dumps `[I1: UNVERIFIED]`, so it may change on every restore.
   Reading it needs the volume server's procedures, a service M2a does

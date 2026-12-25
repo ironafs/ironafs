@@ -27,7 +27,7 @@ an ADR decides, and restates no decision as its own.
 | C10 | 6 | Working | 5.6, point 9; 5.12, point 2 |
 | C11 | 2, 4, 10 | Working | 5.2; 5.6, point 1 |
 | C13 | 1 to 5 | Firm | 5.3; 5.5 |
-| C14 | 1, 3 | Working | 5.3, point 3; 5.8, point 9 |
+| C14 | 1, 3, 4 | Working | 5.3, point 3; 5.8, point 9 |
 | C15 | 6 | Firm | 5.10, point 5 |
 | C16 | 1 to 6 | Firm | 5.9 |
 | C17 | 1 to 6 | Working | 5.10 |
@@ -548,8 +548,10 @@ C13.2, C13.3: Firm].
 2. **Release never fails, and holds no wait.** `release` and
    `release_directory` end the handle in the core's table at once, and a
    commit they need (L6, point 5) continues on its own under the handle's
-   retained authority; its result goes to the side channel [ADR 0004 C9.4:
-   Working; L6.5: Working]. Releasing a handle the core recorded for this
+   retained authority, save for a handle of an earlier incarnation, whose
+   commit is never sent (the volume incarnation specification, 5.6, point
+   3); its result goes to the side channel [ADR 0004 C9.4: Working; L6.5:
+   Working]. Releasing a handle the core recorded for this
    binding that is no longer live (revoked, its generation retired, its
    node stale) is ordinary: it ends the record and is never a layer fault,
    since a FUSE kernel sends a release for every open, revoked or not.
@@ -1470,7 +1472,7 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Seams | DECISION | [The seams specification](seams-and-scheduling.md), draft (2026-11-21): 4, 5.3, 5.4 point 2, 5.6 points 6 and 7, 5.7 point 4, 5.8, section 13 Q3 | 5.8, 5.9, 5.12 point 7 |
 | Callbacks | DECISION | The callback service specification, draft, issue #66 (pull request #119): section 4's terms "Fence tuple", "Fence table" and "Ticket"; 5.6, points 1 to 3 and row P1 of point 9 | 4, 5.9 points 2, 3 and 7, 13 Q9 |
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
-| Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.3 point 3, 5.9 point 7, 13 Q9 |
+| Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.3 point 3, 5.6 point 2, 5.9 point 7, 13 Q9 |
 | IPC | DECISION | The local IPC specification, draft, issue #62: its request cap and its numbering of contract errors | 2, 5.2 |
 | E60 | DOCUMENTATION | errno(3), Linux man-pages 6.19, page dated 2026-05-28; register row E60 | 5.12 |
 | E61 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, page dated 2026-02-08; register row E61: DESCRIPTION, the request and reply headers, FUSE_INTERRUPT | 5.3, 5.6, 5.8 |
