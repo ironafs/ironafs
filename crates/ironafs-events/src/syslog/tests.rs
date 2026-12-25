@@ -7,9 +7,12 @@
 
 use alloc::string::String;
 
-use super::{AppName, HOSTNAME_MAX, Origin, OriginError, SYSLOG_FALLBACK_MAX, SyslogEncoder};
-use crate::catalogue;
-use crate::field::TRUNCATION_MARKER;
+use super::{
+    APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, OriginError, SYSLOG_FALLBACK_MAX, SyslogEncoder,
+};
+use crate::catalogue::{self, Role};
+use crate::event::Event;
+use crate::field::{Reference, SERVER_TEXT_MAX, ServerText, TRUNCATION_MARKER};
 use crate::redaction::Policy;
 use crate::tests::volume::volume_offline;
 
@@ -60,7 +63,7 @@ fn with_cap_never_raises_the_cap() {
         encoder.clone().with_cap(usize::MAX).unwrap().cap,
         SYSLOG_FALLBACK_MAX
     );
-    assert_eq!(encoder.with_cap(400).unwrap().cap, 400);
+    assert_eq!(encoder.with_cap(450).unwrap().cap, 450);
 }
 
 /// An encoder with `cap` set directly, below what `with_cap` qualifies.
@@ -89,11 +92,61 @@ fn server_text_is_left_out_whole_to_fit_and_marked() {
 
 #[test]
 fn an_event_whose_required_fields_do_not_fit_is_refused_below_qualification() {
+    let event = Event::builder(&catalogue::SERVER_UNREACHABLE, Role::Daemon)
+        .unwrap()
+        .direct()
+        .unwrap()
+        .with("server", Reference::from_bytes([0xee; 32]))
+        .unwrap()
+        .build()
+        .unwrap();
+    let exact = unqualified(SYSLOG_FALLBACK_MAX)
+        .encode(&event)
+        .unwrap()
+        .bytes()
+        .len();
+    assert!(unqualified(exact).encode(&event).is_ok());
     assert_eq!(
-        unqualified(50).encode(&volume_offline(Some(b"server message"))),
+        unqualified(exact - 1).encode(&event),
         Err(crate::fit::EncodeError::OverSizeLimit {
             stream: catalogue::Stream::Diagnostic,
-            id: 200
+            id: 100
         })
     );
+}
+
+#[test]
+fn largest_origin_volume_offline_shortens_below_qualification() {
+    let origin = Origin::new(
+        &"h".repeat(HOSTNAME_MAX),
+        AppName::new(&"a".repeat(APP_NAME_MAX)).unwrap(),
+        Some(u32::MAX),
+    );
+    let volume = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
+        .unwrap()
+        .direct()
+        .unwrap()
+        .with("volume", u64::MAX)
+        .unwrap()
+        .with(
+            "message",
+            ServerText::from_wire(&[b'x'; SERVER_TEXT_MAX + 1]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let mut encoder = SyslogEncoder::new(origin, Policy::RevealIdentifiers);
+    let whole = encoder.encode(&volume).unwrap();
+    assert_eq!(whole.bytes().len(), 394);
+    encoder.cap = 378;
+    let cut = encoder.encode(&volume).unwrap();
+    assert_eq!(cut.bytes().len(), 344);
+    assert!(cut.truncated());
+    let text = String::from_utf8(cut.into_bytes()).unwrap();
+    assert!(!text.contains("[server text"), "{text}");
+    assert!(
+        text.contains(&alloc::format!(" f_message=\"{TRUNCATION_MARKER}\" ")),
+        "{text}"
+    );
+    assert!(text.contains(" f_volume=18446744073709551615 "), "{text}");
 }

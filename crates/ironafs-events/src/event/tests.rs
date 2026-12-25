@@ -7,8 +7,20 @@
 use alloc::string::ToString;
 
 use super::{Delivery, Dropped, Event, EventError, Unreachable};
-use crate::catalogue::{self, DataClass, Role};
-use crate::field::{Reference, ServerText, Value};
+use crate::catalogue::{self, AUDIT_ID_MIN, DIAGNOSTIC_ID_MAX, DataClass, Role};
+use crate::field::{
+    AuditActor, AuditEnvelope, AuditHost, AuditOutcome, AuditPrincipal, AuditPrincipalName,
+    AuditSid, CorrelationId, Reference, ServerText, Value,
+};
+
+fn daemon_envelope(sequence: u64) -> AuditEnvelope {
+    AuditEnvelope::daemon_only(
+        CorrelationId::from_bytes([0x11; 16]),
+        AuditHost::new("client1").unwrap(),
+        AuditOutcome::Recorded,
+        sequence,
+    )
+}
 
 #[test]
 fn builder_refuses_a_role_the_definition_does_not_list() {
@@ -150,7 +162,7 @@ fn over_size_names_the_dropped_event() {
 fn over_size_names_an_audit_event_with_its_sequence() {
     let event = Event::over_size(
         Dropped::Audit {
-            id: 1,
+            id: AUDIT_ID_MIN,
             sequence: 42,
         },
         Role::Daemon,
@@ -158,7 +170,10 @@ fn over_size_names_an_audit_event_with_its_sequence() {
     )
     .unwrap();
     assert_eq!(event.value(0), Some(&Value::Static("audit")));
-    assert_eq!(event.value(1), Some(&Value::Unsigned(1)));
+    assert_eq!(
+        event.value(1),
+        Some(&Value::Unsigned(u64::from(AUDIT_ID_MIN)))
+    );
     assert_eq!(event.value(2), Some(&Value::Unsigned(42)));
 }
 
@@ -168,7 +183,7 @@ fn over_size_of_an_audit_event_requires_its_sequence() {
         .unwrap()
         .with("stream", "audit")
         .unwrap()
-        .with("event", 1_u16)
+        .with("event", AUDIT_ID_MIN)
         .unwrap()
         .build();
     assert_eq!(
@@ -177,6 +192,51 @@ fn over_size_of_an_audit_event_requires_its_sequence() {
             event: "events.over_size",
             field: "sequence"
         })
+    );
+}
+
+#[test]
+fn over_size_refuses_event_id_outside_its_streams_range() {
+    for dropped in [
+        Dropped::Audit { id: 0, sequence: 1 },
+        Dropped::Audit { id: 1, sequence: 1 },
+        Dropped::Audit {
+            id: DIAGNOSTIC_ID_MAX,
+            sequence: 1,
+        },
+        Dropped::Diagnostic { id: 0 },
+        Dropped::Diagnostic { id: AUDIT_ID_MIN },
+        Dropped::Diagnostic { id: u16::MAX },
+    ] {
+        assert_eq!(
+            Event::over_size(dropped, Role::Daemon, Delivery::Ordinary).err(),
+            Some(EventError::ValueNotAllowed {
+                event: "events.over_size",
+                field: "event"
+            }),
+            "{dropped:?}"
+        );
+    }
+    assert!(
+        Event::over_size(
+            Dropped::Audit {
+                id: AUDIT_ID_MIN,
+                sequence: 1
+            },
+            Role::Daemon,
+            Delivery::Ordinary,
+        )
+        .is_ok()
+    );
+    assert!(
+        Event::over_size(
+            Dropped::Diagnostic {
+                id: DIAGNOSTIC_ID_MAX
+            },
+            Role::Daemon,
+            Delivery::Ordinary,
+        )
+        .is_ok()
     );
 }
 
@@ -201,7 +261,9 @@ fn over_size_of_a_diagnostic_event_refuses_a_sequence() {
 }
 
 fn gap(first: Option<u64>, last: Option<u64>, kind: &'static str) -> Result<Event, EventError> {
-    let mut builder = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)?.with("kind", kind)?;
+    let mut builder = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)?
+        .with_audit(daemon_envelope(99))?
+        .with("kind", kind)?;
     if let Some(first) = first {
         builder = builder.with("first", first)?;
     }
@@ -209,6 +271,124 @@ fn gap(first: Option<u64>, last: Option<u64>, kind: &'static str) -> Result<Even
         builder = builder.with("last", last)?;
     }
     builder.build()
+}
+
+#[test]
+fn audit_event_requires_audit_envelope_and_diagnostic_refuses_it() {
+    let missing = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+        .unwrap()
+        .with("kind", "possible-loss")
+        .unwrap()
+        .build();
+    assert_eq!(
+        missing.err(),
+        Some(EventError::MissingAuditEnvelope { event: "audit.gap" })
+    );
+
+    let on_diag = Event::builder(&catalogue::EVENTS_LOST, Role::Daemon)
+        .unwrap()
+        .with_audit(daemon_envelope(1));
+    assert_eq!(
+        on_diag.err(),
+        Some(EventError::AuditOnDiagnostic {
+            event: "events.lost"
+        })
+    );
+
+    let duplicate = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+        .unwrap()
+        .with_audit(daemon_envelope(1))
+        .unwrap()
+        .with_audit(daemon_envelope(2));
+    assert_eq!(
+        duplicate.err(),
+        Some(EventError::DuplicateField {
+            event: "audit.gap",
+            field: "audit"
+        })
+    );
+}
+
+#[test]
+fn audit_gap_requires_daemon_only_actor() {
+    let host = AuditHost::new("client1").unwrap();
+    let corr = CorrelationId::from_bytes([0x22; 16]);
+    for envelope in [
+        AuditEnvelope::new(
+            corr,
+            host.clone(),
+            AuditActor::Uid(0),
+            AuditPrincipal::Absent,
+            AuditOutcome::Recorded,
+            1,
+        ),
+        AuditEnvelope::new(
+            corr,
+            host.clone(),
+            AuditActor::Uid(1000),
+            AuditPrincipal::Absent,
+            AuditOutcome::Recorded,
+            1,
+        ),
+        AuditEnvelope::new(
+            corr,
+            host.clone(),
+            AuditActor::Sid(AuditSid::new("S-1-5-21-1-2-3-1001").unwrap()),
+            AuditPrincipal::Absent,
+            AuditOutcome::Recorded,
+            1,
+        ),
+        AuditEnvelope::new(
+            corr,
+            host,
+            AuditActor::Daemon,
+            AuditPrincipal::Named(AuditPrincipalName::new("alice@EXAMPLE.COM").unwrap()),
+            AuditOutcome::Recorded,
+            1,
+        ),
+    ] {
+        let result = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+            .unwrap()
+            .with_audit(envelope)
+            .unwrap()
+            .with("kind", "possible-loss")
+            .unwrap()
+            .build();
+        assert_eq!(
+            result.err(),
+            Some(EventError::DaemonActorRequired { event: "audit.gap" })
+        );
+    }
+}
+
+#[test]
+fn audit_gap_sequence_is_distinct_from_lost_range() {
+    let envelope = AuditEnvelope::daemon_only(
+        CorrelationId::from_bytes([0xab; 16]),
+        AuditHost::new("audit-host-9").unwrap(),
+        AuditOutcome::Recorded,
+        99,
+    );
+    let event = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+        .unwrap()
+        .with_audit(envelope)
+        .unwrap()
+        .with("first", 10_u64)
+        .unwrap()
+        .with("last", 12_u64)
+        .unwrap()
+        .with("kind", "known-loss")
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(event.audit().unwrap().sequence(), 99);
+    assert_eq!(event.value(0), Some(&Value::Unsigned(10)));
+    assert_eq!(event.value(1), Some(&Value::Unsigned(12)));
+    let shown = alloc::format!("{event:?}");
+    assert!(!shown.contains("audit-host-9"), "{shown}");
+    assert!(!shown.contains("abab"), "{shown}");
+    assert!(!shown.contains("99"), "{shown}");
+    assert!(shown.contains("audit.gap"), "{shown}");
 }
 
 #[test]
@@ -407,7 +587,10 @@ fn over_size_carries_the_delivery_of_the_refused_event() {
 
 #[test]
 fn only_the_daemon_names_a_lost_audit_sequence() {
-    let audit = Dropped::Audit { id: 1, sequence: 5 };
+    let audit = Dropped::Audit {
+        id: AUDIT_ID_MIN,
+        sequence: 5,
+    };
     for role in [
         Role::Adapter,
         Role::SmbFrontEnd,
@@ -426,7 +609,7 @@ fn only_the_daemon_names_a_lost_audit_sequence() {
             .unwrap()
             .with("stream", "audit")
             .unwrap()
-            .with("event", 1_u16)
+            .with("event", AUDIT_ID_MIN)
             .unwrap()
             .with("sequence", 5_u64)
             .unwrap()

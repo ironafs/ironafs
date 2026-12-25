@@ -13,7 +13,7 @@
 
 use crate::catalogue::Stream;
 use crate::event::Event;
-use crate::field::hex_digit;
+use crate::field::{hex_digit, push_escaped};
 use crate::fit::{CapError, EncodeError, Encoded, fit, qualify};
 use crate::redaction::Policy;
 use crate::render::{Limits, push_decimal, write_message, write_value, written_fields};
@@ -101,9 +101,9 @@ impl JournaldEncoder {
     fn write(&self, out: &mut dyn Sink, event: &Event, limits: Limits, truncated: bool) {
         let mut out = out;
         let def = event.def();
-        // Every value below is escaped static text, a derived value or a
-        // number, all printable ASCII, so none holds a newline and each
-        // takes the simple form.
+        // Every value below is escaped static text, a bounded audit
+        // envelope value, a derived value or a number, all printable ASCII,
+        // so none holds a newline and each takes the simple form.
         out.put(b"MESSAGE=");
         write_message(&mut out, event, self.policy, limits);
         out.put(b"\n");
@@ -129,6 +129,26 @@ impl JournaldEncoder {
         }
         if truncated {
             push_field(&mut out, "IRONAFS_TRUNCATED", b"1");
+        }
+        if let Some(audit) = event.audit() {
+            push_number(&mut out, "IRONAFS_AUDIT_SEQUENCE", audit.sequence());
+            out.put(b"IRONAFS_AUDIT_CORRELATION=");
+            audit.correlation().push_hex(&mut out);
+            out.put(b"\n");
+            out.put(b"IRONAFS_AUDIT_HOST=");
+            push_escaped(&mut out, audit.host().as_str());
+            out.put(b"\n");
+            out.put(b"IRONAFS_AUDIT_USER=");
+            audit.actor().push_to(&mut out);
+            out.put(b"\n");
+            out.put(b"IRONAFS_AUDIT_PRINCIPAL=");
+            audit.principal().push_escaped(&mut out);
+            out.put(b"\n");
+            push_field(
+                &mut out,
+                "IRONAFS_AUDIT_OUTCOME",
+                audit.outcome().as_str().as_bytes(),
+            );
         }
         for (spec, value) in written_fields(event, self.policy, limits) {
             out.put(b"IRONAFS_F_");

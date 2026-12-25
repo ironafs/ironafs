@@ -7,12 +7,14 @@
 
 use ironafs_events::syslog::{AppName, HOSTNAME_MAX, Origin, SYSLOG_FALLBACK_MAX, SyslogEncoder};
 use ironafs_events::{
-    CapError, Delivery, Dropped, EncodeError, Event, Policy, Role, ServerText, Stream, catalogue,
+    AuditOutcome, CapError, Delivery, Dropped, EncodeError, Event, Policy, Role, ServerText,
+    Stream, catalogue,
 };
 use ironafs_test_support::{Property, Source};
 
 use crate::support::{
-    arbitrary_event, golden_volume_offline, largest_origin, parse_syslog, syslog_encoder,
+    arbitrary_event, daemon_audit_envelope, golden_volume_offline, largest_origin, parse_syslog,
+    syslog_encoder, worst_case_gap_envelope,
 };
 
 #[test]
@@ -73,6 +75,13 @@ fn a_direct_audit_free_event_with_no_procid_and_a_long_host_matches_its_vector()
 fn an_audit_event_uses_the_log_audit_facility() {
     let event = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
         .unwrap()
+        .with_audit(daemon_audit_envelope(
+            "client1",
+            0x12,
+            AuditOutcome::Uncertain,
+            77,
+        ))
+        .unwrap()
         .with("first", 1_u64)
         .unwrap()
         .with("last", 1_u64)
@@ -83,11 +92,25 @@ fn an_audit_event_uses_the_log_audit_facility() {
         .unwrap();
     let encoded = syslog_encoder(Policy::Routine).encode(&event).unwrap();
     // Facility 13, severity 4: 13 * 8 + 4.
+    let text = String::from_utf8(encoded.into_bytes()).unwrap();
     assert!(
-        encoded
-            .bytes()
-            .starts_with(b"<108>1 - client1 ironafsd 4242 ironafs.audit.1 - ")
+        text.starts_with("<108>1 - client1 ironafsd 4242 ironafs.audit.32768 - "),
+        "{text}"
     );
+    let (_, pairs) = parse_syslog(&text).unwrap();
+    let pair = |key: &str| {
+        pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(pair("a_seq"), Some("77"));
+    assert_eq!(pair("a_corr"), Some("12121212121212121212121212121212"));
+    assert_eq!(pair("a_user"), Some("daemon"));
+    assert_eq!(pair("a_princ"), Some("-"));
+    assert_eq!(pair("a_outcome"), Some("uncertain"));
+    assert_eq!(pair("f_first"), Some("1"));
+    assert_eq!(pair("f_last"), Some("1"));
 }
 
 #[test]
@@ -121,6 +144,8 @@ fn the_largest_over_size_event_fits_the_fallback_cap() {
 fn the_largest_one_range_gap_fits_the_fallback_cap() {
     let event = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
         .unwrap()
+        .with_audit(worst_case_gap_envelope())
+        .unwrap()
         .with("first", u64::MAX)
         .unwrap()
         .with("last", u64::MAX)
@@ -138,10 +163,11 @@ fn the_largest_one_range_gap_fits_the_fallback_cap() {
         "{} octets",
         encoded.bytes().len()
     );
-    // Counted by hand from section 5.9: a 152-octet header, 128 octets of
-    // pairs, and the 69-octet message with ` msg="` and its closing quote.
-    // `known-loss` is the longest kind that has a range.
-    assert_eq!(encoded.bytes().len(), 356);
+    // Counted by hand from section 5.9: a 156-octet header (`ironafs.audit.32768`
+    // and 64-byte `HOSTNAME`), 51 octets of identity pairs, 117 octets of
+    // daemon-only audit envelope pairs, 77 octets of payload pairs, and the
+    // 69-octet message with ` msg="` and its closing quote.
+    assert_eq!(encoded.bytes().len(), 477);
 }
 
 #[test]
@@ -173,6 +199,9 @@ fn every_encoding_is_printable_ascii_within_its_cap() {
                         Stream::Audit => format!("ironafs.audit.{}", def.id()),
                     };
                     let (header, pairs) = parse_syslog(&text).unwrap();
+                    if let Some(audit) = event.audit() {
+                        assert_eq!(header[2], audit.host().as_str(), "{text}");
+                    }
                     assert_eq!(header[5], msgid, "{text}");
                     assert_eq!(header[6], "-", "{text}");
                     let keys: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
@@ -181,9 +210,14 @@ fn every_encoding_is_printable_ascii_within_its_cap() {
                     assert_eq!(pairs[0].1, def.name(), "{text}");
                     assert_eq!(pairs[1].1, def.version().to_string(), "{text}");
                     assert_eq!(keys.contains(&"truncated"), encoded.truncated(), "{text}");
+                    let is_audit = def.stream() == Stream::Audit;
+                    for key in ["a_seq", "a_corr", "a_user", "a_princ", "a_outcome"] {
+                        assert_eq!(keys.contains(&key), is_audit, "{key} in {text}");
+                    }
                 }
                 Err(EncodeError::OverSizeLimit { stream, id }) => {
                     assert_eq!((stream, id), (event.def().stream(), event.def().id()));
+                    assert_ne!(id, catalogue::AUDIT_GAP.id());
                     // The replacement goes through the same encoder.
                     let dropped = match stream {
                         Stream::Diagnostic => Dropped::Diagnostic { id },
@@ -207,6 +241,13 @@ fn every_encoding_is_printable_ascii_within_its_cap() {
 fn a_possible_loss_gap_writes_no_range() {
     let event = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
         .unwrap()
+        .with_audit(daemon_audit_envelope(
+            "client1",
+            0x00,
+            AuditOutcome::Uncertain,
+            7,
+        ))
+        .unwrap()
         .with("kind", "possible-loss")
         .unwrap()
         .build()
@@ -214,8 +255,10 @@ fn a_possible_loss_gap_writes_no_range() {
     let encoded = syslog_encoder(Policy::Routine).encode(&event).unwrap();
     assert_eq!(
         String::from_utf8_lossy(encoded.bytes()),
-        "<108>1 - client1 ironafsd 4242 ironafs.audit.1 - event=audit.gap v=1 subsystem=daemon \
-         audience=audit f_kind=\"possible-loss\" msg=\"unsequenced audit events may be lost, count unknown: possible-loss\""
+        "<108>1 - client1 ironafsd 4242 ironafs.audit.32768 - event=audit.gap v=1 \
+         subsystem=daemon audience=audit a_seq=7 a_corr=00000000000000000000000000000000 \
+         a_user=\"daemon\" a_princ=\"-\" a_outcome=\"uncertain\" f_kind=\"possible-loss\" \
+         msg=\"unsequenced audit events may be lost, count unknown: possible-loss\""
     );
 }
 

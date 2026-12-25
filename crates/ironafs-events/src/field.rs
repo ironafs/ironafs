@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Field values: the closed list of types that can become a field, the
-//! refusal of every other type, and server-supplied text, which keeps no
-//! byte of what arrived (`docs/specs/events.md` §5.2 and §5.3; ADR 0004,
-//! O5, points 1 to 3).
+//! refusal of every other type, server-supplied text (which keeps no byte
+//! of what arrived), and the bounded typed audit envelope
+//! (`docs/specs/events.md` §5.2 and §5.3; ADR 0004, O5, points 1 to 3, and
+//! O9, point 3).
 
 use alloc::string::String;
+use core::error::Error;
 use core::fmt;
 
 use crate::catalogue::FieldKind;
 use crate::render::push_decimal;
 use crate::sink::{Count, Sink};
+use crate::syslog::{HOSTNAME_MAX, is_print_us_ascii};
 
 #[cfg(test)]
 mod tests;
@@ -28,6 +31,21 @@ pub const TRUNCATION_MARKER: &str = "[truncated]";
 /// The most bytes of server text counted (`docs/specs/events.md` §5.3,
 /// point 1).
 pub const SERVER_TEXT_MAX: usize = 256;
+
+/// The longest canonical Windows security identifier accepted in an audit
+/// envelope: `S-1-`, a 48-bit identifier authority, and up to 15 32-bit
+/// sub-authorities (`docs/specs/events.md` §5.2, point 7).
+pub const AUDIT_SID_MAX: usize = 184;
+
+/// The longest AFS principal name accepted in an audit envelope
+/// (`docs/specs/events.md` §5.2, point 7).
+pub const AUDIT_PRINCIPAL_MAX: usize = 64;
+
+/// The largest 48-bit Windows security identifier authority.
+const SID_AUTHORITY_MAX: u64 = (1_u64 << 48) - 1;
+
+/// The most sub-authorities in a canonical Windows security identifier.
+const SID_SUB_AUTHORITIES_MAX: usize = 15;
 
 /// Writes [`REDACTION_MARKER`]: the whole of a secret type's `Debug` and
 /// `Display` (`docs/specs/events.md` §5.2, point 5).
@@ -294,6 +312,12 @@ pub(crate) fn hex_digit(nibble: u8) -> u8 {
         .unwrap_or(b'0')
 }
 
+fn push_hex_bytes(out: &mut impl Sink, bytes: &[u8]) {
+    for &byte in bytes {
+        out.put(&[hex_digit(byte >> 4), hex_digit(byte)]);
+    }
+}
+
 /// An opaque reference: the daemon's keyed hash of an object (ADR 0004,
 /// O6, point 2). This crate carries the 32 bytes; it never computes them.
 /// It renders as 64 lower-case hex digits.
@@ -308,8 +332,423 @@ impl Reference {
     }
 
     pub(crate) fn push_hex(&self, out: &mut impl Sink) {
-        for &byte in &self.0 {
-            out.put(&[hex_digit(byte >> 4), hex_digit(byte)]);
+        push_hex_bytes(out, &self.0);
+    }
+}
+
+/// Why a bounded audit envelope field was refused (`docs/specs/events.md`
+/// §7, point 7). No variant carries the refused value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditFieldError {
+    /// The host name is empty.
+    EmptyHost,
+    /// The host name is longer than [`HOSTNAME_MAX`] bytes.
+    HostTooLong,
+    /// The host name holds a byte outside printable US-ASCII (`0x21` to
+    /// `0x7E`).
+    HostNotPrintable,
+    /// The security identifier is not canonical
+    /// `S-1-<authority>(-<subauthority>){1..=15}`.
+    InvalidSid,
+    /// The principal name is empty.
+    EmptyPrincipal,
+    /// The principal name is longer than [`AUDIT_PRINCIPAL_MAX`] bytes.
+    PrincipalTooLong,
+    /// The principal name holds a byte outside printable US-ASCII (`0x21`
+    /// to `0x7E`).
+    PrincipalNotPrintable,
+}
+
+impl fmt::Display for AuditFieldError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::EmptyHost => "the audit host name is empty",
+            Self::HostTooLong => "the audit host name is longer than 64 bytes",
+            Self::HostNotPrintable => "the audit host name is not printable US-ASCII",
+            Self::InvalidSid => "the audit security identifier is not canonical",
+            Self::EmptyPrincipal => "the audit principal name is empty",
+            Self::PrincipalTooLong => "the audit principal name is longer than 64 bytes",
+            Self::PrincipalNotPrintable => "the audit principal name is not printable US-ASCII",
+        })
+    }
+}
+
+impl Error for AuditFieldError {}
+
+/// A 128-bit audit correlation identifier (ADR 0004, O9, point 3). It
+/// renders as 32 lower-case hex digits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CorrelationId([u8; 16]);
+
+impl CorrelationId {
+    /// The correlation identifier with these bytes.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// The correlation identifier's bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+
+    pub(crate) fn push_hex(&self, out: &mut impl Sink) {
+        push_hex_bytes(out, &self.0);
+    }
+}
+
+/// The host name carried in an audit envelope: 1 to [`HOSTNAME_MAX`] bytes
+/// of RFC 5424 `PRINTUSASCII` (`0x21` to `0x7E`) (`docs/specs/events.md`
+/// §5.2, point 7; ADR 0004, O9, point 3).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AuditHost(String);
+
+impl AuditHost {
+    /// Checks `host` against the length and printable US-ASCII bounds.
+    ///
+    /// # Errors
+    ///
+    /// An [`AuditFieldError`] naming the rule broken.
+    pub fn new(host: &str) -> Result<Self, AuditFieldError> {
+        if host.is_empty() {
+            Err(AuditFieldError::EmptyHost)
+        } else if host.len() > HOSTNAME_MAX {
+            Err(AuditFieldError::HostTooLong)
+        } else if !host.bytes().all(is_print_us_ascii) {
+            Err(AuditFieldError::HostNotPrintable)
+        } else {
+            Ok(Self(String::from(host)))
         }
+    }
+
+    /// The host name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Parses a canonical base-10 unsigned integer (digits only, no leading
+/// zero on multi-digit numbers).
+fn parse_canonical_u64(part: &str) -> Option<u64> {
+    if part.is_empty() || (part.len() > 1 && part.starts_with('0')) {
+        return None;
+    }
+    if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    part.parse::<u64>().ok()
+}
+
+/// A canonical Windows security identifier carried in an audit envelope:
+/// `S-1-<authority>(-<subauthority>){1..=15}`, at most [`AUDIT_SID_MAX`]
+/// ASCII bytes (`docs/specs/events.md` §5.2, point 7; ADR 0004, O9, point
+/// 3).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AuditSid(String);
+
+impl AuditSid {
+    /// Validates `sid` as a canonical revision-1 security identifier.
+    ///
+    /// # Errors
+    ///
+    /// [`AuditFieldError::InvalidSid`] if `sid` is not canonical or exceeds
+    /// [`AUDIT_SID_MAX`] bytes.
+    pub fn new(sid: &str) -> Result<Self, AuditFieldError> {
+        if sid.len() > AUDIT_SID_MAX {
+            return Err(AuditFieldError::InvalidSid);
+        }
+        let Some(rest) = sid.strip_prefix("S-1-") else {
+            return Err(AuditFieldError::InvalidSid);
+        };
+        let mut parts = rest.split('-');
+        let Some(authority) = parts.next().and_then(parse_canonical_u64) else {
+            return Err(AuditFieldError::InvalidSid);
+        };
+        if authority > SID_AUTHORITY_MAX {
+            return Err(AuditFieldError::InvalidSid);
+        }
+        let mut sub_count = 0_usize;
+        for part in parts {
+            sub_count += 1;
+            if sub_count > SID_SUB_AUTHORITIES_MAX {
+                return Err(AuditFieldError::InvalidSid);
+            }
+            let Some(sub) = parse_canonical_u64(part) else {
+                return Err(AuditFieldError::InvalidSid);
+            };
+            if u32::try_from(sub).is_err() {
+                return Err(AuditFieldError::InvalidSid);
+            }
+        }
+        if sub_count == 0 {
+            return Err(AuditFieldError::InvalidSid);
+        }
+        Ok(Self(String::from(sid)))
+    }
+
+    /// The canonical security identifier string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The local user or daemon actor carried in an audit envelope (ADR 0004,
+/// O9, point 3; `docs/specs/state-directory.md` G24).
+///
+/// [`AuditActor::Daemon`] is the explicit daemon-only actor for events that
+/// have no local user (such as `audit.gap`); it is distinct from
+/// `AuditActor::Uid(0)`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AuditActor {
+    /// The daemon itself, with no local user.
+    Daemon,
+    /// A Unix local user id.
+    Uid(u32),
+    /// A Windows security identifier.
+    Sid(AuditSid),
+}
+
+impl AuditActor {
+    pub(crate) fn push_to(&self, out: &mut impl Sink) {
+        match self {
+            Self::Daemon => out.put(b"daemon"),
+            Self::Uid(uid) => {
+                out.put(b"uid:");
+                push_decimal(out, u64::from(*uid));
+            }
+            Self::Sid(sid) => out.put(sid.as_str().as_bytes()),
+        }
+    }
+}
+
+/// A named AFS principal carried in an audit envelope: 1 to
+/// [`AUDIT_PRINCIPAL_MAX`] bytes of RFC 5424 `PRINTUSASCII` (`0x21` to
+/// `0x7E`) (`docs/specs/events.md` §5.2, point 7; ADR 0004, O9, point 3).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AuditPrincipalName(String);
+
+impl AuditPrincipalName {
+    /// Checks `name` against the length and printable US-ASCII bounds.
+    ///
+    /// # Errors
+    ///
+    /// An [`AuditFieldError`] naming the rule broken.
+    pub fn new(name: &str) -> Result<Self, AuditFieldError> {
+        if name.is_empty() {
+            Err(AuditFieldError::EmptyPrincipal)
+        } else if name.len() > AUDIT_PRINCIPAL_MAX {
+            Err(AuditFieldError::PrincipalTooLong)
+        } else if !name.bytes().all(is_print_us_ascii) {
+            Err(AuditFieldError::PrincipalNotPrintable)
+        } else {
+            Ok(Self(String::from(name)))
+        }
+    }
+
+    /// The principal name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The AFS principal carried in an audit envelope, or explicit absence when
+/// no principal applies (ADR 0004, O9, point 3;
+/// `docs/specs/state-directory.md` G24).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AuditPrincipal {
+    /// Explicit absence: no AFS principal applies (rendered as `-`).
+    Absent,
+    /// A named AFS principal.
+    Named(AuditPrincipalName),
+}
+
+impl AuditPrincipal {
+    pub(crate) fn push_escaped(&self, out: &mut impl Sink) {
+        match self {
+            Self::Absent => out.put(b"-"),
+            Self::Named(name) => push_escaped(out, name.as_str()),
+        }
+    }
+}
+
+/// The closed outcome of an audited event (ADR 0004, O9, point 3;
+/// `docs/specs/state-directory.md` G24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AuditOutcome {
+    /// The operation succeeded.
+    Success,
+    /// The operation failed or was refused.
+    Failure,
+    /// The operation's outcome is uncertain.
+    Uncertain,
+    /// A daemon-observed audit notice was recorded.
+    Recorded,
+}
+
+impl AuditOutcome {
+    /// Every outcome, in order.
+    pub const ALL: [Self; 4] = [
+        Self::Success,
+        Self::Failure,
+        Self::Uncertain,
+        Self::Recorded,
+    ];
+
+    /// The outcome's static name in encodings.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failure => "failure",
+            Self::Uncertain => "uncertain",
+            Self::Recorded => "recorded",
+        }
+    }
+}
+
+/// The bounded, typed common fields carried by every audit event outside
+/// its eight payload fields (ADR 0004, O9, point 3;
+/// `docs/specs/events.md` §5.2, point 7).
+///
+/// No constructor accepts a generic type or a secret type, so tokens, keys
+/// and tickets are refused by the compiler (ADR 0004, O5, point 1):
+///
+/// ```compile_fail,E0308
+/// use ironafs_events::{
+///     AuditActor, AuditEnvelope, AuditHost, AuditOutcome, AuditPrincipal,
+/// };
+///
+/// struct SessionKey([u8; 16]);
+///
+/// let host = AuditHost::new("client1").unwrap();
+/// let _ = AuditEnvelope::new(
+///     SessionKey([0; 16]),
+///     host,
+///     AuditActor::Daemon,
+///     AuditPrincipal::Absent,
+///     AuditOutcome::Recorded,
+///     1,
+/// );
+/// ```
+///
+/// Its `Debug` shows only the field shape and never prints raw identity or
+/// correlation values (`docs/specs/events.md` §5.5, point 5).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuditEnvelope {
+    correlation: CorrelationId,
+    host: AuditHost,
+    actor: AuditActor,
+    principal: AuditPrincipal,
+    outcome: AuditOutcome,
+    sequence: u64,
+}
+
+impl fmt::Debug for AuditEnvelope {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let actor = match self.actor {
+            AuditActor::Daemon => "daemon",
+            AuditActor::Uid(_) => "uid",
+            AuditActor::Sid(_) => "sid",
+        };
+        let principal = match self.principal {
+            AuditPrincipal::Absent => "absent",
+            AuditPrincipal::Named(_) => "named",
+        };
+        formatter
+            .debug_struct("AuditEnvelope")
+            .field("actor", &actor)
+            .field("principal", &principal)
+            .field("outcome", &self.outcome)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AuditEnvelope {
+    /// Builds an audit envelope carrying all six common audit fields.
+    #[must_use]
+    pub fn new(
+        correlation: CorrelationId,
+        host: AuditHost,
+        actor: AuditActor,
+        principal: AuditPrincipal,
+        outcome: AuditOutcome,
+        sequence: u64,
+    ) -> Self {
+        Self {
+            correlation,
+            host,
+            actor,
+            principal,
+            outcome,
+            sequence,
+        }
+    }
+
+    /// Builds a daemon-only audit envelope (`AuditActor::Daemon` and
+    /// `AuditPrincipal::Absent`) for daemon-originated audit notices with
+    /// no local user or AFS principal, such as `audit.gap`.
+    #[must_use]
+    pub fn daemon_only(
+        correlation: CorrelationId,
+        host: AuditHost,
+        outcome: AuditOutcome,
+        sequence: u64,
+    ) -> Self {
+        Self::new(
+            correlation,
+            host,
+            AuditActor::Daemon,
+            AuditPrincipal::Absent,
+            outcome,
+            sequence,
+        )
+    }
+
+    /// Whether the envelope carries the daemon-only actor and an absent
+    /// principal.
+    #[must_use]
+    pub fn is_daemon_only(&self) -> bool {
+        matches!(self.actor, AuditActor::Daemon) && matches!(self.principal, AuditPrincipal::Absent)
+    }
+
+    /// The correlation identifier.
+    #[must_use]
+    pub const fn correlation(&self) -> CorrelationId {
+        self.correlation
+    }
+
+    /// The host name.
+    #[must_use]
+    pub fn host(&self) -> &AuditHost {
+        &self.host
+    }
+
+    /// The local user or daemon actor.
+    #[must_use]
+    pub fn actor(&self) -> &AuditActor {
+        &self.actor
+    }
+
+    /// The AFS principal, or explicit absence.
+    #[must_use]
+    pub fn principal(&self) -> &AuditPrincipal {
+        &self.principal
+    }
+
+    /// The event's outcome.
+    #[must_use]
+    pub const fn outcome(&self) -> AuditOutcome {
+        self.outcome
+    }
+
+    /// This audit event's own sequence number. For `audit.gap`, this is the
+    /// gap event's sequence, distinct from the lost `first`..`last` range.
+    #[must_use]
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
     }
 }

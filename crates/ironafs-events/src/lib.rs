@@ -46,13 +46,14 @@ pub mod syslog;
 mod tests;
 
 pub use catalogue::{
-    Audience, CATALOGUE_VERSION, DataClass, EventDef, FieldKind, FieldSpec, Role, Roles, Severity,
-    Stream, Subsystem,
+    AUDIT_ID_MAX, AUDIT_ID_MIN, Audience, CATALOGUE_VERSION, DIAGNOSTIC_ID_MAX, DIAGNOSTIC_ID_MIN,
+    DataClass, EventDef, FieldKind, FieldSpec, Role, Roles, Severity, Stream, Subsystem,
 };
 pub use event::{Delivery, Dropped, Event, EventBuilder, EventError, Unreachable};
 pub use field::{
-    FieldSource, REDACTION_MARKER, Reference, SERVER_TEXT_MAX, ServerText, TRUNCATION_MARKER,
-    write_redacted,
+    AUDIT_PRINCIPAL_MAX, AUDIT_SID_MAX, AuditActor, AuditEnvelope, AuditFieldError, AuditHost,
+    AuditOutcome, AuditPrincipal, AuditPrincipalName, AuditSid, CorrelationId, FieldSource,
+    REDACTION_MARKER, Reference, SERVER_TEXT_MAX, ServerText, TRUNCATION_MARKER, write_redacted,
 };
 pub use fit::{CapError, EncodeError, Encoded};
 pub use limit::{Admission, LIMIT_MAX, LimitConfig, LimitError, Loss, LossCounters, RateLimiter};

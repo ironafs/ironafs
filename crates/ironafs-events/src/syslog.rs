@@ -94,7 +94,7 @@ impl AppName {
 }
 
 /// RFC 5424's `PRINTUSASCII`: `0x21` to `0x7E`.
-const fn is_print_us_ascii(byte: u8) -> bool {
+pub(crate) const fn is_print_us_ascii(byte: u8) -> bool {
     matches!(byte, 0x21..=0x7e)
 }
 
@@ -210,7 +210,11 @@ impl SyslogEncoder {
             u64::from(facility) * 8 + u64::from(def.severity.number()),
         );
         out.put(b">1 - ");
-        out.put(self.origin.hostname.as_deref().unwrap_or("-").as_bytes());
+        let hostname = match event.audit() {
+            Some(audit) => audit.host().as_str(),
+            None => self.origin.hostname.as_deref().unwrap_or("-"),
+        };
+        out.put(hostname.as_bytes());
         out.put(b" ");
         out.put(self.origin.app_name.as_str().as_bytes());
         out.put(b" ");
@@ -236,6 +240,19 @@ impl SyslogEncoder {
         }
         if truncated {
             out.put(b" truncated=1");
+        }
+        if let Some(audit) = event.audit() {
+            out.put(b" a_seq=");
+            push_decimal(&mut out, audit.sequence());
+            out.put(b" a_corr=");
+            audit.correlation().push_hex(&mut out);
+            out.put(b" a_user=\"");
+            audit.actor().push_to(&mut out);
+            out.put(b"\" a_princ=\"");
+            audit.principal().push_escaped(&mut out);
+            out.put(b"\" a_outcome=\"");
+            out.put(audit.outcome().as_str().as_bytes());
+            out.put(b"\"");
         }
         for (spec, value) in written_fields(event, self.policy, limits) {
             out.put(b" f_");

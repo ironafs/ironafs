@@ -89,6 +89,7 @@ pub static EVENTS_LOST: EventDef = EventDef {
     remedy: "If it repeats, look for the cause of the event volume or the stalled log sink.",
     producers: Roles::ALL,
     condition: None,
+    daemon_only_actor: false,
 };
 
 /// Events a subsystem's rate limit refused, summarised (ADR 0004, O7,
@@ -110,6 +111,7 @@ pub static EVENTS_SUPPRESSED: EventDef = EventDef {
     remedy: "Look at the subsystem's first events before the suppression for the cause.",
     producers: Roles::ALL,
     condition: None,
+    daemon_only_actor: false,
 };
 
 /// "Event dropped: over the size limit" (ADR 0005, point 1.7). Its fields
@@ -141,6 +143,7 @@ pub static EVENTS_OVER_SIZE: EventDef = EventDef {
         // Only the daemon assigns audit sequences (ADR 0004, O9, point 1).
         set_by: Roles::DAEMON,
     }),
+    daemon_only_actor: false,
 };
 
 /// A server stopped answering. Logged once per state change (ADR 0004, O7,
@@ -164,6 +167,7 @@ pub static SERVER_UNREACHABLE: EventDef = EventDef {
     remedy: "Check the server and the network path to it.",
     producers: Roles::DAEMON,
     condition: None,
+    daemon_only_actor: false,
 };
 
 /// A server answers again (ADR 0004, O7, point 1).
@@ -186,6 +190,7 @@ pub static SERVER_REACHABLE: EventDef = EventDef {
     remedy: "None.",
     producers: Roles::DAEMON,
     condition: None,
+    daemon_only_actor: false,
 };
 
 /// A volume is offline. The server's message appears only as its derived
@@ -212,6 +217,7 @@ pub static VOLUME_OFFLINE: EventDef = EventDef {
     remedy: "Ask the cell's administrators why the volume is offline.",
     producers: Roles::DAEMON,
     condition: None,
+    daemon_only_actor: false,
 };
 
 /// Audit events lost or of uncertain outcome, by sequence range (ADR 0004,
@@ -220,7 +226,7 @@ pub static VOLUME_OFFLINE: EventDef = EventDef {
 /// events never admitted, of unknown count (O10, point 9).
 pub static AUDIT_GAP: EventDef = EventDef {
     stream: Stream::Audit,
-    id: 1,
+    id: super::AUDIT_ID_MIN,
     version: 1,
     name: "audit.gap",
     severity: Severity::Warning,
@@ -242,6 +248,7 @@ pub static AUDIT_GAP: EventDef = EventDef {
         unset_template: "unsequenced audit events may be lost, count unknown: {kind}",
         set_by: Roles::DAEMON,
     }),
+    daemon_only_actor: true,
 };
 
 /// Every entry of the catalogue.

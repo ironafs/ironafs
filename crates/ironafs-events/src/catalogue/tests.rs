@@ -6,7 +6,10 @@
 
 use alloc::vec::Vec;
 
-use super::{ALL, Audience, FieldKind, MAX_FIELDS, Roles, Stream, Subsystem, find};
+use super::{
+    ALL, AUDIT_GAP, AUDIT_ID_MAX, AUDIT_ID_MIN, Audience, DIAGNOSTIC_ID_MAX, DIAGNOSTIC_ID_MIN,
+    FieldKind, MAX_FIELDS, Roles, Stream, Subsystem, find,
+};
 use crate::limit::Loss;
 
 fn is_name(text: &str, max: usize, extra: &[u8]) -> bool {
@@ -34,16 +37,70 @@ fn every_field_has_an_allowed_class() {
 }
 
 #[test]
-fn ids_are_unique_per_stream() {
-    let mut seen = Vec::new();
+fn ids_are_unique_across_the_catalogue() {
+    let mut seen_ids = Vec::new();
+    let mut seen_provider_keys = Vec::new();
     for def in ALL {
         assert!(
-            !seen.contains(&(def.stream, def.id)),
-            "{} reuses its id",
-            def.name
+            !seen_ids.contains(&def.id),
+            "{} reuses id {}",
+            def.name,
+            def.id
         );
-        seen.push((def.stream, def.id));
+        assert!(
+            !seen_provider_keys.contains(&(def.id, def.version)),
+            "{} reuses provider key ({}, {})",
+            def.name,
+            def.id,
+            def.version
+        );
+        seen_ids.push(def.id);
+        seen_provider_keys.push((def.id, def.version));
     }
+}
+
+#[test]
+fn ids_stay_within_their_streams_reserved_range() {
+    assert!(DIAGNOSTIC_ID_MIN >= 1);
+    assert!(DIAGNOSTIC_ID_MAX < AUDIT_ID_MIN);
+    assert_eq!(
+        Stream::Diagnostic.id_range(),
+        DIAGNOSTIC_ID_MIN..=DIAGNOSTIC_ID_MAX
+    );
+    assert_eq!(Stream::Audit.id_range(), AUDIT_ID_MIN..=AUDIT_ID_MAX);
+
+    assert!(!Stream::Diagnostic.contains_id(0));
+    assert!(Stream::Diagnostic.contains_id(DIAGNOSTIC_ID_MIN));
+    assert!(Stream::Diagnostic.contains_id(DIAGNOSTIC_ID_MAX));
+    assert!(!Stream::Diagnostic.contains_id(AUDIT_ID_MIN));
+    assert!(!Stream::Diagnostic.contains_id(AUDIT_ID_MAX));
+
+    assert!(!Stream::Audit.contains_id(0));
+    assert!(!Stream::Audit.contains_id(DIAGNOSTIC_ID_MIN));
+    assert!(!Stream::Audit.contains_id(DIAGNOSTIC_ID_MAX));
+    assert!(Stream::Audit.contains_id(AUDIT_ID_MIN));
+    assert!(Stream::Audit.contains_id(AUDIT_ID_MAX));
+
+    for def in ALL {
+        assert_ne!(def.id, 0, "{} uses reserved id 0", def.name);
+        assert!(
+            def.stream.contains_id(def.id),
+            "{} has id {} outside {:?} range",
+            def.name,
+            def.id,
+            def.stream
+        );
+    }
+}
+
+#[test]
+fn daemon_only_actor_is_set_only_on_audit_events() {
+    for def in ALL {
+        if def.daemon_only_actor {
+            assert_eq!(def.stream, Stream::Audit, "{}", def.name);
+        }
+    }
+    assert!(AUDIT_GAP.daemon_only_actor());
 }
 
 #[test]
@@ -190,7 +247,7 @@ fn every_definition_is_complete() {
 #[test]
 fn find_returns_the_definition_of_that_stream_and_id() {
     assert_eq!(
-        find(Stream::Audit, 1).map(|def| def.name),
+        find(Stream::Audit, AUDIT_ID_MIN).map(|def| def.name),
         Some("audit.gap")
     );
     assert_eq!(
@@ -198,6 +255,15 @@ fn find_returns_the_definition_of_that_stream_and_id() {
         Some("events.lost")
     );
     assert_eq!(find(Stream::Diagnostic, 65_535), None);
+}
+
+#[test]
+fn find_refuses_wrong_stream_for_valid_id() {
+    assert_eq!(find(Stream::Diagnostic, AUDIT_ID_MIN), None);
+    assert_eq!(find(Stream::Audit, 1), None);
+    assert_eq!(find(Stream::Diagnostic, 0), None);
+    assert_eq!(find(Stream::Audit, 0), None);
+    assert_eq!(find(Stream::Audit, AUDIT_ID_MAX), None);
 }
 
 #[test]

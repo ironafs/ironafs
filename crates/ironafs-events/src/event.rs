@@ -10,7 +10,7 @@ use core::error::Error;
 use core::fmt;
 
 use crate::catalogue::{self, Condition, DataClass, EventDef, MAX_FIELDS, Role, Stream};
-use crate::field::{FieldSource, Value};
+use crate::field::{AuditEnvelope, FieldSource, Value};
 
 #[cfg(test)]
 mod tests;
@@ -79,6 +79,22 @@ pub enum EventError {
         /// The event's name.
         event: &'static str,
     },
+    /// An audit event built without an audit envelope (ADR 0004, O9, point
+    /// 3).
+    MissingAuditEnvelope {
+        /// The event's name.
+        event: &'static str,
+    },
+    /// An audit envelope attached to a diagnostic event.
+    AuditOnDiagnostic {
+        /// The event's name.
+        event: &'static str,
+    },
+    /// A daemon-only audit event given a user actor or named principal.
+    DaemonActorRequired {
+        /// The event's name.
+        event: &'static str,
+    },
 }
 
 impl fmt::Display for EventError {
@@ -119,6 +135,24 @@ impl fmt::Display for EventError {
             }
             Self::ReversedRange { event } => {
                 write!(formatter, "the range of event {event} is reversed")
+            }
+            Self::MissingAuditEnvelope { event } => {
+                write!(
+                    formatter,
+                    "audit event {event} is missing its audit envelope"
+                )
+            }
+            Self::AuditOnDiagnostic { event } => {
+                write!(
+                    formatter,
+                    "diagnostic event {event} cannot carry an audit envelope"
+                )
+            }
+            Self::DaemonActorRequired { event } => {
+                write!(
+                    formatter,
+                    "audit event {event} requires the daemon-only actor and no principal"
+                )
             }
         }
     }
@@ -212,6 +246,7 @@ pub struct Event {
     role: Role,
     direct: bool,
     fallback: Option<Unreachable>,
+    audit: Option<AuditEnvelope>,
     values: [Option<Value>; MAX_FIELDS],
 }
 
@@ -228,6 +263,7 @@ impl fmt::Debug for Event {
             .debug_struct("Event")
             .field("event", &self.def.name)
             .field("direct", &self.direct)
+            .field("audit", &self.audit.is_some())
             .field("fields", &FieldNames(set))
             .finish_non_exhaustive()
     }
@@ -273,6 +309,7 @@ impl Event {
                 role,
                 direct: false,
                 fallback: None,
+                audit: None,
                 values: Default::default(),
             },
         })
@@ -289,7 +326,7 @@ impl Event {
     /// use ironafs_events::{Delivery, Dropped, Event, Role};
     ///
     /// let replacement = Event::over_size(
-    ///     Dropped::Audit { id: 1, sequence: 42 },
+    ///     Dropped::Audit { id: 32_768, sequence: 42 },
     ///     Role::Daemon,
     ///     Delivery::Ordinary,
     /// )?;
@@ -301,8 +338,10 @@ impl Event {
     /// # Errors
     ///
     /// [`EventError::RoleNotAllowed`] for an audit event named by any role
-    /// but the daemon, which alone assigns audit sequences. Every role may
-    /// name a diagnostic event.
+    /// but the daemon, which alone assigns audit sequences, or
+    /// [`EventError::ValueNotAllowed`] if `id` lies outside the dropped
+    /// stream's reserved 16-bit range. Every role may name a diagnostic
+    /// event.
     pub fn over_size(dropped: Dropped, role: Role, delivery: Delivery) -> Result<Self, EventError> {
         let mut builder = Self::builder(&catalogue::EVENTS_OVER_SIZE, role)?;
         if delivery == Delivery::Direct {
@@ -330,6 +369,13 @@ impl Event {
     #[must_use]
     pub fn is_direct(&self) -> bool {
         self.direct
+    }
+
+    /// The event's audit envelope, present on every audit event and absent
+    /// on every diagnostic event (ADR 0004, O9, point 3).
+    #[must_use]
+    pub fn audit(&self) -> Option<&AuditEnvelope> {
+        self.audit.as_ref()
     }
 
     /// The template this event's message uses: the definition's
@@ -429,6 +475,29 @@ impl EventBuilder {
         Ok(builder)
     }
 
+    /// Attaches the common audit envelope required on every audit event
+    /// (ADR 0004, O9, point 3).
+    ///
+    /// # Errors
+    ///
+    /// [`EventError::AuditOnDiagnostic`] for a diagnostic event, or
+    /// [`EventError::DuplicateField`] if the audit envelope was already
+    /// set.
+    pub fn with_audit(mut self, envelope: AuditEnvelope) -> Result<Self, EventError> {
+        let def = self.event.def;
+        if def.stream != Stream::Audit {
+            return Err(EventError::AuditOnDiagnostic { event: def.name });
+        }
+        if self.event.audit.is_some() {
+            return Err(EventError::DuplicateField {
+                event: def.name,
+                field: "audit",
+            });
+        }
+        self.event.audit = Some(envelope);
+        Ok(self)
+    }
+
     /// Sets the field called `name`.
     ///
     /// # Errors
@@ -487,7 +556,12 @@ impl EventBuilder {
     /// leaves a set field unset; [`EventError::ReversedRange`] if the
     /// condition's values decrease; [`EventError::RoleNotAllowed`] if the
     /// condition's fields are set and the condition does not let this role
-    /// set them (`docs/specs/events.md` §5.1, point 10).
+    /// set them (`docs/specs/events.md` §5.1, point 10);
+    /// [`EventError::MissingAuditEnvelope`] if an audit event has no audit
+    /// envelope; [`EventError::DaemonActorRequired`] if a daemon-only audit
+    /// event carries a user actor or named principal; or
+    /// [`EventError::ValueNotAllowed`] if `events.over_size` names an event
+    /// id outside its chosen stream's reserved range.
     pub fn build(self) -> Result<Event, EventError> {
         let event = self.event;
         let def = event.def;
@@ -525,6 +599,31 @@ impl EventBuilder {
                     }
                     previous = *number;
                 }
+            }
+        }
+        if def.stream == Stream::Audit {
+            let Some(audit) = &event.audit else {
+                return Err(EventError::MissingAuditEnvelope { event: def.name });
+            };
+            if def.daemon_only_actor && !audit.is_daemon_only() {
+                return Err(EventError::DaemonActorRequired { event: def.name });
+            }
+        }
+        if def.name == catalogue::EVENTS_OVER_SIZE.name
+            && let Some(Value::Static(stream_name)) = event.value_of("stream")
+            && let Some(Value::Unsigned(id)) = event.value_of("event")
+        {
+            let target = if *stream_name == Stream::Audit.name() {
+                Stream::Audit
+            } else {
+                Stream::Diagnostic
+            };
+            let valid = u16::try_from(*id).is_ok_and(|id| target.contains_id(id));
+            if !valid {
+                return Err(EventError::ValueNotAllowed {
+                    event: def.name,
+                    field: "event",
+                });
             }
         }
         Ok(event)

@@ -7,11 +7,13 @@
 use core::fmt;
 
 use ironafs_events::{
-    Event, Policy, REDACTION_MARKER, Reference, Role, ServerText, Unreachable, catalogue,
-    write_redacted,
+    AuditOutcome, Event, Policy, REDACTION_MARKER, Reference, Role, ServerText, Unreachable,
+    catalogue, write_redacted,
 };
 
-use crate::support::{field, journald_encoder, parse_journald, parse_syslog, syslog_encoder};
+use crate::support::{
+    daemon_audit_envelope, field, journald_encoder, parse_journald, parse_syslog, syslog_encoder,
+};
 
 /// A stand-in for a secret type: its owner writes both formats with the
 /// marker, as section 5.2, point 5, asks.
@@ -147,6 +149,13 @@ fn a_fallback_without_the_policy_omits_identifiers_under_every_policy() {
 fn audit_fields_are_written_under_the_routine_policy() {
     let event = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
         .unwrap()
+        .with_audit(daemon_audit_envelope(
+            "client1",
+            0x33,
+            AuditOutcome::Uncertain,
+            50,
+        ))
+        .unwrap()
         .with("first", 5_u64)
         .unwrap()
         .with("last", 9_u64)
@@ -162,6 +171,14 @@ fn audit_fields_are_written_under_the_routine_policy() {
             .bytes(),
     )
     .unwrap();
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_SEQUENCE"), Some(&b"50"[..]));
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_HOST"), Some(&b"client1"[..]));
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_USER"), Some(&b"daemon"[..]));
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_PRINCIPAL"), Some(&b"-"[..]));
+    assert_eq!(
+        field(&fields, "IRONAFS_AUDIT_OUTCOME"),
+        Some(&b"uncertain"[..])
+    );
     assert_eq!(field(&fields, "IRONAFS_F_FIRST"), Some(&b"5"[..]));
     assert_eq!(field(&fields, "IRONAFS_F_LAST"), Some(&b"9"[..]));
 }

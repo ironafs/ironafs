@@ -8,7 +8,11 @@
 
 use ironafs_events::journald::JournaldEncoder;
 use ironafs_events::syslog::{APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, SyslogEncoder};
-use ironafs_events::{Event, FieldKind, Policy, Reference, Role, ServerText, catalogue};
+use ironafs_events::{
+    AUDIT_ID_MAX, AUDIT_ID_MIN, AuditEnvelope, AuditHost, AuditOutcome, CorrelationId,
+    DIAGNOSTIC_ID_MAX, DIAGNOSTIC_ID_MIN, Event, FieldKind, Policy, Reference, Role, ServerText,
+    Stream, catalogue,
+};
 use ironafs_test_support::Source;
 
 /// One journald field: its name and its value's bytes.
@@ -112,6 +116,34 @@ pub(crate) fn largest_origin() -> Origin {
     )
 }
 
+/// A daemon-only audit envelope with the given host, correlation byte,
+/// outcome and sequence.
+pub(crate) fn daemon_audit_envelope(
+    host: &str,
+    correlation_byte: u8,
+    outcome: AuditOutcome,
+    sequence: u64,
+) -> AuditEnvelope {
+    AuditEnvelope::daemon_only(
+        CorrelationId::from_bytes([correlation_byte; 16]),
+        AuditHost::new(host).unwrap(),
+        outcome,
+        sequence,
+    )
+}
+
+/// The worst-case daemon-only audit envelope: 64 bytes of `"` (valid
+/// `PRINTUSASCII` that doubles to 128 bytes when escaped in journald),
+/// `[0xff; 16]` correlation, `Uncertain` outcome, and `u64::MAX` sequence.
+pub(crate) fn worst_case_gap_envelope() -> AuditEnvelope {
+    daemon_audit_envelope(
+        &"\"".repeat(HOSTNAME_MAX),
+        0xff,
+        AuditOutcome::Uncertain,
+        u64::MAX,
+    )
+}
+
 /// An arbitrary event of any definition, with arbitrary values, some
 /// optional fields left out. The fields `docs/specs/events.md` §5.1,
 /// point 10, links follow its rule: an `audit.gap` range in order, or none
@@ -157,6 +189,14 @@ pub(crate) fn arbitrary_event_and_fields(source: &mut Source) -> (Event, Vec<&'s
             FieldKind::Unsigned if def.name() == "audit.gap" => {
                 builder.with(spec.name(), range[usize::from(spec.name() == "last")])
             }
+            FieldKind::Unsigned if def.name() == "events.over_size" && spec.name() == "event" => {
+                let id = if choice("stream") == Some("audit") {
+                    source.u64_in(u64::from(AUDIT_ID_MIN)..=u64::from(AUDIT_ID_MAX))
+                } else {
+                    source.u64_in(u64::from(DIAGNOSTIC_ID_MIN)..=u64::from(DIAGNOSTIC_ID_MAX))
+                };
+                builder.with(spec.name(), id)
+            }
             FieldKind::Unsigned => builder.with(spec.name(), source.u64_in(0..=spec.max())),
             FieldKind::Signed => builder.with(spec.name(), source.i64()),
             FieldKind::Bool => builder.with(spec.name(), source.bool()),
@@ -171,7 +211,21 @@ pub(crate) fn arbitrary_event_and_fields(source: &mut Source) -> (Event, Vec<&'s
         }
         .unwrap();
     }
-    if def.stream() == catalogue::Stream::Diagnostic && source.bool() {
+    if def.stream() == Stream::Audit {
+        let corr: [u8; 16] = source.bytes(16..=16).try_into().unwrap();
+        let host_bytes = source.vec_of(1..=HOSTNAME_MAX, |source| {
+            u8::try_from(source.u64_in(0x21..=0x7e)).unwrap()
+        });
+        let host = String::from_utf8(host_bytes).unwrap();
+        let outcome = *source.pick(&AuditOutcome::ALL);
+        let envelope = AuditEnvelope::daemon_only(
+            CorrelationId::from_bytes(corr),
+            AuditHost::new(&host).unwrap(),
+            outcome,
+            source.u64(),
+        );
+        builder = builder.with_audit(envelope).unwrap();
+    } else if source.bool() {
         builder = builder.direct().unwrap();
     }
     (builder.build().unwrap(), set)

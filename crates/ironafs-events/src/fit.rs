@@ -12,10 +12,11 @@ use core::fmt;
 
 use crate::catalogue::{self, Role, Stream};
 use crate::event::{Delivery, Dropped, Event, EventError};
-use crate::field::Value;
+use crate::field::{AuditEnvelope, AuditHost, AuditOutcome, CorrelationId, Value};
 use crate::redaction::Policy;
 use crate::render::{Limits, truncated};
 use crate::sink::{Count, Sink};
+use crate::syslog::HOSTNAME_MAX;
 
 /// A complete encoded message, within its sink's cap.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,8 +107,11 @@ pub(crate) type WholeWriter<'a> = dyn Fn(&mut dyn Sink, &Event) + 'a;
 /// Checks that `cap` carries every record of [`mandatory_records`] whole,
 /// as `write` encodes it (`docs/specs/events.md` §5.10, point 6).
 pub(crate) fn qualify(cap: usize, write: &WholeWriter<'_>) -> Result<(), CapError> {
+    let Some(records) = mandatory_records() else {
+        return Err(CapError::Unusable { needed: usize::MAX });
+    };
     let mut needed = 0_usize;
-    for record in mandatory_records() {
+    for record in records {
         // Every record is built from the catalogue's own choices, so none
         // fails; if one did, the cap could not be shown to carry it.
         let Ok(record) = record else {
@@ -127,30 +131,49 @@ pub(crate) fn qualify(cap: usize, write: &WholeWriter<'_>) -> Result<(), CapErro
 /// The records every sink must carry, at the largest values their fields
 /// take: the replacement of a refused event for each stream, each
 /// delivered through the daemon and directly, and an `audit.gap` of each
-/// kind, with one range where the kind has one (ADR 0005, point 1.7).
-fn mandatory_records() -> [Result<Event, EventError>; 7] {
+/// kind with its worst-case daemon-only audit envelope, with one range
+/// where the kind has one (ADR 0005, point 1.7).
+fn mandatory_records() -> Option<[Result<Event, EventError>; 7]> {
+    // 64 bytes of `"` are valid RFC 5424 `PRINTUSASCII` and double to 128
+    // bytes under escaping in journald.
+    let host = AuditHost::new(&"\"".repeat(HOSTNAME_MAX)).ok()?;
+    let envelope = || {
+        AuditEnvelope::daemon_only(
+            CorrelationId::from_bytes([0xff; 16]),
+            host.clone(),
+            AuditOutcome::Uncertain,
+            u64::MAX,
+        )
+    };
     let gap = |kind: &'static str| {
         Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)?
+            .with_audit(envelope())?
             .with("first", u64::MAX)?
             .with("last", u64::MAX)?
             .with("kind", kind)?
             .build()
     };
     let audit = Dropped::Audit {
-        id: u16::MAX,
+        id: catalogue::AUDIT_ID_MAX,
         sequence: u64::MAX,
     };
-    let diagnostic = Dropped::Diagnostic { id: u16::MAX };
-    [
+    let diagnostic = Dropped::Diagnostic {
+        id: catalogue::DIAGNOSTIC_ID_MAX,
+    };
+    Some([
         Event::over_size(audit, Role::Daemon, Delivery::Ordinary),
         Event::over_size(audit, Role::Daemon, Delivery::Direct),
         Event::over_size(diagnostic, Role::Daemon, Delivery::Ordinary),
         Event::over_size(diagnostic, Role::Daemon, Delivery::Direct),
         gap("known-loss"),
         gap("uncertain"),
-        Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
-            .and_then(|builder| builder.with("kind", "possible-loss")?.build()),
-    ]
+        Event::builder(&catalogue::AUDIT_GAP, Role::Daemon).and_then(|builder| {
+            builder
+                .with_audit(envelope())?
+                .with("kind", "possible-loss")?
+                .build()
+        }),
+    ])
 }
 
 /// Writes one message into a sink: the event, the limits it is rendered

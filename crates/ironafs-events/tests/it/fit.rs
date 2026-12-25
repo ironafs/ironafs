@@ -1,21 +1,27 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Fitting to the cap, qualifying a cap, and the replacement of a refused
-//! event (`docs/specs/events.md` §5.10; ADR 0005, point 1.7). Shortening
-//! server text, where its field stays and holds only the marker, happens
-//! at a qualified cap, and is checked here. Dropping an optional field
-//! happens only below a qualified cap for the catalogue's current entries,
-//! so the unit tests of each encoder exercise it.
+//! Fitting to the cap, qualifying a cap against complete audit gaps and
+//! replacements, and the replacement of a refused event
+//! (`docs/specs/events.md` §5.10 and §10.5; ADR 0005, point 1.7). With the
+//! complete audit envelope on `audit.gap`, every current catalogue entry
+//! fits every sink's least qualified cap, so shortening server text,
+//! dropping optional fields, and `OverSizeLimit` refusal are exercised
+//! below qualification in each encoder's unit tests.
 
-use ironafs_events::journald::JournaldEncoder;
-use ironafs_events::syslog::SyslogEncoder;
+use ironafs_events::journald::{JOURNALD_MAX_DATAGRAM, JournaldEncoder};
+use ironafs_events::syslog::{
+    APP_NAME_MAX, AppName, HOSTNAME_MAX, SYSLOG_FALLBACK_MAX, SyslogEncoder,
+};
 use ironafs_events::{
-    CapError, Delivery, Dropped, EncodeError, Encoded, Event, Policy, Reference, Role,
-    SERVER_TEXT_MAX, ServerText, Stream, TRUNCATION_MARKER, catalogue,
+    AUDIT_ID_MAX, AUDIT_ID_MIN, CapError, DIAGNOSTIC_ID_MAX, Delivery, Dropped, EncodeError,
+    Encoded, Event, Policy, Reference, Role, SERVER_TEXT_MAX, TRUNCATION_MARKER, catalogue,
 };
 
-use crate::support::{field, journald_encoder, largest_origin, parse_journald, syslog_encoder};
+use crate::support::{
+    field, journald_encoder, largest_origin, parse_journald, parse_syslog, syslog_encoder,
+    worst_case_gap_envelope,
+};
 use crate::volume::volume_offline;
 
 /// The catalogue's largest event: a direct `server.unreachable`, whose
@@ -34,10 +40,12 @@ fn direct_server_unreachable() -> Event {
 /// The records section 5.10, point 6, names, built here from the
 /// specification and not from the crate's own list: a replacement for
 /// each stream, delivered both ways, at the largest id and sequence the
-/// builder accepts, and a gap of each kind.
+/// builder accepts, and a complete `audit.gap` of each kind.
 fn loss_records() -> Vec<Event> {
     let gap = |kind| {
         Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+            .unwrap()
+            .with_audit(worst_case_gap_envelope())
             .unwrap()
             .with("first", u64::MAX)
             .unwrap()
@@ -52,10 +60,12 @@ fn loss_records() -> Vec<Event> {
     for delivery in [Delivery::Ordinary, Delivery::Direct] {
         for dropped in [
             Dropped::Audit {
-                id: u16::MAX,
+                id: AUDIT_ID_MAX,
                 sequence: u64::MAX,
             },
-            Dropped::Diagnostic { id: u16::MAX },
+            Dropped::Diagnostic {
+                id: DIAGNOSTIC_ID_MAX,
+            },
         ] {
             records.push(Event::over_size(dropped, Role::Daemon, delivery).unwrap());
         }
@@ -64,6 +74,8 @@ fn loss_records() -> Vec<Event> {
         gap("known-loss"),
         gap("uncertain"),
         Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+            .unwrap()
+            .with_audit(worst_case_gap_envelope())
             .unwrap()
             .with("kind", "possible-loss")
             .unwrap()
@@ -125,29 +137,176 @@ fn a_cap_is_qualified_against_the_largest_loss_records() {
     }
 }
 
+/// Builds the worst-case daemon-only `audit.gap` of `kind`.
+fn complete_gap(kind: &'static str) -> Event {
+    let builder = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+        .unwrap()
+        .with_audit(worst_case_gap_envelope())
+        .unwrap()
+        .with("kind", kind)
+        .unwrap();
+    if kind == "possible-loss" {
+        builder.build().unwrap()
+    } else {
+        builder
+            .with("first", u64::MAX)
+            .unwrap()
+            .with("last", u64::MAX)
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+}
+
+#[track_caller]
+fn assert_syslog_complete_gap(
+    encoder: &SyslogEncoder,
+    gap: &Event,
+    kind: &str,
+    expected_len: usize,
+) {
+    let encoded = encoder.encode(gap).unwrap();
+    assert!(!encoded.truncated(), "{kind}");
+    assert_eq!(encoded.bytes().len(), expected_len, "syslog {kind}");
+    assert!(encoded.bytes().len() <= SYSLOG_FALLBACK_MAX);
+
+    let raw_host = "\"".repeat(HOSTNAME_MAX);
+    let max_u64 = u64::MAX.to_string();
+    let max_corr = "ff".repeat(16);
+    let text = String::from_utf8(encoded.into_bytes()).unwrap();
+    let (header, pairs) = parse_syslog(&text).unwrap();
+    assert_eq!(header[2], raw_host, "{kind}");
+    assert_eq!(header[5], "ironafs.audit.32768", "{kind}");
+    let pair = |key: &str| {
+        pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(pair("a_seq"), Some(max_u64.as_str()), "{kind}");
+    assert_eq!(pair("a_corr"), Some(max_corr.as_str()), "{kind}");
+    assert_eq!(pair("a_user"), Some("daemon"), "{kind}");
+    assert_eq!(pair("a_princ"), Some("-"), "{kind}");
+    assert_eq!(pair("a_outcome"), Some("uncertain"), "{kind}");
+    if kind == "possible-loss" {
+        assert_eq!(pair("f_first"), None, "{kind}");
+        assert_eq!(pair("f_last"), None, "{kind}");
+    } else {
+        assert_eq!(pair("f_first"), Some(max_u64.as_str()), "{kind}");
+        assert_eq!(pair("f_last"), Some(max_u64.as_str()), "{kind}");
+    }
+}
+
+#[track_caller]
+fn assert_journald_complete_gap(
+    encoder: &JournaldEncoder,
+    gap: &Event,
+    kind: &str,
+    expected_len: usize,
+) {
+    let encoded = encoder.encode(gap).unwrap();
+    assert!(!encoded.truncated(), "{kind}");
+    assert_eq!(encoded.bytes().len(), expected_len, "journald {kind}");
+    assert!(encoded.bytes().len() <= JOURNALD_MAX_DATAGRAM);
+
+    let escaped_host = r#"\""#.repeat(HOSTNAME_MAX);
+    let max_u64 = u64::MAX.to_string();
+    let max_corr = "ff".repeat(16);
+    let fields = parse_journald(encoded.bytes()).unwrap();
+    assert_eq!(
+        field(&fields, "MESSAGE_ID"),
+        Some(&b"771546f4bcf0d0b7054f753000028000"[..])
+    );
+    assert_eq!(field(&fields, "IRONAFS_EVENT"), Some(&b"32768"[..]));
+    assert_eq!(
+        field(&fields, "IRONAFS_AUDIT_SEQUENCE"),
+        Some(max_u64.as_bytes())
+    );
+    assert_eq!(
+        field(&fields, "IRONAFS_AUDIT_CORRELATION"),
+        Some(max_corr.as_bytes())
+    );
+    assert_eq!(
+        field(&fields, "IRONAFS_AUDIT_HOST"),
+        Some(escaped_host.as_bytes())
+    );
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_USER"), Some(&b"daemon"[..]));
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_PRINCIPAL"), Some(&b"-"[..]));
+    assert_eq!(
+        field(&fields, "IRONAFS_AUDIT_OUTCOME"),
+        Some(&b"uncertain"[..])
+    );
+    if kind == "possible-loss" {
+        assert_eq!(field(&fields, "IRONAFS_F_FIRST"), None);
+        assert_eq!(field(&fields, "IRONAFS_F_LAST"), None);
+    } else {
+        assert_eq!(field(&fields, "IRONAFS_F_FIRST"), Some(max_u64.as_bytes()));
+        assert_eq!(field(&fields, "IRONAFS_F_LAST"), Some(max_u64.as_bytes()));
+    }
+}
+
+/// Acceptance test `complete_gap_fit` (`docs/specs/events.md` §10.5):
+/// all three `audit.gap` kinds with the final 5-digit audit id (`32_768`),
+/// maximum escaped daemon-only identities (`"` repeated 64 times), full
+/// headers and framing fit within `SYSLOG_FALLBACK_MAX` (480 octets) and
+/// `JOURNALD_MAX_DATAGRAM` (16 KiB) without truncation or substitution,
+/// and caps below the qualified minimum are refused.
+#[test]
+fn complete_gap_fit() {
+    let syslog_largest = SyslogEncoder::new(largest_origin(), Policy::Routine);
+    let syslog_usual = syslog_encoder(Policy::Routine);
+    let journald_largest = JournaldEncoder::new(
+        AppName::new(&"a".repeat(APP_NAME_MAX)).unwrap(),
+        Policy::Routine,
+    );
+    let journald_usual = journald_encoder(Policy::Routine);
+
+    // Refusal strictly below the qualified minimum on every sink.
+    assert_eq!(
+        syslog_largest.clone().with_cap(476).err(),
+        Some(CapError::Unusable { needed: 477 })
+    );
+    assert_eq!(
+        syslog_usual.clone().with_cap(430).err(),
+        Some(CapError::Unusable { needed: 431 })
+    );
+    assert_eq!(
+        journald_largest.clone().with_cap(775).err(),
+        Some(CapError::Unusable { needed: 776 })
+    );
+    assert_eq!(
+        journald_usual.clone().with_cap(735).err(),
+        Some(CapError::Unusable { needed: 736 })
+    );
+
+    let syslog_largest_q = syslog_largest.with_cap(477).unwrap();
+    let syslog_usual_q = syslog_usual.with_cap(431).unwrap();
+    let journald_largest_q = journald_largest.with_cap(776).unwrap();
+    let journald_usual_q = journald_usual.with_cap(736).unwrap();
+
+    for (kind, s_largest, s_usual, j_largest, j_usual) in [
+        ("known-loss", 477_usize, 431_usize, 776_usize, 736_usize),
+        ("uncertain", 475, 429, 774, 734),
+        ("possible-loss", 420, 374, 703, 663),
+    ] {
+        let gap = complete_gap(kind);
+        assert_syslog_complete_gap(&syslog_largest_q, &gap, kind, s_largest);
+        assert_syslog_complete_gap(&syslog_usual_q, &gap, kind, s_usual);
+        assert_journald_complete_gap(&journald_largest_q, &gap, kind, j_largest);
+        assert_journald_complete_gap(&journald_usual_q, &gap, kind, j_usual);
+    }
+}
+
 #[test]
 fn the_replacement_fits_wherever_the_original_was_refused() {
     for sink in Sink::all() {
         let Err(CapError::Unusable { needed }) = sink.with_cap(0) else {
             panic!("a zero cap was qualified");
         };
-        // The original and its replacement go through the same encoder,
-        // with the same cap, and the replacement is delivered as the
-        // original was: directly. At its least qualified cap journald
-        // carries every catalogue event, so only the syslog sinks refuse
-        // the original; the direct replacement is checked on every sink.
         let sink = sink.with_cap(needed).unwrap();
-        let original = sink.encode(&direct_server_unreachable());
-        match sink {
-            Sink::Journald(_) => assert!(original.is_ok(), "{original:?}"),
-            Sink::Syslog(_) => assert_eq!(
-                original,
-                Err(EncodeError::OverSizeLimit {
-                    stream: Stream::Diagnostic,
-                    id: 100
-                })
-            ),
-        }
+        // Every current catalogue event fits at the least qualified cap;
+        // exact refusal below qualification is exercised in `syslog::tests`.
+        assert!(sink.encode(&direct_server_unreachable()).is_ok());
         let replacement = Event::over_size(
             Dropped::Diagnostic { id: 100 },
             Role::Daemon,
@@ -170,9 +329,10 @@ fn the_replacement_fits_wherever_the_original_was_refused() {
 
 #[test]
 fn the_largest_accepted_loss_record_fits_the_least_qualified_cap() {
-    let largest = Event::over_size(
+    let largest = complete_gap("known-loss");
+    let over_size = Event::over_size(
         Dropped::Audit {
-            id: u16::MAX,
+            id: AUDIT_ID_MAX,
             sequence: u64::MAX,
         },
         Role::Daemon,
@@ -183,83 +343,56 @@ fn the_largest_accepted_loss_record_fits_the_least_qualified_cap() {
         let Err(CapError::Unusable { needed }) = sink.with_cap(0) else {
             panic!("a zero cap was qualified");
         };
-        let encoded = sink.with_cap(needed).unwrap().encode(&largest).unwrap();
+        let qualified = sink.with_cap(needed).unwrap();
+        let encoded = qualified.encode(&largest).unwrap();
         assert_eq!(encoded.bytes().len(), needed);
+        assert!(!encoded.truncated());
+        let replacement = qualified.encode(&over_size).unwrap();
+        assert!(replacement.bytes().len() <= needed);
+        assert!(!replacement.truncated());
     }
-    // The largest syslog origin: 150 header octets, 136 of pairs and 92 of
-    // message (section 10.5).
+    // The largest syslog origin: 156 header octets, 51 identity pairs,
+    // 117 audit envelope pairs, 77 payload pairs, and 76 of message
+    // (section 10.5).
     let Err(CapError::Unusable { needed }) = Sink::all()[2].with_cap(0) else {
         panic!("a zero cap was qualified");
     };
-    assert_eq!(needed, 378);
+    assert_eq!(needed, 477);
 }
 
-/// What a qualified cap promises is only the loss records (section 5.10,
-/// point 6). At the least qualified cap of the largest syslog origin, 378
-/// octets: a direct `server.unreachable` (385) is refused; the ordinary one
-/// (376) fits; and the largest `volume.offline` (a direct write revealing
-/// identifiers, volume 2^64 - 1, more than 256 bytes of server text: 394
-/// whole) is shortened to 344: its `message` field is still written, and
-/// holds only the marker in place of the derived value. No field is
-/// dropped.
 #[test]
-fn a_qualified_cap_promises_only_the_loss_records() {
-    let sink = SyslogEncoder::new(largest_origin(), Policy::Routine)
-        .with_cap(378)
-        .unwrap();
+fn a_qualified_cap_refuses_caps_below_the_complete_gap_size() {
     assert_eq!(
-        sink.encode(&direct_server_unreachable()),
-        Err(EncodeError::OverSizeLimit {
-            stream: Stream::Diagnostic,
-            id: 100
-        })
+        SyslogEncoder::new(largest_origin(), Policy::Routine)
+            .with_cap(378)
+            .err(),
+        Some(CapError::Unusable { needed: 477 })
     );
-    let ordinary = Event::builder(&catalogue::SERVER_UNREACHABLE, Role::Daemon)
-        .unwrap()
-        .with("server", Reference::from_bytes([0xee; 32]))
-        .unwrap()
-        .build()
-        .unwrap();
-    assert_eq!(sink.encode(&ordinary).unwrap().bytes().len(), 376);
-    let volume = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
-        .unwrap()
-        .direct()
-        .unwrap()
-        .with("volume", u64::MAX)
-        .unwrap()
-        .with(
-            "message",
-            ServerText::from_wire(&[b'x'; SERVER_TEXT_MAX + 1]),
-        )
-        .unwrap()
-        .build()
-        .unwrap();
-    let revealing = SyslogEncoder::new(largest_origin(), Policy::RevealIdentifiers);
-    let whole = revealing.encode(&volume).unwrap();
-    assert_eq!(whole.bytes().len(), 394);
-    let cut = revealing.with_cap(378).unwrap().encode(&volume).unwrap();
-    assert_eq!(cut.bytes().len(), 344);
-    assert!(cut.truncated());
-    let text = String::from_utf8(cut.into_bytes()).unwrap();
-    assert!(!text.contains("[server text"), "{text}");
-    assert!(
-        text.contains(&format!(" f_message=\"{TRUNCATION_MARKER}\" ")),
-        "{text}"
+    assert_eq!(
+        syslog_encoder(Policy::Routine).with_cap(275).err(),
+        Some(CapError::Unusable { needed: 431 })
     );
-    assert!(text.contains(" f_volume=18446744073709551615 "), "{text}");
+    assert_eq!(
+        journald_encoder(Policy::Routine).with_cap(434).err(),
+        Some(CapError::Unusable { needed: 736 })
+    );
 }
 
 #[test]
 fn each_audit_replacement_names_its_sequence() {
     for sequence in [41_u64, 42] {
         let replacement = Event::over_size(
-            Dropped::Audit { id: 7, sequence },
+            Dropped::Audit {
+                id: AUDIT_ID_MIN,
+                sequence,
+            },
             Role::Daemon,
             Delivery::Ordinary,
         )
         .unwrap();
-        let message =
-            format!("event dropped: over the size limit (audit event 7, sequence {sequence})");
+        let message = format!(
+            "event dropped: over the size limit (audit event {AUDIT_ID_MIN}, sequence {sequence})"
+        );
 
         let journald = journald_encoder(Policy::Routine)
             .encode(&replacement)
@@ -267,7 +400,10 @@ fn each_audit_replacement_names_its_sequence() {
         let fields = parse_journald(journald.bytes()).unwrap();
         assert_eq!(field(&fields, "MESSAGE"), Some(message.as_bytes()));
         assert_eq!(field(&fields, "IRONAFS_F_STREAM"), Some(&b"audit"[..]));
-        assert_eq!(field(&fields, "IRONAFS_F_EVENT"), Some(&b"7"[..]));
+        assert_eq!(
+            field(&fields, "IRONAFS_F_EVENT"),
+            Some(AUDIT_ID_MIN.to_string().as_bytes())
+        );
         assert_eq!(
             field(&fields, "IRONAFS_F_SEQUENCE"),
             Some(sequence.to_string().as_bytes())
@@ -280,38 +416,11 @@ fn each_audit_replacement_names_its_sequence() {
             String::from_utf8_lossy(syslog.bytes()),
             format!(
                 "<28>1 - client1 ironafsd 4242 ironafs.diag.3 - event=events.over_size v=1 \
-                 subsystem=events audience=operational f_stream=\"audit\" f_event=7 \
+                 subsystem=events audience=operational f_stream=\"audit\" f_event={AUDIT_ID_MIN} \
                  f_sequence={sequence} msg=\"{message}\""
             )
         );
     }
-}
-
-#[test]
-fn an_event_whose_required_fields_do_not_fit_is_refused() {
-    let event = direct_server_unreachable();
-    let exact = syslog_encoder(Policy::Routine)
-        .encode(&event)
-        .unwrap()
-        .bytes()
-        .len();
-    assert!(
-        syslog_encoder(Policy::Routine)
-            .with_cap(exact)
-            .unwrap()
-            .encode(&event)
-            .is_ok()
-    );
-    assert_eq!(
-        syslog_encoder(Policy::Routine)
-            .with_cap(exact - 1)
-            .unwrap()
-            .encode(&event),
-        Err(EncodeError::OverSizeLimit {
-            stream: Stream::Diagnostic,
-            id: 100
-        })
-    );
 }
 
 #[test]

@@ -6,13 +6,14 @@
 
 use ironafs_events::journald::JOURNALD_MAX_DATAGRAM;
 use ironafs_events::{
-    CapError, DataClass, EncodeError, Event, EventError, Policy, Reference, Role, catalogue,
+    AUDIT_ID_MIN, AuditOutcome, CapError, DataClass, EncodeError, Event, EventError, Policy,
+    Reference, Role, catalogue,
 };
 use ironafs_test_support::{Property, Source};
 
 use crate::support::{
-    arbitrary_event, arbitrary_event_and_fields, field, golden_volume_offline, is_journald_name,
-    journald_encoder, parse_journald,
+    arbitrary_event, arbitrary_event_and_fields, daemon_audit_envelope, field,
+    golden_volume_offline, is_journald_name, journald_encoder, parse_journald,
 };
 
 #[test]
@@ -94,6 +95,13 @@ IRONAFS_F_SERVER={hex}\n"
 fn an_audit_gap_carries_the_audit_stream_and_its_own_message_id() {
     let event = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
         .unwrap()
+        .with_audit(daemon_audit_envelope(
+            "client1",
+            0xab,
+            AuditOutcome::Recorded,
+            99,
+        ))
+        .unwrap()
         .with("first", 10_u64)
         .unwrap()
         .with("last", 12_u64)
@@ -110,14 +118,36 @@ fn an_audit_gap_carries_the_audit_stream_and_its_own_message_id() {
     );
     assert_eq!(
         field(&fields, "MESSAGE_ID"),
-        Some(&b"771546f4bcf0d0b7054f753000020001"[..])
+        Some(&b"771546f4bcf0d0b7054f753000028000"[..])
     );
+    assert_eq!(field(&fields, "IRONAFS_EVENT"), Some(&b"32768"[..]));
     assert_eq!(field(&fields, "IRONAFS_STREAM"), Some(&b"audit"[..]));
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_SEQUENCE"), Some(&b"99"[..]));
+    assert_eq!(
+        field(&fields, "IRONAFS_AUDIT_CORRELATION"),
+        Some(&b"abababababababababababababababab"[..])
+    );
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_HOST"), Some(&b"client1"[..]));
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_USER"), Some(&b"daemon"[..]));
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_PRINCIPAL"), Some(&b"-"[..]));
+    assert_eq!(
+        field(&fields, "IRONAFS_AUDIT_OUTCOME"),
+        Some(&b"recorded"[..])
+    );
+    assert_eq!(field(&fields, "IRONAFS_F_FIRST"), Some(&b"10"[..]));
+    assert_eq!(field(&fields, "IRONAFS_F_LAST"), Some(&b"12"[..]));
 }
 
 #[test]
 fn a_possible_loss_gap_writes_no_range() {
     let event = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+        .unwrap()
+        .with_audit(daemon_audit_envelope(
+            "client1",
+            0x00,
+            AuditOutcome::Uncertain,
+            7,
+        ))
         .unwrap()
         .with("kind", "possible-loss")
         .unwrap()
@@ -128,6 +158,18 @@ fn a_possible_loss_gap_writes_no_range() {
     assert_eq!(
         field(&fields, "MESSAGE"),
         Some(&b"unsequenced audit events may be lost, count unknown: possible-loss"[..])
+    );
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_SEQUENCE"), Some(&b"7"[..]));
+    assert_eq!(
+        field(&fields, "IRONAFS_AUDIT_CORRELATION"),
+        Some(&b"00000000000000000000000000000000"[..])
+    );
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_HOST"), Some(&b"client1"[..]));
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_USER"), Some(&b"daemon"[..]));
+    assert_eq!(field(&fields, "IRONAFS_AUDIT_PRINCIPAL"), Some(&b"-"[..]));
+    assert_eq!(
+        field(&fields, "IRONAFS_AUDIT_OUTCOME"),
+        Some(&b"uncertain"[..])
     );
     assert_eq!(field(&fields, "IRONAFS_F_FIRST"), None);
     assert_eq!(field(&fields, "IRONAFS_F_LAST"), None);
@@ -145,7 +187,7 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
         .check(
             |source: &mut Source| {
                 let (event, set) = arbitrary_event_and_fields(source);
-                (event, set, source.usize_in(0..=600))
+                (event, set, source.usize_in(0..=900))
             },
             |(event, set, cap)| {
                 // Caps around the qualifying size, so refused caps and whole
@@ -181,6 +223,17 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                             field(&fields, "IRONAFS_TRUNCATED").is_some(),
                             encoded.truncated()
                         );
+                        let is_audit = def.stream() == catalogue::Stream::Audit;
+                        for name in [
+                            "IRONAFS_AUDIT_SEQUENCE",
+                            "IRONAFS_AUDIT_CORRELATION",
+                            "IRONAFS_AUDIT_HOST",
+                            "IRONAFS_AUDIT_USER",
+                            "IRONAFS_AUDIT_PRINCIPAL",
+                            "IRONAFS_AUDIT_OUTCOME",
+                        ] {
+                            assert_eq!(field(&fields, name).is_some(), is_audit, "{name}");
+                        }
                         // Which fields are written follows from the inputs:
                         // a field set and not an identifier of a routine
                         // diagnostic event is written; a required one
@@ -238,7 +291,7 @@ fn the_public_role_restriction_is_the_one_build_enforces() {
             .unwrap()
             .with("stream", "audit")
             .unwrap()
-            .with("event", 65_u64)
+            .with("event", u64::from(AUDIT_ID_MIN))
             .unwrap()
             .with("sequence", 1_u64)
             .unwrap()
@@ -254,6 +307,13 @@ fn the_public_role_restriction_is_the_one_build_enforces() {
 #[test]
 fn the_public_template_is_the_one_the_message_uses() {
     let unsequenced = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+        .unwrap()
+        .with_audit(daemon_audit_envelope(
+            "client1",
+            0x01,
+            AuditOutcome::Uncertain,
+            1,
+        ))
         .unwrap()
         .with("kind", "possible-loss")
         .unwrap()

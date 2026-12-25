@@ -24,8 +24,24 @@ pub const CATALOGUE_VERSION: u16 = 1;
 /// The most fields one event has (`docs/specs/events.md` §5.1, point 1).
 pub const MAX_FIELDS: usize = 8;
 
-/// The stream an event belongs to. Each stream has its own id space, and
-/// only the daemon emits audit (ADR 0004, O9, point 1).
+/// The first diagnostic event id (`docs/specs/events.md` §5.1, point 1).
+pub const DIAGNOSTIC_ID_MIN: u16 = 1;
+
+/// The last diagnostic event id (`docs/specs/events.md` §5.1, point 1).
+pub const DIAGNOSTIC_ID_MAX: u16 = 32_767;
+
+/// The first audit event id (`docs/specs/events.md` §5.1, point 1).
+pub const AUDIT_ID_MIN: u16 = 32_768;
+
+/// The last audit event id (`docs/specs/events.md` §5.1, point 1).
+pub const AUDIT_ID_MAX: u16 = u16::MAX;
+
+/// The stream an event belongs to. Each stream owns a disjoint 16-bit id
+/// range ([`DIAGNOSTIC_ID_MIN`]..=[`DIAGNOSTIC_ID_MAX`] for diagnostic,
+/// [`AUDIT_ID_MIN`]..=[`AUDIT_ID_MAX`] for audit) so every entry has a
+/// globally unique `(id, version)` under one Windows provider, while the
+/// stream stays the routing discriminant. Only the daemon emits audit
+/// (ADR 0004, O2, point 6, O8, point 3, and O9, point 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stream {
     /// Every event that is not audit.
@@ -41,6 +57,25 @@ impl Stream {
         match self {
             Self::Diagnostic => "diagnostic",
             Self::Audit => "audit",
+        }
+    }
+
+    /// The reserved 16-bit id range for events in this stream
+    /// (`docs/specs/events.md` §5.1, point 1).
+    #[must_use]
+    pub const fn id_range(self) -> core::ops::RangeInclusive<u16> {
+        match self {
+            Self::Diagnostic => DIAGNOSTIC_ID_MIN..=DIAGNOSTIC_ID_MAX,
+            Self::Audit => AUDIT_ID_MIN..=AUDIT_ID_MAX,
+        }
+    }
+
+    /// Whether `id` lies in this stream's reserved 16-bit range.
+    #[must_use]
+    pub const fn contains_id(self, id: u16) -> bool {
+        match self {
+            Self::Diagnostic => id >= DIAGNOSTIC_ID_MIN && id <= DIAGNOSTIC_ID_MAX,
+            Self::Audit => id >= AUDIT_ID_MIN,
         }
     }
 }
@@ -376,7 +411,7 @@ pub(crate) struct Condition {
 ///
 /// static FORGED: EventDef = EventDef {
 ///     stream: Stream::Audit,
-///     id: 9,
+///     id: 32_768,
 ///     version: 1,
 ///     name: "forged",
 ///     severity: Severity::Notice,
@@ -388,6 +423,7 @@ pub(crate) struct Condition {
 ///     remedy: "",
 ///     producers: Roles::ALL,
 ///     condition: None,
+///     daemon_only_actor: true,
 /// };
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,16 +441,18 @@ pub struct EventDef {
     pub(crate) remedy: &'static str,
     pub(crate) producers: Roles,
     pub(crate) condition: Option<Condition>,
+    pub(crate) daemon_only_actor: bool,
 }
 
 impl EventDef {
-    /// The stream; ids are unique within it.
+    /// The stream, which selects routing and its reserved id range.
     #[must_use]
     pub const fn stream(&self) -> Stream {
         self.stream
     }
 
-    /// The id, never reused (ADR 0004, O2, point 1).
+    /// The id, unique across the catalogue within its stream's reserved
+    /// range, and never reused (ADR 0004, O2, points 1 and 6).
     #[must_use]
     pub const fn id(&self) -> u16 {
         self.id
@@ -505,6 +543,13 @@ impl EventDef {
     #[must_use]
     pub const fn producers(&self) -> Roles {
         self.producers
+    }
+
+    /// Whether this event requires the daemon-only audit actor and an
+    /// absent principal (`docs/specs/events.md` §5.2, point 7).
+    #[must_use]
+    pub const fn daemon_only_actor(&self) -> bool {
+        self.daemon_only_actor
     }
 
     /// The position of the field called `name`, if the event has one.
