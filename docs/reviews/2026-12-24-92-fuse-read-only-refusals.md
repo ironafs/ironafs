@@ -3,7 +3,7 @@
 
 # Refusals of a read-only mount, NOTIFY_REPLY and READDIR in the FUSE codec (#92)
 
-Draft: round 4 read the whole change and passed it with three minors. Their fixes are not verified yet. The second family and the consistency pass are open.
+Draft: round 5, the second family's first read, failed the change with 1 blocker, 3 majors and 17 minors. Fix round 5 is written and not verified yet. The lines of the consistency pass are those of the code before fix round 5; another family rewrites them.
 
 Class S. Part of [#92](https://github.com/ironafs/ironafs/issues/92), which stays open.
 
@@ -13,9 +13,9 @@ Base: `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`. The change as fix round 3 leav
 
 ## What changes
 
-- **Refusals.** [fuse-codec.md](../specs/fuse-codec.md) 5.4, point 12, is new. `errno::for_read_only_mount` is its table: `EROFS` for a change the contract offers, `EOPNOTSUPP` for the other 21 opcodes. The specification said `EOPNOTSUPP` for all of them before. The function takes a `NotDecodedOpcode`, a type with those 32 opcodes only.
+- **Refusals.** [fuse-codec.md](../specs/fuse-codec.md) 5.4, point 12, is new. `errno::for_read_only_mount` is its table: `EROFS` for ten changes the contract offers, `EINVAL` for RENAME2, `EOPNOTSUPP` for the other 21 opcodes. The specification said `EOPNOTSUPP` for all of them before. The function takes a `NotDecodedOpcode`, a type with those 32 opcodes only.
 - **NOTIFY_REPLY is not refused by the table.** Whether it takes a reply is UNVERIFIED (Q9). It has a variant of its own, `Request::NotifyReply`, because `Request::NotDecoded` now holds the narrower type. As on the base, its request comes with an error-only reply token and its id stays pending until it is answered.
-- **An exception in vfs-contract 5.6, point 8.** The contract has the values of a reserved operation checked before its refusal. On a read-only mount only, a layer may now refuse a change by its kind alone, each request by itself. A rename with flags is then `ReadOnly`: the mount's refusal comes before the flag's. ADR 0004, N46, point 1, and C10, point 6, say otherwise as written; vfs-contract section 13, Q10, records the two Working amendments that this needs.
+- **An exception in vfs-contract 5.6, point 8.** The contract has the values of a reserved operation checked before its refusal. On a read-only mount only, a layer may now refuse a change by its kind alone, each request by itself. A rename with flags keeps the answer of ADR 0004, N46, point 1, and C10, point 6. Whether a read-only mount may refuse it as read-only is vfs-contract section 13, Q10, which an amendment settles. Until fix round 5 the change answered it as read-only.
 - **Tests.** The wire values of a decoded READDIR and of an opcode that is not decoded are compared with the bytes of the request, in the property test, the seed replay and the fuzz target. Two seeds are new.
 - **Open questions.** Q1 names what each missing part of the codec needs, and that parts 1 to 5 block the Linux layer. Q8, Q9 and Q10 are new.
 
@@ -69,8 +69,9 @@ MISSING, because the specification does not state the layouts: the invalidation 
 | 2, whole change | 2026-12-24 | the same seat and limits | `5a633aa8a61394c53b0465b71a3af1a8ca2d78f0` | FAIL 0/3/2 |
 | 3, verification of fix round 2 and a fresh security read | 2026-12-24 | the same seat and limits | `dc90275f07272db3867123eeca77323eb9cc4698` | PASS 0/0/3 |
 | 4, whole change with the part "After the run on a mount", and a security read | 2026-12-24 | the same seat and limits | `7d5a70f73a80d633d1e00b7674ac875a31a9868e` | PASS 0/0/3 |
+| 5, whole change by a second family, with the lines of the consistency pass and the pull request text | 2026-12-24 | `codex:gpt-6.2-sol`, with the repository, read-only; it ran no build or test | `68c868a90fefe8f50e08183f85ed4587e145c8b9` | FAIL 1/3/17 |
 
-Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Round 4 was asked to verify fix round 3; it returned no finding on it and no separate verdict for each. It could not read the run's log, which is not in this repository. Open: the verification of fix round 4, a second family, and both consistency seats. Claude wrote the change, so no Claude seat may review it.
+Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Round 4 was asked to verify fix round 3; it returned no finding on it and no separate verdict for each. It could not read the run's log, which is not in this repository. Round 5 could not check the run's log, the reported executions, what the report's cap left out, or the authorship. Open: the verification of fix round 5, and the consistency lines on the code it leaves. Claude wrote the change, so no Claude seat may review it.
 
 ## Findings of round 1
 
@@ -124,6 +125,64 @@ Each was checked at its source; none is refuted. The fixes are in `d410ecb711bcb
 | 3 | minor, introduced by the NOTIFY_REPLY commit, consistency between parts | The doc comment of `Request` counted three requests that take no reply | Fixed: four |
 
 EXECUTED on macOS, arm64, on 2026-12-24, at that tree: `cargo nextest run -p ironafs-fuse --retries 0 --no-tests fail`, 110 passed; its doc-tests, passed; `cargo clippy -p ironafs-fuse --all-targets`, warnings denied, no warning; `cargo fmt --all --check`, `cargo xtask check-length` and `reuse lint`, passed. `cargo xtask reuse-report --worktree HEAD` before the commit ranked no item: no function or type changed.
+
+## Findings of round 5
+
+Each was checked at its source; none is refuted. "Run" below is the commits that brought the run's results. The fixes are in `7a7606bf07fcb3d168cce0ff591eccac5f02ec07`, `cee28e05e8dbbc3b988151fef7357a42985f5d23`, `65ce0a0154b30649dfb927cf1c3f7e87bc6cec63`, `9392d0650759768c7b75e7d0196952ac525e2421` and `68897d708393fe72a1fd23341e7c7c6a13ffaa2e`, tree `143f868c523bc68818bba306d3cb156790fbc369`. They are not verified yet.
+
+| # | Severity, origin, kind | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | blocker, pre-existing, contract | Code, tests and both specifications answered every RENAME2 with `EROFS`, while the amendments of N46, point 1, and C10, point 6, that this needs are open | Deferred: the disputed answer is taken out, and Q10 of vfs-contract keeps the question. A RENAME2 is answered as a rename with flags, "not supported", shown as `EINVAL`. RENAME, which carries no flags, stays `EROFS`: both ADR points speak of flags only |
+| 2 | major, pre-existing (the encoder), contract | The core can return no entries for a listing that goes on, and the encoder made of that an empty reply, which is the end | Fixed: `ReplyTo::directory` takes a `Listing`, `Ended` or `Continues`, as a second argument, and an empty reply needs `Ended`. vfs-contract 5.5, point 3, says what no entries mean. Tested beside a true end |
+| 3 | major, introduced by the run, contract | "Not cached is a purge applied" did not exclude a wrongly encoded notification, which got the same `ENOENT` in FM8 | Fixed: vfs-contract 5.10, point 4, is limited to a correctly encoded invalidation in FM11's cases, and asks the sender's acceptance test to tell the two apart; fuse-codec.md Q1, part 2, names that test |
+| 4 | major, introduced by fix round 1, other (tests) | The decode property took its labels from the decoder's answer, so a wrong refusal passed | Fixed: the expected outcome comes from the generated fields, and is checked first |
+| 5 | minor, introduced by the run, contract | The packing rule and the first-record refusal were given as observed | Fixed: both are IronAFS's; what was seen is `EINVAL` to a listing's first READDIR |
+| 6 | minor, introduced by the run, contract | `find`'s use of the type was general | Fixed: `find -type d` of GNU findutils 4.9.0, with the four values sent |
+| 7 | minor, introduced by the run, contract | The no-reply rule joined formed replies on one kernel with malformed bodies | Fixed: the second is marked as our choice, the first names FM12 and Q11 |
+| 8 | minor, introduced by the run, contract | A general limit for extended attributes, `syncfs` with data waiting, and a missing repeat as proof of a lasting refusal | Fixed: the first two name the case seen and what is open; Q10 asks for a control |
+| 9 | minor, introduced by the run, contract | "No CREATE for a file that exists" left out the flags tried | Fixed in 5.4, point 12, and Q8 |
+| 10 | minor, pre-existing, other (tests) | The opcode sweep looked at `NotDecoded` only | Fixed: every number to 65,535 has one expected outcome |
+| 11 | minor, introduced by the run, other (tests) | The cookie test sent a constant back, from a reply of one entry | Fixed: it reads the cookie of an entry that is not the last from the reply's bytes. The kernel's part is FM2 |
+| 12 | minor, introduced by the run, other (tests) | The `EINVAL` test names the error itself, for a made-up size | Fixed: renamed, and 10.1 says what it checks and that the layer's choice is tested with the layer. The end-of-listing test says that its requests are supplied |
+| 13 | minor, introduced by the run, other (tests) | After INIT the NOTIFY_REPLY test accepted any silent request | Fixed: it asserts `Request::NotifyReply` |
+| 14 | minor, pre-existing, other (tests) | Two tests kept their own copy of the same opcode numbers; the consistency line's reason was wrong | Fixed: one table, `NOT_DECODED`, beside the opcode table. The line is open |
+| 15 | minor, introduced by the consistency pass, consistency between parts | The lines on `not_decoded` and `reply_unique` leave out the code each was taken from | Open: the lines |
+| 16 | minor, introduced by the consistency pass, consistency between parts | Two lines give a wrong line for `settle` | Open: the lines |
+| 17 | minor, introduced by the consistency pass, consistency between parts | `record_size` and `fitting` repeat the encoder's rules on purpose and are not marked as departures; one line number is wrong | Open: the lines |
+| 18 | minor, introduced by the run, other (tests) | `readdir` in `tests/it/directory.rs` built a frame that the same test program could already write | Fixed: both use `frame` in `tests/it/decode.rs`. The line is open |
+| 19 | minor, introduced by the consistency pass, consistency between parts | Four places had no manual comparison | Fixed below |
+| 20 | minor, pre-existing, consistency between parts | The pull request text claimed an answer for every request, and one answer for each opcode by type alone | Fixed in the text |
+| 21 | minor, introduced by the run, consistency between parts | The pull request text said that most questions are answered, widened C10, point 6, and did not say which tests rest on the run | Fixed in the text |
+
+**Manual comparisons** for finding 19. `lib.rs` exports `NotDecodedOpcode` beside `Opcode`, since `errno::for_read_only_mount` and `Request::NotDecoded` carry it to a layer. `tests/it/main.rs` registers `directory` beside the three modules it had. The fuzz entry point changed in its comment only: it calls `check_input`, as before. The field `limit` of `ReplyTo` is documented for READDIR too; `ReplyTo::new` and its other callers are unchanged.
+
+**Callers.** `ReplyTo::directory` has a second parameter; its only callers are the crate's tests, and all pass it. `errno::for_read_only_mount` changes its answer for one opcode; its only callers are tests and the fuzz invariants. `frame` was compared with the private `frame` of the session's unit tests (87), which an integration test cannot call. `Framed::expected` repeats the decoder's order of checks on purpose, as an oracle. No item that this round added scores 100 or more.
+
+EXECUTED on macOS, arm64, on 2026-12-24, at the tree above: `cargo nextest run` for `ironafs-fuse` and `ironafs-vfs`, 174 passed; their doc-tests, passed; `cargo clippy --all-targets` for `ironafs-fuse`, for macOS and for `x86_64-unknown-linux-gnu`, and for the fuzz crate, warnings denied, no warning; `cargo fmt --all --check`, passed. `cargo xtask check-length`, `cargo xtask check-deps` and `reuse lint` passed with this record added. NOT EXECUTED: `cargo xtask check` as a whole, any test on Linux or Windows, the fuzz target under its engine, and anything on a mount.
+
+Red runs, each with one planted fault:
+
+| Planted fault | Tests that failed |
+| --- | --- |
+| a READDIR with a lock owner refused below the size cap | `decode_reports_framed_requests_faithfully`. With the tests of `68c868a9`, all 110 passed under the same fault |
+| the listing's end state ignored | `no_entries_are_an_end_only_when_the_listing_ended`, `a_directory_reply_is_the_entries_that_fit_in_order` |
+| every empty reply refused | the same two, and `the_end_of_a_listing_is_the_recorded_empty_reply` |
+| a first entry that does not fit makes an empty reply | 5, `a_first_entry_that_does_not_fit_is_not_an_end` among them |
+| RENAME2 answered as read-only | `a_read_only_mount_refuses_each_opcode_by_its_cause`, `each_opcode_not_decoded_is_answered_by_its_cause`, `decode_reports_framed_requests_faithfully` |
+| NOTIFY_REPLY returned as an INTERRUPT | 4, `a_notify_reply_takes_no_reply_and_no_id` among them |
+| an ACCESS with a wrong body returned as unknown | `an_opcode_is_decoded_or_listed_as_not_decoded`, `fixed_bodies_are_exact` |
+| the top bit of a cookie lost | 4, `a_cookie_comes_back_as_a_later_offset` among them |
+
+## Convergence
+
+| Round | Seat | Blocker/major/minor |
+| --- | --- | --- |
+| 1 to 4 | `gemini:gemini-4-neon-high` | 1/8/1, 0/3/2, 0/0/3, 0/0/3 |
+| 5 | `codex:gpt-6.2-sol`, its first read | 1/3/17 |
+
+The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. After fix round 5, by its author's count, no blocker or major is open, and the wrong consistency lines of findings 14 to 18 are.
+
+This is past the second fix round. The owner allowed it on 2026-12-24: "Callbacks, FUSE codec, fault gate and outgoing Rx: one more round each, plus one more if small."
 
 ## Evidence
 
