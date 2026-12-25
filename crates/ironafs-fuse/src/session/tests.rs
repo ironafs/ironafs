@@ -3,9 +3,11 @@
 
 //! Tests for a connection's codec state (fuse-codec.md 5.6, point 3).
 
+use ironafs_vfs::Name;
+
 use super::{FinishError, Session};
 use crate::init::InitConfig;
-use crate::reply::InitAnswer;
+use crate::reply::{DirEntry, InitAnswer};
 use crate::request::{DecodeError, Malformed, Request};
 
 /// A request with this opcode, unique and body.
@@ -305,4 +307,43 @@ fn a_malformed_init_owed_a_reply_holds_the_init_guard() {
     };
     session.finish(reply.answer(&config()).0).unwrap();
     assert_eq!(session.minor(), Some(40));
+}
+
+#[test]
+fn a_readdir_is_answered_with_records_up_to_its_size() {
+    let mut session = ready(40);
+    // fh 5, offset 0, size 32, then read_flags, lock_owner, flags, padding.
+    let body = [
+        &5u64.to_le_bytes()[..],
+        &[0; 8],
+        &32u32.to_le_bytes(),
+        &[0; 20],
+    ]
+    .concat();
+    let readdir = frame(28, 9, &body);
+    let Ok((_, Request::Readdir { read, reply })) = session.decode(&readdir) else {
+        panic!("refused");
+    };
+    assert_eq!((read.fh, read.offset, read.size), (5, 0, 32));
+    let name = Name::new(b"cell").unwrap();
+    let entry = |ino, next| DirEntry {
+        ino,
+        next,
+        name: &name,
+    };
+    let reply = reply.directory([entry(2, 1), entry(3, 2)]).unwrap();
+    let expected = [
+        &48u32.to_le_bytes()[..],
+        &[0; 4], // error
+        &9u64.to_le_bytes(),
+        &2u64.to_le_bytes(), // ino
+        &1u64.to_le_bytes(), // off
+        &4u32.to_le_bytes(), // namelen
+        &[0; 4],             // type
+        b"cell",
+        &[0; 4], // padding
+    ]
+    .concat();
+    assert_eq!(session.finish(reply).unwrap(), expected);
+    assert_eq!(session.pending(), 0);
 }

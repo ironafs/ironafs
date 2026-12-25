@@ -269,8 +269,9 @@ pub struct StatFs {
 pub struct DirEntry<'a> {
     /// The inode number shown.
     pub ino: u64,
-    /// The layer's cookie for the position after this entry. The kernel
-    /// gives it back as a READDIR's offset.
+    /// The layer's cookie for the position after this entry, sent as the
+    /// record's `off`. That the kernel gives it back as a READDIR's offset
+    /// is not verified (fuse-codec.md 13, Q1).
     pub next: u64,
     /// The name.
     pub name: &'a Name,
@@ -642,13 +643,17 @@ impl ReplyTo<shape::Data> {
 impl ReplyTo<shape::Readdir> {
     /// READDIR's reply: a record for each entry, in order, up to the first
     /// that does not fit the size asked for (fuse-codec.md 5.5, point 12).
-    /// The kernel asks again from the last record's `next`. No entries make
-    /// an empty reply, which ends the listing.
+    /// No entries make an empty reply.
+    ///
+    /// How the kernel reads the reply is not verified: that records follow
+    /// one another, that it asks again from the last record's `next`, that
+    /// an empty reply ends the listing, and a `type` of zero (fuse-codec.md
+    /// 13, Q1).
     ///
     /// # Errors
     ///
     /// [`EncodeError::DirectoryTooSmall`] if the first entry does not fit:
-    /// an empty reply would say that the listing has ended.
+    /// an empty reply is what a listing with no more entries gives.
     pub fn directory<'a>(
         self,
         entries: impl IntoIterator<Item = DirEntry<'a>>,

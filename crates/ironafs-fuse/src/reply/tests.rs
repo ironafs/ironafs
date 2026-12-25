@@ -352,18 +352,100 @@ fn no_entries_make_an_empty_directory_reply() {
     }
 }
 
+/// A name of `len` bytes that differ from their neighbours.
+fn name_of(len: usize) -> Name {
+    let bytes: Vec<u8> = (b'a'..=b'z').cycle().take(len).collect();
+    Name::new(&bytes).unwrap()
+}
+
+/// The reply to a READDIR of `size` bytes with names of these lengths, the
+/// entry at index n having inode number n + 1 and cookie n + 101.
+fn named_entries(size: u32, lengths: &[usize]) -> Result<Reply, Refused<shape::Readdir>> {
+    let names: Vec<Name> = lengths.iter().map(|&len| name_of(len)).collect();
+    ReplyTo::new(0, 7, size).directory((1..).zip(&names).map(|(ino, name)| DirEntry {
+        ino,
+        next: ino + 100,
+        name,
+    }))
+}
+
+/// The record of [`named_entries`]' entry `ino` with a name of `len` bytes
+/// and `padding` zero bytes after it.
+fn named_record(ino: u64, len: usize, padding: usize) -> Vec<u8> {
+    le(&[
+        &ino.to_le_bytes(),
+        &(ino + 100).to_le_bytes(),
+        &u32::try_from(len).unwrap().to_le_bytes(),
+        &0u32.to_le_bytes(), // type: not set
+        name_of(len).as_bytes(),
+        &vec![0; padding],
+    ])
+}
+
+#[test]
+fn a_later_entry_never_takes_the_place_of_one_that_does_not_fit() {
+    // Records of 32, 48 and 32 bytes: the first and third would fill 64.
+    let reply = named_entries(64, &[8, 24, 8]).unwrap();
+    assert_eq!(
+        reply.as_bytes(),
+        le(&[&head(48, 0, 7), &named_record(1, 8, 0)])
+    );
+}
+
+#[test]
+fn a_record_is_padded_to_a_multiple_of_8() {
+    // By hand: 24 bytes and the name, then the padding to 32 or 40.
+    let cases = [
+        (1, 7),
+        (2, 6),
+        (3, 5),
+        (4, 4),
+        (5, 3),
+        (6, 2),
+        (7, 1),
+        (8, 0),
+        (9, 7),
+        (10, 6),
+        (11, 5),
+        (12, 4),
+        (13, 3),
+        (14, 2),
+        (15, 1),
+        (16, 0),
+    ];
+    for (len, padding) in cases {
+        let size = if len <= 8 { 32 } else { 40 };
+        let reply = named_entries(size, &[len]).unwrap();
+        assert_eq!(
+            reply.as_bytes(),
+            le(&[&head(16 + size, 0, 7), &named_record(1, len, padding)]),
+            "{len}"
+        );
+        let refused = named_entries(size - 1, &[len]).unwrap_err();
+        assert_eq!(refused.error, EncodeError::DirectoryTooSmall, "{len}");
+    }
+}
+
 #[test]
 fn a_longest_name_is_one_record_of_280_bytes() {
-    let name = Name::new(&[b'n'; 255]).unwrap();
-    let entry = DirEntry {
-        ino: 1,
-        next: 2,
-        name: &name,
-    };
-    let reply = ReplyTo::new(0, 7, 280).directory([entry]).unwrap();
-    assert_eq!(reply.as_bytes().len(), 16 + 280);
-    assert_eq!(reply.as_bytes()[32..36], [255, 0, 0, 0]);
-    assert_eq!(reply.as_bytes()[295], 0);
+    let reply = named_entries(280, &[255]).unwrap();
+    assert_eq!(
+        reply.as_bytes(),
+        le(&[&head(296, 0, 7), &named_record(1, 255, 1)])
+    );
+    let refused = named_entries(279, &[255]).unwrap_err();
+    assert_eq!(refused.error, EncodeError::DirectoryTooSmall);
+}
+
+#[test]
+fn a_directory_reply_fills_the_largest_size() {
+    // 3,744 records of 280 bytes and one of 256 are 1,048,576 bytes.
+    let mut lengths = vec![255; 3744];
+    lengths.extend([232, 1]);
+    let reply = named_entries(1_048_576, &lengths).unwrap();
+    assert_eq!(reply.as_bytes().len(), 16 + 1_048_576);
+    assert_eq!(reply.as_bytes()[..16], head(1_048_592, 0, 7));
+    assert!(reply.as_bytes().ends_with(&named_record(3745, 232, 0)));
 }
 
 #[test]
