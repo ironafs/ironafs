@@ -141,7 +141,9 @@ The invariants this page must keep, word for word:
    compare-and-set. The worker's submission, the deadline timer, a cancel
    and shutdown each try it; the one that wins writes the completion, and
    only it. The claim reads the clock: past the deadline, the completion is
-   the deadline's error whoever wins.
+   the deadline's error whoever wins. What a request adds to its binding
+   (a reference, a handle, a pin, a lock, a subscription) it adds in the
+   claim it wins, so a request that loses leaves nothing to undo.
 4. **The completion owner** is the housekeeping loop. It waits with
    `Clock::wait` on the earliest open deadline and claims that request,
    whoever is still working on it.
@@ -268,7 +270,8 @@ Every value a layer supplies is untrusted input (L1; overview, constraint
 4). Each cap is checked when the value is built from the layer's bytes,
 before any allocation sized by it, and a value over its cap is never handed
 to operation code. "Refused" means the request completes with the error
-named, and nothing else happens.
+named, and nothing else happens; 5.8, point 11, says what a budget or a
+share access lost to another request may leave at a server.
 
 | Value | Cap | Over the cap | Label |
 |---|---|---|---|
@@ -313,7 +316,8 @@ named, and nothing else happens.
    open request too]. The second request never enters the table and has no
    effect, with one exception: `release` and `release_directory` still end
    the handle as 5.6, point 2, says, because the call consumed the
-   capability and the layer cannot repeat it [ADR 0004 C9.4: Working].
+   capability and the layer cannot repeat it [ADR 0004 C9.4: Working];
+   teardown waits for that as for any other (5.8, point 3).
    For an out-of-process binding, S1 says whether the fault tears the
    binding down. A capability the core did not record for this binding is
    refused as 5.3 says. A binding **holds** a node by a reference, a pin or
@@ -418,7 +422,9 @@ named, and nothing else happens.
    of C13, point 1 (context, generation, node, open mode, binding, rights at
    open, the volume's incarnation). For an out-of-process handle, the
    record also holds the handle identifier bound to the nonce. The
-   capability itself carries no authority the core trusts.
+   capability itself carries no authority the core trusts. A handle's
+   record is made in the claim of the request that opens it (5.8, point
+   11), so a capability in a reply that is discarded has no record.
 3. **The check.** On every caller or handle operation, before any other
    work, the core looks up the capability's nonce in its record for the
    request's binding. The operation is refused unless: the record exists;
@@ -487,7 +493,9 @@ value (5.7, point 1).
 1. **`open` is one call.** Disposition and share access travel with the
    open, so an SMB create is one atomic call [ADR 0004 C7.2: Working].
    Share access is checked, reserved and enforced in the core's lock
-   service; a layer only forwards it [ADR 0004 C7.6: Working].
+   service; a layer only forwards it [ADR 0004 C7.6: Working]. The
+   reservation, the handle and the entry's reference are one addition
+   (5.8, point 11).
 2. **The parent is a node, never a path.** No caller operation takes a
    path; a layer resolves components one `lookup` at a time, so every
    component is authorised in the core (L5, point 1).
@@ -634,15 +642,7 @@ C13.2, C13.3: Firm].
    and is the one binding operation that waits: it has a request-table
    entry and a deadline as a commit has (5.8, point 3). `pin` has both
    too, since it takes budget and can be refused (C11, point 10).
-   **A pin takes effect only in the claim it wins.** In one step, under
-   the locks that guard the binding's pins and the account's budget, its
-   worker checks that the binding holds the node and that 5.2, point 10,
-   allows the pin, and attempts the claim (5.8, point 4) with success, or
-   with the error of the check that failed. Only a claim won with success
-   raises the count and takes the charge, before the locks are released.
-   So a pin that completes with anything but success has changed nothing,
-   and there is nothing to undo. An `unpin` checks and lowers the count
-   under the same locks [OWN].
+   5.8, point 11, says when a pin takes effect.
    `reclaim` and `forget` drop the binding's references; `pin` and `unpin`
    move the binding's pins. None names a caller, so none can act for one
    [ADR 0004 C7.4: Working].
@@ -746,8 +746,8 @@ C13.2, C13.3: Firm].
    is free from the moment of its claim, before its completion is written,
    so a kernel that reuses an id as soon as it reads the reply never meets
    it [OWN]. Claimed entries stay counted in the binding's **writing set**
-   until their completion is written, for teardown (point 9); the requests
-   point 3 names are counted there with no entry. The table is
+   until their completion is written, for teardown (point 9); the
+   operations point 3 names are counted there with no entry. The table is
    owned by the core's ingress side and lives in `ironafs-client`.
 2. **The deadline.** The ingress records the arrival sample (`Ingress`).
    The core, never the layer, builds the deadline from that sample: the
@@ -774,20 +774,23 @@ C13.2, C13.3: Firm].
    `acknowledge`, `purge_failed`) waits on nothing: it completes, or ends
    with no reply, without a deadline wait and without a table entry. So a
    full executor or a full table refuses none of them (point 8), and no
-   claim of a deadline, a cancel or shutdown can complete one. A
-   request for `release`, `release_directory`, `reclaim` or `unpin` is
-   counted in the binding's writing set from the moment the core takes it
-   until its completion is written, so teardown waits for it (point 9). No
-   binding operation's completion carries a node's state, so none has a
-   fence check (5.9): the worker of a `volume_sync` or a `pin` attempts
-   the claim itself (point 4) [OWN].
+   claim of a deadline, a cancel or shutdown can complete one. Each of
+   these eight is counted in the binding's writing set from its admission
+   until its change of the core's state is made and its completion, if it
+   gets one, is written. That includes a release that gets none because it
+   reused the id of an open request (5.2, point 1). So teardown waits for
+   every one (point 9). No binding operation's completion carries a node's
+   state, so none has a fence check (5.9): the worker of a `volume_sync` or
+   a `pin` attempts the claim itself (point 4), under the binding's lock
+   and only if the binding is not closing (point 12) [OWN].
 
-   **The calling thread completes these four.** In the daemon's process
-   that is the layer's reader thread, which C39, point 2, gives cleanup
-   to. It updates the core's state, releases every core lock (C39, point
-   4), writes the completion to the binding, leaves the writing set, and
-   only then returns to the layer. The executor, the housekeeping loop and
-   the notifier never write one of these completions. Since they are
+   **The calling thread completes the four that have a completion**
+   (`release`, `release_directory`, `reclaim` and `unpin`). In the daemon's
+   process that is the layer's reader thread, which C39, point 2, gives
+   cleanup to. It updates the core's state, releases every core lock (C39,
+   point 4), writes the completion to the binding, leaves the writing set,
+   and only then returns to the layer. The executor, the housekeeping loop
+   and the notifier never write one of these completions. Since they are
    written inside the layer's own call, a layer never holds, across a call
    to the core, a lock that its own completion path takes. `reclaim` and
    `unpin` run one at a time on each reader thread, and none is ever
@@ -866,32 +869,100 @@ C13.2, C13.3: Firm].
    table [ADR 0004 C39.2: Working]. A request that finds the table full is
    treated the same way. Neither applies to an operation without a table
    entry (point 3).
-9. **Shutdown and binding teardown** first mark the binding closing.
-   From then on it admits nothing new: an operation enters the table or the
-   writing set in one step with the check of that mark, so teardown either
-   sees it or it was not admitted. An operation that arrives later, or once
-   the binding has ended, has no effect and gets no completion, and is no
-   layer fault: its operating system's request ends with the binding [OWN].
-   So a release that arrives after teardown began gets no completion, and
-   the teardown ends its handle. The mark also revokes the binding's
-   handles [ADR 0004 C14.3: Working]. The teardown then attempts the claim
-   on every open entry with `Interrupted` (point 4 still turns a passed
-   deadline into the deadline's error), so each open request is completed
-   once, never with a success. Then it waits until the
-   binding's writing set is empty, so a completion another party claimed is
-   written before the binding closes; that wait is bounded by the kernel's
-   acceptance of a reply, and a write that fails empties its place (point
-   5) [the seams specification, 5.7, point 4; OWN: the writing set].
-   Only then does it remove what the binding still has: the handle records,
-   each with its share-access reservation, byte-range locks and
-   subscription; the pins, with their charges (5.2, point 10); and every
-   other hold on a node. So a release or an `unpin` that was admitted finds
-   what it ends, and nothing of the binding stays charged or held [OWN].
+9. **Shutdown and binding teardown** first mark the binding closing. From
+   then on it admits nothing new: an operation enters the table or the
+   writing set in one step with the check of that mark, under the binding's
+   lock (point 12), so teardown either sees it or it was not admitted. An
+   operation that arrives later, or once the binding has ended, has no
+   effect and gets no completion, and is no layer fault: its operating
+   system's request ends with the binding [OWN]. So a release that arrives
+   after teardown began gets no completion, and the teardown ends its
+   handle. The step that sets the mark also revokes the binding's handles
+   [ADR 0004 C14.3: Working]. The teardown then attempts the claim on every
+   open entry with `Interrupted` (point 4 still turns a passed deadline
+   into the deadline's error), so each open request is completed once,
+   never with a success. Then it waits until the binding's writing set is
+   empty, so a completion another party claimed is written before the
+   binding closes; that wait is bounded by the kernel's acceptance of a
+   reply, and a write that fails empties its place (point 5) [the seams
+   specification, 5.7, point 4; OWN: the writing set]. Only then does it
+   remove what the binding still holds: everything in the list of point 11,
+   with its charges and reservations. No claim adds to the binding after
+   the mark, so nothing escapes that removal, and an operation that was
+   admitted finds what it ends. Nothing of the binding stays charged or
+   held [OWN].
 10. **Suspend.** A suspend that crosses an open request's boot-clock
     deadline completes the request at the first instant the host runs
     after it, with the deadline's error [the seams specification, 5.6,
     point 7]. This is a departure from O45, point 3, as written; 13, Q1,
     proposes its amendment.
+11. **What a request adds to its binding, it adds in the claim it wins.**
+    A binding holds: its references to nodes; its handles, each with its
+    capability record, its charge to the open-handle budget and its
+    share-access reservation; its pins, with their charges; its byte-range
+    locks; and its subscriptions. A request adds to these in one step,
+    under the locks of point 12:
+    - its worker checks that the binding is not closing; that what the
+      addition rests on is still there (the binding's hold on the node,
+      for a pin, a lock or a handle on a node the request names; the live
+      handle, for a lock or a subscription through one); and that every
+      cap, budget and share access the addition needs has room for it
+      (5.2; 5.7, point 4);
+    - it attempts the claim (point 4) with its success, or with the error
+      of the check that failed. If the binding is closing it attempts
+      nothing, and the teardown claims the entry. A lock that may wait
+      also attempts nothing on a conflict: its step ends, and the worker
+      waits and takes a new one (what `submit` returns for that comes with
+      the lock operations, M3);
+    - only a claim won with the success makes the addition, whole, before
+      the locks are released.
+
+    So a request that does not win its claim with a success has changed
+    nothing the binding holds, and nothing is ever undone. `unlock` and
+    `unsubscribe` take away in the same way [OWN]. For a binding in
+    another process the claim is the one in the daemon's table. A reply
+    the front end then discards (point 6) has made its addition, and S1
+    must say how the front end gives it back.
+
+    **What the request did at a server stays there.** An `open` or a
+    `create` may have created or truncated a file before this step. If its
+    claim is then lost, or won with an error, the core does not reverse
+    that: the file stays as the server has it, the outcome is read back
+    and never repeated (point 7) [ADR 0004 C28.4: Firm], and the binding
+    has no reference and no handle. Such a completion does not say that
+    the server changed nothing, not even teardown's `Interrupted`. So that
+    a budget already full or a share access already taken does not lead
+    there, the worker also makes the checks above before it sends a
+    mutation. That first check reserves nothing, so a race can still be
+    lost after it. A server lock obtained for a lock that was not granted
+    covers no local lock, and the lock service lets it go [ADR 0004 L33,
+    points 3, 5 and 10: Working; OWN: the rest].
+12. **One lock for each binding, and its place in the order.** The
+    **binding's lock** guards the binding's closing mark, the admission to
+    its table and its writing set (point 9), and everything in the list of
+    point 11. Every addition, release, `reclaim`, `unpin`, `forget`,
+    revocation and teardown changes them under it. A step that also needs
+    state that bindings share takes the locks of that state next, in this
+    order, and only those it needs:
+    1. the lock service's: share access, and byte-range locks with each
+       context's count;
+    2. the accounts' budgets, in ascending order of the account;
+    3. the node table's.
+
+    ADR 0004 C39, point 4 (Working), says: "Lock order is server, volume,
+    object, chunk." The binding's lock and the three after it come after
+    those four: a step that needs an object lock takes it first (5.9,
+    point 2), and none of the four is taken while one of these is held.
+    The locks of two bindings are never held together. The fence table's
+    lock stays a leaf (5.9, point 3) and is never held together with one
+    of these. None of them is held across a wait, an RPC, a disk write or
+    a write to the binding [OWN, within ADR 0004 C39.4: Working].
+
+    **Freeing a request id takes no lock.** The compare-and-set of the
+    claim frees it: the id map reads an entry's state, and a claimed entry
+    counts as absent. So a claim takes no lock of its own, whichever locks
+    its worker holds, and the completion owner, a `cancel`'s worker and
+    teardown attempt theirs with none [OWN].
 
 ### 5.9 The fence check at submission
 
@@ -932,29 +1003,32 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
       point 2, on each recorded tuple of the ticket, under the fence
       table's lock (point 3): it compares the clocks first (C32, point 5),
       then every value of the tuple (for a reply that is never cached,
-      every value but the local volume epoch, its point 3), looked up
-      with the request's current context and credential generation, so a
+      every value but the local volume epoch, its point 3), looked up with
+      the request's current context and credential generation, so a
       credential change finds no record and fails it; then compare the
-      ticket's credential and rights generations with the current ones;
-      check that the handle or caller
-      is still live, that no node of the lock set has a gate in this
-      binding for the state the reply needs (point 5), and that the
-      binding has no overflow pending;
+      ticket's credential and rights generations with the current ones.
+      With the fence table's lock released, take the binding's lock (5.8,
+      point 12) and keep it until step 5; check that the binding is not
+      closing, that the handle or caller is still live, that no node of the
+      lock set has a gate in this binding for the state the reply needs
+      (point 5), and that the binding has no overflow pending;
    4. **claim:** attempt the claim of 5.8, point 4, with the reply if the
-      check passed, or attempt nothing if it failed;
-   5. release the lock set;
+      check passed, or attempt nothing if it failed. A reply that adds to
+      the binding (a reference, a handle, a lock, a subscription) is
+      checked, claimed and added as 5.8, point 11, says;
+   5. release the locks of 5.8, point 12, then the lock set;
    6. if the claim was won with the reply, write the reply to the kernel,
-      with no core lock held; if it was won with the deadline's error,
-      write that error instead, with the same ignored tags, and discard
-      the reply;
+      with no core lock held; if it was won with an error (the deadline's,
+      or that of a check of 5.8, point 11), write that error instead, with
+      the same ignored tags, and discard the reply;
    7. mark the sequence number done, whatever happened above: a failed
       check, a lost claim, or a write that failed.
 
    If the check fails, the reply is discarded and `submit` returns
-   `Fenced`; if the compare-and-set is lost, the reply is discarded,
-   nothing is written and `submit` returns `Late`; if the claim is won with
-   the deadline's error, `submit` writes that error and returns `Late`. A
-   discarded reply is never written [ADR 0004 C16.2: Firm].
+   `Fenced`; if the compare-and-set is lost, or the binding is closing, the
+   reply is discarded, nothing is written and `submit` returns `Late`; if
+   the claim is won with an error, `submit` writes that error and returns
+   `Late`. A discarded reply is never written [ADR 0004 C16.2: Firm].
 3. **Recording a change, and why the step holds.** Whoever records a
    break, a revocation, a staleness, a generation change or an overflow
    does so in the core before any event is queued (C16, point 1), and in
@@ -991,8 +1065,9 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
    A change recorded under a node's object lock is also ordered by that
    lock against every submission whose lock set holds the node. A change
    recorded after step 5 finds the reply submitted, which counts as
-   delivered (C16, point 3). Steps 2 to 5 hold the lock set, and step 3
-   the fence table's lock within it, never across a wait or a write.
+   delivered (C16, point 3). Steps 2 to 5 hold the lock set, and within it
+   first the fence table's lock and then the binding's, never across a wait
+   or a write.
 4. **The drain.** When the notifier takes an event for a binding, it reads
    the binding's sequence counter, then waits with `Clock::wait`, bounded
    by the event's deadline (5.10, point 8), until every sequence number
@@ -1381,7 +1456,8 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 
 1. Every refusal in 5.2 and 5.3 completes the request with the error named
    and leaves the core's state as it was; nothing is applied in part
-   [ADR 0004 N41.4: Firm].
+   [ADR 0004 N41.4: Firm]. 5.8, point 11, says what a race lost after a
+   mutation leaves at the server.
 2. A capability check that fails never reveals what the capability named
    in another binding (5.3, point 3).
 3. A layer fault (5.2, 5.3, 5.6, 5.10) is counted **per binding**, one
@@ -1433,7 +1509,7 @@ act for the users it currently serves on its own bindings (ADR 0004 C8,
 | C16, point 5 | 5.9, points 3 and 5 | `ironafs-client`: `binding::gate_set_when_recorded` |
 | C17, point 2 | 5.9, point 4; 5.10, points 2 and 4 | `ironafs-client`: `binding::drain_before_purge`, `binding::drain_timeout_is_purge_failure`, `binding::ack_only_after_purge` |
 | C39, point 2 | 5.8, point 8 | `ironafs-client`: `ingress::executor_full_is_busy_and_counted` |
-| C39, point 4 | 5.8, point 6; 5.9, points 1 and 2 | `ironafs-client`: `submit::no_lock_across_kernel_write`, `submit::lock_set_in_key_order` (lock-order check in the simulator) |
+| C39, point 4 | 5.8, points 6 and 12; 5.9, points 1 and 2 | `ironafs-client`: `submit::no_lock_across_kernel_write`, `submit::lock_set_in_key_order` (lock-order check in the simulator) |
 | C46, point 4; L1, point 2 | 5.5, points 1 to 3; 5.12, points 1, 3, 5 | `ironafs-vfs`: compile-fail `mapping_without_wildcard`; `ironafs-fuse`: `errno::every_value_maps_to_an_error`; `ironafs-smb`: `ntstatus::all_error_severity`; `ironafs-client`: `readdir::bad_server_name_fails_listing` |
 | L1, point 7; O45, point 3 | 5.8 | the simulator's invariant "every OS request completes within its deadline" (the seams specification, 10.5); `ironafs-client`: `request::deadline_beats_stuck_worker`, `request::late_worker_writes_deadline_error`, `request::one_writer_per_request` |
 | N41, point 4 | 5.6, point 5 | `ironafs-vfs`: `extension::first_unknown_critical`; `ironafs-client`: `request::unknown_critical_refused_whole` |
@@ -1595,6 +1671,38 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     first pin to its second `unpin`, and the dynamic root never; each
     third `unpin` completes with `OutOfRange` and counts one fault; the
     last one completes with `Stale` and counts none.
+22. **A discarded reply after teardown began.** Start: a `lookup`, an
+    `open` with a share-access reservation, a `create` whose file the
+    server has made, a `lock_handle` and a `subscribe`, each with its
+    reply ready to submit. Events: teardown sets the closing mark, then
+    each worker submits, before the teardown's claim of its entry and,
+    separately, after the close. Result: each submission returns `Late`
+    and writes nothing; each request completes once, with `Interrupted`,
+    from the teardown. No reference, handle, lock or subscription was
+    added at any instant; the budgets are what they were before the
+    requests; an `open` on another binding that the share access would have
+    refused succeeds. The created file is still at the server, and one
+    create was sent. The same requests with their deadline passed in place
+    of the teardown complete with `TimedOut` and add nothing.
+23. **Two workers and the last unit.** Start: an open-handle budget with
+    room for one, and two bindings that draw on it, each with an `open`
+    ready to submit. Events: both submit, each order across a seed sweep
+    with an interleaving witness. Result: one succeeds and the other
+    completes with `Busy`, holding no reference and no handle; the budget
+    never passes its cap; after the handle's release, a third `open`
+    succeeds. The same with two pins and the last unit of an account's
+    pin budget, and with two opens whose share access conflicts, where the
+    loser completes with `Conflict`. A `create` that starts with the budget
+    already full completes with `Busy` and sends nothing. The lock
+    observer finds no lock taken against the order of 5.8, point 12.
+24. **`forget` against teardown.** Start: a node held by two references,
+    and a `forget` of one that was admitted and has not run. Events:
+    teardown begins. Result: the teardown removes nothing until the
+    `forget` has run; then it removes the reference that is left, once,
+    and no fault is counted. The same with an admitted release under the
+    id of an open request: its handle ends once, with its charge returned
+    once, and the only fault is the one for the id. A `forget` that arrives
+    after the mark has no effect and counts none.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
