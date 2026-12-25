@@ -6,7 +6,7 @@
 Class I: the change is repository automation for contributors, and nothing in the AFS client changes. Part of [#8](https://github.com/ironafs/ironafs/issues/8). The earlier draft is [#111](https://github.com/ironafs/ironafs/pull/111).
 
 - Base of every round up to the thirteenth: `93150b39e2ae51599949e40b2acb39ce291c0f87`.
-- Reviewed head: `daf00a07b76226a16964d8af7f5d8ea3d56f752a`, tree `766e6ce6d5d133f2d835786dc9345edbb6f46d84`. Two joins with `main` and fix round 13 follow it; the head with all of them is `26ab84cedf38a93667451daa666f52f1b282865b`, tree `46340f43a3d0a086d647084ed242b32247df9d05`, on base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`. After that only this record changes. No seat has reviewed that head yet.
+- Reviewed head: `daf00a07b76226a16964d8af7f5d8ea3d56f752a`, tree `766e6ce6d5d133f2d835786dc9345edbb6f46d84`. Two joins with `main` and fix round 13 follow it, up to `26ab84cedf38a93667451daa666f52f1b282865b`, on base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`. Gemini read the whole change there again, at `f17abf7efdf8004beee8c8a83348c989db55d750`, which adds only this record. Fix round 14, `dcbbec1f73228cdb1eef52781f7f7a91c730de0b`, tree `5b070de1b020145db30e3d72ea66ecd3b5f1ff12`, then changes one test. After that only this record changes. MISSING: a check of fix round 14 by another family.
 - Pins of the candidate: see "Whole-change read".
 
 `claude-code:claude-opus-5-6` wrote the code, the tests, the documentation and this record. A little text by `claude-code:claude-opus-5-5` from the earlier draft remains, such as `is_zero`, the constant `CHECK`, the first line of `run`'s comment, two test constants and three malformed updates in a test. Codex and Gemini wrote nothing in the change; several fixes follow repairs they proposed.
@@ -104,6 +104,8 @@ A Claude model wrote the change, so the first reviewer is GPT. "Sol" is `codex:g
 | 16, one test made to cut the right text | Astra, at high | `daa7627d` | FAIL 0/1/0 |
 | 16, one test made to cut the right text | Neon, fresh session | `daa7627d` | PASS 0/0/1 |
 | 17, a larger message in that test | Astra, at high | `daf00a07` | PASS 0/0/0 |
+| 18, the whole change, before the joins | Neon, fresh session | `a5134c7e` | FAIL 0/3/8 |
+| 19, fix round 13, the joins and the whole change | Neon, fresh session | `f17abf7e` | FAIL 0/1/2 |
 
 Sol's round 5 names no open blocker or major. Its two minors were fixed in `80aababf` in the way it proposed.
 
@@ -218,6 +220,18 @@ gitleaks reads one text at a time, and a match in one place can swallow the star
 
 Astra accepted the three stated limits in round 12, and Neon read them there without a finding.
 
+### Round 18, the whole change before the joins
+
+Eleven points. They are listed under fix round 13, which answers them.
+
+### Round 19, fix round 13, the joins and the whole change
+
+Neon was asked about each of the eleven points of round 18 and for a fresh read of the whole change. It found no push that sends a secret unseen and no other defect in the scan. Of the eleven it names only the last, on this record, as partly fixed. It lists no verdict for the other ten and raises nothing against them. It could not judge three things on Windows without a run there: whether gitleaks takes the long form of the checkout's path, whether Git writes CRLF to the hook, and whether an installed hook is brought up to date.
+
+- **Major, consistency between parts, introduced by fix round 13. Answered by the new list.** The verdict line of `args::parse` had taken the label and the text of `prepush::parse`. The author compared the other lines carried from `daf00a07` with that revision, by path, owner, name and kind: no other line was mixed up.
+- **Minor, consistency between parts, from the join with `main`. Answered by the new list.** The verdict line of the constant `CHILD` in `scan_shows_nothing_of_git_and_takes_no_caller_settings` named a test that `main` had renamed, and left out a second `CHILD` that came with `main`.
+- **Minor, missing mechanism (a test), pre-existing. Fixed** in `dcbbec1f`. No test had an annotated tag that points to another annotated tag, so reading only the first tag would have passed.
+
 ## Fix rounds
 
 - **Fix round 1**, `c69e3ddf` and `2932c585`. EXECUTED: 1364 tests of `xtask`, the test against the real gitleaks, and `clippy` for three systems passed. Six fixes had a new test that failed on the old code. Three points had none there (the ref name and the two test gaps), so the final code was broken on purpose for them, and the tests failed.
@@ -240,9 +254,11 @@ Astra accepted the three stated limits in round 12, and Neon read them there wit
   - EXECUTED at `26ab84ce`, on Linux and macOS: see the end of the section on evidence.
   - EXECUTED on Linux, at the text of `fb0aa241` before the later join: `clippy` for `xtask` gave no warning and 75 tests of the touched modules passed. Then the guards were undone one at a time. Without the variable, either ref-name check, the parent count, the status count, the deleted-file case or the writing thread, exactly the named test failed, the last by nextest's 60-second limit. With one option at a time taken from the command, the settings test failed for 13 of the 15, all but the two above.
 
-Rounds 3 to 13, and the test fixes after round 12, are past the second. The owner's permission of 2026-12-24 is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 111 is the pull request of the earlier draft of this change. Fix round 13 came later and rests on the owner's standing permission for small fix rounds of the same day: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...".
+- **Fix round 14**, `dcbbec1f`, answers round 19: one test and no other code. `scan_refuses_a_secret_only_in_an_annotated_tag_of_a_pushed_commit` now also pushes a clean tag of a tag, one whose inner tag holds the secret, and one whose outer tag holds it. EXECUTED on macOS, arm64: with `peel` stopping after one tag, this test failed at the inner tag's secret and the other 31 tests of the module passed; with `peel` restored all 32 passed. nextest marked two tests of `parse` as leaky in one of three runs; they start no process. `clippy` for `xtask` gave no warning for macOS, Linux and Windows. The full check was not run again, and nothing was run on Linux.
 
-**Convergence note.** After round 5: Sol's blockers and majors went 8, 5, 5, 2, 0, and Neon's majors in rounds 2 to 5 went 0, 1, 0, 0. Most findings of rounds 2 and 3 came from the fix before them, because fix rounds 1 and 2 each replaced the way merges are read. The whole-change read then found six more in parts that no earlier round had asked about: what Git prints, local configuration, and the order of the steps. Since then the blockers and majors went 6, 2, 1, 0, and the last three were all about tests. Then a fresh session of Neon found one more blocker, of a kind nobody had asked about: how gitleaks matches across joined texts. Following it through took rounds 9 to 12: Astra's blockers and majors went 4, 2, 2, 0 and Neon's stayed at 0. The repair that ended it was simpler than what it replaced: every text is scanned alone. No confirmed finding is open but the stated limits.
+Rounds 3 to 14, and the test fixes after round 12, are past the second. The owner's permission of 2026-12-24 is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 111 is the pull request of the earlier draft of this change. Fix rounds 13 and 14 came later and rest on the owner's standing permission for small fix rounds of the same day: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...".
+
+**Convergence note.** After round 5: Sol's blockers and majors went 8, 5, 5, 2, 0, and Neon's majors in rounds 2 to 5 went 0, 1, 0, 0. Most findings of rounds 2 and 3 came from the fix before them, because fix rounds 1 and 2 each replaced the way merges are read. The whole-change read then found six more in parts that no earlier round had asked about: what Git prints, local configuration, and the order of the steps. Since then the blockers and majors went 6, 2, 1, 0, and the last three were all about tests. Then a fresh session of Neon found one more blocker, of a kind nobody had asked about: how gitleaks matches across joined texts. Following it through took rounds 9 to 12: Astra's blockers and majors went 4, 2, 2, 0 and Neon's stayed at 0. The repair that ended it was simpler than what it replaced: every text is scanned alone. The two whole reads since then, by fresh sessions of Neon, gave 3 and then 1 major. Two of the four came from the join with `main`, one was a missing test, and the last was a wrong line in this record. Neither read found a secret that the scan misses. The minors went from 8 to 2. What is open is the new verdict list, which answers two findings of round 19, and the check of fix round 14.
 
 ## Whole-change read
 
@@ -254,9 +270,19 @@ Required, because the change has more than two fix rounds. Astra did it first, a
 - **Verdict:** PASS 0/0/2.
 - **Carried to the reviewed head**, `daf00a07b76226a16964d8af7f5d8ea3d56f752a`, tree `766e6ce6d5d133f2d835786dc9345edbb6f46d84`, same base. Five commits follow the whole read. `3551fab7` changes what a deletion tells the scan and how a tag is split, and `git_command` drops `GIT_DIFF_OPTS`; `faa01db1` narrows the split of a tag; the rest of both, and all of the last three, is tests. Both seats read each difference in full, but for the last, a larger number in one test, which Astra read after both had asked for it. At `faa01db1` both were asked whether their verdict on the whole change stands, and both passed it; Astra was asked again at the reviewed head.
 
+**Read again after the joins**, in round 19:
+
+- **Seat:** `gemini:gemini-4-neon-high`, fresh session, with the repository.
+- **Pins:** target base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`; head `f17abf7efdf8004beee8c8a83348c989db55d750`; squash tree `80a3294377a8f8b2f746af68f13c8e951b529739`.
+- **Read:** it was given the complete diff and the difference since `a5134c7e`. It names gitleaks' source as not read, and it ran nothing.
+- **Verdict:** FAIL 0/1/2, with the results above.
+- **After it:** fix round 14, which changes one test, and this record.
+
 ## Consistency pass
 
 Commit: 26ab84cedf38a93667451daa666f52f1b282865b
+
+MISSING: the list is being written anew.
 
 - **Writer:** `codex:gpt-6.2-sol`, read-only, sessions of their own, the last lines at xhigh and the earlier ones at high. The workflow (§2, "Model routing") pins this seat at xhigh, so the earlier ones are a departure. Lines written on an earlier commit of the branch stand only where the definition's text is the same at `daf00a07`.
 - **Verifier:** `gemini:gemini-4-neon-high`, two fresh sessions, all 131 lines at `daf00a07`. Lines 1 to 66: FAIL 0/5/7. Lines 67 to 131: PASS 0/0/1. All 13 points were about a label or a reason, and it gave the corrected line for each. The writer then checked the 13 at the code, accepted 12, and made one more exact (`peel`).
