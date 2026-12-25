@@ -22,6 +22,7 @@ const DECLARATIONS: &[&str] = &[
     "check-seams: declaration ironafs-time::Rng | crates/ironafs-time/src/seam.rs:2",
     "check-seams: declaration ironafs-rx::Rpc | crates/ironafs-rx/src/rpc.rs:1",
     "check-seams: declaration ironafs-cache::Disk | crates/ironafs-cache/src/disk.rs:1",
+    "check-seams: declaration ironafs-cache::RootWriter | crates/ironafs-cache/src/disk.rs:2",
 ];
 
 pub(in crate::seams) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
@@ -146,7 +147,12 @@ pub(in crate::seams) fn census_fixture() -> Fixture {
             "pub trait Clock {}\npub trait Rng {}\n",
         ),
         ("ironafs-rx", "rpc", "Rpc", "pub trait Rpc {}\n"),
-        ("ironafs-cache", "disk", "Disk", "pub trait Disk {}\n"),
+        (
+            "ironafs-cache",
+            "disk",
+            "{Disk, RootWriter}",
+            "pub trait Disk {}\npub trait RootWriter {}\n",
+        ),
     ] {
         fixture.add_crate(krate, &[]);
         fixture.file(

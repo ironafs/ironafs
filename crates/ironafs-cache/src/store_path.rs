@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Paths below the state directory's root, relative to the root the
-//! `Disk` driver was opened on (seams and scheduling specification, 5.5,
-//! point 2).
+//! Paths in the clean tree, the directory [`crate::CLEAN_DIR`] of the state
+//! directory's root, and relative to it (seams and scheduling
+//! specification, 5.5, point 2).
 //!
 //! A name is one component from a restricted character set with one case,
 //! never `.` or `..`, so on-disk names are case-independent (ADR 0004,
@@ -11,14 +11,13 @@
 //! checks only the names: the driver resolves every component relative to
 //! its root handle and refuses a link at each one.
 //!
-//! No type here names the root or a file in it: a [`StoreDir`] has at
-//! least one component, and a [`StorePath`] lies in a `StoreDir`. The
-//! root's own entries have the types of [`crate::RootRecord`]'s module.
+//! No type here names an entry of the root, the clean tree itself among
+//! them: a [`StoreDir`] has at least one component, and a [`StorePath`]
+//! lies in a `StoreDir`. The root's records and temporaries have the types
+//! of [`crate::RootRecord`]'s module.
 
 use alloc::string::String;
 use alloc::vec::Vec;
-
-use crate::root_name::is_reserved;
 
 #[cfg(test)]
 mod tests;
@@ -29,7 +28,7 @@ pub const MAX_COMPONENTS: usize = 8;
 /// The longest [`StoreName`], in bytes.
 pub const MAX_NAME_BYTES: usize = 255;
 
-/// One component of a path in the state directory: one to
+/// One component of a path in the clean tree: one to
 /// [`MAX_NAME_BYTES`] bytes of `a` to `z`, `0` to `9`, `.`, `_` and `-`,
 /// and never `.` or `..`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -57,42 +56,33 @@ impl StoreName {
     }
 }
 
-/// A directory below the state directory's root: one or more
-/// [`StoreName`]s, at most [`MAX_COMPONENTS`] less one, so a file name
-/// still fits. No `StoreDir` names the root or its parent, so no `Disk`
-/// call creates or removes the root (5.5, point 6), and none has a name
-/// in the root that a record family reserved there (5.5, point 2).
+/// A directory below the clean tree's top: one or more [`StoreName`]s, at
+/// most [`MAX_COMPONENTS`] less one, so a file name still fits. None names
+/// the clean tree itself, so no `Disk` call creates or removes that, or
+/// changes the root.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StoreDir(Vec<StoreName>);
 
 impl StoreDir {
     /// The directory `dir`, its components separated by `/`, or `None` if
-    /// a component is not a valid [`StoreName`], there are too many, or
-    /// the first is a name reserved in the root.
+    /// a component is not a valid [`StoreName`] or there are too many.
     #[must_use]
     pub fn parse(dir: &str) -> Option<Self> {
         let names = dir
             .split('/')
             .map(StoreName::new)
             .collect::<Option<Vec<_>>>()?;
-        let in_root = names.first()?;
-        (names.len() < MAX_COMPONENTS && !is_reserved(in_root.as_str())).then_some(Self(names))
+        (names.len() < MAX_COMPONENTS).then_some(Self(names))
     }
 
-    /// The components, from the root down.
+    /// The components, from the clean tree's top down.
     #[must_use]
     pub fn names(&self) -> &[StoreName] {
         &self.0
     }
-
-    /// The directory that holds this one, or `None` if that is the root.
-    pub(crate) fn parent(&self) -> Option<Self> {
-        let (_, above) = self.0.split_last()?;
-        (!above.is_empty()).then(|| Self(above.to_vec()))
-    }
 }
 
-/// A file in the state directory: a [`StoreDir`] and a [`StoreName`].
+/// A file in the clean tree: a [`StoreDir`] and a [`StoreName`].
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StorePath {
     dir: StoreDir,

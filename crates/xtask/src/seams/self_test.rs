@@ -713,6 +713,26 @@ const CASES: &[Case] = &[
         at: Some("plan"),
     },
     Case {
+        name: "a pure crate changes the root",
+        files: || {
+            with_pure(pure(
+                "ironafs-cache",
+                "src/plan.rs",
+                "pub fn plan(root: &mut dyn RootWriter) {}\n",
+            ))
+        },
+        kind: |found| {
+            matches!(
+                found,
+                Violation::SeamInPure {
+                    name: "RootWriter",
+                    ..
+                }
+            )
+        },
+        at: Some("plan"),
+    },
+    Case {
         name: "a pure crate implements a seam",
         files: || {
             with_pure(pure(

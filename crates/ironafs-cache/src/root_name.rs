@@ -19,7 +19,7 @@
 //! ```compile_fail,E0308
 //! use ironafs_cache::{RootRecord, StoreDir, StorePath};
 //!
-//! let shard = StoreDir::parse("clean").unwrap();
+//! let shard = StoreDir::parse("0f3a").unwrap();
 //! let _ = StorePath::new(shard, RootRecord::GenerationA);
 //! ```
 //!
@@ -45,6 +45,11 @@ use alloc::string::String;
 
 #[cfg(test)]
 mod tests;
+
+/// The one directory the daemon makes in the root: the clean tree, which
+/// every [`crate::StoreDir`] and [`crate::StorePath`] is relative to. It is
+/// no family's name.
+pub const CLEAN_DIR: &str = "clean";
 
 /// A family of records in the root: the owner of its fixed records and of
 /// its temporaries.
@@ -258,15 +263,4 @@ impl RootPage {
             Self::After(temp) => temp.family(),
         }
     }
-}
-
-/// Whether a family reserved `name` in the root: a record's name, or any
-/// name that starts with a family's temporary prefix.
-/// [`crate::StoreDir::parse`] refuses it as a first component, so a store
-/// cannot use it for a directory of the root; below the root it is free.
-pub(crate) fn is_reserved(name: &str) -> bool {
-    RootRecord::ALL.iter().any(|record| record.name() == name)
-        || RootFamily::ALL
-            .iter()
-            .any(|family| name.starts_with(family.temp_prefix()))
 }

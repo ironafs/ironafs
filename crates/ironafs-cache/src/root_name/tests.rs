@@ -5,11 +5,8 @@
 //! specification, 10.1, its refused names (10.3), and that the reserved
 //! names never meet (5.5, point 2).
 
-use alloc::string::String;
-use alloc::vec::Vec;
-
-use super::{RootFamily, RootPage, RootRecord, RootReplace, RootTemp, is_reserved};
-use crate::{MAX_NAME_BYTES, StoreDir, StoreName};
+use super::{CLEAN_DIR, RootFamily, RootPage, RootRecord, RootReplace, RootTemp};
+use crate::{MAX_NAME_BYTES, StoreName};
 
 const COUNTING: [u8; 16] = [
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
@@ -194,36 +191,13 @@ fn page_lists_the_family_of_its_start() {
 }
 
 #[test]
-fn reserved_names_are_the_records_and_every_temporary_prefix() {
-    for reserved in [
-        "cfggen-a",
-        "cfggen-b",
-        "cfggen-e",
-        "cfggen-e2",
-        "cfggen-t-",
-        "cfggen-t-x",
-        "cfggen-t-000102030405060708090a0b0c0d0e0f-0000000000000001",
-    ] {
-        assert!(is_reserved(reserved), "{reserved}");
+fn the_clean_tree_is_no_familys_name() {
+    assert_eq!(CLEAN_DIR, "clean");
+    assert!(StoreName::new(CLEAN_DIR).is_some());
+    for record in RootRecord::ALL {
+        assert_ne!(record.name(), CLEAN_DIR);
     }
-    for free in ["cfggen", "cfggen-c", "cfggen-e3", "cfggen-t", "clean", "a"] {
-        assert!(!is_reserved(free), "{free}");
-    }
-}
-
-#[test]
-fn store_dir_refuses_a_reserved_name_at_the_root_only() {
-    let temp = RootTemp::new(RootFamily::Generation, COUNTING, 1).name();
-    let mut reserved: Vec<String> = RootRecord::ALL
-        .iter()
-        .map(|record| String::from(record.name()))
-        .collect();
-    reserved.push(temp);
-    reserved.push(String::from("cfggen-t-stray"));
-    for name in &reserved {
-        assert_eq!(StoreDir::parse(name), None, "{name}");
-        assert_eq!(StoreDir::parse(&[name, "x"].join("/")), None, "{name}");
-        // Below the root the name is no root entry.
-        assert!(StoreDir::parse(&["clean", name].join("/")).is_some());
+    for family in RootFamily::ALL {
+        assert!(!CLEAN_DIR.starts_with(family.temp_prefix()));
     }
 }

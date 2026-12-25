@@ -8,9 +8,9 @@
 //! - **`pure_crate_calls_no_seam`.** A pure crate holds formats, decisions
 //!   and plans, and calls no seam and holds no seam value. In each pure
 //!   crate's library source, a seam trait's name (`Clock`, `Rng`, `Rpc`,
-//!   `Disk`) appears only where its home crate defines it (`trait Name`),
-//!   where its home crate's library root re-exports it (`pub use`, not
-//!   renamed), in the pure crate that implements it in production (5.2,
+//!   `Disk`, `RootWriter`) appears only where its home crate defines it
+//!   (`trait Name`), where its home crate's library root re-exports it
+//!   (`pub use`, not renamed), in the pure crate that implements it in production (5.2,
 //!   point 3; `IMPLEMENTERS`) as its private `use` from the home crate and
 //!   the trait of its `impl Name for Type`, and as an enum variant at its
 //!   declaration in an `enum` body or as `Self::Name` in a file that
@@ -79,12 +79,15 @@ mod tests;
 
 const CHECK: &str = "check-seams";
 
-/// The four seams of ADR 0004, C3, point 3, each with its home crate.
+/// The four seams of ADR 0004, C3, point 3, each with its home crate, and
+/// `RootWriter`, the part of the disk's that changes the root (seams and
+/// scheduling specification, 5.5, point 1).
 const SEAMS: &[(&str, &str)] = &[
     ("Clock", "ironafs-time"),
     ("Rng", "ironafs-time"),
     ("Rpc", "ironafs-rx"),
     ("Disk", "ironafs-cache"),
+    ("RootWriter", "ironafs-cache"),
 ];
 
 /// Each seam's production implementation, by crate, as the seams and
@@ -97,6 +100,7 @@ const IMPLEMENTERS: &[(&str, &str)] = &[
     ("Rng", "ironafs-crypto"),
     ("Rpc", "ironafs-client"),
     ("Disk", "ironafs-disk"),
+    ("RootWriter", "ironafs-disk"),
 ];
 
 /// The one crate `deadline_built_from_a_fresh_sample` does not read, by
