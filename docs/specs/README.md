@@ -106,7 +106,7 @@ The status line is the first line after the title, with a date.
 
 | Status | Meaning | What may change |
 |---|---|---|
-| `draft` | Being written. Nothing rests on it. | Anything |
+| `draft` | Being written. Nothing that ships rests on it. | Anything |
 | `reviewed` | Passed the review its class requires, and was merged | Any part, by a pull request of the same class and review |
 | `frozen` | A format IronAFS promises to keep. Formats only. | Nothing in the frozen layout. A new version is added beside it (below). A versionless read-only format changes only by accepting more input, or by correcting an implementation that accepted input outside its specification ("Freezing", below). |
 | `superseded by <spec>` | Replaced. Kept for the versions that used it. | Only the status line and links |
@@ -115,8 +115,18 @@ Rules:
 
 - A specification is `draft` until its review record exists in
   `docs/reviews/` and its row is in the index above.
-- Code that implements a `draft` specification does not merge, except a
-  spike that says so and is not shipped.
+- Code that implements a `draft` specification may merge, but it does not
+  ship: no public release, release candidate or package contains it until
+  the specification is `reviewed`.
+  - Its pull request names the specification and says that it is a draft.
+    The code's own reviews compare the code with the sections it
+    implements, as they stand in the tree that merges.
+  - This lifts no other gate. Where an ADR, an open question of a
+    specification or an issue asks for a reviewed specification, a
+    capture or a test first, the merge waits for it (ADR 0004, C6,
+    points 3 and 4).
+  - A later change to the draft names the merged code that it makes wrong,
+    and corrects that code or opens an issue that blocks shipping it.
 - `frozen` applies per format version, not per file. A file may hold a
   frozen version 1 and a draft version 2. The status line names each.
   A versionless read-only format ("Formats IronAFS defines", below) is
