@@ -247,8 +247,8 @@ impl ScriptedCore {
     /// (contract specification, 5.6, point 2).
     ///
     /// Returns the release's one completion, always a success with nothing
-    /// ignored, or `None` if `binding` is not attached: a release that
-    /// arrives after teardown began gets none (5.8, point 9).
+    /// ignored, or `None` if `binding` is not attached, so that nothing is
+    /// left to complete it to.
     pub fn release(&mut self, binding: BindingId, cap: HandleCap) -> Option<Completion> {
         self.ledger.release(binding, cap);
         self.streams.contains_key(&binding).then(|| Completion {
