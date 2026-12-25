@@ -1777,10 +1777,9 @@ encoding is the simulator's specification's.
 
      **The residual.** In each sequence the daemon can then
      acknowledge records, and a host crash can lose the directory with
-     them. That
-     would break C28, point 6, and O22, point 3 (both Firm). The next
-     start would see only a lost state directory (N11, point 6). We
-     cannot detect it. What each platform's filesystem and service
+     them. That would break C28, point 6, and O22, point 3 (both Firm).
+     The next start would see only a lost state directory (N11,
+     point 6). We cannot detect it. What each platform's filesystem and service
      manager guarantee here is UNVERIFIED until O41, point 4's
      qualification and section 13, Q16, settle it.
 
