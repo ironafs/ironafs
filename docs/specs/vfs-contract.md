@@ -216,17 +216,19 @@ methods of one trait the core implements, `Core`, which each layer calls,
 and one trait each binding implements, `Binding`, which the core calls to
 submit replies and push events [ADR 0004 C7.1: Working].
 
-1. **Request envelope.** Every contract request but the six named below
+1. **Request envelope.** Every contract request but the nine named below
    carries, beside its operation's payload: the `BindingId`; the `Ingress` record (its
    `RequestId`, its arrival `Stamp`, its cancel `WatchRef`); and an
    `Extensions` list [ADR 0004 N41.7: Firm]. No operation carries a second
    list in its payload. Binding operations carry no capability to act
    with; `release` and `release_directory` take the `HandleCap` they end,
-   by value (5.6, point 1). Six binding operations carry no envelope, so a
-   layer whose clock sample failed can still make them, and 5.8, point 2,
-   does not apply to them [OWN]:
+   by value (5.6, point 1). Only `volume_sync` among binding operations
+   carries an envelope. A layer whose clock sample failed can still make
+   the other nine calls, and 5.8, point 2, does not apply to them [OWN]:
    - `release` and `release_directory` take the `BindingId`, the
      `RequestId` that their completion answers, and the handle;
+   - `reclaim`, `pin` and `unpin` take the `BindingId`, the `RequestId`
+     that their completion answers, and the `NodeId`;
    - `forget`, `cancel`, `acknowledge` and `purge_failed` take the
      `BindingId` and what they name.
 
@@ -434,7 +436,7 @@ value (5.7, point 1).
 | `access` | node, a mask of read, write, execute | nothing (success) or `Access` |
 | `rights` | node | the caller's effective AFS rights on the node, as bits |
 | `open` | parent node and name, or a node (point 6); disposition (open, create, create new, open or create, overwrite, overwrite or create), access mode (read, write, both, attributes only), share access (read, write, delete), flags (truncate, append, write-through, directory, non-directory), mode for a create, a named-stream selector (absent, or a name: reserved, 5.6, point 8) | `HandleCap`, entry, whether it created the file |
-| `open_directory` | node | `HandleCap` |
+| `open_directory` | node (point 6) | `HandleCap` |
 | `create` | parent node, name, mode, flags as `open` | `HandleCap`, entry |
 | `make_directory` | parent node, name, mode | entry |
 | `unlink` | parent node, name | nothing |
@@ -476,13 +478,14 @@ value (5.7, point 1).
    too-small error from the names [OWN]. A list whose names, counted as
    each name's bytes plus one, pass 65,536 bytes fails with `Protocol`
    (5.2).
-6. **`open` by node** is only for a layer whose system asks for a lookup by
-   the caller before each open by name (L5, point 1). A FUSE open names
-   only a node ([fuse-codec.md](fuse-codec.md), 5.1). This target is an
-   addition to ADR 0004's C7, point 2, which names only an open's
-   disposition and share access [OWN]. How the binding's reference is
-   checked at the claim is open (section 13, Q10), and so is how a lookup
-   is recorded (Q11); until both are settled, no core opens by node.
+6. **`open` by node and `open_directory`** are only for a layer whose system
+   asks for a lookup by the caller before each open by name (L5, point 1).
+   A FUSE open names only a node ([fuse-codec.md](fuse-codec.md), 5.1).
+   This target is an addition to ADR 0004's C7, point 2, which names only
+   an open's disposition and share access [OWN]. How the binding's
+   reference is checked at the claim is open (section 13, Q10), and so is
+   how a lookup is recorded (Q11). Until both are settled, no core opens
+   a file or directory by node.
 
    The binding must hold a reference to the node at admission and still
    hold one when the open claims its reply. Otherwise the core refuses
@@ -494,12 +497,14 @@ value (5.7, point 1).
    current generation, must have looked the node up on this binding (C18,
    point 1; C19, point 1); otherwise the open is refused with `Stale`.
    The open uses the volume routing of that lookup (C11, point 9). The
-   core checks the caller's effective AFS rights on the node, share access
-   and the node's kind. A file that it still tracks as unlinked while open
-   (C10, point 1) is refused with `Stale`. Rights on the directories above
-   the node were checked at the lookup and are not checked again.
-   The open takes only the disposition "open" and no truncate flag.
-   Otherwise the core refuses it with `OutOfRange` [OWN].
+   core checks the caller's effective AFS rights on the node and the
+   node's kind. Rights on the directories above the node were checked at
+   the lookup and are not checked again.
+
+   For `open` by node the core also checks share access. A file that it
+   still tracks as unlinked while open (C10, point 1) is refused with
+   `Stale`. The open takes only the disposition "open" and no truncate
+   flag. Otherwise the core refuses it with `OutOfRange` [OWN].
 
 ### 5.5 Handle operations
 
@@ -1344,7 +1349,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 |---|---|---|
 | A buggy or compromised layer | to act for a caller it does not serve | 5.3: no minting outside the core, the record check per binding (C8, point 2; C45, point 4) |
 | The same | to use a capability of another binding | 5.3, point 3 |
-| The same, or a local user on a shared binding | to open a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: no core opens by node until Q10 and Q11 are settled; then the binding's reference at admission and claim, the lookup by the caller's own context, and the caller's rights on the node |
+| The same, or a local user on a shared binding | to use `open` by node or `open_directory` on a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: no core opens a file or directory by node until Q10 and Q11 are settled. Both then require the binding's reference at admission and claim, the lookup by the caller's own context and the caller's rights on the node |
 | A buggy or compromised layer | to exhaust the daemon's memory with large values or many requests | 5.2's caps, the bounded table (5.8, point 1), the bounded slots (5.10, point 9) |
 | The same | to clear an invalidation it never applied | 5.10, points 3 and 6: an acknowledgement clears only up to its revision; a forged one only hides the purge in its own operating system, which it already controls |
 | The same | to revoke other users' handles, in other bindings, with forged failure reports | 5.10, point 6: a report naming no delivery the core made to this binding changes nothing and is counted |
@@ -1357,8 +1362,9 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 
 What this page does not stop: a compromised out-of-process front end can
 act for the users it currently serves on its own bindings (ADR 0004 C8,
-"Why"; C45, point 4). An open by node does not see that a directory above
-the node was closed to the caller after the lookup (5.4, point 6).
+"Why"; C45, point 4). Neither `open` by node nor `open_directory` sees
+that a directory above the node was closed to the caller after the
+lookup (5.4, point 6).
 
 ## 9. How the invariants are kept
 
@@ -1514,6 +1520,9 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     If `forget` drops the last reference before admission or between
     admission and claim, the result is `Stale`. No handle, reservation
     or charge remains from that open.
+    Repeat the two-binding, caller lookup and `forget` cases with
+    `open_directory` on a directory. The same results apply. Without
+    the right to list the directory the result is `Access`.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
@@ -1529,6 +1538,10 @@ Copied from the working decisions this page rests on:
 - **C9:** "a layer's gate shows a commit point that the reasons below
   cannot express, or that the deadline rule makes an application lose data
   it was told was saved."
+- **C10:** "the specification for the file service shows an AFS-3 operation
+  that renames only when the destination is absent, or one that removes an
+  entry only while it still names a given file, or the M3 tests show the
+  reserved name cannot be made safe against a concurrent replacement."
 - **C14:** "the M2b tests show that renewing a token interrupts I/O in
   progress, or the ten-minute bound in point 5 proves too long or too
   costly against the test cell."
@@ -1697,9 +1710,9 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   - an open that changes a file at the server: it cannot lose the share
     access it needs once the change is sent;
   - If `forget` drops the binding's last reference between admission and
-    claim of an open by node, the open fails with `Stale`. The core
-    releases what the open acquired (5.4, point 6). No break in that
-    interval is missed.
+    claim of `open` by node or `open_directory`, the open fails with
+    `Stale`. The core releases what the open acquired (5.4, point 6).
+    No break in that interval is missed.
   - a release: it completes only when the handle's share access,
     byte-range locks and subscription have ended;
   - teardown: it admits nothing after it begins, and leaves nothing held
@@ -1714,11 +1727,13 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   (5.10, point 5); the core's operation handlers; and a layer's locking
   around its calls and its completions. Only the types and the trait
   `Core` of `ironafs-vfs` are free.
-- **Q11. Open by node on a shared binding.** How does the node table
-  record which credential contexts looked a node up, at which generation
-  and by which volume routing, so that 5.4, point 6, can be kept? The node
-  table (issue #91) must settle this before `ironafs-client` can open by
-  node.
+- **Q11. `open` by node and `open_directory` on a shared binding.**
+  How does the node table record which credential contexts looked a node
+  up, at which generation and by which volume routing, so that 5.4,
+  point 6, can be kept? How does a binding acquire its root node, and
+  what lookup, if any, must precede an open of that node?
+  The node table (issue #91) must settle these questions before
+  `ironafs-client` can open a file or directory by node.
 
 ## 14. Review
 

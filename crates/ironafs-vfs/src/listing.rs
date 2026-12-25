@@ -126,12 +126,42 @@ impl DirectoryEntry {
 /// One page of a listing: whole entries, in the directory's order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listing {
+    entries: Vec<DirectoryEntry>,
+    ended: bool,
+}
+
+impl Listing {
+    /// A page of whole entries in the directory's order.
+    ///
+    /// # Errors
+    ///
+    /// [`VfsError::Protocol`] if the entries together count more than
+    /// [`MAX_LISTING_BYTES`] (5.12, point 5).
+    pub fn new(entries: Vec<DirectoryEntry>, ended: bool) -> Result<Self, VfsError> {
+        let cap = usize::try_from(MAX_LISTING_BYTES).map_err(|_| VfsError::Protocol)?;
+        let mut total = 0_usize;
+        for entry in &entries {
+            total = total
+                .checked_add(entry.counted_bytes())
+                .filter(|bytes| *bytes <= cap)
+                .ok_or(VfsError::Protocol)?;
+        }
+        Ok(Self { entries, ended })
+    }
+
     /// The page's entries. A page may hold none and not be the end, since
     /// an entry that does not fit the budget ends the page. A layer asks
     /// for at least 280 bytes, the most one entry counts, and never takes
     /// an empty page for the end (the contract specification, 5.5, point
     /// 3).
-    pub entries: Vec<DirectoryEntry>,
+    #[must_use]
+    pub fn entries(&self) -> &[DirectoryEntry] {
+        &self.entries
+    }
+
     /// Whether the listing ended with this page.
-    pub ended: bool,
+    #[must_use]
+    pub const fn ended(&self) -> bool {
+        self.ended
+    }
 }

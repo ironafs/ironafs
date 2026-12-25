@@ -186,12 +186,12 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
-/// What every caller and handle operation carries beside its payload (the
-/// contract specification, 5.1, point 1).
+/// What every caller and handle operation and `volume_sync` carry beside
+/// their payload (the contract specification, 5.1, point 1).
 ///
-/// The binding operations of [`Core`] take a [`BindingId`] instead, and
-/// the two releases the [`RequestId`] their completion answers, so a layer
-/// can call them when its clock sample failed and it has no [`Ingress`].
+/// The other binding operations take a [`BindingId`] instead. Those with
+/// a completion also take the [`RequestId`] it answers. A layer can call
+/// them when its clock sample failed and it has no [`Ingress`].
 ///
 /// It holds no capability and no deadline: the core builds the deadline
 /// itself, from the arrival the ingress recorded (5.8, point 2).
@@ -337,8 +337,8 @@ pub struct Completion {
     /// The operation's payload, or why it failed.
     pub outcome: Result<Reply, VfsError>,
     /// The tags of the request's unknown non-critical extensions (N41,
-    /// point 9; 5.6, point 5). Empty for a release: it carries no envelope,
-    /// so the core sees no list (5.1, points 1 and 2).
+    /// point 9; 5.6, point 5). Empty for a request without an envelope,
+    /// since the core sees no list (5.1, points 1 and 2).
     pub ignored_extensions: IgnoredExtensions,
 }
 
@@ -363,8 +363,8 @@ pub struct Completion {
 ///
 /// Every value a layer hands in is untrusted input. Its type has already
 /// refused what is over a cap (5.2). What an open by node may ask is the
-/// one rule its type does not hold: the core applies [`Open::refusal`]
-/// before it does anything else. The core still looks up every id and
+/// one rule its type does not hold. [`Core::open`] says when to apply
+/// [`Open::refusal`]. The core still looks up every id and
 /// capability, and refuses the ones it did not issue for the call's
 /// binding (5.2, point 1; 5.3, point 3): the capability argument says
 /// which kind of authority an operation takes, not that the authority is
@@ -394,12 +394,20 @@ pub trait Core {
     /// [`VfsError::Access`] if not.
     fn access(&self, envelope: Envelope, caller: &CallerCap, node: NodeId, mask: AccessMask);
 
-    /// Caller operation: opens a file. The core first refuses what
-    /// [`Open::refusal`] names. Completes with [`Reply::Opened`].
+    /// Caller operation: opens a file. Completes with [`Reply::Opened`].
+    ///
+    /// The core applies [`Open::refusal`] after checking the request id
+    /// (5.2, point 1), the caller capability (5.3, point 3) and the
+    /// extensions (5.6, point 5), before acting on the target or stream.
     fn open(&self, envelope: Envelope, caller: &CallerCap, open: Open);
 
     /// Caller operation: opens the directory `node` for listing. Completes
     /// with [`Reply::DirectoryOpened`].
+    ///
+    /// As for an open by node, the binding must hold a reference at
+    /// admission and claim, and the caller's own context must have looked
+    /// up the node on this binding (5.4, point 6). No core opens a
+    /// directory by node until section 13's Q10 and Q11 are settled.
     fn open_directory(&self, envelope: Envelope, caller: &CallerCap, node: NodeId);
 
     /// Caller operation: the target of the symbolic link `node`. Completes

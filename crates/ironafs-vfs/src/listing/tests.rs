@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for the cap of a listing's budget, and for an entry's name and
-//! what it counts.
+//! Tests for the caps on listing budgets and pages, and for an entry's
+//! name and what it counts.
 
-use super::{Cookie, DirectoryEntry, EntryName, ListingBudget, MAX_LISTING_BYTES};
+use alloc::vec::Vec;
+
+use super::{Cookie, DirectoryEntry, EntryName, Listing, ListingBudget, MAX_LISTING_BYTES};
 use crate::{Name, NodeKind, VfsError};
 
 #[test]
@@ -33,6 +35,37 @@ fn listing_budget_refuses_more_than_the_cap() {
 #[test]
 fn listing_starts_at_cookie_zero() {
     assert_eq!(Cookie::START, Cookie(0));
+}
+
+fn entries_at_cap() -> Vec<DirectoryEntry> {
+    // Each entry counts 24 bytes plus 229 rounded up to 232, or 256 bytes.
+    let name = EntryName::Name(Name::new(&[b'a'; 229]).unwrap());
+    (1..=4096)
+        .map(|number| DirectoryEntry {
+            name: name.clone(),
+            display: number,
+            kind: None,
+            next: Cookie(number),
+        })
+        .collect()
+}
+
+#[test]
+fn listing_keeps_the_whole_page_at_the_cap() {
+    let entries = entries_at_cap();
+    for ended in [false, true] {
+        let page = Listing::new(entries.clone(), ended).unwrap();
+        assert_eq!(page.entries(), entries);
+        assert_eq!(page.ended(), ended);
+    }
+}
+
+#[test]
+fn listing_refuses_a_page_over_the_cap() {
+    let mut entries = entries_at_cap();
+    // One more four-byte unit puts the page over the cap only with padding.
+    entries[0].name = EntryName::Name(Name::new(&[b'a'; 233]).unwrap());
+    assert_eq!(Listing::new(entries, false).err(), Some(VfsError::Protocol));
 }
 
 #[test]
