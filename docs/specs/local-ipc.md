@@ -600,7 +600,7 @@ typedef Extension ExtensionList<16>;
    | `ipc.frame.hello` | `Hello` | 92 | 92 | close, no reply |
    | `ipc.frame.hello_reply` | `HelloReply` | 80 | 80 | the client closes |
    | `ipc.frame.request` | `REQUEST`, `NOTICE` | 65,536 | the adapter endpoint specification's | `FrameTooLarge`, fatal |
-   | `ipc.frame.cancel` | `CANCEL` | exactly 16 | exactly 16 | `MalformedEnvelope`, fatal |
+   | `ipc.frame.cancel` | `CANCEL` | exactly 16 | exactly 16 | `MalformedEnvelope`, fatal, for a length that passes 5.4, point 7; that point refuses the others first |
    | `ipc.frame.reply` | `REPLY`, `PART`, `EVENT` | 1,048,576 | the adapter endpoint specification's | the client closes |
    | `ipc.frame.ceiling` | any frame, any endpoint | 2,097,152 | 2,097,152 | the generator refuses a larger cap |
 
@@ -891,7 +891,7 @@ so a looser input is a fault, not a peer's habit.
    still held. A cutoff supersedes even a prepared Hello disposition.
    F5 returns any acquired open-per-caller place at release.
 
-   In AwaitBinding apply point 8's envelope checks, then the binding
+   In AwaitBinding apply the checks of points 7 and 8, then the binding
    gate, before point 9, including on a permitted read-ahead. Only one
    `REQUEST` for a binding row of the chosen version may be in flight.
    Every other envelope that passed point 8, including a `CANCEL`,
@@ -921,15 +921,18 @@ length bytes and the 16 envelope bytes, which the connection's record
 holds (5.2.1, rule 2), and they run the same way whatever memory is
 free.
 
-7. **Length:** refuse a value below 16 or not a multiple of 4
-   (`BadFrameLength`), and a value above the largest cap of the frame
-   classes a client may send on this endpoint (`FrameTooLarge`). Both are
-   fatal. The class's own cap is checked once the kind is known
-   (point 8). The frame's arrival is recorded here (5.6.4, rule 2).
+7. **Length:** refuse first a value below 16 or not a multiple of 4
+   (`BadFrameLength`), then a value above the largest cap of the frame
+   classes a client may send on this endpoint, the **endpoint limit**
+   (`FrameTooLarge`). Both are fatal, whatever the kind would be: no
+   envelope byte is read. The kind's own length rule is checked once the
+   kind is known (point 8). The frame's arrival is recorded here (5.6.4,
+   rule 2).
 8. **Envelope.** Read and decode exactly the 16 envelope bytes. Then:
    - an undeclared kind, or one the client may not send (`REPLY`,
      `PART`, `EVENT`): `MalformedEnvelope`;
-   - `length` above the kind's frame class cap: `FrameTooLarge`;
+   - a `REQUEST` or `NOTICE` with `length` above its frame class cap:
+     `FrameTooLarge`;
    - `REQUEST`: `number` 0 or `request_id` 0 is `MalformedEnvelope`; a
      `request_id` not greater than the connection's mark is
      `RequestIdNotIncreasing`. A `REQUEST` that passes raises the mark
@@ -939,6 +942,17 @@ free.
    - `NOTICE`: `number` 0 or `request_id` not 0: `MalformedEnvelope`.
    Every failure here is fatal (5.4, point 13), and the body is never
    read.
+
+   Points 7 and 8 together, for the control endpoint, whose endpoint
+   limit is 65,536:
+
+   | `length` | Kind | Result |
+   |---|---|---|
+   | below 16, or not a multiple of 4 (12, 18, 65,538) | not read | `BadFrameLength` (code 2) |
+   | a multiple of 4 above the endpoint limit (65,540) | not read | `FrameTooLarge` (code 1) |
+   | a multiple of 4 from 20 to the endpoint limit | `CANCEL` | `MalformedEnvelope` (code 5) |
+   | 16 | `CANCEL` | passes, if `number` and `request_id` do |
+   | a multiple of 4 from 16 to the endpoint limit | `REQUEST`, `NOTICE` | passes, if `number` and `request_id` do. Point 8's class cap equals the endpoint limit as long as both kinds share one cap (5.2, point 2) |
 9. **Catalogue.**
    - a. `REQUEST`: a number with no row of kind request or streaming
      request, or a row newer than the chosen version: `UnknownMessage`
@@ -1462,11 +1476,11 @@ through xdr.md's bounded cursor.
 
    | Code | Name | When | Connection | State left |
    |---|---|---|---|---|
-   | 1 | `FrameTooLarge` | `length` above its class's cap | fatal | none changed |
+   | 1 | `FrameTooLarge` | `length` above the endpoint limit (5.4, point 7), or above the class cap of a `REQUEST` or `NOTICE` (5.4, point 8) | fatal | none changed |
    | 2 | `BadFrameLength` | `length` 0, not a multiple of 4, or below the envelope | fatal | none changed |
    | 3 | `Truncated` | the stream ends inside a frame, or a body ends inside an item | fatal | none changed |
    | 4 | `Malformed` | a body fails an XDR profile check (xdr.md section 7: the kind travels in `text`) | fatal | none changed |
-   | 5 | `MalformedEnvelope` | a rule of 5.4, point 8 | fatal | none changed |
+   | 5 | `MalformedEnvelope` | a rule of 5.4, point 8 that names it, a `CANCEL` of a wrong length included | fatal | none changed |
    | 6 | `RequestIdNotIncreasing` | 5.4, point 8 | fatal | none changed |
    | 7 | `BadBodyVersion` | a `version` other than 1 | fatal | none changed |
    | 8 | `ExtensionOrder` | tags out of order or duplicated | fatal | none changed |
@@ -1658,6 +1672,26 @@ Each input, its result and the section it breaks:
   over the in-flight budget, each with a 60,000-byte body, each
   followed by a valid request that must be answered (5.4, points 7 to
   12);
+- daemon, `cancel_length_precedence` (5.4, points 7 and 8): on a control
+  connection in Open, with request 7 Pending and the mark at 7, each
+  frame below on a fresh connection. The stand-in transport records the
+  bytes read.
+
+  | Frame | Code | Bytes read of the frame |
+  |---|---|---|
+  | `CANCEL` 7, `length` 16 | none: request 7 ends `Cancelled`, the connection stays open | 20 |
+  | `CANCEL` 7, `length` 12, 18 or 65,538 | 2 | 4 |
+  | `CANCEL` 7, `length` 65,540 | 1 | 4 |
+  | `REQUEST` 8, `length` 65,540 | 1 | 4 |
+  | `CANCEL` 7, `length` 20 or 65,536 | 5 | 20 |
+  | `CANCEL` 7 with `number` 1, `length` 16 | 5 | 20 |
+  | `CANCEL` with id 0, `length` 16 | 5 | 20 |
+
+  In every row with a code: the closing notice carries it, request 7 is
+  ended by the close and not by a `CANCEL`, the mark stays 7, and there
+  is no body decode, no handler call and no mutation. The rows with a
+  code give the same codes and byte counts while reads are paused by the
+  output budget (5.6.4, rule 1);
 - client: a `REPLY` for an id never sent, a second `REPLY` for one id, a
   `PART` for a non-streaming row, a `REPLY` whose number differs from
   its request's, an `EVENT` the endpoint does not allow in this state, a

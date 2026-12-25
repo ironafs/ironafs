@@ -219,10 +219,11 @@ account at the capture (5.4, point 2).
    enters `PreAttestation`.
 2. **A frame after the handshake** (state `Open` or `AwaitBinding`). The
    order of checks is 5.4, points 7 to 11; what each step holds:
-   - The 4 length bytes and the 16 envelope bytes are read into the
-     record's envelope buffer. Nothing is reserved for them, and no body
-     byte is read until the envelope, the catalogue and the caller's
-     authority have been checked (5.4, points 8 to 10).
+   - The 4 length bytes and, if they pass 5.4, point 7, the 16 envelope
+     bytes are read into the record's envelope buffer. Nothing is
+     reserved for them, and no body byte is read until the envelope, the
+     catalogue and the caller's authority have been checked (5.4, points
+     8 to 10).
    - **A refusal that keeps the connection** (`UnknownMessage`,
      `NotSupported`, `TooManyRequests`, the endpoint's authorisation
      code, or `Busy` below) reserves nothing. The daemon reads exactly
@@ -641,24 +642,24 @@ applied to the IPC endpoints; the mechanisms are `[OWN]`.
      paused (5.2.1, rule 4: its ordinary occupancy at or above its
      output budget, or its
      reserved reply slot full) the daemon still reads the next frame's
-     length and envelope into the record, which needs no reservation. If
-     the envelope fails 5.4, point 8, its fatal disposition still
-     applies. In AwaitBinding, the gate of 5.4, point 6 then applies,
-     including to a `CANCEL` or a second binding request. In Open, if
-     that frame is a `CANCEL`, it is handled at once; any other frame
-     waits at its envelope, body unread, until reading resumes. At
+     length and, if it passes 5.4, point 7, its envelope into the record,
+     which needs no reservation. A failure at 5.4, point 7 or 8 keeps its
+     fatal disposition. In AwaitBinding, the gate of 5.4, point 6 then
+     applies, including to a `CANCEL` or a second binding request. In
+     Open, if that frame is a `CANCEL`, it is handled at once; any other
+     frame waits at its envelope, body unread, until reading resumes. At
      most one envelope is read ahead. So a `CANCEL` that is the next
-     frame in Open is always handled. One following another frame
-     waits behind that frame until output drains, and until then the
-     stream is ended only by its own budgets, its request deadline or
-     the write deadline. This limit is accepted `[OWN]`: reading past a
-     frame would need its body buffered, which is what the pause
-     refuses. A frame whose body the daemon had begun to read when the
-     pause began is read to its end, since its bytes are reserved, and
-     is handled when reading resumes. D5 of rule 4 governs the first
-     and last byte observations, an incomplete frame's saved budget and
-     its resumption. A completed frame has no frame deadline even when
-     it waits for handoff. The write deadline remains active on waiting
+     frame in Open is always handled. One following another frame waits
+     behind that frame until output drains, and until then the stream is
+     ended only by its own budgets, its request deadline or the write
+     deadline. This limit is accepted `[OWN]`: reading past a frame
+     would need its body buffered, which is what the pause refuses. A
+     frame whose body the daemon had begun to read when the pause began
+     is read to its end, since its bytes are reserved, and is handled
+     when reading resumes. D5 of rule 4 governs the first and last byte
+     observations, an incomplete frame's saved budget and its
+     resumption. A completed frame has no frame deadline even when it
+     waits for handoff. The write deadline remains active on waiting
      output.
 2. **Arrival and the request deadline.** The ingress thread records a
    frame's arrival when its 4-byte length is complete (5.4, point 7). An
