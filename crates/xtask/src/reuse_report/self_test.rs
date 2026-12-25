@@ -526,8 +526,12 @@ fn historical(root: &Path, failures: &mut Vec<String>) -> Result<(), Error> {
 pub(super) fn run(root: &Path, target: &Path, output: &mut impl Write) -> Result<(), Error> {
     let dir = fixture::fresh_dir(target, CHECK)?;
     let mut failures = Vec::new();
-    let result = planted(&dir, &mut failures)
-        .and_then(|()| requirement::run(&dir.join("require"), &mut failures));
+    let result = planted(&dir, &mut failures).and_then(|()| {
+        requirement::GROUPS.into_iter().try_for_each(|group| {
+            let dir = dir.join(format!("require-{group:?}"));
+            requirement::run(group, &dir, &mut failures).map(|_| ())
+        })
+    });
     fixture::remove_dir(&dir)?;
     result?;
     historical(root, &mut failures)?;

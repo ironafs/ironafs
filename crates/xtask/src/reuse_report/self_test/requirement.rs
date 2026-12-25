@@ -15,6 +15,7 @@ const FIRST: &str = "crates/alpha/src/lib.rs:1 - same\tfn\t0..12";
 const SECOND: &str = "crates/alpha/src/lib.rs:1 - same\tfn\t13..25";
 const STRANGER: &str = "crates/alpha/src/lib.rs:1 - other\tfn\t13..25";
 const PAIR: &str = "fn same() {} fn same() {}\n";
+const UPSTREAM: &str = "fn upstream() {}\n";
 
 const TESTS: &str = "crates/alpha/tests/scores.rs";
 const ORIGINALS: &str = "fn below() -> i32 { 1+2+3+4+5+6-7-8-9-10-11-12- -13 }
@@ -33,6 +34,63 @@ fn above() -> i32 { 1+2+3+4+5+6+37+38+39+40+41+ -42 }
 #[cfg(test)] const GIB2: u64 = 1 << 31; #[cfg(not(test))] const GIB2: u64 = 0;
 impl Read for C { fn get(&self) -> u8 { 1 } }
 ";
+
+/// Cases that share one chain of planted commits. Each group starts from a
+/// repository of its own, so it can run alone or beside the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Group {
+    /// Ranges that need no verdict beside ranges that do.
+    Ranges,
+    /// An edit on the line of an unchanged function.
+    Edits,
+    /// Reports with one fault each.
+    Reports,
+    /// Records with one fault in the section or its `Commit:` line.
+    Sections,
+    /// Records with one fault in the verdicts.
+    Verdicts,
+    /// Records before and after further commits, and split in two.
+    Commits,
+    /// `[new]` on each side of the threshold.
+    Scores,
+    /// Each other label at the threshold.
+    Labels,
+}
+
+/// The groups that the self-test runs.
+pub(super) const GROUPS: [Group; 8] = [
+    Group::Ranges,
+    Group::Edits,
+    Group::Reports,
+    Group::Sections,
+    Group::Verdicts,
+    Group::Commits,
+    Group::Scores,
+    Group::Labels,
+];
+
+/// The planted definitions around the threshold, and their verdicts in two
+/// records.
+struct Scored {
+    base: String,
+    code: String,
+    early: String,
+    late: String,
+}
+
+fn heading(code: &str) -> String {
+    format!("## Consistency pass\nCommit: {code}\n")
+}
+
+/// The heading of a complete record on `code` and its verdict on each
+/// function of [`PAIR`].
+fn record_parts(code: &str) -> (String, String, String) {
+    (
+        heading(code),
+        format!("- [new] {FIRST} | compared the other same\n"),
+        format!("- [extends] {SECOND} | shares the first case\n"),
+    )
+}
 
 struct Cases<'a> {
     root: &'a Path,
@@ -85,7 +143,9 @@ impl Cases<'_> {
         Ok(())
     }
 
-    fn doctored(&mut self, base: &str, head: &str, text: &str) -> Result<(), Error> {
+    fn reports(&mut self, base: &str) -> Result<(), Error> {
+        let head = &self.change(base, LIB, PAIR)?;
+        let text = &report(self.root, self.scratch, base, Some(head))?;
         let (kept, _) = text
             .split_once(&format!("added\t{SECOND}\t"))
             .ok_or(Error::UnexpectedOutput("second planted function"))?;
@@ -138,12 +198,13 @@ impl Cases<'_> {
         )
     }
 
-    fn scores(&mut self, parent: &str) -> Result<(), Error> {
+    /// Commits definitions on each side of the threshold, and gives a
+    /// complete set of verdicts split between two records.
+    fn scored(&self, parent: &str) -> Result<Scored, Error> {
         write_file(&self.root.join(LIB), ORIGINALS)?;
         let base = self.change(parent, TESTS, "fn equal() -> i32 { 0 }\n")?;
         let code = self.change(&base, TESTS, SCORES)?;
-        let text = report(self.root, self.scratch, &base, Some(&code))?;
-        let heading = format!("## Consistency pass\nCommit: {code}\n");
+        let heading = heading(&code);
         // Reverse the order across records. Only the span distinguishes the
         // two constants, and only the first has an equal initializer.
         let early = format!(
@@ -159,6 +220,22 @@ impl Cases<'_> {
              - [new] {TESTS}:2 - below\tfn\t55..111 | compared the original below\n\
              - [extends] {TESTS}:1 - equal\tfn\t0..54 | extends the original equal\n"
         );
+        Ok(Scored {
+            base,
+            code,
+            early,
+            late,
+        })
+    }
+
+    fn scores(&mut self, parent: &str) -> Result<(), Error> {
+        let Scored {
+            base,
+            code,
+            early,
+            late,
+        } = self.scored(parent)?;
+        let text = report(self.root, self.scratch, &base, Some(&code))?;
         self.tops(&text);
         let lowered = text.replace("  100\t", "  99\t");
         self.check_reports(
@@ -218,6 +295,17 @@ impl Cases<'_> {
             self.check(case, &base, &head, Err(&diagnostic));
             write_file(&self.root.join(path), contents)?;
         }
+        Ok(())
+    }
+
+    fn labels(&mut self, parent: &str) -> Result<(), Error> {
+        let Scored {
+            base,
+            code,
+            early,
+            late,
+        } = self.scored(parent)?;
+        write_file(&self.root.join(OTHER), &early)?;
         for (label, reason) in [
             ("reuses", "calls the original equal"),
             ("extends", "extends the original equal"),
@@ -281,27 +369,30 @@ impl Cases<'_> {
         }
     }
 
-    fn refusals(
+    /// Commits each record on `code`, where the check must refuse it.
+    fn refuse(
         &mut self,
         base: &str,
         code: &str,
-        main: &str,
-        heading: &str,
-        a: &str,
-        full: &str,
+        records: &[(&str, String, &str)],
     ) -> Result<(), Error> {
-        let first = format!("{heading}{a}");
-        let text = report(self.root, self.scratch, base, Some(code))?;
-        self.doctored(base, code, &text)?;
-        let raw = text
-            .lines()
-            .find(|line| line.starts_with("added\t"))
-            .ok_or(Error::UnexpectedOutput("added row"))?;
+        for &(case, ref contents, reason) in records {
+            let head = self.change(code, RECORD, contents)?;
+            self.check(case, base, &head, Err(reason));
+        }
+        Ok(())
+    }
+
+    fn sections(&mut self, base: &str) -> Result<(), Error> {
+        let main = self.change(base, LIB, UPSTREAM)?;
+        let code = self.change(base, LIB, PAIR)?;
+        let (heading, first, second) = record_parts(&code);
+        let full = format!("{heading}{first}{second}");
         let missing = format!("missing verdict for {SECOND}");
         let short = code
             .get(..8)
             .ok_or(Error::UnexpectedOutput("fixture commit"))?;
-        for (case, contents, reason) in [
+        let records = [
             (
                 "no section",
                 "## Consistency pass backfill\n".to_owned(),
@@ -309,9 +400,44 @@ impl Cases<'_> {
             ),
             (
                 "abbreviated commit",
-                full.replace(code, short),
+                full.replace(&code, short),
                 "40 lowercase hex",
             ),
+            (
+                "duplicate commit",
+                format!("{full}Commit: {code}\n"),
+                "duplicate Commit:",
+            ),
+            (
+                "fenced example",
+                format!("~~~md\n{full}~~~\n"),
+                "missing Consistency pass section",
+            ),
+            (
+                "section boundary",
+                format!("{heading}{first}## Findings\n- [extends] {SECOND} | too late\n"),
+                &missing,
+            ),
+            (
+                "unrelated commit",
+                full.replace(&code, &main),
+                "not an ancestor",
+            ),
+        ];
+        self.refuse(base, &code, &records)
+    }
+
+    fn verdicts(&mut self, base: &str) -> Result<(), Error> {
+        let code = self.change(base, LIB, PAIR)?;
+        let (heading, first, second) = record_parts(&code);
+        let full = format!("{heading}{first}{second}");
+        let text = report(self.root, self.scratch, base, Some(&code))?;
+        let raw = text
+            .lines()
+            .find(|line| line.starts_with("added\t"))
+            .ok_or(Error::UnexpectedOutput("added row"))?;
+        let missing = format!("missing verdict for {SECOND}");
+        let records = [
             (
                 "raw report rows",
                 format!("{heading}{raw}"),
@@ -322,7 +448,11 @@ impl Cases<'_> {
                 format!("{heading}{text}"),
                 &format!("missing verdict for {FIRST}"),
             ),
-            ("same name and line", first.clone(), missing.as_str()),
+            (
+                "same name and line",
+                format!("{heading}{first}"),
+                missing.as_str(),
+            ),
             (
                 "unknown site",
                 full.replace(SECOND, STRANGER),
@@ -334,11 +464,6 @@ impl Cases<'_> {
                 "duplicate verdict for",
             ),
             (
-                "duplicate commit",
-                format!("{full}Commit: {code}\n"),
-                "duplicate Commit:",
-            ),
-            (
                 "unknown label",
                 full.replace("[new]", "[reuse]"),
                 "invalid verdict label",
@@ -348,41 +473,21 @@ impl Cases<'_> {
                 full.replace("shares the first case", " "),
                 "missing verdict text",
             ),
-            (
-                "fenced example",
-                format!("~~~md\n{full}~~~\n"),
-                "missing Consistency pass section",
-            ),
-            (
-                "section boundary",
-                format!("{first}## Findings\n- [extends] {SECOND} | too late\n"),
-                &missing,
-            ),
-            (
-                "unrelated commit",
-                full.replace(code, main),
-                "not an ancestor",
-            ),
-        ] {
-            let head = self.change(code, RECORD, &contents)?;
-            self.check(case, base, &head, Err(reason));
-        }
-        Ok(())
+        ];
+        self.refuse(base, &code, &records)
     }
 
-    fn records(&mut self, base: &str, code: &str, main: &str) -> Result<(), Error> {
-        let heading = format!("## Consistency pass\nCommit: {code}\n");
-        let a = format!("- [new] {FIRST} | compared the other same\n");
-        let b = format!("- [extends] {SECOND} | shares the first case\n");
+    fn commits(&mut self, base: &str) -> Result<(), Error> {
+        let main = &self.change(base, LIB, UPSTREAM)?;
+        let code = &self.change(base, LIB, PAIR)?;
+        let (heading, a, b) = record_parts(code);
         let full = format!("{heading}{a}{b}");
-        self.refusals(base, code, main, &heading, &a, &full)?;
-
         let saved = self.change(code, RECORD, &full)?;
         write_file(&self.root.join(RECORD), "dirty\n")?;
         let success = format!("{base}..{saved}: 2 verdicts");
         self.check("complete section from head", base, &saved, Ok(&success));
         self.check("advanced base", main, &saved, Ok(&success));
-        let merged = commit_with_parents(self.root, [code, main])?;
+        let merged = commit_with_parents(self.root, [code.as_str(), main])?;
         let stale_base = self.change(&merged, RECORD, &full)?;
         self.check(
             "changed merge base",
@@ -417,9 +522,106 @@ impl Cases<'_> {
         self.check("second record stale", base, &stale, Err("stale commit"));
         Ok(())
     }
+
+    fn ranges(&mut self, base: &str) -> Result<(), Error> {
+        let code = self.change(base, LIB, PAIR)?;
+        self.check(
+            "no record",
+            base,
+            &code,
+            Err("no added or modified docs/reviews/*.md"),
+        );
+        let removed = self.change(&code, LIB, "")?;
+        self.check("only removals", &code, &removed, Ok("no verdicts required"));
+        let prose = self.change(&removed, "notes.md", "text\n")?;
+        self.check(
+            "no scoped path",
+            &removed,
+            &prose,
+            Ok("no verdicts required"),
+        );
+        for path in SKIP {
+            write_file(&self.root.join(path), "excluded\n")?;
+        }
+        let excluded = commit(self.root, Some(&prose))?;
+        self.check(
+            "only excluded paths",
+            &prose,
+            &excluded,
+            Ok("no verdicts required"),
+        );
+        let manual = self.change(&excluded, "tool.toml", "test = true\n")?;
+        self.check(
+            "only manual",
+            &excluded,
+            &manual,
+            Ok("no verdicts required"),
+        );
+        let empty =
+            report(self.root, self.scratch, &prose, Some(&excluded))?.replace(&excluded, &manual);
+        self.check_reports(
+            &prose,
+            &manual,
+            &[(
+                "missing manual path",
+                &empty,
+                "missing report path tool.toml",
+            )],
+        )?;
+        let fuzz = self.change(&manual, "fuzz/target.rs", "const LIMIT: u8 = 3;\n")?;
+        self.check(
+            "fuzz constant",
+            &manual,
+            &fuzz,
+            Err("no added or modified docs/reviews/*.md"),
+        );
+        Ok(())
+    }
+
+    fn edits(&mut self, base: &str) -> Result<(), Error> {
+        let old = self.change(base, LIB, "fn same() {a()} fn kept() {}\n")?;
+        let new = self.change(&old, LIB, "fn same() {bb()} fn kept() {}\n")?;
+        let mixed = report(self.root, self.scratch, &old, Some(&new))?;
+        self.check_reports(
+            &old,
+            &new,
+            &[(
+                "substituted origin",
+                &mixed.replace("\tfn\t0..15\n", "\tfn\t0..14\n"),
+                "missing base site crates/alpha/src/lib.rs:1 - same\tfn\t0..15",
+            )],
+        )?;
+        for fragment in [
+            "from=crates/alpha/src/lib.rs:1 - same\tfn\t0..15",
+            "context\tcrates/alpha/src/lib.rs:1 - kept\tfn\t17..29",
+        ] {
+            if !mixed.contains(fragment) {
+                self.failures.push(format!("mixed edit missing {fragment}"));
+            }
+        }
+        let verified = self.change(
+            &new,
+            RECORD,
+            &format!(
+            "## Consistency pass\nCommit: {new}\n- [reuses] {LIB}:1 - same\tfn\t0..16 | calls bb\n"
+            ),
+        )?;
+        self.check(
+            "edit beside unchanged item",
+            &old,
+            &verified,
+            Ok("1 verdict"),
+        );
+        Ok(())
+    }
 }
 
-pub(super) fn run(dir: &Path, failures: &mut Vec<String>) -> Result<BTreeSet<String>, Error> {
+/// Runs one group in `dir` and names the cases that it checked.
+pub(super) fn run(
+    group: Group,
+    dir: &Path,
+    failures: &mut Vec<String>,
+) -> Result<BTreeSet<String>, Error> {
     let mut fixture = Fixture::default();
     fixture.add_crate("alpha", &[]);
     let manifest = fixture.write(dir)?;
@@ -434,101 +636,15 @@ pub(super) fn run(dir: &Path, failures: &mut Vec<String>) -> Result<BTreeSet<Str
         checked: BTreeSet::new(),
     };
     let base = commit(root, None)?;
-    let main = cases.change(&base, LIB, "fn upstream() {}\n")?;
-    let code = cases.change(&base, LIB, PAIR)?;
-    cases.check(
-        "no record",
-        &base,
-        &code,
-        Err("no added or modified docs/reviews/*.md"),
-    );
-    let removed = cases.change(&code, LIB, "")?;
-    cases.check("only removals", &code, &removed, Ok("no verdicts required"));
-    let prose = cases.change(&removed, "notes.md", "text\n")?;
-    cases.check(
-        "no scoped path",
-        &removed,
-        &prose,
-        Ok("no verdicts required"),
-    );
-    for path in SKIP {
-        write_file(&root.join(path), "excluded\n")?;
-    }
-    let excluded = commit(root, Some(&prose))?;
-    cases.check(
-        "only excluded paths",
-        &prose,
-        &excluded,
-        Ok("no verdicts required"),
-    );
-    let manual = cases.change(&excluded, "tool.toml", "test = true\n")?;
-    cases.check(
-        "only manual",
-        &excluded,
-        &manual,
-        Ok("no verdicts required"),
-    );
-    let empty = report(root, cases.scratch, &prose, Some(&excluded))?.replace(&excluded, &manual);
-    cases.check_reports(
-        &prose,
-        &manual,
-        &[(
-            "missing manual path",
-            &empty,
-            "missing report path tool.toml",
-        )],
-    )?;
-    let fuzz = cases.change(&manual, "fuzz/target.rs", "const LIMIT: u8 = 3;\n")?;
-    cases.check(
-        "fuzz constant",
-        &manual,
-        &fuzz,
-        Err("no added or modified docs/reviews/*.md"),
-    );
-    for path in SKIP
-        .iter()
-        .copied()
-        .chain(["tool.toml", "fuzz/target.rs", "notes.md"])
-    {
-        std::fs::remove_file(root.join(path)).map_err(Error::io("remove fixture file"))?;
-    }
-    let old = cases.change(&base, LIB, "fn same() {a()} fn kept() {}\n")?;
-    let new = cases.change(&old, LIB, "fn same() {bb()} fn kept() {}\n")?;
-    let mixed = report(root, cases.scratch, &old, Some(&new))?;
-    cases.check_reports(
-        &old,
-        &new,
-        &[(
-            "substituted origin",
-            &mixed.replace("\tfn\t0..15\n", "\tfn\t0..14\n"),
-            "missing base site crates/alpha/src/lib.rs:1 - same\tfn\t0..15",
-        )],
-    )?;
-    for fragment in [
-        "from=crates/alpha/src/lib.rs:1 - same\tfn\t0..15",
-        "context\tcrates/alpha/src/lib.rs:1 - kept\tfn\t17..29",
-    ] {
-        if !mixed.contains(fragment) {
-            cases
-                .failures
-                .push(format!("mixed edit missing {fragment}"));
-        }
-    }
-    let verified = cases.change(
-        &new,
-        RECORD,
-        &format!(
-            "## Consistency pass\nCommit: {new}\n- [reuses] {LIB}:1 - same\tfn\t0..16 | calls bb\n"
-        ),
-    )?;
-    cases.check(
-        "edit beside unchanged item",
-        &old,
-        &verified,
-        Ok("1 verdict"),
-    );
-    write_file(&root.join(LIB), PAIR)?;
-    cases.records(&base, &code, &main)?;
-    cases.scores(&base)?;
+    match group {
+        Group::Ranges => cases.ranges(&base),
+        Group::Edits => cases.edits(&base),
+        Group::Reports => cases.reports(&base),
+        Group::Sections => cases.sections(&base),
+        Group::Verdicts => cases.verdicts(&base),
+        Group::Commits => cases.commits(&base),
+        Group::Scores => cases.scores(&base),
+        Group::Labels => cases.labels(&base),
+    }?;
     Ok(cases.checked)
 }
