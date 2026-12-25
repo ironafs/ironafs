@@ -37,9 +37,9 @@ number and is marked retired; new rules are appended.
      manifests (#271).
 
    A pin, a signature or a lock file fixes which bytes arrive. It does not
-   make them trusted. A reader is judged by what its callers outside tests
-   can pass to it, not by what they pass today. One untrusted input makes
-   the reader's input untrusted.
+   make them trusted. A reader is judged by every input that can reach it
+   outside tests and self-tests, not only by what today's checkout holds.
+   One untrusted input makes the reader's input untrusted.
 
 2. **Arithmetic on untrusted values is checked.** Validating offsets, lengths
    and counts from the wire, building ranges and sizing allocations use
@@ -104,8 +104,8 @@ number and is marked retired; new rules are appended.
 
    A format that, among this repository's programs, only repository
    automation reads needs no golden vectors. It needs a spec only if a
-   later version must read it. Rule 15 says when it needs a fuzz target.
-   The rest of this rule holds for it.
+   later version must read what an earlier one wrote. Rule 15 says when it
+   needs a fuzz target. The rest of this rule holds for it.
 
 10. **Structure follows ownership, not size.**
     - A module holds one subject. An item belongs to the subject whose
@@ -244,16 +244,20 @@ number and is marked retired; new rules are appended.
         The target's seeds are built from those fixtures, within the
         length that the [test strategy](specs/testing.md)'s D9 allows,
         and include the seeds that D9 asks for.
-      - `fuzz/decoders.tsv` accepts a `property` row for `xtask`. It cannot
-        register a `decoder` row yet (#268). The crate is classified as
-        `tooling` and its readers are crate-private. A decoder row needs
-        a `decoders` crate and a `pub fn` anchor.
+      - A new or changed reader of untrusted input limits the bytes it
+        reads before it parses them (rule 3). An older reader without a
+        limit, such as that of `cargo metadata`, owes one when it next
+        changes.
+      - `fuzz/decoders.tsv` cannot register a `decoder` row for `xtask` yet
+        (#268). The crate is classified as `tooling` and its readers are
+        crate-private. A decoder row needs a `decoders` crate and a
+        `pub fn` anchor.
       - For a reader with no input cap or a very large one, the target
-        also waits for an input-length bound that D9 allows (#288).
+        also waits for an input-length bound that D9 allows. #288 owes
+        the bound and decides which caps are too large.
         While a target waits for registration or a bound, the pull request
         that adds or changes the reader names the open issue that owes
-        the target. The `cargo metadata` reader limits nesting depth but
-        still needs a byte cap and a fuzz target (#271).
+        the target. #271 owes the one for `cargo metadata`.
       - One whose input is all trusted needs no fuzz target. It gets
         property tests or accepted and rejected fixtures; for an on-disk
         format, rule 9 says which tests it needs. A new or changed one says

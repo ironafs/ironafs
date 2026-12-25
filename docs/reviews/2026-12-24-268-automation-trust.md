@@ -5,11 +5,11 @@
 
 Class P. The change settles coding standards rules 1, 9 and 15 for `xtask`, which [#268](https://github.com/ironafs/ironafs/issues/268), #270, #271 and #288 wait for. It touches [the coding standards](../coding-standards.md), the `rust-review` and `wire-format` skills, one reason in `fuzz/decoders.tsv` and comments in `xtask`. It is a shorter text for the subject of draft #267. The branch forked at `93150b39e2ae51599949e40b2acb39ce291c0f87`.
 
-`claude-code:claude-opus-5-6` wrote the change and this record through fix round 3. `codex:gpt-6.3-astra` wrote fix round 4 and updated the record.
+`claude-code:claude-opus-5-6` wrote the change and this record through fix round 3. `codex:gpt-6.3-astra` wrote fix round 4 and updated the record. `claude-code:claude-opus-5-6` wrote fix round 5 and its part of the record.
 
 ## Rounds
 
-Gemini ran three rounds on 2026-12-24. GLM read the whole change on 2026-12-25. Neither seat ran tests or reported quota headroom.
+Gemini ran three rounds on 2026-12-24. GLM read the whole change on 2026-12-25 and then checked fix round 4. Gemini read the whole change after it. Neither seat ran tests or reported quota headroom.
 
 | Round | Head | Seat | Served model | Verdict (blocker/major/minor) |
 |---|---|---|---|---|
@@ -17,6 +17,8 @@ Gemini ran three rounds on 2026-12-24. GLM read the whole change on 2026-12-25. 
 | 2, fix round 1 verified, and the whole change read | `e3e162f3` | The same | `gemini:gemini-4-neon-high` | FAIL 0/1/2 (uncalibrated on IronAFS) |
 | 3, fix round 2 verified, and the whole change read | `e1f925ca` | The same, a new conversation | `gemini:gemini-4-neon-high` | PASS 0/0/5 (uncalibrated on IronAFS) |
 | 4, whole read after the join with main | `84bbee30` | GLM, max | `glm:glm-5.3` | FAIL 0/4/4 (uncalibrated on IronAFS) |
+| 5, fix round 4 verified | `b4caf0c1` | GLM, max | `glm:glm-5.3` | PASS 0/0/1 (uncalibrated on IronAFS) |
+| 6, whole read in a new conversation | `b4caf0c1` | Gemini | `gemini:gemini-4-neon-high` | FAIL 0/4/4 (uncalibrated on IronAFS) |
 
 Round 3 verified fix round 2 at `d2d78cf1c23cd286813b3d0d6fe1b0fe4ccccc77`. GLM checked the five round 3 dispositions against fix round 3 (`d293a96d76bbdce032cc78fe5b13d9853dbd1986` and `1802f8a2`). It read the diff from `ab44cd8c` to `84bbee30` covering the standards, both skills, the registry and this record. It also checked the relevant `xtask` readers and registry checks. It could not check the external issues. No candidate squash tree was reported.
 
@@ -71,6 +73,21 @@ All five are minor. All are fixed in fix round 3.
 | 7 | Minor | Introduced by fix round 1 | Other | Rule 1 gave no reference for the registry fields in `cargo metadata` | Fixed. Rule 1 cites #271 |
 | 8 | Minor | Introduced by fix round 3 | Other | The rounds paragraph counted only two reviews | Fixed. It dates all three Gemini rounds and the GLM read |
 
+## Findings of rounds 5 and 6
+
+GLM found all eight repairs of fix round 4 right. Its one minor finding, that rule 15 made #271 owe the byte cap as well as the target, is part of finding 1 below.
+
+| No. | Severity | Origin | Kind | Finding | Disposition in fix round 5 |
+|---|---|---|---|---|---|
+| 1 | Major | Introduced by fix round 4 | Contract | Rule 15 asked one reader for a byte cap, gave no general rule and did not say which cap is very large | Fixed. Every new or changed reader of untrusted input limits its bytes; an older one owes a limit when it next changes. #271 owes only the target. No threshold is named: that question is open in #288, and rule 15 now says so |
+| 2 | Major | Introduced by fix round 1 | Contract | "What its callers can pass" could mean anything the signature allows, so that no reader is ever trusted | Fixed in the finding's sense: every input that can reach it outside tests and self-tests |
+| 3 | Major | Pre-existing | Other | Fix rounds 3 and 4 lack the owner's permission for this change alone | Refuted. The owner's words below leave the decision past two rounds to the session, for its changes in general. The note says that no separate request was made |
+| 4 | Major | Introduced by fix round 4 | Other | The deferral of the byte cap was not listed as open, nor was the check of that deferral by another family | Fixed. Both are listed below |
+| 5 | Minor | Introduced by fix round 4 | Contract | "A later version must read it" did not say whose bytes | Fixed in rule 9 and the skill: what an earlier version wrote |
+| 6 | Minor | Introduced by fix round 4 | Contract | Naming the `property` row invites registering a decoder as a property | Fixed. The sentence is gone |
+| 7 | Minor | Introduced by fix round 4 | Other | The open consistency pass did not name the three Rust files | Fixed below |
+| 8 | Minor | Introduced by fix round 4 | Other | The evidence of fix round 4 lacked commands and the skipped test | Replaced by the run of fix round 5 |
+
 ## Convergence
 
 Through round 3, Gemini's blocker/major counts fell from 2/6 to 0/1 to
@@ -86,14 +103,19 @@ findings came from fix round 3, both in the record. Two contract
 findings and no correctness findings were open at the verdict. The
 scope widened to a missing byte cap. Major counts rose across the
 change of seat. The session chose one batch of wording and comment
-fixes and left the cap for a separate issue. GLM has yet to check them.
+fixes and left the cap for a separate issue. GLM found all of them
+right. Gemini's second whole read found four majors, two in the rules
+and two in the record. Six of its eight findings came from the text of
+earlier fix rounds. Fix round 5 changes a few sentences in the
+rules and adds no mechanism. If its check finds another major in the
+rules, the session splits the change instead of patching it again.
 
 On 2026-12-24 the owner gave general permission to the session to decide
 how to proceed after two rounds.
 
 > if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else
 
-The session decided on fix rounds 3 and 4 under that permission. No
+The session decided on fix rounds 3, 4 and 5 under that permission. No
 separate request, recommendation or prior check of the note is recorded.
 
 ## Evidence
@@ -103,13 +125,15 @@ INSPECTED: #288 covers both kinds of reader. Its first point asks for a bound wh
 - EXECUTED: the full `cargo xtask check` on macOS at `bb5a30bd` and at `e3e162f3`, exit 0 each.
 - EXECUTED on Linux, x86_64, on the text of fix round 2: `cargo xtask check-fuzz-manifest`, its self-test, and the `xtask` tests with `fuzz` in their names: pass (43 tests run: 43 passed).
 - Through fix round 3, `cargo xtask reuse-report --worktree HEAD` ranked no definition before any of the commits. The runs of fix round 2 and of this record were on Linux, the earlier ones on macOS. The one manual row was the reason field in `fuzz/decoders.tsv`. It was compared with the other `tooling` rows, whose form it follows. No non-author family has run or verified the consistency pass on it yet.
-- In fix round 4 the same command against `84bbee30` listed only the three Rust files in finding 1 for manual review. Every changed Rust line was a doc comment. The registry and length checks passed. Nextest ran 1,472 `xtask` tests, all passed, with one skipped.
+- In fix round 4 the same command against `84bbee30` listed only the three Rust files in finding 1 for manual review. Every changed Rust line was a doc comment.
+- EXECUTED on macOS arm64 on 2026-12-25, on the text of fix round 5: `cargo nextest run -p xtask --retries 0 --no-tests fail`, 1,472 passed, 1 skipped (`scan` test marked ignored because it needs Gitleaks); `cargo xtask check-length`, `check-fuzz-manifest` and `check-seams`, exit 0 each. `cargo xtask reuse-report --worktree HEAD` listed no definition.
 
 ## MISSING
 
-- GLM's check of fix round 4.
+- The check of fix round 5.
+- The issue for the byte cap of the `cargo metadata` reader, and a check of that deferral by a family that did not raise the finding.
 - Hosted CI.
-- The consistency pass on `fuzz/decoders.tsv` by two families that did not write the change, and the test strategy's own comparison of the registry with the rules that govern it (section 9).
+- The consistency pass on `fuzz/decoders.tsv` and on the comments in `cell/archive.rs`, `workflows.rs` and `workflows/manifest.rs` by two families that did not write the change, and the test strategy's own comparison of the registry with the rules that govern it (section 9).
 - The full check on the final change against the latest `main`.
 - A review of the refutation in finding 6 by a family that neither wrote the change nor raised the finding.
 - A passing whole-change read on the final candidate (`docs/workflow.md` §3, step 8).
