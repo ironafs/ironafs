@@ -23,13 +23,13 @@
 //! URL, so they leave nothing out: a new branch is scanned from its first
 //! commit, except for what the push's other updates say the remote has.
 //!
-//! Not scanned: files Git treats as binary, except in a merge, file and
-//! branch names, and other commit headers, such as a signature. gitleaks
-//! reads the lines each ordinary commit adds, so it finds a secret whose
-//! parts come in different commits only where a merge makes it whole. Its
-//! rules have limits of their own: one match can pass over a secret on the
-//! next lines of the same text, and a rule that needs the very end of a file
-//! does not match in the texts handed over here.
+//! Not scanned: files Git treats as binary, except in a merge, the names of
+//! files, branches and lightweight tags, and other commit headers, such as a
+//! signature. gitleaks reads the lines each ordinary commit adds, so it finds
+//! a secret whose parts come in different commits only where a merge makes it
+//! whole. Its rules have limits of their own: one match can pass over a
+//! secret on the next lines of the same text, and a rule that needs the very
+//! end of a file does not match in the texts handed over here.
 //!
 //! The rules are gitleaks' defaults, whatever configuration the checkout or
 //! the caller has. `.gitleaksignore` is read as the checkout holds it, so a
@@ -52,7 +52,7 @@ use std::path::Path;
 use std::process::{Output, Stdio};
 use std::thread;
 
-use crate::fuzz::{REPOSITORY_ENV, git_in, is_git_id};
+use crate::fuzz::{command_in, is_git_id, is_zero_id};
 use crate::{Command, Error, json, repository};
 
 #[cfg(test)]
@@ -158,7 +158,7 @@ fn scan(
     let mut known = Vec::new();
     for update in parse(&updates)? {
         // A deletion sends nothing, but tells what the remote holds.
-        if !is_zero(update.local) {
+        if !is_zero_id(update.local) {
             commits.push(peel(root, update.local, &mut texts)?);
         }
         // Git refuses a range from a commit this repository lacks, as after
@@ -238,11 +238,6 @@ fn id(field: &[u8]) -> Option<&str> {
     std::str::from_utf8(field).ok().filter(|id| is_git_id(id))
 }
 
-/// Git's stand-in for the side of an update that does not exist.
-fn is_zero(id: &str) -> bool {
-    id.bytes().all(|byte| byte == b'0')
-}
-
 /// The commit `id` names, adding each annotated tag on the way to `texts`.
 fn peel(root: &Path, id: &str, texts: &mut Vec<Text>) -> Result<String, Error> {
     let mut id = id.to_owned();
@@ -296,7 +291,7 @@ fn tag_parts(tag: &str) -> Vec<&str> {
 
 /// Whether this repository holds the commit `id` names.
 fn has_commit(root: &Path, id: &str) -> Result<bool, Error> {
-    git_command(root)
+    scan_command(Path::new("git"), root)
         .args(["cat-file", "-e", &format!("{id}^{{commit}}")])
         .stderr(Stdio::null())
         .status()
@@ -382,12 +377,13 @@ fn blob(root: &Path, id: &str) -> Result<String, Error> {
     git(root, &["cat-file", "blob"], &[id.to_owned()])
 }
 
-/// Git in `root`, reading the objects a push sends and not their local
-/// replacements.
-fn git_command(root: &Path) -> Command {
-    let mut command = git_in(root);
+/// `program`, which is Git or starts it, in `root`: it reads the objects a
+/// push sends and not their local replacements.
+fn scan_command(program: &Path, root: &Path) -> Command {
+    let mut command = command_in(program, root);
     command
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // Git prefers this to the `-U0` that gitleaks gives it.
         .env_remove("GIT_DIFF_OPTS");
     command
 }
@@ -405,7 +401,7 @@ fn git_output(
     revisions: &[String],
     stdout: Stdio,
 ) -> Result<Output, Error> {
-    let output = git_command(root)
+    let output = scan_command(Path::new("git"), root)
         .args(args)
         .args(revisions)
         .stdout(stdout)
@@ -503,15 +499,7 @@ impl Gitleaks<'_> {
     /// One gitleaks run with `input` on its standard input: `None` if it
     /// found nothing, else the `field` of each finding.
     fn run(&self, args: &[&str], input: &str, field: &str) -> Result<Option<Vec<String>>, Error> {
-        let mut command = Command::new(self.program);
-        for name in REPOSITORY_ENV {
-            command.env_remove(name);
-        }
-        let mut child = command
-            .current_dir(self.root)
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            // Git prefers this to the `-U0` that gitleaks gives it.
-            .env_remove("GIT_DIFF_OPTS")
+        let mut child = scan_command(self.program, self.root)
             // A configuration the caller uses elsewhere could have no rules.
             // gitleaks prefers the first variable to the second, and the
             // second to a `.gitleaks.toml` in the checkout.

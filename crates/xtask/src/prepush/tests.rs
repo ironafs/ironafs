@@ -9,7 +9,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::{Update, blobs, fields, git_command, judge, messages, parse, tag_parts};
+use super::{Update, blobs, fields, judge, messages, parse, scan_command, tag_parts};
 use crate::Error;
 
 const LOCAL: &str = "1111111111111111111111111111111111111111";
@@ -137,8 +137,8 @@ fn tag_parts_are_the_header_lines_the_tagger_s_fields_and_the_message() {
 }
 
 #[test]
-fn git_command_ignores_replacements_and_the_caller_s_diff_options() {
-    let command = git_command(Path::new("."));
+fn scan_command_ignores_replacements_and_the_caller_s_diff_options() {
+    let command = scan_command(Path::new("git"), Path::new("."));
     let variables: Vec<_> = command.get_envs().collect();
     for (name, value) in [
         ("GIT_NO_REPLACE_OBJECTS", Some("1")),

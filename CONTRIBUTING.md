@@ -80,8 +80,8 @@ fingerprint the hook prints to `.gitleaksignore`, with the reason. A finding
 in what a merge makes has no fingerprint. A `gitleaks:allow` comment and a
 `.gitleaks.toml` file have no effect. Outside merges, the scan does not read
 files that Git treats as binary, and does not find a secret whose parts come
-in different commits. It never reads file and branch names, or other commit
-headers such as a signature.
+in different commits. It never looks for secrets in the names of files,
+branches and lightweight tags, or in other commit headers such as a signature.
 
 To run the checks individually, use the following commands.
 

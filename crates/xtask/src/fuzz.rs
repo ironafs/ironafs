@@ -380,6 +380,11 @@ pub(crate) fn is_git_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Whether `id`, a full object id, is Git's stand-in for no object.
+pub(crate) fn is_zero_id(id: &str) -> bool {
+    id.bytes().all(|byte| byte == b'0')
+}
+
 /// The tracked seeds of one target, sorted, as paths relative to the fuzz
 /// crate: each regular file git's index holds under its seed directory,
 /// read in `fuzz_dir`. Any entry there that the working tree holds
@@ -406,10 +411,15 @@ pub(crate) const REPOSITORY_ENV: [&str; 4] = [
     "GIT_COMMON_DIR",
 ];
 
-/// Git, run in `dir` on the repository that holds it, without
-/// [`REPOSITORY_ENV`].
+/// Git, run in `dir` on the repository that holds it.
 pub(crate) fn git_in(dir: &Path) -> Command {
-    let mut command = Command::new("git");
+    command_in(Path::new("git"), dir)
+}
+
+/// `program`, run in `dir` without [`REPOSITORY_ENV`], so that the Git it
+/// is or starts reads the repository that holds `dir`.
+pub(crate) fn command_in(program: &Path, dir: &Path) -> Command {
+    let mut command = Command::new(program);
     command.current_dir(dir);
     for name in REPOSITORY_ENV {
         command.env_remove(name);
