@@ -8,10 +8,11 @@ Class P: contributors see a new command, its messages and a changed rule. [Issue
 - Base of rounds 1 to 8: `93150b39e2ae51599949e40b2acb39ce291c0f87`.
 - Reviewed head: `1aaa1e44c8b87d0cf63b3385b2a7d56e98a4f650`, tree `701c672f41316abc8818d9a091a7daef1b3e89e6`. This record was first added on top of it, in `f7051904`.
 - Both seats passed `1aaa1e44`. The last passing read of the whole change before the joins was on `98244573e1ad91f73ef626f067bc9e6386885779`. A fresh read on `708a2b0d` failed, 0/4/3, and led to the first join and fix round 9. The read of the joined change is on `76e19a52df06bb6c758da201864738f2ae4227e9`: PASS 0/0/3. The last read of the whole change is on `2adb746d9c534eb8e32bf658ef622479f57f1130`: PASS 0/0/1. After it only this record changes. See "Whole-change read".
-- After the reviewed head: two joins with `main`, fix rounds 9 to 13, and this record. Round 9 came between the two joins, and rounds 10 to 13 after both.
+- After the reviewed head: two joins with `main`, fix rounds 9 to 14, and this record. Round 9 came between the two joins, and rounds 10 to 14 after both.
   - `e17993af1326dc3324b3a57c5f1f93e3715e2264` joins `main` at `5d946ba84227f6d962fbcec62e95ddcb3fd88b75`. `args.rs` and `cell.rs` conflicted, on the usage line and on neighbouring declarations; both sides are kept.
   - `bf937f095ac63e7a1457d50f99347bbece0f2e13`, tree `573c7b7258ee730b3deefe708cd0416f88fa1186`, joins `main` at `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, the target base. The two sides have no file in common, and the change has the same `git patch-id` before and after.
-- The pull request head and squash tree are the second join, fix rounds 10 (`2f8b0d98`), 11 (`a5ae9b3c`) and 12 (texts only), and this record, and are named in the merge packet.
+  - Contract re-check (workflow §3, step 8): `docs/coding-standards.md`, `docs/specs/testing.md` and `docs/workflow.md` are the same at `93150b39` and at `6f362e30`, so no rule that this change relies on moved with the base.
+- The pull request head and squash tree are the second join, fix rounds 10 (`2f8b0d98`), 11 (`a5ae9b3c`), and 12 to 14 (texts only), and this record, and are named in the merge packet.
 
 `claude-code:claude-opus-5-6` wrote the code, the tests, the changed documents and this record. Text by `claude-code:claude-opus-5-5` from the earlier draft remains: the four workflow step lines, the command's routing, parts of the entry function and of the self-test's frame, a test name, and most sentences of rule 15's flaky-test part and of the timeout comment in `.config/nextest.toml`. The draft's commits name no other model. Its own TOML reader and most of its 26 planted cases are not used. GPT and Gemini wrote no part of the change. Two short phrases of fix round 4 had stayed close to words that Sol proposed. `1aaa1e44` reworded both. GPT and Gemini contributed verdict lines to this record. GPT also supplied wording for the record and the squash message.
 
@@ -61,7 +62,7 @@ The ids have not moved since the first commit. Only one change that moves these 
 
 The check matches text and runs none of the commands it reads. The module comment and rule 15 say that it does not see:
 
-- a name put together from parts, spelled with escapes, or held in a UTF-16 file without a byte order mark;
+- in the scan of command text, a name put together from parts, spelled with escapes, or held in a UTF-16 file without a byte order mark;
 - code that changes or drops an accepted 0 before nextest gets it, such as `$(echo --retries 0 )1`;
 - anything that runs nextest again after a failure, such as a loop or a workflow action;
 - an untracked file that git ignores (`.config/nextest.toml` is always read), a repository nested in this one, or settings outside the repository;
@@ -107,7 +108,7 @@ NOT EXECUTED: the tests of this change on Windows; nextest itself with each refu
 
 ## Seats
 
-Claude wrote the change, so the first reviewer is GPT, and Gemini read it as a second family. The GPT seats ran through the codex CLI, read-only, at xhigh effort, except for the rewordings on `1aaa1e44`, round 10 on `76e866a2` and the check of the message, which ran at high, the pin of class P. "Sol" is `codex:gpt-6.2-sol` and "Astra" is `codex:gpt-6.3-astra`. "Neon" is `gemini:gemini-4-neon-high`, through the Antigravity CLI, with the repository; each round was a new conversation. The xhigh GPT seats and Neon at high are above the effort that class P asks for. Every verdict is uncalibrated on IronAFS for this pin and kind of seat.
+Claude wrote the change, so the first reviewer is GPT, and Gemini read it as a second family. The GPT seats ran through the codex CLI, read-only, at xhigh effort, except for the rewordings on `1aaa1e44`, round 10 on `76e866a2` and the check of the message on `2adb746d`, which ran at high, the pin of class P. "Sol" is `codex:gpt-6.2-sol` and "Astra" is `codex:gpt-6.3-astra`. "Neon" is `gemini:gemini-4-neon-high`, through the Antigravity CLI, with the repository; each round was a new conversation. The xhigh GPT seats and Neon at high are above the effort that class P asks for. Every verdict is uncalibrated on IronAFS for this pin and kind of seat.
 
 | Round | Commit | GPT (blocker/major/minor) | Neon (blocker/major/minor) |
 |---|---|---|---|
@@ -131,7 +132,7 @@ Claude wrote the change, so the first reviewer is GPT, and Gemini read it as a s
 | Eight new verdict lines, the message and this record | `c1768338` | Sol FAIL 1/1/4 | not asked |
 | All 122 verdict lines, written anew | `a5ae9b3c` | Sol FAIL 0/0/10, as the verifier | PASS 0/0/0, as the writer |
 | This record and the squash message | `f7d788bc` | Sol FAIL 1/0/5 | not asked |
-| The ten corrected lines, this record and the message | this round | the author of the ten corrections | MISSING |
+| The ten corrected lines, this record and the message | `5c784790` | the ten corrections are in its words | FAIL 0/2/6; all ten reasons are true, the findings are about this record |
 
 Sol's rounds 1 to 4 were one session. Astra's whole-change read opened a second one, which Astra continued in round 5 and Sol in rounds 6 to 8 and for the rewordings.
 
@@ -148,7 +149,7 @@ Equal points of the two seats are one row. S is the GPT seat, N is Neon. "Before
 | Manifest admission refused the parent's `ci-main.yml`, and the self-test hid it (S) | blocker | before; correctness | fixed: a base pin, and the self-test uses the parent's pair of files |
 | A UTF-8 byte order mark hid a retry table (S major, N minor) | major | before; correctness | fixed: the mark is skipped |
 | `--retries 0"1"` passed (S) | major | before; correctness | fixed: exact forms only |
-| `.arg("--retries").arg("0")`, a line continuation, and a comment before the 0 were refused (S, N) | major | before; correctness | the first was accepted in fix round 1 and refused again in round 2; the others stay refused. See "Rulings" |
+| `.arg("--retries").arg("0")`, a line continuation, and a comment before the 0 were refused (S, in one finding with the row above; N) | major | before; correctness | the first was accepted in fix round 1 and refused again in round 2; the others stay refused. See "Rulings" |
 | Another nextest configuration could set retries (S, N) | major | before; correctness | fixed: three names refused |
 | A cargo configuration could include a file with an alias (N) | major | before; correctness | fixed: `include` refused |
 | A linked `.cargo` directory hid an alias (S) | major | before; correctness | fixed by reading through the link; since fix round 5 the link is refused, and `check-pure` is as on `main` |
@@ -283,7 +284,7 @@ Sol and Neon each compared the proposed squash message with the change and this 
 | The self-test's wrong status after a deletion by a second process is a confirmed correctness finding, and it is open (S) | blocker | fix round 5; correctness | closed by the judgement seat; see "Rulings" |
 | Neon's read is older than the two last changes of wording, so the record does not show that it covers the landed tree (S blocker, N major) | blocker | fix rounds 10 and 11; other | closed: Neon read the whole change again on `2adb746d`, PASS 0/0/1 |
 | An author as writer, a writer below its pin, and no check of the last reason of `checked` (S). The message left out the writer's effort (N, minor) | blocker | the joins and fix rounds 9 to 11; other | Neon wrote the eight lines anew, and later all 122. See "Consistency pass" |
-| The owner's permission for fix rounds 9 to 11 does not name this change (S) | blocker | fix rounds 9 to 11; other | the owner's words are quoted under "Fix rounds", and the merge request names rounds 9 to 13 |
+| The owner's permission for fix rounds 9 to 11 does not name this change (S) | blocker | fix rounds 9 to 11; other | the owner's words are quoted under "Fix rounds", and the merge request names rounds 9 to 14 |
 | The message did not say exactly which files are read and which names are refused (S) | major | the message; consistency between parts | the message names them, and "What changes" names the three configurations |
 | The message left out that a violation wins over unread files, and that 2 also covers a required input that could not be read (S) | minor | the message; consistency between parts | corrected in the message; this record had both |
 | The message left out until when a pull request waits for a flaky test (S) | minor | the message; consistency between parts | corrected; rule 15 had it |
@@ -292,7 +293,38 @@ Sol and Neon each compared the proposed squash message with the change and this 
 | The message named two findings kept as stated limits, and there are more (N) | minor | the message; consistency between parts | corrected: it names the harmless spellings and the hidden second error too |
 | The message left out Sol's FAIL 0/1/3 on `76e19a52`, and called all findings of the last reads points of text (N) | minor | the message; consistency between parts | corrected |
 | The message left out the tests that nextest marked as leaky (N) | minor | the message; consistency between parts | one sentence added |
-| The message left out other limits of the evidence: the failed run's status and the steps it did not reach, and the revision of the 122 verdicts (S) | minor | the message; consistency between parts | corrected in both |
+| The message left out other limits of the evidence: the failed run's status and the steps it did not reach, and the revision of the 122 verdicts (S, in one finding with nextest not run, above) | minor | the message; consistency between parts | corrected in both |
+
+### Check of the eight new verdict lines, on `c1768338`
+
+Sol, at xhigh, also checked the message and this record: FAIL 1/1/4. No finding is about the program.
+
+| Finding | Severity | Origin; kind | Disposition |
+|---|---|---|---|
+| Lines still credited to a writer at high effort | blocker | the first list; other | Neon wrote all 122 lines anew, and Sol checked them at xhigh |
+| The message and "What changes" were loose on which files are searched, on letter case and on links | major | fix round 12; consistency between parts | corrected in its words, in both |
+| The reason of the cell's `Failure::fmt` claimed a test that does not exist | minor | the rewritten line; consistency between parts | replaced with the new list |
+| The reason of `check_refuses_a_link_in_each_place_it_reads` said every file and directory | minor | the rewritten line; consistency between parts | replaced with the new list |
+| The limit of the self-test left out status 2 | minor | fix round 12; consistency between parts | corrected in its words |
+| The message read as if status 1 meant a violation only | minor | fix round 12; consistency between parts | corrected in its words |
+
+### Check of all 122 verdict lines, on `a5ae9b3c`, and of the texts, on `f7d788bc`
+
+Sol, at xhigh: FAIL 0/0/10 on the lines and FAIL 1/0/5 on the texts. No finding is about the program.
+
+| Finding | Severity | Origin; kind | Disposition |
+|---|---|---|---|
+| The new list had no recorded verifier | blocker | the rewrite of the list; other | this check is the verifier's, and Neon checked the ten corrections |
+| Ten reasons: two old line numbers, eight loose phrases | minor, ten times | the rewrite of the list; consistency between parts | corrected in its words, fix round 13 |
+| Exit statuses in this record | minor | before; consistency between parts | corrected, fix round 13 |
+| Where a link is refused | minor | fix round 12; consistency between parts | corrected in both, fix round 13 |
+| The limits read as if they held for the settings files too | minor | the message; consistency between parts | corrected in the message, fix round 13, and here, fix round 14 |
+| What the self-test spells itself | minor | the message; consistency between parts | corrected, fix round 13 |
+| Who wrote which text | minor | fix round 12; consistency between parts | corrected in both, fix round 13 |
+
+### Check of fix round 13, on `5c784790`
+
+Neon, in a new conversation: FAIL 0/2/6. It found all ten corrected reasons true and nothing against the program or the message. All eight findings are about this record; kind: other. They are fixed in fix round 14: the findings of `c1768338` were not listed; the contract re-check after the joins was not written down; three places still counted twelve rounds; one limit was too broad; two tables seemed to disagree with Sol's counts, because one of its findings fills two rows in each; the last checks had no origin and kind, and the convergence note stopped before them; the manual files had no comparison; and the effort of one check was unclear.
 
 ### Whole-change read, on `2adb746d`
 
@@ -322,10 +354,11 @@ No finding of a review seat was refuted as false. The controller made the first 
 - **Fix round 11**, `a5ae9b3c` and the commit of this record after it: the four minors above. No code changed. It has no verification round, because it only fixes the seat's own minor findings (ADR 0002). EXECUTED: the row of `a5ae9b3c` under "Evidence".
 - **Fix round 12**, this record and the squash message only, for the check of the message and the whole-change read above. No code, comment or rule changed. Its verifiers are the check of the eight verdict lines, the later check of all 122 under "Consistency pass", and the checks of the message. Codex's exact words for the scope of the check, the exit statuses and the limit of the self-test were taken in it.
 - **Fix round 13**, this record and the squash message only, for Sol's check of the 122 lines and of both texts on `f7d788bc`. Kind: consistency between parts. The blocker was that the lines still had no verifier; that check is now recorded. The minors were ten verdict reasons, the exit statuses, the places where a symlink is refused, the limits, what the self-test spells itself, and who wrote what. No code, comment or rule changed. The owner allowed wording rounds in general on 2026-12-24: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones..." The approval of the merge confirms this round too.
+- **Fix round 14**, this record and the round count in the squash message only, for Neon's check of fix round 13. No code, comment or rule changed. It rests on the same words of the owner as round 13, and the approval of the merge confirms it too.
 
-The owner's permission of 2026-12-24 for rounds past the second is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Rounds 3 to 8 rest on it. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 114 is the pull request of the earlier draft of this change. Fix rounds 9 to 13 came later. They rest on the same general words and on the owner's standing permission for small fix rounds, of the same day: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...". Rounds 9 to 13 are of that kind: wording and this record, and in round 9 three places that now call helpers which exist, with the same behaviour. Neither sentence names this change. The merge request therefore names these rounds, so that the owner's approval of it confirms them.
+The owner's permission of 2026-12-24 for rounds past the second is general: "you can run fixes more then twice, you can do it as many times as you think it's needed". The maintainer's session read it as covering this change. Rounds 3 to 8 rest on it. Asked to name the changes, the owner confirmed on the same day: "Fix rounds: my permission of 2026-12-24 covers 353, 130, 131, 111, 114, 124 and 133, all rounds made so far". 114 is the pull request of the earlier draft of this change. Fix rounds 9 to 14 came later. They rest on the same general words and on the owner's standing permission for small fix rounds, of the same day: "And I believe I said that if it's wording and other stuff like that, you have my permission to do it? and smaller ones...". Rounds 9 to 14 are of that kind: wording and this record, and in round 9 three places that now call helpers which exist, with the same behaviour. Neither sentence names this change. The merge request therefore names these rounds, so that the owner's approval of it confirms them.
 
-The rounds are numbered 1 to 12 without a gap. Rounds 4 and 11 only fixed a seat's own minor findings and had no verification round of their own.
+The rounds are numbered 1 to 14 without a gap. Rounds 4 and 11 only fixed a seat's own minor findings and had no verification round of their own.
 
 **Convergence note, after round 8.** Eight fix rounds are many for this change, and the counts did not fall steadily. Blockers and majors:
 
@@ -345,6 +378,8 @@ The kind narrowed from settings that pass, to the status of a run that could not
 
 **After the message check.** Blockers and majors: GPT 4 and 1, Neon 0 and 2, on the message, this record and the workflow's gates, none on a new defect in the program. One of the four is the point of round 8, which the judgement seat closed. The whole-change read that followed has no blocker or major. No correctness or contract finding is open.
 
+**After fix round 13.** Blockers and majors: GPT 1 and 1 on `c1768338`, then 0 on the 122 lines and 1 and 0 on the texts; Neon 0 and 2 on fix round 13. None is about the program. The kinds are the seats of the consistency pass, wording, and what this record has to list. No correctness or contract finding is open.
+
 ## Whole-change read
 
 Required, because more than two fix rounds are complete (workflow §3, step 8).
@@ -353,7 +388,7 @@ Required, because more than two fix rounds are complete (workflow §3, step 8).
 - **Last passing read before the joins**, by Neon in a new conversation: the same base, head `98244573e1ad91f73ef626f067bc9e6386885779`, tree `25affd68b754fca103f3bf2a5457ff276f953ef1`. PASS 0/0/0. Its brief asked for the last fixes to be verified. Its log shows that it read the full diff from the base, from the first line to the last. It also read `cargo_env.rs` and `repository.rs` in full, and parts of `bans.rs`, `cell.rs`, `cell/runtime.rs`, `cell/index.rs`, `lib.rs`, `fuzz.rs`, `deps/purpose/walk.rs`, `length.rs`, the coding standards and `testing.md`.
 - **Carried to** `1aaa1e44c8b87d0cf63b3385b2a7d56e98a4f650`, tree `701c672f41316abc8818d9a091a7daef1b3e89e6`, same base. The difference is two comment sentences, one printed line and its expected text. Both seats read that whole difference and passed it, found no other place that expects the old line, and found no other change of behaviour. No check, file choice or exit status changed, so the read covered that head too. It does not cover the joins.
 - **Fresh read**, by Neon in a new conversation, on `708a2b0d`, beside `main` at `5d946ba8`: FAIL 0/4/3. Its findings led to the first join and fix round 9.
-- **Read of the joined change**, by Neon in a new conversation: target base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, head `76e19a52df06bb6c758da201864738f2ae4227e9`, tree `5f43fef4fdcc96b90f6cdc74614c720009a01ada`. PASS 0/0/3. Fix rounds 10 and 11 follow it: one limit reworded in the module comment and rule 15, and this record. Sol read the first of them. Fix round 12 changes this record only.
+- **Read of the joined change**, by Neon in a new conversation: target base `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`, head `76e19a52df06bb6c758da201864738f2ae4227e9`, tree `5f43fef4fdcc96b90f6cdc74614c720009a01ada`. PASS 0/0/3. Fix rounds 10 and 11 follow it: one limit reworded in the module comment and rule 15, and this record. Sol read the first of them. Fix rounds 12 to 14 change only this record and the squash message.
 - **Fresh read of the final text**, by Neon in a new conversation: the same base, head `2adb746d9c534eb8e32bf658ef622479f57f1130`, tree `0f64d950b2566812e2e34196c391a9fea4bc1bab`. PASS 0/0/1; the minor is about this record. It read the whole diff from base to head. It also read in full `.config/nextest.toml`, `.cargo/config.toml`, both workflows, the two manifests, `args.rs`, `bans/cargo_env.rs`, `check.rs`, `fixture.rs`, `lib.rs`, `repository.rs`, `retries.rs` with its self-test and tests, `tests.rs`, `workflows/tests.rs`, `workflows/policy/tests.rs`, the coding standards, `testing.md` and this record, and parts of the other changed files and of `workflow.md`. It checked the head id and the workflow pins, and could not check the ids of the base and squash trees. After it only this record changes, so it covers the candidate.
 
 ## Consistency pass
@@ -363,14 +398,15 @@ Commit: a5ae9b3c2331495b5969c68ac58b336313376ea9
 The commit is fix round 11, after the second join with `main`. After it only this record changes.
 
 - **Writer:** `gemini:gemini-4-neon-high`, through the Antigravity CLI, with the repository, in four new conversations of 31, 31, 31 and 29 definitions, on the code of `a5ae9b3c`. It wrote all 122 lines below anew, from the code, the diff and the report's candidates, and then compared them with the lines that stood here. It found no reuse or consistency defect in the code: PASS 0/0/0 in each part. The author copied the lines; ten were then corrected in the verifier's words.
-- **Verifier:** Sol, `codex:gpt-6.2-sol`, at xhigh through the codex CLI, in a new session. It checked all 122 verdicts and all 275 displayed candidate rows at `a5ae9b3c`: FAIL 0/0/10. No label was wrong. Ten reasons were: two stale line numbers and eight imprecise phrases. All ten now have its words. MISSING: the check of the ten new reasons by the second family.
+- **Verifier:** Sol, `codex:gpt-6.2-sol`, at xhigh through the codex CLI, in a new session. It checked all 122 verdicts and all 275 displayed candidate rows at `a5ae9b3c`: FAIL 0/0/10. No label was wrong. Ten reasons were: two stale line numbers and eight imprecise phrases. All ten now have its words. Neon then checked the ten new reasons at `5c784790` against the definitions and the sites they name: all ten are true.
 - **What the new list replaces, and why.** Two seats of the first list were departures. Sol, `codex:gpt-6.2-sol`, wrote most of its lines at high effort, though the workflow (§2, "Model routing") asks for xhigh. The author, `claude-code:claude-opus-5-6`, wrote four lines after the joins, though the workflow keeps the author's family out of both seats. Neon verified the first list, and wrote eight of its lines anew on `2adb746d`. No line of the first list stands now.
 - **What Neon found in the first list:** kind, consistency between parts; no line was about a defect of the code. About thirty tests and constants were `[departure]` with no repeated item or no reason for repeating it. Several lines named no candidate, or left out candidates with a score of 100 or more. Three lines claimed more than the code shows: that tests cover the text of the cell's `Failure`, that one test plants a link in every place the check reads, and that another covers every directory. All are answered by the new lines.
 - **Report:** `cargo xtask reuse-report` from `6f362e30` to that commit, floor 40, cap 5: 92 added and 30 changed definitions. 40 have no candidate. The highest score is 120, for `run` of the self-test. The two `PROFILES` constants, `check_admission` and the `fmt` of `UsageError`, of `Error` and of the cell's `Failure` score 100.
 - **Cut by the cap:** 127 for `fmt` of `UsageError`, of `Error` and of the cell's `Failure`; 88 for `run` of the self-test; 64 for `check::run`; 59 for `retries::run`; 54 for `is_cargo_config`, `is_cargo_dir`, `is_searched` and `is_directory_name`; 49 for `pure::read`; 39 for `retries::read`; 34 for `cargo_env::violations`; 31 for `retries::check`; 29 for `release_entry`; 20 for `parse` and `run_at`; 11 for `CHECK`; 9 for the closure `report`; 6 for `refused` of the self-test; 5 for `retries::scan` and `check_refuses_a_link_in_each_place_it_reads`; 4 for `check_admission`; 3 for `cargo_env::keys`, `length::scan`, `zero_follows`, `below` and `plant`; 2 for `cell::runtime::checked`; 1 for `profile_violations` and `check_lists_an_unread_file_after_the_violations_of_the_others`; none for the rest.
 - **Rows without a verdict:** three removed definitions, `utf8_error_line`, the closure `list` of `worktree`, and `approved_pr_base`; and three manual files, `.config/nextest.toml` and the two workflows.
+- **Manual files:** in `.config/nextest.toml` only two comments change, and no setting. Both workflows gain the same two steps, `check-retries` and its `--self-test`. Compared with the neighbouring steps of the other checks, they have the same form, `cargo --locked xtask <check>`, and like them fail the job by their exit status.
 - **Manual comparisons by the first writer:** `crates/` and `fuzz/` by what the code does, by type and by impl block: file readers and walkers, fixture setup and replacement, the repository inventory, command capture, line numbering, TOML and JSON readers, error formatting, and the neighbouring tests.
-- **Findings:** kind, consistency between parts. The first writer's first list named eight, the second seven; three were in both.
+- **Findings:** kind, consistency between parts. The first writer's two lists named these.
   - Fixed: the cargo file names (`cargo_env::NAMES`), the numbered TOML lines, the path-aware read (`pure::read`), the line of an offset, the numbered text lines, the list writer of the error messages, and git's listing as text. The link check on `.github`, the double reading of a cargo configuration and a copied path calculation went away with the walk.
   - Closed as departures, three, all in the self-test: joining a command's two outputs, two statements; replacing a planted text, one statement; and writing one report line. A shared function would be longer than what it saves. A planted text that is missing fails its case, because the expected finding is then absent. The first writer accepted the three reasons in its last lines.
 - **Order:** the pass came after the first review seats and not before them, a departure from the workflow's step 5.
