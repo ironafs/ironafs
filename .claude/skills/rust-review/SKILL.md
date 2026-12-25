@@ -13,8 +13,9 @@ Cite a rule number in any `#[expect(..., reason)]`.
 ## Every change
 
 1. **Panics**: no `unwrap`/`expect`/`panic!`/slice-indexing reachable from
-   untrusted input (clippy denies them workspace-wide). Rule 1 says what is
-   untrusted, in `xtask` too.
+   untrusted input (clippy denies them workspace-wide). Fileserver replies,
+   callbacks, XDR, local IPC requests and config files are all untrusted.
+   For `xtask`, rule 1 says which input is.
    Tests may use them (`clippy.toml` allows them in tests only).
 2. **Arithmetic on untrusted offsets/lengths** (rule 2): checked operations
    and fallible conversions; saturation only where the format or algorithm
@@ -41,8 +42,8 @@ Cite a rule number in any `#[expect(..., reason)]`.
    `SystemTime::now` or random calls outside the injected seam.
 9. **Secrets** (rule 8): zeroed on drop, compared in constant time, never in
     `Debug`, logs or errors.
-10. **Formats**: a change to a wire or on-disk format under rule 9 follows
-    the `wire-format` skill.
+10. **Formats**: any wire or on-disk format change follows the `wire-format`
+    skill.
 11. **Comments and docs** (rule 14): no development narrative; a stated
     guarantee names what carries it; items cited by name; falsified comments
     fixed; `//!` on every module; `///` on public items and on private items
@@ -54,7 +55,9 @@ Cite a rule number in any `#[expect(..., reason)]`.
     named for the behaviour; from the contract, with the right kind of red
     evidence; the most specific assertion, no `#[should_panic]`;
     deterministic; evidence lists the expected tests, the result, the exit
-    status, the revision and the machine.
+    status, the revision and the machine. Each new or changed parser,
+    decoder or validator, in `xtask` too, has the property tests, fixtures,
+    fuzz target and doc comment that rule 15 asks of it.
 13. **Lint inheritance**: every crate's `Cargo.toml` has
     `[lints] workspace = true`.
 

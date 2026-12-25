@@ -19,15 +19,27 @@ number and is marked retired; new rules are appended.
    `dbg!`. Tests may use `unwrap`, `expect`, `panic!` and indexing
    (`clippy.toml`).
 
-   Repository automation trusts only three things: files written for this
-   repository in the checkout that the running program was built from, what
-   the operator types, and what a local tool or this repository's code works
-   out from those alone. All its other input is untrusted, for example a pull
-   request's description, the files of another checkout, and a tool's report
-   of something it downloaded. A pin, a signature or a commit does not make
-   such data trusted: a lock file's package entries are still the registry's.
-   One untrusted field on any path to a reader makes that reader's input
-   untrusted.
+   Repository automation (`xtask`) trusts an input only if whoever can
+   change it already controls the program or its machine:
+   - the source files of the checkout that the running program was built
+     from;
+   - what the person who runs it types;
+   - what a local tool reports about itself, the machine or those source
+     files, and nothing else.
+
+   All its other input is untrusted:
+   - any other commit, branch or checkout, this repository's own included;
+   - every value that CI takes from its event, such as a pull request's
+     description or a commit id;
+   - a file that an earlier run left behind;
+   - anything downloaded, and any report that can repeat a field of it.
+     `cargo metadata` is such a report: it repeats what registry packages
+     say in their own manifests.
+
+   A pin, a signature or a lock file fixes which bytes arrive. It does not
+   make them trusted. A reader is judged by what its callers outside tests
+   can pass to it, not by what they pass today. One untrusted input makes
+   the reader's input untrusted.
 
 2. **Arithmetic on untrusted values is checked.** Validating offsets, lengths
    and counts from the wire, building ranges and sizing allocations use
@@ -87,8 +99,10 @@ number and is marked retired; new rules are appended.
    allocation, an encoder that refuses what the decoder rejects, checksums
    over the bytes received, and for every format a spec, a fuzz target, golden
    vectors, and round-trip tests where an encoder exists (independent fixtures
-   and invariant checks otherwise). A format that only repository automation
-   reads or writes is under rule 15 instead.
+   and invariant checks otherwise). A format that, among this repository's
+   programs, only repository automation reads needs no spec and no golden
+   vectors, and rule 15 says when it needs a fuzz target. The rest of this
+   rule holds for it.
 
 10. **Structure follows ownership, not size.**
     - A module holds one subject. An item belongs to the subject whose
@@ -216,23 +230,22 @@ number and is marked retired; new rules are appended.
       - Synchronous assertion helpers carry `#[track_caller]`. The attribute
         has no effect on an `async fn`, so async helpers assert at the call
         site or pass the location explicitly.
-    - **Parsers, decoders and validators** of untrusted input (rule 1), in
-      `xtask` too, get property tests and a fuzz target, unless an ADR
-      records why one needs no target. Rule 20 places the target; fuzzing
-      needs nightly Rust and runs on Linux and macOS only. Round
+    - **Parsers and decoders** get property tests and a fuzz target (rule
+      20 places it; fuzzing needs nightly Rust and runs on Linux and macOS
+      only). Round
       trips are tested where an encoder exists (the `wire-format` skill).
       Read-only parsers are tested against independent fixtures and their own
-      invariants.
-      - One target may cover several readers only if each has a tracked seed
-        that reaches it and an assertion of its own invariants, and the
-        target's doc comment names each one.
-      - A target for repository automation takes its tracked seeds from its
-        reader's accepted and rejected fixtures.
-      - A reader of trusted input needs no fuzz target, unless rule 9, an
-        ADR or a specification asks for one. It gets property tests or
-        fixtures, with accepted and rejected input. In repository
-        automation, a new or changed one says in its doc comment where each
-        input comes from and why rule 1 trusts it.
+      invariants. In repository automation:
+      - A parser, decoder or validator of untrusted input (rule 1) gets
+        property tests, accepted and rejected fixtures, and a fuzz target.
+        The target's seeds are those fixtures and the seeds that the
+        [test strategy](specs/testing.md)'s D9 asks for.
+      - `fuzz/decoders.tsv` cannot register a target for `xtask` yet
+        (#268). Until it can, the pull request that adds or changes such a
+        reader names the open issue that owes its target.
+      - One whose input is all trusted needs no fuzz target. It gets
+        property tests or accepted and rejected fixtures. A new or changed
+        one says in its doc comment why rule 1 trusts each input.
     - **Deterministic, always.**
       - No real time or sleeps: use the clock seam (rule 7).
       - Random inputs come from a seed that is printed on failure.
