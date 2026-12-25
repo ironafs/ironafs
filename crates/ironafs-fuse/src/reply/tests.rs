@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Tests for the replies: byte vectors written by hand from fuse-codec.md
-//! 5.1, points 3 and 5, and the rules of 5.5, points 5 to 11.
+//! 5.1, points 3 and 5, and the rules of 5.5, points 5 to 12.
 
 use ironafs_vfs::Name;
 

@@ -5,7 +5,6 @@
 //! (fuse-codec.md 10.2): it never panics, and what it accepts it reports
 //! faithfully.
 
-use ironafs_fuse::NotDecodedOpcode;
 use ironafs_fuse::request::{DecodeError, Header, Malformed, Request};
 use ironafs_fuse::session::Session;
 use ironafs_test_support::{Property, Source};
@@ -60,8 +59,8 @@ pub(super) fn frame(header: &Header, extlen: u16, body: &[u8]) -> Vec<u8> {
 /// What the specification makes of a framed request.
 #[derive(Debug, PartialEq, Eq)]
 enum Expected {
-    /// Refused, for the first of these that the decoder checks.
-    Refused(Vec<Malformed>),
+    /// Refused, for this reason.
+    Refused(Malformed),
     /// Accepted as a READDIR.
     Readdir,
     /// Named, with its body unread.
@@ -70,7 +69,7 @@ enum Expected {
     NotifyReply,
     /// A number the interface does not define.
     Unknown,
-    /// An opcode whose body this property does not judge.
+    /// An opcode the codec decodes, whose body this property does not judge.
     Unjudged,
 }
 
@@ -137,49 +136,42 @@ impl Framed {
             return if opcode == 26 {
                 Expected::Unjudged
             } else {
-                Expected::Refused(vec![Malformed::BeforeInit])
+                Expected::Refused(Malformed::BeforeInit)
             };
         }
         if opcode == 26 {
-            return Expected::Refused(vec![Malformed::InitAgain]);
+            return Expected::Refused(Malformed::InitAgain);
         }
         if self.minor >= 38 && self.extlen != 0 {
-            return Expected::Refused(vec![Malformed::Extensions]);
+            return Expected::Refused(Malformed::Extensions);
         }
         match opcode {
             28 => self.expected_readdir(),
             41 => Expected::NotifyReply,
             0 | 7 | 19 | 54.. => Expected::Unknown,
-            _ if NotDecodedOpcode::ALL
-                .iter()
-                .any(|&listed| listed as u32 == opcode) =>
-            {
+            // The 32 opcodes of 5.4, point 12, by their numbers.
+            4 | 6 | 8..=13 | 16 | 20..=24 | 30..=33 | 35 | 37 | 39 | 40 | 43..=51 | 53 => {
                 Expected::NotDecoded
             }
             _ => Expected::Unjudged,
         }
     }
 
-    /// The same for a READDIR after INIT: 40 bytes, a size of at most 1 MiB
-    /// and no `read_flags` but bit 1.
+    /// The same for a READDIR after INIT, in 5.4's order: 40 bytes, no
+    /// `read_flags` but bit 1, and a size of at most 1 MiB.
     fn expected_readdir(&self) -> Expected {
         let found = self.body.len();
         if found != 40 {
             let expected = 40;
-            return Expected::Refused(vec![Malformed::BodyLength { expected, found }]);
-        }
-        let mut faults = Vec::new();
-        if wire_u32(&self.body, 16).unwrap() > 1_048_576 {
-            faults.push(Malformed::OutOfRange);
+            return Expected::Refused(Malformed::BodyLength { expected, found });
         }
         if !matches!(wire_u32(&self.body, 20), Some(0 | 2)) {
-            faults.push(Malformed::UnknownFlags);
+            return Expected::Refused(Malformed::UnknownFlags);
         }
-        if faults.is_empty() {
-            Expected::Readdir
-        } else {
-            Expected::Refused(faults)
+        if wire_u32(&self.body, 16).unwrap() > 1_048_576 {
+            return Expected::Refused(Malformed::OutOfRange);
         }
+        Expected::Readdir
     }
 
     /// Decodes the framed bytes in a session at its minor.
@@ -212,9 +204,13 @@ impl Framed {
 #[track_caller]
 fn assert_expected(expected: &Expected, outcome: &Result<(Header, Request<'_>), DecodeError>) {
     let holds = match (expected, outcome) {
-        (Expected::Refused(faults), Err(DecodeError::Request(error))) => {
-            faults.contains(&error.malformed)
+        (Expected::Refused(malformed), Err(DecodeError::Request(error))) => {
+            *malformed == error.malformed
         }
+        (
+            Expected::Unjudged,
+            Ok((_, Request::NotDecoded { .. } | Request::NotifyReply | Request::Unknown { .. })),
+        ) => false,
         (Expected::Readdir, Ok((_, Request::Readdir { .. })))
         | (Expected::NotDecoded, Ok((_, Request::NotDecoded { .. })))
         | (Expected::NotifyReply, Ok((_, Request::NotifyReply)))
