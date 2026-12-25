@@ -6,6 +6,7 @@
 //! carries a bounded timeout.
 
 use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -27,7 +28,7 @@ use crate::init::INIT_EXT;
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
 
 /// `ENODEV` on Linux and macOS.
-const ENODEV_CODE: i32 = 19;
+pub(super) const ENODEV_CODE: i32 = 19;
 
 /// One-shot latch with bounded wait.
 #[derive(Debug, Default)]
@@ -292,6 +293,7 @@ struct HookedCore {
     notify_state: Mutex<u64>,
     notify_cv: Condvar,
     read_pause: Mutex<Option<ReadPause>>,
+    release_calls: AtomicU64,
 }
 
 impl HookedCore {
@@ -301,6 +303,7 @@ impl HookedCore {
             notify_state: Mutex::new(0),
             notify_cv: Condvar::new(),
             read_pause: Mutex::new(None),
+            release_calls: AtomicU64::new(0),
         }
     }
 
@@ -386,11 +389,13 @@ impl Core for HookedCore {
     }
 
     fn release(&self, binding: BindingId, request: RequestId, handle: HandleCap) {
+        self.release_calls.fetch_add(1, Ordering::Relaxed);
         Core::release(self.core.as_ref(), binding, request, handle);
         self.bump();
     }
 
     fn release_directory(&self, binding: BindingId, request: RequestId, handle: HandleCap) {
+        self.release_calls.fetch_add(1, Ordering::Relaxed);
         self.core.release_directory(binding, request, handle);
         self.bump();
     }
@@ -504,6 +509,10 @@ impl TestAttachment {
         );
     }
 
+    pub(super) fn release_calls(&self) -> u64 {
+        self.hooked.release_calls.load(Ordering::Relaxed)
+    }
+
     #[track_caller]
     pub(super) fn wait_detached(&self) {
         self.detached.wait("attachment.detach");
@@ -556,10 +565,12 @@ impl Attachment for TestAttachment {
     }
 }
 
+type ServeOutcome = Mutex<Option<Result<Ended, DriverError>>>;
+
 /// Runs `serve` on a thread and reports its result through a bounded
 /// condvar wait so no test can hang indefinitely.
 pub(super) struct ServeHandle {
-    outcome: Arc<(Mutex<Option<Result<Ended, DriverError>>>, Condvar)>,
+    outcome: Arc<(ServeOutcome, Condvar)>,
     thread: JoinHandle<()>,
 }
 
@@ -744,6 +755,14 @@ pub(super) fn interrupt_frame(unique: u64, target: u64) -> Vec<u8> {
 
 pub(super) fn destroy_frame(unique: u64) -> Vec<u8> {
     frame(38, unique, 0, 0, &[])
+}
+
+pub(super) fn statfs_frame(unique: u64, node: u64) -> Vec<u8> {
+    frame(17, unique, node, 0, &[])
+}
+
+pub(super) fn notify_reply_frame(unique: u64, body: &[u8]) -> Vec<u8> {
+    frame(41, unique, 0, 0, body)
 }
 
 pub(super) fn reply_header(bytes: &[u8]) -> (u32, i32, u64) {

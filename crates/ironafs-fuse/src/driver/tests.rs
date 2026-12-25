@@ -242,6 +242,15 @@ fn decide_request_handles_destroy_immediate_and_binding_ops() {
         decide_request(root, header, request).unwrap(),
         Decision::Ignore
     ));
+
+    let pending_before = session.pending();
+    let notify_reply = frame(41, 11, 0, b"ignored");
+    let (header, request) = session.decode(&notify_reply).unwrap();
+    assert_eq!(session.pending(), pending_before);
+    assert!(matches!(
+        decide_request(root, header, request).unwrap(),
+        Decision::Ignore
+    ));
 }
 
 #[test]

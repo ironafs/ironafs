@@ -16,10 +16,11 @@ use ironafs_vfs::{
 };
 
 use super::driver_support::{
-    ChannelDevice, ChannelPeer, Gate, SendHook, ServeHandle, TestAttachment, access_frame,
-    destroy_frame, forget_frame, getattr_frame, init_frame, interrupt_frame, lookup_frame,
-    make_attrs, negotiate_default, open_frame, opendir_frame, parse_dirents, read_frame,
-    readdir_frame, release_frame, releasedir_frame, reply_header, statx_frame,
+    ChannelDevice, ChannelPeer, ENODEV_CODE, Gate, SendHook, ServeHandle, TestAttachment,
+    access_frame, destroy_frame, forget_frame, getattr_frame, init_frame, interrupt_frame,
+    lookup_frame, make_attrs, negotiate_default, notify_reply_frame, open_frame, opendir_frame,
+    parse_dirents, read_frame, readdir_frame, release_frame, releasedir_frame, reply_header,
+    statfs_frame, statx_frame,
 };
 use super::{Attachment, Device, DriverError, EndReason, serve};
 use crate::Errno;
@@ -109,14 +110,15 @@ fn full_session_walks_init_to_destroy_and_leaves_clean_core() {
     assert_eq!(reply_header(&peer.recv_reply()), (16, 0, 10));
 
     peer.send_request(forget_frame(11, file_ino, 1));
-    // Synchronize past FORGET with one GETATTR before checking core state.
+    peer.send_request(notify_reply_frame(14, b"ignored"));
+    // Synchronize past FORGET and NOTIFY_REPLY with one GETATTR before checking core state.
     peer.send_request(getattr_frame(12, 1, 1000, None));
     assert_eq!(reply_header(&peer.recv_reply()), (120, 0, 12));
 
     assert_eq!(core.held_refs(binding, ROOT), 1);
     assert_eq!(core.held_refs(binding, FILE), 0);
     assert_eq!(core.open_handles(binding), 0);
-    assert!(core.open_requests(binding).is_empty());
+    assert_eq!(core.open_requests(binding), [] as [RequestId; 0]);
     assert_eq!(core.layer_faults(binding), 0);
 
     peer.send_request(destroy_frame(13));
@@ -126,7 +128,7 @@ fn full_session_walks_init_to_destroy_and_leaves_clean_core() {
     assert!(ended.negotiated.is_some());
     assert_eq!(core.held_refs(binding, ROOT), 0);
     assert_eq!(core.open_handles(binding), 0);
-    assert!(core.open_requests(binding).is_empty());
+    assert_eq!(core.open_requests(binding), [] as [RequestId; 0]);
 }
 
 #[test]
@@ -340,7 +342,7 @@ fn peer_close_while_requests_held_returns_ok() {
     drop(peer);
     let ended = handle.join().unwrap();
     assert_eq!(ended.reason, EndReason::Eof);
-    assert!(core.open_requests(binding).is_empty());
+    assert_eq!(core.open_requests(binding), [] as [RequestId; 0]);
     assert_eq!(core.held_refs(binding, ROOT), 0);
 }
 
@@ -671,7 +673,98 @@ fn destroy_while_requests_held_returns_ok() {
     assert_eq!(reply_header(&peer.recv_reply()), (16, 0, 3));
     let ended = handle.join().unwrap();
     assert_eq!(ended.reason, EndReason::Destroy);
-    assert!(core.open_requests(binding).is_empty());
+    assert_eq!(core.open_requests(binding), [] as [RequestId; 0]);
+}
+
+#[test]
+fn reader_enodev_on_immediate_reply_ends_cleanly() {
+    let (core, binding, _, peer, handle) = setup_basic_tree();
+    negotiate_default(&peer);
+
+    let failed = Gate::new();
+    peer.device().arm_send_hook(
+        2,
+        SendHook::Fail {
+            error: io::Error::from_raw_os_error(ENODEV_CODE),
+            triggered: Arc::clone(&failed),
+        },
+    );
+    peer.send_request(statfs_frame(2, 1));
+    failed.wait("reader ENODEV send");
+
+    let ended = handle.join().unwrap();
+    assert_eq!(ended.reason, EndReason::DeviceGone);
+    assert!(ended.negotiated.is_some());
+    assert_eq!(core.held_refs(binding, ROOT), 0);
+    assert_eq!(core.open_requests(binding), [] as [RequestId; 0]);
+}
+
+#[test]
+fn reader_enodev_on_init_reply_ends_cleanly() {
+    let (core, binding, _, peer, handle) = setup_basic_tree();
+
+    let failed = Gate::new();
+    peer.device().arm_send_hook(
+        1,
+        SendHook::Fail {
+            error: io::Error::from_raw_os_error(ENODEV_CODE),
+            triggered: Arc::clone(&failed),
+        },
+    );
+    let flags = u32::try_from(INIT_EXT.bits()).unwrap();
+    peer.send_request(init_frame(1, 46, flags, 1 << 6));
+    failed.wait("init ENODEV send");
+
+    let ended = handle.join().unwrap();
+    assert_eq!(ended.reason, EndReason::DeviceGone);
+    assert!(ended.offered.is_some());
+    assert!(ended.negotiated.is_some());
+    assert_eq!(core.held_refs(binding, ROOT), 0);
+    assert_eq!(core.open_requests(binding), [] as [RequestId; 0]);
+}
+
+#[test]
+fn fatal_answerer_error_while_read_holds_handle_drops_cap_without_release() {
+    let (core, binding, attachment, peer, handle) = setup_basic_tree();
+    negotiate_default(&peer);
+
+    peer.send_request(lookup_frame(2, 1, 1000, b"hello.txt"));
+    assert_eq!(reply_header(&peer.recv_reply()).1, 0);
+    peer.send_request(open_frame(3, FILE.0, 1000, 0));
+    let fh = u64::from_le_bytes(peer.recv_reply()[16..24].try_into().unwrap());
+
+    core.hold_requests(binding, true);
+    peer.send_request(getattr_frame(4, 1, 1000, None));
+    attachment.wait_open_requests(1);
+
+    let send_failed = Gate::new();
+    peer.device().arm_send_hook(
+        4,
+        SendHook::Fail {
+            error: io::Error::new(io::ErrorKind::BrokenPipe, "broken"),
+            triggered: Arc::clone(&send_failed),
+        },
+    );
+    let read_entered = Gate::new();
+    let read_release = Gate::new();
+    attachment.arm_read_pause(Arc::clone(&read_entered), Arc::clone(&read_release));
+
+    peer.send_request(read_frame(5, FILE.0, 1000, fh, 0, 64));
+    read_entered.wait("core.read entered");
+
+    assert_eq!(
+        core.submit_held(binding, RequestId(4)),
+        ironafs_test_support::SubmitOutcome::Delivered
+    );
+    send_failed.wait("fatal send error");
+    attachment.wait_detached();
+
+    read_release.open();
+    assert!(matches!(handle.join(), Err(DriverError::Send(_))));
+    assert_eq!(attachment.release_calls(), 0);
+    assert_eq!(core.open_handles(binding), 0);
+    assert_eq!(core.open_requests(binding), [] as [RequestId; 0]);
+    assert_eq!(core.layer_faults(binding), 0);
 }
 
 #[test]
