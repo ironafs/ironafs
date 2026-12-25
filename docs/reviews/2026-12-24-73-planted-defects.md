@@ -75,25 +75,25 @@ Limits stated here only:
 
 ## Evidence
 
-EXECUTED at `7bc9d760`, on Linux: the full `cargo xtask check`, exit 0, 2852 tests passed and 19 skipped, without `reuse` and `cargo-deny`, which were not installed there. After it only a comment of `plant.rs`, in `f3efa118`, and this record change.
+EXECUTED on 2026-12-25 at `7bc9d760`, on Linux: the full `cargo xtask check`, exit 0, 2852 tests passed and 19 skipped, without `reuse` and `cargo-deny`, which were not installed there. After it only a comment of `plant.rs`, in `f3efa118`, and this record change.
 
-EXECUTED at `f3efa118`, on macOS with nextest 0.9.143: 1506 tests of `xtask` passed, 1 skipped; `clippy` for `xtask` gave no warning; `cargo fmt --all --check`, `check-length`, `reuse lint` and `cargo xtask plant --self-test` passed. The 19 plants were not run again.
+EXECUTED on 2026-12-25 at `f3efa118`, on macOS with nextest 0.9.143: 1506 tests of `xtask` passed, 1 skipped; `clippy` for `xtask` gave no warning; `cargo fmt --all --check`, `check-length`, `reuse lint` and `cargo xtask plant --self-test` passed. The 19 plants were not run again.
 
-EXECUTED at `a85bc53f`, the join with `main` at `ab44cd8c`, on macOS with nextest 0.9.143: 1506 tests of `xtask` passed, 1 skipped; `clippy` for `xtask` gave no warning; `cargo fmt --all --check`, `check-length`, `reuse lint` and `cargo xtask plant --self-test` passed; `cargo xtask plant` caught 19 of 19.
+EXECUTED on 2026-12-24 at `a85bc53f`, the join with `main` at `ab44cd8c`, on macOS with nextest 0.9.143: 1506 tests of `xtask` passed, 1 skipped; `clippy` for `xtask` gave no warning; `cargo fmt --all --check`, `check-length`, `reuse lint` and `cargo xtask plant --self-test` passed; `cargo xtask plant` caught 19 of 19.
 
-EXECUTED at `6d9e73f1`, on macOS with nextest 0.9.143: 1498 tests of `xtask` passed, 1 skipped; `clippy` for `xtask` for macOS, Linux and Windows gave no warning; `cargo fmt --all --check`, `check-length`, `check-retries`, `reuse lint` and `cargo xtask plant --self-test` passed; `cargo xtask plant` caught 19 of 19.
+EXECUTED on 2026-12-24 at `6d9e73f1`, on macOS with nextest 0.9.143: 1498 tests of `xtask` passed, 1 skipped; `clippy` for `xtask` for macOS, Linux and Windows gave no warning; `cargo fmt --all --check`, `check-length`, `check-retries`, `reuse lint` and `cargo xtask plant --self-test` passed; `cargo xtask plant` caught 19 of 19.
 
-EXECUTED at `6d9e73f1`, on Linux: the full `cargo xtask check`, exit 0, 2844 tests passed and 19 skipped, without `reuse` and `cargo-deny`, which were not installed there; `cargo xtask plant` caught 19 of 19. The same results at `82ab4dd8`.
+EXECUTED on 2026-12-24 at `6d9e73f1`, on Linux: the full `cargo xtask check`, exit 0, 2844 tests passed and 19 skipped, without `reuse` and `cargo-deny`, which were not installed there; `cargo xtask plant` caught 19 of 19. The same results at `82ab4dd8`.
 
-EXECUTED at `d5b36fa1`, on macOS with nextest 0.9.143: all 1498 tests of `xtask` that are not ignored passed, 1 skipped; `clippy` for `xtask` for macOS, Linux and Windows gave no warning; `cargo fmt --all --check`, `check-length`, `check-retries` and `check-deps` passed, the last two with their self-tests, and so did `reuse lint` and `cargo xtask plant --self-test`; `cargo xtask plant` caught 19 of 19.
+EXECUTED on 2026-12-24 at `d5b36fa1`, on macOS with nextest 0.9.143: all 1498 tests of `xtask` that are not ignored passed, 1 skipped; `clippy` for `xtask` for macOS, Linux and Windows gave no warning; `cargo fmt --all --check`, `check-length`, `check-retries` and `check-deps` passed, the last two with their self-tests, and so did `reuse lint` and `cargo xtask plant --self-test`; `cargo xtask plant` caught 19 of 19.
 
 The runs below are of earlier heads.
 
-EXECUTED at `b694815b`, on Linux with nextest 0.9.151, the version CI pins: the 31 tests of `plant` passed, and `clippy` for `xtask` for macOS, Linux and Windows gave no warning; `cargo xtask plant` caught 19 of 19. On macOS with nextest 0.9.143 `cargo xtask plant --self-test` passed on the same code.
+EXECUTED on 2026-12-24 at `b694815b`, on Linux with nextest 0.9.151, the version CI pins: the 31 tests of `plant` passed, and `clippy` for `xtask` for macOS, Linux and Windows gave no warning; `cargo xtask plant` caught 19 of 19. On macOS with nextest 0.9.143 `cargo xtask plant --self-test` passed on the same code.
 
-EXECUTED at `829b265f`, which adds only this record, on Linux with nextest 0.9.151: the full `cargo xtask check`, exit 0, 2774 tests passed and 18 skipped. It skipped `reuse` and `cargo-deny`, which that system does not have.
+EXECUTED on 2026-12-24 at `829b265f`, which adds only this record, on Linux with nextest 0.9.151: the full `cargo xtask check`, exit 0, 2774 tests passed and 18 skipped. It skipped `reuse` and `cargo-deny`, which that system does not have.
 
-EXECUTED at `537a9b6b`, on macOS with nextest 0.9.143: the 482 tests of `plant` and `cell` in `xtask` passed, `clippy` for `xtask` for macOS, Linux and Windows gave no warning, and `cargo fmt --all --check`, `check-length`, `reuse lint` and `cargo xtask plant --self-test` passed. The full check and the 19 plants were not run again at this commit.
+EXECUTED on 2026-12-24 at `537a9b6b`, on macOS with nextest 0.9.143: the 482 tests of `plant` and `cell` in `xtask` passed, `clippy` for `xtask` for macOS, Linux and Windows gave no warning, and `cargo fmt --all --check`, `check-length`, `reuse lint` and `cargo xtask plant --self-test` passed. The full check and the 19 plants were not run again at this commit.
 
 EXECUTED before the joins with `main`, on 2026-12-24, on macOS with nextest 0.9.143, on the text of `566c035a`:
 
