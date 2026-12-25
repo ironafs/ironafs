@@ -42,7 +42,7 @@ use crate::trace::{Decision, Entry, EventKind, How, TaskId, VERSION_LINE, is_wor
 pub use task::TaskCx;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// A task's code: runs on its own thread, and yields only through its
 /// [`TaskCx`].

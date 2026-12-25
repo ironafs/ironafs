@@ -8,6 +8,7 @@
 use super::{Plant, SCENARIOS, find};
 use crate::replay::Replay;
 use crate::sched::Failure;
+use crate::sched::tests::assert_replays;
 use crate::trace::{Decision, decisions, terminal};
 
 fn sample() -> &'static super::Scenario {
@@ -66,17 +67,13 @@ fn planted_failing_schedule_reproduces_from_its_seed() {
     let again = sample().run(seed, &[Plant::LostUpdate], None, None);
     assert_eq!(again.trace, first.trace);
     assert_eq!(again.failure, first.failure);
-    let replayed = sample().run(
-        seed,
-        &[Plant::LostUpdate],
-        None,
-        Some(Replay::from_trace(&first.trace)),
-    );
-    assert_eq!(replayed.trace, first.trace);
     assert_eq!(
-        replayed.failure,
+        first.failure,
         Some(Failure::Invariant("every-write-applied"))
     );
+    assert_replays(&first, |replay| {
+        sample().run(seed, &[Plant::LostUpdate], None, replay)
+    });
 }
 
 /// Replays `edited` and returns the decision at which it diverged.
@@ -120,9 +117,8 @@ fn line_index(trace: &str, decision: &Decision) -> usize {
 fn strict_replay_of_a_clean_run_gives_the_same_bytes() {
     let seed = 3;
     let original = sample().run(seed, &[], None, None);
-    let replayed = sample().run(seed, &[], None, Some(Replay::from_trace(&original.trace)));
-    assert_eq!(replayed.failure, None);
-    assert_eq!(replayed.trace, original.trace);
+    assert_eq!(original.failure, None);
+    assert_replays(&original, |replay| sample().run(seed, &[], None, replay));
 }
 
 #[test]

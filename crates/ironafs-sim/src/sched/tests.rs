@@ -961,8 +961,9 @@ fn teardown_skips_the_lost_baton_after_a_lower_id_task() {
     assert_eq!(outcome.trace.matches(" sched end ").count(), 1);
 }
 
+/// A strict replay of `outcome` fails the same way and writes the same bytes.
 #[track_caller]
-fn assert_replays(outcome: &Outcome, run_once: impl Fn(Option<Replay>) -> Outcome) {
+pub(crate) fn assert_replays(outcome: &Outcome, run_once: impl Fn(Option<Replay>) -> Outcome) {
     let replay = Replay::read(outcome.trace.as_bytes()).unwrap();
     let replayed = run_once(Some(replay));
     assert_eq!(replayed.failure, outcome.failure);
