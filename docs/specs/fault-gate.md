@@ -127,27 +127,34 @@ asks for none.
      `CARGO_BUILD_TARGET`, `CARGO_BUILD_WARNINGS` and every variable that
      starts with `CARGO_PROFILE_` or `CARGO_TARGET_` (on Windows, in any
      letter case);
-   - the toolchain that runs the test, which rustup passes on in
-     `RUSTUP_TOOLCHAIN` `[O8]`.
-6. Three planted tests give the judgement of point 4 a package that it
-   must refuse. The packages are one source text with one change each, and
-   each test asserts the reason `[O3]`:
+   - the toolchain that runs the test: `RUSTUP_TOOLCHAIN`, in which rustup
+     passes it on, is kept `[O8]`. The tests are run by `cargo nextest run`
+     or `cargo test`. In a test binary started by hand the variable can be
+     unset, and a planted build then uses rustup's default toolchain.
+6. Four planted tests give the judgement of point 4 a small package. The
+   first package is in the form of 5.1, and must pass: without that, a
+   fault in the package or in how it is built could pass for a refusal.
+   Each of the others is the first with one change to one file. It must be
+   refused, for the reason that its test asserts `[O3]`:
 
-   | Change | Reason asserted |
-   |---|---|
-   | the guard is missing | the build with `fault` succeeded |
-   | `[profile.release]` sets `debug-assertions = true` | the build with `fault` succeeded |
-   | another `compile_error!`, under `#[cfg(feature = "fault")]`, stands in the guard's place | it failed otherwise than with the guard's error alone |
+   | File | Change | Reason asserted |
+   |---|---|---|
+   | `entry.rs` | the guard is missing | the build with `fault` succeeded |
+   | `Cargo.toml` | `[profile.release]` sets `debug-assertions = true` | the build with `fault` succeeded |
+   | `entry.rs` | another `compile_error!`, under `#[cfg(feature = "fault")]`, stands in the guard's place | it failed otherwise than with the guard's error alone |
 
    In each, the control must succeed.
 7. A planted package has no dependency and a `[workspace]` table of its
    own; without one, Cargo takes it for a part of the checkout's
    workspace. It has no lock file, so its builds use `--offline` in place
    of `--locked` `[O5]`. They are isolated as in point 5, and also have a
-   fresh Cargo home and run in the file system's root directory, with
-   `--manifest-path` `[OWN: Cargo reads configuration from its home and
-   from every directory above the one it runs in, so its own home alone
-   does not keep out a developer's profile settings; O4]`.
+   fresh Cargo home and run in the root directory, with `--manifest-path`
+   `[OWN: Cargo reads configuration from its home, from the directory it
+   runs in and from every one above, so a home of its own alone does not
+   keep out a developer's profile settings; O4]`. The root directory is
+   `/`, or on Windows the root of the drive that holds the package; a
+   `.cargo` in it is still read. The paths of the manifest, the target and
+   build directories and the Cargo home are absolute.
 
 ### 5.3 The source rule
 
@@ -158,8 +165,18 @@ it also refuses:
 
 1. the tokens `feature` and `=` in any other file. So the driver cannot
    put code behind this feature or another one;
-2. in the gate's files, those tokens followed by anything but the plain
-   string `"fault"`: an escape or a raw string is refused;
+2. in the gate's files, those tokens anywhere but in these two attributes,
+   each exactly as written here:
+
+   ```rust
+   #[cfg(feature = "fault")]
+   #[cfg(not(feature = "fault"))]
+   ```
+
+   So the feature in `any(...)`, `all(...)`, `cfg!`, `cfg_attr` or an
+   inner attribute, or as an escape or a raw string, is refused. The two are enough for 5.1 and 5.2
+   `[O9]`: a second condition is an attribute of its own, and the probe
+   and its site are under `#[cfg(test)]`;
 3. a `gate.rs` without the declaration of 5.1, point 2, or an `entry.rs`
    without the guard of 5.1, point 3, each exactly as written there, once
    and at the file's top level. A visibility or another attribute on
@@ -174,10 +191,14 @@ it also refuses:
    its library directory is not among the files read: then the rule read
    nothing.
 
-`check-seams --self-test` plants each refusal. Two of its cases are a
-guard narrowed to one system, and a `mod entry;` with no condition whose
-feature has moved to the guard: both builds of 5.2, point 4, end as they
-should with the second, and with the first on every other system `[O7]`.
+`check-seams --self-test` plants each refusal. Four of its cases are
+mistakes that the two builds of 5.2, point 4, did not show on macOS
+`[O7]`:
+
+- a guard narrowed to macOS;
+- a `mod entry;` with no condition, whose feature has moved to the guard;
+- a function under `#[cfg(any(feature = "fault", target_os = "macos"))]`;
+- a function called behind `cfg!(feature = "fault")`.
 
 The rule needs two things that `check-seams` does not have today:
 
@@ -191,10 +212,10 @@ The rule needs two things that `check-seams` does not have today:
 ### 5.4 The shipped profile
 
 Every shipped binary is built under the `release` profile with debug
-assertions off, for each target it ships on `[OWN: the guard refuses
-exactly the builds without debug assertions]`. A shipped build under
-another profile changes this specification first. That a shipped file was
-built so is the release check's to show (#238).
+assertions off, for each target it ships on `[OWN: of the builds with the
+feature, the guard refuses exactly those without debug assertions]`. A
+shipped build under another profile changes this specification first. That
+a shipped file was built so is the release check's to show (#238).
 
 ### 5.5 What is proved, and what is not
 
@@ -204,14 +225,15 @@ built so is the release check's to show (#238).
 | Profile | `release`, as the root manifest sets it | any other profile, `dev` included, and any with debug assertions on: the guard is silent there |
 | Committed Cargo configuration | its effect on the host's `release` build | its effect on any other build |
 | Ambient configuration | the variables of 5.2, point 5, have no effect | Cargo configuration files outside the repository are trusted |
-| Source | the form of the gate and the guard; no feature predicate outside the gate | the next paragraph |
+| Source | the form of the gate and the guard; no feature predicate outside the gate, and only the two of 5.3, point 2, in it | the next paragraph |
 
-**What an honest mistake can still get past.** Fault code with no
-predicate, in the driver or in `gate.rs` itself; an entry point that
-`gate.rs` re-exports, or calls elsewhere than in `check`; a predicate made
-by a macro of another file; a `cfg` that committed compiler flags set; and
-a build with debug assertions on, for another target or under another
-profile.
+**What an honest mistake can still get past.** Fault code with no feature
+predicate, in the driver or in `gate.rs` itself, or under
+`#[cfg(not(feature = "fault"))]` in the gate; an entry point that
+`gate.rs` re-exports, or calls elsewhere than in `check`; a predicate that
+a macro of another file makes or drops; a `cfg` that committed compiler
+flags set; and a build with debug assertions on, for another target or
+under another profile.
 
 1. That paragraph and the right column are held by class S review (S4),
    and by the release check on what is shipped (#238).
@@ -270,7 +292,7 @@ target do not apply: there is no format and no decoder.
 |---|---|---|---|
 | S1 | DECISION | ADR 0004, C4, point 3 (Working) | 1, 5, 9 |
 | S2 | DECISION | Test strategy, 5.2.3 (S4) and 8, point 2 | 1, 2, 5.5 |
-| S3 | OBSERVED | O1 to O8, EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain 1.100.0 and nextest 0.9.143; outputs not kept | 5 |
+| S3 | OBSERVED | O1 to O9, EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain 1.100.0 and nextest 0.9.143; outputs not kept | 5 |
 
 The packages of O1 and O3 to O7 were a `src/lib.rs`, `src/gate.rs` and
 `src/gate/entry.rs` in the form of 5.1, with a short text in the guard.
@@ -289,10 +311,12 @@ Unless a line says otherwise, each was built twice, without and with
   built without it.
 - **O2.** On that trial package the step of 5.2, point 3, ran one test and
   exited 0; with the name of no compiled test it exited 4.
-- **O3.** The control of each of the three plants exited 0. With `fault`,
-  the first and the second exited 0; the third exited 101 with the other
-  text as its one error. With that error under no condition, its control
-  failed too. Each build took under 0.6 s.
+- **O3.** The unchanged package exited 0 without `fault`, and 101 with it,
+  with the guard's text as its one error. The control of each of the three
+  plants, each made from it by the one change of 5.2, point 6, exited 0.
+  With `fault`, the first and the second exited 0; the third exited 101
+  with the other text as its one error. With that error under no
+  condition, its control failed too.
 - **O4.** The second plant, whose manifest turns debug assertions on,
   gave the guard's error again when an environment variable turned them
   off, when the `config.toml` of its Cargo home did, and when a
@@ -308,13 +332,21 @@ Unless a line says otherwise, each was built twice, without and with
 - **O6.** A `build.rustc-workspace-wrapper` in Cargo's configuration ran
   when `RUSTC_WRAPPER` alone was set empty, and did not run when both
   variables were.
-- **O7.** A guard with `target_os = "linux"` added to its condition let the
-  build with `fault` through on macOS. With `mod entry;` under no condition
-  and `feature = "fault"` moved to the guard, the build without `fault`
-  exited 0 and compiled the entry point, and the build with it failed with
-  the guard's error alone.
-- **O8.** In a test run by `cargo nextest run`, `RUSTUP_TOOLCHAIN` was set,
-  and `cargo` run in `/` was the pinned version.
+- **O7.** With each of the four mistakes of 5.3, the build without `fault`
+  exited 0 and the build with it failed with the guard's error alone. The
+  build without it compiled the entry point in the second, and its library
+  held the function's symbol in the third and the fourth. A guard narrowed
+  to Linux (`target_os = "linux"`) let the build with `fault` through.
+- **O8.** In a test run by `cargo nextest run`, and in one run by `cargo
+  test`, in a package that pins the toolchain, `RUSTUP_TOOLCHAIN` was set
+  and `cargo` run in `/` was the pinned version. With the variable removed,
+  `cargo` run in `/` was another version, rustup's default.
+- **O9.** The unchanged package of O3 had a further module under `fault`, a
+  probe with its site, and both tests of 5.2, points 1 and 2. Its only
+  feature predicates were the two attributes of 5.3, point 2, its tests
+  included. With warnings as errors it built as O3 says, and `cargo nextest
+  run` passed the one test compiled without `fault` and the one compiled
+  with it.
 
 ## 13. Open questions
 
