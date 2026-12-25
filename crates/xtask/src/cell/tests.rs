@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use super::machine::{Entering, Machine, check, enter};
 use super::runtime::tests::{
     FakeRun, SPECIFIED_VARIABLES, SharedRun, args, both, committed, committed_definition, failed,
-    never_looked_for, no_such_image, ok, os, passes_alone, script_full_teardown, short_pins,
+    never_looked_for, no_such_image, ok, os, script_full_teardown, short_pins,
 };
 use super::runtime::{Ran, Run};
 use super::{
@@ -679,7 +679,7 @@ fn dispatch_refuses_each_variable_of_its_own_environment_even_set_to_nothing() {
     let test =
         "cell::tests::dispatch_refuses_each_variable_of_its_own_environment_even_set_to_nothing";
     for name in SPECIFIED_VARIABLES {
-        passes_alone(test, |child| {
+        crate::fixture::rerun_test(test, |child| {
             for other in SPECIFIED_VARIABLES {
                 child.env_remove(other);
             }
