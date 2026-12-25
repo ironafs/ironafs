@@ -426,15 +426,17 @@ pub fn run(
     replay: Option<Replay>,
     scenario: impl FnOnce(&mut Setup),
 ) -> Outcome {
-    run_shared(config, sink, replay, scenario).0
+    let (run, setup) = prepare(config, sink, replay, scenario);
+    run.complete(setup)
 }
 
-fn run_shared(
+/// The run of `scenario`, not started yet, and what the scenario set up.
+fn prepare(
     config: &Config,
     sink: Option<Box<dyn Write + Send>>,
     replay: Option<Replay>,
     scenario: impl FnOnce(&mut Setup),
-) -> (Outcome, Arc<Shared>) {
+) -> (Run, Setup) {
     let mut setup = Setup {
         tasks: Vec::new(),
         server: None,
@@ -442,11 +444,8 @@ fn run_shared(
         at_end: Vec::new(),
     };
     scenario(&mut setup);
-    let mut run = Run::new(config, sink, replay, setup.server.take());
-    let shared = Arc::clone(&run.shared);
-    run.start(setup.tasks);
-    let failure = run.drive(&mut setup.each_step, &mut setup.at_end);
-    (run.finish(failure), shared)
+    let run = Run::new(config, sink, replay, setup.server.take());
+    (run, setup)
 }
 
 /// The state every task and the scheduler share, under one mutex.
@@ -730,6 +729,13 @@ impl Run {
             schedule: Stream::new(seed, "schedule", incarnation),
             last: None,
         }
+    }
+
+    /// Runs what `setup` holds to its end.
+    fn complete(mut self, mut setup: Setup) -> Outcome {
+        self.start(setup.tasks);
+        let failure = self.drive(&mut setup.each_step, &mut setup.at_end);
+        self.finish(failure)
     }
 
     /// Writes the header and creates every task: ids first, then threads.
