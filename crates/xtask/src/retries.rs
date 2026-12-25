@@ -322,34 +322,15 @@ fn check(root: &Path) -> Result<usize, Error> {
 ///
 /// # Errors
 ///
-/// As [`run_at`], or as [`self_test::run`] and [`settle`]. Either gives
-/// [`Error::Unverified`] if it could not start.
+/// As [`run_at`], or as [`self_test::run`] and
+/// [`repository::with_scratch_settled`]. Either gives [`Error::Unverified`]
+/// if it could not start.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
     if !self_test {
-        return run_at(&repository::root().map_err(could_not_run)?, output);
+        let root = repository::root().map_err(Error::could_not_run(CHECK))?;
+        return run_at(&root, output);
     }
-    let mut ended = None;
-    let scratch = repository::with_scratch(CHECK, |_, scratch| {
-        ended = Some(self_test::run(scratch, output));
-        Ok(())
-    });
-    settle(ended, scratch)
-}
-
-/// The result of a run that `ended` so, or never started, in a scratch
-/// directory whose making and removal gave `scratch`. What the run itself
-/// says comes first.
-///
-/// # Errors
-///
-/// Returns the error of the run; that of the removal if the run had none;
-/// or [`Error::Unverified`] if there was no run.
-fn settle(ended: Option<Result<(), Error>>, scratch: Result<(), Error>) -> Result<(), Error> {
-    match (ended, scratch) {
-        (Some(result), scratch) => result.and(scratch),
-        (None, Err(error)) => Err(could_not_run(error)),
-        (None, Ok(())) => Err(Error::unverified(CHECK, &["the run did not start"])),
-    }
+    repository::with_scratch_settled(CHECK, |_, scratch| self_test::run(scratch, output))
 }
 
 /// Checks the repository at `root`, a canonical path, and reports a pass.
@@ -359,15 +340,6 @@ fn settle(ended: Option<Result<(), Error>>, scratch: Result<(), Error>) -> Resul
 /// Returns the violations found, [`Error::Unverified`] if the check could
 /// not run, or why the report of a pass could not be written.
 fn run_at(root: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let files = check(root).map_err(could_not_run)?;
+    let files = check(root).map_err(Error::could_not_run(CHECK))?;
     writeln!(output, "{CHECK}: {files} files passed").map_err(Error::io("report check-retries"))
-}
-
-/// `error` as the reason the check verified nothing, unless it says already
-/// what the check or its self-test found.
-fn could_not_run(error: Error) -> Error {
-    match error {
-        Error::Rules { .. } | Error::SelfTest { .. } | Error::Unverified { .. } => error,
-        other => Error::unverified(CHECK, &[other]),
-    }
 }

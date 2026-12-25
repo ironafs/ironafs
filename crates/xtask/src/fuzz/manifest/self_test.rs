@@ -105,14 +105,14 @@ fn edit(dir: &Path, file: &str, from: &str, to: &str) -> Result<(), Error> {
     let path = dir.join(file);
     let text =
         std::fs::read_to_string(&path).map_err(Error::path_io("read planted file", &path))?;
-    if text.matches(from).count() != 1 {
-        return Err(Error::self_test(
+    let planted = fixture::replace_one(&text, from, to).map_err(|_| {
+        Error::self_test(
             CHECK,
             "a planted edit whose text is not in its file exactly once",
             vec![format!("{file}: {from:?}")],
-        ));
-    }
-    write_file(&path, &text.replacen(from, to, 1))
+        )
+    })?;
+    write_file(&path, &planted)
 }
 
 /// Appends `line` to the planted registry.

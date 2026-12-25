@@ -7,9 +7,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
 
-use crate::Error;
 use crate::metadata::{self, Workspace};
+use crate::{Command, Error};
 
 #[cfg(test)]
 mod tests;
@@ -384,6 +385,46 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     fs::write(path, contents).map_err(Error::path_io("write fixture file", path))
 }
 
+/// `text` with its one `from` replaced by `to`.
+///
+/// # Errors
+///
+/// Returns how often `from` occurs if that is not once. Occurrences that
+/// overlap count too, which `str::matches` would pass over. An empty `from`
+/// names no place and counts as none.
+pub(crate) fn replace_one(text: &str, from: &str, to: &str) -> Result<String, usize> {
+    if from.is_empty() {
+        return Err(0);
+    }
+    let found = text
+        .char_indices()
+        .filter_map(|(at, _)| text.get(at..))
+        .filter(|rest| rest.starts_with(from));
+    match found.count() {
+        1 => Ok(text.replacen(from, to, 1)),
+        count => Err(count),
+    }
+}
+
+/// [`replace_one`] for a test's own plant: it stops the test unless `from`
+/// occurs exactly once and the plant changes the text.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn replace_once(text: &str, from: &str, to: &str) -> String {
+    assert_ne!(from, to, "the plant changes nothing");
+    match replace_one(text, from, to) {
+        Ok(changed) => changed,
+        Err(count) => panic!("{from:?} occurs {count} times, not once"),
+    }
+}
+
+/// The text of the repository's own file at `path`.
+#[cfg(test)]
+pub(crate) fn repository_file(path: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::read_to_string(root.join(path)).unwrap()
+}
+
 /// Makes a planted script runnable.
 ///
 /// # Errors
@@ -449,11 +490,8 @@ pub(crate) fn test_dir(test: &str) -> Result<PathBuf, Error> {
 /// returns the process's output.
 #[cfg(test)]
 #[track_caller]
-pub(crate) fn rerun_test(
-    test: &str,
-    prepare: impl FnOnce(&mut crate::Command),
-) -> std::process::Output {
-    let mut child = crate::Command::new(std::env::current_exe().unwrap());
+pub(crate) fn rerun_test(test: &str, prepare: impl FnOnce(&mut Command)) -> Output {
+    let mut child = Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", test]);
     prepare(&mut child);
     let ran = child.output().unwrap();
@@ -461,6 +499,44 @@ pub(crate) fn rerun_test(
     assert!(ran.status.success(), "{shown}");
     assert!(shown.contains("1 passed"), "{shown}");
     ran
+}
+
+/// A command that runs this executable with `arguments` in `dir`, as a user
+/// would, for a self-test of a whole command.
+///
+/// # Errors
+///
+/// Returns an error if the executable cannot be found.
+pub(crate) fn xtask_command(dir: &Path, arguments: &[&str]) -> Result<Command, Error> {
+    let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
+    let mut command = Command::new(executable);
+    command
+        .args(arguments)
+        .current_dir(dir)
+        .stdin(Stdio::null());
+    Ok(command)
+}
+
+/// Checks how a command of [`xtask_command`] ended.
+///
+/// # Errors
+///
+/// Returns a self-test failure of `check` in the case `name` if the exit
+/// status is not `status` or the output lacks `says`.
+pub(crate) fn expect_exit(
+    check: &'static str,
+    name: &'static str,
+    output: &Output,
+    status: i32,
+    says: &str,
+) -> Result<(), Error> {
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    if output.status.code() != Some(status) || !text.contains(says) {
+        let found = vec![output.status.to_string(), text];
+        return Err(Error::self_test(check, name, found));
+    }
+    Ok(())
 }
 
 /// The directory holding `executable`. Cargo writes a test executable
