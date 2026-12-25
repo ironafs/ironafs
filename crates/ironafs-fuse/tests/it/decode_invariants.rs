@@ -216,7 +216,7 @@ fn assert_readdir(input: &[u8], read: &Read) {
 }
 
 /// The little-endian u32 at `offset`, if the input holds it.
-fn wire_u32(input: &[u8], offset: usize) -> Option<u32> {
+pub(super) fn wire_u32(input: &[u8], offset: usize) -> Option<u32> {
     let bytes = input.get(offset..)?.first_chunk()?;
     Some(u32::from_le_bytes(*bytes))
 }

@@ -10,7 +10,7 @@ use ironafs_fuse::request::{DecodeError, Header, Malformed, Request};
 use ironafs_fuse::session::Session;
 use ironafs_test_support::{Property, Source};
 
-use super::decode_invariants::{assert_wire_values, settle};
+use super::decode_invariants::{assert_wire_values, settle, wire_u32};
 
 #[test]
 fn decode_never_panics_on_any_bytes() {
@@ -168,12 +168,11 @@ impl Framed {
             let expected = 40;
             return Expected::Refused(vec![Malformed::BodyLength { expected, found }]);
         }
-        let word = |at: usize| u32::from_le_bytes(self.body[at..at + 4].try_into().unwrap());
         let mut faults = Vec::new();
-        if word(16) > 1_048_576 {
+        if wire_u32(&self.body, 16).unwrap() > 1_048_576 {
             faults.push(Malformed::OutOfRange);
         }
-        if !matches!(word(20), 0 | 2) {
+        if !matches!(wire_u32(&self.body, 20), Some(0 | 2)) {
             faults.push(Malformed::UnknownFlags);
         }
         if faults.is_empty() {
