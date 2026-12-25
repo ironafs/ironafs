@@ -340,7 +340,7 @@ fn lint_planted(
         let path = dir.join(file);
         write_file(&path, &text.replace("{root}", &root))?;
         #[cfg(unix)]
-        executable(&path)?;
+        crate::fixture::executable(&path)?;
     }
     let workspace = metadata::load(Some(&dir.join("Cargo.toml")), &[])?;
     let set = |command: &mut Command| {
@@ -361,14 +361,6 @@ fn lint_planted(
         return lint(&workspace, |_| {});
     }
     lint(&workspace, set)
-}
-
-/// Makes a planted script runnable.
-#[cfg(unix)]
-fn executable(path: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .map_err(Error::path_io("make runnable", path))
 }
 
 /// Proves the canary's workspace lints clean, and each planted evasion

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::definition::{Digest, hex_bytes};
-use super::runtime::utf8_error_line;
+use super::runtime::line_at;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -244,7 +244,7 @@ pub(crate) fn release_entry(
     path: &str,
 ) -> Result<(u64, Digest), IndexError> {
     let text = std::str::from_utf8(text).map_err(|error| IndexError::ReleaseMalformed {
-        line: utf8_error_line(text, error),
+        line: line_at(text, error.valid_up_to()),
     })?;
     let mut names = Vec::new();
     let mut entries = Vec::new();

@@ -20,8 +20,10 @@ mod length;
 mod metadata;
 mod os;
 mod plant;
+mod prepush;
 mod pure;
 mod repository;
+mod retries;
 mod reuse_report;
 mod rust_source;
 mod seams;
@@ -260,6 +262,7 @@ fn run_task(
         args::Task::CheckGrants { self_test } => grants::run(self_test, output),
         args::Task::CheckLength { self_test } => length::run(self_test, output),
         args::Task::CheckPure { self_test } => pure::run(self_test, output),
+        args::Task::CheckRetries { self_test } => retries::run(self_test, output),
         args::Task::CheckOs { self_test } => os::run(self_test, output),
         args::Task::CheckAbi {
             self_test,
@@ -271,6 +274,7 @@ fn run_task(
         args::Task::Plant { self_test } => plant::run(self_test, output),
         args::Task::InstallHook { force } => hooks::install(force, output),
         args::Task::UninstallHook => hooks::uninstall(),
+        args::Task::PrePush => prepush::run(&mut io::stdin().lock(), output),
         args::Task::Trailers(mode) => trailers::run(mode, output),
         args::Task::Cell(command) => cell::run(command, output),
     }

@@ -22,7 +22,7 @@ mod pin;
 mod probe;
 mod record;
 mod runtime;
-pub(crate) use runtime::read_capped;
+pub(crate) use runtime::{line_at, read_capped};
 mod services;
 mod state;
 

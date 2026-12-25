@@ -57,13 +57,31 @@ for the two seats and the embargo rule.
 `rustup` installs the pinned toolchain and targets from
 `rust-toolchain.toml` on first use. Install [cargo-nextest](https://nexte.st/)
 separately, then run `cargo xtask check`. Run `cargo xtask hooks install` to
-opt in to the `pre-push` hook for local checks and the `commit-msg` hook for
-branch commit trailers. Use
+opt in to the `pre-push` hook for a secret scan and the local checks, and the
+`commit-msg` hook for branch commit trailers. Run it again to bring hooks it
+installed earlier up to date. Use
 `cargo xtask hooks install --force` to replace a hook that xtask did not
-install. This moves the existing hook to `pre-push.xtask-backup` or
-`commit-msg.xtask-backup` in the hooks directory and prints the backup path.
-The command refuses if that path is already in use. Use
-`cargo xtask hooks uninstall` to remove the managed hooks.
+install, or that was edited since. This moves the existing hook to
+`pre-push.xtask-backup` or `commit-msg.xtask-backup` in the hooks directory
+and prints the backup path. The command refuses if that path is already in
+use. Use `cargo xtask hooks uninstall` to remove the managed hooks. It
+refuses a hook that was edited since.
+
+The `pre-push` hook needs [gitleaks](https://github.com/gitleaks/gitleaks) on
+`PATH` and refuses a push that sends commits or tags without it. It scans the
+commits after the ones Git says the remote's updated refs hold, with their
+messages, authors and committers, annotated tags and what a merge makes that
+no parent holds, and refuses the push if it finds a secret or cannot finish.
+Tracking branches are not trusted to say what the remote holds: a new branch
+is scanned from its first commit, except for what the other refs of the same
+push show the remote has. Take the secret out of the commits, and first revoke
+one that was already pushed. If a finding in a file is not a secret, add the
+fingerprint the hook prints to `.gitleaksignore`, with the reason. A finding
+in what a merge makes has no fingerprint. A `gitleaks:allow` comment and a
+`.gitleaks.toml` file have no effect. Outside merges, the scan does not read
+files that Git treats as binary, and does not find a secret whose parts come
+in different commits. It never looks for secrets in the names of files,
+branches and lightweight tags, or in other commit headers such as a signature.
 
 To run the checks individually, use the following commands.
 
