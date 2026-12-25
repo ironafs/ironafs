@@ -859,7 +859,17 @@ question the sources above leave open is measured (section 13).
 
 ### 12.1 Observed behaviour
 
-None yet. Section 13 lists what is to be observed.
+Both EXECUTED on 2026-12-24 on Linux 6.8 (Ubuntu's kernel, x86-64), in a
+directory on a local file system of the ext family, one venue, without a
+FUSE mount. They say what a program meets at the system call. What the FUSE
+messages hold is still to be observed (section 13).
+
+- **OB1. Entry types.** `getdents64` gave the type byte 4 for a directory
+  (`.` and `..` too), 8 for a regular file and 10 for a symbolic link.
+- **OB2. Seeking in a sparse file.** `lseek` with `whence` 3 went to the
+  start of data and with 4 to the start of a hole, or stayed where the
+  offset already was in one; at the end of the file and past it both failed
+  with `ENXIO`. 5 and 6 failed with `EINVAL`.
 
 ## 13. Open questions
 
@@ -872,8 +882,9 @@ None yet. Section 13 lists what is to be observed.
      Four points are to be observed at the first mount (M2a-30), before
      the layer relies on them:
      - **the entry type.** No registered source gives the field's values.
-       A READDIR reply carries 0 and each candidate value, and a program on
-       the mount reads the entry type back. Until then the field is zero.
+       OB1 (12.1) gives candidates: 4, 8 and 10. A READDIR reply carries 0
+       and each candidate, and a program on the mount reads the entry type
+       back. Until then the field is zero.
        Then the encoder takes the entry's kind;
      - **`off`:** a listing longer than one reply, and the `offset` of the
        second READDIR;
