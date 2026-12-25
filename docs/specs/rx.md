@@ -1791,10 +1791,9 @@ none was.
    size limit of any log message (point 5). `[OWN]`
 
 5. **Observability.** Keep `source` inside the process for counting and
-   address matching. The user numbers the reports it takes from the
-   queue, from 1 at its start, and makes two projections of each. Neither
-   holds an address, port, hostname, cell name or connection identifier.
-   `[OWN]`
+   address matching. The user makes two projections of each report it
+   takes from the queue. Neither holds an address, port, hostname, cell
+   name or connection identifier. `[OWN]`
 
    - **The summary** is one catalogue event per report taken,
      `rx.drop_summary` ([events.md](events.md), 5.1, point 11). It is the
@@ -1803,7 +1802,6 @@ none was.
 
      | Field | Value |
      |---|---|
-     | `report` | the report's number |
      | `drops` | the sum of all 32 slots over every row and the aggregate |
      | `over_rate` | the sum of the `over_rate` slot over every row and the aggregate; part of `drops` |
      | `sources` | the number of rows, at most 256 |
@@ -1812,24 +1810,20 @@ none was.
      | `agg_flood` | the aggregate's `flooding` |
 
      A `flooding` marker is never added to a count.
-   - **The detail** is the report's number and the whole report without
-     `source`: for `sources[i]`, from zero-based position `i`, the row
-     number `i + 1`, its counts and its `flooding`; then the aggregate,
-     which has no row number. A merge preserves positions, and a row
-     number has meaning only within its report, so it identifies no
-     source across reports.
+   - **The detail** is the whole report without `source`: for
+     `sources[i]`, from zero-based position `i`, the row number `i + 1`,
+     its counts and its `flooding`; then the aggregate, which has no row
+     number. A merge preserves positions, and a row number has meaning
+     only within its report, so it identifies no source across reports.
 
-   The user keeps the detail of the last report it took, in one slot that
-   the next report replaces, with the instant it took it. An
-   administrator reads the slot through an operation of the control
-   endpoint (`docs/specs/control-endpoint.md`, issue #70), which
-   `afs diagnose` and an administrator's support bundle use. The reply is
-   "no report yet", or the detail and its age on the boot clock. The age
-   is unknown, never zero, if that clock could not be read when the
-   report was taken or cannot be read now, or went backwards in between.
-   The number ties the detail to its summary, and the age shows that a
-   report is old once the drops have stopped. Only the last report's
-   detail can be read; earlier ones leave their summaries.
+   The user keeps the detail of the last report it took, in one slot
+   that the next report replaces. An administrator reads the slot
+   through an operation of the control endpoint
+   (`docs/specs/control-endpoint.md`, issue #70), which `afs diagnose`
+   and an administrator's support bundle use. The reply is "no report
+   yet", or the detail. Only the last report's detail can be read,
+   however old it is; earlier ones leave their summaries. This limit is
+   accepted: it bounds the memory to one report.
 
    These counts belong to the machine, not to one credential context. The
    endpoint refuses the operation to an ordinary user before it reads the
@@ -2591,7 +2585,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | **A30.4 — Merge into a queued report.** At 10 s, deliver one unmatched packet from each of 256 fillers, including `A`. Leave the 60 s report queued through 240 s. After the quiet tick at 120 s, deliver 101 unmatched packets each from `A` and new address `C` at 130 s. | At 60 s each filler has `unmatched=1`, `flooding=false`, and the aggregate is zero and unmarked. At 180 s the merge gives `A` `unmatched=101`, `over_rate=1`, `flooding=true`. Each of the other 255 rows still has `unmatched=1`, `flooding=false`. `C` folds into the aggregate, which has `unmatched=100`, `over_rate=1`, `flooding=true`. | At 120 s the quiet table entries free. The 180 s merge keeps the same 256 queued addresses, row positions and byte charge, and clears the transferred counts. The empty 240 s tick emits no event and performs no merge. Taking the queued report then returns both markers. |
   | **A30.5 — Deferral and quiet release.** At 10 s, deliver one unmatched packet from each of 256 fillers, including `A`. Take their report at 60 s. Fill the ordinary queue with other events as in A26(c), leaving it unable to take `DropCounts` through 180 s. Deliver 101 unmatched packets from `A` at 70 s and one from new address `C` at 130 s. Drain the queue after 180 s. Deliver one more from `A` at 190 s. | At 60 s each filler has `unmatched=1`, `flooding=false`, and the aggregate is zero. The 120 s and 180 s attempts each defer, totaling two `DropCounts` deferrals in `EventsDropped`. At 240 s, `A` has `unmatched=101`, `over_rate=1`, `flooding=true`. `C` has its own row with `unmatched=1`, `flooding=false`. The aggregate is zero and unmarked. | At 120 s all 255 quiet entries free while `A` retains its pending counts. `C` takes a freed slot. At 180 s `A` still holds its earlier mark despite receiving nothing in that interval. Transfer clears the counts once at 240 s. Repeat with an independent `IcmpHint` deferral as in A26(c). |
   | **A30.6 — First failed check.** Deliver 101 type-`0x0d` drops from `A`. Separately, repeat A28’s empty non-final DATA case with a registered null service and exhausted admission capacity. | Under the current rate policy the respective source rows carry `unused_type=101` and `empty_data=1`, each with `flooding=false`. Both aggregates are zero and unmarked. | The first applicable reason wins. The DATA refusal takes no admission, overload, pause, mismatch, liveness, credit or send action. A valid DATA positive control takes its specified admission or cap-only path. |
-  | **A30.7 — Merge and projection through normal inputs.** Deliver 101 unmatched packets from `A` at 10 s. Leave the 60 s report queued. Deliver 102 more from `A` at 70 s. Take the merged report at 120 s and apply the administrator and ordinary-user projections. | The administrator sees row 1 with `unmatched=200`, `over_rate=3`, `flooding=true`, and a zero, unmarked aggregate. The exported row omits `source`. The ordinary user receives no machine-wide record. | The second report merges into the first by address. The queue holds one `DropCounts` until dequeue. The second transfer clears the pending counts, and dequeue consumes the queued report. |
+  | **A30.7 — Merge and projection through normal inputs.** Deliver 101 unmatched packets from `A` at 10 s. Leave the 60 s report queued. Deliver 102 more from `A` at 70 s. Take the merged report at 120 s and read its detail (§5.11, point 5) as an administrator and as an ordinary user. | The administrator sees row 1 with `unmatched=200`, `over_rate=3`, `flooding=true`, and a zero, unmarked aggregate. The detail row omits `source`. The ordinary user receives no machine-wide record. | The second report merges into the first by address. The queue holds one `DropCounts` until dequeue. The second transfer clears the pending counts, and dequeue consumes the queued report. |
 
   **Arithmetic boundary for A30.7.** In a unit test of the §5.11 merge,
   supply two synthetic `DropCounts` values directly as operands. Each
@@ -2605,11 +2599,10 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   ordinary inputs. `[OWN]`
 
   **The two projections** (`drop_summary_projection`). Project the
-  reports of these cases (§5.11, point 5). Each is report 1, but the
-  A30.5 row is report 2, after the full table taken at 60 s. The
-  projections are checked with the machine (issue #90), the catalogue
-  event with its entry (issue #94), and the retrieval with the control
-  endpoint (issue #70). `[OWN]`
+  reports of these cases (§5.11, point 5). The projections are checked
+  with the machine (issue #90), the catalogue event with its entry
+  (issue #94), and the retrieval with the control endpoint (issue #70).
+  `[OWN]`
 
   | Report | `drops` | `over_rate` | `sources` | `flood_sources` | `agg_drops` | `agg_flood` |
   |---|---|---|---|---|---|---|
@@ -2623,19 +2616,16 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   In every row the detail's counts and flags equal the report's, slot by
   slot, its row numbers run from 1 to `sources`, and neither projection
   holds a fixture address. In A30.5 the two deferred attempts give no
-  summary, leave report 1's detail in the slot and use no report number.
-  For the retrieval: before the first report an administrator gets "no
-  report yet"; after a second report, that report's detail and number;
-  after quiet intervals, the same report with a greater age; with the
-  boot clock unreadable at either instant, and after it went backwards,
-  the detail with its age unknown. An ordinary user is refused in each
-  state. With the summary refused by the rate limit, and with the sink
-  stalled, the detail is still readable, the loss is counted, and
-  transport and callback state equal the control run's. Mutations: a marker added to
+  summary and leave the detail of the 60 s report in the slot. For the
+  retrieval: before the first report an administrator gets "no report
+  yet"; after a second report, that report's detail; after quiet
+  intervals, the same detail. An ordinary user is refused in each state.
+  With the summary refused by the rate limit, and with the sink stalled,
+  the detail is still readable, the loss is counted, and transport and
+  callback state equal the control run's. Mutations: a marker added to
   `drops`; the aggregate left out of `drops`; a row number from zero;
   `source` kept in the detail; a sum that wraps; a sum that leaves out a
-  slot; `flood_sources` as 0 or 1; a number used by a deferral; an age of
-  zero after the clock went backwards.
+  slot; `flood_sources` as 0 or 1.
 
 - **A31 Sequence comparison and ACK classification.** Use fresh fixtures
   per row unless an input sequence is specified. Packets fully match a

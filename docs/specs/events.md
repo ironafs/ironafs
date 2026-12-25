@@ -321,13 +321,13 @@ Section 9 shows where each is kept and which test fails if it is broken.
 
     - `rx.drop_summary`: stream diagnostic, version 1, severity notice,
       audience admin, subsystem `rx`, producer the daemon;
-    - fields, all required and of class public: `report`, `drops`,
-      `over_rate` (unsigned), `sources`, `flood_sources` (unsigned at
-      most 256), `agg_drops` (unsigned), `agg_flood` (boolean);
-    - template `Rx drop report {report}: {drops} drops`.
+    - fields, all required and of class public: `drops`, `over_rate`
+      (unsigned), `sources`, `flood_sources` (unsigned at most 256),
+      `agg_drops` (unsigned), `agg_flood` (boolean);
+    - template `Rx drop report: {drops} drops`.
 
-    No entry for it is published before the mapping of its seven values
-    to every sink of O8 is recorded here as the decision O1 asks for, and
+    No entry for it is published before the mapping of its six values to
+    every sink of O8 is recorded here as the decision O1 asks for, and
     `drop_summary_fit` (10.5, point 4) passes. The encoders of 5.8 and
     5.9 already carry both kinds. An alternative that sends one report
     as several events needs the same evidence first: a bound on events
@@ -762,7 +762,7 @@ Section 9 shows where each is kept and which test fails if it is broken.
 | O7.2: per-subsystem limit | 5.6 | `limit::tests::subsystems_have_separate_buckets`, `it::limit::a_flood_admits_the_burst_and_counts_the_rest` |
 | ADR 0005 1.7: caps, marking, over-size | 5.10 | `it::fit::*`, `journald::tests::optional_fields_are_dropped_when_cutting_text_is_not_enough`, `syslog::tests::server_text_is_left_out_whole_to_fit_and_marked`, `it::syslog::the_largest_over_size_event_fits_the_fallback_cap`, `it::syslog::the_largest_one_range_gap_fits_the_fallback_cap`, the cap properties in `it::journald` and `it::syslog` |
 | ADR 0005 1.7, O9.1: the replacement names each lost audit occurrence, and only the daemon names one | 5.1, points 8 and 10; 5.10, point 5 | `it::fit::each_audit_replacement_names_its_sequence`, `event::tests::only_the_daemon_names_a_lost_audit_sequence`, `event::tests::with_refuses_an_event_id_above_16_bits`, `event::tests::over_size_of_an_audit_event_requires_its_sequence`, `event::tests::over_size_of_a_diagnostic_event_refuses_a_sequence` |
-| ADR 0005 1.7: every replacement and a one-range gap fit each sink used | 5.10, point 6 | `it::fit::a_cap_is_qualified_against_the_largest_loss_records`, `it::fit::the_largest_accepted_loss_record_fits_the_least_qualified_cap`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (the original and its replacement through one encoder and cap), `it::fit::a_qualified_cap_promises_only_the_loss_records`, the `OverSizeLimit` branch of the cap property in `it::syslog` (the replacement through the same encoder), and the no-refusal assertion of the cap property in `it::journald` |
+| ADR 0005 1.7: every replacement and a one-range gap fit each sink used | 5.10, point 6 | `it::fit::a_cap_is_qualified_against_the_largest_loss_records`, `it::fit::the_largest_accepted_loss_record_fits_the_least_qualified_cap`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (the original and its replacement through one encoder and cap), `it::fit::a_qualified_cap_promises_only_the_loss_records`, the `OverSizeLimit` branch of the cap property in `it::syslog` (the replacement through the same encoder), and the no-refusal assertion of the cap property in `it::journald` (until `rx.drop_summary` is added, then its replacement branch: 5.10, point 6) |
 | O4.2: a direct write's replacement carries the direct flag | 5.10, point 5 | `event::tests::over_size_carries_the_delivery_of_the_refused_event`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (`IRONAFS_DIRECT=1` and `direct=1`), the `OverSizeLimit` branch of the cap property in `it::syslog` |
 | O10.9: a possible-loss gap says its count is unknown | 5.1, points 8 and 10 | `event::tests::the_message_template_follows_the_condition`, `catalogue::tests::a_condition_template_names_only_fields_it_leaves_set`, `it::journald::a_possible_loss_gap_writes_no_range`, `it::syslog::a_possible_loss_gap_writes_no_range` |
 
@@ -799,8 +799,9 @@ truncated output is marked; which fields are written follows from the
 fields the generator set, the data classes and the policy, not from
 another encoding; a cap is refused only when it is below the qualifying
 size; a journald encoding of a qualified cap is never refused (until
-`rx.drop_summary` is added: 5.10, point 6); and a syslog event's refusal has a replacement, delivered as the event was,
-that the same encoder accepts. The generator follows 5.1, points 4 and 10.
+`rx.drop_summary` is added: 5.10, point 6); and a syslog event's refusal
+has a replacement, delivered as the event was, that the same encoder
+accepts. The generator follows 5.1, points 4 and 10.
 
 ### 10.3 Reject corpus
 
@@ -839,18 +840,20 @@ property tests over arbitrary bytes cover it.
    meets no bucket, and a diagnostic event meets each bucket state,
    after each kind of time step.
 4. `drop_summary_fit`, added with the entry `rx.drop_summary` (5.1, point
-   11; issue #94) and run on that entry. It has at most 8 fields, and
-   `sources` and `flood_sources` each refuse 257 (`ValueNotAllowed`).
-   With every unsigned field at the maximum its definition declares and
-   `agg_flood` `false`, as a direct write, it encodes whole, neither cut
-   nor refused, in each encoder at its own cap. The lengths, with `d` for
-   the number of decimal digits of the entry's id, are asserted exactly:
-   - syslog, with the largest header: 458 + `d` octets (a header of
-     149 + `d`, 239 of pairs with ` direct=1`, and the 63-octet message
+   11; issue #94) and run on that entry. Its properties, fields and
+   template are those of 5.1, point 11, compared one by one, and it has
+   at most 8 fields. `sources` and `flood_sources` each take 256 and
+   refuse 257 (`ValueNotAllowed`). With every unsigned field at the
+   maximum its definition declares and `agg_flood` `false`, as a direct
+   write, it encodes whole, neither cut nor refused, in each encoder at
+   its own cap. The lengths, with `d` for the number of decimal digits of
+   the entry's id, are asserted exactly:
+   - syslog, with the largest header: 407 + `d` octets (a header of
+     149 + `d`, 209 of pairs with ` direct=1`, and the 42-octet message
      plus 7 for ` msg="` and its closing quote). Any id fits: at 5 digits
-     it is 463, within 480;
-   - journald: 588 + `d` bytes with a 48-byte application name and
-     548 + `d` with `ironafsd`, within 16,384.
+     it is 412, within 480;
+   - journald: 529 + `d` bytes with a 48-byte application name and
+     489 + `d` with `ironafsd`, within 16,384.
 
    For macOS, the public and the private text are each checked against
    `OSLOG_MAX_TEXT`, NUL included, and never as one sum, once their
