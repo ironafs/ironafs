@@ -352,7 +352,7 @@ is broken.
    or has a call in flight that may grant one. An active key gets a
    keepalive at once when it becomes active, then about every 60
    seconds, and early after a network change, a resume from sleep or
-   another clock episode, an advance of its suspect epoch, a pause of its
+   another clock episode, an advance of its suspect epoch, a pause of either
    socket, or a lowering of its trust, never more often than once per 10
    seconds.
 3. A keepalive's reply raises trust only if it completes the keepalive
@@ -703,7 +703,7 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      `ka_from` (point 5);
    - **what the call records when it is sent:** the K values
      callbacks.md, 5.6, point 3, records for a keepalive (K's suspect
-     epoch, the pause generation of K's family's socket, the resume
+     epoch, the pause generation, which covers both sockets, the resume
      generation), the network generation (C23, point 2), and K's
      `lowerings`, read and recorded in one K step before the call is
      handed to the transport (point 10). It sets K's
@@ -716,7 +716,7 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    - **early causes:** K becoming active (point 2); a change of the
      network generation; an episode (section 4); an advance of K's
      suspect epoch (callbacks.md, 5.6, point 6); a raise of the pause
-     generation of K's family's socket (callbacks.md, 5.6, point 9, row
+     generation, of either socket (callbacks.md, 5.6, point 9, row
      P1); and a lowering of K's trust by any cause (callbacks.md, 5.6,
      point 11, a failed keepalive included): every change that can fail
      condition 4, 5 or 6 of point 6. Each makes a keepalive due at once,
@@ -770,12 +770,12 @@ point 7). Then, in order; the first failure decides `[OWN]`:
       created belongs to another K, and raises nothing for this one
       ([rx.md](rx.md), 5.12, point 7; callbacks.md, 5.6, point 2);
    4. the fence check (callbacks.md, 5.6, point 2) finds K's three
-      shared fence values, the suspect epoch, the pause generation of
-      K's family's socket and the resume generation, unchanged since the
+      shared fence values, the suspect epoch, the pause generation
+      and the resume generation, unchanged since the
       keepalive recorded them (a keepalive names no object or volume, so
       no per-object, per-volume or per-context value of the fence tuple
       is part of its check) (callbacks.md, 5.6, points 3 and 11): no
-      advance of K, no pause of the socket and no detected suspend or
+      advance of K, no pause of either socket and no detected suspend or
       clock jump came between its send and now;
    5. the network generation is unchanged since the send (C23, point 2;
       C32, point 1's "since the last network change");

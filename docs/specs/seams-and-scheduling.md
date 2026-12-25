@@ -2380,8 +2380,7 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    point 7).
 4. An off-path sender cannot raise callback trust: trust is earned only
    through a keepalive reply's evidence (5.4, point 1), and a callback
-   overload fences what it might have hidden (5.4, point 7), save from an
-   address that matches no known server (C31), and subject to
+   overload fences what it might have hidden (5.4, point 7), subject to
    vfs-contract.md, Q10.
 5. The baton, the observer, the supervisor, the crash marker and the
    fault entry points are in no shipped artefact (C4, points 3 and 7;
@@ -2778,8 +2777,8 @@ Mutations listed with a case are each run and must be caught.
    accepted; the overload record moves before the drop's step ends; no read
    reply that relies on the affected servers' callbacks starts after that
    step without revalidation. A fetch whose ticket predates the drop fails
-   at its install. For a binding in its own process, a fence-epoch advance is
-   pushed on its stream, and a reply sent before the drop and not yet
+   at its install. For a binding in its own process, a fence-epoch advance
+   is pushed on its stream, and a reply sent before the drop and not yet
    started is discarded. A read admitted, and its ticket taken, in the
    step after the drop and before the core's scheduled fold revalidates.
    Mutations: record the overload after the drop; compare tickets at
@@ -2831,9 +2830,9 @@ From the working decisions this page rests on:
   measured throughput."
 - **C31** (in the words of the amendment proposed on 2026-12-24, not
   accepted yet): "a fileserver offers rxgk-protected callbacks to clients
-  (then a protected break is authoritative evidence under C24), the test cell
-  shows a callback procedure this table lacks, or a capture shows servers
-  granting promises for single files of read-only volumes."
+  (then a protected break is authoritative evidence under C24), the test
+  cell shows a callback procedure this table lacks, or a capture shows
+  servers granting promises for single files of read-only volumes."
 - **C32:** "M2 measurements against the test cell and through NAT show
   the intervals below serve stale data or cost too many revalidations."
 - **C37:** "the M2 sleep, hibernation, Modern Standby and VM-pause tests

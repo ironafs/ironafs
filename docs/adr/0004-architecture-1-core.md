@@ -1611,7 +1611,7 @@ table governs all of it:
 | A break naming files, from a known server's address | those files' promises are suspended and their entries marked suspect in every context (C24, point 2); where the callback service's specification reads a file id as naming its volume, so are the whole volume's, in the contexts it names; each reader revalidates on its next use. Nothing is evicted |
 | A break naming files, from an address matching no known server | the same, for what it names only: the files, or their volume. No server's suspect epoch moves |
 | A break or reset naming no files | every promise from the servers that source could be moves to a new suspect epoch; affected entries are suspect until their reader revalidates them |
-| More than the rate limit can process | from a known server's address: the suspect epoch of every known server in the cells that source could be in advances **before** work is dropped or acknowledged; from a source whose address the client could not keep: that of every server does; from an address matching no known server: no epoch moves, and the work is dropped. Drops are counted |
+| More than the rate limit can process | whatever its source, the suspect epoch of every server advances **before** work is dropped or acknowledged; a pause in reading counts as such a loss at its start and at its end. Drops are counted |
 | A probe | answered per the allowlist (point 4); never raises callback trust (C24, point 7) and is never authority over any data |
 
 1. A break changes the core's counters before the reply goes back, and
@@ -1626,13 +1626,12 @@ table governs all of it:
    Remote debugging queries get no data (O15).
 
 Why: C24. A forged break can cost refetches, or a read that fails, and
-nothing more. A real break from a known server's address is never lost to a
-rate limit. One from an address that matches no known server can be, for
-example behind a NAT64 translator (C34, point 6): moving every server's
-epoch for it would let any host that can send to the client make it
-revalidate everything. Forged traffic can use that limit up. How long a
-dropped break can leave data stale is bounded by the callback's expiry and
-C32.
+nothing more. No break that arrives is lost to a rate limit, whatever its
+source: when one may be, every server is suspected, because a lost break
+can concern data from any of them. The price is that one source, at any
+address, can make the client fetch all the cached data it uses again, at
+most once for each advance. The longest a dropped break can leave data
+stale is bounded by the callback's expiry and C32.
 
 ### C32. Callback trust and bounded revalidation
 

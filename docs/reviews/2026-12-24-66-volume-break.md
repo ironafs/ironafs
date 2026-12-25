@@ -5,7 +5,7 @@
 
 Part of #66, class S. The change repairs [callbacks.md](../specs/callbacks.md) and proposes an amendment of ADR 0004, C31 (Working): rows 1, 2 and 4 of its table, its "Why" and its "Revisit if". It is text only; no crate implements the callback service yet.
 
-`claude-code:claude-opus-5-6` wrote the change and this record. **Draft:** the first design was read seven times and failed six times. It was then cut down ("Redesign" below), and a new count of rounds starts. The redesigned text was read once and failed; the fixes have had no review. The tables of rounds 1 to 4 are history: many of the fixes they name are gone. The maintainer permitted the third fix round on 2026-12-24, in these words: "All fix rounds so far on the client branches are approved, plus one more each for ADR 0013, callbacks, outgoing Rx, operations and the fault gate." The maintainer permitted the fourth on the same day: "Callbacks, FUSE codec, fault gate and outgoing Rx: one more round each, plus one more if small".
+`claude-code:claude-opus-5-6` wrote the change and this record. **Draft:** the first design was read seven times and failed six times. It was then cut down ("Redesign" below), and a new count of rounds starts. The redesigned text was read twice, by one family each time, and failed twice; the last fixes have had no review. The tables of rounds 1 to 4 are history: many of the fixes they name are gone. The maintainer permitted the third fix round on 2026-12-24, in these words: "All fix rounds so far on the client branches are approved, plus one more each for ADR 0013, callbacks, outgoing Rx, operations and the fault gate." The maintainer permitted the fourth on the same day: "Callbacks, FUSE codec, fault gate and outgoing Rx: one more round each, plus one more if small".
 
 ## The gap
 
@@ -99,7 +99,7 @@ So the change is cut, not fixed again. It keeps one decision: what a break that 
 | 3 | codex | major | The exception for the pause generation holds only while nothing is lost yet | moved to Q10; the exception is removed |
 | 4 | codex | major | Teardown can end a mark before the last write, or wait for ever | moved to Q10; the text is removed |
 | 5 | codex | major | An old reply can get a new fence epoch after waiting for the stream | moved to Q10 |
-| 6 | codex | major | When a known server's break is not applied, only that server's keys advance, so a fetch from another replica survives | **fixed here:** the keys of every known server in the source's cells advance (C31, row 4; callbacks.md, section 4, 5.6, points 7 and 8, rows B3, X1, M1 and O1). X1 and M1 are included because such a call may name files that the client does not apply. A reset and an empty break name none and keep the source's own keys. C5, C6, C15 and C19 test two replicas |
+| 6 | codex | major | When a known server's break is not applied, only that server's keys advance, so a fetch from another replica survives | fixed here, and replaced in round 2 of the redesign: the keys of every known server in the source's cells advance (C31, row 4; callbacks.md, section 4, 5.6, points 7 and 8, rows B3, X1, M1 and O1). X1 and M1 are included because such a call may name files that the client does not apply. A reset and an empty break name none and keep the source's own keys. C5, C6, C15 and C19 test two replicas |
 | 7 | codex | major | Rx can drop a datagram that arrived after the advance that covers its event | moved to Q10 |
 | 8 | codex | major | The amendment is recorded as accepted before its design issue exists | fixed: it is marked as proposed in C31, the status line, the index and the Review entry |
 | 9 | codex | minor | The design issue and the maintainer's summary overstate the rule and the estimate | fixed: both rewritten, shorter |
@@ -130,12 +130,26 @@ Until Q10 is settled the pages do not claim that no old data is delivered after 
 | 5 | major | Several sentences still claimed that nothing old is served | fixed by reference to Q10 |
 | 6 | minor | The quoted trigger was not marked as proposed | fixed in all three pages |
 
+## Round 2 of the redesign
+
+`codex:gpt-6.2-sol`, xhigh, read-only, read `7a914fb4`: FAIL, two blockers, five majors. Each was checked at the lines it cites; all hold. The answer is a simpler rule: the text no longer tries to say which break was lost. One flag and one advance of every key replace the scope of cells and servers, and some fixes of round 5 and of round 1 above with it.
+
+| # | Severity | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | blocker | A pause of one socket can hide a break of data validated through the other | fixed: a tuple holds both sockets' pause generations, so a pause fences every key at its start and end, and nothing recorded in between is current (callbacks.md, section 4, row P1; C7) |
+| 2 | blocker | The source of a held overload can be forgotten before the service takes the event | fixed: the source is not used; any overload advances every key (row O1; C6) |
+| 3 | major | An old read/write observation can narrow a break for a volume made again | fixed: it narrows only for its own context and the incarnation its present route belongs to; otherwise the kind counts as not observed, for promises too (5.6, point 3; C17) |
+| 4 | major | The pending scope had no real bound | removed with the scope: two flags; a tick advances each key once, and runs when due |
+| 5 | major | Tests expected what Rx does not promise | fixed: C5 to C9 rewritten; no test expects a named event to be joined or a source to be isolated |
+| 6 | major | X1 suspects a whole cell, against N22, point 7 (Firm) | partly: the cell-wide step is removed, and note 2, row X1 and C19 are back to the text of `main`, which suspects the sender's keys until the layout is captured, and so misses data read from another replica. Dropping such a call unread was considered: a genuine break would then change nothing, and cached data would be served until its promise ends. Whether the text of `main` fits N22, point 7, is **open** |
+| 7 | major | Cost and remaining loss misstated | fixed in callbacks.md, section 8, the ADR's entry and the design issue |
+
 ## Choices the text makes
 
 - **The promise rule is per context.** The old rule widened a break in every context if any context held a promise. What this gives up: a context that was shown a read-only volume as read/write is no longer helped by another context's promise (callbacks.md, section 8).
 - **A forged break costs reads.** It needs only a volume's number, from any address, to make reads of a volume repeat or fail. The budget for unmatched addresses is unchanged, but one unit reached one file before and reaches a whole volume now. By arithmetic, not measurement: at a round trip of 50 ms one source can hold about 50 volumes, and all sources about 200, if each call names many volumes and the client knows one cell.
-- **Forged traffic in one server's name reaches its cells.** One packet a second is enough (section 8 of callbacks.md); before, only that server was suspected. A narrower scope for malformed and extended breaks was considered: it would lose a genuine one whose volume was read from another replica.
-- **What the budget still discards.** A break from an unmatched address over its budget, or in an overload, is lost, a genuine one too (rows B4 and O2); a reset from one moves nothing (row R2). These rules are older than this change.
+- **A lost break suspects everything.** One source, at any address, that goes over a limit makes the client check all its cached data again, at most once per `cb.advance_interval`, and at each pause and resume. Before, an address that matched no known server could not do this. In return no break is lost to a limit.
+- **Resets keep their named form.** C31, row 3, suspects only the servers the source could be; that rule is older and stays.
 
 ## Decisions touched
 
@@ -147,10 +161,11 @@ The sweep is listed in ADR 0004's Review section.
 
 ## Still owed
 
+- A decision on row X1 while the layout of an extended callback is not captured (round 2 of the redesign, finding 6).
 - The design issue with which an amendment starts (docs/adr/README.md, "Amending a working decision"): a draft, not filed. The amendment stays proposed until then and until the maintainer accepts it.
 - The first review of the redesigned text, and the other reviews that class S and an amendment of an architecture ADR require.
 - The design of the fence step: vfs-contract.md, Q10.
-- The tests of C5, C6, C15, C17 and C19. They come with the code; *In flight* and *Cached* must first fail when only a held promise widens a break.
+- The tests of C5 to C9, C15 and C17. They come with the code; *In flight* and *Cached* must first fail when only a held promise widens a break.
 - Whether servers break a read-only volume this way at all, and whether they name vnode 0: callbacks.md, Q1.
 
 ## Consistency pass

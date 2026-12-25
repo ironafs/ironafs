@@ -894,9 +894,8 @@ this page does not claim that no old data is delivered after a break.
    any change that could fail a reply of that binding at step 3:
    - every advance of the suspect epoch of a server key the binding holds
      data from;
-   - every raise of a pause generation, for every binding holding data
-     from a server on that family's socket, and every raise of the resume
-     generation, for every binding;
+   - every raise of a pause generation or of the resume generation, for
+     every binding;
    - every raise of an object's or a volume's break counter in a context
      the binding serves;
    - every change of a context's local volume epoch for a volume the
@@ -1577,10 +1576,8 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   - a refetch with an unchanged data version installs bytes from before a
     break as if they were read after it, or waits for a lock that its own
     step holds;
-  - a reply is delivered, or an entry counts as validated, on a pause
-    generation under which a datagram may already have been lost;
-  - teardown lets a reply be written after the client has stopped widening
-    breaks for it, or waits without limit for a write;
+  - teardown lets a reply be written that a later break should
+    stop, or waits without limit for a write;
   - a reply that waited for room on the stream to a front end is sent with
     a fence epoch newer than its last check;
   - Rx drops, on the confirmation of an overload, a datagram that arrived
@@ -1588,8 +1585,6 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   - replies whose end a front end never reports use memory without a
     bound, or a missing or repeated report changes what the client knows
     of another reply;
-  - a forged VL entry that shows a volume as read-only widens breaks in
-    its context without an end;
   - an overload is handled by two rules that disagree: the seams
     specification, 5.4, point 7, drops at once and keeps its own counter,
     while the Rx specification, 5.10, points 4 to 6, and the callback

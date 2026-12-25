@@ -90,7 +90,7 @@ ADR 0004, C30, points 1 and 2 (**Working**):
 ADR 0004, C31 (**Working**), the table row and point that bind Rx (the row
 in the words of the amendment proposed on 2026-12-24, not accepted yet):
 
-> | More than the rate limit can process | from a known server's address: the suspect epoch of every known server in the cells that source could be in advances **before** work is dropped or acknowledged; from a source whose address the client could not keep: that of every server does; from an address matching no known server: no epoch moves, and the work is dropped. Drops are counted |
+> | More than the rate limit can process | whatever its source, the suspect epoch of every server advances **before** work is dropped or acknowledged; a pause in reading counts as such a loss at its start and at its end. Drops are counted |
 >
 > 2. **A break from a known server is never discarded.** Over that server's
 >    rate limit, it marks the server's callbacks suspect instead.
@@ -1601,7 +1601,7 @@ callbacks (C4, point 4).
    `[OWN]`: it was held because a cap refused it, often that peer's own,
    and charging it there could only refuse it again. So one source can
    fill the held allowance and cause point 6's pause; the cost is the
-   fence that pause raises for every server on the socket. While paused,
+   fence that pause raises for every server. While paused,
    the kernel may drop any server's datagrams, but none before that
    server's suspect epoch has moved (point 6; section 8). While held,
    the datagram is not processed further, acknowledged or answered.
@@ -1610,8 +1610,7 @@ callbacks (C4, point 4).
    the affected servers has advanced, under its own specification),
    every datagram held under it is dropped and counted (`overload_dropped`), and its
    charge released. So the epoch moves before any work is dropped or
-   acknowledged, except for an address that matches no known server, for
-   which none moves (C31, the rate-limit row). A datagram that would not fit
+   acknowledged (C31, the rate-limit row). A datagram that would not fit
    `rx.in.held_bytes` is not held: it is point 6's. One that does fit
    `rx.in.held_bytes` always fits the total too, since the held
    allowance is kept free inside the total (point 2).
@@ -1627,8 +1626,9 @@ callbacks (C4, point 4).
      hands the user a `Pause` event naming the socket.
    A pause is an overload from an unknown source for every server whose
    traffic arrives on that socket, because the kernel may then drop a
-   packet from any of them. The pause generation is part of the suspect
-   epoch of each such server, under the callback service's
+   packet from any of them. A break lost so can concern data from any other
+   server too, so the pause generation is part of the suspect epoch of
+   every server, on both families, under the callback service's
    specification, so raising it advances all those epochs at once,
    before any datagram can be dropped by the kernel. No user action is
    awaited for that: the fence holds before the first unread interval,
@@ -2063,7 +2063,7 @@ anyone who can forge a source address (off the path) or see the traffic
 | Exhausting memory with new connections or calls | per-peer and total byte caps, a per-peer connection limit, all checked before state is made (5.10, points 2 and 3); the identity bound (5.6, point 1) |
 | Exhausting memory with large requests or replies | the per-call request and reply caps and the receive window (5.2; 5.7, points 5 and 8); on incoming calls, the service's caps under `rx.in.request_ceiling` and `rx.in.reply_ceiling`, every request and reply byte charged to the peer and the total (5.10, points 1 and 2), and a refused reply when its charge does not fit (5.7, point 14) |
 | Holding reply state by withholding ACKs | `rx.in.reply_deadline` ends the call, drops its queued sends and releases its charge (5.7, point 14; 5.12, point 4) |
-| Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server on the socket, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), but none before that server's suspect epoch has moved, because the pause generation rises before reading stops (5.10, point 6) |
+| Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), but none before that server's suspect epoch has moved, because the pause generation rises before reading stops (5.10, point 6) |
 | Flooding the user with events | a queue bounded by `rx.event_queue_bytes` plus fixed reserved slots; call-level events keyed by connection, not call; events past the bound counted, never queued (5.11, "The event queue"); ICMP and socket errors at most one event per entry per `rx.icmp_hint_interval` (5.9, point 9) |
 | Hiding dropped breaks from the callback service | the overload event and hold until confirmation (5.10, points 4 and 5); the pause generation, raised before reading stops (5.10, point 6) |
 | Breaks lost in the kernel during a flood, without a pause | not detected by Rx in this version: the operating system's own drop counters are not read (section 13, Q6). C32 bounds the effect: trust lapses when keepalive replies stop arriving |
@@ -2089,7 +2089,7 @@ anyone who can forge a source address (off the path) or see the traffic
 | C19, point 1: null-class data never feeds an authenticated path | 5.8, points 1 and 10: outcomes report class and level | A17 |
 | C24, point 7, and C32, point 1: trust only from a reply matched by its random identity | 5.6, point 3 (keepalive call number from `Rng`); 5.7, point 5 (outcome carries the endpoint) | A18 |
 | C30, points 1 and 2: one socket per family, one `rx` thread, no cache lock | 5.12, points 1 and 3 | review of `ironafs-net` |
-| C31, rate-limit row, and point 2: epoch moves before work is dropped, except for an address that matches no known server | 5.10, points 4 to 6 | A12, A13, A14 |
+| C31, rate-limit row, and point 2: epoch moves before work is dropped | 5.10, points 4 to 6 | A12, A13, A14 |
 | DATA validation precedes admission, liveness and receive credit | 5.4, points 15 and 16; 5.7, points 12 and 14; 5.8, points 5 and 6; 5.10, points 3, 4 and 7 | R11, R14, A28 |
 | C32, point 5: checked at serve time | 5.10, point 6, and 5.12, point 5: a generation the serve path reads | A14 |
 | C39, point 3: queues bounded in bytes | 5.2; 5.10, point 2; 5.11, "The event queue"; 5.7, point 14 (`rx.in.reply_deadline`) | A11; A16; A22; A23; A26 |
