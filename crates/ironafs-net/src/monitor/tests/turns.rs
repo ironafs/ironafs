@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ironafs_netgen::{Cause, Change, DUMP_DEADLINE, Loss, Move, Side, Stopped};
+use ironafs_netgen::{
+    Cause, Change, DUMP_DEADLINE, Loss, Move, Received, Side, Stopped, Unavailable,
+};
 use ironafs_os::{Ready, RouteError, Sent, Waited};
 use ironafs_time::ClockKind;
 
@@ -152,10 +154,10 @@ fn a_late_attempt_ends_before_the_datagram_that_answers_it_is_read() {
     assert!(look.due.is_some());
     rig.advance(10);
     let receives = rig.script.receives(Side::Notify);
-    assert_eq!(rig.notify.act(&Ok(Waited::Ready(BOTH))), Ok(true));
+    assert_eq!(rig.notify.act(&Ok(Waited::Ready(BOTH))), Ok(Some(false)));
     assert_eq!(rig.script.receives(Side::Notify), receives);
     // Its receive ends it, before what it brought is looked at.
-    rig.notify.receive(&look).unwrap();
+    rig.notify.receive(&look, false).unwrap();
     assert!(!rig.is_live(Side::Notify));
     assert!(rig.reader.current().is_err());
     // A late dump's socket is not read at all: it is made again.
@@ -164,7 +166,7 @@ fn a_late_attempt_ends_before_the_datagram_that_answers_it_is_read() {
     let look = rig.request.look().unwrap();
     rig.request.dispatch(&look).unwrap();
     rig.advance(10);
-    assert_eq!(rig.request.act(&Ok(Waited::Ready(BOTH))), Ok(false));
+    assert_eq!(rig.request.act(&Ok(Waited::Ready(BOTH))), Ok(None));
     assert!(!rig.is_live(Side::Request));
     rig.request.turn().unwrap();
     assert_eq!(rig.script.made(Side::Request), 2);
@@ -375,6 +377,7 @@ fn an_unexplained_error_or_hangup_drops_the_datagram_and_renews_the_socket() {
             for reply in [
                 None,
                 Some(Reply::Datagram(route())),
+                Some(Reply::Error(RouteError::NotKernel(7))),
                 Some(Reply::Interrupted),
             ] {
                 let mut rig = Rig::started();
@@ -443,11 +446,14 @@ fn an_unexplained_flag_or_a_failed_wait_ends_the_live_attempt_and_renews_the_soc
                     |ready| Ok(Waited::Ready(ready)),
                 );
                 let read = rig.worker(side).act(&waited).unwrap();
-                assert_eq!(read, ready.is_some(), "{context}");
-                if read {
-                    rig.worker(side).receive(&look).unwrap();
+                assert_eq!(read, ready.map(|_| true), "{context}");
+                if let Some(flagged) = read {
+                    rig.worker(side).receive(&look, flagged).unwrap();
                 }
-                assert_eq!(rig.script.receives(side), receives + usize::from(read));
+                assert_eq!(
+                    rig.script.receives(side),
+                    receives + usize::from(read.is_some())
+                );
                 assert!(!rig.is_live(side), "{context}");
                 assert_eq!(
                     rig.told.causes(),
@@ -479,8 +485,8 @@ fn an_idle_request_socket_s_losses_never_add_up_to_a_stop() {
         let idle = rig.request.look().unwrap();
         assert!(idle.send.is_none() && !rig.is_live(Side::Request));
         rig.script.reply(Side::Request, Reply::Error(overflow()));
-        assert_eq!(rig.request.act(&Ok(Waited::Ready(ERROR))), Ok(true));
-        rig.request.receive(&idle).unwrap();
+        assert_eq!(rig.request.act(&Ok(Waited::Ready(ERROR))), Ok(Some(true)));
+        rig.request.receive(&idle, true).unwrap();
         assert!(rig.reader.current().is_err());
         assert_eq!(rig.told.losses().last(), Some(&Loss::Overflow));
         let made = rig.script.made(Side::Request);
@@ -506,15 +512,15 @@ fn a_request_socket_s_overflow_abandons_the_live_barrier_uncounted() {
             let idle = rig.request.look().unwrap();
             assert!(idle.send.is_none());
             rig.script.reply(Side::Request, Reply::Error(overflow()));
-            assert_eq!(rig.request.act(&Ok(Waited::Ready(ERROR))), Ok(true));
+            assert_eq!(rig.request.act(&Ok(Waited::Ready(ERROR))), Ok(Some(true)));
             // The barrier's answer is queued already.
             if answered_first {
-                rig.notify.receive(&look).unwrap();
+                rig.notify.receive(&look, false).unwrap();
             }
-            rig.request.receive(&idle).unwrap();
+            rig.request.receive(&idle, true).unwrap();
             assert!(!rig.is_live(Side::Notify));
             if !answered_first {
-                rig.notify.receive(&look).unwrap();
+                rig.notify.receive(&look, false).unwrap();
             }
             assert!(rig.reader.current().is_err(), "{answered_first} {round}");
             let losses = rig.told.losses();
@@ -556,15 +562,42 @@ fn a_fault_the_request_worker_recorded_holds_off_the_notify_worker_s_publication
     let mut rig = Rig::new();
     rig.dumps();
     let look = rig.request.look().unwrap();
-    assert_eq!(rig.request.act(&Ok(Waited::Ready(HANGUP))), Ok(true));
+    assert_eq!(rig.request.act(&Ok(Waited::Ready(HANGUP))), Ok(Some(true)));
     // The barrier goes out and its acknowledgement is read meanwhile.
     rig.notify.turn().unwrap();
     assert_eq!(rig.script.receives(Side::Notify), 2);
     assert!(rig.reader.current().is_err());
-    rig.request.receive(&look).unwrap();
+    rig.request.receive(&look, true).unwrap();
     assert!(!rig.is_live(Side::Notify));
     rig.recover();
     assert_eq!(rig.told.causes(), [Cause::Snapshot]);
+}
+
+#[test]
+fn a_batch_of_foreign_datagrams_without_a_flag_takes_no_clock_sample() {
+    for side in SIDES {
+        let (mut rig, _) = outstanding(side);
+        let clock = Arc::clone(&rig.clock);
+        rig.script.at_receive(side, move || {
+            clock.set_failing(ClockKind::Awake, true);
+        });
+        for _ in 0..RECEIVE_BATCH {
+            rig.script
+                .reply(side, Reply::Error(RouteError::NotKernel(7)));
+        }
+        let before = rig.script.receives(side);
+        rig.worker(side).turn().unwrap();
+        rig.clock.set_failing(ClockKind::Awake, false);
+        assert_eq!(
+            ironafs_time::Clock::sample(&*rig.clock)
+                .unwrap()
+                .doubt
+                .awake,
+            0
+        );
+        assert_eq!(rig.script.receives(side), before + RECEIVE_BATCH);
+        assert!(rig.is_live(side));
+    }
 }
 
 #[test]
@@ -811,6 +844,22 @@ fn notifications_are_received_while_a_barrier_is_held_off() {
 }
 
 #[test]
+fn an_awake_clock_regression_ends_the_barrier_hold() {
+    let mut rig = Rig::new();
+    rig.dumps();
+    rig.script
+        .send_returns(Side::Notify, Err(RouteError::WouldBlock));
+    rig.notify.turn().unwrap();
+    rig.dumps();
+    rig.clock
+        .regress(ClockKind::Awake, ROUTE_WAIT_HORIZON)
+        .unwrap();
+    rig.notify.turn().unwrap();
+    assert_eq!(rig.sent(Side::Notify), 2);
+    assert!(rig.reader.current().is_ok());
+}
+
+#[test]
 fn a_hold_that_ends_between_the_look_and_the_wait_delays_the_barrier_no_further() {
     let mut rig = Rig::started();
     rig.resumed();
@@ -841,8 +890,11 @@ fn a_barrier_late_when_its_socket_fails_is_counted_once() {
         rig.script
             .reply(Side::Notify, Reply::Error(RouteError::Receive(broken())));
         rig.advance(10);
-        assert_eq!(rig.notify.act(&Ok(Waited::Ready(ready))), Ok(true));
-        rig.notify.receive(&look).unwrap();
+        assert_eq!(
+            rig.notify.act(&Ok(Waited::Ready(ready))),
+            Ok(Some(ready != BOTH))
+        );
+        rig.notify.receive(&look, ready != BOTH).unwrap();
         assert_eq!(
             rig.told.losses(),
             [Loss::Resumed, Loss::Failed],
@@ -860,14 +912,14 @@ fn a_flag_reported_with_a_late_dump_is_resolved_by_one_receive_and_counted_once(
             rig.advance(10);
         }
         let receives = rig.script.receives(Side::Request);
-        assert_eq!(rig.request.act(&Ok(Waited::Ready(ready))), Ok(true));
+        assert_eq!(rig.request.act(&Ok(Waited::Ready(ready))), Ok(Some(true)));
         // The receive that resolves the flag ends the dump, once.
         assert!(rig.is_live(Side::Request));
         if !late_first {
             rig.advance(10);
         }
         // It was counted, so no wait on the wake alone follows.
-        assert_eq!(rig.request.receive(&look), Ok(false));
+        assert_eq!(rig.request.receive(&look, true), Ok(false));
         assert!(!rig.is_live(Side::Request));
         assert_eq!(
             rig.told.losses(),
@@ -930,6 +982,19 @@ fn a_stop_whose_signal_failed_ends_an_interrupted_wait_on_the_wake_alone() {
     rig.script
         .pause_returns(Side::Request, Ok(Waited::Interrupted));
     assert_eq!(rig.request.pause(Counted::Yes), Err(Stopped));
+    assert_eq!(rig.script.pauses(Side::Request), [ROUTE_WAIT_HORIZON]);
+}
+
+#[test]
+fn an_awake_clock_regression_ends_an_interrupted_pause() {
+    let rig = Rig::new();
+    let clock = Arc::clone(&rig.clock);
+    rig.script.at_pause(Side::Request, move || {
+        clock.regress(ClockKind::Awake, ROUTE_WAIT_HORIZON).unwrap();
+    });
+    rig.script
+        .pause_returns(Side::Request, Ok(Waited::Interrupted));
+    rig.request.pause(Counted::No).unwrap();
     assert_eq!(rig.script.pauses(Side::Request), [ROUTE_WAIT_HORIZON]);
 }
 
@@ -1158,6 +1223,37 @@ fn an_interrupted_dump_whose_wait_fails_is_counted_and_the_eighth_stops_the_sour
         }
     }
     assert_eq!(rig.told.stops(), 1);
+}
+
+#[test]
+fn a_hook_panic_on_a_route_change_halts_the_source_before_unlock() {
+    let mut rig = Rig::with(|change| {
+        if let Move::To(_, Cause::Changed(Change::Route)) = change {
+            panic!("a planted panic");
+        }
+    });
+    rig.recover();
+    let look = rig.notify.look().unwrap();
+    let result = rig.shared.hold(Some(Side::Notify), |state| {
+        assert!(rig.reader.current().is_ok());
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            state.monitor.received(
+                Side::Notify,
+                look.instance,
+                &ironafs_time::Clock::sample(&*rig.clock),
+                Received::Datagram(&route()),
+            )
+        }));
+        assert!(unwound.is_err());
+        // The driver's unwind guard and poison handling have not run.
+        assert_eq!(rig.reader.current(), Err(Unavailable));
+        Ok(())
+    });
+    assert_eq!(result, Err(Stopped));
+    assert_eq!(
+        rig.told.causes(),
+        [Cause::Snapshot, Cause::Changed(Change::Route)]
+    );
 }
 
 #[test]

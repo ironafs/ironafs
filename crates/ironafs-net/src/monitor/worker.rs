@@ -128,7 +128,9 @@ impl<S: Site> Worker<S> {
             Checked::Pause => self.pause(Counted::Yes),
             Checked::Wait(timeout) => {
                 let waited = self.wait(&look, timeout);
-                if self.act(&waited)? && self.receive(&look)? {
+                if let Some(flagged) = self.act(&waited)?
+                    && self.receive(&look, flagged)?
+                {
                     self.pause(Counted::No)?;
                 }
                 Ok(())
@@ -176,7 +178,7 @@ impl<S: Site> Worker<S> {
                         .zip(self.shared.clock.sample().ok())
                         .map(|(end, now)| end.remaining(now.awake));
                     match left {
-                        Some(left) if !left.is_zero() => timeout = left,
+                        Some(left) if !left.is_zero() && left <= timeout => timeout = left,
                         _ => return Ok(()),
                     }
                 }
@@ -210,7 +212,11 @@ impl<S: Site> Worker<S> {
             // A socket to be made again registers nothing, and neither does
             // one whose next send is held off.
             if let Ok(now) = &now {
-                self.held = self.held.filter(|held| !held.has_passed(now.awake));
+                self.held = self.held.filter(|held| {
+                    // More than a horizon left means the clock went back.
+                    let left = held.remaining(now.awake);
+                    !left.is_zero() && left <= ROUTE_WAIT_HORIZON
+                });
             }
             let send = match &now {
                 Ok(now) if self.held.is_none() => monitor.commit(self.side, now)?,
@@ -322,40 +328,45 @@ impl<S: Site> Worker<S> {
     }
 
     /// Handles the stop, the reported faults and a dump's deadline, before
-    /// the socket is read: whether to read it.
-    pub(crate) fn act(&self, waited: &Result<Waited, RouteError>) -> Result<bool, Stopped> {
+    /// the socket is read. Returns None to skip the read, otherwise whether
+    /// the first receive must resolve a flag.
+    pub(crate) fn act(&self, waited: &Result<Waited, RouteError>) -> Result<Option<bool>, Stopped> {
         let ready = match waited {
             Ok(Waited::Ready(ready)) if ready.socket() => *ready,
-            Ok(Waited::Ready(_) | Waited::TimedOut | Waited::Interrupted) => return Ok(false),
+            Ok(Waited::Ready(_) | Waited::TimedOut | Waited::Interrupted) => return Ok(None),
             Err(_) => {
                 return self.shared.hold(Some(self.side), |state| {
                     state.monitor.wait_failed(self.side)?;
-                    Ok(false)
+                    Ok(None)
                 });
             }
         };
         self.shared.hold(Some(self.side), |state| {
             let monitor = &mut state.monitor;
             monitor.flagged(self.side, ready.error, ready.hangup);
+            let flagged = monitor.is_flagged(self.side);
             // The notify socket is always read, and so is a request socket
             // with a flag: that receive ends a late attempt, so a failure of
             // its own counts once with it.
-            if self.side == Side::Request && !monitor.is_flagged(self.side) {
+            if self.side == Side::Request && !flagged {
                 monitor.expire(self.side, &self.shared.clock.sample())?;
             }
             // A fault is resolved by a receive, even on a socket that is
             // to be made again.
-            Ok(monitor.is_flagged(self.side) || !monitor.must_renew(self.side))
+            Ok((flagged || !monitor.must_renew(self.side)).then_some(flagged))
         })
     }
 
-    /// Receives, and hands each outcome over in a hold of its own, until
+    /// Receives, and hands each relevant outcome over in a hold of its own, until
     /// nothing is queued, the batch is done, or the socket must be made
     /// again: whether that is to wait first.
-    pub(crate) fn receive(&mut self, look: &Look<S>) -> Result<bool, Stopped> {
-        for _ in 0..RECEIVE_BATCH {
+    pub(crate) fn receive(&mut self, look: &Look<S>, flagged: bool) -> Result<bool, Stopped> {
+        for index in 0..RECEIVE_BATCH {
             let receipt = self.shared.site.receive(&look.socket, &mut self.buffer);
             let received = outcome(&receipt, &self.buffer);
+            if received == Received::Foreign && !(index == 0 && flagged) {
+                continue;
+            }
             let (more, pause) = self.shared.hold(Some(self.side), |state| {
                 let now = self.shared.clock.sample();
                 let monitor = &mut state.monitor;

@@ -112,6 +112,53 @@ fn the_supplements_of_the_repository_hold_their_exact_rows() {
 }
 
 #[test]
+fn appendix_requires_dashes_between_optional_alignment_marks() {
+    let with = |rule| ADR.replace("pinned code |\n|---|", &format!("pinned code |\n|{rule}|"));
+    for rule in ["-", ":-", "---:", ":---:"] {
+        assert_eq!(appendix(&with(rule)), appendix(ADR));
+    }
+    for rule in [":", "::", "-:-", "::-", "-::"] {
+        assert_eq!(
+            appendix(&with(rule)),
+            Err("line 12 is not the header's separator".to_owned()),
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn appendix_refuses_a_row_after_the_table_ends() {
+    for (after, gap, line) in [
+        ("pinned code |", "", 13),
+        ("pinned code |\n|---|---|---|---|", "Prose.", 14),
+        ("`fixed_width 18` | |", "Prose.", 15),
+    ] {
+        let split = ADR.replace(after, &format!("{after}\n{gap}"));
+        assert_eq!(
+            appendix(&split),
+            Err(format!("line {line}: a row after the table ended"))
+        );
+    }
+}
+
+#[test]
+fn appendix_counts_indented_headings() {
+    for indent in [" ", "  ", "   "] {
+        let indented = ADR.replace("## Appendix", &format!("{indent}## Appendix"));
+        assert_eq!(appendix(&indented), appendix(ADR));
+        let second = ADR.replace(
+            "## After",
+            &format!("{indent}## Appendix: site rows for #45"),
+        );
+        assert!(appendix(&second).unwrap_err().contains("a second"));
+        let sub = ADR.replace("## After", &format!("{indent}### More"));
+        assert!(appendix(&sub).unwrap_err().contains("a subheading"));
+        let end = ADR.replace("## After", &format!("{indent}# After"));
+        assert_eq!(appendix(&end), appendix(ADR));
+    }
+}
+
+#[test]
 fn appendix_refuses_a_table_it_cannot_read() {
     let with =
         |row: &str| ADR.replace("| `linux-fdpass` | `ironafs-os_fdpass` | `cap 63` | |", row);

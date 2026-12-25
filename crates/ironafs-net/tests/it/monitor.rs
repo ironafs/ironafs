@@ -119,27 +119,36 @@ fn next_move(moves: &Receiver<Seen>) -> (NetworkGeneration, Cause) {
         let Move::To(generation, cause) = change else {
             panic!("stopped: {change:?}");
         };
-        assert_ne!(
-            read,
-            Some(generation),
-            "consumer {place} read the new generation"
-        );
+        // The hook reads under the monitor's lock. By the time its message
+        // arrives here the recovery snapshot may already have published.
+        if matches!(cause, Cause::Lost(_) | Cause::Snapshot) {
+            assert_eq!(
+                read, None,
+                "consumer {place} read a generation on {cause:?}"
+            );
+        } else {
+            assert_ne!(
+                read,
+                Some(generation),
+                "consumer {place} read the new generation"
+            );
+        }
         assert!(told.is_none_or(|first| first == (generation, cause)));
         told = Some((generation, cause));
     }
     told.unwrap()
 }
 
-/// Waits for a move of `cause`, skipping others, then until the reader
-/// shows that generation or a later one (the last hook returns before the
-/// thread publishes; a loss's generation is published by the snapshot
-/// after it), and returns it.
+/// Waits for a move of `cause`, skipping others. Except on loss, also
+/// waits until the reader shows that generation or a later one.
 #[track_caller]
 fn wait_for(moves: &Receiver<Seen>, reader: &Reader, cause: Cause) -> NetworkGeneration {
     loop {
         let (generation, seen) = next_move(moves);
         if seen == cause {
-            while !reader.current().is_ok_and(|now| now >= generation) {
+            while !matches!(cause, Cause::Lost(_))
+                && !reader.current().is_ok_and(|now| now >= generation)
+            {
                 std::thread::yield_now();
             }
             return generation;

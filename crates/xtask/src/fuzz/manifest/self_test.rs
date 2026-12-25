@@ -83,8 +83,7 @@ const PLANTED_ADR: &str = "# 0008: planted\n\n## Appendix: site rows for #45\n\n
 | `linux-clock` | `ironafs-os_clock` | `fixed_width 3` | |\n\
 | `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |\n";
 
-/// Both supplements' appendix in the passing tree but for the site's ID,
-/// which no target implements.
+/// Both supplements' appendix in the passing tree, with distinct sites and targets.
 const PLANTED_SUPPLEMENT: &str = "# A planted supplement\n\n## Appendix: site rows for #45\n\n\
 | Site ID | Classification | Fixture bound | Reason for `none` and pinned code |\n\
 |---|---|---|---|\n\
@@ -130,7 +129,9 @@ fn plant(dir: &Path) -> Result<(), Error> {
     write_file(&dir.join(ADR), PLANTED_ADR)?;
     write_file(
         &dir.join(DORMANT_ADR),
-        &PLANTED_SUPPLEMENT.replace("SITE", "fixture-staged"),
+        &PLANTED_SUPPLEMENT
+            .replace("SITE", "fixture-staged")
+            .replace("ironafs-os_dormant", "ironafs-os_staged"),
     )?;
     write_file(
         &dir.join(SUPPLEMENT_ADR),
@@ -896,6 +897,48 @@ const CASES: &[Case] = &[
                 }
             )
         },
+    },
+    Case {
+        name: "a dormant site reusing an active target",
+        when: When::Before,
+        change: |dir| edit(dir, DORMANT_ADR, "ironafs-os_staged", "ironafs-os_clock"),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: DORMANT_ADR, problem } if problem.contains("ironafs-os_clock appears twice")),
+    },
+    Case {
+        name: "two dormant sites sharing a target",
+        when: When::Before,
+        change: |dir| {
+            edit(
+                dir,
+                SUPPLEMENT_ADR,
+                "ironafs-os_dormant",
+                "ironafs-os_staged",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: SUPPLEMENT_ADR, problem } if problem.contains("ironafs-os_staged appears twice")),
+    },
+    Case {
+        name: "a dormant target without the OS crate prefix",
+        when: When::Before,
+        change: |dir| edit(dir, DORMANT_ADR, "ironafs-os_staged", "alpha_staged"),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: DORMANT_ADR, problem } if problem.contains("needs the prefix ironafs-os_")),
+    },
+    Case {
+        name: "a dormant target with an empty subject",
+        when: When::Before,
+        change: |dir| edit(dir, DORMANT_ADR, "ironafs-os_staged", "ironafs-os_"),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: DORMANT_ADR, problem } if problem.contains("needs the prefix ironafs-os_")),
+    },
+    Case {
+        name: "a dormant supplement naming no inventory site",
+        when: When::Before,
+        change: |dir| edit(dir, DORMANT_ADR, "fixture-staged", "unknown-site"),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Appendix { file: DORMANT_ADR, problem } if problem.contains("unknown-site is absent from sites.json")),
     },
     Case {
         name: "a supplement that is missing",

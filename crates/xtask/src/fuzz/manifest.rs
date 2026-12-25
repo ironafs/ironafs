@@ -15,8 +15,8 @@
 //! registry parser checks the optional allocation limit and rejects
 //! duplicate target rows. On success the check prints the census.
 //!
-//! It cannot discover an undeclared decoder, nor tell which decoder a
-//! target drives within one crate: review accounts for both before merge
+//! It cannot discover an undeclared decoder or tell which decoder or
+//! validator a target drives. Review accounts for both before merge
 //! (5.5, point 5).
 
 mod self_test;
@@ -54,7 +54,7 @@ const SUPPLEMENT_ADRS: [&str; 2] = [
 ];
 
 /// The heading of each appendix's section.
-const APPENDIX: &str = "## Appendix: site rows for #45";
+const APPENDIX: &str = "Appendix: site rows for #45";
 
 /// The header cells of each appendix's table.
 const HEADER: [&str; 4] = [
@@ -278,23 +278,28 @@ pub(crate) fn appendix(adr: &str) -> Result<Vec<AppendixRow>, String> {
     let mut headings = 0;
     // The table's lines read so far: its header, its separator, its rows.
     let mut table = 0;
+    let mut ended = false;
     for (line, text) in (1..).zip(adr.lines()) {
-        if text.starts_with("# ") || text.starts_with("## ") {
-            inside = text == APPENDIX;
+        if let Some((level, title)) = crate::reuse_report::atx_heading(text) {
+            if inside && level > 2 {
+                return Err(format!("line {line}: a subheading within the appendix"));
+            }
+            inside = level == 2 && title == APPENDIX;
             headings += usize::from(inside);
             if headings > 1 {
-                return Err(format!("line {line}: a second \"{APPENDIX}\""));
+                return Err(format!("line {line}: a second \"## {APPENDIX}\""));
             }
             continue;
         }
         if !inside {
             continue;
         }
-        if text.starts_with("###") {
-            return Err(format!("line {line}: a subheading within the appendix"));
-        }
         if !text.trim_start().starts_with('|') {
+            ended = table != 0;
             continue;
+        }
+        if ended {
+            return Err(format!("line {line}: a row after the table ended"));
         }
         if strip_closing_pipe(text).is_none() {
             return Err(format!("line {line} does not end in an unescaped |"));
@@ -331,14 +336,16 @@ pub(crate) fn appendix(adr: &str) -> Result<Vec<AppendixRow>, String> {
         }
     }
     if rows.is_empty() {
-        return Err(format!("no table under \"{APPENDIX}\""));
+        return Err(format!("no table under \"## {APPENDIX}\""));
     }
     Ok(rows)
 }
 
-/// Whether `cell` is a header separator's: not empty, of `-` and `:`.
+/// A separator cell has dashes and an optional alignment mark at each end.
 fn is_rule(cell: &str) -> bool {
-    !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':')
+    let cell = cell.strip_prefix(':').unwrap_or(cell);
+    let dashes = cell.strip_suffix(':').unwrap_or(cell);
+    !dashes.is_empty() && dashes.bytes().all(|byte| byte == b'-')
 }
 
 /// One row of the table, from its cells.
@@ -377,11 +384,11 @@ fn appendix_row(line: usize, cells: &[String]) -> Result<AppendixRow, String> {
 }
 
 /// The rows in force: every row of the base appendix, and each row of a
-/// supplement whose site is among the `implemented`. A supplement is read
+/// supplement whose site is implemented. A supplement is read
 /// and checked while it is dormant too.
 fn effective_appendix(
     root: &Path,
-    implemented: &[String],
+    sites: &os::inventory::Inventory,
     violations: &mut Vec<Violation>,
 ) -> Option<Vec<AppendixRow>> {
     let mut appendices = Vec::new();
@@ -397,6 +404,8 @@ fn effective_appendix(
     }
     let mut effective: Vec<AppendixRow> = Vec::new();
     let mut seen: Vec<(String, &str)> = Vec::new();
+    let mut targets = BTreeSet::new();
+    let prefix = format!("{SITES_CRATE}_");
     for (file, rows) in appendices {
         for row in rows {
             match seen.iter().find(|(id, _)| *id == row.id) {
@@ -410,9 +419,37 @@ fn effective_appendix(
                 Some(_) => {}
                 None => seen.push((row.id.clone(), file)),
             }
-            if file == APPENDIX_ADR || implemented.contains(&row.id) {
-                effective.push(row);
+            if let SiteTarget::Target(target) = &row.target {
+                if !has_subject(target, &prefix) {
+                    violations.push(Violation::Appendix {
+                        file,
+                        problem: format!(
+                            "the target {target} needs the prefix {prefix} and a subject"
+                        ),
+                    });
+                    return None;
+                }
+                if !targets.insert(target.clone()) {
+                    violations.push(Violation::Appendix {
+                        file,
+                        problem: format!("the target {target} appears twice"),
+                    });
+                    return None;
+                }
             }
+            if file != APPENDIX_ADR {
+                let Some(site) = sites.rows.iter().find(|site| site.id == row.id) else {
+                    violations.push(Violation::Appendix {
+                        file,
+                        problem: format!("the site {} is absent from sites.json", row.id),
+                    });
+                    return None;
+                };
+                if !site.implemented() {
+                    continue;
+                }
+            }
+            effective.push(row);
         }
     }
     Some(effective)
@@ -688,13 +725,8 @@ fn check_sites(
     violations: &mut Vec<Violation>,
 ) -> Result<(), Error> {
     let crate_dir = root.join("crates").join(SITES_CRATE);
-    let implemented: Vec<String> = match os::read_inventory(root, &crate_dir) {
-        Ok(Ok(sites)) => sites
-            .rows
-            .iter()
-            .filter(|row| row.implemented())
-            .map(|row| row.id.clone())
-            .collect(),
+    let sites = match os::read_inventory(root, &crate_dir) {
+        Ok(Ok(sites)) => sites,
         Ok(Err(found)) => {
             violations.extend(
                 found
@@ -716,20 +748,23 @@ fn check_sites(
         }
         Err(error) => return Err(error),
     };
-    for id in &implemented {
-        if !registry.sites.iter().any(|row| row.id == *id) {
-            violations.push(Violation::SiteWithoutRow { id: id.clone() });
+    let implemented = sites.rows.iter().filter(|site| site.implemented());
+    for site in implemented.clone() {
+        if !registry.sites.iter().any(|row| row.id == site.id) {
+            violations.push(Violation::SiteWithoutRow {
+                id: site.id.clone(),
+            });
         }
     }
     for row in &registry.sites {
-        if !implemented.contains(&row.id) {
+        if !implemented.clone().any(|site| site.id == row.id) {
             violations.push(Violation::SiteNotImplemented {
                 line: row.line,
                 id: row.id.clone(),
             });
         }
     }
-    if let Some(rows) = effective_appendix(root, &implemented, violations) {
+    if let Some(rows) = effective_appendix(root, &sites, violations) {
         check_appendix(registry, &rows, violations);
     }
     Ok(())
@@ -806,6 +841,12 @@ fn shown(bound: Option<Bound>) -> String {
     bound.map_or_else(|| "none".to_owned(), |bound| bound.to_string())
 }
 
+fn has_subject(target: &str, prefix: &str) -> bool {
+    target
+        .strip_prefix(prefix)
+        .is_some_and(|subject| !subject.is_empty())
+}
+
 /// Items 5 and 6 (the pairing half): each decoder, site and property row's
 /// target is registered and named for its crate, and each target row is
 /// named by exactly one of them.
@@ -834,7 +875,7 @@ fn check_pairs(registry: &Registry, violations: &mut Vec<Violation>) {
                 target: target.clone(),
             });
         }
-        if target.strip_prefix(&prefix).is_none_or(str::is_empty) {
+        if !has_subject(target, &prefix) {
             violations.push(Violation::Misnamed {
                 line,
                 target: target.clone(),

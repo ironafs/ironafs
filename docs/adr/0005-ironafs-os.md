@@ -1676,7 +1676,8 @@ needed header here. The cell does not replace any platform proof.
     *Test:* in a network namespace, a link changed, and an address, a
     route, a rule and a nexthop object added and removed, each seen on
     the notify socket; a dump answered on the
-    request socket; an overflow provoked with a small receive buffer,
+    request socket; an unread burst of 8,000 address changes that
+    overflows the socket's default receive buffer,
     where the wait reports the socket ready and the receive returns the
     overflow error; a
     truncated read; a datagram from a non-kernel sender, where the kernel

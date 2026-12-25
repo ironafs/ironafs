@@ -660,9 +660,10 @@ points or differs from them.
       stays, skips step 5 and goes to step 6 with the horizon as its
       timeout, so it still reads notifications. It also **holds its next
       barrier off** until a horizon after the failed one's registration,
-      on the awake clock: the request worker can answer the restarted
-      snapshot's dumps and ask for a barrier within milliseconds, and its
-      signal ends that wait. A failure whose attempt had already ended
+      on the awake clock. If step 2 finds more than a horizon left,
+      the clock has gone back and the hold ends. The request worker can
+      finish both dumps and ask for a barrier within milliseconds. Its
+      signal ends the wait. A failure whose attempt had already ended
       (point 6, item 3) is no failure of this step: go on as after an
       expiry, with step 5's hold.
    5. Take a fresh sample, without the lock, and check it against the
@@ -706,7 +707,10 @@ points or differs from them.
         stop and any deadline change before it receives from the
         socket").
    8. Receive, taking the lock for each outcome (point 6 for a
-      datagram, point 7 for pending flags), until the first of:
+      datagram, point 7 for pending flags) except a foreign datagram
+      with no flag pending on this socket. Such a datagram counts
+      towards the batch but takes no lock or clock sample. Receive
+      until the first of:
       "nothing queued"; `RECEIVE_BATCH` receives in this turn; a loss
       that makes the socket again; a stop; "interrupted". Then start the
       turn again. With flags pending, the first receive's outcome,
@@ -730,8 +734,8 @@ points or differs from them.
       signal announced. After an interrupted wait the worker takes the
       lock and reads the stop again, since the stop's own signal may have
       failed; then the wait is made again with the time
-      left to a horizon from its start, on the awake clock; if the clock
-      cannot tell that time, it is not made again. Only
+      left to a horizon from its start, on the awake clock. If the clock
+      fails or the time left grows, the pause ends. Only
       the request worker comes here, from steps 3, 4 and 8, with its
       socket to be made again and the generation unavailable. The old
       socket has nothing more to say: the rest of an unfinished dump, or
@@ -1256,14 +1260,11 @@ points or differs from them.
     40. Faults of a request socket with no dump live, one after another
         while the clock fails: each is followed by one wait on the wake
         alone, and none is counted.
-    The Linux tests of section 10, point 4, stay, and gain: the
-    handle's drop on an idle host returns. The rebuild also moves the
-    burst in `ironafs-os`'s kernel test
-    (`a_burst_the_socket_does_not_read_is_an_overflow`), which today
-    writes a file in the temporary directory named by the process id,
-    to `ip -batch -` on its standard input, as `ironafs-net`'s own
-    overflow test does, so no test writes a file at a path another
-    user could predict.
+
+    The Linux tests (section 10, point 4) also check that dropping the
+    handle on an idle host returns. The overflow tests in `ironafs-os`
+    and `ironafs-net` feed the burst to `ip -batch -` on standard input.
+    Neither writes a temporary file.
 
 12. **As built** `[OWN]`: what the points above leave open, and where
     the code or its tests differ from them.
@@ -1307,7 +1308,7 @@ source (5.5, point 4).
 | truncated notification | move (truncated); fresh snapshot; not counted |
 | malformed notification, or `NLMSG_OVERRUN` | move (malformed); fresh snapshot; not counted |
 | after any of the three rows above | the notify socket is made again, joined, before the snapshot |
-| a datagram from a sender other than the kernel | ignored: the site does not return it, and it moves nothing (a local process could otherwise force moves) |
+| a datagram from a sender other than the kernel | discarded unread. A pending error or hangup is a failed receive (5.8, point 7) |
 | any other failed receive on the notify socket | move (failed); the notify socket is made again (joined before use), then a fresh snapshot; counted, once, whether or not a barrier was live |
 | a notify socket that cannot be made again | stopped (5.8, point 4, step 3) |
 | a request socket that cannot be made again | move (failed); fresh snapshot; counted; the next try follows a wait of at most a horizon on the wake alone (5.8, point 4, step 9) |
@@ -1317,7 +1318,7 @@ source (5.5, point 4).
 | the barrier answered, in one datagram, with an `NLMSG_ERROR` other than error 0 echoing `NLMSG_NOOP`, or with any other or further control reply (`NLMSG_ERROR`, `NLMSG_DONE`) of the barrier's sequence, in any order (5.8, point 6, item 6); every other record takes the notification path, whatever its sequence | move (refused), after the datagram's records are applied; the snapshot restarts; counted as a failed snapshot |
 | request socket receive failure, with a dump outstanding | as a failed dump: counted |
 | a dump that cannot be sent | as a failed dump: counted; the next try follows a wait of at most a horizon on the wake alone (5.8, point 4, steps 4 and 9) |
-| a barrier that cannot be sent | move (failed); the snapshot restarts at once, on the same notify socket, which is still read; its barrier is sent no sooner than a horizon after the failed one was registered (5.8, point 4, step 4); counted |
+| a barrier that cannot be sent | move (failed), counted. The snapshot restarts at once on the same notify socket. The worker keeps reading it and holds off the next barrier as in 5.8, point 4, step 4 |
 | request socket receive failure, with none outstanding | move (the cause), not counted; the socket is made again after a wait of at most a horizon on the wake alone (5.8, point 4, step 9, and point 7), then a fresh snapshot |
 | a dump or a barrier not answered within its deadline, or a clock that fails meanwhile | as a failed dump: counted (5.8, point 6) |
 | a failed wait | move (failed); that socket is made again, then a fresh snapshot; counted, once (5.8, point 7, which also says when a failed wait on the wake alone adds nothing) |
@@ -1337,13 +1338,19 @@ published before it is trusted after it.
 - The bytes are from the kernel, checked by the site (sender and
   wholeness), but they are still decoded as untrusted input (rules 1 to 3):
   a decoder flaw must not become a panic or an out-of-bounds read.
-- A local process cannot move the generation: it cannot send to the
-  notify socket as the kernel. A process with `CAP_NET_ADMIN` can change
-  the host's state and so move it as often as it likes; that costs
-  re-authorisation and refetches, nothing more.
-- A process that changes routes faster than the monitor reads makes it
-  overflow; each overflow is a move and a snapshot, so the result is more
-  moves, never a missed one.
+- A process with `CAP_NET_ADMIN` can change the network state and force
+  re-authorisation and refetches. Repeated notify overflows keep the
+  generation unavailable. Even without overflow, continuous link or
+  address changes can dirty every snapshot (5.7, point 3). The generation
+  then stays unavailable until a clean snapshot completes.
+- A privileged process in the same network namespace that floods the
+  request socket can stop the monitor. Although the worker discards
+  foreign datagrams, an overflow during a live dump or a dump deadline
+  missed under load counts as a failed snapshot. Eight failures without
+  a completed snapshot stop the source (5.5, point 4). This is a residual
+  risk. The group test in 13.1 shows a privileged sender on the notify
+  group. Who can send unicast to either socket, including whether the
+  kernel refuses unprivileged senders, is not measured.
 - A hook that panics leaves nothing readable: a loss withholds the
   generation before any hook runs, and the driver halts the source when a
   thread unwinds from a hook or finds its lock poisoned (5.2, point 4).

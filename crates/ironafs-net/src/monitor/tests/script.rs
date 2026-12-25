@@ -473,6 +473,7 @@ impl Site for Scripted {
 
     fn pause(&self, wake: &Wake, timeout: Duration) -> Result<Waited, RouteError> {
         assert_eq!(wake.maker, thread::current().id());
+        assert!(timeout <= ROUTE_WAIT_HORIZON, "a pause of {timeout:?}");
         self.happen(|script| script.at_pause.of_mut(wake.side));
         let mut script = self.script();
         script.pauses.of_mut(wake.side).push(timeout);
