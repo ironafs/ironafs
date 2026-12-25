@@ -624,7 +624,10 @@ fn nextest_takes_the_check_s_profile_and_nothing_from_the_environment() {
         .map(|(name, _)| name)
         .filter(|name| name.as_encoded_bytes().starts_with(b"NEXTEST") || name == MIXED)
         .collect();
-    assert!(!set.is_empty(), "this test needs nextest as its runner");
+    assert!(
+        set.iter().any(|name| name != MIXED),
+        "this test needs nextest as its runner"
+    );
     let root = std::path::Path::new(".");
     for subcommand in ["list", "run"] {
         let command = source::Cargo::Repository(root).nextest(subcommand);
