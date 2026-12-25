@@ -363,7 +363,7 @@ correct. So a check that reads one job only fails.
 | **J** the job renamed `ci-ok`, `ci-pr-ok` and `ci-main-ok`, id and name | "(14) scheduled job takes a required check's name" |
 | **J** `if`, `continue-on-error`, `shell`, `env`, `working-directory` and `timeout-minutes` on a `run` step; `if`, `continue-on-error` and `env` on the checkout step, one case each | "(14) scheduled step keys differ" |
 | **J** a step with `name` alone; one with `uses`, `with` and `run`; `with` on a `run` step; a `run` step with no `name`; an empty `name`; an empty `run`; a step that is not a map | "(14) scheduled step keys differ" |
-| **J** `${{ env.X }}`, `${{ vars.X }}` and `${{ github.ref }}` in a `run` script; `${{ vars.X }}` in a `run` step's `name` | "(14) scheduled expression is not approved" |
+| **J** `${{ env.X }}`, `${{ vars.X }}`, `${{ github.ref }}` and `${{ github.sha }}` in a `run` script; `${{ vars.X }}` and `${{ github.sha }}` in a `run` step's `name`, one case each | "(14) scheduled expression is not approved" |
 | **J** `scheduled write grant`: `issues: write`; also `contents: write` and `actions: read` | "(5) effective permissions exceed the approved scopes" |
 | the top-level `permissions` removed | "(5) missing effective permissions" |
 | **J** the checkout's ref changed to `github.ref`; `persist-credentials` removed; `fetch-depth: 0` added | "(6) checkout inputs" |
