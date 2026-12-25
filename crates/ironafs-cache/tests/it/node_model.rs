@@ -636,6 +636,23 @@ fn agree<T: PartialEq + std::fmt::Debug>(got: T, expected: T) -> Result<T, Strin
     }
 }
 
+/// Whether the pool is named for another node than the dynamic root, which
+/// is refused before anything changes.
+fn pool_refused(id: Option<NodeId>, payer: Payer) -> bool {
+    payer == Payer::Pool && id != Some(DYNAMIC_ROOT)
+}
+
+/// Checks that `got` is that refusal and that every node is still there.
+fn refused(
+    table: &NodeTable,
+    model: &Model,
+    got: Result<(), NodeError>,
+) -> Result<Result<(), NodeError>, String> {
+    let got = agree(got, Err(NodeError::PoolNotPayer))?;
+    agree(table.len(), model.nodes.len())?;
+    Ok(got)
+}
+
 /// Finds or makes `key`, with a reference of `binding`.
 fn publish(
     table: &mut NodeTable,
@@ -646,6 +663,10 @@ fn publish(
 ) -> Result<Result<(), NodeError>, String> {
     let known = model.nodes.iter().find(|node| node.key == key);
     let id = known.map(|node| node.id);
+    if pool_refused(id, payer) {
+        let got = table.publish(binding, key, payer);
+        return refused(table, model, got.map(|_| ()));
+    }
     let about = id.or(parent_of(&key));
     let cost = HOLD_BYTES + if id.is_some() { 0 } else { record_cost(&key) };
     let held = id.is_some_and(|id| model.held.contains_key(&(binding, id)));
@@ -704,6 +725,9 @@ fn hold(
     } else {
         table.reference(binding, id, payer)
     };
+    if pool_refused(Some(id), payer) {
+        return refused(table, model, got);
+    }
     let got = agree(got, expected)?;
     model.check_removed(table, got, (payer, HOLD_BYTES), Some(id))?;
     if got.is_ok() {
@@ -839,7 +863,9 @@ fn apply(
             let (id, payer) = (model.pick(pick).id, payer_of(payer));
             let limits = (model.limits.work, model.limits.account_work);
             let work = model.work.iter().map(|(&(_, by), &count)| (by, count));
-            let expected = if Model::one_more(work, payer, limits) {
+            let expected = if pool_refused(Some(id), payer) {
+                Err(NodeError::PoolNotPayer)
+            } else if Model::one_more(work, payer, limits) {
                 *model.work.entry((id, payer)).or_insert(0) += 1;
                 Ok(())
             } else {
@@ -858,6 +884,10 @@ fn apply(
         Op::Present(target, number, payer) => {
             let (binding, id) = (BindingId(target.binding), model.pick(target.pick).id);
             let (root, payer) = (root_of(number), payer_of(payer));
+            if pool_refused(Some(id), payer) {
+                let got = table.present(binding, id, root, payer);
+                return Ok(done(refused(table, model, got)?));
+            }
             let refusal = model
                 .root_refusal(id, &root)
                 .and_then(|()| model.crossing(id));
@@ -992,6 +1022,7 @@ fn node_table_matches_its_reference_model() {
             NodeError::CellMismatch,
             NodeError::NotInVolume,
             NodeError::NotHeld,
+            NodeError::PoolNotPayer,
         ],
     );
 }

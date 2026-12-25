@@ -139,8 +139,9 @@ pub const MIN_NODE_BYTES: u64 = RECORD_BYTES + MIN_ACCOUNT_BYTES;
 /// pinned working set one machine's kernels hold.
 pub const MAX_NODE_BYTES: u64 = 1 << 32;
 
-/// The largest [`Limits::work`]: 16 holds `[OWN]` for each of the 4,096
-/// requests the largest executor queue takes (local IPC resources, 5.2).
+/// The largest [`Limits::work`]: 16 holds for each of the 4,096 requests the
+/// largest executor queue takes (local IPC resources, 5.2). The 16 is our
+/// estimate `[OWN]`, not a measurement.
 pub const MAX_WORK: u64 = 16 * 4_096;
 
 /// The table's bounds.
@@ -178,10 +179,9 @@ pub struct Limits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Payer {
     /// The pool, for what is the client's own: the dynamic root, and what
-    /// a binding holds on it without a caller. Only the table's own bound
-    /// applies. The table takes the pool as the payer for any other node as
-    /// well, and that node's pins then count towards [`Limits::pins`]; so a
-    /// caller names the pool for the dynamic root alone.
+    /// a binding or a request holds on it without a caller. Only the table's
+    /// own bound applies. For any other node the pool is refused
+    /// ([`NodeError::PoolNotPayer`]).
     Pool,
     /// A local account.
     Account(AccountId),
@@ -290,6 +290,9 @@ pub enum NodeError {
     CellMismatch,
     /// The object is not in the volume of the directory it was found in.
     NotInVolume,
+    /// The pool was named as the payer for a node other than the dynamic
+    /// root.
+    PoolNotPayer,
     /// Limits out of range.
     InvalidLimits,
 }
@@ -310,6 +313,7 @@ impl fmt::Display for NodeError {
             Self::NotADirectory => "parent is not a directory",
             Self::CellMismatch => "root in another cell",
             Self::NotInVolume => "object not in the directory's volume",
+            Self::PoolNotPayer => "the pool pays for the dynamic root alone",
             Self::InvalidLimits => "limits out of range",
         })
     }
@@ -593,8 +597,8 @@ impl NodeTable {
     ///
     /// # Errors
     ///
-    /// Nothing is made and nothing is held. For a node that is not there
-    /// yet: [`NodeError::UnknownNode`] for its parent;
+    /// Nothing is made and nothing is held. [`NodeError::PoolNotPayer`],
+    /// tested first. For a node that is not there yet: [`NodeError::UnknownNode`] for its parent;
     /// [`NodeError::NotADirectory`] or [`NodeError::NotAnAnchor`] for a
     /// parent of the wrong kind; [`NodeError::VersionAbsent`] and
     /// [`NodeError::CellMismatch`] for the root crossed into;
@@ -609,6 +613,7 @@ impl NodeTable {
         key: NodeKey,
         payer: Payer,
     ) -> Result<NodeId, NodeError> {
+        Self::check_payer(self.find(&key), payer)?;
         let node = self.find_or_make(key, payer, HOLD_BYTES)?;
         self.reference(binding, node, payer)?;
         Ok(node)
@@ -714,6 +719,15 @@ impl NodeTable {
             anchor,
             components,
         })
+    }
+
+    /// Refuses the pool as the payer for any node but the dynamic root;
+    /// `None` is a node not made yet.
+    fn check_payer(node: Option<NodeId>, payer: Payer) -> Result<(), NodeError> {
+        if payer == Payer::Pool && node != Some(DYNAMIC_ROOT) {
+            return Err(NodeError::PoolNotPayer);
+        }
+        Ok(())
     }
 
     /// Whether the volume of `root` can be entered through a node with the

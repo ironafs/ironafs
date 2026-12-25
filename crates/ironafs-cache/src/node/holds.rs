@@ -93,8 +93,8 @@ impl NodeTable {
     ///
     /// # Errors
     ///
-    /// [`NodeError::UnknownNode`]; [`NodeError::Busy`] without room, or at
-    /// the count's maximum.
+    /// [`NodeError::PoolNotPayer`], tested first; [`NodeError::UnknownNode`];
+    /// [`NodeError::Busy`] without room, or at the count's maximum.
     pub fn reference(
         &mut self,
         binding: BindingId,
@@ -197,9 +197,11 @@ impl NodeTable {
     ///
     /// # Errors
     ///
-    /// [`NodeError::UnknownNode`]; [`NodeError::Busy`] at the account's limit
-    /// on such holds or the table's, or at the count's maximum.
+    /// [`NodeError::PoolNotPayer`], tested first; [`NodeError::UnknownNode`];
+    /// [`NodeError::Busy`] at the account's limit on such holds or the
+    /// table's, or at the count's maximum.
     pub fn begin_work(&mut self, node: NodeId, payer: Payer) -> Result<(), NodeError> {
+        Self::check_payer(Some(node), payer)?;
         if !self.records.contains_key(&node) {
             return Err(NodeError::UnknownNode);
         }
@@ -235,8 +237,8 @@ impl NodeTable {
     ///
     /// # Errors
     ///
-    /// [`NodeError::UnknownNode`]; [`NodeError::NotAnAnchor`],
-    /// [`NodeError::VersionAbsent`] or [`NodeError::CellMismatch`] if no
+    /// [`NodeError::PoolNotPayer`], tested first; [`NodeError::UnknownNode`];
+    /// [`NodeError::NotAnAnchor`], [`NodeError::VersionAbsent`] or [`NodeError::CellMismatch`] if no
     /// such root can be behind the node; what
     /// [`NodeTable::check_crossing`] refuses; [`NodeError::NotHeld`];
     /// [`NodeError::Busy`] without room.
@@ -247,6 +249,7 @@ impl NodeTable {
         root: FileId,
         payer: Payer,
     ) -> Result<(), NodeError> {
+        Self::check_payer(Some(node), payer)?;
         let through = self.key(node).ok_or(NodeError::UnknownNode)?;
         Self::check_root(through, &root)?;
         self.check_crossing(node)?;
@@ -296,6 +299,7 @@ impl NodeTable {
         payer: Payer,
         count: Count,
     ) -> Result<(), NodeError> {
+        Self::check_payer(Some(node), payer)?;
         if let Some(hold) = self.holds.get_mut(&(node, binding)) {
             let value = hold.count(count);
             *value = value.checked_add(1).ok_or(NodeError::Busy)?;

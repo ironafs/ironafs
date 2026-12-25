@@ -1103,19 +1103,35 @@ fn pins_on_the_dynamic_root_count_for_nobody() {
 }
 
 #[test]
-fn a_pin_on_any_other_node_the_pool_pays_for_meets_the_tables_limit() {
-    // The pool can be named as the payer for any node: an entry, a
-    // directory, a mount point.
+fn the_pool_pays_for_no_node_but_the_dynamic_root() {
     let mut table = table();
     let (entry, directory, mount) = cell(&mut table);
-    (table.limits.pins, table.limits.account_pins) = (2, 1);
-    for node in [entry, directory, mount] {
-        table.reference(LAYER, node, Payer::Pool).unwrap();
+    let root = root_of(ROOT_CELL);
+    table.reference(LAYER, entry, ALICE).unwrap();
+    let state = |table: &NodeTable| {
+        let amounts = (table.len(), table.bytes(), table.next_id);
+        (amounts, table.pins.all, table.work.all)
+    };
+    let before = state(&table);
+    let refused = Err(NodeError::PoolNotPayer);
+    // The first is held already, by an account.
+    for node in [entry, directory, mount, NodeId(99)] {
+        assert_eq!(table.reference(LAYER, node, Payer::Pool), refused);
+        assert_eq!(table.open_handle(LAYER, node, Payer::Pool), refused);
+        assert_eq!(table.begin_work(node, Payer::Pool), refused);
+        assert_eq!(table.present(LAYER, node, root, Payer::Pool), refused);
     }
-    table.pin(LAYER, entry).unwrap();
-    table.pin(LAYER, directory).unwrap();
-    assert_eq!(table.pins.of(Payer::Pool), 2);
-    assert_eq!(table.pin(LAYER, mount), Err(NodeError::Busy));
+    for text in ["c", "new"] {
+        let made = table.publish(LAYER, entry_key(text), Payer::Pool);
+        assert_eq!(made, Err(NodeError::PoolNotPayer));
+    }
+    // So no hold of the pool's is there to pin.
+    assert_eq!(table.pin(LAYER, directory), Err(NodeError::NotHeld));
+    assert_eq!(state(&table), before);
+    assert!(table.forget(LAYER, entry, 1));
+    assert!(!table.holds(LAYER, entry), "one reference, as before");
+    let made = table.publish(LAYER, NodeKey::DynamicRoot, Payer::Pool);
+    assert_eq!(made, Ok(DYNAMIC_ROOT));
 }
 
 #[test]
@@ -1129,19 +1145,20 @@ fn requests_at_work_are_bounded_per_account_and_in_all() {
     assert_eq!(table.begin_work(node, ALICE), Err(NodeError::Busy));
     table.begin_work(node, BOB).unwrap();
     assert_eq!(table.begin_work(node, BOB), Err(NodeError::Busy));
-    assert_eq!(table.begin_work(node, Payer::Pool), Err(NodeError::Busy));
+    let root = DYNAMIC_ROOT;
+    assert_eq!(table.begin_work(root, Payer::Pool), Err(NodeError::Busy));
     assert_eq!(table.bytes(), bytes);
     // Only who has a hold on the node can end one, and that makes room.
     assert!(!table.end_work(directory, BOB));
-    assert!(!table.end_work(node, Payer::Pool));
+    assert!(!table.end_work(root, Payer::Pool));
     assert!(table.end_work(node, ALICE));
     assert!(!table.end_work(node, ALICE));
-    table.begin_work(node, Payer::Pool).unwrap();
+    table.begin_work(root, Payer::Pool).unwrap();
     assert!(table.end_work(directory, ALICE));
     assert!(table.end_work(node, BOB));
     // The pool may take all of them.
     for _ in 0..2 {
-        table.begin_work(node, Payer::Pool).unwrap();
+        table.begin_work(root, Payer::Pool).unwrap();
     }
     assert_eq!(table.begin_work(node, BOB), Err(NodeError::Busy));
 }
@@ -1267,15 +1284,12 @@ fn a_presentation_without_room_is_busy() {
 #[test]
 fn the_pool_is_bounded_by_the_table_alone() {
     let mut table = table_of(MIN_NODE_BYTES, MIN_ACCOUNT_BYTES);
-    let node = table.publish(LAYER, entry_key("c"), Payer::Pool).unwrap();
     // The pool's charge passes an account's budget before the table's.
-    let left = MIN_NODE_BYTES - table.bytes() - PRESENTATION_BYTES;
-    table.charge(Payer::Pool, left);
-    let root = root_of(ROOT_CELL);
-    table.present(LAYER, node, root, Payer::Pool).unwrap();
+    table.charge(Payer::Pool, MIN_NODE_BYTES - table.bytes() - HOLD_BYTES);
+    table.reference(LAYER, DYNAMIC_ROOT, Payer::Pool).unwrap();
     assert!(table.charged(Payer::Pool) > MIN_ACCOUNT_BYTES);
     assert_eq!(
-        table.present(LAYER, node, root_of(MOUNTED), Payer::Pool),
+        table.reference(OTHER_LAYER, DYNAMIC_ROOT, Payer::Pool),
         Err(NodeError::Busy)
     );
 }
