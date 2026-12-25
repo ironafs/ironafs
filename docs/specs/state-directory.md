@@ -1307,6 +1307,24 @@ and the public cell-list comparison remain evidence to collect.
   time across families and stores [D §5.5.6]. No subdirectory and no
   driver bypass is used. Each further record of the root adds its
   family to that list with its own section.
+- **Q2 (#61).** Confirm the two empty evidence writes and the durable
+  receipt contract with their owning sections. Issue #61 settles coverage
+  of a transient double read error that vanishes after a crash before
+  **any** durable trace. Test that limit separately from a loss
+  visible in either slot or committed to both.
+  A separate limit arises at KD2. Ea alone holds a synced El.
+  If it stays unreadable across restart, Eb is live and payload
+  reads recover, ER2 can overwrite that sole durable trace and
+  recover live with no loss receipt. The two-file loss never
+  committed. This case cannot excuse ignoring an observed flag,
+  a same-writer fence or a loss already committed to both slots.
+- **Q3 (#93, #61).** Does the name rule accept the recorded public
+  lists? Do the caps and rewrite cost pass T19? Both block freezing.
+- **Q4 (#61, decided).** Two checksummed evidence copies are required.
+  Repair one from the survivor by G20. If neither is usable, all
+  cells stay closed. A and B cannot reconstruct names or charges.
+  No cell reset, blank index or directory removal is allowed. Only
+  an actual missing or markerless directory invokes G02.
 - **Q5 (#61, the marker's section).** Who makes the root's own entry?
   [D §5.5.6] says the root exists before the daemon starts and that
   its entry is the installation's, and gives `Disk` no call that makes
