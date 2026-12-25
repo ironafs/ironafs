@@ -388,15 +388,17 @@ fn write_harness(dir: &Path, crate_dir: &Path, profile: &str, source: &str) -> R
 ///
 /// Returns the targets on which it failed, or why it could not run.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
-    let workspace = metadata::load_in(None, &[], |command| {
+    let mut workspace = metadata::load_in(None, &[], |command| {
         os::pin::without_wrappers(command);
         command.arg("--offline");
     })?;
     let crate_dir = os::crate_dir(&workspace)?;
     let tools = Tools::resolve(&workspace.root)?;
     // Before the self-test writes, below the target directory, the
-    // fixtures whose own configuration is deliberate.
-    tools.check_config(&[workspace.root.clone(), workspace.target_dir.clone()])?;
+    // fixtures whose own configuration is deliberate. The builds run from
+    // the paths whose configuration was read.
+    [workspace.root, workspace.target_dir] =
+        tools.check_config([&workspace.root, &workspace.target_dir])?;
     let manifest_path = workspace.root.join("Cargo.toml");
     let manifest = fs::read_to_string(&manifest_path)
         .map_err(Error::path_io("read manifest", &manifest_path))?;

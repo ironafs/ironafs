@@ -21,9 +21,7 @@ use std::io::Write;
 use std::path::Path;
 
 use super::{
-    CHECK, HARNESS_SOURCE, Tools,
-    capture::{OVERRIDES_PROFILE, canonical},
-    check_targets, installed_targets,
+    CHECK, HARNESS_SOURCE, Tools, capture::OVERRIDES_PROFILE, check_targets, installed_targets,
 };
 use crate::Error;
 use crate::fixture::{expect_exit, fresh_dir, remove_dir, write_file, xtask_command};
@@ -127,7 +125,7 @@ pub(super) fn run(
     )
     .and_then(|()| binary::run(tools, &dir.join("binary-fixtures"), target, output))
     .and_then(|()| config_override(tools, &dir.join("config-override"), output))
-    .and_then(|()| command_cases(&workspace.root, &targets, &dir.join("command"), output))
+    .and_then(|()| command_cases(tools, &workspace.root, &targets, &dir.join("command"), output))
     .and_then(|()| say(
         output,
         "check-wipe --self-test: the clean harness passed and every planted case failed as planted",
@@ -197,11 +195,9 @@ fn say(output: &mut impl Write, line: &str) -> Result<(), Error> {
 fn config_override(tools: &Tools, dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let file = dir.join(".cargo").join("config.toml");
     write_file(&file, "[profile.release]\nopt-level = 1\n")?;
-    // The refusal names the file without symbolic links.
-    let file = canonical(&file)?;
     binary::expect_refusal(
         "a cargo configuration that sets the release profile",
-        tools.check_config(&[dir.to_path_buf()]),
+        tools.check_config([dir]),
         &format!("{}:1: names `profile`, {OVERRIDES_PROFILE}", file.display()),
         output,
     )
@@ -211,8 +207,11 @@ fn config_override(tools: &Tools, dir: &Path, output: &mut impl Write) -> Result
 /// holding a `config.toml` that sets `[profile.release]`, expecting refusal
 /// before anything is built, and once with
 /// `CARGO_PROFILE_RELEASE_OPT_LEVEL=1` in the child's environment, expecting
-/// success with `opt-level 3` reported for every installed target.
+/// success with `opt-level 3` reported for every installed target. The
+/// second keeps the Cargo home that `tools` resolved, since a relative one
+/// would lead elsewhere from `root`.
 fn command_cases(
+    tools: &Tools,
     root: &Path,
     targets: &[&str],
     dir: &Path,
@@ -236,6 +235,7 @@ fn command_cases(
 
     let case = "check-wipe with CARGO_PROFILE_RELEASE_OPT_LEVEL=1 in the environment";
     let ran = xtask_command(root, &[CHECK])?
+        .env("CARGO_HOME", &tools.cargo_home)
         .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "1")
         .output()
         .map_err(Error::io("run xtask check-wipe"))?;

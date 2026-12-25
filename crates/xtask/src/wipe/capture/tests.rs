@@ -262,9 +262,7 @@ fn check_config_refuses_cargo_home_override_and_unreadable_config() {
     let home_config = home.join("config.toml");
     write_file(&home_config, "[profile.release]\nopt-level = 1\n").unwrap();
 
-    let Error::Rules { violations, .. } = test_tools(&home)
-        .check_config(std::slice::from_ref(&workspace))
-        .unwrap_err()
+    let Error::Rules { violations, .. } = test_tools(&home).check_config([&workspace]).unwrap_err()
     else {
         panic!("expected cargo home configuration refusal");
     };
@@ -281,7 +279,7 @@ fn check_config_refuses_cargo_home_override_and_unreadable_config() {
     let read_error = fs::read(&unreadable).unwrap_err();
     let empty_home = dir.join("empty-home");
     let Error::Rules { violations, .. } = test_tools(&empty_home)
-        .check_config(&[workspace])
+        .check_config([&workspace])
         .unwrap_err()
     else {
         panic!("expected unreadable configuration refusal");
@@ -327,10 +325,34 @@ fn check_config_reads_from_where_a_symbolic_link_leads() {
 
     let future = link_target.join("future").join("stage");
     for candidate in [link_target, future] {
-        let Error::Rules { violations, .. } = tools.check_config(&[candidate]).unwrap_err() else {
+        let Error::Rules { violations, .. } = tools.check_config([&candidate]).unwrap_err() else {
             panic!("expected symlink ancestor configuration refusal");
         };
         assert_eq!(violations, expected);
     }
+    remove_dir(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn check_config_returns_the_paths_it_read_and_refuses_one_it_cannot_resolve() {
+    let dir = test_dir("wipe-capture-config-resolve").unwrap();
+    let real = dir.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let looped = dir.join("looped");
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    let tools = test_tools(&dir.join("home"));
+
+    let physical = fs::canonicalize(&real).unwrap();
+    assert_eq!(
+        tools
+            .check_config([&link, &link.join("future").join("stage")])
+            .unwrap(),
+        [physical.clone(), physical.join("future").join("stage")]
+    );
+    let error = tools.check_config([&looped.join("target")]).unwrap_err();
+    assert!(!matches!(error, Error::Rules { .. }), "{error}");
     remove_dir(&dir).unwrap();
 }

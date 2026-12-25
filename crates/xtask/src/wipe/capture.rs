@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{Read as _, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{self, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,7 +67,7 @@ pub(super) struct Tools {
     wrapper: PathBuf,
     /// Cargo's home, resolved once, so every build reads the home whose
     /// configuration `check_config` read.
-    cargo_home: PathBuf,
+    pub(super) cargo_home: PathBuf,
     verified_compiler: bool,
 }
 
@@ -107,18 +107,26 @@ impl Tools {
     /// Refuses each cargo configuration that cargo run in any of `dirs`,
     /// with this home, would read (`cargo_env::read_all`) and that could
     /// change the release builds (`config_overrides`) or cannot be read.
-    /// The directories are read where they physically are ([`physical`]).
+    /// Returns `dirs` without symbolic links (`physical`), the paths read
+    /// here: cargo is to run from these, so that it reads the same files.
     /// Every build the gate compares would share such a setting, so their
     /// agreement would not show it. A fixture's deliberate configuration
     /// is written afterwards, in a fresh directory below one of `dirs`.
     ///
     /// # Errors
     ///
-    /// Returns each refusal, naming its file and line.
-    pub(super) fn check_config(&self, dirs: &[PathBuf]) -> Result<(), Error> {
-        let physical: Vec<PathBuf> = dirs.iter().filter_map(|dir| physical(dir)).collect();
+    /// Returns each refusal, naming its file and line, or why one of
+    /// `dirs` cannot be resolved.
+    pub(super) fn check_config<const N: usize>(
+        &self,
+        dirs: [&Path; N],
+    ) -> Result<[PathBuf; N], Error> {
+        let mut resolved = dirs.map(Path::to_path_buf);
+        for dir in &mut resolved {
+            *dir = physical(dir)?;
+        }
         let mut violations = Vec::new();
-        for (path, text) in cargo_env::read_all(&physical, &self.cargo_home) {
+        for (path, text) in cargo_env::read_all(&resolved, &self.cargo_home) {
             match text {
                 Ok(text) => violations.extend(
                     config_overrides(&text)
@@ -133,7 +141,7 @@ impl Tools {
             }
         }
         if violations.is_empty() {
-            Ok(())
+            Ok(resolved)
         } else {
             Err(Error::Rules {
                 check: CHECK,
@@ -320,10 +328,20 @@ fn config_overrides(text: &str) -> Vec<String> {
     found.into_values().collect()
 }
 
-/// `dir` without symbolic links, or its deepest existing ancestor so:
-/// cargo looks for its configuration from there, not along the written path.
-fn physical(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors().find_map(|dir| fs::canonicalize(dir).ok())
+/// `dir` without symbolic links: its deepest existing ancestor resolved,
+/// then what does not exist yet. Only a missing path is climbed over.
+fn physical(dir: &Path) -> Result<PathBuf, Error> {
+    for ancestor in dir.ancestors() {
+        match fs::canonicalize(ancestor) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::path_io("resolve wipe path", ancestor)(error)),
+            Ok(mut resolved) => {
+                resolved.extend(dir.components().skip(ancestor.components().count()));
+                return Ok(resolved);
+            }
+        }
+    }
+    Err(refusal(format!("no part of {} exists", dir.display())))
 }
 
 pub(super) fn refusal(problem: impl Into<String>) -> Error {
@@ -333,7 +351,7 @@ pub(super) fn refusal(problem: impl Into<String>) -> Error {
     }
 }
 
-pub(super) fn canonical(path: &Path) -> Result<PathBuf, Error> {
+fn canonical(path: &Path) -> Result<PathBuf, Error> {
     fs::canonicalize(path).map_err(Error::path_io("resolve wipe path", path))
 }
 
