@@ -461,6 +461,23 @@ union! { anything here }";
 }
 
 #[test]
+fn report_reads_past_a_macro_call_by_its_global_path() {
+    let source = "#[cfg(not(debug_assertions))]
+::core::compile_error!(\"refused\");
+fn after() {}";
+    assert_eq!(rows("", source), ["added lib.rs:3 - after fn"]);
+    // Nothing else starts so.
+    let source = |text: &str| Sources::from([("lib.rs".to_owned(), text.to_owned())]);
+    let changed = ["lib.rs".to_owned()].into();
+    let refused = compare(&source(""), &source("::fn after() {}"), &changed).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("lib.rs:1: cannot read Rust item")
+    );
+}
+
+#[test]
 fn report_lists_unions_at_file_and_block_scope() {
     let source = "pub union U { a: u8, b: u16 }
 fn run() { let union = 1; union Local { value: u8 } }";

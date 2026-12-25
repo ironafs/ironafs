@@ -193,8 +193,13 @@ impl File<'_> {
                     at += 1;
                     continue;
                 }
-                let Some(item) = grammar::item(&self.tokens, start, at, end, Vec::new(), type_stop)
-                    .filter(|item| item.end <= end)
+                // Only the path of a macro call starts with `::`.
+                let global = self.word(at) == Some("::");
+                let key = at + usize::from(global);
+                let Some(item) =
+                    grammar::item(&self.tokens, start, key, end, Vec::new(), type_stop)
+                        .filter(|item| item.end <= end)
+                        .filter(|item| !global || matches!(item.kind, Kind::Macro(_)))
                 else {
                     if scope.statements
                         && !matches!(
