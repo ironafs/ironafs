@@ -217,7 +217,7 @@ fn parse(updates: &[u8]) -> Result<Vec<Update<'_>>, Error> {
         let mut fields = line.rsplitn(4, |byte| *byte == b' ');
         let mut field = || fields.next();
         match (field().and_then(id), field(), field().and_then(id), field()) {
-            (Some(remote), Some(_), Some(local), Some(_)) => {
+            (Some(remote), Some([_, ..]), Some(local), Some([_, ..])) => {
                 read.push(Update { local, remote });
             }
             _ => violations.push(format!(
@@ -367,8 +367,9 @@ fn blobs(versions: &str) -> Option<Vec<Option<&str>>> {
     let parents = versions.len() - fields.len();
     let fields: Vec<_> = fields.split(' ').collect();
     let (modes, ids) = fields.split_at_checked(parents + 1)?;
-    let (ids, _status) = ids.split_at_checked(parents + 1)?;
-    ids.iter().all(|id| is_git_id(id)).then(|| {
+    let (ids, status) = ids.split_at_checked(parents + 1)?;
+    let whole = parents >= 2 && status.len() == 1 && ids.iter().all(|id| is_git_id(id));
+    whole.then(|| {
         modes
             .iter()
             .zip(ids)

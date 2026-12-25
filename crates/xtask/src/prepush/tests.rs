@@ -84,6 +84,8 @@ fn parse_refuses_a_malformed_update() {
         format!("refs/heads/t xyz refs/heads/t {REMOTE}"),
         format!("refs/heads/t {LOCAL} refs/heads/t {REMOTE} extra"),
         format!("refs/heads/t {LOCAL} refs/heads/t {REMOTE}0"),
+        format!(" {LOCAL} refs/heads/t {REMOTE}"),
+        format!("refs/heads/t {LOCAL}  {REMOTE}"),
     ] {
         let updates = format!("refs/heads/t {LOCAL} refs/heads/t {REMOTE}\n{line}\n");
         assert_eq!(
@@ -109,6 +111,10 @@ fn blobs_reads_each_version_and_refuses_another_form() {
         "::100644 100644 100644".to_owned(),
         format!("::100644 100644 100644 {LOCAL} {LOCAL} MM"),
         format!("::100644 100644 {LOCAL} {LOCAL} {REMOTE} MM"),
+        format!("100644 {LOCAL} M"),
+        format!(":100644 100644 {LOCAL} {REMOTE} M"),
+        format!("::100644 100644 100644 {LOCAL} {LOCAL} {REMOTE}"),
+        format!("::100644 100644 100644 {LOCAL} {LOCAL} {REMOTE} M M"),
     ] {
         assert_eq!(blobs(&other), None, "{other}");
     }
@@ -131,10 +137,16 @@ fn tag_parts_are_the_header_lines_the_tagger_s_fields_and_the_message() {
 }
 
 #[test]
-fn git_command_drops_the_caller_s_diff_options() {
+fn git_command_ignores_replacements_and_the_caller_s_diff_options() {
     let command = git_command(Path::new("."));
-    let mut variables = command.get_envs();
-    assert!(variables.any(|variable| variable == (OsStr::new("GIT_DIFF_OPTS"), None)));
+    let variables: Vec<_> = command.get_envs().collect();
+    for (name, value) in [
+        ("GIT_NO_REPLACE_OBJECTS", Some("1")),
+        ("GIT_DIFF_OPTS", None),
+    ] {
+        let variable = (OsStr::new(name), value.map(OsStr::new));
+        assert!(variables.contains(&variable), "{variables:?}");
+    }
 }
 
 #[test]
@@ -469,27 +481,52 @@ exit 3
         planted.commit("b.txt", "1\n2\n3\n", "one");
         planted.commit("b.txt", "4\n2\n5\n", "two");
         let id = planted.commit("a.txt", &format!("{}\n", made_up_secret()), "a");
+        // Git's settings show a submodule, a signature and a message that is
+        // not ASCII in several ways.
+        let signer = planted.dir.join("signer");
+        script(
+            &signer,
+            "#!/bin/sh\ncat > /dev/null\necho '[GNUPG:] SIG_CREATED ' >&2\n\
+             echo '-----BEGIN PGP SIGNATURE-----'\n",
+        );
+        for (name, value) in [
+            ("gpg.format", "openpgp"),
+            ("gpg.openpgp.program", signer.to_str().unwrap()),
+        ] {
+            planted.git(&["config", name, value]);
+        }
+        let submodule = format!("160000,{id},submodule");
+        planted.git(&["update-index", "--add", "--cacheinfo", &submodule]);
+        planted.git(&["commit", "-q", "-S", "-m", "\u{e9}"]);
         planted.commit("a.txt", "gone\n", "b");
-        assert_eq!(refusal(planted.push(&["origin", "main"])), in_changes());
+        // A new branch, so that the root commit is read too.
+        let read = || {
+            assert_eq!(refusal(planted.push(&["origin", "main:new"])), in_changes());
+            fs::read_to_string(planted.gitleaks.with_extension("read")).unwrap()
+        };
+        let before = read();
         let attributes = planted.work.join(".git/info/attributes");
         write_file(&attributes, "*.txt diff=hide\n").unwrap();
-        // The push sends the commit, not what replaces it here. Git judges a
-        // fast-forward by the replacement, hence the force below.
-        planted.git(&["replace", &id, "HEAD~2"]);
+        // The push sends the commit, not what replaces it here.
+        planted.git(&["replace", &id, "HEAD~3"]);
         for (name, value) in [
             ("color.ui", "always"),
             ("diff.noprefix", "true"),
             ("diff.hide.textconv", "true"),
             ("diff.interHunkContext", "1"),
+            ("diff.submodule", "log"),
             ("format.pretty", "oneline"),
+            ("i18n.logOutputEncoding", "ISO-8859-1"),
+            ("log.abbrevCommit", "true"),
+            ("log.date", "unix"),
+            ("log.decorate", "full"),
+            ("log.showRoot", "false"),
+            ("log.showSignature", "true"),
         ] {
             planted.git(&["config", name, value]);
         }
-        assert_eq!(
-            refusal(planted.push(&["--force", "origin", "main"])),
-            in_changes()
-        );
-        let read = fs::read_to_string(planted.gitleaks.with_extension("read")).unwrap();
+        let read = read();
+        assert_eq!(read, before);
         assert!(read.starts_with("commit "), "{read}");
         assert!(read.contains("\ndiff --git a/a.txt b/a.txt\n"), "{read}");
         // Two changes near each other stay apart.
@@ -649,6 +686,7 @@ exit 3
         let planted = Planted::new("prepush-merge-rename");
         let lines = "a line that stays\n".repeat(20);
         planted.commit("a.txt", &format!("{}\n{lines}", made_up_secret()), "a");
+        planted.commit("gone.txt", "in both parents\n", "gone");
         let parents: Vec<_> = ["b.txt", "c.txt"]
             .iter()
             .map(|path| {
@@ -661,7 +699,7 @@ exit 3
         write_file(&planted.work.join("d.txt"), &renamed).unwrap();
         planted.git(&["add", "d.txt"]);
         planted.git(&["update-index", "--chmod=+x", "base.txt"]);
-        planted.git(&["rm", "-q", "--cached", "c.txt"]);
+        planted.git(&["rm", "-q", "--cached", "gone.txt"]);
         let submodule = format!("160000,{},submodule", parents[0]);
         planted.git(&["update-index", "--add", "--cacheinfo", &submodule]);
         let (_, result) = planted.scan_merge(&[&parents[0], &parents[1]]);
@@ -936,6 +974,14 @@ exit 3
     #[test]
     fn scan_reads_a_message_larger_than_a_pipe_to_its_end() {
         let planted = Planted::new("prepush-large");
+        // The stand-in fills its output pipe before it reads its input.
+        script(
+            &planted.gitleaks,
+            &STAND_IN.replace(
+                "stdin)\n",
+                "stdin)\n  head -c 2097152 /dev/zero | tr '\\0' ' '\n",
+            ),
+        );
         let id = commit_large_message(&planted);
         assert_eq!(
             refusal(planted.push(&["origin", "main"])),
