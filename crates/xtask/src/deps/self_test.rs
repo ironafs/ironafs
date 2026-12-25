@@ -2054,10 +2054,18 @@ const CASES: &[Case] = &[
     Case {
         name: "ironafs-time with a dependency",
         plant: |fixture| fixture.depend("ironafs-time", "ironafs-crypto"),
-        expect: &[|found| {
-            matches!(found, Violation::HasDependency { name, dependency }
-                if name == "ironafs-time" && dependency == "ironafs-crypto")
-        }],
+        expect: &[
+            |found| {
+                matches!(found, Violation::HasDependency { name, dependency }
+                    if name == "ironafs-time" && dependency == "ironafs-crypto")
+            },
+            // The one crate limited to ironafs-time reaches it too.
+            |found| {
+                matches!(found, Violation::Edge { from, via, to, rule: Rule::NetgenBeyondTime }
+                    if from == "ironafs-netgen" && to == "ironafs-crypto"
+                        && via == &["ironafs-time"])
+            },
+        ],
     },
     Case {
         name: "ironafs-events with a dependency",
