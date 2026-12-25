@@ -2514,10 +2514,11 @@ Mutations listed with a case are each run and must be caught.
      hook with a retransmission, and with an approved RESPONSE, in the
      hold: accepted before `close` returns. For all three packets, with
      the held send made to return "would block": nothing is accepted,
-     before the return or after it, and the queued call settles
-     `NotSent(Closed)`, also when its retry runs before the owner
-     processes the close message. The log records acceptance by the
-     transport, not delivery on the wire.
+     before the return or after it. The call whose first packet it was
+     settles `NotSent(Closed)`, also when its retry runs before the owner
+     processes the close message; a call already handed settles
+     `NoReply(Closed)`. The log records acceptance by the transport,
+     not delivery on the wire.
      Mutations: the fence set only by the control-lane message; the
      fence left out of the arbitration; `close` firing the fence outside
      the send lock; a later datagram sent without the fence read; the

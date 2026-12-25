@@ -335,7 +335,9 @@ broken.
   point 4).
 - **Sent,** of a packet: accepted by the transport, which is the driver's
   non-blocking send returning success (5.12, point 4). It says nothing
-  about delivery on the wire.
+  about delivery on the wire. A call is sent, in
+  [seams-and-scheduling.md](seams-and-scheduling.md), section 4, when its
+  first request DATA is.
 - **Hint:** an input that may lower trust and is counted, never evidence
   (N5, point 2).
 
@@ -1289,8 +1291,7 @@ wire fact, since it governs only what IronAFS sends.
 
 15. IronAFS sends an ABORT only on a connection it holds, for a call or
     connection it holds, and only with a code its user supplies: when the
-    user cancels an outgoing call whose `sent_any` is true, or a service
-    refuses an incoming call.
+    user cancels an outgoing call, or a service refuses an incoming call.
     Rx itself sends no ABORT for its own failures (timeout, protocol
     violation, caps) in this version `[OWN]`, because the codes for them
     are MISSING (section 13, Q5): the peer then ends the call at its own
@@ -1438,9 +1439,9 @@ remain UNVERIFIED. Q1 and Q22 name the remaining observations.
      generation, and the driver sends it only if it still is, checked in
      the lock hold that sends it (5.12, point 4). Since the user raises
      the permit generation whenever the credential generation or a fence
-     that applies to the connection changes, a RESPONSE overtaken by a
-     fence or a credential change is discarded, never sent (N7, points 2
-     and 5; ADR 0006 D1.3: Firm). The RESPONSE goes to that connection's
+     that applies to the connection changes, a RESPONSE that such a raise
+     precedes is discarded, never sent (N7, points 2 and 5; ADR 0006
+     D1.3: Firm). The RESPONSE goes to that connection's
      peer endpoint, from its receiving local endpoint, on its own wire
      identity and class (D1.3). A repeated CHALLENGE is answered again
      under the same limits, so a lost RESPONSE or a restarted peer
@@ -1923,14 +1924,13 @@ call, so an event the queue does not hold never loses an outcome.
      timer, since the socket may be reported writable all the time. Each
      try makes every check again, for a call's first packet the call
      owner's arbitration too.
-   - Any other packet whose send fails, a retransmission or a RESPONSE
-     included, is dropped and counts as lost on the way: its timers and
-     rate limits run as if it had been sent.
+   - No other send is tried again. The packet, a retransmission or a
+     RESPONSE included, is dropped and counts as lost on the way: its
+     timers and rate limits run as if it had been sent.
    - A local refusal (seams-and-scheduling.md, 5.4, point 2) of request
      DATA 1 makes the user cancel the call in the same step. It ends as
-     `Cancelled` with `sent_any` false, and no ABORT is sent (5.7, point
-     15). On any other packet a local refusal is an error like the
-     others.
+     `Cancelled` with `sent_any` false, and no ABORT is sent. On any
+     other packet a local refusal is an error like the others.
 
    **A call's queued sends end with it** `[OWN]`. The machine's actions
    wait in its queue until the driver performs them at the end of a loop
@@ -2316,14 +2316,14 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   credential change, between `ChallengeReceived` and the send, each
   raising the permit generation (5.12, point 4), means no RESPONSE
   leaves, checked at the driver seam: once with the change before the
-  user's answer, once between the answer and the send, and once inside
-  the send (A21); no identity
-  match, or a right epoch and connection id with a wrong peer address,
-  port, local endpoint or direction: no RESPONSE; call number 1: no
-  RESPONSE. A RESPONSE whose send fails is not tried again, and a
-  CHALLENGE inside `rx.response_interval` of it draws none. On the null
-  class: no RESPONSE ever, `challenge_refused` counted, and no
-  `ChallengeReceived` event.
+  user's answer, once between the answer and the send (A21 has the raise
+  during the send); no identity match, or a right epoch and connection
+  id with a wrong peer address, port, local endpoint or direction: no
+  RESPONSE; call number 1: no RESPONSE. A RESPONSE whose send fails is
+  not tried again; a CHALLENGE inside `rx.response_interval` of it draws
+  none, nor does any after `rx.responses_per_handshake` such failures.
+  On the null class: no RESPONSE ever, `challenge_refused` counted, and
+  no `ChallengeReceived` event.
 - **A9 Identity generation** (test 9). Over many seeded connections each
   epoch and connection id is the `Rng`'s output except where redrawn,
   and the ignore-source flag is clear. With `rx.identity_redraws` at
@@ -2419,11 +2419,13 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   deadline with `sent_any` false; a local refusal of DATA 1 ends the call
   as `Cancelled` at once, with no ABORT, and other calls go on; every
   kind of error on DATA 2, after DATA 1 was accepted, leaves `sent_any`
-  true and `S = 2`, and DATA 3 is not handed to the socket. "Would
-  block" on every try of DATA 1: the second try may follow the writable
-  report, and each later one comes only after the timer. A
-  retransmission whose send fails is not tried again before the next
-  retransmission timeout, and not at all if an ACK covers it first.
+  true and `S = 2`; DATA 3 is not handed to the socket until a later try
+  of DATA 2 is accepted. "Would block" on every try of DATA 1: the second
+  try may follow the writable report, and each later one waits for the
+  timer, doubled as above. After a retransmission whose send fails, the
+  next one goes out at the next retransmission timeout, or none if an
+  ACK covers it first. An ACK, PING, BUSY or ABORT whose send fails is
+  not tried again.
 - **A17 Null class.** Every outcome on a null-class connection reports
   index 0 and level "none". Vary bytes 24–25 independently in a
   matching DATA and a matching ACK. The data delivery, ACK processing
@@ -2454,10 +2456,10 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   transport's log shows the acceptance before the raise returns. If it
   answers "would block", the raise returns and the log shows no
   acceptance: the retry of the request DATA, made before the machine
-  handles the fence, is discarded. The log is of acceptance, not of
-  delivery on the wire. Mutations: the check made before the lock is
-  taken; the
-  raise made without the lock; the retry made without the check.
+  handles the fence, is discarded, and its call ends `Fenced` with
+  `sent_any` false. The log is of acceptance, not of delivery on the
+  wire. Mutations: the check made before the lock is taken; the raise
+  made without the lock; the retry made without the check.
 - **A22 Charges fit.** The test asserts that the incoming connection and
   call records' sizes are within `rx.in.conn_charge` and
   `rx.in.call_charge` on each target CI builds.
