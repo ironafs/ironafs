@@ -691,7 +691,7 @@ Other limits `[OWN]`:
 | `cb.unmatched.table_entries` | 256 sources | the per-source table for sources that match no known server | a fixed table, as Rx's drop table ([rx.md](rx.md), 5.9, point 4); one aggregate entry beyond it |
 | `cb.unmatched.units` | 1 024 work units per second per source, burst 4 096; 4 096 per second in total, burst 8 192 | break-class calls from sources that match no known server | such a break only suspends the files it names (5.6, point 9, row B2), so a low rate costs little; beyond it, the call is discarded (row B4) |
 | `cb.refuse.table_entries` | 256 sources | the per-source table for refusals | a fixed table; one aggregate entry beyond it |
-| `cb.refuse.rate` | 10 aborts per second per source, burst 20; 100 per second in total, burst 200 | the unsupported-operation aborts the service sends (5.7, point 1) | a refusal is 32 bytes, no larger than the smallest request that can carry a procedure number, so it is no amplifier; the rate makes the client a negligible reflector even then |
+| `cb.refuse.rate` | 10 refusals per second per source, burst 20; 100 per second in total, burst 200 | the unsupported-operation refusals the service gives to Rx (5.7, point 1) | a refusal is 32 bytes, no larger than the smallest request that can carry a procedure number, so it is no amplifier; the rate makes the client a negligible reflector even then |
 | `cb.fair_batch` | 16 calls | break-class calls the callback thread takes before it takes one waiting identity-class call (5.6, point 14) | a break flood cannot starve identity replies, while breaks keep almost all of the thread |
 | `cb.advance_interval` | 1 s | the least time between two advance ticks (5.6, point 7) | bounds how often a sustained flood can move any one suspect epoch, and so how often it can fence a validation in flight (5.6, point 7); a genuine reset or over-limit call waits at most this long for its reply |
 | `cb.promise.lifetime_max` | 7 200 s | the longest promise lifetime the client relies on | a hostile server's expiry can be any value; cutting a promise only lowers trust (C24); a genuine promise longer than two hours costs one revalidation |
@@ -1607,8 +1607,8 @@ with a callback state record on the family named.
 - **C10 Diagnostic load** `[ADR 0004 O15.5]`. 10 000 diagnostic and
   unassigned calls per second from 1 000 sources, with a genuine
   CallBack from a known server every second: every break is applied
-  within the tick's bound and answered; refusals sent stay within
-  `cb.refuse.rate`; no break waits behind more than the O(1) work of the
+  within the tick's bound and answered; refusals given to Rx stay
+  within `cb.refuse.rate`; no break waits behind more than the O(1) work of the
   calls ahead of it.
 - **C11 Identity** (rows I1, I2). Probe, WhoAreYou and
   TellMeAboutYourself from a known server: answered
@@ -1630,7 +1630,8 @@ with a callback state record on the family named.
   A refused call (row U1), with Rx's budget holding the ABORT and,
   separately, spent by an ACK as in [rx.md](rx.md), A15(b): one ABORT of
   −455 in the first run and none in the second; one token spent from the
-  source's entry and one from the total in both. The call's DATA is then
+  source's entry and one from the total in both, with one refusal given
+  to Rx and `refuse_suppressed=0`. The call's DATA is then
   repeated 3 times: Rx counts `stale_call=3`, sends nothing, and the
   service sees no call and spends no token. A CallBack with the next
   call number on the same channel then applies and is answered. A

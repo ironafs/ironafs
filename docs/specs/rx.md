@@ -1261,10 +1261,10 @@ wire fact, since it governs only what IronAFS sends.
     its bytes can be charged (5.10, point 2), and otherwise refuses the
     submission, counts it (`reply_refused`), sends no reply DATA, and
     leaves the call to end as below `[OWN]`. Rx takes one answer per
-    call, a reply or a refusal (point 15). An answer submitted after Rx
-    took one, or after the call ended (by the deadline below or by an
-    ABORT, 5.9, point 6), is refused the same way, and the service is
-    told which `[OWN]`.
+    call, a reply or a refusal (point 15). A second answer to a live
+    call, and any answer after the call ended, however it ended, are
+    refused the same way, and the service is told whether the call is
+    live or ended. That needs no record of an ended call `[OWN]`.
     The reply is sent as DATA with the last-packet flag on its final
     packet. The observed replies include a header-only final DATA
     `[X1 "Call Layer": OBSERVED (12.1 SA11)]`. The call completes
@@ -1301,16 +1301,15 @@ wire fact, since it governs only what IronAFS sends.
     Ending a call this way is one transition `[OWN]`: Rx removes the
     call's queued packets (5.12, point 4), releases its charges (5.10,
     point 2), builds the ABORT if the table says so, and ends the call.
-    The channel keeps the call's number (5.6, point 3). A packet removed
-    before it was sent spends none of the budget of 5.10, point 7.
+    The channel keeps the call's number (5.6, point 3).
 
     | Event | ABORT | Result |
     |---|---|---|
     | A service refuses live incoming call `k`; the peer is verified, or the budget holds the ABORT's 32 bytes | one, for `k` | `k` ended |
     | The same, with less than 32 bytes of budget left | none: skipped, never queued | `k` ended |
     | The user cancels outgoing call `k` with a code, and request DATA of `k` was sent (`sent_any`) | one, for `k` | `Cancelled`, `sent_any` set |
-    | The user cancels outgoing call `k` without a code, or before any request DATA of it was sent | none | `Cancelled`; a start still waiting for a channel had no number and changes no channel |
-    | DATA arrives on the incoming channel for `k` or a lower number | none | `stale_call`; nothing reaches the service |
+    | The user cancels outgoing call `k` without a code, or before any request DATA of it was sent | none | `Cancelled`, `sent_any` set only if request DATA of `k` was sent; a start still waiting for a channel had no number and changes no channel |
+    | DATA arrives on the incoming channel for `k` or a lower number other than 0 | none | `stale_call`; nothing reaches the service |
     | Any other packet arrives for ended incoming call `k`, or any packet for ended outgoing call `k`, with the channel idle or carrying a later call | none | `unmatched`, or `over_rate` past the rate (5.9, point 4); a later call is unchanged |
     | A valid start of `k' > k` arrives on the incoming channel | none | admitted under 5.10, point 3, with no BUSY; the channel then remembers `k'` |
     | The user starts the next call on the outgoing channel | none | it takes `k + 1`, also if nothing of `k` was sent |
@@ -1678,8 +1677,10 @@ callbacks (C4, point 4).
    - To the peer of an incoming connection that is not yet verified: in
      total, at most `rx.unverified_factor` times the bytes received from
      it on that connection, counting each credited datagram's full
-     wire length including the header. Credit DATA only when it enters
-     receive state or is classified as valid BUSY, duplicate or
+     wire length including the header. Queuing a packet for the driver
+     takes its wire length from this budget, and removing it before its
+     send (5.12, point 4) gives the length back `[OWN]`. Credit DATA
+     only when it enters receive state or is classified as valid BUSY, duplicate or
      exceeds-window feedback. Apply the credit before checking the
      reply budget for that feedback. A skipped response retains its
      classification and credit. Every other DATA outcome earns no
@@ -2401,22 +2402,29 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   and the request's bytes are released, and the later packets count
   `stale_call=3` and `unmatched=4`.
   (b) The same after the ACK was sent, which leaves 7 of the 72 bytes
-  credited: no ABORT is sent or queued, and the rest is as in (a).
+  credited: no ABORT is sent or queued, and the rest is as in (a). On a
+  connection that an earlier call verified, the ABORT is sent.
   (c) After (a) and after (b), a valid start of `k + 1` on the channel
   is admitted with no BUSY and gets its reply. A repeat of DATA of `k`
   still counts `stale_call` and changes nothing of `k + 1`.
   (d) A refusal after a reply was taken, and a second refusal, are each
-  refused (`reply_refused`), and the first answer stands.
+  refused (`reply_refused`), and the first answer stands. A refusal
+  after `rx.in.reply_deadline` or a matching ABORT ended the call is
+  refused too. An answer that Rx refuses sends no ABORT.
   (e) An outgoing call is cancelled with a code after its request was
-  sent, with a retransmission and an ACK queued: both are removed and
-  one ABORT is sent. The later packets, reply DATA here, count
+  sent, with a retransmission and an ACK queued, and again with a
+  keepalive PING queued: all are removed, one ABORT is sent and
+  `sent_any` is set. Without a code the same holds, but no ABORT is
+  sent. The later packets, reply DATA here, count
   `unmatched=7` and `stale_call=0`, with the channel idle and again with
   `k + 1` live on it, which completes.
   (f) An outgoing call cancelled with a code while its first DATA is
   still queued, and one that waits for a free channel: no packet of
-  either is sent, and `sent_any` is clear.
+  either is sent, and `sent_any` is clear. The next call on the first
+  one's channel takes `k + 1`; the second changed no channel's number.
   Mutations: an ABORT for a later packet; a skipped ABORT queued; a
-  charge kept; the channel's number forgotten; a queued ACK left.
+  charge kept; the channel's number forgotten; a queued ACK or PING
+  left.
 - **A16 ICMP and socket errors** (test 13). Attributed and unattributed
   errors on both families alongside traffic: a call whose reply arrives
   completes; a new call is served; a call with no reply ends at its
@@ -2472,7 +2480,10 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   One is sent after a single 28-byte request. With no PING-RESPONSE,
   the reply never leaves and the call fails at `rx.in.reply_deadline` (`reply_expired`), its
   charge released. Total bytes sent before verification never exceed
-  twice those received. A verified peer that never acknowledges the
+  twice those received: one read batch brings complete requests of 36
+  and 28 bytes on two channels, in that order, both asking for an ACK.
+  The first 65-byte ACK is queued and the second is skipped, since 63
+  bytes are left. A verified peer that never acknowledges the
   reply: retransmissions stop and the call fails at
   `rx.in.reply_deadline`, its charge released.
 - **A24 Retransmission and flow control.** A lossy simulated link: lost
