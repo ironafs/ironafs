@@ -207,7 +207,7 @@ Red runs. `decode_reports_framed_requests_faithfully` passed under each of these
 
 ## Findings of round 8
 
-Each was checked at its source; none is refuted. The fixes are in `de234b0a15e1b5625b63ae62a494f2eefb253a0b` and `2cd3cc6bbedf29be97872ec288232c7cd644cbce`, tree `c041f2c491ae3173da87d1425c642dbb9d53942f`, in the pull request text and in this record. Outside the tests only one comment of the code changed. MISSING: their verification.
+Each was checked at its source; none is refuted. The fixes are in `de234b0a15e1b5625b63ae62a494f2eefb253a0b` and `2cd3cc6bbedf29be97872ec288232c7cd644cbce`, tree `c041f2c491ae3173da87d1425c642dbb9d53942f`, in the pull request text and in this record. Outside the tests only one comment of the code changed. Rounds 9 to 11 checked them.
 
 | # | Severity, origin, kind | Finding | Disposition |
 | --- | --- | --- | --- |
@@ -283,7 +283,7 @@ The same seat checked the fixes there (0/0/4). It asked for the two verdict line
 | 1 | minor, other (tests) | Of the three refusal arms of `for_read_only_mount`, only RENAME2 had a planted defect, so a weaker test could stop telling read-only from not supported | Fixed: one planted defect for each of the other two arms. EXECUTED on macOS, arm64, on 2026-12-25: the named test passes without them and fails with each |
 | 2 | minor, consistency | vfs-contract.md 5.6, point 8, gives `ReadOnly` to a change that the contract does not name, such as TMPFILE; fuse-codec.md 5.4, point 12, and the code answer `NotSupported` | Fixed: point 8 names such a kind beside one reserved whole |
 
-## Findings of rounds 16 to 20
+## Findings of rounds 16 to 22
 
 Round 16 is `gemini:gemini-4-neon-high` and round 17 `glm:glm-5.3` at max, each in a new session on the whole change with its security at `5e9c1e4616fa9c12a992568cf0c781748aea74e1`: PASS 0/0/0 both. Round 18 is `deepseek:deepseek-flash` on the same commit, asked which wrong implementation the tests would let pass: PASS 0/0/4. Round 19 is the same seat on the first fix commit, `ae3ab840`: PASS 0/0/3. Round 20 is `glm:glm-5.3` at max on both fix commits with their security and the two new verdict lines, at `1ec4d2d6727ef96fc58568cd2937c5d0c6bbc6b2`: PASS 0/0/3, both lines right. All are uncalibrated on IronAFS for this kind of seat. None ran a build or a test.
 
@@ -302,18 +302,24 @@ Round 16 is `gemini:gemini-4-neon-high` and round 17 `glm:glm-5.3` at max, each 
 
 EXECUTED on macOS, arm64, on 2026-12-25: at `1ec4d2d6`, `cargo xtask plant`, all 33 defects caught; at `0d560071`, `cargo nextest run -p ironafs-fuse`, 111 passed.
 
+The controller decided on the fix rounds 16 to 20 on the owner's same words of 2026-12-24 (below): only minors were left.
+
 **Round 21** read the head with these fixes, `25b15ffc67f561182c28ba51d538208af0c4f487`, two ways. `gemini:gemini-4-neon-high` read the whole change in a new session, with its security and the sections it implements: FAIL 0/2/3. `glm:glm-5.3` at max checked the fixes, the same sections and this record: PASS 0/0/2, and PASS for the sections.
 
 | # | Severity, kind | Finding | Disposition |
 | --- | --- | --- | --- |
 | 21, 1 (both) | major (Gemini), minor (GLM), consistency | The sentence of 20, 1 named the first two rows only, so it seemed to let a writable mount refuse the reserved changes of the third row unread | Fixed: no change is answered by the table on a writable mount |
-| 21, 2 (Gemini) | major, contract; pre-existing | STATX below 7.39 is refused by the minor number, against ADR 0004, L2, point 3; its place in the order is 18, 4 | Deferred with 18, 4: the code and 5.4, point 11, are on `main` and this change implements neither. The added clause of 5.3, point 3, says what that code does. MISSING: the second family's view of this deferral |
+| 21, 2 (Gemini) | major, contract; pre-existing | STATX below 7.39 is refused by the minor number, against ADR 0004, L2, point 3; its place in the order is 18, 4 | Deferred with 18, 4: the code and 5.4, point 11, are on `main` and this change implements neither. The added clause of 5.3, point 3, says what that code does. `glm:glm-5.3` did not raise it and was asked to refute the deferral: it holds, since nothing here depends on that behaviour or widens it |
 | 21, 3 (Gemini) | minor, contract | fuse-codec.md 7, point 4, has a configuration over its cap answered with `EIO`, though no request is there to answer | Fixed: taken out |
 | 21, 4 (Gemini) | minor, contract | The acceptance test of vfs-contract.md 5.10, point 4, could be read as one for inodes only | Fixed: each of the two encoders |
 | 21, 5 (Gemini) | minor, consistency | 5.6, point 9, does not say what Windows shows for a rename with flags | Fixed: a proposal, as for the other rows |
 | 21, 6 (GLM) | minor, consistency | This record said that 19, 1 was fixed in both texts | Fixed |
 
-The controller decided on these fix rounds on the owner's same words of 2026-12-24 (below): only minors were left.
+The controller decided on fix round 21 on the same words. Of its two majors one is the wording of fix 20, 1, put right by a sentence, and one is code on `main` that this change does not touch.
+
+**Round 22** checked the fixes, the sections and this record at `a5175c0009c4f1d378de71299e996dafd60c7824`, with their security: `glm:glm-5.3` at max PASS 0/0/0, `gemini:gemini-4-neon-high` PASS 0/0/1. Gemini's minor is this record's: the reason given for fix round 21 stood where it seemed to say that only minors were left. Fixed. After it only this record and the pull request's text changed.
+
+The code implements sections of two `draft` specifications: fuse-codec.md 5.4 point 12, 5.6, 5.7, 7 and 12.1, and vfs-contract.md 5.6 points 8 and 9 and 5.10 point 4. Rounds 16, 17 and 21 read them with their security as part of the whole change, and round 22 what changed after.
 
 ## Convergence
 
@@ -339,7 +345,8 @@ The controller decided on these fix rounds on the owner's same words of 2026-12-
 | 20 | `glm:glm-5.3`, on the fixes | 0/0/3 |
 | 21 | `gemini:gemini-4-neon-high`, the whole change in a new session | 0/2/3 |
 | 21 | `glm:glm-5.3`, on the fixes and the sections | 0/0/2 |
-| 22 | MISSING | MISSING |
+| 22 | `gemini:gemini-4-neon-high`, on the fixes of round 21 and the sections | 0/0/1 |
+| 22 | `glm:glm-5.3`, the same and the rewritten line | 0/0/0 |
 
 The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. Round 6 found no blocker and no major, and three minors, one of them wholly from fix round 5 and one in part; the consistency lines brought a fourth. All four concern a test's independence or the reach of a sentence. Round 7 found nothing. Round 8, the second family's second read, found no blocker, where its first had one, and one major, where it had three. It found no defect in the decoder or the encoder: what it named is one condition stated in one place of three, tests that could not fail for a named fault, sentences, and the consistency lines.
 
@@ -414,7 +421,7 @@ Commit: 0d560071bbff1a01afea8fa4949c37cfe130035e
 - **Verifier:** `codex:gpt-6.2-sol` checked all 80 lines at `9233ff045664acab93277d753c5343ca3adce81e`: FAIL 0/0/11 (round 8). In round 10 it checked the 50 lines rewritten or added since: three minors (findings 4 to 6), and positions, scores and cut counts agree with the report. It then checked the ten lines written after fix round 10, at `9319f231213c1b6997b9fcaffeec59b2e9f47799`: two of them said more than their test does, and are corrected as it asked (round 12).
 - Fix round 8 took one definition away, added or first changed six and changed ten more, so the report then had 85. The same family, in a new session, wrote the 24 lines whose definition or reason had changed, at `7a1c1c65`. The other 61 keep their reason; their positions, and seven reasons that cite a moved position, were brought up to date. Fix round 10 moved the tests' size cap and changed one test. The same family wrote the ten lines that this made stale, in a new session, at the commit above; the other 76 keep their reason, with every cited position mapped from the older commit by a program.
 - The fixes of round 18 changed one test and added one. `deepseek:deepseek-flash` wrote their two lines; `glm:glm-5.3` found both right in round 20, one with a corrected span.
-- The fix of 20, 2 changed one more test. `gemini:gemini-4-neon-high` wrote its line again; its check: MISSING.
+- The fix of 20, 2 changed one more test. `gemini:gemini-4-neon-high` wrote its line again; `glm:glm-5.3` checked it: right.
 - Floor 40, cap 5; the highest score is 105. No definition with a top score of 100 or more is `[new]`.
 
 - [reuses] crates/ironafs-fuse/src/errno.rs:171 - for_read_only_mount	fn	5986..7366 | Calls `for_error` (for 10 `ReadOnly` and 21 `NotSupported` variants) and `for_rename_with_flags` (for `Rename2`) in `crates/ironafs-fuse/src/errno.rs`, matching sibling `for_rename_with_flags`. Takes `NotDecodedOpcode` with no wildcard arm and has no candidates above floor 40.
