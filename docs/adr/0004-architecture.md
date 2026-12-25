@@ -613,20 +613,21 @@ invariant.
 8. **S8.** The packaging specification (O37) sets each platform's path,
    setup command and daemon unit, and how to test each rule. It must
    keep O22, points 1, 3 and 6, C28, point 6, and O41, point 2.
-   - Choose a parent that exists on a standard system or that the
+   - Choose a parent that exists on a standard system, or whose path the
      administrator makes durable before setup.
    - Setup requires a stopped daemon and keeps it stopped until success.
-     It uses held handles opened before the changes they sync.
-   - Setup walks from `/` without following links. It checks each directory
-     down to the parent as the driver does. If any is missing, setup names
-     it and refuses. It also refuses if the site requires a mount at the
-     parent and none is there.
+     It walks from `/`, and makes, changes, removes and syncs, through held
+     handles that follow no link, each opened before the change it syncs.
+   - Setup checks each directory down to the parent as the driver does.
+     If any is missing, setup names it and refuses. It also refuses if
+     the site requires a mount at the parent and none is there.
    - Setup refuses any entry with the state directory's name, even on a
      second run. It makes only the state directory, private to root.
    - Above it, setup only syncs the parent. Once that sync makes the
-     entry durable, setup gives the directory to the daemon alone.
-   - If that sync fails, setup reports failure and removes its entry if
-     it can. Root retains ownership of any directory a failed run leaves.
+     entry durable, setup gives the directory to the daemon alone and
+     syncs it.
+   - If either sync fails, setup reports failure and, if it can, removes
+     its entry and leaves nothing that the daemon's account owns.
    - The package creates and keeps a dedicated daemon account for the
      life of the state directory. No other package step creates, repairs
      or changes ownership of the state directory or its parent.

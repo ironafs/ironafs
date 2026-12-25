@@ -1865,7 +1865,9 @@ encoding is the simulator's specification's.
        failed before the daemon opened the root, so the daemon's own syncs
        succeed. After a loss of power the root may be the administrator's
        again, and the start is refused.
-     - a parent created outside setup whose entry never became durable. A power loss can erase the parent, the state directory and even records of acknowledged writes.
+     - a directory above the root whose entry never became durable. A loss
+       of power can erase it, with the root and the records of acknowledged
+       writes.
 
      **On Windows** the construction refuses to run until section 13, Q20,
      is settled.
