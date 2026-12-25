@@ -328,6 +328,8 @@ Rounds 16, 17 and 21 read them with their security as part of the whole change, 
 
 **Round 23** checked the list, as docs/specs/README.md asks since the join `52d59c72a289f848edcf5fb995aadd3d73ee809b`, and read the sections as they land, the code against them and its security, at `b860075b3b201cd75c1aeef596ec25482c728877`: `gemini:gemini-4-neon-high` PASS 0/0/5, `glm:glm-5.3` at max FAIL 0/0/1, and PASS for the security by itself at both. Neither found a defect in the code or the specifications. Both missed vfs-contract.md 5.4 and the operation table of 5.5 in the list, and read them. Gemini also asked for 5.2 and 5.8 of the contract and section 8 and the sources of the codec, which it read, and named four sentences of this record that were out of date. All are fixed. No code and no specification changed.
 
+**Round 24** checked the list as corrected and the sections added to it, with the code against them and its security, at `198f4712cfaa60c4b9ca8ad46de2e7e43cd06420`: `glm:glm-5.3` at max FAIL 0/0/1, and PASS for the security by itself. It found the list right and nothing in the code or the specifications. Its minor is a sentence of this record on what rounds 15 to 23 read. Fixed as it asked, with nothing else changed, and the rounds stop there.
+
 ## Convergence
 
 | Round | Seat | Blocker/major/minor |
@@ -356,7 +358,7 @@ Rounds 16, 17 and 21 read them with their security as part of the whole change, 
 | 22 | `glm:glm-5.3`, the same and the rewritten line | 0/0/0 |
 | 23 | `gemini:gemini-4-neon-high`, on the list of sections, the sections and the code against them, after the join | 0/0/5 |
 | 23 | `glm:glm-5.3`, the same | 0/0/1 |
-| 24 | `glm:glm-5.3`, on the list as corrected and the sections added to it | MISSING |
+| 24 | `glm:glm-5.3`, on the list as corrected and the sections added to it | 0/0/1 |
 
 The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. Round 6 found no blocker and no major, and three minors, one of them wholly from fix round 5 and one in part; the consistency lines brought a fourth. All four concern a test's independence or the reach of a sentence. Round 7 found nothing. Round 8, the second family's second read, found no blocker, where its first had one, and one major, where it had three. It found no defect in the decoder or the encoder: what it named is one condition stated in one place of three, tests that could not fail for a named fault, sentences, and the consistency lines.
 
@@ -366,7 +368,7 @@ Fix round 8 rests on what the owner wrote on 2026-12-24 about rounds past the se
 
 Rounds 9 to 11 found no blocker and no major. The second family went from three majors to one to none. Round 10 named one gap in the tests, sentences and record lines, and nothing in the decoder or the encoder. The controller decided on fix round 10 on the owner's same words, because only minors were left. Round 12's three minors are wording of this record: two verdict lines and the count of finding 1 of round 10. They are fixed as the seat gave them, with nothing else changed.
 
-Rounds 13 and 14 found no blocker and no major either. The controller decided on fix round 13 on the owner's same words. What round 14 found is wording, fixed as the seat gave it. Rounds 15 to 23 followed on reads of the whole change in new sessions; their findings are above.
+Rounds 13 and 14 found no blocker and no major either. The controller decided on fix round 13 on the owner's same words. What round 14 found is wording, fixed as the seat gave it. Rounds 15 to 24 followed, some on the whole change in a new session, the others on the fixes, the sections and this record; their findings are above.
 
 ## Evidence
 
