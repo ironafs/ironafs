@@ -1261,6 +1261,17 @@ encoding is the simulator's specification's.
      the fence fired and sends nothing. So the connections a rising
      restriction closes send nothing more once `close` returns ("sends
      queued on them are fenced", N7, point 2) [ADR 0004 N7.2: Firm].
+     This close fence governs every outgoing connection, dedicated
+     keepalive probe connections included, coordinated with Rx's permit
+     generation ([rx.md](rx.md), 5.12, point 4;
+     [keepalive-and-server-time.md](keepalive-and-server-time.md), 5.6,
+     point 4): whenever a floor, pin, policy, `anonymous`, `fips`,
+     legacy-permission, token, authenticated-intent, credential
+     generation, protocol identifier or configuration generation change
+     or loss ends a connection's N7 or N27 permission, raising its
+     permit generation and calling `close` ensures zero queued first
+     packets, retransmissions, ACKs, PINGs or RESPONSEs are accepted by
+     the transport after `close` returns.
      **What this gives N7, point 5, and what it does not.** This page
      reads point 5's "leaves" as the transport's acceptance of a
      datagram, the last step the client controls, and that is where the
@@ -2829,7 +2840,10 @@ From the working decisions this page rests on:
   a protected break is authoritative evidence under C24), or the test
   cell shows a callback procedure this table lacks."
 - **C32:** "M2 measurements against the test cell and through NAT show
-  the intervals below serve stale data or cost too many revalidations."
+  the intervals below serve stale data or cost too many revalidations,
+  or skipping probes when no real active context qualifies under N7
+  costs unacceptable revalidations (any synthetic context or exemption
+  from N7's authenticated-intent rule requires a superseding ADR)."
 - **C37:** "the M2 sleep, hibernation, Modern Standby and VM-pause tests
   show a clock below does not behave as its documentation says, or a
   supported target lacks a valid pair."

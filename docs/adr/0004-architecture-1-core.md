@@ -1627,7 +1627,9 @@ data stale is bounded by C32.
 
 **Working.** Revisit if: M2 measurements against the test cell and through
 NAT show the intervals below serve stale data or cost too many
-revalidations.
+revalidations, or skipping probes when no real active context qualifies
+under N7 costs unacceptable revalidations (any synthetic context or
+exemption from N7's authenticated-intent rule requires a superseding ADR).
 
 (Partly superseded by ADR 0006: its decision 2, point 4, draws the
 keepalive's epoch and connection id as its point 1 says, and point 5
@@ -1661,7 +1663,12 @@ after that hold its promises stay suspended until revalidated.)
    decision is reopened.
 4. The client sends keepalive calls (we propose every 60 to 100 seconds)
    to servers that hold its callbacks, to keep a NAT mapping open and to
-   earn point 1's evidence. Trust lapses when no reply has arrived within
+   earn point 1's evidence, only on a dedicated probe connection carrying
+   a full C30, point 3, connection key for a real active credential
+   context and live cell configuration generation (N27) that passes N7's
+   predicate (N7, point 6). When no active context qualifies, the client
+   skips the probe, sends nothing, and the server stays in bounded
+   revalidation (point 2). Trust lapses when no reply has arrived within
    E.
 5. **Resume is checked when data is served,** not only on a notification
    from the operating system. Each serve compares the clocks of C37, and a

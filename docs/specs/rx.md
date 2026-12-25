@@ -1028,7 +1028,9 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    inside its deadline. A keepalive call is the exception (5.6, point
    3): it takes only a channel that has carried no call on its
    connection, which is always free, and if the connection has none it
-   is refused at once with `StartRefused`, never left waiting.
+   is refused at once with `StartRefused`, never left waiting. Every
+   outgoing call start, a keepalive call included, is subject to its
+   connection's permit generation and fence rules (5.12, point 4).
    IronAFS starts the request direction at DATA sequence 1, as 5.4,
    point 15 requires for an incoming start and section 6 requires for a
    new send direction `[OWN]`. The captured requests
@@ -1939,17 +1941,24 @@ call, so an event the queue does not hold never loses an outcome.
    the machine's actions. It takes no cache lock (C30, point 2).
 4. **Sends and the permit generation** (N7, point 5). Every send action
    names its connection, its call where the packet belongs to one, and
-   that connection's permit generation when the machine built it. The
+   that connection's permit generation when the machine built it. This
+   governs every outgoing connection, dedicated keepalive connections
+   included ([keepalive-and-server-time.md](keepalive-and-server-time.md),
+   5.6, point 4). The
    user raises a connection's permit generation, as an atomic value the
    driver can read, when it fences or closes the
-   connection, and whenever the credential generation or a fence that
-   N7's predicate applies to the connection changes (N7, points 2 and 5;
-   ADR 0006 D1.3: Firm). Immediately before each send system call, the
-   driver compares the action's generation with the current one and
-   discards the datagram if they differ. When the user fences a
-   connection, the machine also drops every queued send on it. So no
-   packet leaves on a connection after the user withdrew its permission,
-   including a RESPONSE (5.9, point 3) and a retransmission.
+   connection, and whenever the credential generation, cell
+   configuration generation (N27, points 4 and 6), or any policy,
+   floor, pin, FIPS, legacy-permission, token, authenticated-intent or
+   other fence that N7's predicate applies to the connection changes
+   (N7, points 2 and 5; ADR 0006 D1.3: Firm). Immediately before each
+   send system call, the driver compares the action's generation with
+   the current one and discards the datagram if they differ. When the
+   user fences or closes a connection, the machine also drops every
+   queued send on it (first DATA, later DATA, retransmissions, ACK,
+   PING and RESPONSE). So no packet leaves on a connection after the
+   user withdrew its permission, including a RESPONSE (5.9, point 3), a
+   keepalive packet and a retransmission.
    First DATA send attempts reach the socket in sequence order without
    gaps. After the permit check, count a first send when the driver
    presents its datagram to the socket for a send attempt. On the `rx`
@@ -2692,7 +2701,10 @@ From the working decisions this rests on:
   or the test cell shows a callback procedure this table lacks."
 - ADR 0004, C32: "M2 measurements against the test cell and through NAT
   show the intervals below serve stale data or cost too many
-  revalidations."
+  revalidations, or skipping probes when no real active context
+  qualifies under N7 costs unacceptable revalidations (any synthetic
+  context or exemption from N7's authenticated-intent rule requires a
+  superseding ADR)."
 - ADR 0004, C39: "M2 load tests show the fixed set starves a class of
   work, or lock-order checks find an RPC wait under a lock that cannot be
   restructured."

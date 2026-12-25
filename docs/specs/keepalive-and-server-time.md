@@ -81,10 +81,16 @@ ADR 0004, C30, points 1 and 3 (**Working**):
 > 3. **The connection key**, defined here once and cited by N7 and N47:
 >    the cell, its protocol identifier and configuration generation (N27);
 >    the server, the service and the transport; the security class and
->    level; and the credential context with its generation. […]
+>    level; and the credential context with its generation. These form the
+>    selector, known before the handshake. Once the handshake has run, the
+>    suite it established (N39) is recorded with the key, and the
+>    connection's identity is the selector plus that suite. Status, data
+>    and stores have separate queues.
 
-ADR 0004, C32, points 1, 2, 4, 5 and 6 (**Working**), partly superseded
-by ADR 0006 as quoted below:
+ADR 0004, C32, points 1 to 6 (**Working**), partly superseded by ADR
+0006 as quoted below, with point 4 as proposed for Working amendment in
+[ADR 0004](../adr/0004-architecture.md), "Review" (pending owner
+acceptance):
 
 > 1. Callback trust is kept per server, address family and local endpoint
 >    generation. It is earned only by a reply from that server to the
@@ -100,10 +106,23 @@ by ADR 0006 as quoted below:
 >    seconds (we propose 30 to 60). Otherwise it is validated before
 >    delivery. If that validation cannot complete, the request fails at its
 >    deadline; stale data is not served.
->
+> 3. With trust, cached data is served while its callback is valid and the
+>    credential and grants are valid, with no further cap since last
+>    contact. A break, or a known loss of callback continuity, ends that.
+>    A loss is known when a call to that server shows it: a reset of the
+>    client's callback state, or an error. This branch rests on assumption
+>    A14 (callback continuity). If the specification gate refutes A14, the
+>    uncapped branch does not ship: data under trust is served only within
+>    a revalidation cap, whose length is then a project decision, and this
+>    decision is reopened.
 > 4. The client sends keepalive calls (we propose every 60 to 100 seconds)
 >    to servers that hold its callbacks, to keep a NAT mapping open and to
->    earn point 1's evidence. Trust lapses when no reply has arrived within
+>    earn point 1's evidence, only on a dedicated probe connection carrying
+>    a full C30, point 3, connection key for a real active credential
+>    context and live cell configuration generation (N27) that passes N7's
+>    predicate (N7, point 6). When no active context qualifies, the client
+>    skips the probe, sends nothing, and the server stays in bounded
+>    revalidation (point 2). Trust lapses when no reply has arrived within
 >    E.
 > 5. **Resume is checked when data is served,** not only on a notification
 >    from the operating system. Each serve compares the clocks of C37, and a
@@ -152,11 +171,103 @@ ADR 0004, N5, points 2 and 3 (**Firm**):
 >    lists as equivalent (N20). A hint never raises or satisfies a floor,
 >    never learns or renews a pin, and never authorises an exception.
 
-The keepalive's reply is an rxnull reply, so it is a hint under N5. It
-raises callback trust only because C24, point 7 (Firm), names that one
-case; callback trust is not a floor or a pin in N5's sense (N3, N9), and
-nothing in this specification lets the reply do anything else that N5,
-point 3, forbids (section 8).
+In M2a the keepalive's reply is an rxnull reply, so it is a hint under
+N5, point 2; from M2b onward an rxkad reply is likewise a hint while an
+rxgk reply at `auth` or `crypt` is evidence (N5, point 1). Before rxgk,
+a keepalive reply raises callback trust only because C24, point 7
+(Firm), names that one case; callback trust is not a floor or a pin in
+N5's sense (N3, N9), and nothing in this specification lets a hint do
+anything else that N5, point 3, forbids (section 8).
+
+ADR 0004, N7, points 1, 2, 5 and 6 (**Firm**):
+
+> 1. Every connection is created through one pure function. Its inputs:
+>    the cell with its protocol identifier and configuration generation
+>    (N27), server, service, context, the configured floor, any active pin,
+>    evidence, any live N12 attestation, the **current legacy
+>    permission** (whether the cell's `legacy_fileservers` setting in
+>    effect now is `cell-attested` and no N12, point 5, end has occurred
+>    since the attestation), the cell's `anonymous` setting
+>    (N3), the `fips` setting and the host's FIPS switch (O31, point 4),
+>    and the context's token and **authenticated intent** for the cell (a
+>    marker it or another context of its durable owner holds, or one that
+>    N4, points 3, 9 and 10, N11, point 6, or N27, point 6, count as
+>    held). Its
+>    result is a security profile, **anonymous** (rxnull), or a refusal.
+>    rxnull is reached only through it.
+> 2. It runs again on failover, on a volume move and on a token change. The
+>    connection key is the one C30 defines (C30, point 3). When an
+>    applicable restriction rises (a pin, a floor, a policy), connections
+>    below it are closed, and sends queued on them are fenced: a request not
+>    yet sent runs through this function again; a mutation already sent
+>    follows the lost-reply rule (C28).
+>
+> 5. Invariant, checked in the simulator (O45), stated by point 6:
+>    **no packet leaves on a connection the predicate does not permit.**
+>    No connection is ever below the configured floor. A connection is below
+>    an active pin only if it is a fileserver connection carrying a live N12
+>    attestation. rxnull packets leave only when `anonymous = "allow"` and
+>    the context has neither a token nor authenticated intent for that
+>    cell (point 1).
+> 6. **The predicate**, written once and used by points 1 and 5. A
+>    connection to a server of a cell is permitted if and only if one of
+>    these holds, and in every arm O31, point 4, permits it (under
+>    `fips = "require"` no arm holds, the anonymous arm included):
+>    - **authenticated:** its security profile meets the configured floor
+>      (N1, point 6); it meets the context's token profile (N4, point 1),
+>      with a credential not known to be expired or revoked; and its class
+>      meets an active pin's class; or
+>    - **legacy:** the current legacy permission holds (point 1); its
+>      security profile meets the configured floor; it is a
+>      fileserver connection carrying a live N12 attestation, using the
+>      companion credential (point 4) under that credential's own profile,
+>      while neither that credential nor the context's token is known to
+>      be expired or revoked (N12, points 2 and 4); or
+>    - **anonymous:** it is rxnull, `anonymous = "allow"`, and the context
+>      has neither a token nor authenticated intent for the cell (point 1).
+
+ADR 0004, N27, points 4 and 6 (**Firm**; points 1 and 2 also apply so
+that an unsupported protocol identifier is refused before any network
+I/O):
+
+> 4. Activating another protocol identifier for a cell separates
+>    connection, credential, cache and journal identities and fences a
+>    same-name reconfiguration, through the generation of point 6. A site
+>    that needs a minimum client version for it states one with
+>    `min_client_version` (O19). A cell whose protocol identifier changed can
+>    never alias connections, credentials, cache or journal with its former
+>    self.
+>
+> 6. **Configuration generation.** Each cell has a configuration generation,
+>    kept in the state directory and changed on every change of its protocol
+>    identifier, so `afs3`, then another identifier, then `afs3` again is
+>    three generations.
+>    - (protocol identifier, generation) is part of the key of tokens and
+>      credentials (C40), pin records (N9, N11), cache namespaces and pool
+>      entries (C27, C40), per-volume capabilities (N42), connections (C30,
+>      point 3) and journal record headers (N32).
+>    - On a change, handles opened under the earlier generation fail with
+>      `Stale`.
+>    - The identifier and its generation are committed together, in two
+>      checksummed copies with a commit counter (as N11, points 3 and 4).
+>      A cell whose first generation was committed is never treated as new
+>      again (S4). If neither copy can be read for such a cell, it fails
+>      closed: no connection to
+>      it is made, requests get `TokenRequired`, never anonymous data,
+>      health is "failed" and an audit event is raised, until an
+>      administrator resets the cell, which is audited. The generation is
+>      never replaced automatically. N2, point 4's carve-out does not
+>      extend to this record: only a lost state directory as a whole is
+>      N11, point 6's case.
+>    - After a deliberate change of identifier, a context that held a
+>      marker under an earlier generation of the cell is treated as holding
+>      one (N7, point 6's anonymous arm does not apply) until it runs
+>      `aklog` or `unlog`.
+
+(ADR 0004, O31, point 4, **Working**, with `fips` values **Firm** under
+N8, applies through N7, points 1 and 6: `fips = "require"` refuses every
+arm, the anonymous arm included, and `fips = "auto"` with the host FIPS
+switch on refuses rxkad.)
 
 ADR 0004, N31, points 1 and 2 (**Firm**); point 2 partly superseded by
 [ADR 0007](../adr/0007-fuse-sources-not-read.md), decision 3, for the
@@ -283,10 +394,15 @@ check (5.6, point 2); what a call records (5.6, point 3); every input
 that lowers trust (5.6, point 11), and its paragraph on the raise,
 which leaves the one input that raises it to this specification. From [rx.md](rx.md):
 the keepalive call's channel and random call number (5.6, point 3), the
-start of a keepalive call (5.7, point 1), the outcomes (section 7) and
-the reservation window R (5.2). From the seams specification (#71, its
-5.4, point 1): the reply evidence a keepalive's reply earns trust
-through.
+start of a keepalive call (5.7, point 1), the connection permit
+generation and dropping of queued sends on fence or close (5.12, point
+4), the outcomes (section 7) and the reservation window R (5.2). From
+the seams specification (#71): the reply evidence a keepalive's reply
+earns trust through (5.4, point 1) and the connection send lock, close
+fence and decision guard (5.4, point 4). From
+[state-directory.md](state-directory.md): the cell configuration
+generation record, runtime check, fail-closed loss and audited reset
+(G15, G18, G21 to G24, T01, T06, T13, T15).
 
 Section 9 shows where each invariant is kept and which test fails if it
 is broken.
@@ -343,11 +459,22 @@ is broken.
 
 ## 3. The design in short
 
-1. The keepalive is the file service's time procedure, called with the
-   null security class on a connection of its own per server key, each
-   call on a channel that has carried no call, with a call number drawn
-   from `Rng`. The connection's epoch and connection id are random too,
-   so an off-path sender must guess the whole identity to forge a reply.
+1. The keepalive is the file service's time procedure, sent on a
+   dedicated probe connection per server key that is never shared with
+   ordinary calls. Callback trust scope (server, address family and
+   local endpoint generation, K) stays distinct from connection identity
+   (C30, point 3). Each probe connection carries a real eligible active
+   credential context and its cell's live, supported protocol identifier
+   and configuration generation, and passes N7's full predicate (N7,
+   point 6). In M2a only permitted anonymous probes are sent, and a
+   token or authenticated intent precludes that path; from M2b onward an
+   authenticated or legacy probe must independently qualify under N7,
+   point 6. When no active context qualifies, the client skips the
+   probe, sends nothing, and leaves K in bounded revalidation. Each call
+   uses a channel that has carried no call, with a call number drawn
+   from `Rng`, and the connection's epoch and connection id are random
+   too, so an off-path sender must guess the whole identity to forge a
+   reply.
 2. A server key is **active** while the client holds a promise from it,
    or has a call in flight that may grant one. An active key gets a
    keepalive at once when it becomes active, then about every 60
@@ -389,8 +516,18 @@ is broken.
 - **Keepalive:** one call of the keepalive procedure (5.1.2) to K, made
   by this specification's schedule, marked as a keepalive to Rx
   ([rx.md](rx.md), 5.7, point 1).
-- **Keepalive connection:** the outgoing connection K's keepalives use
-  (5.6, point 4).
+- **Keepalive connection:** the dedicated outgoing probe connection K's
+  keepalives use (5.6, point 4), carrying a full C30, point 3, connection
+  key and never shared with ordinary calls.
+- **Connection key:** C30, point 3's selector (cell, protocol
+  identifier, configuration generation, server, service, transport,
+  security class, level, credential context and credential generation)
+  plus the established suite once the handshake has run (N39); distinct
+  from K.
+- **Eligible context:** a live real credential context active on K whose
+  cell's committed configuration generation is readable, live and
+  supported (N27; [state-directory.md](state-directory.md), G18, G21)
+  and whose probe connection passes N7, point 6 (5.6, point 4).
 - **Active key:** a K that holds at least one promise in any context, or
   has a call in flight that may grant one (callbacks.md, 5.6, point 3's
   calls other than a keepalive).
@@ -481,9 +618,11 @@ definition (N31, point 2).
   capability reply is a variable-length vector, a larger decoder for no
   decision M2a makes. Section 13, Q4 keeps the choice open.
 - A data-free status call (#65's status procedure on a file the client
-  holds) would also be a call to the server, but it names a file, may
-  grant or refresh a promise, and belongs to one credential context; the
-  keepalive belongs to the key, not to a context (5.6, point 4).
+  holds) would also be a call to the server, but it names a file and may
+  grant or refresh a promise. Although a keepalive connection carries a
+  real eligible credential context and cell generation under C30, point
+  3, and N7 (5.6, point 4), the keepalive procedure itself names no
+  file, grants no promise and updates only K's callback trust scope.
 
 Whether the procedure has arguments, and what its results are, is
 MISSING (5.1.3, 5.1.4). Whether a released fileserver answers it over
@@ -619,9 +758,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    | `trust` | none, or trusted until an instant on the boot clock, with the network generation and the episode count in force at the raise (callbacks.md's field) | raised only here (point 6); lowered by callbacks.md, 5.6, point 11, and by point 7's end | C32, points 1 and 3 |
    | `lowerings` | `u64`, rises by 1 at every lowering, checked (callbacks.md's field, 5.6, point 1) | callbacks.md, 5.6, point 11, which includes point 7's end | the lowering count; recorded by every call that records a fence tuple (callbacks.md, 5.6, point 3), so a raise can tell which promises it covers (point 7) |
    | `ka_due` | none, or a boot-clock deadline | points 4 and 5 | when the next keepalive may be sent |
-   | `ka_in_flight` | none, or the call's record: the K values it recorded (callbacks.md, 5.6, point 3), the network generation, and `lowerings`, all as at the send | point 4 | at most one keepalive in flight per K |
-   | `ka_from` | none, or the stamp the next due time counts from (point 5) | point 5 | the reply's send stamp after a `Completed` outcome that has one; otherwise the arrival of the housekeeping step that handled the outcome, or that made an attempt which sent nothing |
-   | `ka_conn` | none, or the keepalive connection and the count of its channels used (0 to 4) | point 4 | the connection's identity is Rx's; this field never holds it |
+   | `ka_in_flight` | none, or the call's record: the K values it recorded (callbacks.md, 5.6, point 3), the network generation, `lowerings`, and the probe connection's C30, point 3, selector `(cell, protocol_id, config_generation, credential_context, credential_generation, security_class, level)`, all as at the send | point 4 | at most one keepalive in flight per K |
+   | `ka_from` | none, or the stamp the next due time counts from (point 5) | point 5 | the reply's send stamp after a `Completed` outcome that has one; otherwise the arrival of the housekeeping step that handled the outcome, or that made an attempt which sent nothing (including `n7_skip` and `identity_skip`) |
+   | `ka_conn` | none, or the dedicated probe connection, its full C30, point 3, connection key (selector plus established suite once handshaken), and the count of its channels used (0 to 4) | point 4 | never shared with ordinary calls; the wire identity is Rx's and this field never holds it |
    | `ka_failures` | `u8`, saturating at 255 | points 6 and 8 | consecutive failed keepalives, for the gap of point 5 |
    | `ka_last` | none, or the receive stamp and round trip of the last keepalive that raised trust | point 6 | `afs status` (5.9) |
    | `skew` | not measured; or no sample yet; or the last sample (5.7, point 3) with its receive stamp, and whether it is above `ka.skew.warn` | 5.7 | diagnostics only |
@@ -648,9 +787,12 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      with `trust` none, `lowerings` 0, and no keepalive state;
    - K becomes active (section 4) when the client sends it the first
      call that may grant a promise, or when a reply installs one;
-   - when K becomes active and no keepalive is in flight, a keepalive is
-     due at once (point 5), so trust can be earned while the first
-     promise is in use;
+   - when K becomes active, no keepalive is in flight, and an eligible
+     context exists on K (point 4), a keepalive is due at once (point
+     5), so trust can be earned while the first promise is in use; if no
+     active context qualifies under N7, point 6, the probe is skipped,
+     nothing is sent, and K stays in bounded revalidation (C32, points 2
+     and 4);
    - until a keepalive raises trust, every entry of K is served under
      bounded revalidation (callbacks.md, 5.6, point 5; C32, point 2).
 3. **What a server's first contact may do.** A fileserver keeps callback
@@ -665,15 +807,126 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    (point 6, condition 4) and the next one earns trust. No call the
    server makes to the client is needed before trust can be earned
    `[OWN]`: C24, point 7, makes the client's own call the only evidence.
-4. **The keepalive connection and the call** `[OWN]`:
-   - each K has at most one keepalive connection: an outgoing
-     connection to the file service (5.1.1, point 2), with the null
-     security class and no credential context. Its connection key
-     (C30, point 3) names the server, the service, the transport, the
-     null class, and in place of a credential context the value "none",
-     which no other connection uses; it is never shared with a
-     credential context's connections (C18), since trust is per K and
-     not per context (C32, point 1) (section 13, Q6);
+4. **The keepalive connection, key, selection and lifecycle** `[ADR 0004
+   N7.1, N7.2, N7.5, N7.6, N27.4, N27.6: Firm; C30.3, C32.4: Working;
+   OWN for selection order and lifecycle table]`:
+   - **Trust scope is distinct from connection identity.** K (server,
+     address family and local endpoint generation; C32, point 1) is the
+     callback trust scope. It omits the cell, protocol identifier,
+     configuration generation, security class, level, credential context
+     and credential generation, and is never used as a connection key.
+     Every keepalive connection carries a full C30, point 3, connection
+     key: `(cell, protocol identifier, configuration generation, server,
+     service, transport, security class, level, credential context,
+     credential generation)` as its selector, plus the established suite
+     (N39) once the handshake has run. Each K has at most one live
+     keepalive connection, dedicated to keepalive probes: it is never
+     shared with any context's ordinary calls (status, data, directory
+     or store calls), and no ordinary connection ever carries a
+     keepalive call (C18; ADR 0006, "Terms"). There is no synthetic
+     `"none"` context (section 13, Q6); introducing a synthetic context
+     or exempting keepalives from N7's authenticated-intent rule
+     requires an owner-approved superseding ADR.
+   - **Candidate set, cell generation gate and N7 predicate.** Before
+     opening or sending on a keepalive connection for K, the client
+     forms the candidate set of every real live credential context
+     currently active on K (holding a promise from K or having a
+     promise-granting call in flight to K), each paired with its
+     `(cell, protocol identifier, configuration generation)`:
+     1. **Cell and generation gate (N27; [state-directory.md](state-directory.md),
+        G18, G21; [config-schema.md](config-schema.md), §5.4).** Run
+        G18's runtime check of the four generation finals outside K's
+        lock (C39, point 4). Exclude any candidate whose cell is refused
+        by configuration, whose protocol identifier is unsupported (N27,
+        point 2), or whose committed configuration generation is lost,
+        conflicting, unreadable or unavailable (N27, point 6; G21; T01).
+        If G18 observes a read fault or disagreement on a committed
+        cell, enter G21 at once and fence that cell (closing `ka_conn`
+        if it belongs to that cell) before any send.
+     2. **Full N7 choke-point predicate (N7, points 1 and 6).** Evaluate
+        N7, point 1's pure function (N7, point 6's predicate) for each
+        remaining candidate against that cell's configured floor, active
+        pin, evidence, live N12 attestation and current legacy
+        permission, `anonymous` setting, `fips` setting and host FIPS
+        switch (O31, point 4), and the context's token and authenticated
+        intent (including any marker held by another context of the same
+        durable owner under N4, point 3, an unconfirmed post-restart
+        marker under N4, point 9, an unreadable marker store under N4,
+        point 10, a same-boot state-directory-loss fence under N11,
+        point 6, and a prior-generation marker hold under N27, point 6):
+        - **In M2a** (null security class only; no authentication path
+          enabled): only N7, point 6's **anonymous** arm can qualify
+          (`rxnull`, `anonymous = "allow"`, O31, point 4 permits it — in
+          particular not `fips = "require"` — and the context has
+          neither a token nor authenticated intent for that cell). Any
+          token or authenticated intent precludes that path.
+        - **From M2b onward:** each arm of N7, point 6 (**authenticated**,
+          **legacy** with a live N12 attestation and live primary and
+          companion credentials, or **anonymous**) must independently
+          qualify under N7, point 6. An authenticated or legacy probe
+          uses its own real credential and credential generation and
+          never falls back to `rxnull`.
+   - **Deterministic selection, reuse and skipped probes (proposed for
+     owner decision under C32, point 4).**
+     - **Reuse:** if `ka_conn` is open, has an unused channel (fewer
+       than `ka.calls_per_conn` used), and its exact C30, point 3,
+       connection key still belongs to a qualifying candidate at the
+       same `(security class, level)` — **and**, from M2b onward, either
+       `ka_conn` is already authenticated or legacy, or no active
+       candidate now qualifies at an authenticated or legacy profile
+       while `ka_conn` is `rxnull` — reuse `ka_conn`.
+     - **Selection on open or replacement:** otherwise close any
+       existing `ka_conn` (raising its permit generation and firing its
+       close fence below) and select deterministically among the
+       qualifying candidates: from M2b onward, highest N15, point 3,
+       security-profile rank first (`rxgk` above `rxkad`, `crypt` above
+       `auth`, and `rxnull` last), breaking ties by canonical
+       `(cell name, context id)` ascending; in M2a (where every
+       qualifying candidate is `rxnull`), canonical
+       `(cell name, context id)` ascending.
+     - **Skipped probe:** if no active candidate qualifies, close any
+       existing `ka_conn` (raising its permit generation and firing its
+       close fence), send zero packets, record a local outcome counted
+       as `n7_skip` (by reason: `anonymous_denied`, `fips_required`,
+       `authenticated_intent`, `token_present`, `generation_lost`,
+       `policy_refused`), set `ka_from` to the housekeeping step's
+       arrival (point 5), leave `ka_failures` unchanged, and leave K in
+       bounded revalidation (C32, point 2) while any existing trust
+       lapses at E (point 7).
+   - **Send-permission coordination** ([rx.md](rx.md), 5.7, point 1, and
+     5.12, point 4; the seams specification, #71, its 5.4, point 4).
+     Whenever any N7 or N27 input changes in a way that ends `ka_conn`'s
+     permission — a rising floor, pin, `anonymous = "deny"`,
+     `fips = "require"` or host FIPS switch, legacy-permission end,
+     token installation, authenticated-intent marker, credential
+     expiry/revocation/generation change, protocol identifier or
+     configuration generation change, or G21/T01 generation loss — the
+     core immediately raises `ka_conn`'s **permit generation**
+     ([rx.md](rx.md), 5.12, point 4) and calls `Rpc::close` (#71, its
+     5.4, point 4, which takes the connection's send lock and fires the
+     connection fence before returning). Rx drops every queued send on
+     `ka_conn` (first DATA, later DATA, retransmissions, ACK, PING and
+     RESPONSE) before the socket call, the driver discards any send
+     action carrying an older permit generation, and the call owner
+     settles a queued keepalive as `NotSent(Closed)` and a handed one as
+     `NoReply(Closed)`. Zero datagrams for `ka_conn` are accepted by the
+     transport after `close` returns (N7, point 5).
+   - **Key and lifecycle table:**
+
+     | Event or state | Connection key (C30, point 3) | Action on `ka_conn` and queued sends | Outstanding reply and eligibility to raise trust (point 6) |
+     |---|---|---|---|
+     | Initial selection (M2a) | `(cell, afs3, G_curr, X, fs, udp, rxnull, none, ctx, gen0)` for the lowest canonical `(cell, ctx)` passing G18/G21 and N7.6 anonymous arm | Open dedicated `ka_conn` within `ka.identity_share` with fresh wire identity and `ka.conn_idle`; never shared with ordinary calls | Eligible if all of conditions 1 to 8 hold when handled |
+     | Initial selection (M2b+) | `(cell, proto, G_curr, X, fs, udp, class, level, ctx, cred_gen [+ suite])` for highest N15.3 profile then lowest canonical `(cell, ctx)` passing G18/G21 and N7.6 | Open dedicated `ka_conn` within `ka.identity_share`; authenticated or legacy arm must independently qualify under N7.6 | Eligible if all of conditions 1 to 8 hold when handled; rxkad/rxnull reply raises trust only (C24.7), never floors/pins (N5.3) |
+     | Subsequent keepalive, same key still eligible | Identical C30.3 key, fewer than `ka.calls_per_conn` channels used, and no M2b+ upgrade from `rxnull` to authenticated/legacy available | Reuse `ka_conn` on an unused channel with a fresh random call number | Eligible if conditions 1 to 8 hold |
+     | M2b+ upgrade (`rxnull` `ka_conn` while an active candidate now qualifies authenticated/legacy) | New C30.3 key at the qualifying authenticated or legacy profile | Raise permit generation and `Rpc::close` old `ka_conn` (drop queued sends); open new dedicated `ka_conn` | In-flight reply on closed `ka_conn` settled `NoReply(Closed)`; if already completed, raises only if old key still passes condition 8 in the K step |
+     | No active context qualifies (any N7.6 / O31.4 / N27 refusal) | None | Raise permit generation and `Rpc::close` any open `ka_conn` (drop queued sends); send zero packets; count `n7_skip`; K stays bounded | No new reply; any overtaken reply fails condition 8, raises nothing, `ka_failures` unchanged |
+     | Policy / floor / pin / `anonymous = "deny"` / `fips = "require"` / host FIPS / legacy-permission rise | Existing key no longer satisfies N7.6 | Immediately raise permit generation and `Rpc::close` `ka_conn`; drop all queued DATA, retransmissions, ACK, PING, RESPONSE; zero sends accepted after `close`; re-select or skip on next due probe | Queued keepalive settles `NotSent(Closed)`; handed settles `NoReply(Closed)`; any reply racing before close fails condition 8, raises nothing, `ka_failures` unchanged |
+     | Selected context gains token or authenticated intent, or its credential expires/revokes/rotates, or context becomes inactive on K | Old `(ctx, cred_gen, class, level)` no longer eligible (in M2a any token or intent precludes `rxnull`; from M2b+ token requires independent N7.6 qualification) | Immediately raise permit generation and `Rpc::close` `ka_conn`; drop all queued sends; on next due probe select an independently qualifying key or skip (`n7_skip`) | Overtaken reply fails condition 8, raises nothing, closes `ka_conn`, `ka_failures` unchanged |
+     | Second cell shares server X on K | Distinct keys `(cell1, proto1, G1, X, ...)` and `(cell2, proto2, G2, X, ...)` | Never share or alias across cells; refusal or loss on `cell1` closes only a `ka_conn` keyed to `cell1` and allows an independently eligible `cell2` to probe K under `cell2`'s key (or skips if none qualifies) | Trust scope is K, while every serve independently enforces its own cell's N7/N27/G21 fences (point 7) |
+     | Protocol identifier change and return (`afs3` → `P2` → `afs3`) | Three distinct committed keys `(cell, afs3, G1, ...)`, `(cell, P2, G2, ...)`, `(cell, afs3, G3, ...)` with `G1 ≠ G2 ≠ G3` (N27.6; state-directory.md G15, T13) | On each change, immediately raise permit generation and `Rpc::close` old `ka_conn` (drop queued sends); never reuse `G1`'s connection on `G2` or after returning to `afs3` under `G3`; prior-generation marker hold blocks anonymous arm under N27.6 until explicit `aklog` or `unlog`; unsupported protocol refused before network I/O (N27.2) | Reply from `G1` (or `G2`) fails condition 8 (stale generation), raises nothing, closes `ka_conn`; zero aliasing across the change and return |
+     | Committed generation loss (G21 / T01) and audited reset (G23 / T06) | Committed cell marked lost; no live generation until audited G23/T06 reset commits a fresh `G_new` | G18 runtime check (outside K's lock) closes gate and enters G21: raise permit generation and `Rpc::close` `ka_conn` for that cell, drop all queued sends, emit zero connections/sends/bytes for that cell, return `TokenRequired`, set health "failed", admit one loss receipt; only G23/T06 audited reset restores a fresh generation (preserving N27.6 marker holds) | Overtaken reply fails condition 8, raises nothing; lost cell is never served under K's trust even if another cell on K is trusted (point 7) |
+     | Ordinary retirement (`ka.calls_per_conn` reached, `StartRefused`, `ka.conn_idle`, address change, K inactive or record retired) | Same key (or none when K inactive/retired) | Close `ka_conn` and retire its wire identity for R (`rx.md`, 5.6, point 2); on `StartRefused` nothing was sent and a new `ka_conn` opens through selection; when K is inactive or retired, close once any in-flight call ends and never reuse | A reply to an in-flight call on a still-eligible key before K retires still checks conditions 1 to 8 |
+
    - its wire identity is drawn as [rx.md](rx.md), 5.6, point 1, draws
      every outgoing connection's `[ADR 0006 D2.1, D2.4: Working]`;
    - each keepalive takes a channel of `ka_conn` that has carried no
@@ -681,8 +934,8 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      last call has ended, the connection is closed and retires
      ([rx.md](rx.md), 5.6, point 2); the next keepalive opens a new one.
      A keepalive start that Rx refuses (`StartRefused`) opens a new
-     connection and is started there; nothing was sent (rx.md, section
-     7);
+     connection through the selection and N7/N27 checks above and is
+     started there; nothing was sent (rx.md, section 7);
    - the keepalive connection is opened with `ka.conn_idle` as its idle
      time (5.2);
    - a keepalive connection is opened only if the identity table (point
@@ -695,25 +948,35 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      `ka_from`, and the keepalive is due again `ka.min_gap` after it;
    - the keepalive connection is closed, and never reused, when K's
      record retires (callbacks.md, 5.6, point 10), when K stops being
-     active and its last keepalive has ended, or when the address the
-     client's calls to the server use changes (5.1.1, point 2);
+     active and its last keepalive has ended, when the address the
+     client's calls to the server use changes (5.1.1, point 2), or on
+     any N7/N27 invalidation in the lifecycle table above;
    - at most one keepalive per K is in flight. A cause that would make
      one due while one is in flight (point 5) makes the next one due
      when the current one ends, still no sooner than `ka.min_gap` after
      `ka_from` (point 5);
-   - **what the call records when it is sent:** the K values
+   - **what the call records when it is sent:** after G18's runtime check
+     and N7's predicate pass outside K's lock, the K values
      callbacks.md, 5.6, point 3, records for a keepalive (K's suspect
      epoch, the pause generation of K's family's socket, the resume
-     generation), the network generation (C23, point 2), and K's
-     `lowerings`, read and recorded in one K step before the call is
-     handed to the transport (point 10). It sets K's
-     `recorded_since_advance` (callbacks.md, 5.6, point 3).
+     generation), the network generation (C23, point 2), K's
+     `lowerings`, and the probe connection's C30, point 3, selector
+     `(cell, protocol identifier, configuration generation, credential
+     context, credential generation, security class, level)`, read and
+     recorded in one K step before the call is handed to the transport
+     (point 10). It sets K's `recorded_since_advance` (callbacks.md,
+     5.6, point 3).
 5. **When a keepalive is due** `[ADR 0004 C32.4: Working; OWN for the
    values]`:
-   - **steady state:** while K is active, a keepalive is due a gap after
-     `ka_from` (point 1), the gap drawn from `Rng` as `ka.jitter` says
-     (5.2);
-   - **early causes:** K becoming active (point 2); a change of the
+   - **steady state:** while K is active and has an eligible context
+     (point 4), a keepalive is due a gap after `ka_from` (point 1), the
+     gap drawn from `Rng` as `ka.jitter` says (5.2);
+   - **early causes:** K becoming active with an eligible context (point
+     2); an active K that previously skipped under `n7_skip` regaining
+     an eligible context (for example after an explicit `unlog` ends the
+     last hold, a policy reload permits probing, a qualifying token is
+     installed from M2b onward, or an audited G23/T06 reset restores a
+     cell); a change of the
      network generation; an episode (section 4); an advance of K's
      suspect epoch (callbacks.md, 5.6, point 6); a raise of the pause
      generation of K's family's socket (callbacks.md, 5.6, point 9, row
@@ -731,6 +994,11 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      every 180 seconds by default `[L1 fs_checkservers(1),
      "DESCRIPTION": UNVERIFIED]`; IronAFS keeps to `ka.interval`,
      because trust, not only reachability, waits on the next reply;
+   - **ineligible:** an active K with no eligible context (point 4)
+     sends no keepalive, closes any existing `ka_conn`, counts
+     `n7_skip`, sets `ka_from` to the housekeeping step's arrival,
+     leaves `ka_failures` unchanged, and stays in bounded revalidation
+     while any existing trust lapses at its end (point 7);
    - **inactive:** a K that is not active sends no keepalive. Its trust
      lapses at its end (point 7), and its record retires as callbacks.md,
      5.6, point 10, says.
@@ -741,10 +1009,11 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    5.4, point 1), a source that function accepts. After any other
    outcome, after a `Completed` one whose `first_sent` is none (its
    hand-off sample failed: condition 7 fails, and the reply is dropped
-   as stale, point 6), and after any attempt that sends nothing (no
-   identity slot, a failed deadline build), no send stamp exists (#71's
-   `RpcError` carries none), and `ka_from` is the arrival the
-   housekeeping step that handles the outcome or the attempt records, as any ingress records its request's arrival; that
+   as stale, point 6), and after any attempt that sends nothing
+   (`n7_skip`, `identity_skip`, a failed deadline build), no send stamp
+   exists (#71's `RpcError` carries none), and `ka_from` is the arrival
+   the housekeeping step that handles the outcome or the attempt
+   records, as any ingress records its request's arrival; that
    step runs after the call ended, so after any packet of it was sent,
    and the gap from it is never shorter than the gap from the true send.
    Before K's first keepalive, `ka_from` is none and a keepalive is due
@@ -753,9 +1022,10 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    accepted `from`, and the code for it waits with the rest of this
    version's code. The housekeeping thread sends keepalives (C39, point
    1).
-6. **The one input that raises trust** `[ADR 0004 C24.7: Firm; C32.1:
-   Working; ADR 0006 D2.4: Working]`. A keepalive's outcome raises K's
-   trust if, and only if, every one of these holds when it is handled:
+6. **The one input that raises trust** `[ADR 0004 C24.7, N7.2, N7.5,
+   N7.6, N27.4, N27.6: Firm; C32.1: Working; ADR 0006 D2.4: Working]`. A
+   keepalive's outcome raises K's trust if, and only if, every one of
+   these holds when it is handled:
    1. the outcome is `Completed` ([rx.md](rx.md), section 7), on K's
       keepalive connection, for the call this specification started
       marked as a keepalive. Rx has matched it by the full call
@@ -789,10 +1059,20 @@ point 7). Then, in order; the first failure decides `[OWN]`:
       them, beyond C37, point 4's threshold; both carry the same episode
       count; the receipt is within E of the send on the boot clock; and
       a fresh sample, taken when the raise is made, shows no more than E
-      since the receipt and the same episode count as the receipt.
-   Conditions 3 to 7, the end check of point 7 and the write of `trust`
-   are one K step (point 10), so no lowering can fall between the check
-   and the raise. Then `trust` becomes "trusted until the receive
+      since the receipt and the same episode count as the receipt;
+   8. the probe connection's recorded C30, point 3, selector `(cell,
+      protocol identifier, configuration generation, credential context,
+      credential generation, security class, level)` still names that
+      cell's current live, supported committed configuration generation
+      (no G21/T01 loss, protocol change or configuration refusal
+      observed) and still passes N7, point 6's predicate in this K step,
+      reading only in-memory state (G18's runtime disk check runs
+      outside K's lock, C39, point 4) `[ADR 0004 N7.2, N7.5, N7.6,
+      N27.4, N27.6: Firm]`.
+   Conditions 3 to 8, the end check of point 7 and the write of `trust`
+   are one K step (point 10), so no lowering, policy rise, token/intent
+   change or generation fence can fall between the check and the raise.
+   Then `trust` becomes "trusted until the receive
    stamp's boot instant plus E", recorded with the current network
    generation and the receive stamp's episode count, or keeps a later
    instant it already holds, with the generation and count taken now
@@ -801,11 +1081,14 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    If any condition fails, nothing is raised, the failing condition is
    counted (5.9), and:
    - a failure of condition 1 or 2 is a failed keepalive (point 8);
-   - a failure of conditions 3 to 7 is not a failure of the server: the
-     reply is dropped as stale, `ka_failures` is unchanged, and a
-     keepalive is due as point 5 says for the cause that changed (a
-     network change, an episode, an advance, a pause or a lowering)
-     `[OWN]`.
+   - a failure of conditions 3 to 8 is not a failure of the server: the
+     reply is dropped as stale, `ka_failures` is unchanged, if condition
+     8 failed `ka_conn` is closed (raising its permit generation and
+     firing its close fence), and a keepalive is due as point 5 says
+     for the cause that changed (a network change, an episode, an
+     advance, a pause, a lowering, or re-selection of another eligible
+     context if one exists; otherwise point 4's skip rule keeps K
+     bounded) `[OWN]`.
    Nothing the callback service receives (C24, point 7), no other call's
    reply, no ABORT, no ICMP error and no server time raises trust
    (section 8).
@@ -820,7 +1103,13 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      current is served under bounded revalidation (C32, point 2) until a
      call sent after the latest lowering revalidates it: the mismatch of
      the count alone selects that branch. An entry whose tuple differs
-     is suspect (callbacks.md, 5.6, point 4), whatever its count.
+     is suspect (callbacks.md, 5.6, point 4), whatever its count. Trust
+     is per K (C32, point 1), while every serve independently enforces
+     its own cell's live configuration generation, policy and credential
+     fences (N7, point 2; N27, point 6;
+     [state-directory.md](state-directory.md), G18, G21): a cell whose
+     generation is lost, changed or refused is never served under K's
+     trust.
    - **Why.** callbacks.md, 5.6, point 11, lowers trust on a reset or a
      failed call, the signals by which assumption A14 lets the client
      learn of a lost callback (C32, point 3). A reset also advances the
@@ -865,10 +1154,12 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      2): `Aborted`, and `NoReply` with the causes `Deadline`, `PeerLost`,
      `ReplyTooLarge` and `Security`.
    - **A local outcome:** the server was not asked, or the client itself
-     ended the call: `StartRefused`, `IdentityExhausted`,
+     ended the call: `n7_skip` (no eligible context under point 4);
+     `StartRefused`, `IdentityExhausted`,
      `DeadlineInvalid` and `ProtocolViolation`; `DeadlineExceeded` and
      `KeyExhausted` with `sent_any` clear; `Fenced` and `Cancelled`, which
-     only the client causes; and, in the seams specification's terms,
+     only the client causes (including N7 or N27 close fences under
+     point 4); and, in the seams specification's terms,
      every `NotSent` cause, and `NoReply` with the causes `Cancelled`,
      `Closed`, `NetworkChanged` and `ClockFailed`. A network change and a
      clock failure each end trust by themselves (point 7, "End"); the
@@ -910,11 +1201,11 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    and lowers no trust), and the end of the trust the last
    raise set, E after its receipt (point 7). When keepalives go out on
    schedule, the first is at most `ka.interval` plus `ka.deadline` after
-   the loss; when one is not sent (no identity slot, a failed clock
-   sample or deadline build, section 6, point 1), the second applies,
-   at most E after the last receipt. So the bound is at most the larger
-   of `ka.interval` + `ka.deadline` and E: 120 seconds with this
-   version's values. If A14 fails, this bound does not hold;
+   the loss; when one is not sent (`n7_skip`, no identity slot, a failed
+   clock sample or deadline build, section 6, point 1), the second
+   applies, at most E after the last receipt. So the bound is at most
+   the larger of `ka.interval` + `ka.deadline` and E: 120 seconds with
+   this version's values. If A14 fails, this bound does not hold;
    callbacks.md, 5.8, point 3, says what then changes.
 10. **The K step, and order** `[OWN]`. Every read or change of K's
     `trust` and `lowerings` is one **K step**: it runs under K's record
@@ -922,25 +1213,30 @@ point 7). Then, in order; the first failure decides `[OWN]`:
     step only, with no RPC wait, disk write or kernel notification
     under it (C39, point 4). The K steps are: every lowering of
     callbacks.md, 5.6, point 11, including point 7's ends; every raise;
-    a call's recording when it is sent, of its fence values and of
-    `lowerings` (point 4; callbacks.md, 5.6, point 3); and a serve's
-    decision, of any end that is due, the fence check and the branch
-    from `trust`, `hold` and `lowerings` (callbacks.md, 5.6, points 4
-    and 5). A K step that records or checks a fence tuple takes the
-    fence table's lock inside K's, last, as that lock's leaf rule says
-    (callbacks.md, 5.6, point 2). A K step is
+    a call's recording when it is sent, of its fence values,
+    `lowerings` and C30, point 3, selector (point 4; callbacks.md, 5.6,
+    point 3); and a serve's decision, of any end that is due, the fence
+    check and the branch from `trust`, `hold` and `lowerings`
+    (callbacks.md, 5.6, points 4 and 5). A K step that records or checks
+    a fence tuple takes the fence table's lock inside K's, last, as that
+    lock's leaf rule says (callbacks.md, 5.6, point 2). A K step is
     the same kind of single step as the callback service's tick
-    (callbacks.md, 5.6, point 14). The fence check's clock comparison
-    and the fresh sample of condition 7 are reads, not waits, and run
-    inside the raise's K step; a clock sample through the clock seam is
-    not a lock of C39, point 4's order (callbacks.md, 5.6, point 2). So for one keepalive the order is: sent
-    (point 4, its values read in a K step); its outcome; then one K step
-    that applies any end that is due (point 7), checks conditions 3 to
-    7, and raises or does not. A lowering is a K step of its own, so it
-    is wholly before the raise's step, where condition 6 sees it, or
-    wholly after it, where it lowers the raised trust: no interleaving
-    lets a raise survive a lowering recorded before it. Conditions 1 and
-    2 are properties of the outcome, known before the step.
+    (callbacks.md, 5.6, point 14). G18's runtime disk reads
+    ([state-directory.md](state-directory.md), G18) run outside K's lock
+    (C39, point 4); condition 8 of point 6 reads only in-memory
+    generation, policy, context and N7 state inside the raise's K step.
+    The fence check's clock comparison and the fresh sample of condition
+    7 are reads, not waits, and run inside the raise's K step; a clock
+    sample through the clock seam is not a lock of C39, point 4's order
+    (callbacks.md, 5.6, point 2). So for one keepalive the order is:
+    G18 check and N7 selection outside K's lock; sent (point 4, its
+    values read in a K step); its outcome; then one K step that applies
+    any end that is due (point 7), checks conditions 3 to 8, and raises
+    or does not. A lowering or N7/N27 fence is wholly before the raise's
+    step, where condition 6 or 8 sees it, or wholly after it: no
+    interleaving lets a raise survive a lowering or invalidation
+    recorded before it. Conditions 1 and 2 are properties of the
+    outcome, known before the step.
 
 
 ### 5.7 Server time
@@ -1072,13 +1368,14 @@ carries a byte of a reply other than a counted abort code's value class
 and, once measured, the skew.
 
 - **Counters,** per K and in aggregate: keepalives sent; trust raised;
-  raises refused, by the condition of 5.6, point 6, that failed;
-  keepalives failed, by outcome; local outcomes, by kind (5.6, point
-  8); abort codes, by value class; replies
-  malformed; `identity_skip`; connections opened and closed; trust
-  lapsed at its end; lowerings by cause (those of callbacks.md, 5.6,
-  point 11, and the lapse); skew samples taken and refused
-  (`time_refused`), and samples skipped for round trip or episode.
+  raises refused, by the condition of 5.6, point 6, that failed
+  (conditions 1 to 8); keepalives failed, by outcome; local outcomes,
+  by kind (5.6, point 8); `n7_skip`, by reason (5.6, point 4); abort
+  codes, by value class; replies malformed; `identity_skip`;
+  connections opened and closed; trust lapsed at its end; lowerings by
+  cause (those of callbacks.md, 5.6, point 11, and the lapse); skew
+  samples taken and refused (`time_refused`), and samples skipped for
+  round trip or episode.
 - **Events:** one `KeepaliveSummary` per `ka.report_interval` with the
   counts since the last, if any is non-zero; one `KeepaliveLost` when an
   active K's trust lapses or is lowered after it was raised, and one
@@ -1097,9 +1394,13 @@ and, once measured, the skew.
   last keepalive reply, `ka_failures`, the last failed outcome, the
   skew sample (whether one exists, its value, sign, uncertainty, age and
   whether it is in warning: samples come only from keepalives), the
-  counters, and every K are per K, not per credential context (5.6,
-  point 4): machine-wide per-server state and counters, in the
-  administrator's projection only, in both commands (O12, point 1).
+  counters, and every K are per K (C32, point 1), not per credential
+  context, even though each probe connection carries a real eligible
+  context under C30, point 3, and N7 (5.6, point 4): machine-wide
+  per-server state, counters and probe-connection choices belong to the
+  administrator's projection only, in both commands (O12, point 1; O16),
+  so one user never observes another context's identity, cell or probe
+  activity.
   Queued for callbacks.md: its 5.9 `afs status` bullet shows `trust`,
   `hold` and the last advance and lowering with no projection; under
   O12, point 1, they are machine-wide state, in the administrator's
@@ -1113,10 +1414,10 @@ and, once measured, the skew.
   the caller's own credential context observed it (O12, point 1): the
   callbacks that context holds, the revalidation mode over its own
   entries, and the last contact and round-trip time of its own calls
-  (not keepalives, which belong to no context; their definition is not
-  this specification's); a K that context has not called does not
-  appear. It shows no skew in either projection: skew is a check of
-  `afs diagnose` (O12, point 2).
+  (not machine-wide keepalives, which may run under another eligible
+  context on K; user-call timing is not this specification's); a K that
+  context has not called does not appear. It shows no skew in either
+  projection: skew is a check of `afs diagnose` (O12, point 2).
 - **`afs diagnose`** (O12, points 2, 4 and 5, and O40, point 2; O12,
   point 2, and O40, point 2, as amended on 2026-11-21). In the
   administrator's projection, per K: whether keepalives earn trust, with
@@ -1189,14 +1490,15 @@ Every value read from a reply is untrusted (coding standards rule 2).
    of outcomes, lowerings, network changes and episodes (coding
    standards rule 1).
 3. **Fail towards suspicion.** Every failure, of the keepalive, of the
-   identity budget, of a deadline build or of a clock sample, leaves K
-   untrusted or lowers it, and so leaves K in bounded revalidation (C32,
-   point 2). No failure raises trust, and no failure drops or delays a
-   lowering.
+   identity budget, of a deadline build or of a clock sample, and every
+   `n7_skip` (5.6, point 4), leaves K untrusted or lowers it, and so
+   leaves K in bounded revalidation (C32, point 2). No failure raises
+   trust, and no failure drops or delays a lowering.
 4. **State left behind.** A failed keepalive leaves its connection (with
    its remaining channels) for the next keepalive, unless the outcome was
-   `Fenced`, in which case the connection is closed `[OWN]`. Nothing else
-   is left but counters and the due time.
+   `Fenced` or an N7 or N27 invalidation closed it (5.6, point 4), in
+   which case the connection is closed `[OWN]`. Nothing else is left but
+   counters and the due time.
 5. **No server answers the keepalive** (it lacks the procedure, needs
    authentication, or is down): the client never trusts it, and serves
    its data under bounded revalidation for as long as that lasts. This
@@ -1226,7 +1528,10 @@ cannot see it (ADR 0004, O23; ADR 0006, "Context").
 | Exhausting wire identities by making many servers active | keepalives use at most `ka.identity_share`; beyond it no keepalive is sent and those servers stay in bounded revalidation; data calls keep the other half of `rx.identity_bound` (5.6, point 4) |
 | Making the client send a stream of keepalives (a flapping network, forged ABORTs, many lowerings) | at most one per K per `ka.min_gap`, with a doubling gap after failures (5.6, point 5) |
 | A large or malformed reply | `ka.reply` is the Rx call's reply cap; the decoder is strict, with no trailing bytes (5.2, 5.4) |
-| Using the keepalive to learn about the client | the keepalive goes only to servers the client already holds promises from, carries no argument (5.1.3) and no credential (5.6, point 4) |
+| Using the keepalive to learn about the client | the keepalive goes only to servers the client already holds promises from, carries no argument (5.1.3), and uses only a real eligible context permitted by N7, point 6 (5.6, point 4); in M2a it sends no credential and runs only where anonymous access is permitted |
+| A keepalive sending an anonymous packet where policy, FIPS, a token or authenticated intent forbids it | full N7, point 6, predicate checked before open and send; permit generation raised and `Rpc::close` fence fired on every policy, FIPS, floor, pin, legacy-permission, token, intent, credential-generation or cell-generation invalidation, dropping all queued sends before the socket call ([rx.md](rx.md), 5.12, point 4; #71, 5.4, point 4); probes skipped when no active context qualifies (5.6, point 4) |
+| A keepalive connection aliasing across two cells sharing a server, across a protocol change and return, or across a lost generation | full C30, point 3, connection key carrying `(cell, protocol identifier, configuration generation, credential context, credential generation)` on a dedicated probe connection; G18 runtime check and immediate G21/T01 fence on loss; condition 8 re-check at raise (5.6, points 4 and 6; N27, points 4 and 6) |
+| An overtaken in-flight keepalive reply raising trust after policy, token, intent, credential or generation changed | condition 8 of 5.6, point 6, re-checks the cell's live committed generation and N7, point 6, in the raise's K step; an overtaken reply raises nothing and closes `ka_conn` |
 | Crashing the daemon | no panic, checked arithmetic (sections 6 and 7); the fuzz target (10.4) |
 
 ## 9. How the invariants are kept
@@ -1238,15 +1543,17 @@ cannot see it (ADR 0004, O23; ADR 0006, "Context").
 | C23, point 2: the network generation | 5.6, point 6, condition 5; point 5's early cause | KA6 |
 | C24, point 7: trust raised only by a reply to the client's own call, matched by its random identity | 5.6, point 6 | KA2, KA3, KA4 |
 | C26, point 2: expiry counted from the send on the boot clock | 5.7, point 6 (no server time lengthens it) | KA18 |
-| C30, points 1 and 3: the one socket; the connection key | 5.1.1, point 2; 5.6, point 4 | KA1 |
+| C30, points 1 and 3: the one socket; the full connection key | 5.1.1, point 2; 5.6, point 4 | KA1, KA1.1 to KA1.8 |
 | C32, point 1: per K, on the callback socket, no older than E, since the last network change or resume, matched by the random identity | 5.6, points 4, 6, 7 and 10 | KA2 to KA8, KA21 |
-| C32, point 2: bounded revalidation without fresh evidence | 5.6, points 2, 7 and 8 | KA9, KA22 |
-| C32, point 4: keepalives to servers holding callbacks; trust lapses within E | 5.6, points 2, 5 and 7 | KA1, KA10, KA11 |
+| C32, point 2: bounded revalidation without fresh evidence | 5.6, points 2, 4, 7 and 8 | KA1.2 to KA1.8, KA9, KA22 |
+| C32, point 4 (proposed Working amendment): keepalives only on a dedicated probe connection passing N7, point 6, and N27; skip and stay bounded when no context qualifies; trust lapses within E | 5.6, points 2, 4, 5 and 7 | KA1, KA1.1 to KA1.8, KA10, KA11 |
 | C32, point 5: resume checked when data is served | 5.6, point 6, conditions 4 and 7 (the fence check compares the clocks first) | KA5 |
 | C32, point 6: shown in `afs status` and the logs | 5.9 | KA15 |
 | C37, points 1, 4, 5 and 6 | 5.6, point 5 (boot-clock due times); 5.6, point 6, condition 7; 5.7, point 5 | KA5, KA17 |
 | C38, points 1 to 4 | 5.8; 5.4, point 3; section 6, point 7 | the converter's tests (#82); KA19 |
-| N5, points 2 and 3: an rxnull reply is a hint, which raises no floor or pin | 5.6, point 6 (trust only, under C24, point 7); 5.7, point 5 | KA16 |
+| N5, points 2 and 3: an rxnull or rxkad reply is a hint, which raises no floor or pin | 5.6, point 6 (trust only, under C24, point 7); 5.7, point 5 | KA16 |
+| N7, points 1, 2, 5 and 6 (and O31, point 4, through N7, point 6): choke-point predicate, zero forbidden packets including queued sends, close fence and permit generation | 5.6, points 4, 5, 6 (condition 8) and 8; [rx.md](rx.md), 5.7, point 1, and 5.12, point 4; #71, 5.4, point 4 | KA1.1 to KA1.8, KA2.1, KA2.2 |
+| N27, points 4 and 6: cell protocol identifier and configuration generation isolation, no alias across change and return, fail-closed on generation loss | 5.6, points 4, 6 (condition 8) and 7; [state-directory.md](state-directory.md), G15, G18, G21 to G24 | KA1.6, KA1.7, KA1.8, KA2.2 |
 | O12, point 2, O40, point 2, and O50, point 1, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field; a warning above `ka.skew.warn` of measured absolute skew; otherwise "not measured" with no value | 5.7, points 1, 3 and 4; 5.9 | KA16, KA19 |
 | O12, points 1, 4 and 5: the keepalive's part of what `afs status` and `afs diagnose` show (the revalidation mode; trust, the last keepalive reply, failures and the skew sample and its result in the administrator's projection only), the `--json` form, the user projection of both commands | 5.9 | KA15, KA16, KA23 |
 | ADR 0006 D2.1 and D2.4: the keepalive's identity | 5.5, point 2; 5.6, point 4 | KA3, KA12 |
@@ -1301,15 +1608,135 @@ result that must be seen. "Trusted" means K's `trust` is set and its
 recorded entries are served without revalidation; "bounded" means
 bounded revalidation.
 
-- **KA1 Establishment.** No record for the server. A status call grants
-  a promise. A keepalive goes out at once on a new keepalive connection
-  with the null class, to the file service's port at the address the
-  status call used; nothing is sent to a server the client holds no
-  promise from and calls nothing that may grant one. Until its reply,
-  the entry is served bounded.
-- **KA2 The raise.** KA1's keepalive is answered. K becomes trusted
-  until the receive instant plus E; the entry is served without
-  revalidation while its promise is valid.
+- **KA1 Establishment and N7/N27 send traces.** No record for the
+  server. A status call grants a promise. A keepalive goes out at once
+  only when an eligible active context exists on K (5.6, point 4), on a
+  dedicated probe connection carrying that context's full C30, point 3,
+  connection key `(cell, protocol identifier, configuration generation,
+  server, service, transport, security class, level, credential context,
+  credential generation)`, to the file service's port at the address the
+  status call used, never shared with ordinary calls; nothing is sent to
+  a server the client holds no promise from and calls nothing that may
+  grant one. Until its reply, the entry is served bounded. Each subcase
+  below records the full N7, point 5, send trace at transport acceptance
+  ([rx.md](rx.md), 5.7, point 1, and 5.12, point 4; #71, 5.4, point 4)
+  and requires zero forbidden sends, queued packets (first DATA,
+  retransmissions, ACK, PING and RESPONSE) included:
+  - **KA1.1 Allowed anonymous use (M2a positive control).** Cell `C1`
+    has committed live generation `(afs3, G1)`, `anonymous = "allow"`
+    and `fips = "auto"` (host FIPS switch off); active context `A` holds
+    neither a token nor authenticated intent. The trace shows one
+    dedicated `rxnull` probe connection with key
+    `(C1, afs3, G1, X, fs, udp, rxnull, none, A, gen0)`, one
+    `fs.get_time` on an unused channel with a random call number, and no
+    sharing with `A`'s status connection.
+  - **KA1.2 Anonymous denied (`anonymous = "deny"`).** Run with
+    `anonymous = "deny"` at start, and separately reload from `allow` to
+    `deny` while a keepalive packet (first DATA, retransmission, ACK or
+    PING) is queued on `ka_conn`. On reload, `ka_conn`'s permit
+    generation rises and `Rpc::close` fires its send-lock fence before
+    returning. The send trace records zero forbidden packets accepted by
+    the transport (every queued send dropped), `ka_conn` closed,
+    `n7_skip` (`anonymous_denied`) counted, `ka_failures` unchanged, and
+    K kept in bounded revalidation with any prior trust lapsing at E.
+  - **KA1.3 Required FIPS (`fips = "require"`).** With
+    `anonymous = "allow"`, set `fips = "require"` at start and
+    separately mid-flight while a probe packet is queued. Zero packets
+    are accepted by the transport after `close` returns (zero at start),
+    all queued sends are dropped, `ka_conn` closes, `n7_skip`
+    (`fips_required`) counts, `ka_failures` is unchanged, and K stays
+    bounded.
+  - **KA1.4 Authenticated intent.** With `anonymous = "allow"` and no
+    token, test each intent source at start and mid-flight while a probe
+    packet is queued: context `A`'s own marker, a marker held by another
+    context of `A`'s durable owner (N4, point 3), an unconfirmed
+    post-restart marker (N4, point 9), an unreadable marker store (N4,
+    point 10), a same-boot state-directory-loss fence (N11, point 6),
+    and a prior-generation marker hold (N27, point 6). Zero `rxnull`
+    packets are accepted (queued sends dropped through permit generation
+    and close fence), `n7_skip` (`authenticated_intent`) counts, and K
+    stays bounded. Once explicit `unlog` ends the last hold (and no
+    other fence holds), eligibility resumes and the next probe succeeds.
+  - **KA1.5 Token present or gained (M2a refusal and M2b+ independent
+    qualification).** Context `A` holds a token, or gains a token while
+    an `rxnull` probe connection is open with a packet queued, under
+    `anonymous = "allow"`. In M2a: `ka_conn`'s permit generation rises
+    and `Rpc::close` fires, zero `rxnull` packets are accepted after
+    `close` returns (queued sends dropped), `n7_skip` (`token_present`)
+    counts, and K stays bounded. From M2b onward: `rxnull` `ka_conn`
+    closes with zero `rxnull` sends after `close`; an authenticated (or
+    attested legacy) probe opens a dedicated connection only if it
+    independently passes N7, point 6 (meets configured floor, token
+    profile, active pin, FIPS and live N12 attestation/companion as
+    applicable); if the token is expired, revoked, below floor or pin,
+    or blocked by host FIPS under `auto`, zero packets leave and K stays
+    bounded.
+  - **KA1.6 Second cell sharing server X.** Cells `C1` and `C2` both use
+    fileserver `X` on the same K. `C1` has `anonymous = "deny"` (and
+    separately a token or intent marker in M2a); `C2` has
+    `anonymous = "allow"` with eligible active context `B`. Assert: `C1`
+    produces zero probe connections and zero sends; `C2`'s probe runs on
+    `C2`'s own key `(C2, afs3, G_C2, X, ..., B, ...)`, never aliasing
+    `C1`; when `C2` also becomes ineligible or `B` becomes inactive,
+    `ka_conn` closes and zero packets leave. Separately, with both `C1`
+    and `C2` eligible, verify deterministic selection (N15, point 3,
+    profile rank then canonical `(cell, context_id)` ascending) and that
+    invalidating the selected cell closes `ka_conn` and opens a fresh
+    connection for the remaining eligible cell (or skips if none).
+  - **KA1.7 Protocol change and return (`afs3` → `P2` → `afs3`).** With
+    a test-only second supported protocol identifier `P2`
+    ([state-directory.md](state-directory.md), T13), commit `C1` at
+    `(afs3, G1)`, open `ka_conn` and queue a probe. Change `C1` to
+    `(P2, G2)` and then back to `(afs3, G3)` with three distinct
+    scripted draws. Assert: each change raises `ka_conn`'s permit
+    generation, fires `Rpc::close`, drops every queued packet, leaves
+    zero packets on the retired generation, and never reuses `G1`'s
+    connection on `G2` or after returning to `afs3` under `G3`; the keys
+    `(C1, afs3, G1, ...)`, `(C1, P2, G2, ...)` and `(C1, afs3, G3, ...)`
+    are disjoint with zero aliasing; a prior-generation marker hold
+    blocks the anonymous arm under N27, point 6, until explicit `aklog`
+    or `unlog`. In production, an unsupported protocol identifier is
+    refused before any network I/O (N27, point 2).
+  - **KA1.8 T01/G21 configuration generation loss and G23/T06 reset.**
+    Commit `C1` at `(afs3, G1)`. Damage both payload copies at startup
+    and separately on a fresh fixture while serving with `ka_conn` open
+    and a probe queued; repeat with both missing, both I/O failures,
+    mixed causes, and either evidence file missing
+    ([state-directory.md](state-directory.md), G18, G21, T01). Assert:
+    G18's runtime check runs outside K's lock, closes the gate and
+    enters G21; `ka_conn`'s permit generation rises and `Rpc::close`
+    fires; every queued packet is dropped; zero connections, zero sends
+    and zero bytes leave for `C1`; requests to `C1` get `TokenRequired`,
+    health becomes "failed", one durable loss admission is emitted per
+    lost stamp (G21 to G22), `n7_skip` (`generation_lost`) counts,
+    `ka_failures` is unchanged, and `C1` stays fenced across restarts
+    (never served under K's trust even if another cell on K raises K's
+    trust). Only an authorised, audited reset
+    ([state-directory.md](state-directory.md), G23, T06) committing a
+    fresh generation restores `C1`'s probe eligibility, preserving any
+    N27, point 6, marker hold.
+- **KA2 The raise and condition 8.**
+  - **KA2.1 Permitted raise.** KA1.1's (or, from M2b onward, a
+    qualifying authenticated or legacy) keepalive is answered and passes
+    conditions 1 to 8 of 5.6, point 6. K becomes trusted until the
+    receive instant plus E; entries of live eligible cells validated at
+    K's current `lowerings` are served without revalidation while their
+    promises and independent cell, generation and credential fences
+    remain valid.
+  - **KA2.2 Overtaken outstanding reply (condition 8 refusal).** A
+    keepalive is already handed to the transport when, before its reply
+    is handled in the raise's K step, one of these occurs (tested
+    separately, including under simulator interleaving and scripted
+    `Rpc`): `anonymous` changes to `deny`; `fips` changes to `require`;
+    context `A` gains a token or authenticated intent (M2a); `A`'s
+    credential generation rotates, expires or is revoked (M2b+); the
+    cell's protocol identifier or configuration generation changes
+    (`G1` → `G2`); or G21/T01 generation loss is observed. Assert:
+    raising the permit generation and calling `Rpc::close` fences all
+    further sends immediately; even if the already-in-flight reply
+    arrives before or races with the close, condition 8 fails in the K
+    step, nothing is raised, `ka_conn` is closed, the condition 8
+    refusal is counted, `ka_failures` is unchanged, and K stays bounded.
 - **KA3 Identity.** A reply with the keepalive's epoch and connection id
   but another call number, one with another connection id, and one from
   another source address: none completes the call, none raises trust.
@@ -1519,7 +1946,10 @@ From the working decisions this rests on:
   limits measured throughput."
 - ADR 0004, C32: "M2 measurements against the test cell and through NAT
   show the intervals below serve stale data or cost too many
-  revalidations."
+  revalidations, or skipping probes when no real active context
+  qualifies under N7 costs unacceptable revalidations (any synthetic
+  context or exemption from N7's authenticated-intent rule requires a
+  superseding ADR)."
 - ADR 0004, C37: "the M2 sleep, hibernation, Modern Standby and VM-pause
   tests show a clock below does not behave as its documentation says,
   or a supported target lacks a valid pair."
@@ -1563,6 +1993,11 @@ This specification's own choices:
   failures lower trust, and so how often it applies);
 - M2a reads a capability word, or the capability query is needed for
   another reason (Q4);
+- the proposed deterministic context-selection order (5.6, point 4) is
+  revised by the owner or causes excessive probe churn on multi-cell
+  servers (any synthetic context or exemption from N7's
+  authenticated-intent rule requires an owner-approved superseding ADR,
+  not a specification edit);
 - the registry, the capabilities draft, RFC 4787 or the reference
   pages are revised (register rows E7, E9, E10 and E56).
 
@@ -1575,13 +2010,14 @@ This specification's own choices:
 | N1 | SPECIFICATION | RFC 4787, "Network Address Translation (NAT) Behavioral Requirements for Unicast UDP", BCP 127, January 2007, register of editions row E56: §4.3 (REQ-5, REQ-6) and §5, both allowlisted there for facts about NATs, so those facts are CONFIRMED | 5.1.1, 5.2, 10.5 |
 | L1 | DOCUMENTATION | OpenAFS reference pages `afsd(8)` ("DESCRIPTION", "CAUTIONS" and the `-nosettime` and `-settime` options) and `fs_checkservers(1)` ("DESCRIPTION", "OPTIONS"), register of editions row E10. A lead only | 5.1.2, 5.6, 5.7 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) row `[DES-011]` (ports and services), re-read on 2026-11-21. The record has no row on keepalives or a server's time; its clock rows (`[DES-012]` to `[DES-017]`, `[DES-019]`) are C37's and C38's | 5.1 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A13, A14; C6, C16, C18, C23, C24, C26, C30, C32, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N3, N5, N9, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A13, A14; C6, C16, C18, C19, C23, C24, C26, C30, C32 (point 4 as proposed for amendment in "Review"), C37, C38, C39, C40, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O16, O23, O31, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N3, N4, N5, N7, N9, N11, N12, N15, N27, N31, N39, N47 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md): decision 1, points 5, 6 and 9; decision 2, points 1, 2 and 4 | 1, 5.5, 5.6, 8, 9 |
 | D3 | DECISION | the amendment of ADR 0004 of 2026-11-21 ([overview](../adr/0004-architecture.md), "Review", its bullet "Fileserver skew only on qualified evidence"), and the owner's decision of 2026-11-20 it carries | 1, 2, 5.2, 5.7, 5.9, 9, 11 |
-| D4 | DECISION | [callbacks.md](callbacks.md): 5.1.4, 5.4, 5.6 (points 1 to 6, 9 to 11 and 14), 5.8, 5.9 (its `afs status` bullet lacks the projection 5.9 here applies; queued for callbacks.md, 5.9 here), section 6, 10.5 and section 13; [rx.md](rx.md): 5.2, 5.6, 5.7, 5.12 and section 7; [xdr.md](xdr.md): 5.2 and 5.4 | 2, 5, 6, 7 |
+| D4 | DECISION | [callbacks.md](callbacks.md): 5.1.4, 5.4, 5.6 (points 1 to 6, 9 to 11 and 14), 5.8, 5.9 (its `afs status` bullet lacks the projection 5.9 here applies; queued for callbacks.md, 5.9 here), section 6, 10.5 and section 13; [rx.md](rx.md): 5.2, 5.6, 5.7 (point 1), 5.12 (point 4) and section 7; [xdr.md](xdr.md): 5.2 and 5.4 | 1, 2, 5, 6, 7, 8, 9, 10 |
 | D5 | DECISION | the VL and FS read specification (#65): its 5.1.1 (framing, services) and section 2, point 3 (procedures not used; its sentence on the time procedure is superseded by this specification, section 13, Q10) | 5.1 |
-| D6 | DECISION | the seams specification (#71): its 5.3, points 1 and 2 (`Stamp`, `Deadline`, episodes, the sampling function) and 5.4, point 1 (`Reply`, `ReplyEvidence`, the trust conditions) | 4, 5.6, 5.7, 6 |
+| D6 | DECISION | the seams specification (#71): its 5.3, points 1 and 2 (`Stamp`, `Deadline`, episodes, the sampling function), 5.4, point 1 (`Reply`, `ReplyEvidence`, the trust conditions) and 5.4, point 4 (the close fence, send lock and decision guard) | 1, 4, 5.6, 5.7, 6, 8, 9, 10 |
 | D7 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
+| D8 | DECISION | [state-directory.md](state-directory.md): G15, G18, G21 to G24, T01, T06, T13, T15 (cell configuration generation, runtime check, fail-closed loss and audited reset); [config-schema.md](config-schema.md): 5.2.2, 5.2.7 and 5.4 (cell policy keys and refused cells) | 1, 4, 5.6, 8, 9, 10 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition
@@ -1662,12 +2098,24 @@ server release, date, scenario and the evidence label EXECUTED.
   cause (5.6, point 1), so the slot table does not wait on it. Until then a connection Rx retires early is a local
   outcome (5.6, point 8), which costs a new connection and never
   lowers trust.
-- **Q6. The keepalive's connection key.** C30, point 3, names a
-  credential context in every connection key; the keepalive belongs to
-  none (5.6, point 4). Recommendation: the client's connection
-  specification names the value "none" for the keepalive only, so no
-  credential context's connection can carry a keepalive and no keepalive
-  connection carries a context's call.
+- **Q6. The keepalive's connection key. Settled (pending owner acceptance
+  of the proposed C32, point 4, Working amendment and context-selection
+  rule).** The previous `"none"` sentinel is removed: it lacked a real
+  context and omitted the cell, protocol identifier and configuration
+  generation, allowing anonymous probes where policy, FIPS, tokens,
+  authenticated intent or generation loss forbade them. Trust scope K
+  (C32, point 1) stays distinct from connection identity (C30, point 3).
+  Every keepalive connection is a dedicated probe connection carrying a
+  full C30, point 3, key for a real eligible active context and live
+  supported cell configuration generation passing N7, point 6 (5.6,
+  point 4); in M2a only permitted anonymous probes are sent and any
+  token or authenticated intent precludes that path, while from M2b
+  onward authenticated and legacy probes must independently qualify
+  under N7, point 6. When no active context qualifies, the probe is
+  skipped and K stays in bounded revalidation (C32, points 2 and 4).
+  Kept here so that the question's number stays stable. Any future
+  synthetic context or exemption from N7's authenticated-intent rule
+  requires an owner-approved superseding ADR.
 - **Q7. Server time once the lab has reported.** In this version server
   time is "not measured" (5.7, point 1). If the capture-backed version
   qualifies all three of 5.7, point 1's items, it opens the gate, and the

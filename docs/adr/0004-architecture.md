@@ -1158,3 +1158,90 @@ The full record, with every finding and its disposition, is
   read. The correction changes no decision of this ADR. Separately, ADR
   0007, decision 3, partly supersedes N31, point 2 (part 4); this ADR's
   status line and part 4's say so.
+- **Proposed amendment (pending owner acceptance): C32, point 4, and its
+  "Revisit if": keepalive context qualification and skipped probes.** C32
+  is Working and stays Working; no Firm decision changes or weakens. C30,
+  point 3, is unchanged: Firm N7, point 2, N27, point 6, N47, point 4,
+  and C40, points 3 and 7, depend on it, and keepalive probes carry C30,
+  point 3's full connection key on a dedicated probe connection. Any
+  future synthetic context or exemption from N7's authenticated-intent
+  rule requires an owner-approved superseding ADR rather than a Working
+  amendment.
+  - What changed. C32, point 4 (part 1) now requires every keepalive call
+    to run on a dedicated probe connection carrying a full C30, point 3,
+    connection key for a real active credential context and live cell
+    configuration generation (N27) that passes N7's predicate (N7, point
+    6), and specifies that when no active context qualifies the client
+    skips the probe, sends nothing, and leaves the server in bounded
+    revalidation (C32, point 2) while trust lapses at E. C32's "Revisit
+    if" gains the trigger that skipping probes when no real active
+    context qualifies under N7 costs unacceptable revalidations, noting
+    that a synthetic context or exemption from N7's intent rule requires
+    a superseding ADR.
+  - Evidence. C32, point 4's previous unconditional phrasing ("The client
+    sends keepalive calls ... to servers that hold its callbacks")
+    disagreed with Firm N7, points 1, 2, 5 and 6 (every connection passes
+    the choke point; no rxnull packet leaves when `anonymous = "deny"`,
+    under `fips = "require"`, or when a context holds a token or
+    authenticated intent), Firm N27, points 4 and 6 (protocol identifier
+    and configuration generation isolate cells and fail closed on
+    generation loss), and Working C30, point 3 (every connection key
+    includes cell, protocol identifier, configuration generation, server,
+    service, transport, security class, level, credential context and
+    credential generation). The keepalive specification's previous
+    sentinel `"none"` (section 13, Q6) omitted the real context, cell,
+    protocol identifier and configuration generation, allowing anonymous
+    probes where policy, FIPS, tokens, intent or generation loss forbade
+    them.
+  - Owner decisions for acceptance. Accepting this amendment records the
+    owner's decision on: (1) the deterministic context-selection, reuse
+    and upgrade order in
+    [keepalive-and-server-time.md](../specs/keepalive-and-server-time.md),
+    section 5.6, point 4 (real active context and live supported cell
+    generation, full N7, point 6 predicate, M2a permitted anonymous only
+    with token/intent preclusion, M2b onward independent N7, point 6
+    qualification preferring highest N15, point 3 security-profile rank
+    and breaking ties by canonical `(cell name, context id)` ascending);
+    and (2) the C32, point 4 rule skipping probes and keeping bounded
+    revalidation when no active context qualifies.
+  - Review status. Pending owner acceptance and Class S review by two
+    non-author model families plus a security review on the final text.
+    The status line at the top of this ADR stays unchanged until the
+    owner accepts this amendment at merge.
+  - Sweep: checked ADRs and specifications that state or quote C32,
+    point 4, C32's "Revisit if", C30, point 3, N7, N27, keepalive send
+    fencing or Q6.
+    - Rewritten: part 1 (C32, point 4, and its "Revisit if");
+      [keepalive-and-server-time.md](../specs/keepalive-and-server-time.md)
+      (sections 1, 3, 4, 5.1.2, 5.6, 5.9, 8, 9, 10.5 KA1/KA2, 11, 12 and
+      13 Q6); [docs/specs/README.md](../specs/README.md) (the keepalive
+      specification's index row); [rx.md](../specs/rx.md) (section 5.7,
+      point 1, section 5.12, point 4, and section 11's C32 "Revisit if"
+      quote); [seams-and-scheduling.md](../specs/seams-and-scheduling.md)
+      (section 5.4, point 4's close fence coordination, and section 11's
+      C32 "Revisit if" quote); [callbacks.md](../specs/callbacks.md)
+      (section 11's C32 "Revisit if" quote).
+    - Agree, unchanged: part 3 (O12, O31, point 4, O40, O50); part 4
+      (N1 to N7, N12, N15, N27, N39, N47); ADR 0006 (decisions 1 and 2,
+      points 1 and 4); [callbacks.md](../specs/callbacks.md) (sections 1,
+      5.6 and 5.9; section 1 omits C32, point 4);
+      [seams-and-scheduling.md](../specs/seams-and-scheduling.md)
+      (section 1 quotes only C32, point 4's unchanged final sentence);
+      [rx.md](../specs/rx.md) (section 1 omits C32, point 4);
+      [state-directory.md](../specs/state-directory.md) (G15, G18, G21
+      to G24, T01, T06, T13, T15);
+      [config-schema.md](../specs/config-schema.md) (sections 5.2.2,
+      5.2.7 and 5.4); [vl-fs-read.md](../specs/vl-fs-read.md);
+      [wire-time.md](../specs/wire-time.md);
+      [testing.md](../specs/testing.md);
+      [events.md](../specs/events.md);
+      [vfs-contract.md](../specs/vfs-contract.md);
+      [volume-incarnation.md](../specs/volume-incarnation.md);
+      [test-cell.md](../specs/test-cell.md). (Note: a whole-repository
+      shell search could not run when this draft was written and must be
+      confirmed before merge.)
+    - Actors: binds the maintainer's session, contributors and their
+      agents when specifying and implementing keepalives, Rx fencing and
+      simulator traces; CI enforces `reuse lint` and `cargo xtask check`
+      on the texts and the N7, point 5 simulator invariant once code
+      lands.

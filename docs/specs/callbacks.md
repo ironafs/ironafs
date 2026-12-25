@@ -1793,7 +1793,10 @@ From the working decisions this rests on:
   or the test cell shows a callback procedure this table lacks."
 - ADR 0004, C32: "M2 measurements against the test cell and through NAT
   show the intervals below serve stale data or cost too many
-  revalidations."
+  revalidations, or skipping probes when no real active context
+  qualifies under N7 costs unacceptable revalidations (any synthetic
+  context or exemption from N7's authenticated-intent rule requires a
+  superseding ADR)."
 - ADR 0004, C34: "assumption A11 fails, or a negotiated extension (N22)
   supplies fileserver addresses other than IPv4."
 - ADR 0004, C39: "M2 load tests show the fixed set starves a class of
