@@ -5,7 +5,7 @@
 
 Status: draft (2026-12-21). Raised in issue #61. Amended with the
 `Disk` calls that name the root (issue #71): G02, G03, G09, G16, T03,
-and section 13, Q1 (answered) and Q5 (new).
+and section 13, Q1 and Q5 (both decided).
 
 Kind: format. Class: S. A wrong generation can reuse a credential or
 serve cached bytes under the wrong identity. Freezing a version is class R.
@@ -242,7 +242,7 @@ discipline and the boundary with whole-directory loss.
    them. Publish no marker until all four W3 steps succeed. After a
    cut with no marker, repeat from preflight. A valid marker and a
    missing generation file never invoke this hook.
-   No rule here decides who creates the root (§13 Q5). [I03, I11, OWN]
+   The daemon never creates the root (§13 Q5). [I03, I11, OWN]
 
 ## 3. The design in short
 
@@ -1325,32 +1325,40 @@ and the public cell-list comparison remain evidence to collect.
   cells stay closed. A and B cannot reconstruct names or charges.
   No cell reset, blank index or directory removal is allowed. Only
   an actual missing or markerless directory invokes G02.
-- **Q5 (#61, the marker's section).** Who makes the root's own entry?
-  [D §5.5.6] says the root exists before the daemon starts and that
-  its entry is the installation's, and gives `Disk` no call that makes
-  it: the driver's construction opens the root, syncs its parent at
-  every start, and refuses the start if it cannot. I11 has the
-  initialisation "create the directory without its format marker", and
-  I03 has the daemon create a state directory only through an audited
-  initialisation. Two readings keep all three. (a) The entry is the
-  installation's or the service manager's, and "create" in I11 is the
-  first write into a directory found without its marker, which I11
-  already treats as missing. The daemon's account then needs no write
-  access to the parent, and a path whose volume is not mounted is
-  refused, never filled (ADR 0004 O41, point 2). Whoever makes the
-  entry makes it durable before the daemon starts. After the directory
-  is removed, no daemon starts until an empty one is made again, so
-  N11.6's test needs that step, by the service manager at each start
-  or by the test itself. (b) The driver's construction makes a missing
-  entry, one level only, before the intent. [D §5.5.6] then changes: a
-  failed sync of the parent after the entry was made leaves an entry
-  that a later start's sync does not cover, so the construction must
-  handle it, and the simulated disk must model a root whose creation
-  is not durable. Recommended: (a), which is what [D] is written for.
-  Decision needed: the marker section's, with the startup probes of
-  O41, point 3. Blocks: the marker's code, and under (b) a change to
-  the driver's construction and the simulated disk's root. It does not
-  block the methods of `Disk`, which are the same under either answer.
+- **Q5 (#61, decided).** The daemon never creates the state directory.
+  The installer or the service manager creates it before the daemon
+  starts: owned by the daemon's account, open to no other, on the
+  available data volume (ADR 0004 O41, point 1), and with its entry in
+  the parent made durable. The daemon refuses to start without it. It
+  then needs no write access to the parent, and a path whose volume is
+  not mounted is never filled by the daemon. While the volume is
+  locked the daemon waits for it (O41, point 2) and does not take the
+  directory as missing; the directory's maker waits for the volume
+  too. [OWN]
+
+  This keeps I03 and I11. An empty directory has no marker, and I11
+  treats a directory without its marker as missing. So what the maker
+  leaves is not yet a state directory in I03's sense: the daemon makes
+  it one, only by the audited initialisation (G02), which begins with
+  the first write into it. I11's step "create the directory without
+  its format marker" is the maker's, before the daemon runs.
+
+  After the directory is lost, its maker makes a new, empty one before
+  the replacement daemon starts. An installer that runs once cannot do
+  that, so on every platform the service manager, or a step of the
+  package that it runs before each start, makes a missing directory
+  again. The daemon finds no marker, and N11.6's rule for a missing
+  directory applies: with the per-boot record present, a process older
+  than the replacement daemon gets `TokenRequired` at its first
+  request. The per-boot record is outside the state directory and is
+  not made again. Until the directory is there the daemon refuses to
+  start, and serves no request.
+
+  The driver syncs the parent at every start, and a failed sync
+  refuses the start. [D §5.5.6] says what that repairs and what it
+  cannot. Which checks the start makes of the directory's owner,
+  access and volume is the marker section's, with the startup probes
+  of O41, point 3.
 
 ## 14. Review
 

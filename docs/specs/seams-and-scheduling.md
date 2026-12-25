@@ -1741,35 +1741,41 @@ encoding is the simulator's specification's.
      the parent is the root (`Plan::durable_create_dir`), before any
      plan writes in them. A directory sync comes after the change it
      covers.
-   - **the root** is the state directory itself, which exists before the
-     driver's construction opens it. ADR 0004 O41, point 1, asks that
-     only of the volume, not of the directory. No call creates, removes
-     or renames it, and none names its parent: the calls that make and
-     remove directories take a `StoreDir`, which the root is not. The
-     driver's construction, in `ironafs-disk` and in the simulated disk
-     alike, takes the state directory's lock, opens the root, and syncs
-     the root's parent at every start, whether or not this start found
-     the root present; a failure refuses the start. So a start that
-     stopped before that sync leaves no later start skipping it. The
-     simulated disk starts each run from a durable root [OWN: the root's
-     own entry is the installation's, and a refused start is the only
-     safe answer to a parent it cannot sync].
+   - **the root** is the state directory itself, and **the daemon never
+     creates it.** The installer or the service manager does, before the
+     daemon starts: owned by the daemon's account, open to no other, on
+     the volume of O41, point 1, and with its entry made durable [OWN;
+     the state directory specification's section 13, Q5]. No call
+     creates, removes or renames the root, and none names its parent:
+     the calls that make and remove directories take a `StoreDir`, which
+     the root is not.
 
-     Who makes that entry, beside O50, point 1's "create the directory",
-     is open: the state directory specification's section 13, Q5. This
-     page is written for its answer (a), where the daemon never makes it.
-     The methods of `Disk` are the same under either answer; the driver's
-     construction and the simulated disk's durable root are not. By
-     point 7, the parent's sync covers the root's entry only if no sync
-     of the parent has failed since the entry was made. A start refused
-     for a failed parent sync can leave the entry marked; the next
-     start finds the root there, its sync succeeds through a new handle,
-     and it cannot tell. Under (a) the entry's durability is therefore
-     the duty of whoever makes it, before the daemon starts, and the
-     simulated disk assumes it kept. Under (b) the construction makes the
-     entry, so it must handle this case itself, and the simulated disk
-     must model a root whose creation is not durable, with a crash at
-     each step.
+     The driver's construction, in `ironafs-disk` and in the simulated
+     disk alike, takes the state directory's lock, opens the root, and
+     syncs the root's parent, at every start. If the root is not there,
+     the construction creates nothing and the start is refused. If the
+     parent's sync fails, the start is refused.
+
+     **What the parent's sync repairs.** It is a second line behind the
+     maker's duty. It makes durable an entry whose maker did not sync
+     it, or was stopped before it could. A start that stopped before its
+     own sync does no harm: the next one syncs. **What it cannot
+     repair:** by point 7, an entry that was not yet durable when a sync
+     of the parent failed. A later start finds the root there, its own
+     sync succeeds through a new handle, and it cannot tell that this
+     proves nothing about the entry. So the refused start does not make
+     the next one safe. A host crash can then still lose the whole
+     directory, with records acknowledged in it since. The next start
+     treats that as a lost state directory (ADR 0004 N11, point 6).
+     Whoever makes the directory closes this case: it makes the entry
+     durable, or reports failure, before it lets the daemon start [OWN].
+     That a platform's service manager syncs what it creates is
+     UNVERIFIED (section 13, Q16); where it does not, a step of the
+     package does.
+
+     The simulated disk starts each run from a durable root: it assumes
+     the maker's duty kept. A scenario that loses the directory gives
+     the next start a new, empty one, as the maker does.
    - **where a durable record may live.** A failed `sync_dir`, or
      `sync_root`, of the parent after a `create_dir` leaves the
      directory's creation marked (point 7): no later successful sync, in
@@ -2553,7 +2559,7 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
 ## 8. Security
 
 1. Reply and file bytes are decoded only by fuzzed decoders (O47, point
-   3), and so are the names `list_root` finds in the root (10.4).
+   3), and so are the names `list` and `list_root` find (10.4).
 2. A path built from server data cannot escape the state directory:
    `StorePath` validation checks the name, and the driver's root-relative,
    no-follow resolution checks every component at every call (5.5,
@@ -2628,6 +2634,10 @@ names do. The names near a valid one include some with a character
 outside ASCII and some that are not UTF-8, and the test requires that
 each kind, and a valid name, occurs.
 
+For `StoreName`: every byte string of up to two bytes, and seeded names
+around the 255-byte cap, are accepted exactly when 5.5, point 2, allows
+them, and an accepted name keeps its bytes.
+
 ### 10.3 Reject corpus
 
 `StorePath` has a table test of refused names (a `.` or
@@ -2654,9 +2664,18 @@ from `crates/ironafs-cache/tests/it/root_name_invariants.rs`. Its bound
 is `cap 255` in `fuzz/decoders.tsv`, the longest `StoreName`, enforced
 by `check-fuzz-manifest` and `xtask fuzz`.
 
-`StoreName::new` has none, though a driver's `list` also gives it names
-found in a store's directory: it compares each byte with a fixed set and
-decodes no value.
+`ironafs-cache_store_name`, in
+`fuzz/fuzz_targets/ironafs-cache_store_name.rs`. A driver's `list` gives
+`StoreName::new` the names it finds in a store's directory, so they are
+untrusted too. The target passes arbitrary bytes in the same way and
+asserts no panic, the same result for the same input, acceptance of
+exactly the names of 5.5, point 2 (stated without the crate's code), and
+that an accepted name keeps its bytes. The checks are the property
+tests' own, from `crates/ironafs-cache/tests/it/store_name_invariants.rs`,
+and its bound is `cap 255`.
+
+`StoreDir::parse` has none: it takes only names IronAFS writes, and gives
+each component to `StoreName::new`.
 
 ### 10.5 Acceptance cases
 
@@ -2850,12 +2869,13 @@ Mutations listed with a case are each run and must be caught.
      crash; a successful `sync_dir` that folds a covered change logged
      after an unresolved marked one; a failed `sync_dir` that marks
      covered changes;
-   - **handles, root and lost sectors:** a driver construction that finds
-     the state directory present still syncs its parent, and one whose
-     parent sync fails refuses the start; torn outcomes read lost sectors
-     as zeros and as junk. Mutations: a `sync_dir` through a handle opened
-     afresh; a construction that skips the parent's sync because the
-     directory exists;
+   - **handles, root and lost sectors:** a driver construction syncs
+     the state directory's parent at every start, and one whose parent
+     sync fails refuses the start; one that finds no state directory
+     refuses the start and creates nothing; torn outcomes read lost
+     sectors as zeros and as junk. Mutations: a `sync_dir` through a
+     handle opened afresh; a construction that skips the parent's sync at
+     a later start; a construction that creates a missing directory;
    - **the root's one log** (`disk::failed_root_sync_marks_every_family`
      in the model, `root::plans_run_one_at_a_time` in the core): a
      record's rename and a store's `create_dir` in the root, both
@@ -3139,10 +3159,12 @@ No outside document is cited for a fact this page relies on. Platform
 behaviour named here (per-handle writeback error reporting, directory
 syncs on macOS, the ext4 residual, condition-variable timeouts across a
 suspend, datagram acceptance and the clock, a replacing rename on
-Windows, how Windows calls take a final dot and a device's name, the
-root-relative no-follow calls, the Rust panic and unwinding rules) is labelled UNVERIFIED and is settled by O41, point 4's
-qualification and the conformance bodies, or by registering the edition
-that states it before code relies on it (section 13, Q16). No other implementation's source is used.
+Windows, how Windows calls take a final dot and a device's name, whether
+a service manager syncs what it creates, the root-relative no-follow
+calls, the Rust panic and unwinding rules) is labelled UNVERIFIED and is
+settled by O41, point 4's qualification and the conformance bodies, or
+by registering the edition that states it before code relies on it
+(section 13, Q16). No other implementation's source is used.
 
 ### 12.1 Observed behaviour
 
@@ -3269,9 +3291,10 @@ real platforms.
   sync on macOS, the ext4 residual, condition-variable timeouts across a
   suspend, the root-relative no-follow calls on each platform, a
   replacing rename on Windows, that those Windows calls take a name
-  ending in a dot and a device's name as written (5.5, point 2), that no
-  interface makes a datagram's acceptance conditional on a clock (5.4,
-  point 4), and the Rust panic
+  ending in a dot and a device's name as written (5.5, point 2), whether
+  each platform's service manager syncs the parent of a directory it
+  creates (5.5, point 6), that no interface makes a datagram's
+  acceptance conditional on a clock (5.4, point 4), and the Rust panic
   and unwinding rules at the pinned toolchain (a panic while unwinding
   and a stack overflow abort; `cfg(panic = "abort")` is available to
   refuse a build). Blocks: each driver that relies on one. Tracked in
