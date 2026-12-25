@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use super::{AdrRow, BlockKind, Inventory, Status, adr_rows, parse, problems, split_cells};
-use crate::fixture::repository_file;
+use crate::fixture::{replace_once, repository_file};
 use crate::os::{self, Violation};
 use crate::{Error, fixture};
 
@@ -440,15 +440,6 @@ fn table_body(adr: &str) -> &str {
     let (body, _) = table.split_once("\n\n").unwrap();
     assert_ne!(body, "");
     body
-}
-
-#[track_caller]
-pub(in crate::os) fn replace_once(text: &str, from: &str, to: &str) -> String {
-    assert_ne!(from, to, "the plant changes nothing");
-    match fixture::replace_one(text, from, to) {
-        Ok(changed) => changed,
-        Err(count) => panic!("{from:?} occurs {count} times, not once"),
-    }
 }
 
 /// The one-based line where a unique marker starts, even if it spans lines.

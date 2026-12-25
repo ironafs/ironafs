@@ -405,6 +405,18 @@ pub(crate) fn replace_one(text: &str, from: &str, to: &str) -> Result<String, us
     }
 }
 
+/// [`replace_one`] for a test's own plant: it stops the test unless `from`
+/// occurs exactly once and the plant changes the text.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn replace_once(text: &str, from: &str, to: &str) -> String {
+    assert_ne!(from, to, "the plant changes nothing");
+    match replace_one(text, from, to) {
+        Ok(changed) => changed,
+        Err(count) => panic!("{from:?} occurs {count} times, not once"),
+    }
+}
+
 /// The text of the repository's own file at `path`.
 #[cfg(test)]
 pub(crate) fn repository_file(path: &str) -> String {
