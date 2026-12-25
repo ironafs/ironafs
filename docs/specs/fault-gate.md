@@ -42,8 +42,7 @@ The module that holds the entry points is compiled only with `fault`, and
 is a compile error without debug assertions. One test reaches an entry
 point through the gate; another shows that the release build with `fault`
 is refused; a rule in `check-seams` fixes the gate's form and keeps
-feature predicates inside it. There is no command of its own: C4, point 3,
-asks for none.
+feature predicates inside it.
 
 ## 4. Terms
 
@@ -73,12 +72,12 @@ asks for none.
 
    ```rust
    #[cfg(not(debug_assertions))]
-   compile_error!("ironafs-disk: `fault` is compiled without debug assertions");
+   ::core::compile_error!("ironafs-disk: `fault` is compiled without debug assertions");
    ```
 
-   It depends on the predicate, not on what selected it, so it answers a
-   command-line selection, feature unification and a flag given to the
-   compiler alike `[O1]`.
+   Its path keeps out a macro of the same name `[O11]`. It depends on the
+   predicate, so it answers a command-line selection, feature unification
+   and a flag given to the compiler alike `[O1]`.
 4. Without `fault`, `gate::check` returns `None` for every `Site`.
 5. The package may have dependencies (C4, point 3, the driver phase):
    nothing here copies it or needs it to stand alone.
@@ -91,31 +90,38 @@ asks for none.
 2. `gate::tests::check_without_fault_fires_nothing`, compiled only without
    it: the gate returns `None` for every `Site`. The list of sites is made
    by a `match` with no wildcard, so a new site left out does not compile.
-   It runs with the workspace's tests.
-3. The test of point 1 has a named step of its own. The two workflows that
-   run the workspace's tests, `ci.yml` and `ci-main.yml`, run it beside
-   them:
+3. Each of the two has a named step of its own, since a request for `fault`
+   by `xtask` compiles the second out of the workspace's run. The two
+   workflows that run the workspace's tests, `ci.yml` and `ci-main.yml`,
+   run beside them:
 
    `cargo nextest run -p ironafs-disk --features fault --profile ci
    --retries 0 --no-tests fail --locked -E
    'test(=gate::tests::check_with_fault_reaches_the_entry_point)'`
 
-   `cargo xtask check` runs it without `--profile ci` and `--locked`, as it
-   runs the workspace's tests. If the test is renamed or not compiled, the
+   `cargo nextest run -p ironafs-disk --profile ci --retries 0
+   --no-tests fail --locked -E
+   'test(=gate::tests::check_without_fault_fires_nothing)'`
+
+   `cargo xtask check` runs both without `--profile ci` and `--locked`, as
+   it runs the workspace's tests. If a test is renamed or not compiled, its
    step fails `[O2]`.
 4. `release_build_with_fault_is_refused`, a unit test of `xtask`, runs
    two builds of the checkout with Cargo's JSON messages, `cargo build -p
-   ironafs-disk --release --locked`, without and then with
-   `--features fault`:
-   - the first must succeed and report the library's artifact. It is the
-     control: without it, the second build's failure shows nothing;
+   ironafs-disk --release --locked --target <host>`, without and then with
+   `--features fault`. `<host>` is the host that `rustc -vV` names; the
+   option wins over a configured target `[O13]`:
+   - the first must succeed and report the library's artifact, in
+     `<host>/release` of the target directory. It is the control: without
+     it, the second build's failure shows nothing;
    - the second must fail, with exactly one error message. That message
      is the guard's text, from the library of `ironafs-disk`.
 
    A line that is not JSON, or a last record that is not a
    `build-finished` agreeing with the exit status, fails the test. A
-   refusal says which it was: the control failed; the build with `fault`
-   succeeded; or it failed otherwise than with the guard's error alone.
+   refusal says which it was: the control failed, or was for another
+   target; the build with `fault` succeeded; or it failed otherwise than
+   with the guard's error alone.
 5. The builds of point 4 use:
    - a fresh directory under the target directory, as Cargo's target
      directory and as its build directory `[O6]`;
@@ -124,9 +130,8 @@ asks for none.
      configuration file `[O6]`;
    - an environment without the other names of
      `pure::CLEARED_ENVIRONMENT`, `CARGO_ENCODED_RUSTFLAGS`,
-     `CARGO_BUILD_TARGET`, `CARGO_BUILD_WARNINGS` and every variable that
-     starts with `CARGO_PROFILE_` or `CARGO_TARGET_` (on Windows, in any
-     letter case);
+     `CARGO_BUILD_WARNINGS` and every variable that starts with
+     `CARGO_PROFILE_` or `CARGO_TARGET_` (on Windows, in any letter case);
    - the toolchain that runs the test: `RUSTUP_TOOLCHAIN`, in which rustup
      passes it on, is kept `[O8]`. The tests are run by `cargo nextest run`
      or `cargo test`. In a test binary started by hand the variable can be
@@ -141,7 +146,7 @@ asks for none.
    |---|---|---|
    | `entry.rs` | the guard is missing | the build with `fault` succeeded |
    | `Cargo.toml` | `[profile.release]` sets `debug-assertions = true` | the build with `fault` succeeded |
-   | `entry.rs` | another `compile_error!`, under `#[cfg(feature = "fault")]`, stands in the guard's place | it failed otherwise than with the guard's error alone |
+   | `entry.rs` | another `::core::compile_error!`, under `#[cfg(feature = "fault")]`, stands in the guard's place | it failed otherwise than with the guard's error alone |
 
    In each, the control must succeed.
 7. A planted package has no dependency and a `[workspace]` table of its
@@ -186,11 +191,15 @@ it also refuses:
    `entry` that is not test code, unless `#[cfg(feature = "fault")]` is its
    one outer attribute. So a module for one system is declared inside
    `entry`, where it may have a condition of its own;
-5. a build script in the package `[OWN: it could set a predicate that no
-   rule here reads]`;
+5. in the package, a build script `[OWN: it could set a predicate that no
+   rule here reads]`; and the tokens `extern crate`, or a dependency under
+   a name other than its package's: either can make `::core` another crate,
+   whose macro then takes the guard's place `[O11]`;
 6. a workspace that has the package, if `gate.rs` or `gate/entry.rs` of
-   its library directory is not among the files read: then the rule read
-   nothing;
+   its library directory is not among the files read, or if Cargo's target
+   directory lies inside the package's directory. The walk over the sources
+   (`workspace_files` in `seams.rs`) skips the target directory, so the
+   rules would not read a module there `[O12]`;
 7. in the gate's files, a `#[cfg(test)]` with another outer attribute
    directly before or after it, whatever the two stand on. The probe and
    its site have `#[cfg(test)]` alone. Test code that needs `fault` or
@@ -234,26 +243,31 @@ The rule needs three things that `check-seams` does not have today:
 - the string literals, with their spelling. `rust_source` can keep them.
   `check-seams` drops them, and how it reads items, test items among them,
   rests on the string in `extern "C"` being absent. That must still work;
-- the workspace's members, from `cargo metadata`: whether the package is
-  there, its library's directory, and its build script. The files alone
-  cannot tell a package with no file read from no package;
+- for this package, what `cargo metadata` says: whether it is there, its
+  directory and its library's, its build script, the target directory, and
+  its renamed dependencies, which `check-seams` refuses today for pure
+  crates only. The files alone cannot tell a package with no file read
+  from no package;
 - the tokens of the gate's files before test code is left out, for point 7.
   `check-seams` keeps only what remains.
 
 ### 5.4 The shipped profile
 
-Every shipped binary is built under the `release` profile with debug
-assertions off, for each target it ships on `[OWN: of the builds with the
-feature, the guard refuses exactly those without debug assertions]`. A
-shipped build under another profile changes this specification first. That
-a shipped file was built so is the release check's to show (#238).
+In the build of every shipped binary, for each target it ships on,
+`ironafs-disk` itself is compiled under the `release` profile with debug
+assertions off `[OWN: of the builds with the feature, the guard refuses
+exactly those without debug assertions]`. The binary's own setting does not
+show it: a profile override can turn them on for this package alone
+`[O14]`. A shipped build under another profile changes this specification
+first. #238 must verify this condition for the build that made the very
+file that is shipped; nothing here does.
 
 ### 5.5 What is proved, and what is not
 
 | | Proved here | Not proved here |
 |---|---|---|
 | Target | the host the tests run on | every other target: a committed `[target.<other>]` flag that turns debug assertions on |
-| Profile | `release`, as the root manifest sets it | any other profile, `dev` included, and any with debug assertions on: the guard is silent there |
+| Profile | `release`, as the root manifest sets it | any other profile, `dev` included, and any build with debug assertions on for this package: the guard is silent there |
 | Committed Cargo configuration | its effect on the host's `release` build | its effect on any other build |
 | Ambient configuration | the variables of 5.2, point 5, have no effect | Cargo configuration files outside the repository are trusted |
 | Source | the form of the gate and the guard; outside test code, no feature predicate outside the gate, and only the two of 5.3, point 2, in it | the next paragraph |
@@ -263,8 +277,8 @@ predicate, in the driver or in `gate.rs` itself, or under
 `#[cfg(not(feature = "fault"))]` in the gate; an entry point that
 `gate.rs` re-exports, or calls elsewhere than in `check`; a predicate that
 a macro of another file makes or drops; a `cfg` that committed compiler
-flags set; and a build with debug assertions on, for another target or
-under another profile.
+flags set; and a build with debug assertions on for this package: for
+another target, under another profile, or by an override given to Cargo.
 
 1. That paragraph and the right column are held by class S review (S4),
    and by the release check on what is shipped (#238).
@@ -297,7 +311,7 @@ while they run, can make any test pass: no check here answers them.
 |---|---|---|
 | "an allowed build that reaches an entry point through the gate" | 5.1, points 1 and 2 | the step of 5.2, point 3 |
 | "the rejection of a shipping candidate that compiles `fault`, even one that no forbidden request selected" | 5.1, point 3 | `release_build_with_fault_is_refused`, which selects it on the command line |
-| "no shipped build compiles `fault`, however it would be selected" | 5.1, point 3, with 5.4; not by this alone (5.5) | the same test; the release check (#238) |
+| "no shipped build compiles `fault`, however it would be selected" | 5.1, point 3, with the condition of 5.4; not by this alone (5.5) | the same test; the release check (#238) |
 | "a new fault site cannot bypass the gate" | 5.1, point 2; 5.3; not by these alone (5.5) | the compiler; `check-seams` |
 
 ## 10. Tests
@@ -312,9 +326,7 @@ target do not apply: there is no format and no decoder.
   drivers is reconsidered), the `Disk` driver needs an edge point 3 does
   not list, or #99 closes with the crate still in its gate-only phase."
 - `xtask` comes to request `fault`, which C4, point 3, allows and nothing
-  here needs. A build of the whole workspace then turns the feature on:
-  its release build is refused, and the test of 5.2, point 2, needs a step
-  of its own.
+  here needs. The release build of the whole workspace is then refused.
 - The driver needs a build script, which 5.3, point 5, refuses.
 
 ## 12. Sources
@@ -323,7 +335,7 @@ target do not apply: there is no format and no decoder.
 |---|---|---|---|
 | S1 | DECISION | ADR 0004, C4, point 3 (Working) | 1, 5, 9 |
 | S2 | DECISION | Test strategy, 5.2.3 (S4) and 8, point 2 | 1, 2, 5.5 |
-| S3 | OBSERVED | O1 to O10, EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain 1.100.0 and nextest 0.9.143; outputs not kept | 5 |
+| S3 | OBSERVED | O1 to O14, EXECUTED on 2026-12-24 on macOS (Apple silicon) with the pinned toolchain 1.100.0 and nextest 0.9.143; outputs not kept | 5 |
 
 The packages of O1 and O3 to O7 were a `src/lib.rs`, `src/gate.rs` and
 `src/gate/entry.rs` in the form of 5.1, with the further parts that O9
@@ -331,7 +343,10 @@ names. Unless a line says otherwise, each was built twice, without and with
 `--features fault`, as in 5.2, points 5 and 7: run in `/`, with a fresh
 Cargo home, and with `CARGO_BUILD_BUILD_DIR` set to the fresh `<dir>`:
 `cargo build --release --message-format=json --offline --target-dir <dir>
---manifest-path <package>/Cargo.toml`.
+--manifest-path <package>/Cargo.toml`. O2, O3 and O11 to O14 had the guard
+as 5.1 has it; in the others it was written `compile_error!`, without the
+path. O3 and O13 add `--target aarch64-apple-darwin`, the host, except
+where O13 says otherwise.
 
 - **O1.** With the guard, the build with `fault` exited 101. Its JSON
   messages held one of level `error`, the guard's text, from the package's
@@ -341,19 +356,20 @@ Cargo home, and with `CARGO_BUILD_BUILD_DIR` set to the fresh `<dir>`:
   `ironafs-disk` with driver code and a dependency on `ironafs-cache`
   failed the same way with `--features fault`, and in a build where
   another member asked for the feature; it built without it.
-- **O2.** In that copy of the workspace, the step of 5.2, point 3, as
-  written there, used nextest's profile `ci`, ran one test and exited 0. With the name of no compiled test it exited 4. Without
-  `--profile ci` both gave the same results.
+- **O2.** In a copy of this workspace with a trial `ironafs-disk`, whose
+  `fault` `xtask` requested, each step of 5.2, point 3, as written there,
+  ran its one test and exited 0. With the name of no compiled test it
+  exited 4. The workspace's run, limited to the package's tests, ran only
+  the one compiled with `fault` and exited 0. Without `--profile ci` and
+  `--locked`, the second step gave the same result.
 - **O3.** The unchanged package exited 0 without `fault`, and 101 with it,
   with the guard's text as its one error. The control of each of the three
   plants, each made from it by the one change of 5.2, point 6, exited 0.
   With `fault`, the first and the second exited 0; the third exited 101
-  with the other text as its one error. The third plant's result does not
-  depend on the condition over its error: with that error under no
-  condition, in the guard's place in `src/gate/entry.rs`, the control still
-  exited 0, since that file is not compiled without `fault`. With the
-  guard gone and that error at the top level of `src/gate.rs`, or of
-  `src/lib.rs`, the control exited 101.
+  with the other text as its one error. With that error under no condition
+  the results were the same: `src/gate/entry.rs` is not compiled without
+  `fault`. At the top level of `src/gate.rs` or `src/lib.rs` instead, that
+  error made the control exit 101.
 - **O4.** The second plant, whose manifest turns debug assertions on,
   gave the guard's error again when an environment variable turned them
   off, when the `config.toml` of its Cargo home did, and when a
@@ -398,6 +414,32 @@ Cargo home, and with `CARGO_BUILD_BUILD_DIR` set to the fresh `<dir>`:
   refused both, the two attributes in the other order, and the spelling
   `#[r#cfg(test)]`. It accepted `#[cfg(test)]` alone, with doc comments, and
   after an inner attribute, and both gate files of O9.
+- **O11.** With a `macro_rules! compile_error` that expands to nothing in
+  `src/lib.rs`, before `mod gate;`, a guard written `compile_error!` let
+  the build with `fault` through. The guard of 5.1 refused it, there and
+  with such a macro in `src/gate.rs`, or reached through a `mod core` in
+  either file, `use crate as core` in `entry.rs` or `extern crate self as
+  core` in `src/gate.rs`. It let the build through when `::core` became a
+  crate that exports such a macro: by `extern crate self as core` in
+  `src/lib.rs`, also under `#[cfg(target_os = "macos")]`; by `extern crate
+  other as core` there; by a dependency renamed `core`; and by one whose
+  library is named `core`.
+- **O12.** In the workspace of O2, `check-seams` refused an `include!` in
+  the trial package's `src/driver/ops.rs`. With `CARGO_TARGET_DIR` set to
+  its `src/driver`, it exited 0.
+- **O13.** With `build.target` set to `x86_64-apple-darwin` in the
+  package's `.cargo/config.toml`, Cargo run in the package and no
+  `--target`, both builds gave O3's results, but the library was in
+  `x86_64-apple-darwin/release`. With `--target` and the host it was in
+  `aarch64-apple-darwin/release`. So it was with `CARGO_BUILD_TARGET` set
+  instead of the file.
+- **O14.** A binary package that requests `fault` of `ironafs-disk` was
+  refused under `release`. With `--config
+  profile.release.package.ironafs-disk.debug-assertions=true` it built, had
+  debug assertions off itself, and reached the entry point; Cargo's JSON
+  message for the library gave `debug_assertions` true and the feature
+  `fault`. Without that option, the two builds of `ironafs-disk` alone gave
+  O3's results.
 
 ## 13. Open questions
 
