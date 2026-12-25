@@ -4,25 +4,12 @@
 //! The grammar of the root's temporaries, over seeded inputs (seams and
 //! scheduling specification, 10.2), with replay of the tracked fuzz seeds.
 
-use std::fs;
-use std::path::Path;
-
 use ironafs_cache::{RootFamily, RootTemp};
-use ironafs_test_support::{Property, Source};
+use ironafs_test_support::{Property, Source, read_fuzz_seed};
 
 use super::root_name_invariants::assert_parse;
 
-/// Reads a root temporary's seed from the tracked corpus.
-///
-/// # Panics
-///
-/// Panics if the seed cannot be read.
-#[track_caller]
-fn read_seed(name: &str) -> Vec<u8> {
-    let directory =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/ironafs-cache_root_temp");
-    fs::read(directory.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
-}
+const TARGET: &str = "ironafs-cache_root_temp";
 
 #[test]
 fn parse_seed_in_the_grammar_reads_back_each_part() {
@@ -31,12 +18,15 @@ fn parse_seed_in_the_grammar_reads_back_each_part() {
         *b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f",
         1,
     );
-    assert_eq!(assert_parse(&read_seed("name-valid")), Some(expected));
+    assert_eq!(
+        assert_parse(&read_fuzz_seed(TARGET, "name-valid")),
+        Some(expected)
+    );
 }
 
 #[test]
 fn parse_seed_that_is_not_utf8_names_no_temporary() {
-    let input = read_seed("name-not-utf8");
+    let input = read_fuzz_seed(TARGET, "name-not-utf8");
     assert!(str::from_utf8(&input).is_err());
     assert_eq!(assert_parse(&input), None);
 }
@@ -44,7 +34,7 @@ fn parse_seed_that_is_not_utf8_names_no_temporary() {
 #[test]
 fn parse_seeds_at_and_over_the_cap_name_no_temporary() {
     for (name, size) in [("name-at-cap", 255), ("name-over-cap", 256)] {
-        let input = read_seed(name);
+        let input = read_fuzz_seed(TARGET, name);
         assert_eq!(input.len(), size, "{name}");
         assert_eq!(assert_parse(&input), None, "{name}");
     }

@@ -8,3 +8,5 @@
 
 mod root_name;
 mod root_name_invariants;
+mod store_name;
+mod store_name_invariants;

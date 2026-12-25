@@ -3,23 +3,12 @@
 
 //! Stable replay of the tracked seeds through their fuzz targets' checks.
 
-use std::fs;
-use std::path::Path;
-
 use ironafs_config::{CellName, CellNameError, Document, SyntaxError, SyntaxErrorKind};
+use ironafs_test_support::read_fuzz_seed;
 
 use super::cell_name_invariants;
 use super::invariants::check_input;
 use super::syntax::comments;
-
-/// Reads a named seed from its target's tracked corpus.
-#[track_caller]
-fn read_seed(target: &str, name: &str) -> Vec<u8> {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fuzz/seeds")
-        .join(target);
-    fs::read(directory.join(name)).unwrap_or_else(|error| panic!("{target}/{name}: {error}"))
-}
 
 /// Reads the named syntax seed from the tracked corpus and checks it.
 ///
@@ -28,7 +17,7 @@ fn read_seed(target: &str, name: &str) -> Vec<u8> {
 /// Panics if the seed cannot be read or the parser violates an invariant.
 #[track_caller]
 fn replay_seed(name: &str) {
-    let _ = check_input(&read_seed("ironafs-config_syntax", name));
+    let _ = check_input(&read_fuzz_seed("ironafs-config_syntax", name));
 }
 
 /// Checks the file-cap fixture's bytes, then replays it through the syntax checks.
@@ -40,7 +29,7 @@ fn replay_file_cap_seed(name: &str, size: usize) -> Result<Document, SyntaxError
 /// Replays a raw cell name through the constructor's checks.
 #[track_caller]
 fn replay_cell_name_seed(name: &str, size: usize) -> Result<CellName, CellNameError> {
-    let input = read_seed("ironafs-config_cell_name", name);
+    let input = read_fuzz_seed("ironafs-config_cell_name", name);
     assert_eq!(input.len(), size, "{name}");
     assert!(input.ends_with(b"."), "{name}: missing final dot");
     cell_name_invariants::check_input(&input).unwrap_or_else(|error| panic!("{name}: {error}"))
@@ -127,7 +116,7 @@ fn replay_too_deep() {
 /// Checks the byte length and comment layout shared by the boundary seeds.
 #[track_caller]
 fn file_cap_seed(target: &str, name: &str, size: usize) -> Vec<u8> {
-    let input = read_seed(target, name);
+    let input = read_fuzz_seed(target, name);
     assert_eq!(input.len(), size, "{target}/{name}");
     assert!(
         input == comments(size, 64),

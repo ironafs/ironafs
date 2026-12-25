@@ -3,9 +3,6 @@
 
 //! Stable replay of the tracked seeds through the fuzz target's checks.
 
-use std::fs;
-use std::path::Path;
-
 use ironafs_fuse::request::{DecodeError, Malformed, Request, RequestError};
 
 use super::decode_invariants::check_input;
@@ -17,9 +14,7 @@ use super::decode_invariants::check_input;
 /// Panics if the seed cannot be read or has the wrong size.
 #[track_caller]
 fn read_seed(name: &str, size: usize) -> Vec<u8> {
-    let directory =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/ironafs-fuse_codec");
-    let input = fs::read(directory.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
+    let input = ironafs_test_support::read_fuzz_seed("ironafs-fuse_codec", name);
     assert_eq!(input.len(), size, "{name}");
     input
 }

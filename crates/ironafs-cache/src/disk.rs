@@ -9,11 +9,14 @@
 //! first error. The production driver and the simulated disk implement it.
 //!
 //! The calls come in two sets. Those that take a [`StoreDir`] or a
-//! [`StorePath`] work below the root, in the directories the stores make.
-//! Those named `_root` work in the root itself, on the entries its record
-//! families reserved (5.5, point 2), and are narrower: a record is read,
-//! and replaced by a synced temporary of its own family, and nothing
-//! else.
+//! [`StorePath`] work on the directories the stores make and the files in
+//! them. Making or removing a directory of one component changes the root
+//! itself ([`PlanStep::is_at_root`]). Those named `_root` work on the
+//! entries of the root its record families reserved (5.5, point 2), and
+//! are narrower: a record is only read, and replaced by a temporary of its
+//! own family. That the temporary was written whole and synced is not
+//! held by a type: whoever runs the steps stops at the first error, so no
+//! rename follows a failed [`Disk::create_root`].
 //!
 //! ```
 //! use ironafs_cache::{Disk, DiskError, RootReplace};

@@ -5,10 +5,7 @@
 //! component is: every short name exhaustively, and random names around
 //! the length cap, with replay of the tracked boundary seeds.
 
-use std::fs;
-use std::path::Path;
-
-use ironafs_test_support::{Exhaustive, Property, Source};
+use ironafs_test_support::{Exhaustive, Property, Source, read_fuzz_seed};
 use ironafs_vfs::NameError;
 
 use super::name_invariants::assert_codec;
@@ -20,9 +17,7 @@ use super::name_invariants::assert_codec;
 /// Panics if the seed cannot be read.
 #[track_caller]
 fn read_seed(name: &str) -> Vec<u8> {
-    let directory =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/ironafs-vfs_name_linux");
-    fs::read(directory.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    read_fuzz_seed("ironafs-vfs_name_linux", name)
 }
 
 #[test]

@@ -60,6 +60,9 @@
 //! Neither is ever a production source (coding standards rule 7). [`Flag`]
 //! is a cancel token or signal that a test sets by hand.
 //!
+//! [`read_fuzz_seed`] reads a tracked fuzz seed, for its replay as an
+//! ordinary test.
+//!
 //! [`measure_awake`] times a benchmark operation through an injected clock.
 //!
 //! [`ScriptedCore`] is a core behind the `ironafs-vfs` contract whose state
@@ -70,6 +73,7 @@
 mod capture;
 mod clock;
 mod flag;
+mod fuzz_seed;
 mod property;
 mod rng;
 mod scripted;
@@ -83,6 +87,7 @@ pub mod wire;
 
 pub use clock::{SeededClock, TimeOverflow};
 pub use flag::Flag;
+pub use fuzz_seed::read_fuzz_seed;
 pub use property::{Counterexample, Property, Verdict};
 pub use rng::SeededRng;
 pub use scripted::{Evidence, ScriptedCore};

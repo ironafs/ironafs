@@ -3,8 +3,6 @@
 
 //! Stable replay of the tracked split-property seeds.
 
-use std::{fs, path::Path};
-
 use ironafs_crypto::ipc_schema_sha256::digest;
 
 use super::sha256_split_invariants::check_input;
@@ -12,9 +10,7 @@ use super::support::decode_hex;
 
 #[track_caller]
 fn replay_seed(name: &str, length: usize, identity: &str) {
-    let directory =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/ironafs-crypto_sha256_split");
-    let input = fs::read(directory.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
+    let input = ironafs_test_support::read_fuzz_seed("ironafs-crypto_sha256_split", name);
     assert_eq!(input.len(), length, "{name}");
     assert_eq!(
         digest(&input).unwrap().as_slice(),
