@@ -6,7 +6,7 @@
 //! Integration tests for `ironafs-sim`. The model scripts run in process.
 //! Golden traces, replay and witnesses use supervised children.
 
-use ironafs_sim::model::types;
+use ironafs_sim::model::{cell, fs, types};
 
 mod callbacks;
 mod golden;

@@ -3,7 +3,8 @@
 
 //! Addresses, clients, file identifiers and requests shared by model unit tests.
 
-use super::types::{self, Addr, ClientId, Fid, Procedure};
+use super::types::{Addr, ClientId, Fid, Procedure};
+use super::{cell, fs, types};
 
 pub(crate) mod site;
 

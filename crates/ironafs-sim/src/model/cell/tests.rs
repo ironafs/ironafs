@@ -12,7 +12,7 @@ use crate::model::callback::{
 };
 use crate::model::codes::{MARSHALLING, NOT_ON_SERVER, UNKNOWN_PROCEDURE, VOLUME_MOVED};
 use crate::model::envelope::{decode_answer, encode_request};
-use crate::model::fixtures::site::site;
+use crate::model::fixtures::site::{add_read_only_sibling, site};
 use crate::model::fixtures::{ABSENT, FS1, FS2, ME, PEER, VL, lookup, small, status_call};
 use crate::model::fs::{FileServer, FileSpec};
 use crate::model::types::{
@@ -135,24 +135,12 @@ const FS3: Addr = Addr([10, 0, 0, 4]);
 #[test]
 fn moving_one_volume_leaves_a_sibling_replica_at_the_source_site() {
     let mut cell = cell();
-    let ro = VolumeId(101);
-    let ro_fid = Fid::new(101, 2, 1);
     let ro_site = site(FS1, VolumeKind::ReadOnly);
     // Listed first, for the same volume, at a server that does not hold it.
     let other_site = site(FS3, VolumeKind::ReadWrite);
     cell.add_file_server(FileServer::new(FS3));
-    cell.vldb().add_volume(VlEntry {
-        name: b"user.a".to_vec(),
-        ids: VolumeIds {
-            read_write: Some(VolumeId(100)),
-            read_only: Some(ro),
-            backup: None,
-        },
-        sites: vec![other_site, site(FS1, VolumeKind::ReadWrite), ro_site],
-    });
-    let one = cell.file_server(FS1).unwrap();
-    one.add_volume(ro, b"user.a.readonly");
-    assert!(one.add_file(ro_fid, FileSpec::file(20)));
+    let listed = vec![other_site, site(FS1, VolumeKind::ReadWrite), ro_site];
+    let (ro, ro_fid) = add_read_only_sibling(&mut cell, FS1, listed);
 
     assert!(cell.move_volume(b"user.a", VolumeId(100), FS2));
     assert_eq!(

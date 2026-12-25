@@ -13,7 +13,7 @@ use ironafs_sim::model::cell::{Cell, serve_in};
 use ironafs_sim::model::codes::{
     NOT_ON_SERVER, SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY, VOLUME_BUSY, VOLUME_MOVED,
 };
-use ironafs_sim::model::fs::{BulkFault, FileServer, FileSpec};
+use ironafs_sim::model::fs::{BulkFault, FileServer};
 use ironafs_sim::model::types::{
     Addr, Answer, Busy, ClientId, Fid, FileKind, ProcName, Procedure, Results, Service, SiteServer,
     Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
@@ -22,7 +22,7 @@ use ironafs_sim::scenario::pause;
 use ironafs_sim::sched::{Config, Outcome, TaskCx, run};
 use ironafs_time::Waited;
 
-use crate::site::site;
+use crate::site::{add_read_only_sibling, site};
 use crate::support::{
     self, FS1, FS2, GIB2, GIB4, ME, PEER, Shared, VL, big, file_server, lookup, model_call, small,
     status_call,
@@ -202,26 +202,11 @@ fn moving_writable_volume_keeps_read_only_sibling_at_source() {
     let (logs, _) = deterministic(
         "models-move-sibling",
         &[|cx, cell, log| {
-            let ro = VolumeId(101);
-            let ro_fid = Fid::new(101, 2, 1);
-            {
-                let mut cell = cell.lock().unwrap();
-                cell.vldb().add_volume(VlEntry {
-                    name: b"user.a".to_vec(),
-                    ids: VolumeIds {
-                        read_write: Some(VolumeId(100)),
-                        read_only: Some(ro),
-                        backup: None,
-                    },
-                    sites: vec![
-                        site(FS1, VolumeKind::ReadWrite),
-                        site(FS1, VolumeKind::ReadOnly),
-                    ],
-                });
-                let one = cell.file_server(FS1).unwrap();
-                one.add_volume(ro, b"user.a.readonly");
-                assert!(one.add_file(ro_fid, FileSpec::file(20)));
-            }
+            let listed = vec![
+                site(FS1, VolumeKind::ReadWrite),
+                site(FS1, VolumeKind::ReadOnly),
+            ];
+            let (ro, ro_fid) = add_read_only_sibling(&mut cell.lock().unwrap(), FS1, listed);
             vl(cx, log, lookup()).unwrap();
             cx.op("move", "user.a", None);
             assert!(
