@@ -611,13 +611,15 @@ invariant.
 
 ## Review
 
-- **Proposed amendment, 2026-12-24: C4, point 7, one row in point 3
-  and one rule in point 4: the home of the production `Clock`.** C4 is
-  Working and stays Working; no firm decision changes.
+- **Proposed amendment, 2026-12-24: C4, point 7, a row and a paragraph
+  in point 3 and one rule in point 4: the home of the production
+  `Clock`.** C4 is Working and stays Working; no firm decision changes.
   - What changed. The production `Clock` with its `Waker` moves from
     `ironafs-os` to a new driver crate, `ironafs-clock`, over
     `ironafs-time` and `ironafs-os`. `ironafs-os` keeps the reads.
-    Point 4 keeps the new crate out of simulated runs.
+    Point 4 keeps the new crate out of simulated runs, and point 3
+    counts it among the crates known by their names, so that rule also
+    sees a declaration Cargo has not resolved.
   - Evidence. Two Working rules excluded each other. Point 7 put the
     production clocks in `ironafs-os`, and ADR 0005, point 1.4, gives that
     crate no dependency, so it cannot name the `Clock` trait of

@@ -48,7 +48,7 @@ Points 1 and 3 to 6:
 
 ADR 0004, C4 (**Working**), point 1, its first sentence; point 3, the
 first sentence of its `ironafs-disk` paragraph; point 4, its first, third,
-fifth and sixth items, the sixth's first sentence; point 7, the
+fifth, sixth and seventh items, the sixth's first sentence; point 7, the
 sentence that starts "The simulator is":
 
 > **Pure crates** have no I/O and no `unsafe`, and are fuzzed where they
@@ -64,11 +64,16 @@ sentence that starts "The simulator is":
 >   through normal or build dependencies, directly or through other
 >   crates. This rule does not follow development-only edges; the
 >   rules that forbid a declaration of any kind still apply (the
->   gate-only phase, point 3; the next rule; ADR 0005, point 1.4);
+>   gate-only phase, point 3; the next two rules; ADR 0005,
+>   point 1.4);
 > - `ironafs-net`, `ironafs-disk` and `ironafs-sim` do not depend on one
 >   another, in any of the six directions: none declares a dependency of
 >   any kind on another, development included, and none reaches another
 >   through normal or build dependencies.
+> - `ironafs-clock` stays out of a simulated run: neither `ironafs-sim`
+>   nor `ironafs-test-support` declares a dependency of any kind on it,
+>   or reaches it through normal or build dependencies, and it declares
+>   none of any kind on `ironafs-sim`.
 
 > The simulator is a test-only workspace crate, `ironafs-sim`, which is
 > never shipped.

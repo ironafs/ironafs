@@ -316,10 +316,11 @@ specification fixes (5.2, point 4).
      A route that selects the feature other than by another crate's
      request is part of the gate's design, which S4 settles.
 
-   `ironafs-disk`, `ironafs-net` and `ironafs-sim` are known by their
-   names, in this point and in point 4 alike. `check-deps` reads
-   `cargo metadata` for the root workspace with every feature on and no
-   platform filter. No package it reports that is not a workspace
+   `ironafs-disk`, `ironafs-net`, `ironafs-sim` and `ironafs-clock` are
+   known by their names, in this point and in point 4 alike; for
+   `ironafs-clock`, `check-deps` applies this from the change that
+   creates the crate. `check-deps` reads `cargo metadata` for the root
+   workspace with every feature on and no platform filter. No package it reports that is not a workspace
    member may bear one of these names: `check-deps` refuses one,
    whatever its source. Each declaration of one of these crates, in any
    package it reports, is read as a declaration of the workspace crate
@@ -331,7 +332,7 @@ specification fixes (5.2, point 4).
    refuses it otherwise; the name's absence, with no declaration of it,
    is not refused. A manifest alias changes no package's name. Where
    another package shares one of these names, the remedy is a rename of
-   that package or an amendment of C4, which renaming one of the three
+   that package or an amendment of C4, which renaming one of the four
    workspace crates also needs. The excluded `fuzz` crate's graph is
    outside this paragraph, as it is outside `check-deps` (above).
 
@@ -348,7 +349,7 @@ specification fixes (5.2, point 4).
      through normal or build dependencies, directly or through other
      crates. This rule does not follow development-only edges; the
      rules that forbid a declaration of any kind still apply (the
-     gate-only phase, point 3; the next rule; ADR 0005, point 1.4);
+     gate-only phase, point 3; the next two rules; ADR 0005, point 1.4);
    - `ironafs-net`, `ironafs-disk` and `ironafs-sim` do not depend on one
      another, in any of the six directions: none declares a dependency of
      any kind on another, development included, and none reaches another

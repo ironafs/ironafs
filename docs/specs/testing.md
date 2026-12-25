@@ -45,7 +45,8 @@ sentence that starts "The simulator is":
 >   through normal or build dependencies, directly or through other
 >   crates. This rule does not follow development-only edges; the
 >   rules that forbid a declaration of any kind still apply (the
->   gate-only phase, point 3; the next rule; ADR 0005, point 1.4);
+>   gate-only phase, point 3; the next two rules; ADR 0005,
+>   point 1.4);
 
 > The simulator is a test-only workspace crate, `ironafs-sim`, which is
 > never shipped.
