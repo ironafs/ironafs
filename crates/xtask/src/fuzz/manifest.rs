@@ -3,13 +3,12 @@
 
 //! `check-fuzz-manifest`: reconciles the fuzz registry, `fuzz/decoders.tsv`,
 //! with the workspace members, the fuzz manifest's targets, the tracked
-//! seeds, the OS site list and ADR 0008's appendix (testing.md D9 and 5.5,
-//! point 5).
+//! seeds, the OS site list and the appendix of ADR 0008 with its
+//! supplements (testing.md D9 and 5.5, point 5).
 //!
 //! Every member has one crate row; every `decoders` crate declares its
 //! decoders, each anchored to a public function of a tracked source file;
-//! every implemented OS site has one site row, as ADR 0008's appendix
-//! classifies it; every declared decoder, fuzzed site and property pairs
+//! every implemented OS site has the site rows the appendix gives it; every declared decoder, fuzzed site and property pairs
 //! with one registered target; every registered target pairs with one
 //! `[[bin]]`, one tracked source and one non-empty seed directory, and
 //! declares one input-length bound, which its seeds meet. The shared
@@ -32,7 +31,10 @@ use super::registry::{self, Bound, Classification, Refused, Registry, SiteTarget
 use super::{
     FUZZ_DIR, MANIFEST, SEEDS, bin_paths, git_ls_files, plan, seed_list, seed_size, seeds,
 };
-use crate::os::{self, inventory::split_cells};
+use crate::os::{
+    self,
+    inventory::{split_cells, strip_closing_pipe},
+};
 use crate::{Error, metadata};
 
 #[cfg(test)]
@@ -44,8 +46,23 @@ const CHECK: &str = "check-fuzz-manifest";
 /// once: a later ADR that changes a classification updates it here.
 pub(crate) const APPENDIX_ADR: &str = "docs/adr/0008-os-validator-fuzz-targets.md";
 
-/// The heading of the appendix's section.
+/// The ADRs whose appendices add rows to it. A site's rows take effect
+/// once `sites.json` marks the site implemented on a target.
+const SUPPLEMENT_ADRS: [&str; 2] = [
+    "docs/adr/0010-linux-role-id-and-capability-validators.md",
+    "docs/adr/0014-route-netlink-validator-fuzz-targets.md",
+];
+
+/// The heading of each appendix's section.
 const APPENDIX: &str = "## Appendix: site rows for #45";
+
+/// The header cells of each appendix's table.
+const HEADER: [&str; 4] = [
+    "Site ID",
+    "Classification",
+    "Fixture bound",
+    "Reason for `none` and pinned code",
+];
 
 /// The one crate classified `sites`: the crate whose directory holds the
 /// OS site list.
@@ -66,8 +83,8 @@ pub(crate) enum Violation {
     Fuzz(super::Violation),
     /// The OS site list could not be read.
     SiteList(String),
-    /// ADR 0008's appendix could not be read.
-    Appendix(String),
+    /// An appendix could not be read, or gives a site another one has.
+    Appendix { file: &'static str, problem: String },
     /// A workspace member without a crate row.
     CrateWithoutRow { member: String },
     /// A crate row naming no workspace member.
@@ -93,7 +110,7 @@ pub(crate) enum Violation {
     SiteWithoutRow { id: String },
     /// A site row naming no implemented site.
     SiteNotImplemented { line: usize, id: String },
-    /// A site row and ADR 0008's appendix disagree.
+    /// The site rows and the appendix in force disagree.
     AppendixMismatch { id: String, what: String },
     /// A decoder, site or property row whose target has no target row.
     UnregisteredTarget { line: usize, target: String },
@@ -138,10 +155,9 @@ impl fmt::Display for Violation {
             Self::Unreadable { file, error } => write!(formatter, "{file}: cannot read: {error}"),
             Self::Fuzz(violation) => write!(formatter, "{violation}"),
             Self::SiteList(problem) => write!(formatter, "{problem}"),
-            Self::Appendix(problem) => write!(
-                formatter,
-                "{APPENDIX_ADR}: its appendix cannot be read: {problem}"
-            ),
+            Self::Appendix { file, problem } => {
+                write!(formatter, "{file}: its appendix cannot be used: {problem}")
+            }
             Self::CrateWithoutRow { member } => write!(
                 formatter,
                 "{file}: the workspace member {member} has no crate row"
@@ -186,7 +202,8 @@ impl fmt::Display for Violation {
             ),
             Self::AppendixMismatch { id, what } => write!(
                 formatter,
-                "{file}: the site {id} disagrees with {APPENDIX_ADR}'s appendix: {what}"
+                "{file}: the site {id} disagrees with the appendix of {APPENDIX_ADR} and its \
+                 supplements: {what}"
             ),
             Self::UnregisteredTarget { line, target } => write!(
                 formatter,
@@ -238,18 +255,19 @@ impl fmt::Display for Violation {
     }
 }
 
-/// One row of ADR 0008's appendix.
-#[derive(Debug, PartialEq, Eq)]
+/// One row of an appendix.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AppendixRow {
     pub(crate) id: String,
     pub(crate) target: SiteTarget,
     pub(crate) bound: Option<Bound>,
 }
 
-/// The rows of ADR 0008's appendix: the table under its heading, four
-/// columns (site ID, classification, fixture bound, reason), each ID and
-/// classification a code span; a target's bound a code span such as
-/// `` `cap 63` ``, a `none` site's `—` with its reason.
+/// The rows of an ADR's appendix: the one table under its heading, whose
+/// header is [`HEADER`], each ID and classification a code span; a
+/// target's bound a code span such as `` `cap 63` `` with no reason, a
+/// `none` site's `—` with its reason. A site has one `none` row, or one
+/// row for each of its targets.
 ///
 /// # Errors
 ///
@@ -257,59 +275,147 @@ pub(crate) struct AppendixRow {
 pub(crate) fn appendix(adr: &str) -> Result<Vec<AppendixRow>, String> {
     let mut rows: Vec<AppendixRow> = Vec::new();
     let mut inside = false;
+    let mut headings = 0;
+    // The table's lines read so far: its header, its separator, its rows.
+    let mut table = 0;
     for (line, text) in (1..).zip(adr.lines()) {
         if text.starts_with("# ") || text.starts_with("## ") {
             inside = text == APPENDIX;
+            headings += usize::from(inside);
+            if headings > 1 {
+                return Err(format!("line {line}: a second \"{APPENDIX}\""));
+            }
             continue;
         }
-        if !inside || !text.starts_with('|') {
+        if !inside {
             continue;
+        }
+        if text.starts_with("###") {
+            return Err(format!("line {line}: a subheading within the appendix"));
+        }
+        if !text.trim_start().starts_with('|') {
+            continue;
+        }
+        if strip_closing_pipe(text).is_none() {
+            return Err(format!("line {line} does not end in an unescaped |"));
         }
         let cells = split_cells(text);
-        let separator = cells
-            .iter()
-            .all(|cell| !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':'));
-        if separator || cells.first().is_some_and(|cell| cell == "Site ID") {
-            continue;
-        }
-        let [id, class, bound, reason] = cells.as_slice() else {
-            return Err(format!("line {line} has {} columns, not 4", cells.len()));
-        };
-        let span = |cell: &str| {
-            cell.strip_prefix('`')
-                .and_then(|inner| inner.strip_suffix('`'))
-                .filter(|inner| !inner.is_empty() && !inner.contains('`'))
-                .map(str::to_owned)
-                .ok_or_else(|| format!("line {line}: {cell:?} is not a code span"))
-        };
-        let id = span(id)?;
-        if rows.iter().any(|row| row.id == id) {
-            return Err(format!("line {line}: the site {id} appears twice"));
-        }
-        let (target, bound) = match span(class)?.as_str() {
-            "none" if bound == "—" && !reason.is_empty() => {
-                (SiteTarget::None(reason.clone()), None)
-            }
-            "none" => {
+        table += 1;
+        match table {
+            1 if cells == HEADER => {}
+            1 => {
                 return Err(format!(
-                    "line {line}: a none site needs the bound — and a reason"
+                    "line {line} is not the header | {} |",
+                    HEADER.join(" | ")
                 ));
             }
-            target => {
-                let spelled = span(bound)?;
-                let parsed = spelled
-                    .split_once(' ')
-                    .and_then(|(kind, value)| registry::parse_bound(kind, value).ok())
-                    .ok_or_else(|| format!("line {line}: {spelled:?} is not a bound"))?;
-                (SiteTarget::Target(target.to_owned()), Some(parsed))
+            2 if cells.len() == HEADER.len() && cells.iter().all(|cell| is_rule(cell)) => {}
+            2 => return Err(format!("line {line} is not the header's separator")),
+            _ => {
+                let row = appendix_row(line, &cells)?;
+                if let Some(other) = rows.iter().find(|other| {
+                    other.id == row.id
+                        && (other.target.name() == row.target.name()
+                            || other.bound.is_none()
+                            || row.bound.is_none())
+                }) {
+                    return Err(format!(
+                        "line {line}: the site {} appears twice, as {} and as {}",
+                        row.id,
+                        other.target.name(),
+                        row.target.name()
+                    ));
+                }
+                rows.push(row);
             }
-        };
-        rows.push(AppendixRow { id, target, bound });
+        }
     }
     if rows.is_empty() {
         return Err(format!("no table under \"{APPENDIX}\""));
     }
     Ok(rows)
+}
+
+/// Whether `cell` is a header separator's: not empty, of `-` and `:`.
+fn is_rule(cell: &str) -> bool {
+    !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':')
+}
+
+/// One row of the table, from its cells.
+fn appendix_row(line: usize, cells: &[String]) -> Result<AppendixRow, String> {
+    let [id, class, bound, reason] = cells else {
+        return Err(format!("line {line} has {} columns, not 4", cells.len()));
+    };
+    let span = |cell: &str| {
+        cell.strip_prefix('`')
+            .and_then(|inner| inner.strip_suffix('`'))
+            .filter(|inner| !inner.is_empty() && !inner.contains('`'))
+            .map(str::to_owned)
+            .ok_or_else(|| format!("line {line}: {cell:?} is not a code span"))
+    };
+    let id = span(id)?;
+    let (target, bound) = match span(class)?.as_str() {
+        "none" if bound == "—" && !reason.is_empty() => (SiteTarget::None(reason.clone()), None),
+        "none" => {
+            return Err(format!(
+                "line {line}: a none site needs the bound — and a reason"
+            ));
+        }
+        _ if !reason.is_empty() => {
+            return Err(format!("line {line}: a site with a target takes no reason"));
+        }
+        target => {
+            let spelled = span(bound)?;
+            let parsed = spelled
+                .split_once(' ')
+                .and_then(|(kind, value)| registry::parse_bound(kind, value).ok())
+                .ok_or_else(|| format!("line {line}: {spelled:?} is not a bound"))?;
+            (SiteTarget::Target(target.to_owned()), Some(parsed))
+        }
+    };
+    Ok(AppendixRow { id, target, bound })
+}
+
+/// The rows in force: every row of the base appendix, and each row of a
+/// supplement whose site is among the `implemented`. A supplement is read
+/// and checked while it is dormant too.
+fn effective_appendix(
+    root: &Path,
+    implemented: &[String],
+    violations: &mut Vec<Violation>,
+) -> Option<Vec<AppendixRow>> {
+    let mut appendices = Vec::new();
+    for file in std::iter::once(APPENDIX_ADR).chain(SUPPLEMENT_ADRS) {
+        let adr = read(root, file, violations)?;
+        match appendix(&adr) {
+            Ok(rows) => appendices.push((file, rows)),
+            Err(problem) => {
+                violations.push(Violation::Appendix { file, problem });
+                return None;
+            }
+        }
+    }
+    let mut effective: Vec<AppendixRow> = Vec::new();
+    let mut seen: Vec<(String, &str)> = Vec::new();
+    for (file, rows) in appendices {
+        for row in rows {
+            match seen.iter().find(|(id, _)| *id == row.id) {
+                Some((_, first)) if *first != file => {
+                    violations.push(Violation::Appendix {
+                        file,
+                        problem: format!("the site {} is in {first} too", row.id),
+                    });
+                    return None;
+                }
+                Some(_) => {}
+                None => seen.push((row.id.clone(), file)),
+            }
+            if file == APPENDIX_ADR || implemented.contains(&row.id) {
+                effective.push(row);
+            }
+        }
+    }
+    Some(effective)
 }
 
 /// Whether `source` has a line that, trimmed, starts `pub fn <item>`
@@ -477,13 +583,7 @@ pub(crate) fn check(
         sites: registry
             .sites
             .iter()
-            .map(|row| {
-                let target = match &row.target {
-                    SiteTarget::Target(target) => target.clone(),
-                    SiteTarget::None(_) => "none".to_owned(),
-                };
-                (row.id.clone(), target)
-            })
+            .map(|row| (row.id.clone(), row.target.name().to_owned()))
             .collect(),
         targets,
     }))
@@ -581,115 +681,124 @@ fn check_decoders(
 }
 
 /// Items 4 and 4a: the site rows against the implemented sites and
-/// against ADR 0008's appendix.
+/// against the appendix in force.
 fn check_sites(
     root: &Path,
     registry: &Registry,
     violations: &mut Vec<Violation>,
 ) -> Result<(), Error> {
     let crate_dir = root.join("crates").join(SITES_CRATE);
-    match os::read_inventory(root, &crate_dir) {
-        Ok(Ok(sites)) => {
-            let implemented: Vec<&str> = sites
-                .rows
-                .iter()
-                .filter(|row| row.implemented())
-                .map(|row| row.id.as_str())
-                .collect();
-            for id in &implemented {
-                if !registry.sites.iter().any(|row| row.id == *id) {
-                    violations.push(Violation::SiteWithoutRow {
-                        id: (*id).to_owned(),
-                    });
-                }
-            }
-            for row in &registry.sites {
-                if !implemented.contains(&row.id.as_str()) {
-                    violations.push(Violation::SiteNotImplemented {
-                        line: row.line,
-                        id: row.id.clone(),
-                    });
-                }
-            }
-        }
-        Ok(Err(found)) => violations.extend(
-            found
-                .into_iter()
-                .map(|problem| Violation::SiteList(problem.to_string())),
-        ),
-        Err(Error::PathIo { path, source, .. }) => violations.push(Violation::Unreadable {
-            file: path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .display()
-                .to_string(),
-            error: source.to_string(),
-        }),
-        Err(error) => return Err(error),
-    }
-    let Some(adr) = read(root, APPENDIX_ADR, violations) else {
-        return Ok(());
-    };
-    let rows = match appendix(&adr) {
-        Ok(rows) => rows,
-        Err(problem) => {
-            violations.push(Violation::Appendix(problem));
+    let implemented: Vec<String> = match os::read_inventory(root, &crate_dir) {
+        Ok(Ok(sites)) => sites
+            .rows
+            .iter()
+            .filter(|row| row.implemented())
+            .map(|row| row.id.clone())
+            .collect(),
+        Ok(Err(found)) => {
+            violations.extend(
+                found
+                    .into_iter()
+                    .map(|problem| Violation::SiteList(problem.to_string())),
+            );
             return Ok(());
         }
+        Err(Error::PathIo { path, source, .. }) => {
+            violations.push(Violation::Unreadable {
+                file: path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string(),
+                error: source.to_string(),
+            });
+            return Ok(());
+        }
+        Err(error) => return Err(error),
     };
-    let mismatch = |id: &str, what: String| Violation::AppendixMismatch {
-        id: id.to_owned(),
-        what,
-    };
-    for row in &rows {
-        if !registry.sites.iter().any(|site| site.id == row.id) {
-            violations.push(mismatch(&row.id, "it has no site row".to_owned()));
+    for id in &implemented {
+        if !registry.sites.iter().any(|row| row.id == *id) {
+            violations.push(Violation::SiteWithoutRow { id: id.clone() });
         }
     }
-    for site in &registry.sites {
-        let Some(row) = rows.iter().find(|row| row.id == site.id) else {
-            violations.push(mismatch(&site.id, "it is not in the appendix".to_owned()));
-            continue;
-        };
-        match (&site.target, &row.target) {
-            (SiteTarget::None(found), SiteTarget::None(expected)) => {
-                if found != expected {
-                    violations.push(mismatch(
-                        &site.id,
-                        format!("its reason is {found:?}, the appendix's is {expected:?}"),
-                    ));
-                }
-            }
-            (SiteTarget::Target(found), SiteTarget::Target(expected)) if found == expected => {
-                let registered = registry.bound(found);
-                if registered.is_some() && registered != row.bound {
-                    violations.push(mismatch(
-                        &site.id,
-                        format!(
-                            "{found}'s bound is {}, the appendix's is {}",
-                            shown(registered),
-                            shown(row.bound)
-                        ),
-                    ));
-                }
-            }
-            (found, expected) => violations.push(mismatch(
-                &site.id,
-                format!(
-                    "it is classified {}, the appendix says {}",
-                    classification(found),
-                    classification(expected)
-                ),
-            )),
+    for row in &registry.sites {
+        if !implemented.contains(&row.id) {
+            violations.push(Violation::SiteNotImplemented {
+                line: row.line,
+                id: row.id.clone(),
+            });
         }
+    }
+    if let Some(rows) = effective_appendix(root, &implemented, violations) {
+        check_appendix(registry, &rows, violations);
     }
     Ok(())
 }
 
-fn classification(target: &SiteTarget) -> &str {
-    match target {
-        SiteTarget::Target(target) => target,
-        SiteTarget::None(_) => "none",
+/// Item 4a: the registry's site rows and the appendix's hold the same
+/// pairs of a site and its classification, each with the same reason or
+/// bound.
+fn check_appendix(registry: &Registry, rows: &[AppendixRow], violations: &mut Vec<Violation>) {
+    let mut mismatch = |id: &str, what: String| {
+        violations.push(Violation::AppendixMismatch {
+            id: id.to_owned(),
+            what,
+        });
+    };
+    for row in rows {
+        let mut of_site = registry.sites.iter().filter(|site| site.id == row.id);
+        if of_site.clone().next().is_none() {
+            mismatch(&row.id, "it has no site row".to_owned());
+        } else if !of_site.any(|site| site.target.name() == row.target.name()) {
+            mismatch(
+                &row.id,
+                format!("it has no site row for {}", row.target.name()),
+            );
+        }
+    }
+    for site in &registry.sites {
+        let of_site: Vec<&AppendixRow> = rows.iter().filter(|row| row.id == site.id).collect();
+        if of_site.is_empty() {
+            mismatch(&site.id, "it is not in the appendix".to_owned());
+            continue;
+        }
+        let Some(row) = of_site
+            .iter()
+            .find(|row| row.target.name() == site.target.name())
+        else {
+            let named: Vec<&str> = of_site.iter().map(|row| row.target.name()).collect();
+            mismatch(
+                &site.id,
+                format!(
+                    "it is classified {}, the appendix says {}",
+                    site.target.name(),
+                    named.join(" and ")
+                ),
+            );
+            continue;
+        };
+        match (&site.target, &row.target) {
+            (SiteTarget::None(found), SiteTarget::None(expected)) if found != expected => {
+                mismatch(
+                    &site.id,
+                    format!("its reason is {found:?}, the appendix's is {expected:?}"),
+                );
+            }
+            (SiteTarget::Target(target), _) => {
+                let registered = registry.bound(target);
+                if registered.is_some() && registered != row.bound {
+                    mismatch(
+                        &site.id,
+                        format!(
+                            "{target}'s bound is {}, the appendix's is {}",
+                            shown(registered),
+                            shown(row.bound)
+                        ),
+                    );
+                }
+            }
+            (SiteTarget::None(_), _) => {}
+        }
     }
 }
 

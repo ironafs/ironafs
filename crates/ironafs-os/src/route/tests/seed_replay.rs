@@ -11,6 +11,10 @@ use std::path::Path;
 use super::{revents, sender};
 use crate::route::{Ready, RouteError};
 
+/// The trailing byte of a `-sentinel` seed: not zero, so it differs from
+/// the zero the reader supplies past an input's end.
+const SENTINEL: u8 = 0xA5;
+
 /// Every seed of `target`, by name, with what `check` returned for it.
 #[track_caller]
 fn replay<T>(target: &str, check: fn(&[u8]) -> T) -> Vec<(String, T)> {
@@ -27,6 +31,27 @@ fn replay<T>(target: &str, check: fn(&[u8]) -> T) -> Vec<(String, T)> {
         .collect();
     seeds.sort_by(|(one, _), (other, _)| one.cmp(other));
     seeds
+}
+
+/// The seeds at each target's cap and one byte past it: the second is the
+/// first with the sentinel after it. The replays below give both the same
+/// result, so the byte past the cap is never consumed.
+#[test]
+fn the_seeds_at_each_cap_and_past_it_differ_by_the_sentinel() {
+    for (target, name, cap) in [
+        ("ironafs-os_revents", "picked-bits", 13),
+        ("ironafs-os_sender", "picked-rules", 46),
+    ] {
+        let read = |name: &str| {
+            replay(target, <[u8]>::to_vec)
+                .into_iter()
+                .find(|seed| seed.0 == name)
+        };
+        let (_, at_cap) = read(name).unwrap();
+        let (_, past_cap) = read(&format!("{name}-sentinel")).unwrap();
+        assert_eq!(at_cap.len(), cap, "{name}");
+        assert_eq!(past_cap, [at_cap, vec![SENTINEL]].concat(), "{name}");
+    }
 }
 
 #[test]
@@ -63,6 +88,13 @@ fn replay_every_seed_of_the_wait_s_validator() {
             }),
         ),
         (
+            "picked-bits-sentinel",
+            Ok(Ready {
+                readable: true,
+                ..ready
+            }),
+        ),
+        (
             "readable",
             Ok(Ready {
                 readable: true,
@@ -93,6 +125,7 @@ fn replay_every_seed_of_the_sender_check() {
         ("longer-than-buffer", truncated),
         ("other-port", Err(discriminant(&RouteError::NotKernel(0)))),
         ("picked-rules", Ok(100)),
+        ("picked-rules-sentinel", Ok(100)),
         ("short-address", no_sender),
         ("truncated", truncated),
         ("wrong-family", no_sender),

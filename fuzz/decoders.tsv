@@ -5,7 +5,9 @@
 # ASCII decimal digits, and the reason for that limit (D9). Omission uses
 # the engine's default allocation limit. Fields are tab-separated.
 # cargo xtask check-fuzz-manifest reads the registry, and cargo xtask fuzz
-# takes each target's limits from it. The site rows are ADR 0008's appendix.
+# takes each target's limits from it. The site rows are the appendix of
+# ADR 0008 and its supplements in ADRs 0010 and 0014; a site has one row for
+# each of its targets.
 crate	ironafs-bans-canary	tooling	Planted calls linted by check-bans; never built into a shipped binary.
 crate	ironafs-cache	none	Holds no decoder of input from outside the process: StorePath validates names IronAFS writes in its own state directory.
 crate	ironafs-cli	none	Prints its version and reads no input.
@@ -41,6 +43,8 @@ site	linux-fdpass	ironafs-os_fdpass
 site	linux-mount	none	`linux_mount::mount` passes input strings only and checks status and errno. `mount_fuse` checks the input path before the call.
 site	linux-udp6	none	Opens and configures a socket (`linux_udp6::open`, `restrict`, `bind_to`).
 site	linux-statvfs	ironafs-os_statvfs
+site	linux-rtnetlink	ironafs-os_revents
+site	linux-rtnetlink	ironafs-os_sender
 site	mem-wipe	none	Writes zeros locally (`mem_wipe::wipe`, `zero`).
 target	ironafs-config_cell_name	cap	254
 target	ironafs-config_local	cap	262144	malloc_limit_mb	4	4 MiB is the next power of two above (MAX_DEPTH + 2) x MAX_FILE_BYTES = 10 x 262,144 bytes, the conservative allowance for decoded header paths of the single varying source (docs/specs/config-syntax.md 5.2).
@@ -52,6 +56,8 @@ target	ironafs-netgen_received	cap	65536
 target	ironafs-os_clock	fixed_width	18
 target	ironafs-os_fdpass	cap	63
 target	ironafs-os_peercred	fixed_width	41
+target	ironafs-os_revents	cap	13
+target	ironafs-os_sender	cap	46
 target	ironafs-os_statvfs	fixed_width	16
 target	ironafs-vfs_name_linux	cap	255
 target	ironafs-xdr_decode	cap	256

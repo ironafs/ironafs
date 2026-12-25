@@ -1697,7 +1697,8 @@ needed header here. The cell does not replace any platform proof.
     needs a handler that the crate does not install (Decision 1, point
     2), so that path is UNVERIFIED on the OS unless a test can do it
     without a new site. Fuzz classification is `ironafs-os_revents` and
-    `ironafs-os_sender`.
+    `ironafs-os_sender`
+    ([ADR 0014](0014-route-netlink-validator-fuzz-targets.md)).
 24. **`mem-wipe`.** Owner, 2026-11-20 (the cryptography decision).
     *Interface:* `wipe(&mut [u8])`, safe, returning nothing. It writes
     zero to every byte with `core::ptr::write_volatile`, one byte per
