@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The values of the contract between the core and the layers
-//! (`docs/specs/vfs-contract.md`; ADR 0004, C7):
+//! The contract between the core and the layers
+//! (`docs/specs/vfs-contract.md`; ADR 0004, C7): the operations a layer
+//! asks of the core ([`Core`]), in their three kinds, with each request's
+//! [`Envelope`] and each [`Reply`] (5.1, 5.4 to 5.6), and the values they
+//! carry:
 //!
 //! - who acts: caller and handle capabilities ([`CallerCap`],
 //!   [`HandleCap`]), minted through [`Mint`] from the operating system's
@@ -24,8 +27,11 @@
 //!   target ([`LinkTarget`]) and an access mask ([`AccessMask`]), each
 //!   refusing what is over its cap when it is built (5.2).
 //!
-//! The operations and the traits that carry them are not here yet. Every
-//! value a layer supplies is untrusted input, so nothing here panics on one.
+//! [`Core`] holds the operations of the read-only milestone. The
+//! operations that change a volume, and the trait a binding implements
+//! for the core to submit replies and push events to, are not here yet.
+//! Every value a layer supplies is untrusted input, so nothing here panics
+//! on one.
 
 #![no_std]
 
@@ -43,6 +49,7 @@ mod link;
 mod listing;
 mod name;
 mod open;
+mod operation;
 mod range;
 mod reserved;
 
@@ -66,5 +73,6 @@ pub use link::{LinkTarget, LinkTargetError, MAX_LINK_TARGET_BYTES};
 pub use listing::{Cookie, DirectoryEntry, Listing, ListingBudget, MAX_LISTING_BYTES};
 pub use name::{MAX_NAME_BYTES, Name, NameError, linux};
 pub use open::{AccessMode, Disposition, Open};
+pub use operation::{Completion, Core, Envelope, ReadData, Reply};
 pub use range::{ByteRange, MAX_DATA_BYTES};
 pub use reserved::Reserved;
