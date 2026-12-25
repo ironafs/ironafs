@@ -362,3 +362,31 @@ this was read.
 
 The completeness pass after the round: the same counts as at the join,
 exit 0.
+
+## Fix round 3
+
+`agy`:`gemini-4-neon-high` verified fix round 2 at f93fa718: FAIL, 0
+blockers, 2 majors, 3 minors. It found findings 1, 3, 4 and 5 of round 2
+fixed and 2, 6 and 7 partly fixed; what was left is below. All five
+hold; none is refuted. They are wording and one narrower refusal, under
+the owner's permission quoted above.
+
+| # | Severity, kind, origin | Finding | Disposition |
+|---|---|---|---|
+| 1 | major, consistency; introduced by fix round 2 | It was not clear what of rows 6 and 8 may merge while row 7 waits; this record said the summary stated it, and it did not | Fixed, once, in Q1's summary: rows 5, 6 and 8 open the codecs and rules of four procedures with their tests and nothing that joins them; a lookup ends with `offline` at site selection and replaces no location-cache entry; no `vl.get_addrs` or file-service call is composed from a lookup. Rows 6(f) and 8 point there. Row 8 says what its address rule returns: an empty usable list, as 5.4, point 13 already says, not `ReplyInvalid`. Row 6(a): the inline bulk call is neither coded nor sent |
+| 2 | major, contract; introduced by fix round 2 | Row 5 compared and sent words that `directory-format.md` row 3 said no open code orders | Fixed where the word is sent. Row 5 states the conversion (four octets read most significant first) and does not send an identifier word of 256 or more until Q2 and Q6 are settled; a volume id of 2³¹ or more stays refused. The directory decoder still carries four octets, and its row now speaks of the decoder only and points to row 5. Every recorded identifier word was at most 40 |
+| 3 | minor, consistency | 5.5, point 2 pointed to row 6's refusals only; row 6(e) did not name the id words; Q6 was missing from row 6's "settled by" and from "Not exercised" | Fixed: one closing sentence in 5.5, point 2 for rows 5 and 6; w248, w249 and w250 named; Q6 added in both places |
+| 4 | minor, correctness; introduced by fix round 2 | A stray word, and the release line attributed to the program that read the recordings | Fixed. The release line and the kernel string came from the sessions' logs, read as text; the program read the recordings for L3 and L4 only. 12.1 now says "every role's log, the client machine's among them" |
+| 5 | minor, consistency | The next row of 5.2 still said "no fill" of the 32-bit fetch | Fixed |
+
+After the round every changed sentence was read again against its
+section and against Q1. Two neighbours were changed with it: the
+summary's "look a volume up by name", which read as a working lookup,
+and 5.1.3, point 1, which now points to row 5 for the values sent.
+
+**No approved sample is touched.** Their identifier words are at most
+40 and their volume ids below 2³¹, so the narrower refusal accepts
+them. None of the 18 files was changed.
+
+The completeness pass after the round: the counts of the join, exit 0.
+
