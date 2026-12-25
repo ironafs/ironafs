@@ -3,19 +3,19 @@
 
 # Refusals of a read-only mount, NOTIFY_REPLY and READDIR in the FUSE codec (#92)
 
-Draft: fix round 2 is not verified yet, no seat has read the part "After the run on a mount", and the second family, the security seat and the consistency pass are open.
+Draft: fix round 3 is not verified yet, no seat has read the part "After the run on a mount", and the second family, the security seat and the consistency pass are open.
 
 Class S. Part of [#92](https://github.com/ironafs/ironafs/issues/92), which stays open.
 
 `claude-code:claude-opus-5-6` wrote the specification text, the code, the tests and this record.
 
-Base: `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`. The change as fix round 2 leaves it, without this record's own commit: `252e4dd46fce5967660445534594f2eabb1aea4e`, tree `24b28cc607ebbc640332ee40d63154a758a22160`.
+Base: `6f362e30bdca93b3e8cd56534dd3977ce5a7d9e4`. The change as fix round 3 leaves it, without this record's own commit: `c189ce492c061661ea6ab5eaf1f26fcb2673a6cf`, tree `1b6f204bfa81c146ca31f13e963aaa8314c59ee6`.
 
 ## What changes
 
 - **Refusals.** [fuse-codec.md](../specs/fuse-codec.md) 5.4, point 12, is new. `errno::for_read_only_mount` is its table: `EROFS` for a change the contract offers, `EOPNOTSUPP` for the other 21 opcodes. The specification said `EOPNOTSUPP` for all of them before. The function takes a `NotDecodedOpcode`, a type with those 32 opcodes only.
 - **NOTIFY_REPLY is not refused by the table.** Whether it takes a reply is UNVERIFIED (Q9). It has a variant of its own, `Request::NotifyReply`, because `Request::NotDecoded` now holds the narrower type. As on the base, its request comes with an error-only reply token and its id stays pending until it is answered.
-- **An exception in vfs-contract 5.6, point 8.** The contract has the values of a reserved operation checked before its refusal. On a read-only mount only, a layer may now refuse a change by its kind alone, each request by itself. A rename with flags is then `ReadOnly`: the mount's refusal comes before the flag's.
+- **An exception in vfs-contract 5.6, point 8.** The contract has the values of a reserved operation checked before its refusal. On a read-only mount only, a layer may now refuse a change by its kind alone, each request by itself. A rename with flags is then `ReadOnly`: the mount's refusal comes before the flag's. ADR 0004, N46, point 1, and C10, point 6, say otherwise as written; vfs-contract section 13, Q10, records the two Working amendments that this needs.
 - **Tests.** The wire values of a decoded READDIR and of an opcode that is not decoded are compared with the bytes of the request, in the property test, the seed replay and the fuzz target. Two seeds are new.
 - **Open questions.** Q1 names what each missing part of the codec needs, and that parts 1 to 5 block the Linux layer. Q8, Q9 and Q10 are new.
 
@@ -64,8 +64,9 @@ MISSING, because the specification does not state the layouts: the invalidation 
 | --- | --- | --- | --- | --- |
 | 1, whole change, which then had an encoder for READDIR's reply | 2026-12-24 | `gemini:gemini-4-neon-high`, with the repository, read-only; it ran no build or test | `094608f66d81b438d53bca2f240adf66bb989e83` | FAIL 1/8/1 |
 | 2, whole change | 2026-12-24 | the same seat and limits | `5a633aa8a61394c53b0465b71a3af1a8ca2d78f0` | FAIL 0/3/2 |
+| 3, verification of fix round 2 and a fresh security read | 2026-12-24 | the same seat and limits | `dc90275f07272db3867123eeca77323eb9cc4698` | PASS 0/0/3 |
 
-Headroom was not reported. Open: the verification of fix round 2, a second family, the security seat, and both consistency seats. Claude wrote the change, so no Claude seat may review it.
+Headroom was not reported. Round 3 found four of round 2's findings fixed and finding 4 fixed in part. Open: the verification of fix round 3, a second family, the security seat, and both consistency seats. Claude wrote the change, so no Claude seat may review it.
 
 ## Findings of round 1
 
@@ -86,7 +87,7 @@ All ten were pre-existing to fix round 1, and each was checked at its source. No
 
 ## Findings of round 2
 
-Each was checked at its source; none is refuted. The dispositions are the author's and are not verified yet.
+Each was checked at its source; none is refuted. Round 3 verified the dispositions.
 
 | # | Severity, origin, kind | Finding | Disposition |
 | --- | --- | --- | --- |
@@ -95,6 +96,18 @@ Each was checked at its source; none is refuted. The dispositions are the author
 | 3 | major, introduced by fix round 1, consistency between parts | The specification listed READDIR's reply as covered and cited tests that do not exist | Fixed in sections 2, 5.2, 5.5, 6, 7, 9, 10.1, 10.2 and 14. Every test name in section 9 and every test file the specification names was looked up in the tree |
 | 4 | minor, introduced by fix round 1, consistency between parts | The exception of vfs-contract 5.6, point 8, gave a false reason, did not exclude a writable mount or a lasting refusal, and left a rename with flags open; its source was not listed | Fixed: 5.6, points 8 and 9, 10.5, point 13, and section 12. A rename with flags is `ReadOnly` in both texts |
 | 5 | minor, pre-existing, contract | 5.4, point 12, put own choices and assumptions about the kernel under one `[OWN]` | Fixed: the choices are [OWN]; what the kernel sends and does is listed apart as UNVERIFIED, with Q7, Q8 and the new Q10 |
+
+## Findings of round 3
+
+Each was checked at its source; none is refuted. The dispositions are the author's and are not verified yet.
+
+| # | Severity, origin, kind | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | minor, introduced by fix round 2, contract | vfs-contract 5.6, point 9, said that both rules hold right after an exception to them, and nothing recorded that the exception differs from N46, point 1, and C10, point 6, as written | Fixed: points 8 and 9 say where the exception ends, and section 13, Q10, is new. No ADR is changed here |
+| 2 | minor, introduced by fix round 2, consistency between parts | fuse-codec.md Q7, cited for the 32 refused opcodes, covered only the five calls M2a serves, and the pull request text gave it an observation that settles it | Fixed: Q7 covers that table too and says that it is settled by reading; the pull request text says the same |
+| 3 | minor, introduced by fix round 1 (READDIR) and pre-existing (the lasting refusal), consistency between parts | 5.1, point 5, and 10.1 still counted READDIR's reply as encoded, and 5.4, point 9, stated as fact what point 12 marks UNVERIFIED | Fixed in the three places |
+
+Fix round 3 changes words of the two specifications only, no code and no test. It is a round past the second. The owner had said of rounds of wording, on 2026-12-24: "if it's wording and other stuff like that, you have my permission to do it? and smaller ones...". That names no change, so the confirmation for this one is still to be had.
 
 ## Evidence
 
@@ -106,6 +119,8 @@ EXECUTED on macOS, arm64, on 2026-12-24, with the code and specifications of fix
 - `cargo test --doc -p ironafs-fuse`: 2 examples that compile and 8 that must not, all passed.
 - `cargo clippy -p ironafs-fuse --all-targets` with warnings denied: no warning.
 - `cargo fmt --all --check`, `cargo xtask check-length` and `reuse lint`: passed.
+
+EXECUTED on macOS, arm64, on 2026-12-24, at the tree of fix round 3: `cargo nextest run` for `ironafs-fuse` and `ironafs-vfs`, 160 passed; their doc-tests, passed; `cargo clippy --all-targets` for both, for macOS and for `x86_64-unknown-linux-gnu`, warnings denied, no warning; `cargo fmt --all --check`, `cargo xtask check-length` and `reuse lint`, passed.
 
 NOT EXECUTED: `cargo xtask check` since fix round 2; any test on Windows; the fuzz target under its engine; `cargo deny check` (no dependency changes); anything on a FUSE mount.
 
@@ -127,7 +142,7 @@ Red runs, each with one planted fault, on macOS. Those of round 2 ran on its cod
 
 ## Author's reuse check
 
-`cargo xtask reuse-report --worktree HEAD` before the commit of fix round 2, and `--worktree` with the base for the whole change; floor 40, cap 5. No pair of the whole change scores above 67.
+`cargo xtask reuse-report --worktree HEAD` before the commits of fix rounds 2 and 3, and `--worktree` with the base for the whole change; floor 40, cap 5. No pair of the whole change scores above 67.
 
 - `NotDecodedOpcode`: no candidate. Compared with `Opcode`, whose numbers it takes. `Opcode` itself cannot serve: it holds the decoded opcodes too. Its `ALL` has five shown candidates at 40, by name only: lists of other types.
 - `errno::for_read_only_mount`: no candidate. It answers through `for_error`. Its callers are tests and the invariants of the fuzz target.

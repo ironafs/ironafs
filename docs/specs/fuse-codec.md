@@ -402,8 +402,9 @@ In this order; the first failure is the result.
    and a known one as point 12 says, never
    with `ENOSYS` (N43; L2, point 4) [OWN: neither E72 nor E73 says how to answer
    an opcode a daemon does not know; `ENOSYS` is permanent for some kinds
-   (ADR 0004 part 2, context point 4), and a per-operation error never
-   is]. `CUSE_INIT` and the byte-swapped INIT opcodes are not FUSE requests
+   (ADR 0004 part 2, context point 4), and N43 asks for a per-operation
+   error instead; what the kernel makes of one is point 12's].
+   `CUSE_INIT` and the byte-swapped INIT opcodes are not FUSE requests
    and count as unknown.
 10. **A request the kernel may fall back from is served, not refused
     with `ENOSYS`.** The negotiated minor can be 7.39 or above, so the
@@ -447,7 +448,8 @@ In this order; the first failure is the result.
       offers `rename` and reserves only its flags, and on a read-only mount
       the mount's refusal comes before the refusal of a flag (vfs-contract
       5.6, point 8), so N46, point 1's "not supported" and vfs-contract
-      5.6, point 9's `EINVAL` are not reached.
+      5.6, point 9's `EINVAL` are not reached. That needs two Working
+      amendments (vfs-contract section 13, Q10).
     - The changes the contract reserves whole stay `NotSupported`, as N46,
       point 1, and vfs-contract 5.6, point 8, say: FALLOCATE,
       COPY_FILE_RANGE, COPY_FILE_RANGE_64, SETXATTR and REMOVEXATTR. So
@@ -958,7 +960,7 @@ None in the codec; the mount's are M2a-30's.
 | E73 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, 2026-02-08; register row E73 | 5.1, 5.3, 5.4, 5.6 |
 | E74 | DOCUMENTATION | Linux `include/uapi/linux/limits.h`, `stat.h`, `asm-generic/errno-base.h`, `asm-generic/errno.h` and `asm-generic/Kbuild` at v7.3, and the listing of the x86 and arm64 uapi `asm` directories there; register row E74 | 5.1, 5.2, 5.7 |
 | ADR 0004 | DECISION | L1 to L6, C46, N42, N43, N46, N47, O50, constraint 4; the claim record's DES-022, DES-026 and DES-033 | 1, 5, 8, 9, 13 |
-| vfs-contract | DECISION | `vfs-contract.md` (issue #67): 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.12 | 1, 5.2, 5.4, 5.5, 5.6, 5.7, 13 |
+| vfs-contract | DECISION | `vfs-contract.md` (issue #67): 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.12, 13 | 1, 5.2, 5.4, 5.5, 5.6, 5.7, 13 |
 | FM1 to FM20 | OBSERVED | The run of 12.1, on one kernel | 5.1, 5.2, 5.4, 5.5, 5.6, 5.8, 13 |
 | OWN | OWN | IronAFS's choices, each with its reason where it is stated | throughout |
 
@@ -1098,7 +1100,11 @@ matter. Section 13, Q11, lists the kernels still to be measured.
 - **Q7. The per-operation error check** of vfs-contract Q8: each Linux
   row against the documented errors of the operations M2a serves
   (`stat`, `open`, `read`, `readlink`, `access`), once those pages are
-  registered. It can change a row of 5.7, not the codec's structure.
+  registered; and each error of 5.4, point 12's table against the
+  documented errors of the system calls that send its 32 opcodes (which
+  call sends a MKNOD or a RENAME2 is Q10's to observe). It is settled by
+  reading, not on a mount. It can change a row of 5.7 or of that table,
+  not the codec's structure.
 - **Q8. CREATE for a name that exists.** Settled for the kernel of 12.1
   (FM16): an open for reading only that also asks to create sends LOOKUP
   and OPEN when the file exists, so 5.4, point 12's `EROFS` to every CREATE

@@ -24,7 +24,7 @@ an ADR decides, and restates no decision as its own.
 | C7 | 1 to 6 | Working | 5.1, 5.4 to 5.7 |
 | C8 | 1 to 3 | Firm | 5.3, 5.11 |
 | C9 | 1 to 5 | Working | 5.6, point 2; 5.8, points 3 and 4; 5.12, point 6 |
-| C10 | 6 | Working | 5.6, point 9; 5.12, point 2 |
+| C10 | 6 | Working | 5.6, point 9; 5.12, point 2; 13, Q10 |
 | C11 | 2, 4, 10 | Working | 5.2; 5.6, point 1 |
 | C13 | 1 to 5 | Firm | 5.3; 5.5 |
 | C14 | 1, 3 | Working | 5.3, point 3; 5.8, point 9 |
@@ -41,7 +41,7 @@ an ADR decides, and restates no decision as its own.
 | L29 | 1, 2 | Firm | 5.2, point 2 |
 | N41 | 1 to 4, 7, 9, 10 | Firm | 5.2, point 5 |
 | N43 | 1, 2 | Working | 5.12 |
-| N46 | 1, 2, 4 | Working | 5.5, points 1 and 5; 5.6, point 8 |
+| N46 | 1, 2, 4 | Working | 5.5, points 1 and 5; 5.6, point 8; 13, Q10 |
 | N47 | 3, 5 | Firm | 5.10; 5.12 |
 | O45 | 3 | Working | 5.8 |
 | ADR 0004 S1 | | (specification item) | 2 |
@@ -592,26 +592,30 @@ C13.2, C13.3: Firm].
    read-only mount only:** a layer may refuse a change that it does not
    decode by its kind alone, with its values unread. It refuses each
    request by itself, never the kind for the whole binding. A kind
-   reserved whole stays `NotSupported`; any other change is `ReadOnly`, a
+   reserved whole stays `NotSupported`: the contract offers no form of it,
+   so the mount is not what refuses it. Any other change is `ReadOnly`, a
    rename with flags included, since the mount's refusal comes before the
    flag's. The reason: no value can make the change succeed there, and
    none reaches the core; a malformed request gets this refusal in place of
-   its value's error [OWN; fuse-codec.md 5.4, point 12]. Copy-range,
-   allocate and punch
+   its value's error [OWN; fuse-codec.md 5.4, point 12]. For a rename with
+   flags this is not what N46, point 1, and C10, point 6, say (section 13,
+   Q10). Copy-range, allocate and punch
    are handle operations (two handles for a copy); extended-attribute
    writes and removals are caller operations (C7's rule) [OWN].
    A successful copy-range requires a reviewed enabling specification.
    It must apply the capability and authority checks of 5.3, point 3 and
    C13, points 2 and 3 separately to the source and destination handles,
    and fence the reply on both files (5.9, point 1).
-9. **A rename with flags, presented.** The contract value of a refused
-   rename flag is `NotSupported` (N46, point 1); on a read-only mount
-   point 8's exception comes first. C10, point 6, says the
-   application sees the operating system's "invalid argument" for "do not
-   replace". Both hold: the POSIX layers present `NotSupported` from a
-   rename with flags as `EINVAL`, a per-operation row of 5.12, point 2,
-   and every other `NotSupported` as that table says [ADR 0004 N46.1,
-   C10.6: Working; OWN: the reconciliation]. `Reserved::RenameFlags`'s
+9. **A rename with flags, presented.** Where a layer uses point 8's
+   exception, on a read-only mount only, the refusal is `ReadOnly`, shown
+   as that value's row of 5.12, point 2, and the rest of this point does
+   not apply (section 13, Q10). Everywhere else the contract value of a
+   refused rename flag is `NotSupported` (N46, point 1), and C10, point 6,
+   says the application sees the operating system's "invalid argument" for
+   "do not replace". Both hold there: the POSIX layers present
+   `NotSupported` from a rename with flags as `EINVAL`, a per-operation
+   row of 5.12, point 2, and every other `NotSupported` as that table says
+   [ADR 0004 N46.1, C10.6: Working; OWN: the reconciliation]. `Reserved::RenameFlags`'s
    refusal in `ironafs-vfs` is `NotSupported`, which this keeps.
 
 ### 5.7 Values
@@ -1481,7 +1485,7 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
 | Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.9 point 7, 13 Q9 |
 | IPC | DECISION | The local IPC specification, draft, issue #62: its request cap and its numbering of contract errors | 2, 5.2 |
-| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.4, point 12; 12.1, FM11 (OBSERVED) | 5.6 point 8, 5.10 point 4, 10.5 point 13 |
+| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.4, point 12; 12.1, FM11 (OBSERVED) | 5.6 point 8, 5.10 point 4, 10.5 point 13, 13 Q10 |
 | E60 | DOCUMENTATION | errno(3), Linux man-pages 6.19, page dated 2026-05-28; register row E60 | 5.12 |
 | E61 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, page dated 2026-02-08; register row E61: DESCRIPTION, the request and reply headers, FUSE_INTERRUPT | 5.3, 5.6, 5.8 |
 | E62 | DOCUMENTATION | The Linux kernel documentation, "FUSE", page for 7.4.0-rc3; register row E62: "Interrupting filesystem operations" | 5.8 |
@@ -1578,6 +1582,18 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   advance. **Recommendation:** settle it with S1 (the adapter endpoint),
   before the first out-of-process binding is built. Blocks: every
   out-of-process binding; nothing in the daemon's process.
+- **Q10. A rename with flags on a read-only mount.** 5.6, points 8 and 9,
+  let a layer refuse it with `ReadOnly`. As written, N46, point 1, has a
+  reserved rename flag "refused with 'not supported'", and C10, point 6,
+  has "do not replace" refused with "invalid argument"; neither excepts a
+  read-only mount. **Recommendation:** keep the exception, since no flag
+  could make the rename succeed there and the mount is the true cause. It
+  needs two Working amendments, by their own issue: N46, point 1, and C10,
+  point 6, each add "on a read-only mount, a rename with flags may be
+  refused as read-only instead". Blocks: freezing that part of 5.6, points
+  8 and 9, and of fuse-codec.md 5.4, point 12, and shipping the Linux
+  layer with it; nothing else. If the amendments are refused, a rename
+  with flags is `NotSupported` on a read-only mount too, shown as `EINVAL`.
 
 ## 14. Review
 
