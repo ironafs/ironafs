@@ -283,7 +283,7 @@ The same seat checked the fixes there (0/0/4). It asked for the two verdict line
 | 1 | minor, other (tests) | Of the three refusal arms of `for_read_only_mount`, only RENAME2 had a planted defect, so a weaker test could stop telling read-only from not supported | Fixed: one planted defect for each of the other two arms. EXECUTED on macOS, arm64, on 2026-12-25: the named test passes without them and fails with each |
 | 2 | minor, consistency | vfs-contract.md 5.6, point 8, gives `ReadOnly` to a change that the contract does not name, such as TMPFILE; fuse-codec.md 5.4, point 12, and the code answer `NotSupported` | Fixed: point 8 names such a kind beside one reserved whole |
 
-## Findings of rounds 16 to 22
+## Findings of rounds 16 to 23
 
 Round 16 is `gemini:gemini-4-neon-high` and round 17 `glm:glm-5.3` at max, each in a new session on the whole change with its security at `5e9c1e4616fa9c12a992568cf0c781748aea74e1`: PASS 0/0/0 both. Round 18 is `deepseek:deepseek-flash` on the same commit, asked which wrong implementation the tests would let pass: PASS 0/0/4. Round 19 is the same seat on the first fix commit, `ae3ab840`: PASS 0/0/3. Round 20 is `glm:glm-5.3` at max on both fix commits with their security and the two new verdict lines, at `1ec4d2d6727ef96fc58568cd2937c5d0c6bbc6b2`: PASS 0/0/3, both lines right. All are uncalibrated on IronAFS for this kind of seat. None ran a build or a test.
 
@@ -319,7 +319,12 @@ The controller decided on fix round 21 on the same words. Of its two majors one 
 
 **Round 22** checked the fixes, the sections and this record at `a5175c0009c4f1d378de71299e996dafd60c7824`, with their security: `glm:glm-5.3` at max PASS 0/0/0, `gemini:gemini-4-neon-high` PASS 0/0/1. Gemini's minor is this record's: the reason given for fix round 21 stood where it seemed to say that only minors were left. Fixed. After it only this record and the pull request's text changed.
 
-The code implements sections of two `draft` specifications: fuse-codec.md 5.4 point 12, 5.6, 5.7, 7 and 12.1, and vfs-contract.md 5.6 points 8 and 9 and 5.10 point 4. Rounds 16, 17 and 21 read them with their security as part of the whole change, and round 22 what changed after.
+The code implements sections of two `draft` specifications, and rests on others of them:
+
+- fuse-codec.md: implemented, 5.1 points 4 and 5, 5.4 points 9, 10 and 12, 5.5 points 11 and 12, 5.6 point 1, 5.7 and 7; rested on, 5.2, 5.3, the other points of 5.1, 5.4 to 5.6, section 6, and the observations of 12.1.
+- vfs-contract.md: implemented, 5.6 points 8 and 9; rested on, 5.5 point 3 and 5.12. The change also corrects 5.10, point 4, which no code implements yet.
+
+Rounds 16, 17 and 21 read them with their security as part of the whole change, and round 22 what changed after. This list was shorter until round 22 had passed. Round 23 checks it, as docs/specs/README.md asks since the join `52d59c72a289f848edcf5fb995aadd3d73ee809b`, and reads the sections again as they land, with the code against them.
 
 ## Convergence
 
@@ -347,6 +352,7 @@ The code implements sections of two `draft` specifications: fuse-codec.md 5.4 po
 | 21 | `glm:glm-5.3`, on the fixes and the sections | 0/0/2 |
 | 22 | `gemini:gemini-4-neon-high`, on the fixes of round 21 and the sections | 0/0/1 |
 | 22 | `glm:glm-5.3`, the same and the rewritten line | 0/0/0 |
+| 23 | `gemini:gemini-4-neon-high` and `glm:glm-5.3`, on the list of sections, the sections and the code against them, after the join | MISSING |
 
 The first seat's counts fell to three minors. The second family's first read raised them again; it read text and tests that the first had passed, so this is no trend yet for that seat. None of the 21 findings came from fix round 4. The kinds moved from contract defects in the design to what an observation shows, what a test can fail for, and the reasons of the consistency lines. Round 6 found no blocker and no major, and three minors, one of them wholly from fix round 5 and one in part; the consistency lines brought a fourth. All four concern a test's independence or the reach of a sentence. Round 7 found nothing. Round 8, the second family's second read, found no blocker, where its first had one, and one major, where it had three. It found no defect in the decoder or the encoder: what it named is one condition stated in one place of three, tests that could not fail for a named fault, sentences, and the consistency lines.
 
@@ -378,6 +384,10 @@ EXECUTED on macOS, arm64, on 2026-12-25, at `e4aa236ee3319d4939b7909c35a5eaf5050
 The join with `main` at `782625bd34a403af1ac2bcf26d066b629ec11c36` is `a95066dc34d529028907caec78e00559db84d44b`. It had no conflict, and it changes no definition of this change and no candidate of one, so the consistency lines stay as they were.
 
 EXECUTED on macOS, arm64, on 2026-12-25, at that join: `cargo xtask check`, exit 0, with `reuse lint` and `cargo deny check`; `cargo nextest run --workspace --retries 0 --no-tests fail`, 2809 passed and 2 skipped; `cargo xtask plant`, all 31 defects caught.
+
+The join with `main` at `5b9628677ef63757e9b84b9ea217895d8433d6b4` is `52d59c72a289f848edcf5fb995aadd3d73ee809b`. It had no conflict and changes no section named above.
+
+EXECUTED on macOS, arm64, on 2026-12-25, at `ae63006973ecb0c5e9cf31bc1faa00119f357b05`: `cargo xtask check`, exit 0, with `reuse lint` and `cargo deny check`; `cargo nextest run --workspace --retries 0 --no-tests fail`, 2816 passed and 2 skipped.
 
 NOT EXECUTED: any test on Windows; the full check on Linux since fix round 10; the fuzz target under its engine; anything on a FUSE mount.
 
