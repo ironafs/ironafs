@@ -329,14 +329,13 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
             ));
         }
     }
-    // A run that selected nothing, with nothing listed: verified nothing.
-    let record: Revision = (&[], &[OLD_REMOVED]);
-    let empty = Run {
-        listed: Vec::new(),
-        results: Vec::new(),
-        ..run
-    };
-    let outcome = check_case(root, &scratch, &empty, record, record)?;
+    // A run that ran nothing, with only another place's test listed:
+    // verified nothing.
+    let elsewhere: Revision = (&[GUEST], &[]);
+    let mut empty = run;
+    empty.listed.retain(|test| test.name == "tests::guest");
+    empty.results.clear();
+    let outcome = check_case(root, &scratch, &empty, elsewhere, elsewhere)?;
     if !matches!(verdict(&outcome), Err(Error::CouldNotRun { .. })) {
         return Err(Error::self_test(
             CHECK,

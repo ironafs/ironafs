@@ -718,8 +718,9 @@ fn inventory_check_fails_on_a_quarantine_lifted_after_a_move_to_an_unchecked_pla
     assert_eq!(violations(&outcome), [] as [String; 0]);
 }
 
-/// Writes `present` (path, text) below the inventory's directory of a new
-/// repository and reads it back from the working tree and from a commit.
+/// Writes each file of `present`, a name and its text, below the inventory's
+/// directory of a new repository and reads the files back from the working
+/// tree and from a commit.
 fn read_both(test: &str, present: &[(&str, &str)]) -> (Files, Result<Files, Error>) {
     let dir = fixture::test_dir(test).unwrap();
     let root = dir.join("root");
@@ -759,18 +760,25 @@ fn inventory_base_holds_the_files_the_working_tree_holds() {
 
 #[test]
 fn inventory_refuses_a_base_whose_directory_holds_no_list() {
-    let (tree, base) = read_both(
-        "inventory-no-list",
+    for present in [
         &[
             ("README.md", "not a list\n"),
             ("sub/nested.txt", "nested n\n"),
-        ],
-    );
-    assert_eq!(tree.inventories, []);
-    assert!(
-        matches!(&base, Err(Error::CouldNotRun { reason, .. }) if reason.contains(super::DIR)),
-        "{base:?}"
-    );
+        ][..],
+        &[("removed.txt", "demo c #9 merged\n")],
+        &[(".txt", "demo a\n")],
+        &[("demo.txt", "")],
+    ] {
+        let (tree, base) = read_both("inventory-no-list", present);
+        assert!(
+            tree.inventories.iter().all(|(_, text)| text.is_empty()),
+            "{present:?}: {tree:?}"
+        );
+        assert!(
+            matches!(&base, Err(Error::CouldNotRun { reason, .. }) if reason.contains(super::DIR)),
+            "{present:?}: {base:?}"
+        );
+    }
 }
 
 #[test]

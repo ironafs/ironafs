@@ -169,7 +169,8 @@ pub(super) fn read_report(path: &Path, limit: usize) -> Result<Vec<junit::Case>,
 /// directory. The working tree and the base revision are both read by this
 /// rule.
 fn stem(name: &str) -> Option<&str> {
-    name.strip_suffix(".txt").filter(|stem| !stem.contains('/'))
+    name.strip_suffix(".txt")
+        .filter(|stem| !stem.is_empty() && !stem.contains('/'))
 }
 
 /// Files a crate's inventory, or the removal record, under its name. Any
@@ -252,7 +253,7 @@ pub(super) fn default_base(root: &Path) -> Result<String, Error> {
 /// # Errors
 ///
 /// Returns that the check could not run if the revision does not exist or a
-/// file cannot be read, or if the revision has no inventory: with nothing to
+/// file cannot be read, or if the revision lists no test: with nothing to
 /// compare against, a removed test would go unseen.
 pub(super) fn base_files(
     root: &Path,
@@ -274,16 +275,16 @@ pub(super) fn base_files(
         |_| true,
     )
     .map_err(|error| could_not_run(format!("the inventory of {shown}: {error}")))?;
-    if found.files.is_empty() {
-        return Err(could_not_run(format!(
-            "{shown} has no {DIR}, so a removal could not be seen; name a revision that has it: --base <rev>"
-        )));
-    }
     let mut files = Files::default();
     for (path, text) in found.files {
         if let Some(name) = path.strip_prefix(&prefix) {
             file(&mut files, name, || Ok(text))?;
         }
+    }
+    if files.inventories.iter().all(|(_, text)| text.is_empty()) {
+        return Err(could_not_run(format!(
+            "{shown} lists no test in {DIR}, so a removal could not be seen; name a revision that does: --base <rev>"
+        )));
     }
     Ok((shown, files))
 }
