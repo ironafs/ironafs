@@ -8,9 +8,8 @@ Partly supersedes [ADR 0005](0005-ironafs-os.md), point 6.5's list of
 validators that require a fuzz target, as stated in the decision below.
 [ADR 0010](0010-linux-role-id-and-capability-validators.md) (accepted 2026-12-14)
 adds two validators to ADR 0005's list and provides an appendix supplement.
-[ADR 0014](0014-route-netlink-validator-fuzz-targets.md) (proposed
-2026-12-24, #97) would add a second supplement for one site with two
-targets.
+[ADR 0014](0014-route-netlink-validator-fuzz-targets.md) (accepted
+2026-12-25, #546) adds a second supplement for one site with two targets.
 
 ## Context
 
@@ -210,10 +209,10 @@ The status and index point to [ADR 0010's appendix supplement](0010-linux-role-i
 accepted 2026-12-14.
 ADR 0008's accepted decision and appendix retain their scope.
 
-### Status cross-reference, 2026-12-24
+### Status cross-reference, 2026-12-25
 
 The status and index point to [ADR 0014's appendix supplement](0014-route-netlink-validator-fuzz-targets.md#appendix-site-rows-for-45),
-proposed 2026-12-24. This ADR's accepted decision and appendix retain
+accepted 2026-12-25. This ADR's accepted decision and appendix retain
 their scope.
 
 ## Appendix: site rows for #45

@@ -3,7 +3,7 @@
 
 # The network monitor's socket: ADR 0005, row 23, and ADR 0014
 
-Class S. The change proposes the amended row 23 of [ADR 0005](../adr/0005-ironafs-os.md), [ADR 0014](../adr/0014-route-netlink-validator-fuzz-targets.md) and the texts that rest on them (#97). It holds no driver code. It changes `crates/ironafs-os/sites.json`, ADRs 0005, 0008 and 0014, the ADR index, `docs/specs/network-generation.md`, and under `crates/xtask/src/os/` the files `contract/tests.rs`, `inventory/fixtures.rs`, `inventory/tests.rs`, `self_test/clauses.rs` and `tests/rtnetlink.rs`. The owner decides on both together, before the driver lands.
+Class S. The change covers the amended row 23 of [ADR 0005](../adr/0005-ironafs-os.md), [ADR 0014](../adr/0014-route-netlink-validator-fuzz-targets.md) and the texts that rest on them (#97). It holds no driver code. It changes `crates/ironafs-os/sites.json`, ADRs 0005, 0008 and 0014, the ADR index, `docs/specs/network-generation.md`, and under `crates/xtask/src/os/` the files `contract/tests.rs`, `inventory/fixtures.rs`, `inventory/tests.rs`, `self_test/clauses.rs` and `tests/rtnetlink.rs`.
 
 `codex:gpt-6.3-astra` and `claude-code:claude-opus-5-6` wrote the change and this record. The reviewers are `gemini:gemini-4-neon-high` and `glm:glm-5.3` (max), both uncalibrated on IronAFS. Neither ran tests or reported quota.
 
@@ -67,7 +67,7 @@ The owner left rounds past the second to the session on 2026-12-24: "if we need 
 Commit: bbea5f077eadc747819c232e4a273656026939ea
 
 - **Writer:** Gemini, `gemini:gemini-4-neon-high` (uncalibrated on IronAFS for this seat). The same read checked fix round 4: PASS, with two one-line repairs to this record and ADR 0014, both made.
-- **Verifier:** GLM, `glm:glm-5.3`. MISSING.
+- **Verifier:** GLM, `glm:glm-5.3` at max (uncalibrated on IronAFS for this seat): PASS, no finding. It checked the 14 lines, the comparison by hand and the two repairs that followed fix round 4, on `1ab037f887360853892d1610762a05c27c7b9981`. It ran nothing.
 - **Report:** `cargo xtask reuse-report 646baab4b2a1499b1e037d9f1ba3657cbebf5398..bbea5f077eadc747819c232e4a273656026939ea`, floor 40, cap 5.
 - **By hand:** row 23 of `crates/ironafs-os/sites.json` against row 23 of ADR 0005 and the approved Linux rows 25, 26 and 29. The values match the ADR, and the row has the same form as its neighbours.
 
@@ -86,11 +86,13 @@ Commit: bbea5f077eadc747819c232e4a273656026939ea
 - [reuses] crates/xtask/src/os/self_test/clauses.rs:835 - compare_row23	fn	30778..32409 | Calls empty_code, record_of and compare in self_test/clauses.rs while adding row 23's 12 newly declared ABI constants to the synthetic Code record; compared other_target, role_fixture, reviewed_fixture, safe_fixture and scalar_fixture (40 each; cut=3), each building a distinct single-feature fixture inventory.
 - [reuses] crates/xtask/src/os/tests/rtnetlink.rs:30 - a_pending_group_set_refuses_the_same_source	fn	1082..2018 | Calls pending_route (crates/xtask/src/os/inventory/fixtures.rs), fixture, parse, empty_code, record_of and problems in tests/rtnetlink.rs, replacing the removed the_real_adr_s_pending_group_set_refuses_the_same_source and repository helper; compared the_historical_route_monitor_misses_two_calls (57), inventory/tests.rs:a_clause_the_grammar_refuses_is_reported_from_the_adr_row (53), binding/tests.rs:a_safe_call_use_off_the_list_fails (50), contract/tests.rs:the_settled_group_union_and_bare_alternatives_read (50) and contract/tests.rs:a_clause_nested_too_deep_is_refused (45; cut=19).
 
+## Acceptance
+
+On 2026-12-25 the owner received the note "Decision on the Linux network monitor" and pull request #546 and answered "Accept ADR 0005 row 23 and ADR 0014 (#546)".
+
 ## MISSING
 
-- The check of the two repairs that followed fix round 4.
-- The owner's acceptance of row 23 and ADR 0014.
-- GLM's check of the consistency lines above.
+- The consistency pass on the join with `main`.
 - Hosted CI.
 
 Written by codex:gpt-6.3-astra and claude-code:claude-opus-5-6 for the maintainer.

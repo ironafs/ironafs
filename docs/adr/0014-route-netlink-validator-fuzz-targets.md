@@ -3,11 +3,10 @@
 
 # 0014: Fuzz targets for the two route-netlink validators
 
-Status: proposed 2026-12-24 (#97). Class S. It holds once the owner
-accepts it, with the amendment of ADR 0005's row 23 proposed on the same
-date. Supplements the appendix of
-[ADR 0008](0008-os-validator-fuzz-targets.md). Numbers 0012 and 0013
-belong to open proposals. This proposal's number is settled at merge.
+Status: accepted (2026-12-25), by the owner, with the amendment of
+ADR 0005's row 23. Pull request #546 (issue #97). Class S. Supplements
+the appendix of [ADR 0008](0008-os-validator-fuzz-targets.md).
+Number 0014 is settled. Open changes still hold 0012 and 0013.
 
 ## Context
 
@@ -103,7 +102,7 @@ The names below identify them in the separate draft of `ironafs-os`.
 
 ## Review
 
-Class S review of this revision is pending. In the earlier draft review
+In the earlier draft review
 of [ADR 0005](0005-ironafs-os.md#review), `gemini:gemini-4-neon-high`
 requested this supplement, its table format, activation rule, self-tests,
 bounds and seeds. Points 2 and 3, the fixtures, Consequences and appendix
@@ -115,13 +114,12 @@ targets stay dormant.
 This ADR is reviewed together with the amendment of ADR 0005, row 23.
 Four rounds by two families are summarised in that ADR's Review
 section, and listed with every finding in [the review
-record](../reviews/2026-12-25-97-monitor-socket.md). Review of the last
-fixes is MISSING.
+record](../reviews/2026-12-25-97-monitor-socket.md).
 
 - **Sweep.** Searched the tracked files for ADRs 0008 and 0010,
   "appendix", "one site row" and the two target names. ADR 0008's
   status and Review and the ADR index point here. Its accepted appendix
-  stays intact. ADR 0005's sheet 23 names both proposed targets. Its
+  stays intact. ADR 0005's sheet 23 names both targets. Its
   Firm point 6.5, ADR 0010 and historical reviews stand.
 - **Implementation work.** Update `testing.md` (D9 and 10.6), the
   registry and its comment, the registry reader, manifest check and

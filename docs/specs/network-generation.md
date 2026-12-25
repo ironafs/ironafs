@@ -120,7 +120,7 @@ Not covered, and where it is:
    route change moves it `[OWN]`. Narrowing would need the route answer
    (section 2) and a list of servers; the cost is more moves on a host
    whose routes change often (C23's "Revisit if").
-3. **Nexthop objects** `[OWN]`. The proposed amendment of ADR 0005's
+3. **Nexthop objects** `[OWN]`. The amendment of ADR 0005's
    row 23 and sheet 23 includes the nexthop group (5.8, point 9).
    A route can refer to a nexthop object by id `[E96 RTA_NH_ID,
    E100 NHA_ID: CONFIRMED]`. A change to that object can redirect the
@@ -437,10 +437,10 @@ Status: the attempts and their deadlines are built in `ironafs-netgen`;
 the driver is not, and the two durations of point 8 are provisional. This
 subsection is the design of the monitor's driver under ADR 0005, sheet
 23, as amended on 2026-11-22 (row 23: the bounded wait, the wake
-descriptor and non-blocking sends and receives). The amendment proposed
-on 2026-12-24 (#97) covers the wait on a wake alone (point 4, step 9),
+descriptor and non-blocking sends and receives). The amendment accepted
+on 2026-12-25 (#546) covers the wait on a wake alone (point 4, step 9),
 the measurements required before use (point 8) and the group set (point
-9). Those changes depend on the owner's acceptance under point 7.1.
+9).
 
 1. **The parts** `[OWN]`.
    - **Two workers,** each a thread of `ironafs-net` that owns one route
@@ -1044,7 +1044,7 @@ the measurements required before use (point 8) and the group set (point
      all is UNVERIFIED (section 13, Q8).
 
 8. **Deadline durations and permission to start** `[OWN]`. Under the
-   proposed amendment the driver may merge with provisional deadlines.
+   amendment the driver may merge with provisional deadlines.
    Row 23's `implemented` in `sites.json` means only that the calls
    exist and are checked.
 
@@ -1074,12 +1074,11 @@ the measurements required before use (point 8) and the group set (point
    - Each must stay above `ROUTE_WAIT_HORIZON`, so that a worker checks
      an attempt at least once before it expires.
 
-9. **The group set and the nexthops.** The amendment proposed on
-   2026-12-24 (#97) to ADR 0005, row 23 and sheet 23's first obligation,
+9. **The group set and the nexthops.** The amendment accepted on
+   2026-12-25 (#546) to ADR 0005, row 23 and sheet 23's first obligation,
    specifies the eight groups of 5.1, points 1 and 3, as the constant
-   mask `0x8004_05d1`. It is final once the owner accepts
-   that amendment (ADR 0005, point 7.1). Section 13.1 lists the
-   results for Q5, including the bind on a kernel before 5.3.
+   mask `0x8004_05d1`. Section 13.1 lists the results for Q5, including
+   the bind on a kernel before 5.3.
 
 10. **The failure cases this model excludes,** each by the point named:
     - a stop a worker can miss, by a signal made before the clear or a

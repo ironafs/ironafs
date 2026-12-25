@@ -27,10 +27,9 @@ Partly superseded by
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
 Amended 2026-12-15 (#343): point 2, sheets 1 and 24.
-Amendment proposed 2026-12-24 (#97): point 2, row 23 and sheet 23, the
+Amended 2026-12-25 (#546): point 2, row 23 and sheet 23, the
 notify socket's groups, the ABI checks, the wait on a wake alone and
-when the monitor's measurements are due. It holds once the owner
-accepts it.
+when the monitor's measurements are due.
 
 ## Context
 
@@ -1398,9 +1397,9 @@ needed header here. The cell does not replace any platform proof.
     floor); a descriptor on another filesystem measures that one.
     Fuzz classification is `ironafs-os_statvfs`.
 23. **`linux-rtnetlink`.** Amended 2026-11-22: the bounded wait, the
-    wake descriptor and non-blocking sends and receives. Amendment
-    proposed 2026-12-24 (#97) for the group set, ABI checks, wait on a
-    wake alone and measurement deadline. **Working.**
+    wake descriptor and non-blocking sends and receives. Amended
+    2026-12-25 (#546) for the group set, ABI checks, wait on a wake
+    alone and measurement deadline. **Working.**
     Revisit this row if: a supported kernel refuses the notify socket's
     bind with its group set; point 5.6's check finds a declaration of the
     wait or the wake wrong on a target (`nfds_t` among them); a run
@@ -1683,7 +1682,7 @@ needed header here. The cell does not replace any platform proof.
     needs a handler that the crate does not install (Decision 1, point
     2), so that path is UNVERIFIED on the OS unless a test can do it
     without a new site. [ADR 0014](0014-route-netlink-validator-fuzz-targets.md)
-    proposes `ironafs-os_revents` for the wait (invalid bits, count
+    requires `ironafs-os_revents` for the wait (invalid bits, count
     disagreement, both entries ready) and `ironafs-os_sender` for the
     sender check (point 6.5). Both targets must accompany implementation.
 24. **`mem-wipe`.** Owner, 2026-11-20 (the cryptography decision).
@@ -3757,11 +3756,12 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
   findings and include two consequential edits, all verified.
   The owner accepted this text on 2026-12-05, before any of its code,
   at file SHA-256 `8e1681cf1a28` (point 7).
-- **Proposed amendment, 2026-12-24 (#97), point 2, row 23 and sheet 23
-  (`linux-rtnetlink`, Working).** Awaiting the owner's decision.
+- **Amendment, 2026-12-25 (#546), point 2, row 23 and sheet 23
+  (`linux-rtnetlink`, Working).** The owner accepted this amendment
+  with ADR 0014 (issue #97).
   - **Order of work.** A draft of the socket site and driver exists.
     It was written before the owner's acceptance, contrary to Firm point
-    7.1. The draft is not part of this change. This proposal grants
+    7.1. The draft is not part of this change. This acceptance grants
     no exception or retroactive approval. Before the code lands, it
     must be checked again against the text as accepted, including
     ADR 0014. Pin the owner's merge and compare the row and its
@@ -3802,9 +3802,8 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
     incomplete sweep (major, corrected here), and a stale C4 deferral
     (minor, already resolved in this base by ADR 0004 C4 and section 13
     Q4).
-  - **Split proposal.** Class S review of this revision is pending.
-    It requires families on the strongest row that wrote neither
-    the decision nor this amendment. Round 1 read `661c7d8f`, round 2
+  - **Split proposal.** Reviewed under class S by two families on the
+    strongest row that wrote neither the decision nor this amendment. Round 1 read `661c7d8f`, round 2
     `1e3a03f0`, round 3 `b6795d90`. [The review
     record](../reviews/2026-12-25-97-monitor-socket.md) states each
     finding with its severity.
@@ -3850,7 +3849,7 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
       point 2's group and header prose and row 23. Sheet 23 changes its
       status, Revisit trigger, interface, group and wake obligations,
       references, caller's retry and counting rules, tests (including
-      link, nexthop, 8,000-change overflow and wake alone) and proposed
+      link, nexthop, 8,000-change overflow and wake alone) and
       fuzz classification. Sheet 23 puts sender checks first. ADR 0014
       distinguishes that order from the order of the fixture bytes.
     - `docs/specs/network-generation.md` changes 5.1 point 3 and 5.8's
@@ -3864,7 +3863,7 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
       `approved_headers` in row 23 (ADR 0011). All four Linux targets
       remain `approved`, with no `code`. The [ADR index](README.md) updates
       0005 and 0008 and adds [0014](0014-route-netlink-validator-fuzz-targets.md).
-      ADR 0008's status and Review refer to the proposed supplement.
+      ADR 0008's status and Review refer to the accepted supplement.
       Its appendix, the registry and the manifest check stay as they are.
     - The `ironafs-netgen` deadline comments still describe this tree.
       Its failed-wait rule agrees with sheet 23. ADRs 0010 and 0011
