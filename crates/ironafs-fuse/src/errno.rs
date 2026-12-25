@@ -11,6 +11,8 @@
 
 use ironafs_vfs::{NameError, VfsError};
 
+use crate::Opcode;
+
 #[cfg(test)]
 mod tests;
 
@@ -58,7 +60,8 @@ impl Errno {
     /// Protocol error: the answer to an INIT the codec refuses.
     pub const EPROTO: Self = Self(71);
     /// Operation not supported; the same value as `ENOTSUP`. The answer
-    /// to every request the layer does not serve.
+    /// to an unknown opcode, and to most requests the codec does not decode
+    /// ([`for_read_only_mount`]).
     pub const EOPNOTSUPP: Self = Self(95);
     /// Network is down.
     pub const ENETDOWN: Self = Self(100);
@@ -151,6 +154,71 @@ pub const fn for_rename_with_flags(error: VfsError) -> Errno {
         VfsError::NotSupported => Errno::EINVAL,
         other => for_error(other),
     }
+}
+
+/// The Linux error a read-only mount answers a request the codec does not
+/// decode, by its opcode alone (fuse-codec.md 5.4, point 12): a change the
+/// contract offers is refused because the mount is read-only, and anything
+/// else, a reserved change included, is not supported. An opcode the codec
+/// decodes has its own reply, and counts as not supported here.
+///
+/// The match has no wildcard arm, so a new opcode does not compile until it
+/// is placed.
+#[must_use]
+pub const fn for_read_only_mount(opcode: Opcode) -> Errno {
+    for_error(match opcode {
+        Opcode::Setattr
+        | Opcode::Symlink
+        | Opcode::Mknod
+        | Opcode::Mkdir
+        | Opcode::Unlink
+        | Opcode::Rmdir
+        | Opcode::Rename
+        | Opcode::Rename2
+        | Opcode::Link
+        | Opcode::Write
+        | Opcode::Create => VfsError::ReadOnly,
+        Opcode::Lookup
+        | Opcode::Forget
+        | Opcode::Getattr
+        | Opcode::Readlink
+        | Opcode::Open
+        | Opcode::Read
+        | Opcode::Statfs
+        | Opcode::Release
+        | Opcode::Fsync
+        | Opcode::Setxattr
+        | Opcode::Getxattr
+        | Opcode::Listxattr
+        | Opcode::Removexattr
+        | Opcode::Flush
+        | Opcode::Init
+        | Opcode::Opendir
+        | Opcode::Readdir
+        | Opcode::Releasedir
+        | Opcode::Fsyncdir
+        | Opcode::Getlk
+        | Opcode::Setlk
+        | Opcode::Setlkw
+        | Opcode::Access
+        | Opcode::Interrupt
+        | Opcode::Bmap
+        | Opcode::Destroy
+        | Opcode::Ioctl
+        | Opcode::Poll
+        | Opcode::NotifyReply
+        | Opcode::BatchForget
+        | Opcode::Fallocate
+        | Opcode::Readdirplus
+        | Opcode::Lseek
+        | Opcode::CopyFileRange
+        | Opcode::Setupmapping
+        | Opcode::Removemapping
+        | Opcode::Syncfs
+        | Opcode::Tmpfile
+        | Opcode::Statx
+        | Opcode::CopyFileRange64 => VfsError::NotSupported,
+    })
 }
 
 /// The Linux error for bytes that are not a name (vfs-contract 5.12,

@@ -5,7 +5,8 @@
 
 use ironafs_vfs::{NameError, VfsError};
 
-use super::{Errno, for_error, for_name_error, for_rename_with_flags};
+use super::{Errno, for_error, for_name_error, for_read_only_mount, for_rename_with_flags};
+use crate::Opcode;
 
 /// Every contract value with the Linux name vfs-contract 5.12, point 2,
 /// gives it.
@@ -59,6 +60,28 @@ fn rename_flags_is_einval() {
             assert_eq!(for_rename_with_flags(error), expected, "{error:?}");
         }
     }
+}
+
+#[test]
+fn a_read_only_mount_refuses_each_opcode_by_its_cause() {
+    // The first row of fuse-codec.md 5.4, point 12, by E70's numbers:
+    // SETATTR, SYMLINK, MKNOD, MKDIR, UNLINK, RMDIR, RENAME, LINK, WRITE,
+    // CREATE, RENAME2.
+    let changes = [4, 6, 8, 9, 10, 11, 12, 13, 16, 35, 45];
+    let mut refused = 0;
+    for number in 0..=60 {
+        let Some(opcode) = Opcode::from_u32(number) else {
+            continue;
+        };
+        let expected = if changes.contains(&number) {
+            refused += 1;
+            Errno::EROFS
+        } else {
+            Errno::EOPNOTSUPP
+        };
+        assert_eq!(for_read_only_mount(opcode), expected, "{opcode:?}");
+    }
+    assert_eq!(refused, changes.len());
 }
 
 #[test]

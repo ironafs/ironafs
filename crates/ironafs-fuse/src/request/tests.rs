@@ -11,7 +11,7 @@ use super::{
 };
 use crate::init::{INIT_EXT, InitFlags, InitRequest, NO_EXPORT_SUPPORT};
 use crate::reply::{InitReply, ReplyTo};
-use crate::{Errno, Opcode};
+use crate::{Errno, Opcode, errno};
 
 /// The reply token the decoder gives a request of [`request`]'s unique.
 fn to<S>() -> ReplyTo<S> {
@@ -382,6 +382,20 @@ fn init_at_7_23_and_7_46() {
         malformed(&request(26, &early), Phase::AwaitingInit),
         Malformed::InitFlags
     );
+}
+
+#[test]
+fn a_change_that_is_not_decoded_is_answered_erofs() {
+    // A MKDIR whose body is no MKDIR's: only its opcode is judged.
+    let bytes = request(9, &[1, 2, 3]);
+    let Request::NotDecoded { opcode, reply } = decoded(&bytes, READY) else {
+        panic!("a mkdir was decoded");
+    };
+    let mut expected = vec![16, 0, 0, 0]; // len
+    expected.extend_from_slice(&(-30i32).to_le_bytes()); // EROFS
+    expected.extend_from_slice(&7u64.to_le_bytes()); // unique
+    let reply = reply.error(errno::for_read_only_mount(opcode));
+    assert_eq!(reply.as_bytes(), expected);
 }
 
 #[test]

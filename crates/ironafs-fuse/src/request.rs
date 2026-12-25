@@ -292,8 +292,9 @@ pub enum Request<'a> {
         /// The interrupted request's `unique`.
         target: u64,
     },
-    /// An opcode of the interface this codec does not decode yet. The
-    /// layer answers [`Errno::EOPNOTSUPP`], never `ENOSYS` (5.4, point 9).
+    /// An opcode of the interface this codec does not decode yet. A
+    /// read-only mount answers [`errno::for_read_only_mount`], never
+    /// `ENOSYS` (5.4, points 9 and 12).
     NotDecoded {
         /// The opcode.
         opcode: Opcode,
