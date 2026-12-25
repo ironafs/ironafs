@@ -193,6 +193,16 @@ impl Stream {
         self.held.insert(node);
     }
 
+    pub(super) fn unhold(&mut self, node: NodeId) {
+        self.held.remove(&node);
+        self.slots.remove(&node);
+        self.unanswered.remove(&node);
+    }
+
+    pub(super) const fn has_overflow(&self) -> bool {
+        self.open.is_some() || self.next_overflow.is_some()
+    }
+
     fn holds(&self, node: NodeId) -> bool {
         self.held.contains(&node)
     }
