@@ -476,20 +476,23 @@ value (5.7, point 1).
    too-small error from the names [OWN]. A list whose names, counted as
    each name's bytes plus one, pass 65,536 bytes fails with `Protocol`
    (5.2).
-6. **`open` by node** is for a layer whose system opens what it has looked
-   up. A FUSE open names only a node ([fuse-codec.md](fuse-codec.md), 5.1).
+6. **`open` by node** is only for a layer whose system asks for a lookup by
+   the caller before each open by name (L5, point 1). A FUSE open names
+   only a node ([fuse-codec.md](fuse-codec.md), 5.1).
    The binding must hold a reference to the node at admission and still
    hold one when the open claims its reply. Otherwise the core refuses
    the open with `Stale` and releases anything the open acquired, as for
    a reply that lost its claim (section 13, Q10). The open gives the
    binding no further reference.
 
-   The id grants no rights. The core checks the caller's effective AFS
-   rights on the node, share access and the node's kind. It refuses
-   any file it still tracks as unlinked while open (C10, point 1).
-   The core checks traversal at lookup (L5, point 1).
-   It does not recheck rights on the directories above the node at open.
-   For a lookup by another credential context, see section 13, Q11.
+   The id grants no rights. The caller's own credential context, at its
+   current generation, must have looked the node up on this binding (C18,
+   point 1; C19, point 1); otherwise the open is refused with `Stale`.
+   The open uses the volume routing of that lookup (C11, point 9). The
+   core checks the caller's effective AFS rights on the node, share access
+   and the node's kind. A file that it still tracks as unlinked while open
+   (C10, point 1) is refused with `Stale`. Rights on the directories above
+   the node were checked at the lookup and are not checked again.
    The open takes only the disposition "open" and no truncate flag.
    Otherwise the core refuses it with `OutOfRange` [OWN].
 
@@ -1336,7 +1339,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 |---|---|---|
 | A buggy or compromised layer | to act for a caller it does not serve | 5.3: no minting outside the core, the record check per binding (C8, point 2; C45, point 4) |
 | The same | to use a capability of another binding | 5.3, point 3 |
-| The same | to open a guessed or forgotten node id, or one looked up by another binding or caller | 5.4, point 6 requires a reference in this binding at admission and claim. The id grants no rights. An open does not recheck traversal. Q11 blocks open by node in the client. |
+| The same, or a local user on a shared binding | to open a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: the binding's reference at admission and claim, the lookup by the caller's own context, and the caller's rights on the node |
 | The same | to exhaust the daemon's memory with large values or many requests | 5.2's caps, the bounded table (5.8, point 1), the bounded slots (5.10, point 9) |
 | The same | to clear an invalidation it never applied | 5.10, points 3 and 6: an acknowledgement clears only up to its revision; a forged one only hides the purge in its own operating system, which it already controls |
 | The same | to revoke other users' handles, in other bindings, with forged failure reports | 5.10, point 6: a report naming no delivery the core made to this binding changes nothing and is counted |
@@ -1349,7 +1352,8 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 
 What this page does not stop: a compromised out-of-process front end can
 act for the users it currently serves on its own bindings (ADR 0004 C8,
-"Why"; C45, point 4).
+"Why"; C45, point 4). An open by node does not see that a directory above
+the node was closed to the caller after the lookup (5.4, point 6).
 
 ## 9. How the invariants are kept
 
@@ -1499,7 +1503,9 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     the first gives a handle and no further reference. The second gives
     `Stale`. On the first, try each case separately. Without read rights
     the result is `Access`. A disposition other than "open" or a truncate
-    flag gives `OutOfRange`. A tracked file unlinked while open is refused.
+    flag gives `OutOfRange`. A tracked file unlinked while open gives
+    `Stale`, and so does a node that only another context, or a lookup
+    without a login, has looked up on this binding.
     If `forget` drops the last reference before admission or between
     admission and claim, the result is `Stale`. No handle, reservation
     or charge remains from that open.
@@ -1703,14 +1709,11 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   (5.10, point 5); the core's operation handlers; and a layer's locking
   around its calls and its completions. Only the types and the trait
   `Core` of `ironafs-vfs` are free.
-- **Q11. Open by node on a shared binding.** May a caller open a node
-  that another credential context looked up? If so, which volume routing
-  does the open use? Lookups and routing are private to a context and
-  credential generation (C18, point 1). An unauthenticated lookup or
-  route cannot serve an authenticated caller (C19, point 1). A mount
-  point resolves in the requesting context (C11, point 9). The node
-  table (issue #91) must settle this before `ironafs-client` can open
-  by node.
+- **Q11. Open by node on a shared binding.** How does the node table
+  record which credential contexts looked a node up, at which generation
+  and by which volume routing, so that 5.4, point 6, can be kept? The node
+  table (issue #91) must settle this before `ironafs-client` can open by
+  node.
 
 ## 14. Review
 
