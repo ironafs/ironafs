@@ -229,8 +229,8 @@ impl Ended {
             .map(|expected| format!("test {}{expected} ... FAILED", plant.test));
         let mut own = false;
         let harness = self.stderr.lines().any(|line| {
-            if let Some((binary, test)) = ended_test(line) {
-                own = names(plant, binary, test);
+            if let Some((status, binary, test)) = ended_test(line) {
+                own = status.starts_with("FAIL") && names(plant, binary, test);
             }
             own && reported.iter().any(|end| line.ends_with(end))
         });
@@ -248,13 +248,25 @@ fn names(plant: &Plant, binary: &str, test: &str) -> bool {
     test == plant.test && binary.split("::").next() == Some(plant.package.as_str())
 }
 
-/// The binary and the test in nextest's own line on how a test ended, such as
-/// `FAIL [   0.005s] (1/2) a::it tests::red`. The count is a setting of the
-/// user's and may be missing.
-fn ended_test(line: &str) -> Option<(&str, &str)> {
+/// The status, the binary and the test in nextest's own line on a test, such
+/// as `FAIL [   0.005s] (1/2) a::it tests::red`. The count is a setting of the
+/// user's and may be missing. A line that a test printed is told from it only
+/// by this form.
+fn ended_test(line: &str) -> Option<(&str, &str, &str)> {
     let (status, rest) = line.trim_start().split_once(" [")?;
-    let (_, named) = rest.split_once("] ")?;
-    let mut words = named.rsplit(' ');
-    let (test, binary) = (words.next()?, words.next()?);
-    (!status.contains(char::is_lowercase)).then_some((binary, test))
+    let word = |byte: u8| byte.is_ascii_uppercase() || byte.is_ascii_digit();
+    if !status
+        .bytes()
+        .all(|byte| word(byte) || b"-+ ".contains(&byte))
+    {
+        return None;
+    }
+    let (time, named) = rest.split_once("] ")?;
+    let seconds = time.strip_suffix('s')?.trim_start_matches(['>', ' ']);
+    seconds.parse::<f64>().ok()?;
+    let counted = named
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(") "));
+    let (binary, test) = counted.map_or(named, |(_, named)| named).split_once(' ')?;
+    (!test.contains(' ')).then_some((status, binary, test))
 }

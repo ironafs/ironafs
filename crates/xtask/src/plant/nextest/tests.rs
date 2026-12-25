@@ -42,6 +42,11 @@ fn unproven(reason: &str) -> Outcome {
     Outcome::Unproven(reason.to_owned())
 }
 
+/// The output of a failed test that printed `line` before the harness's own.
+fn after_printed(line: &str) -> String {
+    format!("{ENDED}    {line}\n    test tests::red ... FAILED\n")
+}
+
 #[test]
 fn outcome_is_what_the_report_and_the_harness_agree_on() {
     assert_eq!(
@@ -55,6 +60,12 @@ fn outcome_is_what_the_report_and_the_harness_agree_on() {
         format!("{ENDED}    test tests::red - should panic ... FAILED\n"),
         // What the test printed last shares the harness's line.
         format!("{ENDED}    xtest tests::red ... FAILED\n"),
+        format!("{ENDED}    WARN [0] b test tests::red ... FAILED\n"),
+        // Lines the test printed that only resemble nextest's own.
+        after_printed("info [   0.010s] b tests::red"),
+        after_printed("INFO [12] b tests::red"),
+        after_printed("INFO [days] b tests::red"),
+        after_printed("INFO [   0.010s] b tests::red again"),
     ] {
         assert_eq!(
             judged(Some(100), &format!("{STARTED}\n{RED}\n"), &stderr),
@@ -99,6 +110,9 @@ fn outcome_of_a_failure_the_harness_did_not_report_is_unproven() {
         format!("{ENDED}    test tests::red_too ... FAILED\n"),
         format!("{ENDED}{other}"),
         format!("{other}{ENDED}"),
+        // No line of nextest's, or not one on a failure, stands above it.
+        "    test tests::red ... FAILED\n".to_owned(),
+        FAILED.replace("FAIL [", "PASS ["),
     ] {
         assert_eq!(
             judged(Some(100), RED, &stderr),
