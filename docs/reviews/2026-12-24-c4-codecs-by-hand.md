@@ -584,6 +584,15 @@ specifications, and both findings are on this record.
 **Convergence.** What remains is on this record, not on the rule. One read of
 the whole change closes it.
 
+## Whole read after round 15
+
+`gemini:gemini-4-neon-high` (uncalibrated on IronAFS) read the whole change
+with its security, in a fresh session, at
+`3696bd612b574cc74dfbe2d27338a22310576312` against `5ee18e2f`: PASS, no
+finding. A second session at the same commit judged that the answers to Z1,
+Y1 to Y5, 46, 47, 49 and 50 hold, each at its place in the tree, and had no
+finding either.
+
 ## Still owed
 
 - File the issue and obtain the owner's decision. On acceptance, update
@@ -592,10 +601,9 @@ the whole change closes it.
   again, Gemini as the writer of the comparisons, GLM as the second family that
   checks each against the pinned diff, code and full report.
 - A read of the whole change at the final head against its landing base, in
-  a fresh session, by Gemini and by GLM at the strongest row, one of them
-  with the security review. Each states for Z1, Y1 to Y5, 46, 47, 49 and 50,
-  whose first reader `codex` is now an author, whether the answer holds. The
-  pins and the files read are then recorded.
+  a fresh session, by GLM at the strongest row, which states for Z1, Y1 to
+  Y5, 46, 47, 49 and 50, whose first reader `codex` is now an author, whether
+  the answer holds. Gemini has done its part (above).
 - The owner sees with the request for the decision that rounds 11 to 15 rest
   on general words (Permission).
 - `cargo xtask check` and hosted CI on the final head.
