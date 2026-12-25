@@ -15,11 +15,12 @@ Fix round 2 is `0b9437bc83eb5de46b728b080c681c085abec1a4`. The merge
 `e8812c2bc8e814239659ebb7f429feb18e5413f0`
 (tree `974677aa9cb70f17ff609b008cb369d1f809a09b`) joins `main` at
 `a01dd6f392b1269168c7cdaf2a52fde4c07a40d6`, without a conflict. Fix rounds 3
-and 4 change only this record, the issue text and the pull request text.
+to 5 change only this record, the issue text and the pull request text.
 
-**State.** Five review rounds have run, and their findings are settled below.
-MISSING: the verification of fix round 4, and the full `cargo xtask check` at
-the final head.
+**State.** Closed after six review rounds. The last one had only minor findings
+on the wording; they are fixed, and no further round follows. The full
+`cargo xtask check` on Linux x86-64 at `ece6957b` is reported in the pull
+request text. Only this record changes after that commit.
 
 ## What the change does
 
@@ -32,12 +33,13 @@ starts is not: see [Starting state](#starting-state).
 
 | Seat | Agent, served model and effort | Result |
 |---|---|---|
-| Implementation and fix rounds 1 to 4 | `claude-code`, `claude-opus-5-6`, the lane's default effort | The commits above |
+| Implementation and fix rounds 1 to 5 | `claude-code`, `claude-opus-5-6`, the lane's default effort | The commits above |
 | Round 1, code review and consistency pass (writer) | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | FAIL 0/1/2 (blocker/major/minor) at `67bebac1`; uncalibrated on IronAFS |
 | Round 2, check of the verdict lines, and of the issue text | `codex`, `gpt-6.2-sol`, xhigh effort | at `e0bf3fb3`: verdict lines FAIL 0/0/5, issue text FAIL 0/4/4 |
 | Round 3, verdict lines written anew, fix round 2 verified, issue and pull request texts | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | FAIL 0/3/4 at `0b9437bc`, all on the two texts; no finding on the code |
 | Round 4, verdict lines at the merged head, fix round 3 verified, the whole change and its texts | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | PASS 0/0/0 at `663c6abf`, in two seats; it found the three refutations sound and no case lost in the split; uncalibrated on IronAFS |
 | Round 5, second family: the verdict lines, the split, the issue and pull request texts | `codex`, `gpt-6.2-sol`, xhigh effort | FAIL 0/1/4 at `7482e699`, 22 of 22 lines checked; the split keeps all 50 cases; no finding on the code |
+| Round 6, second family: fix round 4 verified | `codex`, `gpt-6.2-sol`, xhigh effort | FAIL 0/0/3 at `ece6957b`, all on wording; it confirmed the line of `record_parts`, the timing texts and the evidence of the planted faults |
 
 ## Measurements
 
@@ -95,7 +97,10 @@ of #477, #76 and #98:
 | `76e866a2` | 46 s | passed |
 | `0a8ea7fb` | 10 s | passed |
 
-These are the runs whose revision and outcome are known, not a sample. Totals
+The log line of the second run at `7cc9da3c`, whose record gives no time:
+`PASS [  56.777s] (2674/2674) xtask reuse_report::self_test::tests::reuse_report_plants_enforce_verdicts`.
+
+The table is a part of the known full checks, not all of them. Totals
 over more runs that this record gave before are taken out, because those runs
 cannot all be tied to a revision.
 
@@ -128,7 +133,7 @@ EXECUTED again at the merge `e8812c2b`, on macOS Arm64 on 2026-12-24, with
 | every group's test given the same directory name, the same command, three times | 7, 8 and 8 of the eight group tests failed |
 | the same fault under nextest, which gives each test its own process | 12 passed: nextest does not see it |
 | the groups of the command given one directory | the command exited 1 at `two records` |
-| one wrong expected result planted in each group | all eight group tests failed, each on its planted case: see [below](#one-planted-fault-in-each-group) |
+| one wrong expected result planted in each group | at `7482e699`, eight changed expectations hit eleven cases: all eight group tests failed, each on its planted cases; see [below](#one-planted-fault-in-each-group) |
 | `finding` in no group; `finding` in two groups; `Edits` without a test | `verdict_groups_hold_every_case_once` failed each time |
 | `reuse_report/diff.rs` changed to accept only status `A` for a record | the threshold test and the label test failed, the other 10 passed |
 | no fault, `cargo xtask reuse-report --self-test` | exit 0; the line is the one in the code on `main` |
@@ -141,8 +146,8 @@ test on `main`, compared as sorted lists.
 
 EXECUTED on macOS Arm64 on 2026-12-24, at `7482e699`, whose code is that of
 `e8812c2b`. In `self_test/requirement.rs` one expected result in each group was
-replaced by `PLANTED`, all eight at once; in `Labels` one line gives the
-expected result of all four cases. The command
+replaced by `PLANTED`, all eight at once. The eight changes hit eleven cases,
+because the four cases of `Labels` share one expected result. The command
 
 `cargo nextest run -p xtask --retries 0 --no-tests fail --no-fail-fast reuse_report::self_test`
 
@@ -299,6 +304,22 @@ One finding is on a verdict line, the others on the texts. No code changed.
     The reason of `record_parts` said that `heading` gets `FIRST` and `SECOND`.
     It gets `code`.
 
+### Round 6, fix round 5 and closing
+
+Three minor findings; origin: the texts; kind: other. All fixed, no code
+changed:
+
+19. Eight changed expectations hit eleven cases, and the table of evidence did
+    not name `7482e699` for that run.
+20. The table of earlier full checks is a part of the known ones, and the time
+    of 56.8 seconds needed its log line.
+21. The issue text said that the test's time is the sum of its processes'
+    times. It now says that they run one after another and took about 11 of the
+    16 seconds of the counted run.
+
+Closing: only minor findings were left. They are fixed and recorded, and the
+review stops here.
+
 ## Consistency pass
 
 Commit: e8812c2bc8e814239659ebb7f429feb18e5413f0
@@ -306,8 +327,9 @@ Commit: e8812c2bc8e814239659ebb7f429feb18e5413f0
 - **Writer:** `gemini:gemini-4-neon-high`. It wrote the lines anew in round 4,
   on the report from `a01dd6f3` to the commit above, which has 22 definitions,
   19 added and 3 changed. The lines of round 1 are replaced.
-- **Verifier:** `codex:gpt-6.2-sol`, xhigh effort, in round 5. It checked all 22
-  lines; 21 hold.
+- **Verifier:** `codex:gpt-6.2-sol`, xhigh effort. It checked 22 of 22 lines
+  at `7482e699` in round 5, where 21 held, and the corrected one at `ece6957b`
+  in round 6, where it holds.
 - **One line is corrected by the author** after the verifier's finding:
   `record_parts`. Its label stays, and its reason is new.
 - **Report:** floor 40, cap 5. Seven definitions have no candidate. The highest
