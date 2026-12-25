@@ -117,16 +117,17 @@ Rules:
   section exists in `docs/reviews/` and its row is in the index above.
 - Code that implements a `draft` specification merges only when the sections
   it implements, and those they rest on, have passed every seat their class
-  requires, the security review included, with no finding open. The seats
-  read the text as it lands: a section changed after its review is read
-  again. The review record names the sections, the pull request names the
-  record, and the code's reviews check both. A spike that says so and is not shipped is
-  the one exception.
+  requires (for class S and R, the security review too), with no finding
+  open. The seats read the text as it lands: a section changed after its
+  review is read again by each of them, however small the change. The review
+  record names the sections, the pull request names the record, and the
+  code's reviews check both. A spike that says so and is not shipped is the
+  one exception.
   - Every other gate stays: an ADR's (ADR 0004, C6, and N31), an open
     question's, the register's.
-  - Such code does not ship: no build that the project hands out, in any
-    form, contains it until the whole specification is `reviewed`. The phase
-    gate and pre-release tier checks this ([testing.md](testing.md), 5.5).
+  - Such code does not ship: nothing that the project hands out, a build or
+    a published crate, contains it until the whole specification is
+    `reviewed`. The phase gate and pre-release tier checks this ([testing.md](testing.md), 5.5).
   - A later change to such a section corrects, in the same pull request,
     the merged code that it makes wrong.
 - `frozen` applies per format version, not per file. A file may hold a

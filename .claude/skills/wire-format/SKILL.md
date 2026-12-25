@@ -35,7 +35,8 @@ follows this skill. Coding standards rules 1–3 and 9 apply too.
 
 ## Every format change carries, in the same commit
 
-1. **The spec** in `docs/specs/`: layout, field types and order, caps,
+1. **The spec** in `docs/specs/`, reviewed before the code is written from
+   it: layout, field types and order, caps,
    tolerance decisions, and the sources it rests on (ADRs 0001 and 0007:
    facts only, in IronAFS's own words).
 2. **Round-trip property tests**, where an encoder exists: decode(encode(x))
