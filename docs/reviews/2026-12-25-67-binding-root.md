@@ -24,7 +24,9 @@ No Firm line of ADR 0004 changes: C18, point 1, and C19, point 1, are kept, sinc
 | 2 | the same seat | `1ea2b64e8f9619dda5f588ef2f98d788befc481a` | FAIL 0/2/1 |
 | 3 | the first seat | `081d7862db97111b90206c59bf1c01c767ad6a54` | FAIL 0/0/1 |
 | 3 | `glm:glm-5.3` at max, uncalibrated likewise, the whole change with its security | the same | PASS 0/0/4 |
-| 4 | both seats, on what changed since round 3 | MISSING | MISSING |
+| 4 | the first seat, on what changed since round 3, with its security | `8a2e4991e663cc9c5f9e72570f1c2e78199c7a42` | PASS 0/0/0 |
+| 4 | `glm:glm-5.3` at max, the same | the same | PASS 0/0/2 |
+| 5 | both seats, on what changed since round 4 | MISSING | MISSING |
 
 Round 1, by what was done:
 
@@ -38,7 +40,7 @@ Round 1, by what was done:
 
 Round 2, `gemini:gemini-4-neon-high`:
 
-1. Major: "a layer that only tests use" had nothing that keeps it out of a shipped crate. Fixed: the exception is for code that is compiled for tests alone, which the compiler enforces. Q11 also says that such tests show no deadline. The scripted core can hold completions back.
+1. Major: "a layer that only tests use" had nothing that keeps it out of a shipped crate. Fixed: the exception is for code that is compiled for tests alone, which the compiler enforces. Q11 also says that such tests show no deadline.
 2. Major: item 4 above was refused with a wrong reason: if a kernel forgets its root, a layer that passes this on makes the core count faults on a healthy mount. Fixed: a layer keeps the root's id whatever its system forgets, and fuse-codec.md, section 13, asks what kernels do. Test 19 counts a fault only for a count above zero.
 3. Minor: this record's list of changed sections, and two gaps in test 19. Fixed.
 
@@ -50,3 +52,7 @@ Round 3, `glm:glm-5.3`:
 2. Minor: 5.4, point 6, said that the scripted core opens by node, which it does not do yet. Fixed: it may.
 3. Minor: the text did not say whether a caller without a login may list the root, which is the common case of a public cell. Fixed: it may, by the rights that its context obtains; test 19 has the case.
 4. Minor: Q11 could also say that tests on the scripted core never show `Busy`, `Interrupted` or a failed reply write. Not taken: the operations of that core ([#98](https://github.com/ironafs/ironafs/issues/98)) answer the first two, and a failed write is the layer's own device, which its tests can make fail.
+
+Round 4, `glm:glm-5.3`, two minors, both fixed: this record still said that the scripted core can hold completions back, which it cannot do before it has operations; and the contract's gaps did not say that its opening by node waits for them.
+
+The same seat's read of the scripted core's operations ([#98](https://github.com/ironafs/ironafs/issues/98)) against this text found one more: test 19 asked for `Stale` after teardown, when nothing is admitted and no reply is sent (5.8, point 9; Q11). Fixed: it opens nothing.

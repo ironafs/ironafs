@@ -516,8 +516,8 @@ value (5.7, point 1).
    up applies, those of 5.9 and 5.10 included. Rights, routing, status and
    entries are the ones that the caller's own context obtains (C18, point 1;
    C19, point 1) [OWN]. That context may be one without a login. This is
-   for a root that is the same node in every context. A root that differs by context (C11, point 9) is open
-   (section 13, Q12).
+   for a root that is the same node in every context. A root that differs
+   by context (C11, point 9) is open (section 13, Q12).
 
    For `open` by node the core also checks share access. A file that it
    still tracks as unlinked while open (C10, point 1) is refused with
@@ -1573,15 +1573,17 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     the right to list the directory the result is `Access`.
     On the binding's root, `open_directory` succeeds for each of two
     callers who looked nothing up and may list it, one of them without a
-    login, and gives `Access` to a third who may not. A `forget` of the root with a count above zero is
-    counted as a fault and changes nothing. On a binding with another
-    root, after a failed purge, and after teardown, it gives `Stale`. An
+    login, and gives `Access` to a third who may not. A `forget` of the
+    root with a count above zero is counted as a fault and changes
+    nothing. On a binding with another root, and after a failed purge, it
+    gives `Stale`. After teardown it is not admitted and opens nothing. An
     `open` by node of the root gives `Stale` to a caller who did not look
     it up.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
-Mint check waits on section 13, Q4; the Windows and macOS mapping tests wait
+Mint check waits on section 13, Q4; the scripted core's opening by node
+waits on its operation code (issue #98); the Windows and macOS mapping tests wait
 on their layers.
 
 ## 11. Revisit if
