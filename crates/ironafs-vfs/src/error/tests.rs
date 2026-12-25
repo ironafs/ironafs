@@ -133,6 +133,18 @@ fn added_errors_name_their_condition() {
 }
 
 #[test]
+fn permission_errors_distinguish_rights_from_the_security_floor() {
+    assert_eq!(
+        VfsError::Access.to_string(),
+        "permission denied by the entry's rights"
+    );
+    assert_eq!(
+        VfsError::SecurityFloor.to_string(),
+        "below the cell's security floor"
+    );
+}
+
+#[test]
 fn token_errors_say_which_token_failure() {
     assert_eq!(VfsError::TokenRequired.to_string(), "no token for the cell");
     assert_eq!(VfsError::TokenExpired.to_string(), "the token has expired");

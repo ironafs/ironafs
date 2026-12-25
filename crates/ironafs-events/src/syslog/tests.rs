@@ -20,14 +20,9 @@ fn app_name_refuses_empty_long_and_unprintable_names() {
         AppName::new(&"a".repeat(49)),
         Err(OriginError::AppNameTooLong)
     );
-    assert_eq!(
-        AppName::new("iron afs"),
-        Err(OriginError::AppNameNotPrintable)
-    );
-    assert_eq!(
-        AppName::new("ironafs\u{e9}"),
-        Err(OriginError::AppNameNotPrintable)
-    );
+    for bad in ["iron afs", "iron\nafs", "ironafs\x7f", "ironafs\u{e9}"] {
+        assert_eq!(AppName::new(bad), Err(OriginError::AppNameNotPrintable));
+    }
     assert_eq!(
         AppName::new(&"a".repeat(48)).map(|name| name.as_str().len()),
         Ok(48)
@@ -41,6 +36,7 @@ fn a_host_name_outside_the_rules_is_the_nil_value() {
         String::new(),
         "a".repeat(HOSTNAME_MAX + 1),
         String::from("host name"),
+        String::from("host\x7f"),
     ] {
         assert_eq!(
             Origin::new(&bad, app.clone(), None).hostname,
@@ -65,7 +61,7 @@ fn with_cap_never_raises_the_cap() {
 
 /// An encoder with `cap` set directly, below what `with_cap` qualifies.
 fn unqualified(cap: usize) -> SyslogEncoder {
-    let origin = Origin::new("client1", AppName::new("ironafsd").unwrap(), Some(4242));
+    let origin = Origin::new("client1", AppName::new("ironafsd").unwrap(), Some(0));
     let mut encoder = SyslogEncoder::new(origin, Policy::Routine);
     encoder.cap = cap;
     encoder
@@ -80,10 +76,26 @@ fn server_text_is_left_out_whole_to_fit_and_marked() {
     assert_eq!(
         String::from_utf8_lossy(encoded.bytes()),
         alloc::format!(
-            "<28>1 - client1 ironafsd 4242 ironafs.diag.200 - event=volume.offline v=1 \
+            "<28>1 - client1 ironafsd 0 ironafs.diag.200 - event=volume.offline v=1 \
              subsystem=volume audience=operational truncated=1 \
              f_message=\"{TRUNCATION_MARKER}\" msg=\"volume [omitted] offline: {TRUNCATION_MARKER}\""
         )
+    );
+}
+
+#[test]
+fn optional_fields_are_dropped_when_cutting_text_is_not_enough() {
+    let without = unqualified(SYSLOG_FALLBACK_MAX)
+        .encode(&volume_offline(None))
+        .unwrap();
+    let cap = without.bytes().len() + b" truncated=1".len();
+    let encoded = unqualified(cap)
+        .encode(&volume_offline(Some(b"server message")))
+        .unwrap();
+    assert!(encoded.truncated());
+    assert_eq!(
+        String::from_utf8_lossy(encoded.bytes()),
+        String::from_utf8_lossy(without.bytes()).replace(" msg=", " truncated=1 msg=")
     );
 }
 

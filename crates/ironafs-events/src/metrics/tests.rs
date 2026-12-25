@@ -65,6 +65,17 @@ fn a_histogram_sum_saturates() {
 fn health_is_the_worst_level_of_its_reasons() {
     let mut health = Health::default();
     assert_eq!(health.level(), HealthLevel::Healthy);
+    for reason in [
+        HealthReason::AuditSinkStalled,
+        HealthReason::AuditAdmissionUnavailable,
+        HealthReason::LogSinkStalled,
+        HealthReason::EventsLost,
+    ] {
+        health.raise(reason);
+        assert_eq!(health.reasons().collect::<Vec<_>>(), [reason]);
+        assert_eq!(health.level(), HealthLevel::Degraded);
+        health.clear(reason);
+    }
     health.raise(HealthReason::EventsLost);
     assert_eq!(health.level(), HealthLevel::Degraded);
     health.raise(HealthReason::StateUnusable);

@@ -208,33 +208,35 @@ fn open_release_flush_access_interrupt_forget() {
             reply: to()
         }
     );
-    let release = le(&[
-        &5u64.to_le_bytes(),
-        &2u32.to_le_bytes(),
-        &3u32.to_le_bytes(),
-        &8u64.to_le_bytes(),
-    ]);
-    let expected = Release {
-        fh: 5,
-        flags: 2,
-        flush: true,
-        flock_unlock: true,
-        lock_owner: 8,
-    };
-    assert_eq!(
-        decoded(&request(18, &release), READY),
-        Request::Release {
-            release: expected,
-            reply: to()
-        }
-    );
-    assert_eq!(
-        decoded(&request(29, &release), READY),
-        Request::Releasedir {
-            release: expected,
-            reply: to()
-        }
-    );
+    for (bits, flush, flock_unlock) in [(1_u32, true, false), (2, false, true), (3, true, true)] {
+        let release = le(&[
+            &5u64.to_le_bytes(),
+            &2u32.to_le_bytes(),
+            &bits.to_le_bytes(),
+            &8u64.to_le_bytes(),
+        ]);
+        let expected = Release {
+            fh: 5,
+            flags: 2,
+            flush,
+            flock_unlock,
+            lock_owner: 8,
+        };
+        assert_eq!(
+            decoded(&request(18, &release), READY),
+            Request::Release {
+                release: expected,
+                reply: to()
+            }
+        );
+        assert_eq!(
+            decoded(&request(29, &release), READY),
+            Request::Releasedir {
+                release: expected,
+                reply: to()
+            }
+        );
+    }
     let flush = le(&[&5u64.to_le_bytes(), &[0xee; 8], &8u64.to_le_bytes()]);
     assert_eq!(
         decoded(&request(25, &flush), READY),
@@ -317,6 +319,11 @@ fn batch_forget_of_two_records() {
 
 #[test]
 fn batch_forget_count_must_match() {
+    let partial = le(&[&1u32.to_le_bytes(), &[0; 4], &[0; 17]]);
+    assert_eq!(
+        malformed(&request(42, &partial), READY),
+        Malformed::ForgetCount
+    );
     let body = le(&[&3u32.to_le_bytes(), &[0; 4], &[0; 32]]);
     assert_eq!(
         malformed(&request(42, &body), READY),
@@ -386,6 +393,13 @@ fn init_at_7_23_and_7_46() {
 
 #[test]
 fn opcodes_not_decoded_and_unknown() {
+    let mut unknown = request(4096, &[]);
+    assert_eq!(
+        malformed(&unknown, Phase::AwaitingInit),
+        Malformed::BeforeInit
+    );
+    unknown[36] = 1;
+    assert_eq!(malformed(&unknown, READY), Malformed::Extensions);
     assert_eq!(
         decoded(&request(16, &[1, 2, 3]), READY),
         Request::NotDecoded {

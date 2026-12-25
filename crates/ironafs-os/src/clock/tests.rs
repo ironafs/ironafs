@@ -86,6 +86,16 @@ fn nanos_passes_a_failed_read_on_as_the_clock_s_error() {
 }
 
 #[test]
+fn failed_clock_reads_distinguish_raw_errors_of_the_same_kind() {
+    let error = io::Error::from_raw_os_error(22);
+    let same_kind = io::Error::from(error.kind());
+    assert_ne!(
+        nanos(OsClock::Boot, Err(error)),
+        nanos(OsClock::Boot, Err(same_kind))
+    );
+}
+
+#[test]
 fn clock_errors_display_lowercase_with_the_clock_named() {
     assert_eq!(
         ClockError::Overflow {

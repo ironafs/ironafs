@@ -4,6 +4,7 @@
 //! Tests for the bounds of an extension list and for finding the
 //! extensions a receiver does not know.
 
+use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -93,6 +94,19 @@ fn list_reports_the_count_then_the_bytes_then_the_tag() {
 }
 
 #[test]
+fn extension_errors_name_the_violated_rule() {
+    assert_eq!(ExtensionError::TooMany.to_string(), "too many extensions");
+    assert_eq!(
+        ExtensionError::TooLarge.to_string(),
+        "the extensions' payload is too large"
+    );
+    assert_eq!(
+        ExtensionError::Duplicate.to_string(),
+        "an extension's tag appears twice"
+    );
+}
+
+#[test]
 fn first_unknown_critical_finds_the_first_one_not_known() {
     let mut list = plain([1]);
     for tag in [2, 5, 3, 4] {
@@ -113,5 +127,6 @@ fn first_unknown_critical_passes_known_critical_and_unknown_plain_ones() {
 fn ignored_tags_names_unknown_plain_extensions_and_no_critical_one() {
     let mut list = plain([5, 6, 7]);
     list.push(8, true, &[]).unwrap();
-    assert_eq!(list.ignored_tags(&[6]).collect::<Vec<_>>(), vec![5, 7]);
+    list.push(9, false, &[]).unwrap();
+    assert_eq!(list.ignored_tags(&[5, 6]).collect::<Vec<_>>(), vec![7, 9]);
 }

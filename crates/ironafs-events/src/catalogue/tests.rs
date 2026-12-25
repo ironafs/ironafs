@@ -18,6 +18,22 @@ fn is_name(text: &str, max: usize, extra: &[u8]) -> bool {
 }
 
 #[test]
+fn severity_numbers_follow_rfc_5424() {
+    use super::Severity;
+    let levels = [
+        Severity::Emergency,
+        Severity::Alert,
+        Severity::Critical,
+        Severity::Error,
+        Severity::Warning,
+        Severity::Notice,
+        Severity::Informational,
+        Severity::Debug,
+    ];
+    assert_eq!(levels.map(Severity::number), [0, 1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
 fn every_field_has_an_allowed_class() {
     for def in ALL {
         for field in def.fields {

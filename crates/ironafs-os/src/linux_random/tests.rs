@@ -21,7 +21,10 @@ fn fill_random_fills_buffers_of_each_size_the_sheet_names() {
         // only the larger ones are checked for content.
         let mut buffer = vec![0_u8; length];
         fill_random(&mut buffer).unwrap();
-        if length >= 256 {
+        if cfg!(miri) {
+            // The stand-in writes a nonzero byte at every position.
+            assert!(buffer.iter().all(|byte| *byte != 0), "{length}");
+        } else if length >= 256 {
             assert!(buffer.iter().any(|byte| *byte != 0), "{length}");
         }
     }
@@ -32,6 +35,15 @@ fn fill_random_draws_different_bytes_each_time() {
     let mut first = [0_u8; 64];
     let mut second = [0_u8; 64];
     fill_random(&mut first).unwrap();
+    // A sibling thread can make the other 254 calls of a full cycle.
+    #[cfg(miri)]
+    std::thread::spawn(|| {
+        for _ in 0..254 {
+            fill_random(&mut [0]).unwrap();
+        }
+    })
+    .join()
+    .unwrap();
     fill_random(&mut second).unwrap();
     assert_ne!(first, second);
 }
@@ -57,6 +69,17 @@ fn stand_in_never_repeats_the_last_call_s_byte_or_writes_zero() {
 fn getrandom_reports_a_full_piece_of_at_most_256_bytes() {
     let mut piece = [0_u8; 256];
     assert!(matches!(getrandom(&mut piece), Piece::Filled(256)));
+}
+
+// The stand-in refuses an empty piece without setting a new errno.
+#[cfg(miri)]
+#[test]
+fn getrandom_captures_the_os_error_on_a_negative_return() {
+    let expected = io::Error::last_os_error().raw_os_error();
+    let Piece::Failed(error) = getrandom(&mut []) else {
+        panic!("expected a failed call");
+    };
+    assert_eq!(error.raw_os_error(), expected);
 }
 
 #[test]
