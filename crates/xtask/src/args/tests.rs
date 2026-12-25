@@ -32,6 +32,17 @@ fn parse_requires_hooks_subcommand() {
 }
 
 #[test]
+fn parse_pre_push_takes_no_argument() {
+    parses([
+        (&["pre-push"], Ok(Task::PrePush)),
+        (
+            &["pre-push", "origin"],
+            Err(UsageError::UnexpectedArgument("origin".into())),
+        ),
+    ]);
+}
+
+#[test]
 fn parse_accepts_force_only_for_install() {
     assert_eq!(
         parse(

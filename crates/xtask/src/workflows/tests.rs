@@ -75,10 +75,12 @@ fn hosted_inspection_reconciles_only_the_two_pinned_events() {
         hosted_event("pull_request", "refs/pull/42/merge", "other", sha),
         Err("hosted workflow event does not match the inspected PR or main route")
     );
-    assert_eq!(
-        hosted_event("push", "refs/heads/main", "", ""),
-        Err("hosted workflow event does not carry a commit ID")
-    );
+    for absent in ["", &"0".repeat(40)] {
+        assert_eq!(
+            hosted_event("push", "refs/heads/main", "", absent),
+            Err("hosted workflow event does not carry a commit ID")
+        );
+    }
 }
 
 #[test]
