@@ -221,6 +221,20 @@ change: *self.stopped = false;
 package: ironafs-netgen
 test: monitor::a_hook_unwinding_from_a_move_halts_the_source_and_the_drop_tells_no_one
 
+guard: unwinding from a hook withdraws the readable generation
+file: crates/ironafs-netgen/src/generation.rs
+anchor: *self.stopped = true;
+change: *self.stopped = true; if *self.stopped { return; }
+package: ironafs-netgen
+test: monitor::a_hook_unwinding_from_a_move_halts_the_source_and_the_drop_tells_no_one
+
+guard: halting the source withdraws the readable generation
+file: crates/ironafs-netgen/src/generation.rs
+anchor: pub(crate) fn halt(&mut self) {
+change: pub(crate) fn halt(&mut self) { self.stopped = true; if self.stopped { return; }
+package: ironafs-netgen
+test: generation::tests::halt_makes_reads_fail_and_tells_no_consumer
+
 guard: a move reaches every hook before it becomes readable
 file: crates/ironafs-netgen/src/generation.rs
 anchor: self.consumers.tell(Move::To(generation, cause));
