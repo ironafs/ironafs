@@ -16,7 +16,13 @@
 //! - room to grow: bounded extension lists ([`Extensions`]; 5.2, point 5;
 //!   N41), and the reserved operations ([`Reserved`]; 5.6, point 8; N46);
 //! - the name of one directory entry ([`Name`]) and its Linux codec
-//!   ([`linux`]) (5.2; L29).
+//!   ([`linux`]) (5.2; L29);
+//! - what the core reports: a node's status ([`Attributes`]) and a file
+//!   system's figures ([`FsStatistics`]) (5.7);
+//! - what the read-only operations carry: an open ([`Open`]), a read's
+//!   range ([`ByteRange`]), a listing's pages ([`Listing`]), a link's
+//!   target ([`LinkTarget`]) and an access mask ([`AccessMask`]), each
+//!   refusing what is over its cap when it is built (5.2).
 //!
 //! The operations and the traits that carry them are not here yet. Every
 //! value a layer supplies is untrusted input, so nothing here panics on one.
@@ -25,15 +31,26 @@
 
 extern crate alloc;
 
+mod attributes;
+mod bits;
 mod capability;
 mod commit;
 mod error;
 mod extension;
 mod ingress;
 mod invalidation;
+mod link;
+mod listing;
 mod name;
+mod open;
+mod range;
 mod reserved;
 
+pub use attributes::{
+    Attributes, Displayed, FsStatistics, Mode, NodeKind, Promise, PromiseKind, PromiseScope,
+    StatusChange,
+};
+pub use bits::{AccessMask, OpenFlags, ShareAccess};
 pub use capability::{
     Attestation, BindingId, CallerCap, ContextId, CredentialGeneration, HandleCap, HandleId, Mint,
 };
@@ -45,5 +62,9 @@ pub use invalidation::{
     Ack, Effects, Entries, Event, Invalidation, NodeId, Overflow, PurgeFailed, Revision, Rights,
     Scope,
 };
+pub use link::{LinkTarget, LinkTargetError, MAX_LINK_TARGET_BYTES};
+pub use listing::{Cookie, DirectoryEntry, Listing, ListingBudget, MAX_LISTING_BYTES};
 pub use name::{MAX_NAME_BYTES, Name, NameError, linux};
+pub use open::{AccessMode, Disposition, Open};
+pub use range::{ByteRange, MAX_DATA_BYTES};
 pub use reserved::Reserved;
