@@ -624,13 +624,18 @@ invariant.
     dependency of the crate.
   - **Firm decisions.** None changes. The new edges point from a driver to
     pure crates and from a pure crate to a pure crate, as point 4 has it.
-  - **Sweep.** Searched the tracked files for `ironafs-netgen`,
+  - **Sweep.** Searched the tracked files for "0004", `ironafs-netgen`,
     `ironafs-net`, "UDP driver", "C4, point 1" and "C4, point 3". The two
-    rows, the monitor's specification (5.7, point 8; 5.8, point 1; Q4) and
-    the row quoted in [rx.md](../specs/rx.md) are changed. The seams and
+    rows, the monitor's specification (5.7, point 8; 5.8, point 1; Q4),
+    the row quoted in [rx.md](../specs/rx.md), the first coverage table of
+    [testing.md](../specs/testing.md) (5.4, point 3) and this ADR's row in
+    the [index](README.md) are changed. The seams and
     DNS specifications and ADR 0005 name `ironafs-net` for its sockets and
-    the monitor's file, which stays true. The rule applies to code alone,
-    not to a kind of contributor.
+    the monitor's file, which stays true. Per actor: the
+    maintainer's session, contributors and their agents add code to these
+    crates under the same two rows, and the workflow has no step for one of
+    them that names the crates; bots, dependency updates included, are held
+    to the rows by `check-deps` and `check-pure` in CI.
   - **Rounds.** In the [review record](../reviews/2026-12-24-97-netgen-core.md).
 
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's

@@ -230,8 +230,8 @@ byte strings. Section 12 lists the editions.
    `IFLA_GROUP` (27) `[E97 link attribute enum, E99 IFNAMSIZ,
    E104 Messages, RTM_NEWLINK: CONFIRMED]`. The decoder expects one
    byte for `IFLA_OPERSTATE` and a u32 each for `IFLA_MASTER` and
-   `IFLA_GROUP` `[payload widths: UNVERIFIED]`. E97 gives their numbers
-   only. Absence differs from every value so
+   `IFLA_GROUP` `[payload widths, 12.1 B1: OBSERVED]`. E97 gives their
+   numbers only. Absence differs from every value so
    that losing an attribute also counts as a change `[OWN]`.
 4. **Address** (`RTM_NEWADDR` 20, `RTM_DELADDR` 21): `struct ifaddrmsg`,
    8 bytes: family (u8), prefix length (u8), flags (u8), scope (u8),
@@ -271,12 +271,12 @@ byte strings. Section 12 lists the editions.
    terminator `[OWN]`. It sends a one-byte `struct rtgenmsg`
    `[E96 rtgenmsg: CONFIRMED]` with family `AF_UNSPEC` (0), padded
    with three zero bytes to 4. E104 (Messages) and E102 (Request types)
-   describe full link and address headers. Acceptance of this shorter
-   form for dumps and the family numbers and address widths used here
-   and in 5.6 are UNVERIFIED. To check these and point 3's widths, dump
-   links and addresses with these requests in section 10's namespace
-   and compare the replies for known links, masters, groups, states
-   and addresses of both families.
+   describe full link and address headers. The kernel accepts this
+   shorter form and answers it as it answers the full one; an address of
+   family 2 (`AF_INET`) has 4 bytes and one of family 10 (`AF_INET6`) has
+   16 `[12.1 B1: OBSERVED]`. A kernel that differed would refuse the dump
+   or fail the decoder's width checks, a counted failure (5.5, point 4),
+   never a missed change taken as none.
 
 ### 5.5 Caps
 
@@ -536,11 +536,9 @@ text it applies.
      threads.
    - **Two new dependency edges,** both on `ironafs-time` (pure,
      `no_std` with `alloc`): `ironafs-netgen`, for the sample and
-     deadline types, which makes it its only dependency (in place of
-     5.7, point 8's "no dependencies"), and `ironafs-net`, for the
-     `Clock` interface. `check-deps` permits the second already; the
-     first needs `check-deps` to permit exactly that edge. C4, points 1
-     and 3, have both crates (section 13, Q4).
+     deadline types, which makes it its only dependency, and
+     `ironafs-net`, for the `Clock` interface. `check-deps` permits both
+     edges. C4, points 1 and 3, have both crates (section 13, Q4).
 
 2. **What is done under the lock** `[OWN]`. Only: the monitor's calls
    (the consumers' hooks among them), registering, committing and
@@ -1419,7 +1417,39 @@ The E numbers refer to the [register of editions](README.md#register-of-editions
 | E104 | DOCUMENTATION | rtnetlink(7), Linux man-pages 6.20, DESCRIPTION on attributes and link and address messages | 5.4, 5.6 |
 | ADR 0004 | DECISION | C4, C12, C23, C30, C32, C33 and C37 | 1, 2, 5 |
 | ADR 0005 | DECISION | Row and sheet 23 | 1, 5, 7 |
+| B1 | OBSERVED | Raw link and address dumps (12.1) | 5.4, 5.6 |
 | OWN | OWN | Monitor policy, bounds and recovery rules | 5 to 7 |
+
+### 12.1 Observed behaviour
+
+**B1 (EXECUTED, 2026-12-25): the dump requests and the widths.** One
+venue: Linux 7.1.4 (a Fedora 44 kernel) on Arm64, little-endian, in a
+network namespace of its own with no outside network. iproute2 7.3.0 set
+known values. A separate Python program, which shares no code with
+IronAFS, sent the requests and printed the replies' bytes by offset.
+
+- **Requests.** `RTM_GETLINK` and `RTM_GETADDR` were each sent in the
+  20-byte form of 5.4, point 7, and with the full zeroed header (32 and
+  24 bytes). All four were answered with status 0. The 20-byte forms, with
+  sequence 7, were
+  `1400000012000103070000000000000000000000` and
+  `1400000016000103070000000000000000000000`. Both forms of a request
+  returned the same messages, with the same values in every field below.
+- **Links.** Every link had `IFLA_OPERSTATE`, one byte: 0 where `ip`
+  shows UNKNOWN and 6 where it shows UP. Every link had `IFLA_GROUP`,
+  four bytes: a link put in group 16909060 (0x01020304) had `04030201`.
+  A link with a master had `IFLA_MASTER`, four bytes, equal to the
+  master's index (`02000000`); one without had no such attribute.
+- **Addresses.** Every value of `IFA_ADDRESS` and `IFA_LOCAL` was 4 bytes
+  in a message of family 2 and 16 bytes in one of family 10: 192.0.2.7
+  was `c0000207`, and 2001:db8:1::7 was
+  `20010db8000100000000000000000007`. On an address with a peer,
+  `IFA_ADDRESS` held the peer and `IFA_LOCAL` the address, in both
+  families. An IPv6 address without a peer had `IFA_ADDRESS` alone. Every
+  address had `IFA_FLAGS`, four bytes.
+- **Limits.** One kernel release and one architecture. The privileged
+  tests that come with the driver (13.1) repeat the dumps on the kernels
+  they run on.
 
 ## 13. Open questions
 
