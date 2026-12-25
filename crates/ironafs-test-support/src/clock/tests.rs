@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ironafs_time::{
-    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Doubt, Registration, Stamp,
-    Waited, Waker, WallTime, Watch, WatchFull,
+    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, DeadlineError, Doubt,
+    Registration, Stamp, Waited, Waker, WallTime, Watch, WatchFull,
 };
 
 use super::{SeededClock, TimeOverflow};
@@ -300,6 +300,26 @@ fn awake_deadline(clock: &SeededClock, after: Duration) -> Deadline {
     Deadline::awake_after(&now, &now, after).unwrap()
 }
 
+/// An awake deadline counted from an earlier arrival `from`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the seeded clock's tests build an arrival-counted awake deadline"
+)]
+fn awake_deadline_from(now: &Stamp, from: &Stamp, after: Duration) -> Deadline {
+    Deadline::awake_after(now, from, after).unwrap()
+}
+
+/// A verdict deadline `budget` after a fresh post-wake sample, as an
+/// authorised verdict sampling helper builds it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the seeded clock's tests build verdict deadlines from a fresh post-wake sample"
+)]
+fn verdict_deadline(clock: &SeededClock, budget: Duration) -> Result<Deadline, DeadlineError> {
+    let now = clock.sample().map_err(DeadlineError::Clock)?;
+    Deadline::verdict_after(&now, budget)
+}
+
 #[test]
 fn wait_advances_to_the_deadline_and_reports_it_passed() {
     let clock = at(10, 5, 100);
@@ -462,4 +482,115 @@ fn a_regression_below_the_last_valid_sample_counts_once_until_the_next_sample() 
         .regress(ClockKind::Boot, Duration::from_secs(1))
         .unwrap();
     assert_eq!(counts(&clock), (Doubt { boot: 2, awake: 0 }, 2));
+}
+
+/// Proposed wake bound W (10 ms) plus hand-off margin M (50 ms) (5.4, point 9).
+const VERDICT_BUDGET: Duration = Duration::from_millis(60);
+
+#[test]
+fn verdict_wait_origin_construction_immediately_expires_after_recovery() {
+    let clock = at(1_000, 1_000, 100);
+    let arrival = sample(&clock);
+    assert_eq!(arrival.doubt.awake, 0);
+    clock.advance(Duration::from_millis(5)).unwrap();
+    // A transient clock failure moves doubt from 0 to 1, then recovers.
+    clock.set_failing(ClockKind::Boot, true);
+    assert_eq!(clock.boot(), Err(ClockError::new(ClockKind::Boot)));
+    clock.set_failing(ClockKind::Boot, false);
+
+    let post_wake = sample(&clock);
+    assert_eq!(post_wake.doubt.awake, 1);
+    let elapsed = post_wake
+        .awake
+        .checked_duration_since(arrival.awake)
+        .unwrap();
+    let from_arrival = awake_deadline_from(&post_wake, &arrival, elapsed + VERDICT_BUDGET);
+    assert_eq!(from_arrival.latched_doubt(), 0);
+    // Even with a recovered clock, latching arrival's doubt expires immediately.
+    assert_eq!(
+        clock.wait(&Flag::default(), &from_arrival, &Flag::default()),
+        Waited::ClockFailed
+    );
+    assert_eq!(clock.awake(), Ok(post_wake.awake));
+}
+
+#[test]
+fn verdict_wait_after_recovery_lasts_w_plus_m_including_for_a_background_call() {
+    // Background call: no request arrival exists; doubt moves from 0 to 1 and recovers.
+    let clock = at(10_000, 5_000, 100);
+    let initial = sample(&clock);
+    assert_eq!(initial.doubt.awake, 0);
+    clock.set_failing(ClockKind::Awake, true);
+    assert_eq!(clock.sample(), Err(ClockError::new(ClockKind::Awake)));
+    clock.set_failing(ClockKind::Awake, false);
+
+    let post_wake = sample(&clock);
+    assert_eq!(post_wake.doubt.awake, 1);
+    let verdict = verdict_deadline(&clock, VERDICT_BUDGET).unwrap();
+    assert_eq!(verdict.clock(), ClockKind::Awake);
+    assert_eq!(verdict.latched_doubt(), 1);
+    // Without another fault, the wait lasts the full W + M and ends DeadlinePassed.
+    assert_eq!(
+        clock.wait(&Flag::default(), &verdict, &Flag::default()),
+        Waited::DeadlinePassed
+    );
+    assert_eq!(
+        clock
+            .awake()
+            .unwrap()
+            .checked_duration_since(post_wake.awake),
+        Some(VERDICT_BUDGET)
+    );
+
+    // Suspend does not consume the awake verdict budget, and a verdict before W + M wins.
+    let before_suspend = sample(&clock);
+    let second = verdict_deadline(&clock, VERDICT_BUDGET).unwrap();
+    clock.suspend(Duration::from_secs(30)).unwrap();
+    clock.advance(Duration::from_millis(10)).unwrap();
+    assert_eq!(
+        clock.wait(&Flag::set(), &second, &Flag::default()),
+        Waited::Signalled
+    );
+    assert_eq!(
+        clock
+            .awake()
+            .unwrap()
+            .checked_duration_since(before_suspend.awake),
+        Some(Duration::from_millis(10))
+    );
+}
+
+#[test]
+fn verdict_wait_fails_on_a_second_clock_failure_and_refuses_overflow() {
+    let clock = at(10_000, 5_000, 100);
+    clock.set_failing(ClockKind::Wall, true);
+    assert_eq!(clock.wall(), Err(ClockError::new(ClockKind::Wall)));
+    clock.set_failing(ClockKind::Wall, false);
+
+    let verdict = verdict_deadline(&clock, VERDICT_BUDGET).unwrap();
+    assert_eq!(verdict.latched_doubt(), 1);
+    let before_second_fault = clock.awake().unwrap();
+    // A second failure moves doubt from 1 to 2 and clears before the wait evaluates.
+    clock.set_failing(ClockKind::Wall, true);
+    assert_eq!(clock.wall(), Err(ClockError::new(ClockKind::Wall)));
+    clock.set_failing(ClockKind::Wall, false);
+    assert_eq!(
+        clock.wait(&Flag::set(), &verdict, &Flag::default()),
+        Waited::ClockFailed
+    );
+    assert_eq!(clock.awake(), Ok(before_second_fault));
+
+    // A failing post-wake sample builds no verdict deadline.
+    clock.set_failing(ClockKind::Boot, true);
+    assert_eq!(
+        verdict_deadline(&clock, VERDICT_BUDGET),
+        Err(DeadlineError::Clock(ClockError::new(ClockKind::Boot)))
+    );
+
+    // Overflow of W + M on the awake clock is refused.
+    let at_end = at(u64::MAX - 10, u64::MAX - 10, 100);
+    assert_eq!(
+        verdict_deadline(&at_end, VERDICT_BUDGET),
+        Err(DeadlineError::Overflow)
+    );
 }

@@ -212,6 +212,11 @@ pub(crate) const BANS: &[Ban] = &[
         planted: "pub fn deadline_awake() -> fn(&ironafs_time::Stamp, &ironafs_time::Stamp, core::time::Duration) -> Result<ironafs_time::Deadline, ironafs_time::DeadlineError> { ironafs_time::Deadline::awake_after }",
     },
     Ban {
+        lint: Lint::Method,
+        path: "ironafs_time::Deadline::verdict_after",
+        planted: "pub fn deadline_verdict(now: &ironafs_time::Stamp) -> bool { ironafs_time::Deadline::verdict_after(now, core::time::Duration::ZERO).is_ok() }",
+    },
+    Ban {
         lint: Lint::Type,
         path: "std::process::Command",
         planted: "pub fn subprocess() -> bool { std::process::Command::new(\"date\").status().is_ok() }",
@@ -363,6 +368,7 @@ impl fmt::Display for Violation {
 pub(crate) const TIME_CRATE_EXEMPT: &[&str] = &[
     "ironafs_time::Deadline::boot_after",
     "ironafs_time::Deadline::awake_after",
+    "ironafs_time::Deadline::verdict_after",
 ];
 
 /// Where `ironafs-time`'s own clippy.toml is, from the workspace root.

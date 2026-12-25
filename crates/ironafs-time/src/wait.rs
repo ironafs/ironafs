@@ -61,11 +61,11 @@ enum At {
 /// latched when it was built (5.3, points 1 and 2).
 ///
 /// Its fields are private to this crate, so outside it a deadline is built
-/// only by [`Deadline::boot_after`] and [`Deadline::awake_after`], and
-/// never by a literal, a destructured copy or an edited count. A wait, the
-/// call owner's arbitration and a completion claim find it failed once its
-/// clock's doubt count is above the latch, even if the sample taken then is
-/// good.
+/// only by [`Deadline::boot_after`], [`Deadline::awake_after`] and
+/// [`Deadline::verdict_after`], and never by a literal, a destructured copy
+/// or an edited count. A wait, the call owner's arbitration and a completion
+/// claim find it failed once its clock's doubt count is above the latch,
+/// even if the sample taken then is good.
 ///
 /// ```compile_fail,E0451
 /// // A literal is refused: the fields are private.
@@ -177,6 +177,45 @@ impl Deadline {
         Ok(Self {
             at: At::Awake(at),
             latch: from.doubt.awake.min(now.doubt.awake),
+        })
+    }
+
+    /// The awake-clock deadline `d` after `now`, for an RPC verdict wait
+    /// after an abandon wake (seams and scheduling specification, 5.4,
+    /// point 9). Pure: calls no seam.
+    ///
+    /// `now` is the fresh sample taken after the abandon wake was posted.
+    /// The latched count is `now`'s awake doubt count, so a clock failure
+    /// that occurred before recovery does not expire this wait, while any
+    /// later failure does. Only an authorised verdict sampling helper may
+    /// call this (`cargo xtask check-seams`); never use it for ordinary
+    /// deadlines.
+    ///
+    /// ```
+    /// use core::time::Duration;
+    /// use ironafs_time::{AwakeInstant, BootInstant, ClockKind, Deadline, Doubt, Stamp, WallTime};
+    ///
+    /// let post_wake = Stamp {
+    ///     boot: BootInstant::from_nanos(5_000),
+    ///     awake: AwakeInstant::from_nanos(2_000),
+    ///     wall: WallTime::UNIX_EPOCH,
+    ///     doubt: Doubt { boot: 1, awake: 1 },
+    ///     episodes: 1,
+    /// };
+    /// let deadline = Deadline::verdict_after(&post_wake, Duration::from_millis(60)).unwrap();
+    /// assert_eq!(deadline.clock(), ClockKind::Awake);
+    /// assert_eq!(deadline.latched_doubt(), 1);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`DeadlineError::Overflow`] if the instant does not fit in 64-bit
+    /// nanoseconds.
+    pub fn verdict_after(now: &Stamp, d: Duration) -> Result<Self, DeadlineError> {
+        let at = AwakeDeadline::after(now.awake, d).ok_or(DeadlineError::Overflow)?;
+        Ok(Self {
+            at: At::Awake(at),
+            latch: now.doubt.awake,
         })
     }
 

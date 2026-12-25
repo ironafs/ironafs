@@ -528,7 +528,7 @@ encoding is the simulator's specification's.
 
    /// A deadline on one monotonic clock, with a doubt count for that
    /// clock latched when it was built. Its fields are private to
-   /// `ironafs-time`, so outside the crate it is built only by the two
+   /// `ironafs-time`, so outside the crate it is built only by the three
    /// constructors below, and never by a literal, a destructured copy or
    /// an edited count.
    pub struct Deadline { /* private: which clock, the instant, the latch */ }
@@ -549,6 +549,14 @@ encoding is the simulator's specification's.
            -> Result<Self, DeadlineError>;
        /// The same on the awake clock, its instant and its doubt count.
        pub fn awake_after(now: &Stamp, from: &Stamp, d: Duration)
+           -> Result<Self, DeadlineError>;
+       /// Pure: calls no seam. The awake-clock deadline `d` after `now`,
+       /// for an RPC verdict wait after an abandon wake (5.4, point 9).
+       /// `now` is the fresh post-wake sample; the latched count is
+       /// `now`'s awake doubt count (`Err(Overflow)` if it overflows,
+       /// section 6). Only an authorised verdict sampling helper may call
+       /// this (point 2); never use it for ordinary deadlines.
+       pub fn verdict_after(now: &Stamp, d: Duration)
            -> Result<Self, DeadlineError>;
        /// Read-only views, for `Clock::wait` implementations and the call
        /// owner's arbitration.
@@ -678,52 +686,70 @@ encoding is the simulator's specification's.
      `pub(...)`) is reported as "not an item", as before: that gate
      leaves out nothing and the filter goes on to the next one; on a
      sampling function's parameter, or a call's argument up to `from`, any
-     attribute is refused, below). It matches the two constructors by
-     name, so a `use` rename of the type changes nothing. In `ironafs-time` the
+     attribute is refused, below). It matches the three constructors
+     (`boot_after`, `awake_after`, `verdict_after`) by name, so a `use`
+     rename of the type changes nothing. In `ironafs-time` the
      constructors' names may appear only where they are defined, so no
      helper there can hand the constructors to other crates. It fails
      unless all of these hold:
-     - **One named sampling function per crate.** `xtask` keeps a list
-       naming, by full path, at most one sampling function per crate (in
-       the core, `ironafs_client::time::deadline_after`). The function
-       is found by that path: at the top level of the module file it
-       names, under the crate's library directory (`time.rs` or
-       `time/mod.rs` there, so `src/time.rs` here, and never a file
-       elsewhere in the package that ends the same way, such as an
-       example's; the library root for a function at the crate root),
-       not in a nested module, an
-       `impl` or a trait; a function of that name anywhere else is not
-       the sampling function. Every path
-       that resolves to `Deadline::boot_after` or
-       `Deadline::awake_after` is the callee of a direct call inside
-       that function's body. A path used as a value (a function pointer,
-       a closure that calls it and leaves the function, a method
-       reference passed on) fails.
-     - **`now` is that function's own fresh sample.** The body binds the
-       result of one `.sample()` call on its `Clock` parameter (a
-       parameter whose type, after its first `:`, contains the identifier
-       `Clock`, so `&dyn Clock` and `&impl Clock` pass and a generic
-       `clock: C` bounded elsewhere is refused; a type naming a different
-       trait called `Clock` is not told apart) with `let`, returns
-       `Err(DeadlineError::Clock)` if it fails, and passes that binding,
-       never reassigned, as the constructor's `now`, with no other
-       expression flowing into it. Written as
-       `let now = clock.sample().map_err(DeadlineError::Clock)?;`, and
-       each constructor called after it as
-       `Deadline::boot_after(&now, from, ...)`, with `from` the function's
-       own `from` parameter. The binding's name and `from` appear nowhere
-       else in the body (no parameter, pattern, shadowing, use or
-       assignment of either), the `Clock` parameter's name appears in it
-       only as the sample's receiver (so no binding can stand in for the
-       parameter), and the body holds no `|` (no closure, and
-       so no bitwise or either), no nested function and no constructor
-       inside a macro call.
-     - **`from` is the recorded arrival or `first_sent`.** At every call
-       of a sampling function, the `from` argument is a field access
-       ending in `.arrival` on the request record (the arrival time C39,
-       point 2's ingress records) or the `first_sent` of a `Reply` (5.4,
-       point 1), unwrapped from its `Option`. Anything else (a fresh
-       `sample()`, a `Stamp` literal, a local built from either) fails.
+     - **Authorised sampling functions by kind.** `xtask` keeps a list
+       naming, by full path and kind, at most one **origin** sampling
+       function per crate (in the core,
+       `ironafs_client::time::deadline_after`; in the simulator,
+       `ironafs_sim::scenario::scripted_deadline`), and one **verdict**
+       sampling helper in the call owner (its crate and full path pinned
+       only after #239 settles the call owner's home, section 13, Q2;
+       until then, no non-test workspace code may call
+       `Deadline::verdict_after`). Each listed function is found by that
+       path: at the top level of the module file it names, under the
+       crate's library directory (`time.rs` or `time/mod.rs` there, so
+       `src/time.rs` here, and never a file elsewhere in the package that
+       ends the same way, such as an example's; the library root for a
+       function at the crate root), not in a nested module, an `impl` or
+       a trait; a function of that name anywhere else is not the listed
+       sampling function. Every path that resolves to
+       `Deadline::boot_after` or `Deadline::awake_after` is the callee of
+       a direct call inside an origin sampling function's body, never
+       inside a verdict helper. Every path that resolves to
+       `Deadline::verdict_after` is the callee of a direct call inside an
+       authorised verdict sampling helper's body, never inside an origin
+       sampling function or anywhere else. A constructor path used as a
+       value (a function pointer, a closure that calls it and leaves the
+       function, a method reference passed on) fails.
+     - **`now` is that function's own fresh sample.** In both kinds, the
+       body binds the result of one `.sample()` call on its `Clock`
+       parameter (a parameter whose type, after its first `:`, contains
+       the identifier `Clock`, so `&dyn Clock` and `&impl Clock` pass and
+       a generic `clock: C` bounded elsewhere is refused; a type naming a
+       different trait called `Clock` is not told apart) with `let`,
+       returns `Err(DeadlineError::Clock)` if it fails, and passes that
+       binding, never reassigned, as the constructor's `now`, with no
+       other expression flowing into it. Written as
+       `let now = clock.sample().map_err(DeadlineError::Clock)?;`, with
+       each origin constructor called after it as
+       `Deadline::boot_after(&now, from, ...)` or
+       `Deadline::awake_after(&now, from, ...)` (with `from` the origin
+       function's own `from` parameter) and the verdict constructor
+       called after it as `Deadline::verdict_after(&now, ...)` (with no
+       `from` parameter). The binding's name (and `from`, in an origin
+       sampling function) appears nowhere else in the body (no parameter,
+       pattern, shadowing, use or assignment of either), the `Clock`
+       parameter's name appears in it only as the sample's receiver (so
+       no binding can stand in for the parameter), and the body holds no
+       `|` (no closure, and so no bitwise or either), no nested function
+       and no constructor inside a macro call.
+     - **`from` is the recorded arrival or `first_sent`; verdict helpers
+       stay in their module.** At every call of an origin sampling
+       function, the `from` argument is a field access ending in
+       `.arrival` on the request record (the arrival time C39, point 2's
+       ingress records) or the `first_sent` of a `Reply` (5.4, point 1),
+       unwrapped from its `Option`. Anything else (a fresh `sample()`, a
+       `Stamp` literal, a local built from either) fails. A verdict
+       sampling helper has no `from` parameter, and may be named only as
+       a direct call inside its own module file: calling or importing it
+       from another module or crate, renaming it with `as`, or passing it
+       as a value all fail, so ordinary deadlines cannot use the
+       post-wake start rule.
      - **The lists are read as the compiler splits them, or refused.** The
        `from` argument is the one at the position of the sampling
        function's `from` parameter. Both lists are split at their own
@@ -776,23 +802,28 @@ encoding is the simulator's specification's.
        function whose own parameter list crosses or is left open is not
        read as a definition, so the check fails reporting the sampling
        function missing rather than with the failure naming the list.
-     - **The allowance sits on the sampling function only.** Both
-       constructors are also on the lint's disallowed-paths list, which
-       flags every use of the paths and knows nothing of the rule above;
-       it is a second net only. The check fails if an allowance for
-       either path sits anywhere but on the named function: on a second
-       function, a module, an `impl` or the crate. The list is the root
-       `clippy.toml`'s. Clippy reads the nearest `clippy.toml` whole, and
-       inside `ironafs-time` the paths name nothing, so `ironafs-time` has
-       its own file: the root file without the two constructor bans, and
-       nothing else different apart from comments. There the call-site
-       check alone holds the rule. `xtask`'s `check-bans` proves both bans
-       fire on planted calls and fails if the two files differ. Tests that
-       build deadlines outside `ironafs-time` carry the allowance on a
-       helper each. An allowance is looked for in attributes only; a
-       manifest's `[lints]` table cannot carry one, since `check-deps`
-       requires every member to inherit the workspace's lints and the
-       workspace table is the root manifest's.
+     - **The allowance sits on the sampling functions only.** All three
+       constructors (`boot_after`, `awake_after`, `verdict_after`) are
+       also on the lint's disallowed-paths list, which flags every use of
+       the paths and knows nothing of the rule above; it is a second net
+       only. The check fails if an allowance for the lint sits anywhere
+       but on a listed sampling function (the crate's origin sampling
+       function or an authorised verdict sampling helper): on another
+       function naming a constructor, a module, an `impl` or the crate.
+       The list is the root `clippy.toml`'s, repeated in any other
+       crate's own `clippy.toml` (such as `ironafs-xdr`'s). Clippy reads
+       the nearest `clippy.toml` whole, and inside `ironafs-time` the
+       paths name nothing, so `ironafs-time` has its own file: the root
+       file without the three constructor bans, and nothing else
+       different apart from comments. There the call-site check alone
+       holds the rule. `xtask`'s `check-bans` proves all three bans fire
+       on planted calls (including through the canary) and fails if
+       `ironafs-time`'s file drifts from the root. Tests that build
+       deadlines outside `ironafs-time` carry the allowance on a helper
+       each. An allowance is looked for in attributes only; a manifest's
+       `[lints]` table cannot carry one, since `check-deps` requires
+       every member to inherit the workspace's lints and the workspace
+       table is the root manifest's.
      - **Planted self-tests,** each of which must fail the check with its
        own kind of failure, on its planted line where that failure has a
        line (no fresh sample, a sample from a parameter that is not the
@@ -816,14 +847,26 @@ encoding is the simulator's specification's.
        source the token reader cannot read; an attribute (`cfg`,
        `cfg_attr`) on a sampling function's parameter and on a call's
        argument before `from`; a cast to a generic type, an unplaced `<`
-       and an unmatched angle bracket in a list; and, each with a `from`
-       in the wrong position caught there, beside a control that passes:
-       a parameter type with an arrow and one with a const-generic block,
-       comparisons, a shift, a turbofish holding an arrow and a comma, a
-       qualified path, a closure with two parameters, one with a generic
-       return type, a dropped literal before an operator, a run of bars
-       (`||` then a closure's `|`) and a run of angles (`<<` then a
-       qualified path).
+       and an unmatched angle bracket in a list; each supported list form
+       with a `from` in the wrong position caught there, beside a control
+       that passes (a parameter type with an arrow and one with a
+       const-generic block, comparisons, a shift, a turbofish holding an
+       arrow and a comma, a qualified path, a closure with two
+       parameters, one with a generic return type, a dropped literal
+       before an operator, a run of bars (`||` then a closure's `|`) and
+       a run of angles (`<<` then a qualified path)); and, for the
+       verdict constructor and verdict helper, beside a verdict control
+       that passes: the proposed verdict helper planted under the
+       origin-only rule; `verdict_after` called inside an origin sampling
+       function, outside any authorised verdict helper, in `ironafs-time`
+       outside its definition, and in a non-canary crate; `boot_after`
+       and `awake_after` called inside a verdict helper; a second allowed
+       function in the verdict helper's crate; the verdict helper called
+       from another module, renamed on import, passed as a value, or
+       defined in another module; and inside the verdict helper a kept
+       `now`, no fresh sample, a reassigned `now`, `verdict_after` before
+       the binding, inside a macro call, or carried out by a closure or a
+       function pointer.
      - **Limits, which review covers** (the `rust-review` consistency
        pass): the check reads source as written and expands no macro, so
        a macro invocation whose tokens name either constructor fails it
@@ -1023,7 +1066,11 @@ encoding is the simulator's specification's.
 
    - `request` is the call as `ironafs-proto` encodes it, opcode
      included. `ironafs-client` maps each connection key (C30, point 3)
-     to a `ConnId`.
+     to a `ConnId`. `call` takes the call's `deadline` and no arrival
+     `Stamp`: background calls (keepalives, location refreshes,
+     housekeeping) have no OS request arrival, and a post-wake verdict
+     wait starts from a fresh sample rather than an earlier arrival
+     (point 9).
    - `cancel` is a `WatchRef` (5.3, point 1), not `ironafs-sync`'s
      `Cancel`, so the trait stays in the pure, `no_std` `ironafs-rx`
      (5.2, point 1). The caller passes its `Cancel`'s `watch()`. The
@@ -1278,15 +1325,23 @@ encoding is the simulator's specification's.
      cancel fired, clock failed) decides nothing by itself. The caller
      sets the abandon flag inside the guard, posts the wake on the
      control lane, and takes the same slot again for the owner's verdict,
-     with a short horizon deadline and a cancel token that never fires.
-     The owner answers from the call's state: queued, `NotSent`; handed,
-     `NoReply`; settled, the outcome already recorded (a reply recorded
-     before the flag was set, and before the deadline, wins).
-   - If even the verdict's horizon passes (the owner is stuck, a
-     defect), the caller returns `NoReply`, never `NotSent`, and an event
-     is logged. The call is still fenced: the flag is set, so the owner,
-     when it runs again, sends nothing for it if it is queued, and lets no
-     later reply or abort win if it is handed.
+     with point 9's separate awake budget of W + M started at a fresh
+     post-wake sample through the call owner's authorised verdict helper
+     (`Deadline::verdict_after`) and a cancel token that never fires. The
+     original request deadline on the submission and the owner's send
+     arbitration inside the guard stay untouched. The owner answers from
+     the call's state: queued, `NotSent`; handed, `NoReply`; settled, the
+     outcome already recorded (a reply recorded before the flag was set,
+     and before the deadline, wins).
+   - If obtaining the verdict fails for any reason (the post-wake sample
+     fails, `verdict_after` overflows, a further clock failure ends the
+     verdict wait with `ClockFailed`, or the W + M horizon passes because
+     the owner is stuck), the caller returns `NoReply`, never `NotSent`,
+     even when the caller suspects the call was still queued, and an
+     event is logged. Only the owner can prove `NotSent` (C28, point 4;
+     C46, point 4). The call is still fenced: the abandon flag is set, so
+     the owner, when it runs again, sends nothing for it if it is queued,
+     and lets no later reply or abort win if it is handed.
    - `close` and shutdown settle each call of the connection by the same
      rule, cause `Closed`: a queued call `NotSent(Closed)`, which for a
      request not yet sent means it runs through the connection's choice
@@ -1434,33 +1489,50 @@ encoding is the simulator's specification's.
      least M left. Nothing more follows from it: a boot-clock deadline
      can lose more than W while the awake clock advances W, and a later
      send attempt of the same call arbitrates again under point 4.
-   - **The verdict wait budget** [OWN, proposed: W is the conformance
-     allowance for the owner's full service of the abandon wake. The
-     horizon adds the hand-off margin M as slack for the caller to observe
-     the verdict. The awake clock excludes suspend time, and a longer
-     horizon delays the fallback when the owner is stuck.]
-     The caller's verdict horizon (point 4, "The caller's side") is a
-     deadline on the awake clock that ends W + M after a sample the
-     caller takes once the wake is posted. It is built like every other
-     deadline (5.3, point 2): its `from` is the request's recorded
-     arrival, and its duration is the awake time from that arrival to the
-     caller's sample, plus W + M. The caller's sample is its own
-     `sample()` call, taken before it calls the sampling function and
-     separate from the `now` that function takes. The deadline therefore ends where the
-     budget says, and its latch carries every doubt count since the
-     arrival [OWN: 5.3, point 2, admits no other `from`; counting from
-     the arrival without the elapsed time would give a horizon that could
-     already be past when the wake is posted]. A caller's sample older
-     than the arrival on the awake clock, or a duration that overflows, is
-     a clock failure. It is a budget, not a proof: preemption
-     (point 4), including a caller descheduled between its sample and the
-     wait, contention on the guard or the send lock, and a verdict
-     published at or after the horizon (5.3, point 4) can each exceed it,
-     and then the caller returns `NoReply` and the event is logged, as
-     point 4 says. If the caller's sample after the wake fails, or the
-     horizon cannot be built (5.3, point 2), or the verdict wait ends
-     `ClockFailed`, the caller takes the same fenced `NoReply` fallback at
-     once and records the clock failure.
+   - **The verdict wait budget** [OWN, decision recorded for #71 and
+     #239; proposed values: W is the conformance allowance for the
+     owner's full service of the abandon wake, and M adds slack for the
+     caller to observe the verdict. The awake clock excludes suspend
+     time, and a longer horizon delays the fallback when the owner is
+     stuck.]
+     `Rpc::call` does not receive the request's original arrival (point
+     1), background calls have no request arrival, and reusing an earlier
+     arrival's doubt count would latch a pre-failure count after clock
+     recovery (for example, doubt 0 against a recovered clock at doubt 1)
+     and immediately expire the verdict wait with `ClockFailed` before
+     the owner could report `NotSent`. Therefore, once the caller has set
+     the abandon flag inside the guard and posted the abandon wake on the
+     control lane, it starts a separate awake-clock budget of W + M at a
+     fresh post-wake sample, built inside the call owner's one authorised
+     verdict sampling helper via `Deadline::verdict_after(&now, W + M)`
+     (5.3, points 1 and 2). That helper takes one fresh `clock.sample()`,
+     returns `Err(DeadlineError::Clock)` if sampling fails (keeping C37,
+     point 5: no deadline is built while samples fail), and latches
+     `now.doubt.awake`. The call's original request deadline and the
+     owner's send decision inside the guard are untouched (point 4).
+     Without a second clock failure, the verdict wait lasts the full
+     W + M on the awake clock (including for a background call and across
+     a suspend or a boot-clock regression) unless the owner publishes the
+     verdict first. A second clock failure during the verdict wait moves
+     the awake doubt count above the new latch and ends the wait with
+     `ClockFailed`. It is a budget, not a proof: preemption (point 4),
+     including a caller descheduled between its sample and the wait,
+     contention on the guard or the send lock, and a verdict published at
+     or after the horizon (5.3, point 4) can each exceed it, and then the
+     caller returns `NoReply` and the event is logged, as point 4 says.
+     If the post-wake sample fails, W + M overflows 64-bit nanoseconds
+     (`DeadlineError::Overflow`), or the verdict wait ends `ClockFailed`,
+     the caller takes the same fenced `NoReply` fallback at once (never
+     `NotSent`, even when the caller suspects the call was queued; only
+     the owner can prove `NotSent`, C28, point 4, and C46, point 4) and
+     records the clock failure. `Deadline::verdict_after` is banned in
+     the root `clippy.toml` (and every other crate `clippy.toml` except
+     `ironafs-time`'s), confined by `check-seams` to an authorised
+     verdict sampling helper, and never used for ordinary deadlines; the
+     call owner's helper path is pinned in `check-seams` only once #239
+     chooses the call owner's crate (section 13, Q2), with simulation in
+     #79, conformance tests in #156, the production `rx` loop in planned
+     M2a-16, and measuring W left to #263 (Q19).
 
 ### 5.5 The `Disk` interface
 
@@ -2402,15 +2474,15 @@ listed with its crate.
 | C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_recorded_before_drop`, `read::overload_fences_install`, `read::no_ticket_over_pending_overload`; `binding::overload_pushes_epoch_advance` |
 | C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
 | C27, point 2 | 5.5, points 4 and 6 | `ironafs-client`: `read::bad_chunk_is_a_miss` (read errors on), `read::any_clean_read_error_is_a_miss` (each `DiskError` kind) |
-| C28, points 3 and 4 | 5.4, points 2 and 4 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |
+| C28, points 3 and 4 | 5.4, points 2, 4 and 9 | `ironafs-client`: `rpc::lifecycle_*` and `rpc::verdict_after_recovery` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |
 | C28, point 6; C29, point 9; N32, point 6 | 5.5, points 4, 6 and 7 | `ironafs-sim`: `disk::durable_replace_crash_at_every_cut`, `disk::one_ack_after_record_and_boundary`, `disk::restart_never_trusts_failed_sync`, `disk::marked_log_keeps_covered_suffix`, `disk::failed_sync_never_marks_covered`, `disk::no_ack_in_a_directory_not_made_this_incarnation`, `disk::root_parent_synced_at_construction` |
 | C32, points 1 and 4 | 5.4, point 1; 5.3, point 2 | `ironafs-sim`: `clock::keepalive_across_suspend_earns_no_trust`, `clock::keepalive_across_wall_jump_earns_no_trust`, `clock::trust_lapses_at_e_after_received` |
 | C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
-| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
+| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.4, point 9; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock), `verdict_after_counts_from_now_on_the_awake_clock_and_latches_its_doubt`, `verdict_after_latches_post_recovery_doubt_unlike_origin_construction`, `overflow_is_refused_never_clamped` and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `ironafs-test-support`: `verdict_wait_origin_construction_immediately_expires_after_recovery`, `verdict_wait_after_recovery_lasts_w_plus_m_including_for_a_background_call`, `verdict_wait_fails_on_a_second_clock_failure_and_refuses_overflow`; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; the verdict helper planted under the origin rule, `verdict_after` outside an authorised verdict helper or inside an origin function or in `ironafs-time` outside its definition, `boot_after`/`awake_after` inside a verdict helper, the verdict helper called outside its module, renamed or used as a value, and its body/allowance plants; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (all three constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
 | C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-os`: `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
 | C39, point 4 | 5.3, point 6; 5.6, point 9 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails` |
 | C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |
-| C46, point 4 | 5.4, point 4; 5.5, point 1; 7, point 3 | `ironafs-client`: `rpc::verdict_wait_failure_is_no_reply`; the `Disk` conformance body's `part_inside_is_exact`, `part_past_end` and `whole_over_max` |
+| C46, point 4 | 5.4, points 4 and 9; 5.5, point 1; 7, point 3 | `ironafs-client`: `rpc::verdict_wait_failure_is_no_reply`, `rpc::verdict_after_recovery`; the `Disk` conformance body's `part_inside_is_exact`, `part_past_end` and `whole_over_max` |
 | N7, point 2; point 5 read as the transport's acceptance (5.4, point 4, the close fence) | 5.4, points 4 and 5 | `ironafs-client`: `rpc::close_fences_queued_sends` (both orders of `close` and the owner's arbitration; `close` against a hold of the send lock; no datagram of the connection accepted by the transport after `close` returns) |
 | Coding standards rule 7 | 5.2, point 5; 5.6, point 9 | `xtask`: the disallowed-methods self-test; `ironafs-sim`: `planted_host_read_breaks_replay` |
 
@@ -2523,6 +2595,42 @@ Mutations listed with a case are each run and must be caught.
      dropped;
    - the caller's verdict wait planted to fail while the call is queued:
      the caller returns `NoReply`, and no packet of the call is ever sent;
+   - **verdict wait after clock recovery** (`rpc::verdict_after_recovery`):
+     implemented in the call owner's home chosen in #239, exercised in
+     simulation (#79), the `Rpc` conformance body (#156) and the
+     production `rx` loop (planned M2a-16, with W measured in #263), for
+     both a foreground request call and a background call with no request
+     arrival. A transient clock failure moves the awake doubt count from
+     0 to 1 and recovers before the caller's post-wake sample; the
+     caller's initial wait ends `ClockFailed`, the caller sets the
+     abandon flag inside the guard, posts the abandon wake on the control
+     lane, and waits on the separate W + M awake budget built through the
+     authorised verdict helper (`Deadline::verdict_after`), leaving the
+     call's original deadline and send arbitration untouched:
+     - **queued call:** the owner services the abandon wake within W + M,
+       finds the call still queued with the abandon flag set, settles it
+       `NotSent` (no packet ever accepted by the transport), and the
+       caller receives `NotSent` rather than an immediate `ClockFailed`;
+     - **handed call:** the first packet was accepted before the abandon
+       flag was set; the owner services the abandon wake within W + M,
+       settles the call `NoReply`, and the caller receives `NoReply`
+       (never `NotSent`);
+     - **stuck owner:** the owner is held past W + M while the call is
+       queued; the verdict wait lasts the full W + M on the awake clock
+       (unaffected by a suspend), expires `DeadlinePassed`, the caller
+       returns `NoReply` (never `NotSent`, even when the caller suspects
+       the call was queued) and logs the event, and when the owner later
+       resumes it sees the abandon flag set and sends no packet;
+     - **second failure, post-wake failure or overflow:** a second clock
+       failure moving awake doubt from 1 to 2 during the verdict wait
+       (even if cleared before evaluation), a failing post-wake sample,
+       or a W + M overflow each ends in the same fenced `NoReply`
+       fallback (never `NotSent`) and records the clock failure.
+     Mutations: reusing the arrival's pre-failure doubt count (0) in the
+     verdict deadline (immediately fails the queued-call recovery case);
+     returning `NotSent` when the owner is stuck or the verdict wait
+     fails on a queued call; counting the verdict horizon on the boot
+     clock (expires across a suspend);
    - an abort matching a live store call: the client reports a lost
      reply, never "not applied" and never success; an unprotected abort
      matching a live call of a procedure whose test table says the code
@@ -2907,12 +3015,18 @@ real platforms.
   `ironafs-rx`, `ironafs-time` and `ironafs-sync` that `ironafs-net` and
   `ironafs-sim` both use, or `ironafs-client`, with each loop driving it
   through an interface its driver supplies, which must keep section 3,
-  point 2's one blocking primitive. Decision needed before the `rx` loop
-  is written. C4 is Working, so this is an amendment by its own
-  issue ([ADR README](../adr/README.md), "Amending a working decision"),
-  with `xtask`'s crate table updated in the same change. Tracked in
-  issue #239. Blocks: creating `ironafs-sync` and the `rx` loop. It
-  blocks nothing else on this page.
+  point 2's one blocking primitive. The chosen call-owner crate also
+  holds the one authorised verdict sampling helper calling
+  `Deadline::verdict_after` (5.3, point 2; 5.4, point 9); `check-seams`
+  pins that helper's crate and path only once #239 settles the crate,
+  and until then no non-test workspace code may call
+  `Deadline::verdict_after`. Decision needed before the `rx` loop is
+  written. C4 is Working, so this is an amendment by its own issue
+  ([ADR README](../adr/README.md), "Amending a working decision"), with
+  `xtask`'s crate table updated in the same change. Tracked in issue
+  #239. Blocks: creating `ironafs-sync`, creating the `rx` loop, and
+  pinning the verdict helper path in `check-seams`. It blocks nothing
+  else on this page.
 - **Q3. The clock of a request's deadline.** C39, point 3, says "counted
   from arrival"; C37, point 1, gives the boot clock to server-granted
   deadlines and the awake clock to round-trip and retransmission timers,
@@ -2983,9 +3097,12 @@ real platforms.
   C3 and the current rule 18 settle the design. Blocks: nothing.
 - **Q14. Waking the production `rx` loop** (5.4, point 9). The bound is
   stated: 5.4, point 9's wake bound W on the submission-to-service time,
-  capped at the hand-off margin, and a proposed verdict wait budget of W
-  plus the margin. How it is measured is Q19's. Still open, for the
-  `ironafs-net` design: the mechanism. A loop over the standard library
+  capped at the hand-off margin, and a verdict wait budget of W plus the
+  margin started at a fresh post-wake sample via
+  `Deadline::verdict_after` inside the call owner's authorised verdict
+  helper (decision recorded for #71 and #239; helper path pinned after
+  #239). How W is measured is Q19's. Still open, for the
+  `ironafs-net` design (planned M2a-16): the mechanism. A loop over the standard library
   alone can own both sockets non-blocking and sample them on a bounded
   interval (C30, point 2); a readiness wait over the sockets and a
   loopback wake socket needs one more `ironafs-os` site. The design
@@ -3055,9 +3172,11 @@ real platforms.
   load held, from counts the loop keeps (kernel drop counts wait for
   [rx.md](rx.md), section 13, Q6); and the pass rule, including samples
   a clock fault or an episode makes unusable and messages still
-  unserved when a measurement ends. Blocks: the conformance body's wake
-  bound case (5.9, point 4), which is #156's, so #156 waits on #263.
-  Tracked in issue #263.
+  unserved when a measurement ends. Measuring W stays here: the verdict
+  wait's separate post-wake W + M budget (5.4, point 9) consumes W as
+  settled by this issue without changing its measurement scope. Blocks:
+  the conformance body's wake bound case (5.9, point 4), which is #156's,
+  so #156 waits on #263. Tracked in issue #263.
 
 ## 14. Review
 

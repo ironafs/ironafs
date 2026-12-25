@@ -148,6 +148,51 @@ fn overflow_is_refused_never_clamped() {
         Deadline::awake_after(&at_end, &at_end, SECOND),
         Err(DeadlineError::Overflow)
     );
+    assert_eq!(
+        Deadline::verdict_after(&at_end, SECOND),
+        Err(DeadlineError::Overflow)
+    );
+    let origin = stamp(0, 0, 1, 1);
+    assert_eq!(
+        Deadline::verdict_after(&origin, Duration::MAX),
+        Err(DeadlineError::Overflow)
+    );
+}
+
+#[test]
+fn verdict_after_counts_from_now_on_the_awake_clock_and_latches_its_doubt() {
+    let post_wake = stamp(5_000, 2_000, 4, 1);
+    let budget = Duration::from_millis(60);
+    let deadline = Deadline::verdict_after(&post_wake, budget).unwrap();
+    assert_eq!(deadline.clock(), ClockKind::Awake);
+    assert_eq!(
+        deadline.awake_at(),
+        Some(AwakeDeadline::at(AwakeInstant::from_nanos(60_002_000)))
+    );
+    assert_eq!(deadline.boot_at(), None);
+    assert_eq!(deadline.latched_doubt(), 1);
+
+    let zero = Deadline::verdict_after(&post_wake, Duration::ZERO).unwrap();
+    assert_eq!(zero.awake_at(), Some(AwakeDeadline::at(post_wake.awake)));
+    assert_eq!(zero.latched_doubt(), 1);
+}
+
+#[test]
+fn verdict_after_latches_post_recovery_doubt_unlike_origin_construction() {
+    let arrival = stamp(1_000, 1_000, 0, 0);
+    let post_wake = stamp(6_000_000, 6_000_000, 1, 1);
+    let elapsed = post_wake
+        .awake
+        .checked_duration_since(arrival.awake)
+        .unwrap();
+    let budget = Duration::from_millis(60);
+    let from_arrival = Deadline::awake_after(&post_wake, &arrival, elapsed + budget).unwrap();
+    let fresh = Deadline::verdict_after(&post_wake, budget).unwrap();
+    assert_eq!(from_arrival.awake_at(), fresh.awake_at());
+    assert_eq!(from_arrival.latched_doubt(), 0);
+    assert!(from_arrival.latched_doubt() < post_wake.doubt.awake);
+    assert_eq!(fresh.latched_doubt(), 1);
+    assert_eq!(fresh.latched_doubt(), post_wake.doubt.awake);
 }
 
 #[test]

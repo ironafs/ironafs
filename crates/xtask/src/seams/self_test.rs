@@ -15,19 +15,43 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::{
-    CHECK, Sampling, SourceFile, Violation, check, fixtures, renamed_dependencies, source_file,
+    CHECK, Sampling, SamplingKind, SourceFile, Violation, check, fixtures, renamed_dependencies,
+    source_file,
 };
 use crate::Error;
 use crate::metadata::Member;
 use crate::rust_source::TokenKind;
 
 const CORE_CRATE: &str = "planted-core";
+const CALL_OWNER_CRATE: &str = "planted-rpc";
 
-/// The sampling function the plants use.
-const SAMPLING: &[Sampling] = &[Sampling {
-    krate: CORE_CRATE,
-    path: "planted_core::time::deadline_after",
-}];
+/// The sampling functions the plants use: an origin sampling function in the
+/// core crate, and a verdict sampling helper in the call owner crate.
+const SAMPLING: &[Sampling] = &[
+    Sampling {
+        krate: CORE_CRATE,
+        path: "planted_core::time::deadline_after",
+        kind: SamplingKind::Origin,
+    },
+    Sampling {
+        krate: CALL_OWNER_CRATE,
+        path: "planted_rpc::call::verdict_deadline",
+        kind: SamplingKind::Verdict,
+    },
+];
+
+/// An authorised verdict sampling helper and its call-owner caller.
+const VERDICT_CONTROL: &str = "
+#[expect(clippy::disallowed_methods, reason = \"the authorised verdict sampling helper\")]
+fn verdict_deadline(clock: &dyn Clock, budget: Duration) -> Result<Deadline, DeadlineError> {
+    let now = clock.sample().map_err(DeadlineError::Clock)?;
+    Deadline::verdict_after(&now, budget)
+}
+
+pub fn wait_for_verdict(clock: &dyn Clock, budget: Duration) -> Result<Deadline, DeadlineError> {
+    verdict_deadline(clock, budget)
+}
+";
 
 /// A sampling function as the rules want it, and one caller per allowed
 /// `from`.
@@ -80,6 +104,14 @@ fn core(source: &str) -> Fixture {
 
 fn core_at(path: &str, source: &str) -> Fixture {
     vec![fixtures::core_at(CORE_CRATE, path, source)]
+}
+
+fn call_owner(source: &str) -> Fixture {
+    call_owner_at("src/call.rs", source)
+}
+
+fn call_owner_at(path: &str, source: &str) -> Fixture {
+    vec![fixtures::core_at(CALL_OWNER_CRATE, path, source)]
 }
 
 /// The library of check-bans' canary: its constructor lines, taken from
@@ -1032,6 +1064,270 @@ const CASES: &[Case] = &[
         kind: |found| matches!(found, Violation::SeamInPure { name: "Clock", .. }),
         at: Some("sampled"),
     },
+    Case {
+        name: "the proposed verdict helper planted under the origin rule (unauthorised crate)",
+        files: || core(&format!("{CONTROL}\n{VERDICT_CONTROL}")),
+        kind: |found| {
+            matches!(
+                found,
+                Violation::Outside {
+                    name: "verdict_after",
+                    ..
+                }
+            )
+        },
+        at: Some("verdict_after"),
+    },
+    Case {
+        name: "`Deadline::verdict_after` called inside an origin sampling function",
+        files: || {
+            core(&with_body(
+                "ClockKind::Boot => Deadline::verdict_after(&now, d),",
+            ))
+        },
+        kind: |found| {
+            matches!(
+                found,
+                Violation::Outside {
+                    name: "verdict_after",
+                    ..
+                }
+            )
+        },
+        at: Some("verdict_after"),
+    },
+    Case {
+        name: "`Deadline::awake_after` called inside the authorised verdict helper",
+        files: || {
+            call_owner(&VERDICT_CONTROL.replace(
+                "Deadline::verdict_after(&now, budget)",
+                "Deadline::awake_after(&now, &now, budget)",
+            ))
+        },
+        kind: |found| {
+            matches!(
+                found,
+                Violation::Outside {
+                    name: "awake_after",
+                    ..
+                }
+            )
+        },
+        at: Some("awake_after"),
+    },
+    Case {
+        name: "`Deadline::boot_after` called inside the authorised verdict helper",
+        files: || {
+            call_owner(&VERDICT_CONTROL.replace(
+                "Deadline::verdict_after(&now, budget)",
+                "Deadline::boot_after(&now, &now, budget)",
+            ))
+        },
+        kind: |found| {
+            matches!(
+                found,
+                Violation::Outside {
+                    name: "boot_after",
+                    ..
+                }
+            )
+        },
+        at: Some("boot_after"),
+    },
+    Case {
+        name: "`Deadline::verdict_after` called outside the authorised verdict helper",
+        files: || {
+            call_owner(&format!(
+                "{VERDICT_CONTROL}\npub fn other(now: &Stamp, budget: Duration) -> Result<Deadline, DeadlineError> {{ Deadline::verdict_after(now, budget) }}\n"
+            ))
+        },
+        kind: |found| {
+            matches!(
+                found,
+                Violation::Outside {
+                    name: "verdict_after",
+                    ..
+                }
+            )
+        },
+        at: Some("other"),
+    },
+    Case {
+        name: "a helper in `ironafs-time` calling `Deadline::verdict_after` outside its definition",
+        files: || {
+            pure(
+                "ironafs-time",
+                "src/wait.rs",
+                "impl Deadline {\n    pub fn verdict_after(now: &Stamp, d: Duration) -> Result<Self, DeadlineError> { build() }\n}\npub fn helper(now: &Stamp, d: Duration) -> Result<Deadline, DeadlineError> { Deadline::verdict_after(now, d) }\n",
+            )
+        },
+        kind: |found| {
+            matches!(
+                found,
+                Violation::Outside {
+                    name: "verdict_after",
+                    ..
+                }
+            )
+        },
+        at: Some("helper"),
+    },
+    Case {
+        name: "a second function in the verdict helper's crate with its own allowance",
+        files: || {
+            call_owner(&format!(
+                "{VERDICT_CONTROL}\n#[expect(clippy::disallowed_methods, reason = \"a second\")] fn second(clock: &dyn Clock, budget: Duration) -> Result<Deadline, DeadlineError> {{ let now = clock.sample().map_err(DeadlineError::Clock)?; Deadline::verdict_after(&now, budget) }}\n"
+            ))
+        },
+        kind: |found| {
+            matches!(
+                found,
+                Violation::Allowance {
+                    on: "another function",
+                    ..
+                }
+            )
+        },
+        at: Some("second"),
+    },
+    Case {
+        name: "the verdict helper called from another module for an ordinary deadline",
+        files: || {
+            let mut files = call_owner(VERDICT_CONTROL);
+            files.extend(call_owner_at(
+                "src/ordinary.rs",
+                "pub fn ordinary(clock: &dyn Clock, d: Duration) -> Result<Deadline, DeadlineError> { crate::call::verdict_deadline(clock, d) }\n",
+            ));
+            files
+        },
+        kind: |found| matches!(found, Violation::VerdictCallerOutside { .. }),
+        at: Some("ordinary"),
+    },
+    Case {
+        name: "the verdict helper renamed on import",
+        files: || {
+            call_owner(&format!(
+                "{VERDICT_CONTROL}\nuse crate::call::verdict_deadline as make;\n"
+            ))
+        },
+        kind: |found| matches!(found, Violation::Renamed { .. }),
+        at: Some("make"),
+    },
+    Case {
+        name: "the verdict helper passed as a value",
+        files: || {
+            call_owner(&format!(
+                "{VERDICT_CONTROL}\npub fn table() -> usize {{ let f = verdict_deadline; 0 }}\n"
+            ))
+        },
+        kind: |found| matches!(found, Violation::AsValue { .. }),
+        at: Some("table"),
+    },
+    Case {
+        name: "a verdict helper with a kept `now`",
+        files: || {
+            call_owner(&VERDICT_CONTROL.replace(
+                "Deadline::verdict_after(&now, budget)",
+                "Deadline::verdict_after(kept, budget)",
+            ))
+        },
+        kind: |found| matches!(found, Violation::NowNotFresh { .. }),
+        at: Some("kept"),
+    },
+    Case {
+        name: "a verdict helper with no fresh sample",
+        files: || {
+            call_owner(&VERDICT_CONTROL.replace(
+                "let now = clock.sample().map_err(DeadlineError::Clock)?;",
+                "let now = clock.kept();",
+            ))
+        },
+        kind: |found| matches!(found, Violation::NoFreshSample { .. }),
+        at: None,
+    },
+    Case {
+        name: "a verdict helper whose fresh sample is reassigned",
+        files: || {
+            call_owner(&VERDICT_CONTROL.replace(
+                "let now = clock.sample().map_err(DeadlineError::Clock)?;",
+                "let now = clock.sample().map_err(DeadlineError::Clock)?;\n    now = earlier;",
+            ))
+        },
+        kind: |found| matches!(found, Violation::Reassigned { .. }),
+        at: Some("earlier"),
+    },
+    Case {
+        name: "a verdict helper calling `verdict_after` before the fresh sample is bound",
+        files: || {
+            call_owner(&VERDICT_CONTROL.replace(
+                "    let now = clock.sample().map_err(DeadlineError::Clock)?;\n    Deadline::verdict_after(&now, budget)",
+                "    let early = Deadline::verdict_after(&now, budget);\n    let now = clock.sample().map_err(DeadlineError::Clock)?;\n    early",
+            ))
+        },
+        kind: |found| matches!(found, Violation::NowNotFresh { .. }),
+        at: Some("early"),
+    },
+    Case {
+        name: "a verdict helper calling `verdict_after` inside a macro",
+        files: || {
+            call_owner(&VERDICT_CONTROL.replace(
+                "Deadline::verdict_after(&now, budget)",
+                "identity!(Deadline::verdict_after(&now, budget))",
+            ))
+        },
+        kind: |found| matches!(found, Violation::InMacro { .. }),
+        at: Some("identity"),
+    },
+    Case {
+        name: "a verdict helper carrying `verdict_after` out by closure",
+        files: || {
+            call_owner(&VERDICT_CONTROL.replace(
+                "Deadline::verdict_after(&now, budget)",
+                "{ let build = |x: Duration| Deadline::verdict_after(&now, x); build(budget) }",
+            ))
+        },
+        kind: |found| matches!(found, Violation::Hides { what, .. } if what.starts_with("a closure")),
+        at: Some("build"),
+    },
+    Case {
+        name: "a verdict helper carrying `verdict_after` out by function pointer",
+        files: || {
+            call_owner(&VERDICT_CONTROL.replace(
+                "Deadline::verdict_after(&now, budget)",
+                "{ let build = Deadline::verdict_after; build(&now, budget) }",
+            ))
+        },
+        kind: |found| matches!(found, Violation::AsValue { .. }),
+        at: Some("build"),
+    },
+    Case {
+        name: "a verdict helper defined in another module",
+        files: || call_owner_at("src/other.rs", VERDICT_CONTROL),
+        kind: |found| {
+            matches!(
+                found,
+                Violation::Outside {
+                    name: "verdict_after",
+                    ..
+                }
+            )
+        },
+        at: Some("verdict_after"),
+    },
+    Case {
+        name: "the canary's `verdict_after` line in another crate",
+        files: || canary_in("planted-core"),
+        kind: |found| {
+            matches!(
+                found,
+                Violation::Outside {
+                    name: "verdict_after",
+                    ..
+                }
+            )
+        },
+        at: Some("verdict_after"),
+    },
 ];
 
 const RENAMED: &str = "a pure crate renames a dependency";
@@ -1103,6 +1399,7 @@ fn location(found: &Violation) -> Option<(&Path, usize)> {
         | Violation::HomeShadow { file, line }
         | Violation::IncludeMacro { file, line }
         | Violation::ProvidedMethod { file, line, .. }
+        | Violation::VerdictCallerOutside { file, line, .. }
         | Violation::Outside { file, line, .. }
         | Violation::AsValue { file, line, .. }
         | Violation::Renamed { file, line }
@@ -1179,9 +1476,10 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
 
     for (name, files) in [
         ("the sampling-function control", core(CONTROL)),
+        ("the verdict-helper control", call_owner(VERDICT_CONTROL)),
         ("the pure-crate control", pure_control()),
         (
-            "check-bans' canary planting both constructors",
+            "check-bans' canary planting every constructor",
             canary_in("ironafs-bans-canary"),
         ),
     ] {

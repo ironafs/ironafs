@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # ironafs-time's own clippy configuration. Clippy reads the nearest
-# clippy.toml whole, so this file is the root one with exactly the two
+# clippy.toml whole, so this file is the root one with exactly the
 # Deadline constructor bans left out: inside ironafs-time the path
 # `ironafs_time::Deadline::...` names nothing (clippy would warn that it
 # does not refer to a reachable function), and the constructors are defined
@@ -37,11 +37,13 @@ doc-valid-idents = ["IronAFS", "OpenAFS", "AuriStor", "FSKit", "macOS", ".."]
 # (check-deps on ironafs-client), and everything the standard library
 # offers, in the pure crates (check-pure).
 #
-# The two Deadline constructors are banned too, as the seams
-# specification's second net (5.3, point 2): a deadline is built only in a
-# crate's one named sampling function, which carries the one allowance, and
-# `cargo xtask check-seams` checks where. ironafs-time's own clippy.toml is
-# this file without those two bans.
+# The Deadline constructors are banned too, as the seams specification's
+# second net (5.3, point 2; 5.4, point 9): ordinary deadlines are built
+# only in a crate's one named origin sampling function, and verdict
+# deadlines only in an authorised verdict sampling helper, each from its
+# fresh Clock::sample; `cargo xtask check-seams` checks where.
+# ironafs-time's own clippy.toml is this file without those constructor
+# bans.
 disallowed-methods = [
   { path = "std::time::Instant::now", reason = "coding standards rule 7: read time through the Clock interface of ironafs-time" },
   { path = "std::time::Instant::elapsed", reason = "coding standards rule 7: elapsed reads the system clock; read time through the Clock interface of ironafs-time" },

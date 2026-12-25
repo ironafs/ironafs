@@ -6,13 +6,40 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Sampling, SourceFile, Violation, check, fixtures, renamed_dependencies, self_test};
+use super::{
+    Sampling, SamplingKind, SourceFile, Violation, check, fixtures, renamed_dependencies, self_test,
+};
 use crate::metadata::Member;
 
 const SAMPLING: &[Sampling] = &[Sampling {
     krate: "core-crate",
     path: "core_crate::time::deadline_after",
+    kind: SamplingKind::Origin,
 }];
+
+const SAMPLING_WITH_VERDICT: &[Sampling] = &[
+    Sampling {
+        krate: "core-crate",
+        path: "core_crate::time::deadline_after",
+        kind: SamplingKind::Origin,
+    },
+    Sampling {
+        krate: "core-crate",
+        path: "core_crate::rpc::verdict_deadline",
+        kind: SamplingKind::Verdict,
+    },
+];
+
+const VERDICT_HELPER: &str = "
+#[expect(clippy::disallowed_methods, reason = \"the authorised verdict sampling helper\")]
+fn verdict_deadline(clock: &dyn Clock, budget: Duration) -> Result<Deadline, DeadlineError> {
+    let now = clock.sample().map_err(DeadlineError::Clock)?;
+    Deadline::verdict_after(&now, budget)
+}
+pub fn abandon(clock: &dyn Clock, budget: Duration) -> Result<Deadline, DeadlineError> {
+    verdict_deadline(clock, budget)
+}
+";
 
 fn core_file(source: &str) -> SourceFile {
     fixtures::core("core-crate", source).unwrap()
@@ -309,7 +336,7 @@ fn deadline_check_refuses_a_from_other_than_the_parameter() {
 
 #[test]
 fn deadline_check_covers_ironafs_time_outside_the_two_definitions() {
-    let definitions = "impl Deadline {\n    pub fn boot_after(now: &Stamp, from: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n    pub fn awake_after(now: &Stamp, from: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n}\n";
+    let definitions = "impl Deadline {\n    pub fn boot_after(now: &Stamp, from: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n    pub fn awake_after(now: &Stamp, from: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n    pub fn verdict_after(now: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n}\n";
     let time = |source: &str| pure_file("ironafs-time", "src/wait.rs", source);
     assert_eq!(check(&[time(definitions)], SAMPLING), []);
     let helper = format!(
@@ -325,6 +352,116 @@ fn deadline_check_covers_ironafs_time_outside_the_two_definitions() {
             }]
         ),
         "{found:?}"
+    );
+    let verdict_helper = format!(
+        "{definitions}pub fn verdict(now: &Stamp, d: Duration) -> Result<Deadline, DeadlineError> {{ Deadline::verdict_after(now, d) }}\n"
+    );
+    let found = check(&[time(&verdict_helper)], SAMPLING);
+    assert!(
+        matches!(
+            found.as_slice(),
+            [Violation::Outside {
+                name: "verdict_after",
+                ..
+            }]
+        ),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn present_origin_rule_refuses_planted_verdict_helper() {
+    let files = [
+        core_file(CONTROL),
+        fixtures::core_at("core-crate", "src/rpc.rs", VERDICT_HELPER).unwrap(),
+    ];
+    let found = check(&files, SAMPLING);
+    assert!(
+        found.iter().any(|violation| matches!(
+            violation,
+            Violation::Allowance {
+                on: "another function",
+                ..
+            }
+        )),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|violation| matches!(
+            violation,
+            Violation::Outside {
+                name: "verdict_after",
+                ..
+            }
+        )),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn authorised_verdict_helper_coexists_with_origin_sampling_and_rejects_misuse() {
+    let origin = core_file(CONTROL);
+    let verdict = fixtures::core_at("core-crate", "src/rpc.rs", VERDICT_HELPER).unwrap();
+    assert_eq!(check(&[origin, verdict], SAMPLING_WITH_VERDICT), []);
+
+    // Calling `verdict_after` inside the origin sampling function is refused.
+    let bad_origin = core_file(&CONTROL.replace(
+        "Deadline::boot_after(&now, from, d)",
+        "Deadline::verdict_after(&now, d)",
+    ));
+    let verdict = fixtures::core_at("core-crate", "src/rpc.rs", VERDICT_HELPER).unwrap();
+    let found = check(&[bad_origin, verdict], SAMPLING_WITH_VERDICT);
+    assert!(
+        found.iter().any(|violation| matches!(
+            violation,
+            Violation::Outside {
+                name: "verdict_after",
+                ..
+            }
+        )),
+        "{found:?}"
+    );
+
+    // Calling `awake_after` inside the verdict helper is refused.
+    let origin = core_file(CONTROL);
+    let bad_verdict = fixtures::core_at(
+        "core-crate",
+        "src/rpc.rs",
+        &VERDICT_HELPER.replace(
+            "Deadline::verdict_after(&now, budget)",
+            "Deadline::awake_after(&now, &now, budget)",
+        ),
+    )
+    .unwrap();
+    let found = check(&[origin, bad_verdict], SAMPLING_WITH_VERDICT);
+    assert!(
+        found.iter().any(|violation| matches!(
+            violation,
+            Violation::Outside {
+                name: "awake_after",
+                ..
+            }
+        )),
+        "{found:?}"
+    );
+
+    // Calling the verdict helper from another module (ordinary deadline path) is refused.
+    let origin = core_file(CONTROL);
+    let verdict = fixtures::core_at("core-crate", "src/rpc.rs", VERDICT_HELPER).unwrap();
+    let other_module = fixtures::core_at(
+        "core-crate",
+        "src/read.rs",
+        "pub fn read_deadline(clock: &dyn Clock, d: Duration) -> Result<Deadline, DeadlineError> { crate::rpc::verdict_deadline(clock, d) }\n",
+    )
+    .unwrap();
+    let found = check(&[origin, verdict, other_module], SAMPLING_WITH_VERDICT);
+    assert_eq!(
+        found,
+        [Violation::VerdictCallerOutside {
+            file: PathBuf::from("src/read.rs"),
+            line: 1,
+            path: "core_crate::rpc::verdict_deadline",
+        }]
     );
 }
 

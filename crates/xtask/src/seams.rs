@@ -23,24 +23,28 @@
 //!   of a rename is seen) are refused too. A seam trait's body provides no
 //!   method.
 //! - **`deadline_built_from_a_fresh_sample`.** Every source of every crate
-//!   but check-bans' canary (`PLANTED_ONLY`)
-//!   builds a `Deadline` only inside its one named sampling function; in
-//!   `ironafs-time` the constructors' names appear only where they are
-//!   defined. The sampling function is found by its full path, at the top
+//!   but check-bans' canary (`PLANTED_ONLY`) builds an ordinary `Deadline`
+//!   only inside its crate's one named origin sampling function, and a
+//!   verdict `Deadline` only inside an authorised verdict sampling helper;
+//!   in `ironafs-time` the constructors' names appear only where they are
+//!   defined. Each listed function is found by its full path, at the top
 //!   level of the module file the path names. Inside it: one fresh sample,
 //!   bound by `let now = clock.sample().map_err(DeadlineError::Clock)?;`
 //!   from a parameter whose type names `Clock`, a name that appears nowhere
-//!   else in the body; each constructor called directly, after that
-//!   binding, as
-//!   `Deadline::boot_after(&now, from, ...)`, with `from` the function's
-//!   own parameter; and the two names appear nowhere else in the body (no
-//!   parameter, pattern, shadowing, use or assignment of either). The
-//!   function holds no closure, no nested function, and no constructor
-//!   inside a macro call. Every call of it passes, as its `from`, a
+//!   else in the body; each constructor allowed for its kind called
+//!   directly, after that binding, with `&now` as its first argument. An
+//!   origin sampling function calls only `Deadline::boot_after` and
+//!   `Deadline::awake_after` as `Deadline::boot_after(&now, from, ...)`,
+//!   with `from` its own parameter, and neither `now` nor `from` appears
+//!   anywhere else in the body; every call of it passes, as its `from`, a
 //!   request's recorded `.arrival` or a reply's `first_sent` unwrapped with
-//!   `.as_ref()`. An allowance of `clippy::disallowed_methods` sits on no
-//!   module, `impl` or trait of a crate that names a constructor, and on no
-//!   other function that does.
+//!   `.as_ref()`. A verdict sampling helper calls only
+//!   `Deadline::verdict_after(&now, ...)`, has no `from` parameter, keeps
+//!   `now` out of the rest of the body, and is used only as a direct call
+//!   in its own module file. Neither kind holds a closure, a nested
+//!   function, or a constructor inside a macro call. An allowance of
+//!   `clippy::disallowed_methods` sits on no module, `impl` or trait of a
+//!   crate that names a constructor, and on no other function that does.
 //!
 //! Both checks refuse an attribute holding `path = ...` (directly or in
 //! `cfg_attr`) and the source-inclusion macro anywhere (a `use` can rename
@@ -54,8 +58,8 @@
 //! checks read source as written and expand no macro; the second trusts
 //! that only the ingress writes a request's `arrival` and only the call
 //! owner a reply's `first_sent` (5.3, point 2, "Limits"): review covers
-//! both, and the self-test records them as passes. Clippy's ban on the two
-//! constructors (`check-bans`) is the second net.
+//! both, and the self-test records them as passes. Clippy's ban on the
+//! deadline constructors (`check-bans`) is the second net.
 
 mod census;
 mod fixtures;
@@ -103,23 +107,46 @@ const IMPLEMENTERS: &[(&str, &str)] = &[
 /// package name: check-bans' canary. Its tracked files are held byte for
 /// byte to what check-bans writes from its ban list (an altered canary is
 /// a check-bans violation), so its content is fixed by that list, and it
-/// exists only to plant the banned calls, the two constructors among
+/// exists only to plant the banned calls, the deadline constructors among
 /// them, so that the workspace's lint is proved to ban them. No other rule
 /// exempts it.
 const PLANTED_ONLY: &[&str] = &["ironafs-bans-canary"];
 
 /// The crate whose deadline constructors are checked, and the constructors.
 const TIME_CRATE: &str = "ironafs-time";
-const CONSTRUCTORS: &[&str] = &["boot_after", "awake_after"];
+const ORIGIN_CONSTRUCTORS: &[&str] = &["boot_after", "awake_after"];
+const VERDICT_CONSTRUCTOR: &str = "verdict_after";
+const CONSTRUCTORS: &[&str] = &["boot_after", "awake_after", "verdict_after"];
 
 /// The lint the constructors would be listed under.
 const ALLOWANCE: &str = "disallowed_methods";
 
-/// A crate's one sampling function, named by its full path.
+/// Which deadline constructor family a listed sampling function may call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SamplingKind {
+    /// Ordinary deadlines counted from a recorded `.arrival` or `first_sent`:
+    /// calls `Deadline::boot_after` and `Deadline::awake_after`.
+    Origin,
+    /// Post-wake RPC verdict waits counted from a fresh sample: calls
+    /// `Deadline::verdict_after` only.
+    Verdict,
+}
+
+impl SamplingKind {
+    fn allows(self, constructor: &str) -> bool {
+        match self {
+            Self::Origin => ORIGIN_CONSTRUCTORS.contains(&constructor),
+            Self::Verdict => constructor == VERDICT_CONSTRUCTOR,
+        }
+    }
+}
+
+/// One authorised sampling function, named by its full path and kind.
 #[derive(Debug)]
 pub(crate) struct Sampling {
     pub(crate) krate: &'static str,
     pub(crate) path: &'static str,
+    pub(crate) kind: SamplingKind,
 }
 
 impl Sampling {
@@ -171,15 +198,18 @@ impl Sampling {
     }
 }
 
-/// The workspace's sampling functions: at most one per crate.
+/// The workspace's sampling functions: at most one origin sampling function
+/// per crate, and at most one verdict sampling helper in the call owner.
 const SAMPLING: &[Sampling] = &[
     Sampling {
         krate: "ironafs-client",
         path: "ironafs_client::time::deadline_after",
+        kind: SamplingKind::Origin,
     },
     Sampling {
         krate: "ironafs-sim",
         path: "ironafs_sim::scenario::scripted_deadline",
+        kind: SamplingKind::Origin,
     },
 ];
 
@@ -221,6 +251,12 @@ pub(crate) enum Violation {
         file: PathBuf,
         line: usize,
         name: &'static str,
+    },
+    /// A verdict sampling helper used outside its own module file.
+    VerdictCallerOutside {
+        file: PathBuf,
+        line: usize,
+        path: &'static str,
     },
     /// A constructor outside the crate's sampling function.
     Outside {
@@ -336,13 +372,30 @@ impl fmt::Display for Violation {
                     "the seam {name} provides a method: a seam is a trait with no logic"
                 )
             }
-            Self::Outside { file, line, name } => {
+            Self::VerdictCallerOutside { file, line, path } => {
                 at(formatter, file, line)?;
                 write!(
                     formatter,
-                    "Deadline::{name} outside the crate's named sampling function (seams spec \
-                     5.3, point 2)"
+                    "verdict sampling helper {path} used outside its own module: ordinary \
+                     deadlines must use the origin sampling function (seams spec 5.3, point 2; \
+                     5.4, point 9)"
                 )
+            }
+            Self::Outside { file, line, name } => {
+                at(formatter, file, line)?;
+                if *name == VERDICT_CONSTRUCTOR {
+                    write!(
+                        formatter,
+                        "Deadline::{name} outside the authorised verdict sampling helper (seams \
+                         spec 5.3, point 2; 5.4, point 9)"
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "Deadline::{name} outside the crate's named sampling function (seams \
+                         spec 5.3, point 2)"
+                    )
+                }
             }
             Self::AsValue { file, line, name } => {
                 at(formatter, file, line)?;
@@ -1604,14 +1657,16 @@ fn deadline_built_from_a_fresh_sample(
                     continue;
                 };
                 let names: Vec<&str> = bindings.iter().flatten().copied().collect();
-                // By position among all the parameters: one that binds no
-                // name (`(): ()`) still takes a place.
-                from = bindings.iter().position(|binding| *binding == Some("from"));
-                if from.is_none() {
-                    violations.push(Violation::NoFrom {
-                        file: file.path.clone(),
-                        line: line(&file.tokens, found.params.0),
-                    });
+                if listed.kind == SamplingKind::Origin {
+                    // By position among all the parameters: one that binds no
+                    // name (`(): ()`) still takes a place.
+                    from = bindings.iter().position(|binding| *binding == Some("from"));
+                    if from.is_none() {
+                        violations.push(Violation::NoFrom {
+                            file: file.path.clone(),
+                            line: line(&file.tokens, found.params.0),
+                        });
+                    }
                 }
                 // The parameters whose type names `Clock`: the only
                 // receivers of the fresh sample.
@@ -1626,7 +1681,7 @@ fn deadline_built_from_a_fresh_sample(
                     })
                     .filter_map(|(_, binding)| *binding)
                     .collect();
-                check_sampling_body(file, &found, &names, &clocks, violations);
+                check_sampling_body(file, &found, listed.kind, &names, &clocks, violations);
             }
         }
         if count > 1 {
@@ -1643,23 +1698,26 @@ fn deadline_built_from_a_fresh_sample(
             continue;
         }
         let tokens = &file.tokens;
-        let found: Vec<Found> = sampling
+        let found: Vec<(Found, SamplingKind)> = sampling
             .iter()
-            .flat_map(|listed| listed.definitions(file))
+            .flat_map(|listed| {
+                listed
+                    .definitions(file)
+                    .into_iter()
+                    .map(|found| (found, listed.kind))
+            })
             .collect();
-        let bodies: Vec<(usize, usize)> = found.iter().map(|found| found.body).collect();
-        let builds = tokens
+        let bodies: Vec<((usize, usize), SamplingKind)> = found
             .iter()
-            .any(|token| matches!(&token.kind, TokenKind::Ident(word) if CONSTRUCTORS.contains(&word.as_str())));
+            .map(|(found, kind)| (found.body, *kind))
+            .collect();
+        let builds = mentions_constructor(tokens);
         let crate_builds = builds
-            || files.iter().any(|other| {
-                other.krate == file.krate
-                    && other.tokens.iter().any(|token| {
-                        matches!(&token.kind, TokenKind::Ident(word) if CONSTRUCTORS.contains(&word.as_str()))
-                    })
-            });
+            || files
+                .iter()
+                .any(|other| other.krate == file.krate && mentions_constructor(&other.tokens));
         for index in 0..tokens.len() {
-            // Constructors outside the sampling function.
+            // Constructors outside a sampling function that allows them.
             // In `ironafs-time` a constructor's name may appear only where
             // it is defined.
             let definition =
@@ -1667,9 +1725,9 @@ fn deadline_built_from_a_fresh_sample(
             if let Some(name) = ident(tokens.get(index))
                 .and_then(|word| CONSTRUCTORS.iter().copied().find(|c| *c == word))
                 && !definition
-                && !bodies
-                    .iter()
-                    .any(|(open, close)| *open < index && index < *close)
+                && !bodies.iter().any(|((open, close), kind)| {
+                    *open < index && index < *close && kind.allows(name)
+                })
             {
                 violations.push(Violation::Outside {
                     file: file.path.clone(),
@@ -1691,7 +1749,7 @@ fn deadline_built_from_a_fresh_sample(
                         Some("impl") => Some("an impl"),
                         Some("trait") => Some("a trait"),
                         Some("fn") => {
-                            let sampling_here = found.iter().any(|found| found.at == at);
+                            let sampling_here = found.iter().any(|(found, _)| found.at == at);
                             let item = (at, item_end(tokens, at).unwrap_or(tokens.len()));
                             let names_constructor = (item.0..item.1).any(|i| {
                                 ident(tokens.get(i)).is_some_and(|w| CONSTRUCTORS.contains(&w))
@@ -1725,6 +1783,20 @@ fn deadline_built_from_a_fresh_sample(
                         file: shown,
                         line: at_line,
                     });
+                } else if listed.kind == SamplingKind::Verdict {
+                    if file.krate != listed.krate || !listed.in_module_file(file) {
+                        violations.push(Violation::VerdictCallerOutside {
+                            file: shown,
+                            line: at_line,
+                            path: listed.path,
+                        });
+                    } else if !is_punct(tokens, index + 1, '(') && !in_use_item(tokens, index) {
+                        violations.push(Violation::AsValue {
+                            file: shown,
+                            line: at_line,
+                            name: listed.name().to_owned(),
+                        });
+                    }
                 } else if is_punct(tokens, index + 1, '(') {
                     let Some(close) = closing(tokens, index + 1) else {
                         violations.push(Violation::UnsplitList {
@@ -1786,6 +1858,13 @@ fn deadline_built_from_a_fresh_sample(
     }
 }
 
+/// Whether `tokens` names any deadline constructor.
+fn mentions_constructor(tokens: &[Token]) -> bool {
+    tokens
+        .iter()
+        .any(|token| ident(Some(token)).is_some_and(|word| CONSTRUCTORS.contains(&word)))
+}
+
 /// Whether the token at `index` is inside a `use` item.
 fn in_use_item(tokens: &[Token], index: usize) -> bool {
     let mut at = index;
@@ -1804,6 +1883,7 @@ fn in_use_item(tokens: &[Token], index: usize) -> bool {
 fn check_sampling_body(
     file: &SourceFile,
     found: &Found,
+    kind: SamplingKind,
     params: &[&str],
     clocks: &[&str],
     violations: &mut Vec<Violation>,
@@ -1849,7 +1929,7 @@ fn check_sampling_body(
             line: line(tokens, open),
         });
     }
-    names_only_in_constructor_arguments(file, found.body, now, bound_at, violations);
+    names_only_in_constructor_arguments(file, found.body, kind, now, bound_at, violations);
     // The clock's name appears only as the fresh sample's receiver, so no
     // binding can stand in for the parameter before the sample.
     for index in open + 1..close {
@@ -1862,11 +1942,27 @@ fn check_sampling_body(
             });
         }
     }
+    check_constructor_calls(file, found.body, kind, now, bound_at, violations);
+}
+
+/// Checks each constructor call allowed by `kind` inside a sampling function's
+/// body: called directly, outside macros, after the fresh sample binding, with
+/// `&now` (and `from` for origin sampling functions).
+fn check_constructor_calls(
+    file: &SourceFile,
+    (open, close): (usize, usize),
+    kind: SamplingKind,
+    now: Option<&str>,
+    bound_at: Option<usize>,
+    violations: &mut Vec<Violation>,
+) {
+    let tokens = &file.tokens;
+    let shown = || file.path.clone();
     for index in open + 1..close {
         let Some(name) = ident(tokens.get(index)) else {
             continue;
         };
-        if !CONSTRUCTORS.contains(&name) {
+        if !kind.allows(name) {
             continue;
         }
         let at_line = line(tokens, index);
@@ -1900,34 +1996,37 @@ fn check_sampling_body(
                 line: at_line,
             });
         }
-        let from = is_ident(tokens, index + 5, "from") && is_punct(tokens, index + 6, ',');
-        if !from {
-            violations.push(Violation::NotFromParameter {
-                file: shown(),
-                line: at_line,
-            });
+        if kind == SamplingKind::Origin {
+            let from = is_ident(tokens, index + 5, "from") && is_punct(tokens, index + 6, ',');
+            if !from {
+                violations.push(Violation::NotFromParameter {
+                    file: shown(),
+                    line: at_line,
+                });
+            }
         }
     }
 }
 
 /// Reports every appearance, in a sampling function's body, of the fresh
-/// binding's name or of `from` outside the constructor arguments they
-/// fill: another binding, a use or an assignment. So the constructor's
-/// arguments can only be the fresh sample, after it is bound, and the
-/// parameter.
+/// binding's name or (for origin sampling functions) of `from` outside the
+/// constructor arguments they fill: another binding, a use or an assignment.
+/// So the constructor's arguments can only be the fresh sample, after it is
+/// bound, and (for origin sampling functions) the parameter.
 fn names_only_in_constructor_arguments(
     file: &SourceFile,
     (open, close): (usize, usize),
+    kind: SamplingKind,
     now: Option<&str>,
     bound_at: Option<usize>,
     violations: &mut Vec<Violation>,
 ) {
     let tokens = &file.tokens;
     // The constructor arguments the fresh binding and `from` may fill:
-    // `CONSTRUCTOR ( & now , from ,`, by position.
+    // `CONSTRUCTOR ( & now , from ,` (origin) or `verdict_after ( & now ,`
+    // (verdict), by position.
     let in_constructor = |index: usize, offset: usize| {
-        index >= offset
-            && ident(tokens.get(index - offset)).is_some_and(|word| CONSTRUCTORS.contains(&word))
+        index >= offset && ident(tokens.get(index - offset)).is_some_and(|word| kind.allows(word))
     };
     // Every other appearance of either name in the body is another
     // binding, a use or an assignment: refused, so the constructor's
@@ -1943,7 +2042,10 @@ fn names_only_in_constructor_arguments(
                 line: line(tokens, index),
             });
         }
-        if is_ident(tokens, index, "from") && !in_constructor(index, 5) {
+        if kind == SamplingKind::Origin
+            && is_ident(tokens, index, "from")
+            && !in_constructor(index, 5)
+        {
             violations.push(Violation::NotFromParameter {
                 file: file.path.clone(),
                 line: line(tokens, index),

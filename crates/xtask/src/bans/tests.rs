@@ -966,6 +966,7 @@ fn bans_cover_the_deadline_constructors() {
     for path in [
         "ironafs_time::Deadline::boot_after",
         "ironafs_time::Deadline::awake_after",
+        "ironafs_time::Deadline::verdict_after",
     ] {
         assert!(
             BANS.iter()
@@ -979,6 +980,7 @@ fn bans_cover_the_deadline_constructors() {
 const ROOT: &str = "# SPDX header\n\n# Why.\ndisallowed-methods = [\n  \
                     { path = \"ironafs_time::Deadline::boot_after\", reason = \"r\" },\n  \
                     { path = \"ironafs_time::Deadline::awake_after\", reason = \"r\" },\n  \
+                    { path = \"ironafs_time::Deadline::verdict_after\", reason = \"r\" },\n  \
                     { path = \"std::time::Instant::now\", reason = \"r\" },\n]\n";
 
 #[test]
@@ -1036,6 +1038,15 @@ fn crate_config_listing_a_constructor_ban_is_drift() {
         found,
         [Violation::CrateConfigDrift(
             "  { path = \"ironafs_time::Deadline::boot_after\", reason = \"r\" },".to_owned()
+        )]
+    );
+    let with_verdict = "disallowed-methods = [\n  \
+                        { path = \"ironafs_time::Deadline::verdict_after\", reason = \"r\" },\n  \
+                        { path = \"std::time::Instant::now\", reason = \"r\" },\n]\n";
+    assert_eq!(
+        crate_config_drift(ROOT, with_verdict),
+        [Violation::CrateConfigDrift(
+            "  { path = \"ironafs_time::Deadline::verdict_after\", reason = \"r\" },".to_owned()
         )]
     );
 }
