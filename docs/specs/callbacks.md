@@ -1129,11 +1129,12 @@ point 7). The service never sends a datagram itself.
       that failed by the keepalive specification's split (#81, its 5.6,
       point 8), applied to every call: the driver's settled outcome
       decides, and a local outcome is not one. A network change and a
-      clock failure end trust through the last bullet below. The one
-      other exception is an ABORT that ADR 0006 excludes: a matching
-      ABORT, call-level or call 0, on a connection that fails decision
-      1, point 9's condition changes only counters `[ADR 0006 D1.6,
-      D1.9: Firm; D2.5: Working]`. Which codes a server uses to report a
+      clock failure end trust through the last bullet below. An ABORT is
+      the exception: Rx's `AbortReceived` or `AbortHint` event lowers
+      trust, once, if its `eligible` is true, whatever the driver settles
+      for the call; an `Aborted` outcome lowers nothing more. With
+      `eligible` false it changes only counters `[ADR 0006 D1.6, D1.9:
+      Firm; D2.5: Working]`. Which codes a server uses to report a
       lost callback is A14's question; until the test cell answers it,
       every failure counts (section 13, Q7);
     - an ABORT never advances a suspect epoch `[ADR 0006 D1.5: Firm]`:
@@ -1353,7 +1354,7 @@ Every value read from a request is untrusted (coding standards rule 2).
    its first branch only below that value), and the record is
    retired at the next opportunity `[OWN]`, as for an exhausted epoch
    (point 3). It is a guard, not a case: one lowering per call outcome
-   cannot reach it in any daemon's life.
+   or ABORT event cannot reach it in any daemon's life.
 5. **Promise lifetime.** The expiry is converted by #82's table into a
    64-bit duration (C38, point 4), then cut to
    `cb.promise.lifetime_max` and added to the send instant on the boot
@@ -1704,21 +1705,22 @@ with a callback state record on the family named.
   keepalive specification's 5.6, point 7). A trusted server; entry A
   validated, with the credential, grant and promise valid throughout. A
   status call to the server ends with a matching ABORT on an eligible
-  connection: trust is none, `lowerings` rises, no suspect epoch moves,
-  and A is not suspect. A keepalive sent after the ABORT raises trust. A
-  read of A within T of its validation is served from bounded
-  revalidation; then, past T, a read of A is revalidated before
-  delivery; once revalidated by a call sent after the ABORT, A is served
-  under trust. An entry B validated by a call sent after the ABORT is
-  served under trust at once. The same with a `NoReply(PeerLost)`
-  instead of the ABORT, and with a lapse of trust at its end instead of
-  either. A keepalive sent before the ABORT whose reply arrives after it
-  raises nothing. A serve of a fence-current entry of an untrusted K,
+  connection: trust is none, `lowerings` rises by one, no suspect epoch
+  moves, and A is not suspect; the same if a cancel settles the call
+  before `Aborted` is recorded. A keepalive sent after the ABORT raises
+  trust. A read of A within T of its validation is served from bounded
+  revalidation; then, past T, a read of A is revalidated before delivery;
+  once revalidated by a call sent after the ABORT, A is served under
+  trust. An entry B validated by a call sent after the ABORT is served
+  under trust at once. The same with a `NoReply(PeerLost)` instead of the
+  ABORT, and with a lapse of trust at its end instead of either. A
+  keepalive sent before the ABORT whose reply arrives after it raises
+  nothing. A serve of a fence-current entry of an untrusted K,
   interleaved with a pause and resume of K's family's socket and then a
   keepalive's raise, in each of the three placements its K step can take
   (5.6, point 11): before the pause, it sees neither and serves by
-  bounded revalidation; after the pause and before the raise, it sees
-  the pause alone; after both, it sees both. In the last two the changed
+  bounded revalidation; after the pause and before the raise, it sees the
+  pause alone; after both, it sees both. In the last two the changed
   pause generation makes the entry suspect, and it is revalidated. In
   none is it served under trust.
 - **C24 Fairness** (5.6, point 14). A within-rate break flood from one

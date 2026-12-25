@@ -1085,17 +1085,8 @@ encoding is the simulator's specification's.
      failed its check) is `NoReply(Security)`.
    - A reply over `reply_cap` (coding standards rule 3) is
      `NoReply(ReplyTooLarge)`: the peer ran the call.
-   - `NotSent(Unreachable)` settles a queued call when the send of its
-     first packet fails with a **local refusal**: an error that shows
-     that the transport took no datagram, that cannot be a late report
-     about an earlier one, and that a retry to the same destination
-     cannot clear. Which errors are of that kind is the `ironafs-net`
-     design's list (section 13, Q14), and the model network scripts both
-     kinds. "Would block" and every other send error leave the call
-     queued (point 4); the owner tries again after the wait of
-     [rx.md](rx.md), 5.12, point 4, never in a loop with no wait, so a
-     call that can never be sent ends at its deadline as
-     `NotSent(Deadline)`.
+   - Nothing produces `NotSent(Unreachable)`: a send leaves the call
+     queued or hands it over (point 4). Issue #90 removes the cause.
    - There is no retryable "busy" result. An admission refusal is
      `NotSent(Admission)` (point 8). A peer's Rx BUSY is not evidence
      that the call was rejected; how an unprotected BUSY may act is the
@@ -1170,15 +1161,14 @@ encoding is the simulator's specification's.
      connection (a call's first packet, its later data packets,
      retransmissions, RESPONSEs, acknowledgements, aborts) is handed by
      a non-blocking send inside a hold of the connection's send lock,
-     after finding, in the same hold, its permit generation current
-     ([rx.md](rx.md), 5.12, point 4) and the connection's fence and the
-     shutdown fence unfired; a datagram that fails a check is dropped,
-     never sent. `close` takes the same lock, raises the permit
-     generation and fires the fence inside that hold, and releases it.
-     At this seam nothing else raises it: the credential generation is
-     part of the connection key (C30, point 3), so a new one means a new
-     connection and a `close` of the old. The lock is held only for
-     those reads, one clock sample and one non-blocking send, never
+     after finding, in the same hold, the connection's fence and the
+     shutdown fence unfired; otherwise it is dropped, never sent. `close`
+     takes the same lock, fires the fence inside that hold, and releases
+     it. At this seam the fence is the permit check of [rx.md](rx.md),
+     5.12, point 4: the credential generation is part of the connection
+     key (C30, point 3), so a new one means a new connection and a
+     `close` of the old. The lock is held only for those reads, one clock
+     sample and one non-blocking send (made twice after an error), never
      across a wait, a yield or I/O that can block. The lock order is a
      call's guard, then its connection's send lock; `close` takes only
      the send lock and the caller's abandon only the guard, so neither
@@ -1188,18 +1178,17 @@ encoding is the simulator's specification's.
      same hold of the guard that made the arbitration (the fences' part
      of it read inside the nested hold of the send lock that makes the
      send), and the call becomes handed only when that send returns
-     accepted. If the send would block, or fails with an error that
-     point 2 leaves queued, the call stays queued, nothing of it is on
-     the transport, and the next attempt arbitrates again from the
-     start; a local refusal (point 2) settles it `NotSent(Unreachable)`
-     in the same hold. So no send happens after a deadline, cancel,
-     abandon or fence that was ordered before it. Once accepted, the
-     operating system may put the packet on the wire later: that is the
-     send accepted before the end, never a new send, and this page
-     claims nothing about when it reaches the wire (the close fence
-     below). An abandon ordered after it finds the call handed, and the
-     caller gets `NoReply`: for a store, C28, point 4's lost reply,
-     never a deferred store sent on its own (C28, point 3).
+     accepted. If the send would block, the call stays queued, nothing of
+     it is on the transport, and the next attempt arbitrates again from
+     the start. Any other error counts as accepted, since the datagram
+     may have left ([rx.md](rx.md), 5.12, point 4). So no send happens
+     after a deadline, cancel, abandon or fence that was ordered before
+     it. Once accepted, the operating system may put the packet on the
+     wire later: that is the send accepted before the end, never a new
+     send, and this page claims nothing about when it reaches the wire
+     (the close fence below). An abandon ordered after it finds the call
+     handed, and the caller gets `NoReply`: for a store, C28, point 4's
+     lost reply, never a deferred store sent on its own (C28, point 3).
    - **Acceptance is bracketed against the deadline.** A non-blocking
      send's contract is only that it does not wait, and the owner's
      thread can be preempted between its clock sample and the send for
@@ -2513,11 +2502,11 @@ Mutations listed with a case are each run and must be caught.
      fence left out of the arbitration; `close` firing the fence outside
      the send lock; a later datagram sent without the fence read;
      the send lock released between the checks and the send;
-   - a send error of each kind: "would block" and an error that is no
-     local refusal leave the call queued, and it is sent at a later
-     attempt, after the wait of point 2, or ends `NotSent(Deadline)`; a
-     local refusal settles `NotSent(Unreachable)` at once. Each kind again
-     on a later packet: the call stays handed and never ends `NotSent`;
+   - a send error of each kind: "would block" leaves the call queued, and
+     it is sent at a later attempt or ends `NotSent(Deadline)`; any other
+     error hands it, and it never ends `NotSent`, whether or not the
+     network model delivers the packet. Each kind again on a later
+     packet: the call stays handed;
    - a clock failure during the wait, queued and handed;
    - a security failure before and after sending; a reply over its cap:
      `NoReply(ReplyTooLarge)`, and a fetch that meets it fails at once,
@@ -3001,12 +2990,8 @@ real platforms.
   load. If the readiness wait wins, its design covers a wake send that
   fails, "would block" after a ready report, bounded draining so receive
   traffic cannot starve submissions, interrupted waits with the deadline
-  recomputed, and the Windows poll flags and errors. The same design
-  lists the local refusals (5.4, point 2) for Linux, macOS and Windows
-  separately. An error enters a system's list only with that system's
-  own documentation for the three properties and a test that provokes it
-  there; until then the call stays queued. Its assumptions about UDP
-  sockets wait for [rx.md](rx.md), section 13, Q6. Blocks: the
+  recomputed, and the Windows poll flags and errors. Its assumptions
+  about UDP sockets wait for [rx.md](rx.md), section 13, Q6. Blocks: the
   production `rx` loop. Tracked in issue #71 until `ironafs-net`'s issue
   is filed.
 - **Q15. Golden trace fixtures.** Exact trace bytes per seed (5.6, point

@@ -873,12 +873,10 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      7). A network change and a clock failure each end trust by
      themselves (point 7, "End"); the others say nothing about the
      server. For a failed keepalive:
-   - K's trust is lowered as callbacks.md, 5.6, point 11, says for a call
-     that ends without a valid reply, with its one exception, an ABORT
-     on a connection that fails ADR 0006 D1.9's condition, which changes
-     only counters (ADR 0006 D1.6, D1.9). Every keepalive connection is
-     eligible ([rx.md](rx.md), 5.6, point 1), so in production every
-     failed keepalive lowers trust;
+   - K's trust is lowered as callbacks.md, 5.6, point 11, says, for an
+     ABORT by its event and not again by `Aborted`. Every keepalive
+     connection is eligible ([rx.md](rx.md), 5.6, point 1), so in
+     production every failed keepalive lowers trust;
    - `ka_failures` rises by one, saturating;
    - the next keepalive is due as point 5's failure rule says;
    - the outcome's abort code, if any, is counted by value class and
@@ -1193,9 +1191,8 @@ Every value read from a reply is untrusted (coding standards rule 2).
    point 2). No failure raises trust, and no failure drops or delays a
    lowering.
 4. **State left behind.** A failed keepalive leaves its connection (with
-   its remaining channels) for the next keepalive, unless the outcome was
-   `Fenced`, in which case the connection is closed `[OWN]`. Nothing else
-   is left but counters and the due time.
+   its remaining channels) for the next keepalive. Nothing else is left
+   but counters and the due time.
 5. **No server answers the keepalive** (it lacks the procedure, needs
    authentication, or is down): the client never trusts it, and serves
    its data under bounded revalidation for as long as that lasts. This
