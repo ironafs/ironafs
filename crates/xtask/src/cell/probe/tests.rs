@@ -12,11 +12,11 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::dump_text;
-use crate::cell::definition::tests::planted;
 use crate::cell::owned::tests::{name, run_id};
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
 use crate::cell::services::Cell;
+use crate::fixture::replace_once as planted;
 
 /// The record of the bring-up measurement.
 const RECORD: &str = include_str!("../../../../../docs/reviews/evidence/269/cell-bring-up.txt");

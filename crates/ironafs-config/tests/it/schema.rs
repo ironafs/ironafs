@@ -364,6 +364,21 @@ fn failed_drop_in_refuses_local_but_keeps_later_rules() {
 }
 
 #[test]
+fn untrusted_main_file_is_refused_beside_a_healthy_directory() {
+    let refused = validate_local(LocalOutcomes {
+        main: Some(FileOutcome::Untrusted(SourceName::new(Arc::from(
+            b"main".as_slice(),
+        )))),
+        directory: Some(SourceName::new(Arc::from(b"directory".as_slice()))),
+        failure: None,
+        drop_ins: &[FileOutcome::Read(read(b"drop", b""))],
+    })
+    .unwrap_err();
+    assert_eq!(refused.first().kind(), &SchemaErrorKind::Untrusted);
+    assert_eq!(refused.first().source_name().as_bytes(), b"main");
+}
+
+#[test]
 fn local_outcomes_are_bounded_and_atomic() {
     let absent = validate_local(LocalOutcomes {
         main: None,
