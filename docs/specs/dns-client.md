@@ -3,7 +3,7 @@
 
 # First-party DNS client for Linux and Unix builds
 
-Status: draft (2026-11-21). Raised in issue #60.
+Status: draft (2026-12-25). Raised in issue #60.
 
 Kind: protocol. Class: S. The client decodes replies from DNS servers
 IronAFS does not control, and anyone who can forge a datagram on the path
@@ -95,24 +95,21 @@ ADR 0004, C34, point 3 (**Working**):
 > IPv6 when they answer there, with a clean fallback to IPv4 and a record
 > per server of what works.
 
-ADR 0004, C37, points 1, 4 and 5 (**Working**), the first two clocks and
-the doubt rules:
+ADR 0004, C37, point 1 (**Working**), the first two clocks:
 
-> 1. The `Clock` interface gives three clocks:
->    - a **boot clock that counts suspend,** for every deadline a server
->      grants: callbacks, tokens, location lifetimes, locks;
->    - an **awake clock that excludes suspend,** for round-trip and
->      retransmission timers;
->
+> - a **boot clock that counts suspend,** for every deadline a server
+>   grants: callbacks, tokens, location lifetimes, locks;
+> - an **awake clock that excludes suspend,** for round-trip and
+>   retransmission timers;
+
+ADR 0004, C37, points 4 and 5 (**Working**), the parts on doubt:
+
 > 4. […] A regression of a monotonic clock, or a failed sample, also
 >    treats every boot-clock deadline (callbacks, tokens, location
->    lifetimes, locks) as possibly expired: a lock counts as lost until it
->    is established again with the server, and a token is checked again
->    before its next use.
-> 5. Startup is refused without a valid pair. If a later read fails,
->    outstanding deadlines expire, callbacks become suspect, one event is
->    logged per episode, and no new deadline is set until a valid sample
->    returns.
+>    lifetimes, locks) as possibly expired: […]
+> 5. […] If a later read fails, outstanding deadlines expire, callbacks
+>    become suspect, one event is logged per episode, and no new deadline
+>    is set until a valid sample returns.
 
 ADR 0004, N5, points 2 and 3 (**Firm**):
 
@@ -241,14 +238,13 @@ Section 9 shows where each is kept and which test fails if it is broken.
   resolv.conf(5) describes it `[M1: CONFIRMED]`.
 - **Resolver view:** what this client takes from the resolver
   configuration: its kind (local resolver, flat list or none) and its
-  ordered list of distinct parsed name-server addresses (5.6.2).
+  ordered list of distinct name-server addresses (5.6.2, point 3).
 - **Local resolver:** a resolver view whose every listed name server has a
   loopback address: IPv4 127.0.0.0/8 or IPv6 `::1`.
 - **Flat list:** a resolver view with at least one listed name server that
   is not a loopback address.
-- **Confirmed flat list:** a flat list whose ordered list of distinct
-  parsed addresses equals, address for address and in order, the list an
-  administrator confirmed (5.6.4).
+- **Confirmed flat list:** a flat list that equals, address for address
+  and in order, the list an administrator confirmed (5.6.4).
 - **Explicit servers:** the servers an administrator configured for
   discovery (5.6.4), used only as C33, point 5, says.
 - **Server path:** which of the three a query used: local resolver,
@@ -272,18 +268,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
 - **Network generation:** the counter the network-generation source (#97)
   moves on every change of the host's addresses or routes.
 - **View generation:** a counter this client moves whenever the resolver
-  view or a discovery configuration key changes (5.6.2, point 7; 5.6.4,
-  point 7).
+  view changes (5.6.2, point 7).
 - **Generation pair:** the network generation and the view generation
-  together, captured when a lookup starts (and recaptured on a restart)
-  and checked before every query, on receipt and before publication or
-  cache insertion (5.6.6, 5.6.7).
-- **Boot doubt:** the boot-clock doubt count (`Doubt.boot`) carried in
-  every `Stamp` from `Clock::sample`, which the `Clock` implementation
-  moves on any failed clock read or any regression of either monotonic
-  clock (seams and scheduling specification, 5.3, point 2) and which
-  every cached entry, failure hold-down, derived ranking lifetime and
-  boot-clock deadline latches (5.6.7).
+  together, captured when a lookup starts and each time it starts again
+  (5.6.7, point 4).
 - **Hint:** as ADR 0004, N5, point 2, defines it.
 
 ## 5. Specification
@@ -436,15 +424,9 @@ read passes it `[OWN]`. The checks run in this order.
    send one, a datagram that cannot be matched never fails a try. The
    UDP size cap is checked only after the match (point 2.6).
 2. **Match, before anything is trusted.** A reply is matched only if all
-   of 2.1 to 2.5 hold; a reply that fails any of them is `Unmatched` with
-   its reason (or `CaseMismatch` on a UDP try that used random letter
-   case, point 2.5) `[S9 §9.1: CONFIRMED]`. On UDP, an `Unmatched` reply
-   is discarded and the try keeps waiting under 5.6.5, point 6's forgery
-   limits; on TCP, any mismatch returns `Unmatched` with its reason,
-   closes the connection and fails the try without waiting for another
-   message on that connection (5.6.5, point 9) `[S15 §7: CONFIRMED]`
-   `[OWN]`. On neither transport does an `Unmatched` reply or
-   `CaseMismatch` fill the negative cache `[ADR 0004 C12.3: Working]`. On
+   of these hold; a reply that fails any of them is discarded as
+   `Unmatched` with its reason. On UDP the try then keeps waiting (5.6.5,
+   point 6) `[S9 §9.1: CONFIRMED]`; on TCP it ends (5.6.5, point 9). On
    UDP these checks read only the first `dns.udp_reply_max` bytes of the
    datagram, whatever its size `[OWN]`:
    1. it came from the address and port the try was sent to, and to the
@@ -458,11 +440,9 @@ read passes it `[OWN]`. The checks run in this order.
       its QTYPE and QCLASS equal
       the try's, and its name equals the try's name: byte for byte when
       the try used random letter case (5.5, point 4), otherwise equal
-      under ASCII case folding (which covers every TCP try and every
-      loopback try) `[S8 §3: CONFIRMED]` `[S9 §9.1: CONFIRMED]`
-      `[S15 §7: CONFIRMED]`.
+      under ASCII case folding `[S8 §3: CONFIRMED]` `[S9 §9.1: CONFIRMED]`.
       A name that differs from the try's only in the case of letters, on
-      a UDP try that used random case, is `CaseMismatch`, a kind of
+      a try that used random case, is `CaseMismatch`, a kind of
       `Unmatched` that 5.6.5, point 6, treats as a sign of forgery
       `[S19 §5.5: CONFIRMED]`.
    6. **Then the size, on UDP.** A matched datagram longer than the
@@ -743,43 +723,31 @@ read passes it `[OWN]`. The checks run in this order.
    are this specification's (5.6.5, point 7), which C33, point 4, asks to
    be documented.
 3. **A `nameserver` line** holds exactly one value: an IPv4 address in
-   dotted-decimal form (four parts 0 to 255, no leading zero) or an IPv6
-   address in RFC 4291, section 2.2, text form without an interface zone
-   (`%`), parsed and compared by its address value as the configuration
-   schema specifies (configuration schema, 5.3, point 3)
-   `[M1 "nameserver": CONFIRMED]` `[S21 §2.2: CONFIRMED]` `[D7]`. The
+   dotted-quad form or an IPv6 address `[M1 "nameserver": CONFIRMED]`. The
    file is **unusable** if `[OWN]`: it is longer than
    `dns.resolv_conf_max`; a line is longer than
    `dns.resolv_conf_line_max`; a `nameserver` line has no value, more than
    one, a value that is not an address, or a value with an interface zone
    (`%`); or a `nameserver` line holds a byte outside printable ASCII,
-   space and tab. **First** take only the first `dns.name_servers_max`
-   (3) `nameserver` lines in order; later `nameserver` lines are ignored
-   and counted `[M1 "nameserver": CONFIRMED]`. **Then** retain only the
-   first occurrence of each distinct parsed address in order, so
-   equivalent IPv6 spellings (such as `2001:db8::53` and
-   `2001:0db8:0:0:0:0:0:53`, or `::1` and `0:0:0:0:0:0:0:1`) and repeated
-   addresses collapse to their first appearance; **never promote a fourth
-   or later `nameserver` line** to replace a removed duplicate `[OWN]`:
-   `ironafs-config` refuses duplicate parsed addresses in
-   `discovery.flat_list_confirmed` (configuration schema, 5.3, point 3),
-   and deduplicating after the three-line cut keeps confirmation
-   unambiguous, preserves resolv.conf(5)'s three-line bound and stops
-   duplicate lines from exceeding 5.6.5, point 1's per-address try cap.
-   That ordered list of distinct parsed addresses is the view's server
-   list for classification (point 4), flat-list confirmation (5.6.3,
-   point 4; 5.6.4, point 3) and tries and retries (5.6.5, point 1). The
-   port is always 53 `[S1 §4.2: CONFIRMED]`.
-4. **The view** `[OWN]`, from C33, points 3 to 5, classified from point
-   3's ordered list of distinct parsed addresses:
+   space and tab. Only the first `dns.name_servers_max` `nameserver`
+   lines count, in order; later ones are ignored and counted
+   `[M1 "nameserver": CONFIRMED]`. Of those lines' addresses, the view
+   keeps the first occurrence of each and drops the repeats `[OWN]`. Two
+   addresses are equal if their parsed values are, whatever their
+   spelling, as in the configuration schema
+   ([config-schema.md](config-schema.md), 5.3, point 3), which refuses a
+   confirmed list with a repeat. A dropped repeat never brings a later
+   line in. The port is always 53
+   `[S1 §4.2: CONFIRMED]`.
+4. **The view** `[OWN]`, from C33, points 3 to 5:
    - **none** if the file is missing, unreadable, unusable or lists no
      name server. resolv.conf(5) says a missing file or no `nameserver`
      line means the name server on the local machine
      `[M1 "DESCRIPTION", "nameserver": CONFIRMED]`, but nothing shows
      that one runs, so this is not taken as a local resolver: C33,
      point 3, asks for an *established* one;
-   - **local resolver** if every server in the view's list is a loopback
-     address (section 4);
+   - **local resolver** if every listed server is a loopback address
+     (section 4);
    - **flat list** otherwise, including a list that mixes loopback and
      other addresses: such a host sends queries past its local resolver
      whenever that resolver fails, so the list as a whole is not a local
@@ -799,27 +767,23 @@ read passes it `[OWN]`. The checks run in this order.
    host's choice, but nothing proves that the program listening there is
    the one the administrator installed (section 8, residual R1).
 7. **When the view is read again** `[OWN]`, from C33, point 4: at
-   start; on every network-generation change; and whenever the file's
-   identity has changed since the last read (device, inode, size or
-   modification time of the file the path resolves to, from the standard
-   library's metadata), checked before every lookup, before each query of
-   a lookup, and before publication or cache insertion (5.6.6; 5.6.7,
-   point 4). A path whose metadata cannot be read (the file is missing,
-   unreadable, or a symbolic link whose target is gone) has the identity
-   "missing"; a change from a known identity to "missing", or back, is a
-   change, and the read then gives the view of point 4 (none, while the
-   file cannot be read). A read that gives a different view (kind or
-   ordered list of distinct parsed addresses) moves the **view
-   generation**, which 5.6.7, point 3, treats like a network change.
+   start; on every network-generation change; and at every check of
+   5.6.7, point 4, when the file's identity has changed since the last read (device,
+   inode, size or modification time of the file the path resolves to, from
+   the standard library's metadata). A path whose metadata cannot be
+   read (the file is missing, unreadable, or a symbolic link whose target
+   is gone) has the identity "missing"; a change from a known identity
+   to "missing", or back, is a change, and the read then gives the view
+   of point 4 (none, while the file cannot be read). A read that gives a
+   different view (kind or list) moves the **view generation**, which
+   5.6.7, point 3, treats like a network change.
 
 #### 5.6.3 Choosing servers
 
-For a lookup (and again from the start whenever the lookup restarts on a
-generation change, 5.6.7, point 4), in this order
+For each query of a lookup, in this order
 `[ADR 0004 C33.3, C33.4, C33.5: Working]`. The address queries for a
 lookup's targets (5.6.6, point 5) are queries of that lookup: they take
-the cell's switch, scope, path and generation pair, never another's
-`[OWN]`.
+the cell's switch, scope and path, never another's `[OWN]`.
 
 1. **Discovery off.** If discovery is off globally, or for the cell
    (5.6.4), no query is sent and the lookup ends `DiscoveryOff`
@@ -837,29 +801,20 @@ the cell's switch, scope, path and generation pair, never another's
    answer is a requirement on the network-generation source (#97),
    MISSING until it is specified there (section 13, Q4); until then a
    scoped cell sends nothing.
-3. **Local resolver.** If the view is a local resolver, its ordered list
-   of distinct loopback addresses (5.6.2, point 3) is asked, in order, and
-   no other server ever is `[ADR 0004 C33.3: Working]`.
-4. **Confirmed flat list.** If the view is a flat list and its ordered
-   list of distinct parsed addresses (5.6.2, point 3) equals the
-   confirmed list (5.6.4, point 3), address for address and in order,
-   those distinct addresses are asked in order
+3. **Local resolver.** If the view is a local resolver, its servers are
+   asked, in order, and no other server ever is
+   `[ADR 0004 C33.3: Working]`.
+4. **Confirmed flat list.** If the view is a flat list and it equals the
+   confirmed list (5.6.4, point 3), the listed servers are asked in order
    `[ADR 0004 C33.4: Working]`.
 5. **Explicit servers.** Otherwise, the explicit servers are asked, in
    order; with none configured, nothing is sent and the lookup ends
    `NoServer` `[ADR 0004 C33.5: Working]`.
-6. An unconfirmed flat list is never asked: not as a fallback after the
-   explicit servers fail, not after a view or configuration change
-   withdraws confirmation, and not by any later query or retry of an
-   in-progress lookup `[ADR 0004 C33.4: Working]`.
-7. The path and the generation pair are fixed when the lookup starts
-   (5.6.6, point 1) and recorded with its outcome (5.6.8). Whenever
-   either the network generation or the view generation moves — even when
-   the server path and server addresses are unchanged — the lookup
-   discards its in-progress state and restarts whole from SRV on the
-   current generation pair and path, within its original
-   `dns.lookup_deadline` (5.6.7, point 4) `[ADR 0004 C33.6: Working]`
-   `[OWN]`.
+6. An unconfirmed flat list is never asked, not even as a fallback after
+   the explicit servers fail `[ADR 0004 C33.4: Working]`.
+7. The path is fixed when the lookup starts and recorded with its outcome
+   (5.6.8). Whatever can change it moves the generation pair, and the
+   lookup then starts again and chooses anew (5.6.7, point 4) `[OWN]`.
 
 #### 5.6.4 Configuration keys
 
@@ -872,20 +827,16 @@ specification's proposal.
 2. `cells.<cell>.discovery`: a boolean, default true. False turns it off
    for one cell `[ADR 0004 C33.8: Working]`.
 3. `discovery.flat_list_confirmed`: an ordered list of up to
-   `dns.name_servers_max` distinct parsed addresses (no ports), default
-   empty; `ironafs-config` refuses duplicate parsed addresses, including
-   equivalent IPv6 spellings (configuration schema, 5.3, point 3) `[D7]`.
-   It is the administrator's confirmation that exactly this ordered flat
-   list is the intended DNS policy `[ADR 0004 C33.4: Working]`. It holds
-   only while the resolver view's ordered list of distinct parsed
-   addresses (5.6.2, point 3) equals it, address for address and in order.
-   It is rechecked whenever the view is read (5.6.2, point 7) or
-   configuration changes (point 7), which includes every network change
-   and before every lookup or restart; a list that no longer equals it
-   pauses the flat-list path at once (5.6.3, point 6) and raises an event
-   (5.6.8, point 3) until an administrator confirms the new list `[OWN]`,
-   from C33, point 4. It carries no wildcard and cannot say "any list"
-   `[OWN]`: a confirmation is of a policy, not a blanket permission.
+   `dns.name_servers_max` addresses, default empty. It is the
+   administrator's confirmation that exactly this flat list is the
+   intended DNS policy `[ADR 0004 C33.4: Working]`. It holds only while
+   the view's list equals it, address for address and in order. It is
+   rechecked whenever the view is read (5.6.2, point 7), which includes
+   every network change; a list that no longer equals it pauses the
+   flat-list path and raises an event (5.6.8, point 3) until an
+   administrator confirms the new list `[OWN]`, from C33, point 4. It
+   carries no wildcard and cannot say "any list" `[OWN]`: a confirmation
+   is of a policy, not a blanket permission.
 4. `discovery.servers`: an ordered list of up to
    `dns.explicit_servers_max` addresses, each with an optional port
    (default 53), default empty: the explicit servers of C33, point 5.
@@ -915,19 +866,14 @@ specification's proposal.
 
 #### 5.6.5 One query
 
-1. **Tries.** The query sends one try to each server in its path's
-   ordered list of distinct addresses, in order, waiting for each to end
-   before the next (C33, point 4: "asked in order"); that is one round.
-   It runs at most two rounds. A server that ended a try with
-   `Unreachable` is skipped in the second round `[OWN]`. No server
-   address gets more than three tries per transport (UDP or TCP) for one
-   query, EDNS(0) fallback (point 5) and TCP fallback (points 4 and 6)
-   included `[S20 §3.1: CONFIRMED]` `[OWN]`. Deduplicating the resolver
-   view (5.6.2, point 3) keeps duplicate `nameserver` lines from
-   multiplying tries to one address; the query also enforces the
-   three-try cap per server address per transport directly, skipping any
-   try that would send a fourth try to an address on that transport
-   `[OWN]`.
+1. **Tries.** The query sends one try to each server of its path, in
+   order, waiting for each to end before the next (C33, point 4: "asked
+   in order"); that is one round. It runs at most two rounds. A server
+   that ended a try with `Unreachable` is skipped in the second round
+   `[OWN]`. No server address gets more than three tries per transport for
+   one query `[S20 §3.1: CONFIRMED]`, the tries of points 4 to 6 and all
+   ports of the address counted; a try that would be the fourth is
+   skipped `[OWN]`.
 2. **The first transport is UDP**, with OPT `[S15 §5: CONFIRMED]` (either
    transport may come first) `[OWN]` (UDP's lower cost).
 3. **A UDP try** binds its own socket (5.5, point 5), connects it to the
@@ -940,27 +886,22 @@ specification's proposal.
    cached (5.4, point 3).
 5. **EDNS fallback.** A server failure of the kind 5.4, point 8.4, names
    for a server that does not speak EDNS(0) gives one more try to the same
-   server, on the same transport, without OPT, within point 1's cap of
-   three tries per address per transport `[S13 §6.2.2: CONFIRMED]`
-   `[S20 §3.1: CONFIRMED]`. That try's replies are capped at 512 bytes
+   server, on the same transport, without OPT
+   `[S13 §6.2.2: CONFIRMED]`. That try's replies are capped at 512 bytes
    over UDP `[S1 §4.2.1: CONFIRMED]`, and a truncated one goes to TCP as
-   in point 4. Once a server has needed the fallback (on either
-   transport), every later try of the same query to that server, in either
-   round and on either transport, is sent without OPT, so no server
-   address gets more than three UDP tries or more than three TCP tries for
-   one query (point 1); RFC 6891 lets a requestor keep that knowledge for
-   a short time `[S13 §6.2.2: CONFIRMED]`. It is not kept beyond the query
-   `[OWN]`.
-6. **Unmatched replies and forgery (UDP).** On a UDP try, an `Unmatched`
-   reply (5.4, points 1 and 2) is counted and dropped, and the try keeps
-   waiting; it never fills the negative cache. If a UDP try sees a
-   `CaseMismatch`, or more than 4 other unmatched replies, the UDP try is
-   abandoned and the query is sent to the same server over TCP (within
-   point 1's per-address TCP try cap) `[S9 §9.3: CONFIRMED]`
-   `[S19 §5.5: CONFIRMED]`; the threshold of 4 is `[OWN]`. This is also
-   how a server that does not keep the random case is served: through TCP,
-   which needs no random case, so the protection is never switched off on
-   a remote path `[S19 §6.3: CONFIRMED]`.
+   in point 4. Once a server has needed the fallback, every later try of
+   the same query to that server, in either round, is sent without OPT,
+   so no server gets more than three UDP tries for one query (point 1);
+   RFC 6891 lets a requestor keep that knowledge for a short time
+   `[S13 §6.2.2: CONFIRMED]`. It is not kept beyond the query `[OWN]`.
+6. **Unmatched replies and forgery.** An `Unmatched` reply (5.4,
+   point 2) is counted and dropped, and the try keeps waiting. If a try
+   sees a `CaseMismatch`, or more than 4 other unmatched replies, the
+   UDP try is abandoned and the query is sent to the same server over
+   TCP `[S9 §9.3: CONFIRMED]` `[S19 §5.5: CONFIRMED]`; the threshold of 4
+   is `[OWN]`. This is also how a server that does not keep the random
+   case is served: through TCP, which needs no random case, so the
+   protection is never switched off on a remote path `[S19 §6.3: CONFIRMED]`.
 7. **Timeouts** `[OWN]`, documented as C33, point 4, requires:
 
    | Name | Value | Clock | Meaning |
@@ -968,7 +909,7 @@ specification's proposal.
    | `dns.udp_try_timeout` | 2 s | awake | a UDP try waits this long for a matched reply. RFC 1035 recommends a minimum retransmission interval of 2 to 5 seconds `[S1 §4.2.1: CONFIRMED]`; the low end, since most queries go to a local resolver |
    | `dns.tcp_try_timeout` | 4 s | awake | connect, write and read of one TCP try together |
    | `dns.query_deadline` | 10 s | boot | one query, all tries and both transports |
-   | `dns.lookup_deadline` | 20 s | boot | one lookup (5.6.6), all its queries and any restarts (5.6.7, point 4) |
+   | `dns.lookup_deadline` | 20 s | boot | one lookup (5.6.6), all its queries, however often it starts again (5.6.7, point 4) |
 
    A caller may pass an earlier deadline. It bounds that caller's wait
    only: when it passes, the caller stops waiting and gets `Timeout`,
@@ -978,29 +919,22 @@ specification's proposal.
    timers are retransmission timers and so run on the awake clock; the
    query and lookup deadlines run on the boot clock, so a suspend during
    a lookup ends it rather than stretching it across the night
-   `[ADR 0004 C37.1: Working]`. The lookup's `dns.lookup_deadline` is set
-   once when the lookup first starts and is never extended by restarts on
-   a generation change (5.6.7, point 4) `[OWN]`. Every wait inside a try
-   (UDP receive, TCP connect, write and read) is given the time left of
-   the tighter of its try timer, its query deadline and the lookup's
-   original `dns.lookup_deadline`, never more `[OWN]`.
+   `[ADR 0004 C37.1: Working]`. Every wait inside a try (UDP receive, TCP
+   connect, write and read) is given the time left of the tightest of its
+   try timer, its query deadline and the lookup deadline, never more
+   `[OWN]`.
 8. **Each try ends** with exactly one of: a matched reply (decoded as
-   5.4 says); `Unmatched` on TCP (5.4, point 2; point 9); `Timeout`;
-   `Unreachable` (the operating system reports the port or host
-   unreachable on the connected socket, or the TCP connection is refused
-   or reset) `[S4 §7.2: CONFIRMED]`; `NoSourcePort`; or a local error.
-   Before sending a try and on receipt of any reply, the generation pair
-   is rechecked against the lookup's captured pair (5.6.6; 5.6.7,
-   point 4); a mismatch discards the reply and restarts the whole lookup
-   within its original deadline rather than producing a query outcome
-   `[ADR 0004 C33.6: Working]`. Otherwise:
+   5.4 says); `Timeout`; `Unreachable` (the operating system reports the
+   port or host unreachable on the connected socket, or the TCP connection
+   is refused or reset) `[S4 §7.2: CONFIRMED]`; `NoSourcePort`; on TCP,
+   `Unmatched` (point 9); or a local error. Then:
    - Records, Not offered or a conclusive negative end the query with
      that outcome;
-   - `Inconclusive`, a server failure, `Unusable`, `Unmatched` on TCP, a
-     decode error, or the end of a try without a reply moves to the next
-     server, then the next round `[S1 §4.2.1: CONFIRMED]` `[OWN]`;
-   - when every try is spent, or the query deadline passes, the query
-     ends with the last failure seen, as `Failed` with its kind; it is
+   - `Inconclusive`, a server failure, `Unusable`, a decode error, or the
+     end of a try without a reply moves to the next server, then the next
+     round `[S1 §4.2.1: CONFIRMED]`;
+   - when every try is spent, or the query or lookup deadline passes,
+     the query ends with the last failure seen, as `Failed` with its kind; it is
      never a negative `[ADR 0004 C12.3: Working]`.
 9. **TCP tries** `[S15 §5, §6.2.1, §6.2.3, §7: CONFIRMED]`: one query per
    connection, closed by this client after its reply or on its timeout
@@ -1008,24 +942,22 @@ specification's proposal.
    The length prefix is read first; a length below 12 is `Truncated`, one
    above `dns.tcp_reply_max` is `MessageTooLarge`, and only then is a
    buffer of that length reserved. A reply on a TCP connection is matched
-   as 5.4, point 2, says, with the question compared under ASCII case
-   folding `[S15 §7: CONFIRMED]`. Any match failure returns `Unmatched`
-   with its reason (5.4, point 2), closes the TCP connection and fails
-   the try without waiting for another message on that connection; it
-   never fills the negative cache `[OWN]` `[ADR 0004 C12.3: Working]`.
+   as 5.4, point 2, says, with the question compared under case folding
+   `[S15 §7: CONFIRMED]`. One that does not match closes the connection
+   and ends the try as `Unmatched` with its reason `[OWN]`: only the
+   server can write there, so waiting on would gain nothing.
 10. **Late replies.** A try's socket is closed when the try ends, so a
     reply to an earlier try is never read by a later one `[OWN]`.
-11. **Randomness and time** come from `ironafs-time`'s `Rng` and `Clock`
-    in the driver (coding standards rule 7; seams and scheduling
-    specification, 5.2, points 1, 3 and 5, and 5.3, points 1 and 2) and
-    reach the pure state machine in `ironafs-dns` as `Stamp` samples (or
-    a clock failure) and random bytes; deadlines use `ironafs-time`'s
-    `Deadline` built from fresh `Clock::sample` stamps `[D6]`. A failed
-    clock read or an increase of boot doubt past a boot-clock deadline's
-    latch follows C37, points 4 and 5: the try and the query fail with
-    `ClockFailed`, every cached entry and derived ranking expires at once
-    (5.6.7, point 1), and no new deadline is set until a valid `Stamp`
-    returns `[ADR 0004 C37.4, C37.5: Working]`.
+11. **Randomness and time** reach the state machine only through
+    `ironafs-time`'s `Rng` and `Clock` (coding standards rule 7). A failed
+    clock read follows C37, point 5: the whole lookup ends at once,
+    `Failed` (`ClockFailed`), and no new deadline is set until a valid
+    sample returns `[ADR 0004 C37.5: Working]`. So does a lookup whose
+    later sample shows a higher boot doubt count than the sample its
+    lookup deadline was set from
+    ([seams-and-scheduling.md](seams-and-scheduling.md), 5.2 and 5.3,
+    point 2) `[ADR 0004 C37.4: Working]`, and one for which a deadline or
+    a try timer overflows (section 6, A8).
 
 #### 5.6.6 A cell lookup
 
@@ -1035,48 +967,31 @@ both, with the service name changed; where they differ, the point says
 so. Caches, the hold-down and coalescing are keyed by cell and service
 (5.6.7) `[OWN]`.
 
-1. **Before any query**, in this order `[OWN]`: take a valid `Clock::sample`
-   `Stamp`; on initial start, fix the lookup's original
-   `dns.lookup_deadline` once from it, and on a restart (5.6.7, point 4)
-   keep that original deadline unchanged and check it against the fresh
-   `Stamp`. If the sample fails, boot doubt has risen past the deadline's
-   latch, or the deadline overflows (section 6, A8), expire cached entries
-   and derived rankings (5.6.7, point 1) and fail `ClockFailed` without
-   sending a query or setting a hold-down `[ADR 0004 C37.4, C37.5: Working]`.
-   On a restart whose original deadline has already passed, end `Failed`
-   (`NetworkChanged`) without a hold-down (5.6.7, point 4). Then re-read the
-   view if the file's identity has changed (5.6.2, point 7), so a change
-   seen there drops the caches before they are consulted, and capture the
-   current **generation pair** (network generation and view generation)
-   for the whole lookup; check the switches of 5.6.3, point 1; check that
-   the cell name has passed the canonical cell-name rule (#93), and a
-   name of one label is not looked up and the lookup ends `NotLookedUp`,
-   which is never cached (it would be sent to a top-level domain, and
-   RFC 5864 forbids trying shorter names, so a single-label cell can be
-   found only through configuration) `[S10 §4: CONFIRMED]` for the last
-   part; then consult the negative cache, the positive cache and the
-   failure hold-down, in that order (5.6.7, points 1, 6, 8 and 10),
-   checking each entry's expiry and latched boot doubt against the fresh
-   `Stamp`. A hit in the negative cache ends a volume location lookup
-   "Not a cell" and a protection-server lookup "No service" (point 7),
-   without a query: a name that is not a cell has neither service.
-   Otherwise fix the server path for this lookup under the captured
-   generation pair (5.6.3, point 7).
-2. **SRV first** `[ADR 0004 C33.1: Working]` `[S10 §5: CONFIRMED]`:
-   recheck the generation pair (5.6.7, point 4), then send a query for
-   `_afs3-vlserver._udp.<cell>`, type SRV. A cell whose service name
-   would be longer than `dns.name_max` cannot hold SRV records, so SRV is
-   a conclusive negative without a lifetime, and no query is sent
+1. **Before any query**, in this order `[OWN]`: the lookup deadline is
+   set from a fresh clock sample, once, and kept when the lookup starts
+   again; the view is read again
+   if the file's identity has changed (5.6.2, point 7), so a change seen
+   there drops the caches before they are consulted; the switches of
+   5.6.3, point 1; the cell name has passed the canonical cell-name rule
+   (#93), and a name of one label is not looked up and the lookup ends
+   `NotLookedUp`, which is never cached (it would be sent to a
+   top-level domain, and RFC 5864 forbids trying shorter names, so a
+   single-label cell can be found only through configuration)
+   `[S10 §4: CONFIRMED]` for the last part; then the negative cache, the
+   positive cache and the failure hold-down are consulted, in that order
+   (5.6.7, points 6, 10 and 8). A hit in the negative cache ends a volume
+   location lookup "Not a cell" and a protection-server lookup "No
+   service" (point 7), without a query: a name that is not a cell has
+   neither service.
+2. **SRV first** `[ADR 0004 C33.1: Working]` `[S10 §5: CONFIRMED]`: a
+   query for `_afs3-vlserver._udp.<cell>`, type SRV. A cell whose service
+   name would be longer than `dns.name_max` cannot hold SRV records, so
+   SRV is a conclusive negative without a lifetime, and no query is sent
    `[S1 §2.3.4: CONFIRMED]` `[OWN]`.
-3. **Then AFSDB**, only if SRV was a conclusive negative and the lookup's
-   generation pair is still current (rechecked before sending AFSDB and
-   on receipt, 5.6.7, point 4): a query for `<cell>`, type AFSDB
-   `[S10 §5: CONFIRMED]`. An old conclusive negative SRV response from an
-   earlier generation pair is discarded and never combined with an AFSDB
-   result (empty or non-empty) from a newer generation pair
-   `[ADR 0004 C33.6: Working]` `[OWN]`. Each subtype 1 record stands for
-   a volume location server on port 7003 and a protection server on port
-   7002, with priority 0, weight 0 and the record's TTL
+3. **Then AFSDB**, only if SRV was a conclusive negative: a query for
+   `<cell>`, type AFSDB `[S10 §5: CONFIRMED]`. Each subtype 1 record
+   stands for a volume location server on port 7003 and a protection
+   server on port 7002, with priority 0, weight 0 and the record's TTL
    `[S10 §5: CONFIRMED]`. AFSDB is never asked after SRV failed, timed
    out, was inconclusive, or answered "not offered" `[OWN]` for the
    first three: a failure is not "no SRV records", which is what RFC 5864
@@ -1090,14 +1005,10 @@ so. Caches, the hold-down and coalescing are keyed by cell and service
    and whether a name is a cell is the volume location service's
    question. Where point 7 would give "Not a cell", a protection-server
    lookup gives "No service" instead.
-5. **Addresses.** For each distinct target, in priority order, recheck the
-   generation pair before each query and on each receipt (5.6.7,
-   point 4), and send an AAAA query and an A query on the lookup's own
-   path, scope and generation pair (5.6.3), so IPv6 can be tried first
-   and IPv4 used as the fallback `[ADR 0004 C34.3: Working]`
-   `[S5 "Usage rules": CONFIRMED]`. An SRV or AFSDB answer from an
-   earlier generation pair is never combined with address results from a
-   newer generation pair `[ADR 0004 C33.6: Working]` `[OWN]`. A target
+5. **Addresses.** For each distinct target, in priority order, an AAAA
+   query and an A query, on the lookup's own path and scope (5.6.3), so
+   IPv6 can be tried first and IPv4 used as the fallback
+   `[ADR 0004 C34.3: Working]` `[S5 "Usage rules": CONFIRMED]`. A target
    whose address queries give no usable address is kept, marked
    unresolved; it does not fail the lookup while another target has an
    address `[OWN]`. A lookup with unresolved targets is cached only
@@ -1107,19 +1018,10 @@ so. Caches, the hold-down and coalescing are keyed by cell and service
    address ends `Failed` (`NoAddress`) `[OWN]`.
 6. **Bounds.** More than `dns.targets_max` distinct targets makes the
    lookup `Unusable` `[OWN]`. At most four address queries of one lookup
-   are in flight at once `[OWN]`. The lookup's original
-   `dns.lookup_deadline` (5.6.5, point 7) covers everything, including
-   any restarts after generation changes (5.6.7, point 4); repeated
-   restarts never extend it `[OWN]`. Targets not yet resolved when it
-   passes on a current generation are unresolved (while exhaustion after
-   a generation change ends `NetworkChanged`, 5.6.7, point 4).
-7. **Outcomes** of a lookup `[OWN]`. Before publishing any outcome to the
-   caller or joined callers (5.6.7, point 9), or inserting it into any
-   cache, failure hold-down or the location service, the generation pair
-   is rechecked once more (5.6.7, point 4); if either generation moved,
-   the outcome is discarded and the whole lookup restarts within its
-   original deadline, or ends `Failed` (`NetworkChanged`) without a
-   hold-down if that deadline is exhausted `[ADR 0004 C33.6: Working]`:
+   are in flight at once `[OWN]`. The lookup deadline (5.6.5, point 7)
+   covers everything; targets not yet resolved when it passes are
+   unresolved, and the lookup ends by points 5 and 7 with what it has.
+7. **Outcomes** of a lookup `[OWN]`:
    - **Servers:** the record set's entries in priority order (priority,
      weight, port, target, addresses by family, unresolved or not), the
      record type that gave them (SRV or AFSDB), the server path, the AD
@@ -1127,10 +1029,10 @@ so. Caches, the hold-down and coalescing are keyed by cell and service
      AFSDB answer and of every address answer used, capped (5.6.7,
      point 5);
    - **Not a cell** (a volume location lookup only): SRV not offered, or
-     SRV and AFSDB both conclusive negatives from the same current
-     generation pair. Its lifetime is the SRV "not offered" record's TTL,
-     or the lower of the two negative lifetimes; if either negative has
-     none, it has none `[ADR 0004 C12.3: Working]` `[S4 §5: CONFIRMED]`;
+     SRV and AFSDB both conclusive negatives. Its lifetime is the SRV
+     "not offered" record's TTL, or the lower of the two negative
+     lifetimes; if either negative has none, it has none
+     `[ADR 0004 C12.3: Working]` `[S4 §5: CONFIRMED]`;
    - **No service** (a protection-server lookup only): the same
      conditions, for `_afs3-prserver._udp.<cell>`, or the cell is in the
      negative cache (point 1). It is not a negative of C12, point 3, and
@@ -1138,8 +1040,8 @@ so. Caches, the hold-down and coalescing are keyed by cell and service
      the protection servers, unless the negative cache answers first;
    - **Failed:** with the kind of the query that failed, or
      `DiscoveryOff`, `WithheldByScope`, `NoServer`, `NotLookedUp`,
-     `Unusable`, `NoAddress`, `NetworkChanged`. Never cached as a
-     negative.
+     `Unusable`, `NoAddress`, `NetworkChanged`, `ClockFailed`, `Busy`.
+     Never cached as a negative.
 8. **Ranking** within a priority is the location service's (section 2,
    point 2). It may use weights (RFC 2782's selection), measured
    round-trip times and administrator preference, but never ahead of
@@ -1147,69 +1049,44 @@ so. Caches, the hold-down and coalescing are keyed by cell and service
 
 #### 5.6.7 Expiry, changes and caches
 
-1. **Lifetimes, boot doubt and clock faults** `[ADR 0004 C37.1, C37.4,
-   C37.5: Working]` `[D6]`. Lifetimes of cached entries (positive cache,
-   negative cache and failure hold-down) and derived rankings run on the
-   boot clock. Every stored entry records both its boot-clock expiry
-   instant (`now.boot + lifetime`, checked with `checked_add`, section 6,
-   A8) and the **boot doubt count** (`now.doubt.boot`) latched from the
-   valid `Stamp` at which it was built (seams and scheduling
-   specification, 5.3, points 1 and 2) `[OWN]`. A lifetime of 0 is used
-   for the lookup in progress and not cached `[S1 §4.1.3: CONFIRMED]`. If
-   `now.boot + lifetime` overflows 64-bit nanoseconds (section 6, A8), the
-   entry expires immediately (fails closed): nothing is inserted into the
-   positive cache, negative cache or failure hold-down, and any ranking
-   lifetime handed to the location service is already expired `[OWN]`.
-   In the `Clock` implementation, any failed clock read (boot, awake or
-   wall) and any regression of **either monotonic clock** (boot or awake)
-   advance `Doubt.boot` (seams and scheduling specification, 5.3,
-   point 2) `[D6]`:
-   - on a failed clock sample, every positive entry, negative entry and
-     failure hold-down is dropped at once, the location service is told
-     to drop its derived rankings, and no new deadline, cache entry or
-     hold-down is set until a valid `Stamp` returns
-     `[ADR 0004 C37.5: Working]`;
-   - **even after recovery** (when a later valid `Stamp` returns), any
-     positive entry, negative entry, failure hold-down or derived ranking
-     whose latched boot doubt count is less than `now.doubt.boot`, or
-     whose expiry instant is at or before `now.boot`, is expired at once,
-     dropped and never served, regardless of how much normal TTL remains
-     `[ADR 0004 C37.4, C37.5: Working]` `[OWN]`.
-2. **Records and rankings expire together.** The lookup's expiry (its
-   boot-clock expiry instant and latched boot doubt count from point 1,
-   or already expired on overflow under A8) is handed to the location
-   service with the records. The location service discards every ranking
-   derived from the records whenever that expiry passes, whenever a clock
-   sample fails, whenever `Stamp.doubt.boot` rises above the latched boot
-   doubt count (including after recovery from a failed sample or an
-   awake-clock or boot-clock regression), or when the generation pair
-   moves (point 3), and asks again `[S10 §4, §4.1: CONFIRMED]`
-   `[ADR 0004 C33.6, C37.4, C37.5: Working]`.
+1. **Lifetimes run on the boot clock** `[ADR 0004 C37.1: Working]`. A
+   lifetime of 0 is used for the lookup in progress and not cached
+   `[S1 §4.1.3: CONFIRMED]`. Every entry of the three caches keeps its
+   expiry and the boot doubt count of the sample the expiry was set from.
+   It is expired, and dropped, when a clock sample fails, when a later
+   sample shows a higher boot doubt count, and when a sample is at or past
+   the expiry `[ADR 0004 C37.4, C37.5: Working]`. A failed read and a
+   regression of either monotonic clock move that count
+   ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 2), so
+   the entry stays expired after the clock has recovered.
+2. **Records and rankings expire together.** The lookup's expiry and its
+   boot doubt count (point 1) are handed to the location service, which
+   discards every ranking derived from the records when point 1 expires
+   them, and asks again
+   `[S10 §4, §4.1: CONFIRMED]` `[ADR 0004 C33.6: Working]`.
 3. **A change drops everything.** When the generation pair moves (a
-   network change, or a view change, 5.6.2, point 7, and 5.6.4, point 7,
-   even when the resolver view's server addresses are unchanged), every
-   positive entry, every negative entry and every failure hold-down is
-   dropped, and the location service is told to drop the rankings it
+   network change, or a view change, 5.6.2, point 7, and 5.6.4, point 7),
+   every positive entry, every negative entry and every failure hold-down
+   is dropped, and the location service is told to drop the rankings it
    derived `[ADR 0004 C33.6, C12.3: Working]`.
-4. **Generation rechecks and whole-lookup restart.** Each lookup captures
-   the current generation pair when it starts (5.6.6, point 1) and
-   carries that single pair across all of its queries (SRV, AFSDB, AAAA
-   and A) and tries. Both the network generation and the view generation
-   are rechecked (including re-reading `/etc/resolv.conf` if its file
-   identity changed, 5.6.2, point 7) before every query and try, on
-   receipt of every reply, and immediately before publishing the outcome
-   to callers or inserting it into any cache, failure hold-down or the
-   location service `[ADR 0004 C33.6: Working]` `[OWN]`. Whenever either
-   generation has moved — even if the server path and server addresses
-   are unchanged — every in-flight try, late reply and accumulated result
-   of the earlier generation pair is discarded, nothing is cached or
-   published from it, and the **whole lookup** restarts from 5.6.6,
-   point 1 (re-evaluating switches, view, flat-list confirmation, scope
-   and SRV) on the new generation pair **within its original
-   `dns.lookup_deadline`**. Repeated restarts never extend
-   `dns.lookup_deadline`; when the original deadline is exhausted, the
-   lookup ends `Failed` (`NetworkChanged`) with no failure hold-down
-   (point 8) `[ADR 0004 C33.6, C12.3: Working]` `[OWN]`.
+4. **One lookup, one generation pair.** A lookup captures the generation
+   pair when it starts and checks it before every try, on receipt of
+   every reply, and before its outcome is published or put in a cache or
+   the hold-down. Each check first takes a clock sample (5.6.5, point 11)
+   and reads the view again if the file's identity has changed (5.6.2,
+   point 7). If the pair has moved, even with the same path and server
+   addresses, every reply and result so far is discarded, whatever it
+   says, and the whole lookup starts again from 5.6.6, point 1, with the
+   new pair `[ADR 0004 C33.6: Working]`. So no outcome joins answers of
+   two pairs: an SRV negative from before the move never meets an AFSDB
+   answer from after it.
+
+   Starting again never moves the lookup deadline `[OWN]`. If that
+   deadline has passed when a check finds a move, the lookup ends
+   `Failed` (`NetworkChanged`). If it passes later, in a lookup that has
+   started again, a `Failed` outcome of any kind but `ClockFailed` ends
+   as `NetworkChanged` instead: the time left after the move was too
+   short to blame the resolver.
 5. **Caps on lifetimes** `[OWN]`: a positive lifetime is at most
    86,400 seconds (`dns.positive_ttl_max`), or 30 seconds
    (`dns.unresolved_ttl_max`) when any target is unresolved (5.6.6,
@@ -1219,66 +1096,49 @@ so. Caches, the hold-down and coalescing are keyed by cell and service
    negative answers and no more than the positive cap
    `[S4 §5: CONFIRMED]`.
 6. **The negative cache** holds one entry per cell name: the name is not
-   a cell, until its boot-clock expiry passes or boot doubt rises past
-   its latched count (point 1). It is filled only by a "Not a cell"
-   outcome with a lifetime above 0, a valid `Stamp` whose `now.boot +
-   lifetime` does not overflow (point 1; A8), and its generation pair
-   still current at insertion (point 4), which only a volume location
-   lookup gives (5.6.6, points 4 and 7) — never by "No service", a
-   failure, a timeout, a truncated reply, an `Unmatched` reply on UDP or
-   TCP (5.4, point 2; 5.6.5, point 9), or an inconclusive reply
+   a cell, until its lifetime ends. It is filled only by a "Not a cell"
+   outcome with a lifetime above 0, which only a volume location lookup
+   gives (5.6.6, points 4 and 7), never by "No service", a failure, a
+   timeout, a truncated reply or an inconclusive one
    `[ADR 0004 C12.3: Working]`. Filling it drops the cell's positive
    entries for both services `[OWN]`, so no older answer outlives the
-   newer negative. It is machine-wide and holds no context or user data
-   `[ADR 0004 C12.3: Working]`. A configuration that adds the cell
-   explicitly wins over it at once `[ADR 0004 C33.1: Working]`
-   (configuration is consulted first; the view generation also moves on
-   any key change, 5.6.4, point 7).
+   newer negative. It is machine-wide and holds no context
+   or user data `[ADR 0004 C12.3: Working]`. A configuration that adds
+   the cell explicitly wins over it at once
+   `[ADR 0004 C33.1: Working]` (configuration is consulted first; the
+   view generation also moves on any key change, 5.6.4, point 7).
 7. **Bounds and eviction.** The positive cache, the negative cache and
    the failure hold-down each have their cap (5.2). When full, the entry
    that expires first is evicted `[OWN]`. Eviction only loses an answer;
    the next lookup asks again.
 8. **The failure hold-down** `[OWN]`: a lookup that sent at least one
    try and then ended `Failed`, on its own deadline or by its tries,
-   while its generation pair was still current at insertion and a valid
-   `Stamp` was available whose `now.boot + dns.failure_holddown` does not
-   overflow (point 1; A8), is remembered for 5 seconds
-   (`dns.failure_holddown`) on the boot clock with its latched boot doubt
-   count, keyed by cell and service; a lookup of the same cell and
-   service before it expires (point 1) ends at once with the same
-   failure, without a query. Outcomes decided without a query
-   (`DiscoveryOff`, `WithheldByScope`, `NoServer`, `NotLookedUp`,
-   `Busy`), `NetworkChanged` (including on deadline exhaustion across
-   restarts), `ClockFailed`, and a caller that stopped waiting on its own
-   deadline (5.6.5, point 7) set none. An entry carries the generation
-   pair of its lookup and dies when the pair moves (point 3), when a
-   clock sample fails, or when boot doubt rises past its latched count
-   even after recovery (point 1). This keeps an indexer from turning a
-   resolver outage into a storm, and it is not a negative: the dynamic
-   root answers it as a failure, never as "no such cell"
-   `[ADR 0004 C12.3, C37.4, C37.5: Working]`. RFC 9520 requires a
+   while its generation pair was still current, is remembered for 5
+   seconds (`dns.failure_holddown`) on the boot clock, keyed by cell and
+   service; a lookup of the same cell and service in that time ends at
+   once with the same failure, without a query. Outcomes decided without
+   a query (`DiscoveryOff`, `WithheldByScope`, `NoServer`, `NotLookedUp`,
+   `Busy`), `NetworkChanged`, `ClockFailed`, and a caller that stopped waiting on its
+   own deadline (5.6.5, point 7) set none. An entry carries the
+   generation pair of its lookup and dies when the pair moves (point 3).
+   This keeps an indexer from turning a resolver outage into a storm, and
+   it is not a negative: the dynamic root answers it as a failure, never
+   as "no such cell" `[ADR 0004 C12.3: Working]`. RFC 9520 requires a
    resolver's failure cache to last at least 1 second and at most 5
-   minutes, and gives 5 seconds as a starting point
-   `[S20 §3.2: CONFIRMED]`.
+   minutes, and gives 5 seconds as a starting point `[S20 §3.2: CONFIRMED]`.
 9. **Coalescing** `[OWN]`: a lookup asked for while a lookup of the same
    cell and service is in progress waits for that one's outcome instead
    of sending its own queries, which also keeps several identical
    queries from being in flight at once `[S9 §5: CONFIRMED]`. The shared
-   lookup runs under its own original deadline (`dns.lookup_deadline`),
-   which restarts never extend (point 4); each waiting caller's own
-   earlier deadline ends only that caller's wait (5.6.5, point 7). When
-   either generation moves between queries or before publication, joined
-   callers never receive a discarded pre-change result: they receive only
-   the restarted lookup's new-generation outcome, or `Failed`
-   (`NetworkChanged`) without a failure hold-down if the original
-   deadline is exhausted `[ADR 0004 C33.6: Working]`.
+   lookup runs under its own deadline (`dns.lookup_deadline`); each
+   waiting caller's own earlier deadline ends only that caller's wait
+   (5.6.5, point 7). If the lookup starts again (point 4), its callers
+   wait on and get only its final outcome.
 10. **The positive cache** `[OWN]` holds "Servers" outcomes (5.6.6,
-    point 7), keyed by cell and service, each with its boot-clock expiry
-    and latched boot doubt count (points 1 and 5). It is consulted before
-    any query (5.6.6, point 1) and filled only when a lookup ends
-    "Servers" with a lifetime above 0, a valid `Stamp` whose `now.boot +
-    lifetime` does not overflow (point 1; A8), and its generation pair
-    still current at insertion (point 4). The key needs no path or scope:
+    point 7), keyed by cell and service, each until its lifetime ends
+    (points 1 and 5). It is consulted before any query (5.6.6, point 1)
+    and filled when a lookup ends "Servers" with a lifetime above 0 and
+    its generation pair still current. The key needs no path or scope:
     the path is fixed by the view and the configuration, and any change
     of either moves the generation pair, which empties the cache
     (point 3). It holds only what a lookup's records said, with the AD
@@ -1335,7 +1195,7 @@ untrusted. All of this uses checked arithmetic and fallible conversions
 | A5 | a pointer's 14-bit target, against the current run's start | both ≤ reply length | integer comparison; no arithmetic |
 | A6 | the extended RCODE: (OPT's 8 bits) × 16 + header's 4 bits | ≤ 4,095 | in `u16`; cannot overflow |
 | A7 | a TTL to boot-clock nanoseconds | TTL ≤ 2³¹ − 1 after 5.1, point 4, then capped to 86,400 | `checked_mul` by 10⁹ in `u64`; cannot overflow after the cap |
-| A8 | `now.boot` + lifetime or deadline (lookup/query deadline, positive/negative cache, ranking, failure hold-down) on the boot clock | 64-bit nanoseconds (`BootInstant` + `Duration`, `ironafs-time` `[D6]`) | `checked_add` (`Deadline::boot_after` / `BootInstant::checked_add`); never clamped: overflow expires the cache entry, ranking or hold-down immediately (not cached, fails closed) and fails a lookup or query deadline closed (5.6.6, point 1; 5.6.7, points 1, 2, 6, 8 and 10) |
+| A8 | now + lifetime, an expiry on the boot clock; now + a deadline or try timer of 5.6.5, point 7, on its clock | 64-bit nanoseconds | `checked_add`; overflow of an expiry expires the entry, ranking or hold-down now, so it is not stored; overflow of a deadline or timer ends the lookup `ClockFailed` (both fail closed) |
 | A9 | the lower of two TTLs, or of an SOA TTL and MINIMUM | 32-bit | `min`; no arithmetic |
 | A10 | a source port draw | a 16-bit draw | values below 1,024 are drawn again, within the try's 16 draws (5.5, point 5); no arithmetic, no bias |
 | A11 | the TCP length prefix to `usize`, and + 2 for framing | < 2¹⁶ | `from`; checked against `dns.tcp_reply_max` before reserving |
@@ -1351,8 +1211,8 @@ untrusted. All of this uses checked arithmetic and fallible conversions
 
    | Kind | When | Effect on the try |
    |---|---|---|
-   | `Unmatched` (reason: short, source, id, not a response, opcode, question count, question) | 5.4, points 1 and 2 (UDP); 5.4, point 2, and 5.6.5, point 9 (TCP; short is `Truncated` on TCP) | on UDP, dropped and the try waits on under 5.6.5, point 6; on TCP, the connection closes and the try fails (5.6.5, points 8 and 9); neither fills the negative cache |
-   | `CaseMismatch` | 5.4, point 2.5 (UDP with random case) | dropped; the query moves to TCP (5.6.5, point 6); never fills the negative cache |
+   | `Unmatched` (reason: short, source, id, not a response, opcode, question count, question) | 5.4, points 1 and 2; on TCP not "short", which is `Truncated` | UDP: dropped, the try waits on; TCP: the connection is closed, the try fails (5.6.5, point 9); never a negative |
+   | `CaseMismatch` | 5.4, point 2.5 | dropped; the query moves to TCP (5.6.5, point 6) |
    | `MessageTooLarge` | a matched UDP reply (5.4, point 2.6); a TCP length prefix (5.4, point 1; 5.6.5, point 9) | try fails |
    | `Truncated` | a TCP length prefix below 12 (5.4, point 1), or a matched reply that ends inside an item (5.4, points 5 and 6) | try fails |
    | `TruncatedOverTcp` | TC set on a TCP reply | try fails |
@@ -1381,22 +1241,13 @@ untrusted. All of this uses checked arithmetic and fallible conversions
    - a confirmation that does not match exactly is no confirmation;
    - a scope that cannot be confirmed sends nothing, and a scoped cell
      never falls back to the host's path;
-   - an unconfirmed flat list is never queried, including on a later
-     query or restart;
-   - a UDP datagram that cannot be matched never fails a try; a
-     mismatched TCP reply closes the connection, fails the try and never
-     becomes a negative;
-   - a failure of the random source or of the clock sends nothing, a
-     failed clock sample or increased boot doubt expires every cached
-     entry, hold-down and derived ranking even after recovery, and an
-     expiry overflow expires the entry immediately;
+   - a UDP datagram that cannot be matched never fails a try;
+   - a failure of the random source or of the clock sends nothing;
    - a reply that is partly bad is wholly unused.
 
-   What is left behind after any failure: the caches unchanged (except
-   that a clock failure or boot-doubt increase drops cached entries and
-   derived rankings, 5.6.7, point 1, and a generation change drops them,
-   5.6.7, point 3), with a failure hold-down entry only where 5.6.7,
-   point 8, allows one; no socket open.
+   What is left behind after any failure: the caches unchanged, except
+   the failure hold-down entry (5.6.7, point 8) and what a clock failure
+   or a generation change drops (5.6.7, points 1 and 3); no socket open.
 
 ## 8. Security
 
@@ -1423,7 +1274,7 @@ Who can send or change the inputs:
 | A query storm from an indexer or a typo | the negative cache (5.6.7, point 6), the failure hold-down (5.6.7, point 8), coalescing (5.6.7, point 9), and single-label names never sent (5.6.6, point 1) |
 | A cell's name sent where the host's policy does not send it | only the local resolver when there is one (5.6.3, point 3); a flat list only while exactly confirmed (5.6.3, point 4; 5.6.4, point 3); a cell marked as reachable only through a VPN only to its own servers, while the route to each leaves by its interface, for every query of its lookups, the targets' addresses included (5.6.3, point 2); no search list (5.6.2, point 2) `[S10 §4: CONFIRMED]` |
 | A local user setting the confirmation, servers or scope | keys only from root-owned files or policy, never from a run-time override or the control endpoint (5.6.4, point 6) |
-| A late reply from a former network applied to the new one | the generation pair on every try (5.6.7, point 4) |
+| A late reply from a former network applied to the new one | one generation pair for the whole lookup, checked before every try, on receipt and before publication (5.6.7, point 4) |
 | A reply's bytes reaching a log | errors and events carry no reply bytes; host names only after their rule (5.6.8, point 4) |
 
 **Residuals** `[OWN]`, documented:
@@ -1458,17 +1309,16 @@ Who can send or change the inputs:
 | C3, point 1: protocol code is pure | 5.6.1, points 1 and 2 | `cargo xtask check-pure` and the dependency check, with `ironafs-dns` listed as pure (section 13, Q3) |
 | C4, point 6: where the client lives | 5.6.1 | the dependency check: `ironafs-dns` depends on `ironafs-time` only |
 | C6, point 1: written from a specification with named sources | this document; every point labelled; section 12 | review of this specification (section 14) |
-| C12, point 3: negative cache only from a conclusive negative, no longer than its TTL, never from a timeout or error, cleared on a network change | 5.4, points 2 and 8.3; 5.6.5, point 9; 5.6.6, points 3, 4 and 7; 5.6.7, points 1, 3, 4, 5, 6 and 8 | acceptance cases T5, T6, T7, T8, T9, T17, T31, T35, T38, T40, T41 and T42 (10.5); reject R4, R46 and R48 (10.3) |
+| C12, point 3: negative cache only from a conclusive negative, no longer than its TTL, never from a timeout or error, cleared on a network change | 5.4, points 2 and 8.3; 5.6.6, points 4 and 7; 5.6.7, points 3, 5, 6 and 8 | acceptance cases T5, T6, T7, T8, T9, T17, T31, T35 and T38 (10.5); reject R4, R46 and R48 |
 | C33, point 1: configuration, then SRV, then AFSDB; priority first; sole "." means not offered | 5.6.6, points 2, 3 and 8; 5.6.7, point 6 | T2, T3, T4 and T18 (10.5); reject R27 (10.3) |
 | C33, point 3: only the local resolver; detected at run time; none required | 5.6.2; 5.6.3, point 3 | parser cases V1 to V15 (10.3); T1 and T10 |
-| C33, point 4: flat list only after confirmation; in order; documented timeouts; rechecked on change | 5.6.2, points 3 and 7; 5.6.3, points 4, 6 and 7; 5.6.4, point 3; 5.6.5, points 1 and 7 | V13, V15 and V16 (10.3); T11, T12, T13, T14, T17, T34 and T35 (10.5) |
+| C33, point 4: flat list only after confirmation; in order; documented timeouts; rechecked on change | 5.6.3, points 4 and 6; 5.6.4, point 3; 5.6.5, points 1 and 7 | T11, T12, T13, T14 and T17; parser cases V13 and V15 |
 | C33, point 5: explicit servers otherwise; VPN scope | 5.6.3, preamble and points 2 and 5; 5.6.4, point 5; 5.6.6, point 5 | T15, T16 and T16a |
-| C33, point 6: records and rankings expire together, dropped on a network change, late replies discarded | 5.6.3, point 7; 5.6.5, points 5 and 8; 5.6.6, points 1 to 7; 5.6.7, points 1 to 4, 6, 8, 9 and 10 | T17, T19, T20, T32, T35, T36, T39, T40, T41 and T42 (10.5) |
+| C33, point 6: records and rankings expire together, dropped on a network change, late replies discarded | 5.6.5, point 10; 5.6.7, points 2 to 4, 9 and 10 | T17, T19, T20, T32, T35, T36 and T39 |
 | C33, point 8: switches; status of origin and of validation | 5.6.3, point 1; 5.6.4, points 1 and 2; 5.6.8 | T21 and T22 |
 | C34, point 3: IPv6 first, IPv4 fallback | 5.6.6, point 5 | T3 |
-| C37, point 1: boot clock for lifetimes, awake clock for retransmission | 5.6.5, point 7; 5.6.7, point 1 | T23, T24 and T40 (10.5) |
-| C37, point 4: monotonic-clock regression or failed sample treats every boot-clock deadline as possibly expired | 5.6.5, point 11; 5.6.7, points 1, 2, 6, 8 and 10; section 6, A8 | T40, T41 and T42 (10.5) |
-| C37, point 5: failed clock read expires outstanding deadlines and sets no new deadline until a valid sample returns | 5.6.5, point 11; 5.6.6, point 1; 5.6.7, points 1, 2, 6, 8 and 10 | T41 (10.5) |
+| C37, point 1: boot clock for lifetimes, awake clock for retransmission | 5.6.5, point 7; 5.6.7, point 1 | T23 and T24 |
+| C37, points 4 and 5: doubt expires every deadline and lifetime | 5.6.5, point 11; 5.6.7, points 1, 2 and 4; section 6, A8 | T40 and T41 |
 | N5, points 2 and 3: DNS answers are hints | 5.6.8, point 2; section 8 | T22; review |
 | O17, point 2, with C33, points 4 and 8: keys a local user cannot set | 5.6.4, point 6 | T25 (in `ironafs-config`'s tests, #93) |
 | O47, point 3: DNS replies fuzzed | 10.4 | the fuzz targets build and run on the Linux runner |
@@ -1591,7 +1441,7 @@ offset. Each is G3 or G5 changed as stated.
 | R2a | on a try without OPT, a matched UDP reply of 513 bytes | `MessageTooLarge` | 5.4, point 2.6 |
 | R2b | G3 cut inside its question name | `Unmatched` (question), the try waits on | 5.4, point 2.5 |
 | R3 | a TCP length prefix of 16,385 | `MessageTooLarge`, no buffer reserved | 5.6.5, point 9 |
-| R4 | ID 0x1235 on UDP, and framed on TCP (plus each 5.4, point 2 mismatch framed on TCP: QR 0, opcode 2, QDCOUNT 0 or 2, wrong or undecodable question) | on UDP: `Unmatched` (id), dropped and the try waits on under 5.6.5, point 6; on TCP: `Unmatched` with its reason (`id`, `not a response`, `opcode`, `question count`, `question`), the TCP connection closes and the try fails (moving to the next server or round); neither fills the negative cache | 5.4, point 2; 5.6.5, points 6, 8 and 9; 7, point 1 |
+| R4 | ID 0x1235, as a UDP datagram and framed on TCP; R5 to R8 framed on TCP too | `Unmatched` with its reason; on UDP the try waits on, on TCP the connection is closed and the try ends; the negative cache stays empty | 5.4, points 2.2 to 2.5; 5.6.5, point 9 |
 | R5 | QR 0 | `Unmatched` (not a response) | 5.4, point 2.3 |
 | R6 | opcode 2 | `Unmatched` (opcode) | 5.4, point 2.3 |
 | R7 | QDCOUNT 0, and QDCOUNT 2 | `Unmatched` (question count) | 5.4, point 2.4 |
@@ -1641,35 +1491,21 @@ offset. Each is G3 or G5 changed as stated.
 | R48 | G7 reached through `_afs3-vlserver._udp.cell.test` CNAME `alias.cell.test` with TTL 0 | Not offered, lifetime 0, not cached | 5.4, point 8.2 |
 
 **Resolver configuration** cases, `crates/ironafs-dns/tests/it/resolv_conf.rs`
-(V1 to V16; V16 in `ironafs-config`): stub only (`nameserver 127.0.0.53`)
-gives local resolver; `127.0.0.1` and `::1` give local resolver; one
-loopback and one other give flat list; four `nameserver` lines keep three
-and count one; a comment with `#` and with `;` in the first column;
-`search` and `options` lines ignored; a zone `fe80::1%eth0` makes the file
-unusable; a value that is not an address, and a line with two values, make
-it unusable; a line of 1,025 bytes and a file of 65,537 bytes make it
-unusable; no `nameserver` line gives none; a missing file gives none; a
-non-ASCII byte in a `nameserver` line makes it unusable; **V13 (equivalent
-IPv6 spellings):** `nameserver 2001:db8::53`,
-`nameserver 2001:0db8:0:0:0:0:0:53`, `nameserver 2001:db8::54` retains the
-first occurrence of each parsed address in order
-(`[2001:db8::53, 2001:db8::54]`, flat list), matching a confirmation of
-that ordered list and not the reverse; **V14 (repeated loopback):**
-`nameserver 127.0.0.53` repeated, and separately `nameserver ::1` with
-`nameserver 0:0:0:0:0:0:0:1`, collapses to one loopback address
-(`[127.0.0.53]` / `[::1]`, local resolver); **V15 (fourth address never
-promoted):** four `nameserver` lines with a duplicate in the first three
-(`192.0.2.53`, `192.0.2.53`, `192.0.2.54`, `192.0.2.55`, and separately
-`127.0.0.53`, `127.0.0.53`, `::1`, `192.0.2.55`) take the first three
-lines, retain first occurrences (`[192.0.2.53, 192.0.2.54]` flat list;
-`[127.0.0.53, ::1]` local resolver), count the fourth as ignored and never
-promote `192.0.2.55`; **V16 (duplicate configuration refusal):** in
-`ironafs-config` (configuration schema, 5.3, point 3),
-`discovery.flat_list_confirmed` with duplicate parsed addresses (repeated
-IPv4 or equivalent IPv6 spellings such as `::1` and `0:0:0:0:0:0:0:1`, or
-`2001:db8::53` and `2001:0db8:0:0:0:0:0:53`) is refused with
-`DuplicateElement`. The per-address try cap of three per transport
-including fallback is tested in T34 (10.5).
+(V1 to V15): stub only (`nameserver 127.0.0.53`) gives local resolver;
+`127.0.0.1` and `::1` give local resolver; one loopback and one other give
+flat list; four `nameserver` lines keep three and count one; a comment
+with `#` and with `;` in the first column; `search` and `options` lines
+ignored; a zone `fe80::1%eth0` makes the file unusable; a value that is
+not an address, and a line with two values, make it unusable; a line of
+1,025 bytes and a file of 65,537 bytes make it unusable; no `nameserver`
+line gives none; a missing file gives none; a non-ASCII byte in a
+`nameserver` line makes it unusable. V13: `2001:db8::53`,
+`2001:0db8:0:0:0:0:0:53` and `192.0.2.53` give a flat list of two, equal to
+the confirmed list `2001:db8::53, 192.0.2.53`. V14: `127.0.0.53` twice
+gives a local resolver with one server. V15: `192.0.2.53` twice, then
+`192.0.2.54`, then `192.0.2.55` gives `192.0.2.53, 192.0.2.54` and counts
+one ignored line. `ironafs-config`'s tests refuse a confirmed list with a
+repeat, in one spelling or two (configuration schema, 5.3, point 3).
 
 ### 10.4 Fuzz targets
 
@@ -1684,8 +1520,8 @@ rests on ADR 0004's assumption A12, #45):
   outcome that is a conclusive negative only when the input's RCODE is 0
   or 3, TC is clear and the reply matched.
 - **`ironafs-dns_resolv_conf.rs`:** parses arbitrary bytes as a resolver
-  configuration and asserts: no panic; at most three servers, all distinct
-  parsed addresses; a local resolver only when every server is loopback.
+  configuration and asserts: no panic; at most three servers; a local
+  resolver only when every server is loopback.
 
 Seed corpora: the golden vectors and the reject corpus. Fuzzing runs on
 the Linux runner (ADR 0004, O47, point 4).
@@ -1749,26 +1585,19 @@ Each: start state, events in order, result.
   while the SRV try is in flight, and the network generation moves. The
   reply is discarded, the lookup starts again and ends
   `WithheldByScope`; no datagram is sent after the move.
-- **T17.** Switch the network generation, and separately the view
-  generation, **with unchanged resolver addresses** (such as the same
-  `127.0.0.53` stub or the same confirmed flat list), at every lookup
-  boundary, with a second caller joined to the in-progress lookup for the
-  same cell and service: (a) while the SRV try is in flight (the matched
-  reply is discarded on receipt); (b) after SRV returns a conclusive
-  negative (G5) and before AFSDB is sent (or before AFSDB's empty/negative
-  reply is accepted) — the old SRV negative is discarded and never
-  combines with the new empty AFSDB result; (c) after SRV (or AFSDB)
-  returns targets and before AAAA/A queries are sent or on receipt of an
-  address reply; (d) after all queries complete and immediately before
-  publication or insertion into the positive cache, negative cache,
-  failure hold-down or location service. In every case nothing from the
-  earlier generation is cached, held down or published, the whole lookup
-  restarts from SRV within its original `dns.lookup_deadline`, and both
-  the initiating caller and joined callers receive only the
-  new-generation outcome. Separately, if a view or policy change makes the
-  view an unconfirmed flat list before a query or restart, the restarted
-  lookup never queries the unconfirmed list and ends `NoServer` (or uses
-  explicit servers if configured).
+- **T17.** A lookup's SRV try is in flight when the network generation
+  moves; the reply then arrives, matched. It is discarded; the lookup
+  starts again and its outcome comes from the new state. Four more runs,
+  each once with the network generation and once with the view generation
+  moving while the resolver addresses stay the same:
+  - after SRV answered G5 and before the AFSDB query: SRV is asked again,
+    and answers G3; Servers, and the negative cache stays empty;
+  - between two address queries: SRV is asked again;
+  - after the last reply and before publication: nothing is published or
+    cached from it, and a second caller that had joined the lookup gets
+    the new outcome too;
+  - with a flat list whose confirmation is withdrawn between two tries: no
+    datagram is sent after it.
 - **T18.** `cell.test` is in the negative cache; configuration then adds
   it. The next lookup of `cell.test` uses the configuration; no query.
 - **T19.** Servers with lifetime 60 from T1. At boot-clock 59 s the
@@ -1820,25 +1649,17 @@ Each: start state, events in order, result.
   and one with none; the server answers after 1 s. The first gets
   `Timeout` at 50 ms; the second gets Servers; the positive cache is
   filled; no hold-down is set.
-- **T34.** One server (and separately a resolver view deduplicated from
-  repeated IPv4 or equivalent IPv6 `nameserver` lines). The OPT try is
-  answered with RCODE 1 and no OPT; the try without OPT times out; the
-  second round sends one try without OPT, which times out. Three UDP tries
-  in all, the last two without OPT; Failed (`Timeout`). Separately with
-  TCP fallback included: round 1 UDP (with OPT) returns TC=1, TCP (with
-  OPT) returns RCODE 1 with no OPT, EDNS(0) fallback TCP (without OPT)
-  times out; round 2 UDP (without OPT) returns TC=1 and TCP (without OPT)
-  times out: at most three TCP tries and two UDP tries to that address,
-  and any further fallback or repeated-address endpoint that would send a
-  fourth try to an address on either transport is skipped.
-- **T35.** As T17, switching either the network generation or the view
-  generation with unchanged resolver addresses, both on a single move
-  where the original `dns.lookup_deadline` passes and on repeated moves
-  across restarts (for example at 8 s and 16 s) that exhaust the original
-  20 s deadline: repeated restarts never extend `dns.lookup_deadline`, no
-  further query is sent once it passes, both the initiating caller and any
-  joined callers receive Failed (`NetworkChanged`), nothing is cached, no
-  failure hold-down is set, and the next lookup sends queries at once.
+- **T34.** One server. The OPT try is answered with RCODE 1 and no OPT;
+  the try without OPT times out; the second round sends one try without
+  OPT, which times out. Three UDP tries in all, the last two without
+  OPT; Failed (`Timeout`).
+- **T35.** As T17, with the lookup deadline passing at the move: Failed
+  (`NetworkChanged`); no hold-down is set, and the next lookup sends
+  queries. Again with moves at 8 s and at 16 s and a server that never
+  answers: the lookup, joined callers included, ends at 20 s, not later,
+  `Failed` (`NetworkChanged`), with no hold-down. Again with one move at
+  12 s, one target resolved after it and one not: Servers at 20 s, the
+  second target unresolved.
 - **T36.** Servers cached from T1. The resolver configuration is
   rewritten (new inode) to list `127.0.0.54` only. The next lookup reads
   the view again before the caches, the view generation moves, the
@@ -1856,44 +1677,22 @@ Each: start state, events in order, result.
   network change. The next lookup finds the identity "missing", reads the
   view as none, moves the view generation and empties the caches; with no
   explicit servers it ends `NoServer` and sends nothing.
-- **T40.** Populate all four boot-clock-timed states with normal TTLs at
-  the same boot doubt count: a positive cache entry for `cell.test` (TTL
-  600 s) with its derived rankings in the location service, a negative
-  cache entry for `no.test` (TTL 300 s), and a failure hold-down for
-  `fail.test` (5 s). First, with valid samples and no doubt change, each
-  stays valid just before its normal TTL (599 s, 299 s, 4 s) and expires
-  at its normal TTL (600 s, 300 s, 5 s; rankings dropped at 600 s). Next,
-  repopulate all four with normal TTLs; at +1 s on the boot clock (well
-  before any normal TTL), regress the **awake** clock so `Stamp.doubt.boot`
-  increases while boot time stays before expiry. All four (positive cache,
-  negative cache, derived rankings and failure hold-down) expire at once
-  and are dropped; subsequent lookups send fresh queries.
-- **T41.** Populate all four states of T40 with normal TTLs at boot doubt
-  `d`. (a) Script a failing `Clock::sample` (for any of the three clocks):
-  all four expire at once, derived rankings are dropped, and a new lookup
-  fails `ClockFailed` without setting any deadline, cache entry or
-  hold-down while samples fail. (b) Repopulate all four at boot doubt `d`;
-  trigger a failed clock read that moves `doubt.boot` to `d + 1` without
-  consulting the caches during the failure, then recover so
-  `Clock::sample` returns a valid `Stamp` with `doubt.boot = d + 1` while
-  `now.boot` is still well before every normal TTL expiry (+1 s). Even
-  after recovery, all four (positive cache, negative cache, derived
-  rankings and failure hold-down) expire at once on the latched boot doubt
-  check and are dropped; subsequent lookups send fresh queries and new
-  valid results at `d + 1` cache normally.
-- **T42.** Overflow of `now.boot + lifetime` on the boot clock (section 6,
-  A8) for normal TTLs: (a) start at `now.boot = u64::MAX -
-  100_000_000_000` (100 s before `u64::MAX`, so the 20 s lookup deadline
-  fits) and complete a Servers lookup with normal TTL 600 s and a "Not a
-  cell" lookup with normal TTL 300 s: neither is clamped or kept, the
-  positive cache entry, derived rankings and negative cache entry expire
-  immediately (not cached), and subsequent lookups send fresh queries;
-  (b) start a failing lookup with `dns.lookup_deadline` fitting, advance
-  `now.boot` to `u64::MAX - 1_000_000_000` before failure hold-down
-  insertion so `now.boot + 5 s` overflows: no hold-down is stored and the
-  next lookup sends queries; (c) start a lookup at `now.boot = u64::MAX -
-  1_000_000_000` so `now.boot + 20 s` overflows: it fails closed
-  (`ClockFailed`) without panicking or wrapping.
+- **T40.** One positive entry, one negative entry, one hold-down and one
+  ranking, each with lifetime left. In separate runs the awake clock goes
+  back, the boot clock goes back, and one clock read fails and the next
+  succeeds. After each, all four are expired, also at the first valid
+  sample, and the next lookup sends queries. Control: with no fault each
+  lasts until its expiry and is gone at it. A lookup in progress over each
+  fault, between two address queries and just before publication, ends
+  `Failed` (`ClockFailed`), with nothing cached and no hold-down.
+- **T41.** The boot clock is so near its end that an expiry overflows
+  while the deadlines do not: the caller gets the outcome, and no positive
+  entry, negative entry, ranking or hold-down is kept. Where the lookup
+  deadline, a query deadline or a try timer overflows, the lookup ends
+  `Failed` (`ClockFailed`).
+- **T42.** Explicit servers `192.0.2.60:53` and `192.0.2.60:5353`; every
+  UDP reply has TC set and every TCP reply has RCODE 2. `192.0.2.60` gets
+  three tries over UDP and three over TCP, no more.
 
 ### 10.6 Gaps
 
@@ -1978,13 +1777,13 @@ This specification's own choices:
 | S12 | SPECIFICATION | RFC 6840, "Clarifications and Implementation Notes for DNS Security (DNSSEC)", February 2013, §5.7 and §5.8, register row E24 | 5.5 |
 | S13 | SPECIFICATION | RFC 6891, "Extension Mechanisms for DNS (EDNS(0))", April 2013, register row E25 | 5.1, 5.2, 5.3, 5.4, 5.5, 5.6.5 |
 | S14 | SPECIFICATION | RFC 6895, "Domain Name System (DNS) IANA Considerations", April 2013, §2, register row E26 | 5.1, 5.6.8 |
-| S15 | SPECIFICATION | RFC 7766, "DNS Transport over TCP - Implementation Requirements", March 2016, register row E27 | 5.4, 5.5, 5.6.5 |
+| S15 | SPECIFICATION | RFC 7766, "DNS Transport over TCP - Implementation Requirements", March 2016, register row E27 | 5.5, 5.6.5 |
 | S16 | SPECIFICATION | RFC 8200, "Internet Protocol, Version 6 (IPv6) Specification", July 2017, §5, register row E28 | 5.2 |
 | S17 | SPECIFICATION | RFC 9619, "In the DNS, QDCOUNT Is (Usually) One", July 2024, register row E29 | 5.1, 5.4 |
 | S18 | SPECIFICATION | RFC 9715, "IP Fragmentation Avoidance in DNS over UDP", January 2025, register row E30 | 5.2 |
 | S19 | SPECIFICATION | "Use of Bit 0x20 in DNS Labels to Improve Transaction Identity", draft-vixie-dnsext-dns0x20-00, March 2008 (expired Internet-Draft), register row E31 | 5.4, 5.5, 5.6.5 |
 | S20 | SPECIFICATION | RFC 9520, "Negative Caching of DNS Resolution Failures", December 2023, §3.1 and §3.2, register row E35 | 5.6.5, 5.6.7 |
-| S21 | SPECIFICATION | RFC 4291, "IP Version 6 Addressing Architecture", February 2006, §2.2, §2.4, §2.5.5.1 and §2.5.5.2, register row E6 | 5.4, 5.6.2 |
+| S21 | SPECIFICATION | RFC 4291, "IP Version 6 Addressing Architecture", February 2006, §2.4, §2.5.5.1 and §2.5.5.2, register row E6 | 5.4 |
 | S22 | SPECIFICATION | RFC 6890, "Special-Purpose IP Address Registries", April 2013, §2.2.2 and §2.2.3, register row E36 | 5.4 |
 | S23 | SPECIFICATION | RFC 5771, "IANA Guidelines for IPv4 Multicast Address Assignments", March 2010, §3, register row E37 | 5.4 |
 | M1 | DOCUMENTATION | resolv.conf(5), Linux man-pages 6.19, page dated 2026-08-22, register row E32, <https://man7.org/linux/man-pages/man5/resolv.conf.5.html> | 3, 4, 5.2, 5.6.2 |
@@ -1995,8 +1794,7 @@ This specification's own choices:
 | D3 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy" and "Test tools and test data" | 10, 12 |
 | D4 | DECISION | [Coding standards](../coding-standards.md), rules 1 to 3, 7, 8, 15 and 20, and the `wire-format` skill | 5.2, 5.6, 6, 7, 10 |
 | D5 | DECISION | [XDR profile](xdr.md), section 7, point 2, for the rule that errors carry no input values | 5.6.8 |
-| D6 | DECISION | [The `Rpc` and `Disk` seams and the scheduling model](seams-and-scheduling.md), sections 5.2 and 5.3 (`Clock`, `Stamp`, `Doubt`, `Deadline`, pure-crate confinement, and doubt latching on regression and failed samples) | 4, 5.6.5, 5.6.7, 6, 10.5 |
-| D7 | DECISION | [Configuration schema: M2a's keys, layers and unknown-key rules](config-schema.md), sections 5.2.4 and 5.3, point 3 (`discovery.flat_list_confirmed`, parsed IPv4/IPv6 equality and duplicate refusal) | 5.6.2, 5.6.4, 10.3 |
+| D6 | DECISION | [Seams and scheduling](seams-and-scheduling.md), 5.2 and 5.3, for clock samples and doubt counts; [configuration schema](config-schema.md), 5.3, point 3, for equal addresses | 5.6.2, 5.6.5, 5.6.7, 10 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7, 8 |
 
 No other DNS implementation's source, test data or examples were read for
