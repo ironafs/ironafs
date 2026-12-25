@@ -61,8 +61,7 @@ fn ids_are_unique_across_the_catalogue() {
 
 #[test]
 fn ids_stay_within_their_streams_reserved_range() {
-    assert!(DIAGNOSTIC_ID_MIN >= 1);
-    assert!(DIAGNOSTIC_ID_MAX < AUDIT_ID_MIN);
+    const { assert!(DIAGNOSTIC_ID_MIN >= 1 && DIAGNOSTIC_ID_MAX < AUDIT_ID_MIN) };
     assert_eq!(
         Stream::Diagnostic.id_range(),
         DIAGNOSTIC_ID_MIN..=DIAGNOSTIC_ID_MAX

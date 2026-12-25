@@ -165,15 +165,15 @@ fn assert_syslog_complete_gap(
     kind: &str,
     expected_len: usize,
 ) {
-    let encoded = encoder.encode(gap).unwrap();
-    assert!(!encoded.truncated(), "{kind}");
-    assert_eq!(encoded.bytes().len(), expected_len, "syslog {kind}");
-    assert!(encoded.bytes().len() <= SYSLOG_FALLBACK_MAX);
+    let output = encoder.encode(gap).unwrap();
+    assert!(!output.truncated(), "{kind}");
+    assert_eq!(output.bytes().len(), expected_len, "syslog {kind}");
+    assert!(output.bytes().len() <= SYSLOG_FALLBACK_MAX);
 
     let raw_host = "\"".repeat(HOSTNAME_MAX);
     let max_u64 = u64::MAX.to_string();
     let max_corr = "ff".repeat(16);
-    let text = String::from_utf8(encoded.into_bytes()).unwrap();
+    let text = String::from_utf8(output.into_bytes()).unwrap();
     let (header, pairs) = parse_syslog(&text).unwrap();
     assert_eq!(header[2], raw_host, "{kind}");
     assert_eq!(header[5], "ironafs.audit.32768", "{kind}");
@@ -204,15 +204,15 @@ fn assert_journald_complete_gap(
     kind: &str,
     expected_len: usize,
 ) {
-    let encoded = encoder.encode(gap).unwrap();
-    assert!(!encoded.truncated(), "{kind}");
-    assert_eq!(encoded.bytes().len(), expected_len, "journald {kind}");
-    assert!(encoded.bytes().len() <= JOURNALD_MAX_DATAGRAM);
+    let output = encoder.encode(gap).unwrap();
+    assert!(!output.truncated(), "{kind}");
+    assert_eq!(output.bytes().len(), expected_len, "journald {kind}");
+    assert!(output.bytes().len() <= JOURNALD_MAX_DATAGRAM);
 
     let escaped_host = r#"\""#.repeat(HOSTNAME_MAX);
     let max_u64 = u64::MAX.to_string();
     let max_corr = "ff".repeat(16);
-    let fields = parse_journald(encoded.bytes()).unwrap();
+    let fields = parse_journald(output.bytes()).unwrap();
     assert_eq!(
         field(&fields, "MESSAGE_ID"),
         Some(&b"771546f4bcf0d0b7054f753000028000"[..])

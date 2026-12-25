@@ -292,7 +292,6 @@ fn audit_field_errors_display_in_lower_case() {
         AuditFieldError::PrincipalNotPrintable,
     ] {
         let text = error.to_string();
-        assert!(!text.is_empty());
         assert!(!text.ends_with('.'), "{text}");
         assert!(text.starts_with("the audit "), "{text}");
     }
