@@ -12,8 +12,9 @@ use crate::model::callback::{
 };
 use crate::model::codes::{MARSHALLING, NOT_ON_SERVER, UNKNOWN_PROCEDURE, VOLUME_MOVED};
 use crate::model::envelope::{decode_answer, encode_request};
-use crate::model::fixtures::site::{add_read_only_sibling, site};
-use crate::model::fixtures::{ABSENT, FS1, FS2, ME, PEER, VL, lookup, small, status_call};
+use crate::model::fixtures::{
+    ABSENT, FS1, FS2, ME, PEER, VL, entry, lookup, site, small, status_call,
+};
 use crate::model::fs::{FileServer, FileSpec};
 use crate::model::types::{
     Addr, Answer, ClientId, ContextId, Fid, Procedure, Request, Results, ServerUuid, Service, Site,
@@ -103,24 +104,32 @@ fn length_at(cell: &mut Cell, server: Addr, fid: Fid) -> u64 {
     }
 }
 
-/// Moving volume 100 from FS1 to FS2 is refused and changes nothing.
+/// Moving `volume`, held at `from`, to FS2 as `user.a` is refused and
+/// changes nothing: `user.a` stays listed at `sites`.
 #[track_caller]
-fn assert_move_refused(cell: &mut Cell, sites: &[Site]) {
-    assert!(!cell.move_volume(b"user.a", VolumeId(100), FS2));
-    assert!(cell.file_server(FS1).unwrap().holds(VolumeId(100)));
-    assert!(!cell.file_server(FS2).unwrap().holds(VolumeId(100)));
+fn assert_move_refused(cell: &mut Cell, volume: VolumeId, from: Addr, sites: &[Site]) {
+    assert!(!cell.move_volume(b"user.a", volume, FS2));
+    assert!(cell.file_server(from).unwrap().holds(volume));
+    assert!(!cell.file_server(FS2).unwrap().holds(volume));
     assert_eq!(cell.vldb().entry(b"user.a").unwrap().sites, sites);
 }
 
-#[test]
-fn a_moved_volume_is_served_by_its_new_server_and_refused_as_moved_by_the_old() {
-    let mut cell = cell();
+/// Volume 100 moves from FS1 to FS2: FS1 answers "moved" and FS2 serves
+/// its file.
+#[track_caller]
+fn assert_moves(cell: &mut Cell) {
     assert!(cell.move_volume(b"user.a", VolumeId(100), FS2));
     assert_eq!(
         cell.serve(&request(FS1, Service::Fs, status_call())),
         Some(Answer::Abort(VOLUME_MOVED))
     );
-    assert_eq!(length_at(&mut cell, FS2, small()), 10);
+    assert_eq!(length_at(cell, FS2, small()), 10);
+}
+
+#[test]
+fn a_moved_volume_is_served_by_its_new_server_and_refused_as_moved_by_the_old() {
+    let mut cell = cell();
+    assert_moves(&mut cell);
     let Some(Answer::Result(Results::VlEntry(entry))) =
         cell.serve(&request(VL, Service::Vl, lookup()))
     else {
@@ -141,7 +150,7 @@ fn a_move_with_a_uuid_site_leaves_the_volume_and_sites_in_place() {
     site.server = SiteServer::Uuid(uuid);
     assert!(cell.vldb().set_sites(b"user.a", vec![site]));
 
-    assert_move_refused(&mut cell, &[site]);
+    assert_move_refused(&mut cell, VolumeId(100), FS1, &[site]);
 }
 
 const FS3: Addr = Addr([10, 0, 0, 4]);
@@ -154,14 +163,14 @@ fn moving_one_volume_leaves_a_sibling_replica_at_the_source_site() {
     let other_site = site(FS3, VolumeKind::ReadWrite);
     cell.add_file_server(FileServer::new(FS3));
     let listed = vec![other_site, site(FS1, VolumeKind::ReadWrite), ro_site];
-    let (ro, ro_fid) = add_read_only_sibling(&mut cell, FS1, listed);
+    cell.vldb().add_volume(entry(listed));
+    let ro = VolumeId(101);
+    let ro_fid = Fid::new(101, 2, 1);
+    let one = cell.file_server(FS1).unwrap();
+    one.add_volume(ro, b"user.a.readonly");
+    assert!(one.add_file(ro_fid, FileSpec::file(20)));
 
-    assert!(cell.move_volume(b"user.a", VolumeId(100), FS2));
-    assert_eq!(
-        cell.serve(&request(FS1, Service::Fs, status_call())),
-        Some(Answer::Abort(VOLUME_MOVED))
-    );
-    assert_eq!(length_at(&mut cell, FS2, small()), 10);
+    assert_moves(&mut cell);
     assert_eq!(length_at(&mut cell, FS1, ro_fid), 20);
     let ro_status = Procedure::FsFetchStatus { fid: ro_fid };
     assert_eq!(
@@ -210,14 +219,9 @@ fn moving_an_id_absent_from_the_named_entry_fails_without_changing_state() {
     one.add_volume(stray_vol, b"user.c");
     assert!(one.add_file(stray_fid, FileSpec::file(40)));
 
-    assert!(!cell.move_volume(b"user.a", other_vol, FS2));
-    assert!(!cell.move_volume(b"user.a", stray_vol, FS2));
-
-    assert!(cell.file_server(FS3).unwrap().holds(other_vol));
-    assert!(cell.file_server(FS1).unwrap().holds(VolumeId(100)));
-    assert!(cell.file_server(FS1).unwrap().holds(stray_vol));
-    assert!(!cell.file_server(FS2).unwrap().holds(other_vol));
-    assert!(!cell.file_server(FS2).unwrap().holds(stray_vol));
+    let listed = [site(FS1, VolumeKind::ReadWrite)];
+    assert_move_refused(&mut cell, other_vol, FS3, &listed);
+    assert_move_refused(&mut cell, stray_vol, FS1, &listed);
 
     let checks = [
         (FS3, other_fid, 30),
@@ -233,10 +237,6 @@ fn moving_an_id_absent_from_the_named_entry_fails_without_changing_state() {
             Some(Answer::Abort(NOT_ON_SERVER))
         );
     }
-    assert_eq!(
-        cell.vldb().entry(b"user.a").unwrap().sites,
-        [site(FS1, VolumeKind::ReadWrite)]
-    );
     assert_eq!(cell.vldb().entry(b"user.b").unwrap().sites, [other_site]);
 }
 
@@ -247,7 +247,7 @@ fn moving_a_volume_without_a_matching_source_site_fails_before_export() {
     let listed = [site(FS3, VolumeKind::ReadWrite)];
     assert!(cell.vldb().set_sites(b"user.a", listed.to_vec()));
 
-    assert_move_refused(&mut cell, &listed);
+    assert_move_refused(&mut cell, VolumeId(100), FS1, &listed);
     assert_eq!(length_at(&mut cell, FS1, small()), 10);
     assert_eq!(
         cell.serve(&request(FS2, Service::Fs, status_call())),

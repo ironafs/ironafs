@@ -11,18 +11,17 @@ use std::time::Duration;
 
 use ironafs_sim::model::cell::{Cell, serve_in};
 use ironafs_sim::model::codes::{
-    NOT_ON_SERVER, SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY, VOLUME_BUSY, VOLUME_MOVED,
+    SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY, VOLUME_BUSY, VOLUME_MOVED,
 };
 use ironafs_sim::model::fs::{BulkFault, FileServer};
 use ironafs_sim::model::types::{
-    Addr, Answer, Busy, ClientId, Fid, FileKind, ProcName, Procedure, Results, Service, SiteServer,
-    Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
+    Addr, Answer, Busy, ClientId, Fid, FileKind, ProcName, Procedure, Release, Results, Service,
+    Site, SiteServer, Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
 };
 use ironafs_sim::scenario::pause;
 use ironafs_sim::sched::{Config, Outcome, TaskCx, run};
 use ironafs_time::Waited;
 
-use crate::site::{add_read_only_sibling, site};
 use crate::support::{
     self, FS1, FS2, GIB2, GIB4, ME, PEER, Shared, VL, big, file_server, lookup, model_call, small,
     status_call,
@@ -43,7 +42,12 @@ fn cell() -> Cell {
             read_write: Some(VolumeId(100)),
             ..VolumeIds::default()
         },
-        sites: vec![site(FS1, VolumeKind::ReadWrite)],
+        sites: vec![Site {
+            server: SiteServer::Addr(FS1),
+            partition: 0,
+            holds: VolumeKind::ReadWrite,
+            release: Release::Released,
+        }],
     });
     cell.add_file_server(file_server(GIB4 + 100));
     cell.add_file_server(FileServer::new(FS2));
@@ -126,17 +130,13 @@ fn data(answer: &Result<Answer, Waited>) -> Vec<u8> {
 }
 
 #[track_caller]
-fn vl_entry(answer: &Result<Answer, Waited>) -> &VlEntry {
+fn sites(answer: &Result<Answer, Waited>) -> Vec<SiteServer> {
     match answer {
-        Ok(Answer::Result(Results::VlEntry(entry))) => entry,
+        Ok(Answer::Result(Results::VlEntry(entry))) => {
+            entry.sites.iter().map(|site| site.server).collect()
+        }
         other => panic!("no entry: {other:?}"),
     }
-}
-
-#[track_caller]
-fn sites(answer: &Result<Answer, Waited>) -> Vec<SiteServer> {
-    let entry = vl_entry(answer);
-    entry.sites.iter().map(|site| site.server).collect()
 }
 
 #[test]
@@ -195,52 +195,6 @@ fn vl_lookups_follow_a_move_and_an_offline_server_drops_its_calls() {
     assert_eq!(log[8], Err(Waited::DeadlinePassed));
     assert_eq!(log[9], Ok(Answer::Abort(UNKNOWN_PROCEDURE)));
     assert_eq!(log.len(), 10);
-}
-
-#[test]
-fn moving_writable_volume_keeps_read_only_sibling_at_source() {
-    let (logs, _) = deterministic(
-        "models-move-sibling",
-        &[|cx, cell, log| {
-            let listed = vec![
-                site(FS1, VolumeKind::ReadWrite),
-                site(FS1, VolumeKind::ReadOnly),
-            ];
-            let (ro, ro_fid) = add_read_only_sibling(&mut cell.lock().unwrap(), FS1, listed);
-            vl(cx, log, lookup()).unwrap();
-            cx.op("move", "user.a", None);
-            assert!(
-                cell.lock()
-                    .unwrap()
-                    .move_volume(b"user.a", VolumeId(100), FS2)
-            );
-            let _ = fs(cx, log, FS1, status_call());
-            let _ = fs(cx, log, FS2, status_call());
-            let _ = vl(cx, log, lookup());
-            let _ = fs(cx, log, FS1, Procedure::FsFetchStatus { fid: ro_fid });
-            let _ = fs(cx, log, FS2, Procedure::FsFetchStatus { fid: ro_fid });
-            let _ = vl(
-                cx,
-                log,
-                Procedure::VlGetEntryById {
-                    volume: ro,
-                    kind: VolumeKind::ReadOnly,
-                },
-            );
-        }],
-    );
-    let log = &logs[0];
-    let ro_site = site(FS1, VolumeKind::ReadOnly);
-    let before_sites = [site(FS1, VolumeKind::ReadWrite), ro_site];
-    let moved_sites = [site(FS2, VolumeKind::ReadWrite), ro_site];
-    assert_eq!(vl_entry(&log[0]).sites, before_sites);
-    assert_eq!(log[1], Ok(Answer::Abort(VOLUME_MOVED)));
-    assert_eq!(status(&log[2]).length, 10);
-    assert_eq!(vl_entry(&log[3]).sites, moved_sites);
-    assert_eq!(status(&log[4]).length, 20);
-    assert_eq!(log[5], Ok(Answer::Abort(NOT_ON_SERVER)));
-    assert_eq!(vl_entry(&log[6]).sites, moved_sites);
-    assert_eq!(log.len(), 7);
 }
 
 #[test]

@@ -6,26 +6,17 @@
 
 use super::VlDb;
 use crate::model::codes::{SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY};
-use crate::model::fixtures::lookup;
-use crate::model::fixtures::site::site;
+use crate::model::fixtures::{self, FS1, FS2, lookup, site};
 use crate::model::types::{
     Addr, Answer, Busy, Fid, ProcName, Procedure, Results, ServerUuid, VlEntry, VolumeId,
-    VolumeIds, VolumeKind,
+    VolumeKind,
 };
 
 fn entry() -> VlEntry {
-    VlEntry {
-        name: b"user.a".to_vec(),
-        ids: VolumeIds {
-            read_write: Some(VolumeId(100)),
-            read_only: Some(VolumeId(101)),
-            backup: None,
-        },
-        sites: vec![
-            site(Addr([10, 0, 0, 1]), VolumeKind::ReadWrite),
-            site(Addr([10, 0, 0, 2]), VolumeKind::ReadOnly),
-        ],
-    }
+    fixtures::entry(vec![
+        site(FS1, VolumeKind::ReadWrite),
+        site(FS2, VolumeKind::ReadOnly),
+    ])
 }
 
 fn db() -> VlDb {
