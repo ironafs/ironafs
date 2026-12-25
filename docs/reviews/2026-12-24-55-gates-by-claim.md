@@ -22,9 +22,119 @@ blanket question by a table: for each group of claims, the observations that
 cover it, its state, the refusal that holds meanwhile, and the one experiment
 that settles it. Only specification text changes. No code is written.
 
-**Seats, findings, fix rounds and the whole-change read are open.** The
-author is `claude-code:claude-mythos-5-2`, so both design seats and the
-security seat must come from other families.
+**The second design seat, the security seat, the verification of fix
+round 2 and the whole-change read are open.** The author is
+`claude-code:claude-mythos-5-2`, so every seat must come from another
+family.
+
+## Review
+
+B, M and m are blockers, majors and minors. "Gemini" is
+`gemini:gemini-4-neon-high`, reading a clean clone. Its verdict is
+uncalibrated on IronAFS for specification text. Quota headroom was not
+reported.
+
+| Round | Range | Verdicts (B/M/m) |
+|---|---|---|
+| 1 | `5d946ba8..e571cc0b` | Gemini FAIL 6/9/4 |
+| Fix 1 verified | `e571cc0b..c930be92` | Gemini FAIL 0/3/2: sixteen of the nineteen fixed, 13, 14 and 19 in part |
+| Fix 2 | `c930be92..` the commit before this record's last | not yet verified |
+
+### Findings of round 1
+
+Each was checked at the source. All nineteen hold and none was refuted.
+Every one was introduced by the first draft of this change. Row ids did
+not change.
+
+| No. | Severity; kind | Finding | Disposition |
+|---|---|---|---|
+| 1 | B; contract | `vl-fs-read.md` row 8 narrowed the UUID codec on a layout that is a lead alone, and its refusal only restated the normal rule | Fixed: row 8 waits. No UUID is encoded or decoded, `vl.get_addrs` is not sent |
+| 2 | B; contract | `rx.md` row 12a opened ACK sending with trailer values no server was sent, a previous-packet word and gap entries not observed, and a delay timer | Fixed: row 12a waits. IronAFS sends no ACK until a run sends exactly its own |
+| 3 | B; correctness | `rx.md` row 9's refusal read an extended ACK as a plain one, and accepted short plain ACKs that SA23 leaves open | Fixed: an ACK with bit 3 set is dropped (`ack_trailer_count`), a body under 21 + N + 16 is dropped (`ack_short`), and 5.1, point 6 waits in row 11 |
+| 4 | B; contract | `directory-format.md` row 3 opened the vnode's place and `next` unseen, overstated the record, and row 4 read octets 16 to 19 | Fixed: row 3 narrowed (words carried unnamed; a `next` other than 0 is `IndexOutOfRange`); row 4 stops after 16 octets; 5.1, point 15 and 5.2, point 5 follow |
+| 5 | B; consistency | `rx.md` row 3 put all of 5.9, point 4 in a waiting row | Fixed: point 4 but for its last paragraph is in row 15 |
+| 6 | B; contract | Both `ironafs-proto` gates omitted ADR 0004 C6, point 3 | Fixed: a numbered condition in each, and in both closing paragraphs |
+| 7 | M; contract | `vl-fs-read.md` row 5 opened the encoding of a file id whose word order is a lead | Fixed: no file id is encoded or decoded; the settling capture is named |
+| 8 | M; contract | Dropped ABORTs and a later keepalive could raise trust unheard | Fixed: rows 3 and 7 tie the keepalive refusal to row 3 being open for ABORT |
+| 9 | M; consistency | `rx.md` row 12c held all of 5.10, point 7 | Fixed: its first three items are in row 14 |
+| 10 | M; contract | The new 12.1 entries lacked the client system and the capture tool, and condition 3 left B1 out | Fixed: both marked MISSING in each 12.1 and added to condition 3; B1 added to condition 3 where a row rests on it |
+| 11 | M; correctness | `directory-format.md` row 1 opened 5.1, point 5, which the page does not show | Fixed: row 1 narrowed; the slots refusal is fail closed |
+| 12 | M; missing mechanism | `vl-fs-read.md` row 10 had no refusal of its own once Rx reports `Aborted` | Fixed: every `Aborted` is row R23 while row 10 waits |
+| 13 | M; consistency | `rx.md` points in two rows or in none | Fixed in part in round 1; the rest in round 2 (below) |
+| 14 | M; consistency | `vl-fs-read.md` row 1 swept in waiting points; row 6 and the closing paragraph disagreed | Fixed in part in round 1; the rest in round 2 (below) |
+| 15 | M; consistency | `directory-format.md` row 8 swept in waiting points; 5.4, point 8 was in no row | Fixed: row 8 names exact points; section 6, points 4 and 5 and 5.4, point 8 are placed |
+| 16 | m; correctness | SB3 and SB7 said more than the records | Fixed |
+| 17 | m; consistency | This record and `rx.md` row 5 differed on a clear bit toward the VL service | Fixed: row 5 gives its reason, and the table below says "open, as a trigger" |
+| 18 | m; consistency | Cross-references in `rx.md` Q1 | Fixed |
+| 19 | m; other | This record's site-selection row and placeholders; `directory-format.md` 10.6 | The row and 10.6 fixed in round 1. The results of the checks are under "Checks" |
+
+The reviewer also left three questions for the owner: whether a run by
+our own sender, with a checker that had not passed review, may be
+OBSERVED at all; whether README, "Status" blocks every merge; and
+whether private material holds the missing provenance. The first two are
+in "Contradictions and limits found" and "least sure of" below.
+
+### Findings of the verification of fix round 1
+
+All five hold. The first two were left by fix round 1, which named
+points by hand; the completeness pass below replaces that.
+
+| No. | Severity; kind; origin | Finding | Disposition |
+|---|---|---|---|
+| 1 | M; consistency; fix round 1 | `rx.md`: section 6, point 3's short forms open in row 15 against row 9; 5.7, point 6's range rules in no row; section 6, point 7's RTT sentence open; 5.7, point 8 in two rows | Fixed: row 9 holds 5.4, point 12, 5.7, point 6's range rules and section 6, points 2 and 3; row 11 the RTT sentence; rows 10 and 12b split point 8 by name; row 15 names its points of section 6 |
+| 2 | M; consistency; fix round 1 | `vl-fs-read.md`: the arguments of 5.1.4, point 4, 5.8's V1 and A1, A8 and A10 in no row; A9 open; 12.2 called XDR results OBSERVED | Fixed: row 5 holds those arguments, row 10 V1 and A9, row 6 A1 and A8, row 4 A10; 12.2 splits the framing row and keeps results UNVERIFIED |
+| 3 | M; other; fix round 1 | This record called finding 19 fixed with a placeholder left | Fixed: the disposition says what was done, and the results are under "Checks" |
+| 4 | m; consistency; fix round 1 | Stale rows in this record's tables after round 1 | Fixed: the directory table, the provenance point and the owner's rows 0 and 4 |
+| 5 | m; consistency; fix round 1 | `rx.md` row 12a named no experiment for a missing-packet entry; `directory-format.md` row 1 left 5.1, point 5 out of its claims and called a narrowed row waiting | Fixed |
+
+### Completeness pass
+
+Done by a small script after fix round 2, at the commit before this
+record's last. For each specification it takes every numbered point of
+the sections its Q1 covers from the specification's own numbering (a
+section without numbered points counts as one unit; `vl-fs-read.md`
+5.8's four entries and section 6's eleven rows count singly), and
+checks a hand-written map of the rows against it: each unit is in
+exactly one row, or is split into named clauses that are each in
+exactly one row; every row named exists; and each row's text cites the
+section of every unit mapped to it.
+
+| Specification | Units | Whole, in one row | Split | Clauses of the split units | Rows | In no row | In two rows |
+|---|---|---|---|---|---|---|---|
+| `rx.md` (5.1 to 5.12, sections 6 and 7) | 102 | 87 | 15 | 33 | 17 | 0 | 0 |
+| `vl-fs-read.md` (5.1.1 to 5.9, sections 6 and 7) | 71 | 63 | 8 | 16 | 10 | 0 | 0 |
+| `directory-format.md` (5.1 to 5.6, sections 6 and 7) | 54 | 52 | 2 | 4 | 8 | 0 | 0 |
+
+Its limit: the map is the author's reading of each row's words. The
+script proves that the map is complete and without overlap, and only
+coarsely that the rows say what the map says. It found one more
+overlap before it passed, 5.4, point 11 of `rx.md` in rows 1 and 4,
+now in row 4 alone.
+
+### After the fix rounds: what the gate frees
+
+Less than the first draft said. Rx may hold its header and plain-ACK
+decoder, connections, one call at a time, receiving, and sending one
+packet, but sends no ACK, so it is not shown to work against a server.
+`ironafs-proto` may hold its own rules and request framing, and encodes
+no file id and no UUID. The directory decoder may be written and does
+not merge.
+
+### Rows that later evidence must revisit
+
+Two branches sit on this one and bring recordings of their own. This
+table is right on this branch's evidence only. They must revisit:
+
+- **The Rx campaign's branch:** `rx.md` rows 6 (channels), 9 (ACK
+  forms), 11 (retransmission and the window), 12a (the ACKs to send,
+  their timing and trailer values), 12b (feedback ACKs), 12c (pings),
+  and row 3 if any control packet was captured; and conditions 2 and 3
+  for fixtures and provenance.
+- **The layouts' branch:** `vl-fs-read.md` rows 4, 5 (the file id's
+  order, padding), 6 (every reply layout), 7 (site flags), 8 (the UUID)
+  and 2 (reply framing); `directory-format.md` rows 1 (point 5), 2, 3
+  (`next`, the identifier words), 4, 5 (the bucket rule's branches) and
+  6; and each condition 3.
 
 ## What changed
 
@@ -109,7 +219,7 @@ needs an allowlisted passage or a black-box fixture.
 | Extended ACK form; negative entries; codes 2 to 5 | Open | SA12, SA20, SA22 |
 | Retransmission, window growth, the meaning of the four trailer words | Open | none; Q12, Q19, Q26 |
 | A first call number above 1; a keepalive's identity | Open | test 14 not run |
-| Bit 31's meaning; a clear bit toward the volume location service | Open | SB2's limit |
+| Bit 31's meaning; a clear bit toward the volume location service | Open as an observation. Row 5 keeps the clear bit open as code: it is ADR 0006 D1.1's decision and fails closed on a changed word; the VL read is a trigger | SB2's limit |
 | A client's own ping; the 46-byte PING | Open | SA25: pings came from file servers only |
 
 ### vl-fs-read.md
@@ -130,10 +240,10 @@ needs an allowlisted passage or a black-box fixture.
 
 | Claims | State | Evidence |
 |---|---|---|
-| Page 2048, record 32; page count and tag; bucket heads; an entry's `next`, two identifier words and name start; byte order | Proven for one page and one entry | 12.1 B2; 5.1, point 15 |
+| Page 2048, record 32; page count and tag; bucket heads; an entry's two identifier words in their order and its name's start; byte order | Proven for one page and one entry | 12.1 B2; 5.1, point 15 |
 | `..` names the directory itself at a volume root | Proven for three roots | B1 |
 | The bucket rule | Open as to its branches | B2: right for one page's names (program); branch and high octets not recorded |
-| More than one page; continuation records; the 16 to 19 octet case; the legacy format; `.` and `..` below a root | Open | none |
+| More than one page; the slots of page 0 below the bucket heads; a `next` other than 0; which identifier word is the vnode; a name of 16 octets or more; the legacy format; `.` and `..` below a root | Open | none |
 
 ## What may start and what may merge
 
@@ -143,23 +253,24 @@ and subject to the owner's ruling on README, "Status" below.
 
 | Piece of client code | May start now | May merge now | Waits for |
 |---|---|---|---|
-| `ironafs-rx`: header codec, DATA, plain ACK, type drops, its fuzz target (#90 part a) | Yes | Yes | — |
-| `ironafs-rx`: ABORT, BUSY, ACKALL, CHALLENGE, RESPONSE; the extended ACK | No | No | Refused reads captured from a stock client (ABORT); #236 (BUSY, call-0 ABORT); Q14 |
+| `ironafs-rx`: header codec, DATA, plain ACK decoding in its full length, type drops, its fuzz target (#90 part a) | Yes | Yes | — |
+| `ironafs-rx`: ABORT, BUSY, ACKALL, CHALLENGE, RESPONSE; the extended and short ACK forms | No | No | Refused reads captured from a stock client (ABORT); #236 (BUSY, call-0 ABORT); Q14 |
 | `ironafs-rx`: connections and calls, one call at a time per connection, identity draw and reservation, receive and completion (#90 part b) | Yes | Yes | Channels 1 to 3: overlapping stock calls (Q17) |
 | `ironafs-rx`: sending one DATA packet per direction, never resent | Yes | Yes | — |
+| `ironafs-rx`: every ACK it sends | No | No | A run that sends exactly the ACKs of 5.5, point 4 and 5.7, point 9 |
 | `ironafs-rx`: transmit window, retransmission, congestion, trailers applied (#90 part c) | No | No | Loss at the hop, a stock client's multi-packet store, Q26 |
-| `ironafs-rx`: the ACKs of 5.7, point 9 | Yes | Yes | Replies beyond two packets are unproven: the prototype's longer reads |
 | `ironafs-rx`: feedback ACKs, own ping, reachability PING | No | No | The hop campaign; Q16; Q7 |
-| `ironafs-rx`: acceptor role, caps, overload, pause (#90 part d) | Yes | Yes, with no BUSY and no reachability PING | #236; Q7 |
+| `ironafs-rx`: acceptor role, caps, overload, pause, the unverified budget (#90 part d) | Yes | Yes, with no BUSY, no ACK and no reachability PING | #236; row 12a; Q7 |
 | `ironafs-rx`: class interface and null class (#90 part e) | Yes | Yes | Challenge paths: a class other than null |
-| `ironafs-rx`: keepalive start with a drawn call number | No | No | Test 14's keepalive case (#81) |
-| `ironafs-proto`: grant evaluator with an empty table, rights report, error set, request refusals, checks over decoded values, variant memo | Yes | Yes for this gate; C6, point 3 also puts the wire time table before `ironafs-proto` | Known bits: Q7 |
-| `ironafs-proto`: framing, the four numbers, the `fs.fetch_status` request | Yes | Yes, as above | — |
+| `ironafs-rx`: keepalive start with a drawn call number | No | No | Test 14's keepalive case (#81), and row 3 open for ABORT |
+| `ironafs-proto`: grant evaluator with an empty table, rights report, error set, request refusals, checks over decoded values | Yes | Not before the wire time table is reviewed (C6, point 3) | Known bits: Q7 |
+| `ironafs-proto`: request framing, the four numbers, the arguments of `vl.get_entry_by_name` | Yes | As above | — |
+| `ironafs-proto`: any request that carries a file id; the UUID; `vl.get_addrs` | No | No | A capture with a known, distinct vnode and uniquifier; a UUID fixture |
 | `ironafs-proto`: every reply decoder (status, fetch, VL entry, addresses) | No | No | The layouts written into 5.1 from the stock client's recordings, no new run; then stage C |
 | `ironafs-proto`: the five procedures not yet observed | No | No | A stock capture of each |
-| `ironafs-proto`: site selection | Yes (it refuses every site) | Yes | Q8's campaign, before any lookup can succeed |
-| `ironafs-proto`: abort classification, fallback on abort | No | No | `rx.md` row 3, then Q10 |
-| `ironafs-proto`: directory decoder | Yes | No | The bucket rule's branch, from the second session's material; then one-page, short-name directories merge. Stage B for the rest |
+| `ironafs-proto`: site selection | Yes (it refuses every site) | As above | Q8's campaign, before any lookup can succeed |
+| `ironafs-proto`: abort classification, variant memo, fallback on abort | No | No | `rx.md` row 3, then Q10 |
+| `ironafs-proto`: directory decoder | Yes | No | The bucket rule's branch, from the second session's material; then one-page directories with names of at most 15 octets, one to a chain. Stage B for the rest |
 
 ## Contradictions and limits found
 
@@ -176,9 +287,12 @@ and subject to the owner's ruling on README, "Status" below.
    readings into the specification, rests on readings made under that
    permission. The written rule should be amended or the readings redone
    under it; that is a policy decision, not this change's.
-3. **Provenance of the prototype's runs.** Both records mark the server
-   release MISSING. The gates make it a merge condition for any fact that
-   rests on those runs alone.
+3. **Provenance of the prototype's runs and of B1.** Both records mark
+   the server release MISSING, and neither gives the client's operating
+   system and version or the capture tool and its version. B1 lacks all
+   three and was read under the permission of point 2. Each gate's
+   condition 3 makes these a merge condition for any fact that rests on
+   them.
 4. **Other gates stand.** `wire-time.md`, `callbacks.md` and
    `keepalive-and-server-time.md` each still hold their code back. ADR
    0004 C6, point 3 puts the wire time table before `ironafs-proto`.
@@ -191,11 +305,11 @@ and subject to the owner's ruling on README, "Status" below.
 
 | Order | Experiment | New lab run | Frees |
 |---|---|---|---|
-| 0 | Write the two agreeing readings of the stock client's recorded lookup, status and fetch calls into `vl-fs-read.md`, with fixtures. Read the server release from the #462 sessions' logs | No | Every reply decoder of the read path; the fixtures' provenance |
+| 0 | Write the two agreeing readings of the stock client's recorded lookup, status and fetch calls into `vl-fs-read.md`, with fixtures. Read the server release, the client's system and the capture tool's version from the #462 sessions' material, and settle B1's provenance | No | Every reply decoder of the read path; the fixtures' provenance |
 | 1 | Stage B: the stock client lists crafted directories (several pages, long names, high octets, `baacy`, one chain, empty, below a root) | One | The whole directory decoder |
 | 2 | Stage C, part one: one site's version or release state changed at a time; one ACL right and one mode bit at a time; files of sizes around a multiple of four | One campaign | Site selection, so that a lookup can succeed; the grant table, so that reads can be cached; padding |
 | 3 | A stock client's refused reads: a missing volume, a removed file, a refused permission | One | Receiving ABORT, the `Aborted` outcome, the error mapping for those codes |
-| 4 | The prototype's reads of the lab's 64 KiB and 1 MiB files with IronAFS's own ACKs and trailers | One | Confidence in replies beyond two packets |
+| 4 | The prototype's reads, of one packet and of the lab's 64 KiB and 1 MiB files, sending exactly IronAFS's own ACKs and trailers | One | `rx.md` row 12a: every ACK IronAFS sends, without which the open Rx subset is not shown to work |
 | 5 | One request and one reply dropped at the hop, stock client and server | One | Retransmission of the single packet, feedback ACKs |
 | 6 | Overlapping calls from a stock client | One | Channels 1 to 3 |
 | 7 | Test 14 at the test cell, #236, #81's receipt | Several | BUSY, the keepalive start, the closing of #55 |
@@ -236,9 +350,10 @@ calls 213 and 214 came.
 4. **Whole-word matching of the connection word.** It is argued right under
    both readings. On the incoming side it counts one peer connection as up
    to four records against `rx.in.conns_per_peer_max`.
-5. **Reading an ACK with bit 3 set as a plain ACK.** The harm is bounded
-   only because no send depends on the trailers while row 11 is narrowed.
-   Row 9 must be looked at again when row 11 opens.
+5. **Sending no ACK at all** (row 12a after fix round 1). It is what the
+   evidence on this branch supports, and it leaves the open Rx subset
+   unproven against any server. The stock client's own trailer values
+   were seen and accepted; IronAFS's were not.
 6. **No retransmission at all** makes the open subset useless on a lossy
    path. It is the honest state of the evidence, not a design.
 7. **Refusing volume names and fetch counts that are not a multiple of
@@ -257,7 +372,8 @@ calls 213 and 214 came.
 No definition in code was added or changed, so there is no consistency
 pass.
 
-- `cargo xtask reuse-report --worktree HEAD`: @@REUSE@@
-- `cargo xtask check`: @@CHECK@@
+The reuse reports and `cargo xtask check` are run once on the commit
+before this record's last, and that last commit, which changes only
+this record, puts their results here.
 
 Written by claude-code:claude-mythos-5-2 for the maintainer.

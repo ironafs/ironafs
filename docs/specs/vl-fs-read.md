@@ -341,8 +341,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
 5. **Services.** The file service is Rx service 1 at UDP port 7000; the
    VL service is Rx service 52 at UDP port 7003 `[V1 rxservice.txt:
    UNVERIFIED]` `[DES-011]`. Calls to both were served at those ports
-   under those service ids `[B2, B3: OBSERVED (12.1)]`; the file
-   service's id rests on the program's own check. The service id cannot change on a connection
+   under those service ids `[B2, B3: OBSERVED (12.1)]`; a stock
+   client's calls carried the same two ids ([rx.md](rx.md), 12.1,
+   SA18). The service id cannot change on a connection
    after its first call `[X1 "Rx Connections": UNVERIFIED]`; IronAFS opens
    one connection per service ([rx.md](rx.md), 5.6).
 
@@ -971,7 +972,12 @@ The first failure ends the decode and nothing from the reply is used
 3. No request carries a reserved field whose value IronAFS chooses until
    the capture-backed revision shows one; that revision states each
    reserved field's value on encode (README, "What every format
-   specification states", point 5).
+   specification states", point 5). The recordings show two
+   requests with words that nothing varied, and they are sent as
+   recorded `[B4, B5: OBSERVED (12.1, L4, L10)]`: in `vl.get_addrs`
+   the word 4 and three zero words before the UUID; in
+   `fs.fetch_data64` the zero word before the offset and the one
+   before the length.
 
 ### 5.6 States and ordering
 
@@ -1594,7 +1600,13 @@ program's own checks alone.
 Their limits are the two records' own. The records give the expected
 server release from the lab's build record; the version line of the
 sessions' own logs was not read, so the release is MISSING as fixture
-provenance. B3's checker had not passed its last review, and the
+provenance. Neither record gives the client's operating system and
+version or the capture tool and its version: MISSING. Read since, on
+2026-12-24: in each of the five sessions the log of every file
+server read from prints the package line
+`openafs-fileserver 1.8.16.1-1`, and every log opens with the kernel
+string of Debian's Linux 7.1.8 package. The capture tool's version
+line is in no log. B3's checker had not passed its last review, and the
 maintainer ruled that its result counts. One server release, one
 client address, no loss reported, the null class.
 
@@ -1836,7 +1848,8 @@ independent source or capture that would confirm the fact, and its state.
 
 | Item | Fact | Source and register | Corroboration | Label |
 |---|---|---|---|---|
-| Framing | procedure number, then XDR arguments; XDR results | X1 "RPC Layer", E5; B2 to B5, 12.1 | stage C capture of every other call (Q1) | OBSERVED for five procedures on one release |
+| Framing | procedure number, then XDR arguments | X1 "RPC Layer", E5; B2 to B5, 12.1 | stage C capture of every other call (Q1) | OBSERVED for five procedures on one release |
+| Framing | XDR results | X1 "RPC Layer", E5; B4 and B5, 12.1, L3, L4, L6, L9 and L10 | a second release | OBSERVED for the replies of five procedures: words, most significant octet first; the counted octets of a data reply are not an XDR opaque (5.1.1, point 4) |
 | Framing | server errors positive, Rx errors negative | V1 errors.html, E7; `[DES-055]` | stage C error scenarios (Q10) | UNVERIFIED |
 | Services | file service 1 at 7000, VL service 52 at 7003 | V1 rxservice.txt, E7; `[DES-011]`; B2 and B3, 12.1 | a second release | OBSERVED on one release (the file service's id: program) |
 | Numbers | 527, 533 (VL); 132, 65537 (file service) | V1 rx/VL.txt, rx/RXAFS.txt, E7; B2 to B5, 12.1 | a second release | OBSERVED on one release |
@@ -1913,41 +1926,54 @@ merge, and which waits for what.
      before it is added, with its fixture provenance (README, rules 4
      and 14; ADR 0001, "Test tools and test data"). Nothing merges
      from a fact that has no such fixture.
-  3. A fact that rests on B2 to B5 also needs the server release read
-     from that session's own log, which 12.1 marks MISSING.
+  3. A fact that rests on B2 to B5 also needs what 12.1 marks MISSING
+     for them (README, rule 4). For B2 and B3: the capture tool's
+     version line; their release line and kernel string are now
+     recorded there. For B4 and
+     B5: the version lines of the server release and of the capture
+     tool read from the run itself; 12.1 has them from the lab's
+     build record and the signed records only. A fact that rests on
+     B1, B4 or B5 also needs the difference between the written rule
+     on raw captures and the permission they were read under resolved
+     by the owner.
   4. That a program decoded a reply is no statement of its layout. A
      codec merges for a field only once 5.1.3 or 5.1.4 states the
      field's position, width and order with an OBSERVED label (ADR
      0004, C6, point 1: no specification, no code).
   5. This gate stands beside README, "Status", and lifts no part of
      it.
+  6. ADR 0004, C6, point 3 (Firm) stands beside this gate: the table
+     of wire time fields ([wire-time.md](wire-time.md)) is written and
+     reviewed before any code of `ironafs-proto` merges, whatever the
+     state of a row here.
 
   | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
   |---|---|---|---|---|---|
-  | 1 | IronAFS's own rules, which read no layout: the caps and limits (5.2), the encoder's refusals (5.5, point 2), the checks of 5.4 as rules over decoded values, states and ordering (5.6), the evaluator and the rights report with an empty table of known bits (5.7), the catalogue's logic (5.8), arithmetic (section 6) and the error set (section 7) | decisions and `[OWN]` points | open | none | — |
-  | 2 | Framing: a procedure number, then XDR arguments; XDR results; the two services and their ports (5.1.1, points 1, 2 and 5) | B2 to B5 | open | none; how an abort arrives follows [rx.md](rx.md), section 13, Q1, row 3 | — |
-  | 3 | The numbers 132, 65537, 65536, 527 and 533 (5.1.2) | B2 to B5; 65536 by B4 and B5 alone | open | none | — |
-  | 4 | The numbers 526, 155, 130 and 149, and everything of those four procedures (5.1.2; 5.1.4, points 2 and 7, point 5 for `fs.bulk_status` and point 6 for `fs.fetch_data`; 5.4, point 14) | none: the registry alone, a lead (Q2) | waits | None of the four is sent. A lookup by id fails with `not supported`. A listing asks for each file's status with `fs.fetch_status`, F3's base case (row 6 keeps the inline call unsent as well). Where a server refuses the 64-bit fetch there is no fallback and the read fails. A statistics answer fails with the generic failure (Q11). | A stock client's capture of each: a lookup by volume id, the quota command, and the plain bulk call and a 32-bit fetch if a supported release still sends one (Q3, Q5, Q9) |
-  | 5 | The layouts this specification stated first, with the prototype's observation: a file id as three 32-bit words with the volume id first; a server address as one word, most significant octet first; a volume name as a length, its bytes and zero fill; a `fs.fetch_data64` reply as a zero word, a count, that many data bytes with no fill, and 120 further bytes (5.1.1, point 4; 5.1.3, points 1 and 7; 5.1.4, point 1) | B2 to B5 | narrowed | A volume name whose length leaves 2 or 3 over a multiple of four is refused before sending (`NameInvalid`): names of 8 and 9 bytes were sent, so the fill for those lengths is not shown. A fetch reply whose first word is not zero, or whose count is one more than a multiple of four, is `ReplyInvalid`: the count's upper half is MISSING, and the absence of fill is shown for counts that leave 0, 2 and 3 (Q3). Which of a file id's last two words is the vnode rests on I1 alone; a codec carries them in order and names neither on the wire. | A fetch of a file one byte longer than a multiple of four, a lookup of volumes with names of 10 and 11 bytes, and a fetch past 2³² (Q3) |
-  | 6 | The layouts 5.1.3 and 5.1.4 now state from the stock client's recordings: the status record, the callback promise and the volume sync record as 21, 3 and 6 words, and their order after the data; in the status record, the kind (a file or a directory), the length and the mode; the VL entry's words; the request and the reply of `vl.get_addrs` for a server with one address; the offset and length words of a fetch request (5.1.3, points 2 to 5; 5.1.4, points 3, 4 and 6). The recorded layout of `fs.inline_bulk_status` (5.1.4, point 5) is stated and stays closed | B4, B5; B2 and B3 for one file, one directory and one volume | narrowed | A decoder reads a role only from a word that 5.1.3 ties to it with an OBSERVED label, and carries every other word as a wire word that nothing interprets (5.1.3, point 2, last row; point 5, last row). While this row is narrowed: (a) `fs.inline_bulk_status` is not sent, since how an item reports a failure is MISSING and a reply that hid one would pass 5.4, point 10 (Q5); (b) a fetch is sent only at offset 0 and for at most `fs.fetch.chunk_max` bytes, so its two upper words and its offset word are zero and its length word is below 2³¹; any other is `RangeNotSupported` before sending, and an object longer than that cannot be read: with no word for a file's data version, 5.4, point 9 lets nothing be assembled from two fetches or cached, and two reads at different offsets could not be shown to be of one version; (c) a status record whose words 15 to 20 are not all zero is `ReplyInvalid`, since no such record was seen and an upper half of the length is MISSING; (d) a status record of kind 3 is `UnknownFileType`, since only mount objects were seen with it; (e) in a VL entry, a name word above 127, a nonzero name word after a zero one, or a nonzero word in a site row at or past the count is `ReplyInvalid`, with 5.4, point 11's bound on the count; (f) a `vl.get_addrs` reply that is not 60 bytes, or whose three words after the identity are not each 1, is `ReplyInvalid`; (g) a role with no word (the access masks, the owner and group, the times, the parent) is not read: with no mask, 5.7, point 2 leaves every mask operation undecided (row 9). | Stage C for what the recordings do not hold, as 12.1 lists under "Not exercised by B4 and B5": first a file rewritten once, for the data version's word, and a bulk call with an item that fails (Q5); then a file linked, re-owned and in a directory below a root; an object past 2³² bytes; a server with two addresses. For kind 3: one recorded ordinary symbolic link, or the namespace specification's rule for mount objects (#80), which L11 bears on |
-  | 7 | The meaning of each site flag, and so which site holds which version in which release state (5.1.3, point 5; 5.4, point 11) | B1 and B3 for presence. B4 and B5: one whole value on the read/write site and another on a read-only site, in fully released volumes only; no other value, and no release state, varied | waits | As 5.4, point 11 says: no site qualifies, and a lookup that reaches site selection fails with `offline`. | One site's version or release state changed at a time, with the VL entries compared (Q8) |
-  | 8 | The UUID's two forms (5.1.3, point 6; 5.4, point 13) | B1; B3, B4 and B5 for accepted zero-extended requests with octets of 128 and more | narrowed | As 5.1.3, point 6 says: a request is zero-extended, and a reply is accepted only sign-extended. | Q8's paired requests, for the sign-extended form in a request, which nothing sends |
-  | 9 | The bit of each rights letter, and the mode rule (5.7, points 1, 2 and 5) | none: V6 and V8, leads | waits | As 5.7, point 2 says: the table of known bits is empty, every mask operation is undecided, and the server decides on a fresh call. | One ACL right at a time, then each mode bit, as one user, on a file, a directory and a link (Q7) |
-  | 10 | Abort codes, the variant memo and the choice of a fallback on an abort (5.9; 5.6, point 2; 5.8, F1 to F3) | none: the registry alone | waits | Rx reports no `Aborted` while rx.md's row 3 waits: a refused call ends as `Timeout`. No memo is made, so the preferred procedure is always tried. | The refused reads of rx.md's row 3 give the codes for a missing volume, a missing file and a refused permission. #236's crafted request gives the answer to an unknown procedure (Q10) |
+  | 1 | IronAFS's own rules, which read no layout: the caps and limits (5.2) and the absence of versions (5.3); the canonical encoding and the encoder's refusals (5.5, point 1 but for its UUID clause, and point 2); the checks of 5.4, points 1 to 9 and 12, as rules over decoded values; the order of a read and the location cache (5.6, points 1 and 3); the evaluator and the rights report with an empty table of known bits (5.7, but for points 1, 2 and 5 and the letters point 4 needs, which row 9 holds); section 6, A2 to A7; the error set (section 7, but for its `Aborted` row) | decisions and `[OWN]` points | open | none | — |
+  | 2 | Framing of a request: a procedure number, then XDR arguments; the two services and their ports (5.1.1, points 1 and 5) | B2 to B5; [rx.md](rx.md), 12.1, SA18 for the two service ids from a stock client | open | none. The framing of a reply (5.1.1, point 2) is row 6's, and how a failure arrives (5.1.1, point 3) waits with row 10 | — |
+  | 3 | The numbers 132, 65537, 65536, 527 and 533 (their rows of 5.1.2) | B2 to B5; 65536 by B4 and B5 alone | open | none | — |
+  | 4 | The numbers 526, 155, 130 and 149, and everything of those four procedures (their rows of 5.1.2; 5.1.4, points 2 and 7, point 5 for `fs.bulk_status` and point 6 for `fs.fetch_data`; 5.4, point 14; section 6, A10) | none: the registry alone, a lead (Q2) | waits | None of the four is sent. A lookup by id fails with `not supported`. A listing asks for each file's status with `fs.fetch_status`, F3's base case (row 6 keeps the inline call unsent as well). Where a server refuses the 64-bit fetch there is no fallback and the read fails. A statistics answer fails with the generic failure (Q11). | A stock client's capture of each: a lookup by volume id, the quota command, and the plain bulk call and a 32-bit fetch if a supported release still sends one (Q3, Q5, Q9) |
+  | 5 | The layouts this specification stated first, with the prototype's observation: a server address as one word, most significant octet first; a volume name as a length, its bytes and zero fill; a `fs.fetch_data64` reply as a zero word, a count, that many data bytes with no fill, and 120 further bytes; a file id as three 32-bit words with the volume id first (5.1.1, point 4; 5.1.3, points 1 and 7; the arguments of 5.1.4, points 1 and 4) | B2 to B5 | narrowed | A volume name whose length leaves 2 or 3 over a multiple of four is refused before sending (`NameInvalid`): names of 8 and 9 bytes were sent, so the fill for those lengths is not shown. A fetch reply whose first word is not zero, or whose count is one more than a multiple of four, is `ReplyInvalid`: the count's upper half is MISSING, and the absence of fill is shown for counts that leave 0, 2 and 3 (Q3). A file id's last two words are sent only as the two identifier words of a directory entry, in the entry's order, as the directory decoder hands them on ([directory-format.md](directory-format.md), section 13, Q1, row 3): that order was served for 27 files whose two words differ (12.1, L5). Which of the two is the vnode and which the uniquifier still rests on a lead alone, so no code depends on which is which, and a file id from any other origin is not sent. | For the file id: a file whose vnode and uniquifier are known from a record of the lab's own, not from the directory page, and ids of 2³¹ and above (Q6). For the rest: a fetch of a file one byte longer than a multiple of four, a lookup of volumes with names of 10 and 11 bytes, and a fetch past 2³² (Q3) |
+  | 6 | The layouts 5.1.3 and 5.1.4 now state from the stock client's recordings: the framing of a reply; the status record, the callback promise and the volume sync record as 21, 3 and 6 words, and their order after the data; in the status record, the kind (a file or a directory), the length and the mode; the VL entry's words; the arguments and results of `vl.get_addrs` for a server with one address; the offset and length words of a fetch request; the reserved words of those two requests (5.1.1, point 2; 5.1.3, points 2 to 4, and point 5 but for the meaning of its flags; the results of 5.1.4, points 1 and 4; 5.1.4, point 3, and point 6 for `fs.fetch_data64`; 5.5, point 3; section 6, A1, A8 and A12). The recorded layout of `fs.inline_bulk_status` (5.1.4, point 5; 5.4, point 10) is stated and stays closed | B4, B5; B2 and B3 for one file, one directory and one volume | narrowed | A decoder reads a role only from a word that 5.1.3 ties to it with an OBSERVED label, and carries every other word as a wire word that nothing interprets (5.1.3, point 2, last row; point 5, last row). While this row is narrowed: (a) `fs.inline_bulk_status` is not sent, since how an item reports a failure is MISSING and a reply that hid one would pass 5.4, point 10 (Q5); (b) a fetch is sent only at offset 0 and for at most `fs.fetch.chunk_max` bytes, so its two upper words and its offset word are zero and its length word is below 2³¹; any other is `RangeNotSupported` before sending, and an object longer than that cannot be read: with no word for a file's data version, 5.4, point 9 lets nothing be assembled from two fetches or cached, and two reads at different offsets could not be shown to be of one version; (c) a status record whose words 15 to 20 are not all zero is `ReplyInvalid`, since no such record was seen and an upper half of the length is MISSING; (d) a status record of kind 3 is `UnknownFileType`, since only mount objects were seen with it; (e) in a VL entry, a name word above 127, a nonzero name word after a zero one, or a nonzero word in a site row at or past the count is `ReplyInvalid`, with 5.4, point 11's bound on the count; (f) a `vl.get_addrs` reply that is not 60 bytes, or whose three words after the identity are not each 1, is `ReplyInvalid`; (g) a role with no word (the access masks, the owner and group, the times, the parent) is not read, so A8's conversion of a protection id is not coded: with no mask, 5.7, point 2 leaves every mask operation undecided (row 9); (h) the length is read from one word, and A1's second half is not coded. | Stage C for what the recordings do not hold, as 12.1 lists under "Not exercised by B4 and B5": first a file rewritten once, for the data version's word, and a bulk call with an item that fails (Q5); then a file linked, re-owned and in a directory below a root; an object past 2³² bytes; a server with two addresses. For kind 3: one recorded ordinary symbolic link, or the namespace specification's rule for mount objects (#80), which L11 bears on |
+  | 7 | The meaning of each site flag, and so which site holds which version in which release state (the flags of 5.1.3, point 5; 5.4, point 11) | B1 and B3 for presence. B4 and B5: one whole value on the read/write site and another on a read-only site, in fully released volumes only; no other value, and no release state, varied | waits | As 5.4, point 11 says: no site qualifies, and a lookup that reaches site selection fails with `offline`. | One site's version or release state changed at a time, with the VL entries compared (Q8) |
+  | 8 | The UUID: its eleven words and the form of its octets in a request and in a reply (5.1.3, point 6; 5.4, point 13; the UUID clause of 5.5, point 1; section 6, A11) | B1 for the two directions. B4 and B5: eight `vl.get_addrs` requests and replies, four UUIDs, each with octets of 128 and more, zero-extended in the request and sign-extended in the reply and in every site row (12.1, L3 and L4); B3 for three more answered requests. The meaning of the first three words is V4's alone, a lead | narrowed | As 5.1.3, point 6 says: a request is zero-extended, and a reply is accepted only sign-extended. No code reads the three leading words but to compare and to carry them. | Q8's paired requests, for the sign-extended form in a request, which nothing sends |
+  | 9 | The bit and the meaning of each rights letter, and the mode rule (5.7, points 1, 2 and 5, and the letters point 4 needs) | none: V6 and V8, leads | waits | As 5.7, point 2 says: the table of known bits is empty, every mask operation is undecided, and the server decides on a fresh call. | One ACL right at a time, then each mode bit, as one user, on a file, a directory and a link (Q7) |
+  | 10 | Abort codes, how a failure arrives, the variant memo and the choice of a fallback on an abort (5.1.1, point 3; 5.9; 5.6, point 2; 5.8, F1 to F3 and V1; section 6, A9; section 7's `Aborted` row) | none: the registry alone | waits | Rx reports no `Aborted` while rx.md's row 3 waits: a refused call ends as `Timeout`. Once Rx does report one, and for as long as this row waits, every `Aborted` outcome is classified as 5.9's row R23, whatever its code: the generic failure, counted, with no memo, no fallback and no retry. | The refused reads of rx.md's row 3 give the codes for a missing volume, a missing file and a refused permission. #236's crafted request gives the answer to an unknown procedure (Q10) |
 
-  So today the open code is the rules of row 1, the framing and
-  numbers of rows 2 and 3, and, under the refusals of rows 5, 6 and
-  8, the requests and reply decoders of four of the five procedures
-  of row 3, all but the inline bulk call: enough to look a volume up
-  by name, to resolve a server's one address, and to read the status
-  of a file or a directory and, in one fetch, the bytes of one no
-  longer than `fs.fetch.chunk_max`. Site selection still fails with
-  `offline` (row 7), every mask operation is still undecided (row 9),
-  no object is read in more than one fetch, and no symbolic link or
-  mount object can be read (row 6), so no path can be walked across
-  a volume boundary on these rows alone.
-  Each open part still needs its inspected fixture and the release
-  line of conditions 2 and 3 before its code merges.
+  So today the open code is the rules of row 1, the request framing
+  and numbers of rows 2 and 3, and, under the refusals of rows 5, 6
+  and 8, the requests and reply decoders of four of the five
+  procedures of row 3, all but the inline bulk call: enough to look a
+  volume up by name, to resolve a server's one address, and to read
+  the status of a file or a directory named by a directory entry and,
+  in one fetch, the bytes of one no longer than `fs.fetch.chunk_max`.
+  Site selection still fails with `offline` (row 7), every mask
+  operation is still undecided (row 9), no object is read in more
+  than one fetch, and no symbolic link or mount object can be read
+  (row 6), so no path can be walked across a volume boundary on these
+  rows alone. Each open part still needs its inspected fixture and
+  what condition 3 names before its code merges, and none of it
+  merges before condition 6 is met.
 
   **What stage C still owes.** Derive each remaining layout from raw
   bytes of the capture matrix's baseline (#51), varying one input at

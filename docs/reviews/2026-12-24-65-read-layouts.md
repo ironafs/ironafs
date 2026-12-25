@@ -97,7 +97,7 @@ recorded where they bear, and their refusals stand.
 **`directory-format.md`.**
 
 - 12.1 gains B3, the seven pages, with observations P1 to P7.
-- 5.1 gains point 16, what the seven pages bear out, and a sentence in
+- 5.1, point 15 gains a second part, what the seven pages bear out, and a sentence in
   point 14.
 - 5.4, point 13 counts four roots.
 - Q1: rows 1, 3, 4 and 6 gain evidence. Row 5, the bucket rule, moves from
@@ -242,3 +242,73 @@ three counts that are not a multiple of four were all mount objects.
 After this round the open code of `vl-fs-read.md` is smaller than this
 record's first version said: four procedures, not five, and one fetch at
 offset 0 for an object of at most `fs.fetch.chunk_max` bytes.
+
+## Join with the gate change's fix rounds
+
+The gate-by-claim change answered two review rounds while this one was
+written (its head 4d6b3022). It was merged in, as a merge commit, after
+fix round 1, and the rows both changes touch were settled once. Its
+conditions and its citations of points by row are kept as it wrote them.
+
+**`vl-fs-read.md`.**
+
+| Row | The gate change's state | After the join | What decides it |
+|---|---|---|---|
+| 2 | open, for a request's framing only | open; B4 and B5 added | The framing of a reply is row 6's |
+| 3 | open, four numbers | open, with 65536 | L1, L9 |
+| 4 | waits, five procedures | waits, four | 65536 is observed; its call stays unsent by row 6 |
+| 5 | narrowed; no file id encoded or sent | narrowed; a file id is sent only as a directory entry's two words in the entry's order, and no code depends on which is the vnode | L5: that order was served for 27 files whose two words differ. Its "settled by" asked for a vnode and uniquifier that are known: they are known from the directory page alone, so the naming stays a lead |
+| 6 | waits | narrowed, with refusals (a) to (h) of fix round 1 | L3, L4, L6, L7, L10 |
+| 7 | waits | waits; evidence added | No release state varied |
+| 8 | waits; no UUID encoded, `vl.get_addrs` not sent | narrowed: zero-extended in a request, sign-extended only in a reply | Its "settled by" asked for a request and reply with octets of 128 and more: L4 has eight, and three more from the prototype. Its reduced fixture is approved and not yet in the repository (below) |
+| Condition 3 | B1 to B3 | names what B4 and B5 lack: the release's and the capture tool's version lines from the runs themselves, and the owner's resolution of the rule on raw captures | — |
+
+Read for condition 3 on 2026-12-24: the logs of all five prototype
+sessions print the package line of each file server read from,
+`openafs-fileserver 1.8.16.1-1`, and open with the kernel string. 12.1
+records it. The capture tool's version line is in no log.
+
+**`directory-format.md`.**
+
+| Row | The gate change's state | After the join | What decides it |
+|---|---|---|---|
+| 1 | narrowed: 5.1, point 5 not shown | narrowed; evidence added | Seven pages show the first entry in slot 13 and slots 0 to 12 marked; none was full, which is what the row asks for |
+| 2 | waits | waits | No object of two pages |
+| 3 | narrowed: no `next` other than 0; no naming of the two words | narrowed: the `next` refusal is lifted; no code names either word | Three chains of two entries (P2). The naming rests on a lead, as in row 5 of `vl-fs-read.md` |
+| 4 | waits: a name is searched for 16 octets | waits; evidence added | One name of 17 octets is not enough to move the bound |
+| 5 | waits | narrowed: a name with an octet of 128 or more, or a rule result of 128, is `WrongBucket` | 30 names, both branches (P5) |
+| 6 | narrowed | narrowed; evidence added | Four roots, nothing below one |
+| Condition 3 | B1, B2 | adds B3, as above | — |
+
+5.2, point 5 loses its clause on `next`. The observations of the seven
+pages now stand as the second part of 5.1, point 15, not as a point of
+their own, so the numbering of 5.1 is unchanged.
+
+**Completeness pass.** The gate change's own script was copied
+unchanged and run on the joined specifications. It checks that every
+numbered point of the sections each Q1 covers is in exactly one row, or
+is split into named clauses each in one row, and that the row cites the
+section. Result at the join: exit 0.
+
+| Specification | Units | Whole | Split | Clauses | Rows | Missing | Extra | Bad | Rows citing nothing |
+|---|---|---|---|---|---|---|---|---|---|
+| `rx.md` | 102 | 87 | 15 | 33 | 17 | 0 | 0 | 0 | 0 |
+| `vl-fs-read.md` | 71 | 63 | 8 | 16 | 10 | 0 | 0 | 0 | 0 |
+| `directory-format.md` | 54 | 52 | 2 | 4 | 8 | 0 | 0 | 0 | 0 |
+
+The script's map is the gate change's and was not edited, so it does not
+know section 6's new row A12; row 6 of `vl-fs-read.md` cites it by hand.
+Its map still files 5.1.4, point 5 and 5.4, point 10 under row 4; row 6
+now names both as stated and closed, and row 4 keeps the plain bulk
+call.
+
+**The reduced fixtures are not added.** The owner approved the 18
+proposed samples on 2026-12-24, and the controller compared each with
+the recordings. Their place is `crates/ironafs-proto/tests/fixtures/`,
+and that crate does not exist. The workspace takes every directory
+under `crates/` as a member, so a directory there without a manifest
+makes cargo refuse the whole workspace (EXECUTED: `cargo metadata` with
+a probe directory, removed again). They go in with the change that
+creates the crate. Until then condition 2 of both Q1s lets nothing
+merge from these rows.
+
