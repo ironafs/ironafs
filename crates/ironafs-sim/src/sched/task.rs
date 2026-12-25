@@ -301,13 +301,15 @@ impl TaskCx {
     }
 }
 
-/// Queues a task's request or answer after a latency drawn from the network stream.
+/// Queues a task's request or answer after a latency drawn from the network
+/// stream, or fails the run if virtual time overflows.
 fn schedule_delivery(state: &mut State, shared: &Shared, kind: EventKind, action: Action) {
     let latency = state.latency();
     let now = shared
         .clock
         .boot()
         .unwrap_or(ironafs_time::BootInstant::from_nanos(0));
-    let due = now.checked_add(latency).unwrap_or(now);
-    state.queue(kind, due, action);
+    if let Some(due) = state.due_after(now, latency) {
+        state.queue(kind, due, action);
+    }
 }

@@ -13,12 +13,14 @@ use std::time::Duration;
 use ironafs_time::{Clock, ClockError, ClockKind, Deadline, Stamp, Waited};
 
 use super::{
-    Body, Config, Failure, Outcome, Polled, Push, Run, SchedPlants, Served, Setup, TaskCx, Wait,
-    World, run, task,
+    Body, Config, Failure, Outcome, Polled, Push, Run, SchedPlants, Served, Setup, Shared, State,
+    TaskCx, Wait, World, prepare, run, task,
 };
 use crate::replay::Replay;
 use crate::scenario::{boot_deadline, pause, segregation};
-use crate::trace::{Entry, How, TaskId, chosen_identities, decisions, terminal, waited_name};
+use crate::trace::{
+    Entry, EventKind, How, TaskId, chosen_identities, decisions, terminal, waited_name,
+};
 
 #[track_caller]
 fn boot_in(cx: &TaskCx, after: Duration) -> Deadline {
@@ -64,11 +66,11 @@ fn one_task_runs_to_its_end() {
     );
 }
 
-struct RefuseTerminal;
+struct RefuseLine(&'static [u8]);
 
-impl Write for RefuseTerminal {
+impl Write for RefuseLine {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.ends_with(b" sched end ok") {
+        if bytes.ends_with(self.0) {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         Ok(bytes.len())
@@ -83,7 +85,7 @@ impl Write for RefuseTerminal {
 fn a_failed_terminal_write_reports_a_host_failure() {
     let outcome = run(
         &Config::new("terminal-write", 1),
-        Some(Box::new(RefuseTerminal)),
+        Some(Box::new(RefuseLine(b" sched end ok"))),
         None,
         |setup| setup.task("worker", |_| {}),
     );
@@ -97,7 +99,7 @@ fn a_failed_terminal_write_reports_a_host_failure() {
     let exit = crate::child::main(
         ["run", "sample", "1"].map(str::to_owned),
         &mut io::empty(),
-        Box::new(RefuseTerminal),
+        Box::new(RefuseLine(b" sched end ok")),
         &mut stderr,
     );
     assert_eq!(exit, crate::child::Exit::SimulatorError);
@@ -113,7 +115,7 @@ fn a_terminal_replay_mismatch_takes_precedence_over_a_failed_write() {
     let edited = format!("{prefix}d1 sched end failed invariant:planted\n");
     let outcome = run(
         &config,
-        Some(Box::new(RefuseTerminal)),
+        Some(Box::new(RefuseLine(b" sched end ok"))),
         Some(Replay::from_trace(&edited)),
         scenario,
     );
@@ -647,6 +649,7 @@ fn a_real_sleep_past_the_watchdog_is_an_unconfirmed_lost_baton() {
 #[derive(Default)]
 struct PushWorld {
     lose: u32,
+    push: Option<Push>,
     pushes: Vec<Push>,
     held: Option<u64>,
     releases: Vec<(u64, Option<Vec<u8>>)>,
@@ -657,11 +660,16 @@ struct PushWorld {
 struct SharedWorld(Arc<Mutex<PushWorld>>);
 
 impl SharedWorld {
-    fn losing(lose: u32) -> Self {
+    fn new(lose: u32, push: Option<Push>) -> Self {
         Self(Arc::new(Mutex::new(PushWorld {
             lose,
+            push,
             ..PushWorld::default()
         })))
+    }
+
+    fn losing(lose: u32) -> Self {
+        Self::new(lose, None)
     }
 
     fn settled(&self) -> Vec<(u64, Option<Vec<u8>>)> {
@@ -685,7 +693,8 @@ impl World for SharedWorld {
         let mut world = self.0.lock().unwrap();
         match request {
             b"push" => {
-                world.pushes.push(push_to_zero(7));
+                let push = world.push.clone().unwrap_or_else(|| push_to_zero(7));
+                world.pushes.push(push);
                 Served::Reply(b"ok".to_vec())
             }
             b"hold" => {
@@ -745,11 +754,9 @@ fn caller_and_acceptor(setup: &mut Setup, world: &SharedWorld, request: &'static
 
 #[test]
 fn a_world_push_reaches_an_accepting_task_and_its_answer_settles_it() {
-    let world = SharedWorld::default();
     let config = Config::new("push", 3);
-    let outcome = run_with(&config, |setup| {
-        caller_and_acceptor(setup, &world, b"push");
-    });
+    let once = || run_push(&config, 0, &push_to_zero(7), None);
+    let (outcome, _, world) = once();
     assert_eq!(outcome.failure, None, "{}", outcome.trace);
     for line in [
         " world push p0 e0 62726b\n",
@@ -761,32 +768,18 @@ fn a_world_push_reaches_an_accepting_task_and_its_answer_settles_it() {
         assert!(outcome.trace.contains(line), "{line}: {}", outcome.trace);
     }
     assert_eq!(world.settled(), vec![(7, Some(b"ack".to_vec()))]);
-    let scenario = |setup: &mut Setup| caller_and_acceptor(setup, &SharedWorld::default(), b"push");
-    let again = run_with(&config, scenario);
-    assert_eq!(outcome.trace, again.trace);
-    let replay = Replay::read(outcome.trace.as_bytes()).unwrap();
-    let replayed = run(&config, None, Some(replay), scenario);
-    assert_eq!(replayed.failure, None);
-    assert_eq!(outcome.trace, replayed.trace);
+    assert_eq!(outcome.trace, once().0.trace);
 }
 
 #[test]
 fn a_lost_attempt_is_retried_and_every_attempt_lost_expires_as_failed() {
-    let world = SharedWorld::losing(1);
-    let outcome = run_with(&Config::new("lose-one", 3), |setup| {
-        caller_and_acceptor(setup, &world, b"push");
-    });
-    assert_eq!(outcome.failure, None, "{}", outcome.trace);
-    assert!(outcome.trace.contains(" world lose p0 try 1\n"));
-    assert!(outcome.trace.contains(" world arrive p0 try 2\n"));
-    assert_eq!(outcome.trace.matches(" accept p0 ").count(), 1);
-    assert_eq!(world.settled(), vec![(7, Some(b"ack".to_vec()))]);
+    assert_retried_push_succeeds(&Config::new("lose-one", 3), &push_to_zero(7));
 
     let world = SharedWorld::losing(3);
     let outcome = run_with(&Config::new("lose-all", 3), |setup| {
         caller_and_acceptor(setup, &world, b"push");
     });
-    assert_eq!(outcome.failure, None, "{}", outcome.trace);
+    assert_push_only_expired(&outcome, &world);
     for attempt in 1..=3 {
         assert!(
             outcome
@@ -794,10 +787,7 @@ fn a_lost_attempt_is_retried_and_every_attempt_lost_expires_as_failed() {
                 .contains(&format!(" world lose p0 try {attempt}\n"))
         );
     }
-    assert!(!outcome.trace.contains(" world arrive p0"));
-    assert!(outcome.trace.contains(" world expire p0\n"));
     assert!(outcome.trace.contains(" t1 op no-call deadline-passed\n"));
-    assert_eq!(world.settled(), vec![(7, None)]);
 }
 
 #[test]
@@ -969,4 +959,308 @@ fn teardown_skips_the_lost_baton_after_a_lower_id_task() {
     assert!(parked_joined, "teardown left the parked task unjoined");
     assert_eq!(terminal(&outcome.trace), Some("end failed lost-baton:t1"));
     assert_eq!(outcome.trace.matches(" sched end ").count(), 1);
+}
+
+/// A strict replay of `outcome` fails the same way and writes the same bytes.
+#[track_caller]
+pub(crate) fn assert_replays(outcome: &Outcome, run_once: impl Fn(Option<Replay>) -> Outcome) {
+    let replay = Replay::read(outcome.trace.as_bytes()).unwrap();
+    let replayed = run_once(Some(replay));
+    assert_eq!(replayed.failure, outcome.failure);
+    assert_eq!(replayed.trace, outcome.trace);
+}
+
+/// Runs `scenario` and returns its outcome with the state it left. The
+/// latency becomes unrepresentable after the step that makes `slow` true,
+/// if given.
+fn run_shared(
+    config: &Config,
+    sink: Option<Box<dyn Write + Send>>,
+    replay: Option<Replay>,
+    slow: Option<fn(&State) -> bool>,
+    scenario: impl FnOnce(&mut Setup),
+) -> (Outcome, Arc<Shared>) {
+    let (run, mut setup) = prepare(config, sink, replay, scenario);
+    let shared = Arc::clone(&run.shared);
+    if let Some(slow) = slow {
+        let watched = Arc::clone(&shared);
+        setup.check_each_step(move || {
+            let mut state = watched.lock();
+            if slow(&state) {
+                state.latency = (u64::MAX, u64::MAX);
+            }
+            Ok(())
+        });
+    }
+    (run.complete(setup), shared)
+}
+
+/// Runs [`caller_and_acceptor`] over a world that starts `push` and loses
+/// its first `lose` attempts, and checks that a replay repeats the run.
+/// `slow` is as for [`run_shared`].
+#[track_caller]
+fn run_push(
+    config: &Config,
+    lose: u32,
+    push: &Push,
+    slow: Option<fn(&State) -> bool>,
+) -> (Outcome, Arc<Shared>, SharedWorld) {
+    run_push_into(config, lose, push, slow, || None)
+}
+
+/// [`run_push`], each run writing its trace to a fresh `sink`.
+#[track_caller]
+fn run_push_into(
+    config: &Config,
+    lose: u32,
+    push: &Push,
+    slow: Option<fn(&State) -> bool>,
+    sink: fn() -> Option<Box<dyn Write + Send>>,
+) -> (Outcome, Arc<Shared>, SharedWorld) {
+    let once = |replay| {
+        let world = SharedWorld::new(lose, Some(push.clone()));
+        let (outcome, shared) = run_shared(config, sink(), replay, slow, |setup| {
+            caller_and_acceptor(setup, &world, b"push");
+        });
+        (outcome, shared, world)
+    };
+    let first = once(None);
+    assert_replays(&first.0, |replay| once(replay).0);
+    first
+}
+
+#[track_caller]
+fn assert_retried_push_succeeds(config: &Config, push: &Push) -> Outcome {
+    let (outcome, _, world) = run_push(config, 1, push, None);
+    assert_eq!(outcome.failure, None, "{}", outcome.trace);
+    assert!(outcome.trace.contains(" world lose p0 try 1\n"));
+    assert!(outcome.trace.contains(" world arrive p0 try 2\n"));
+    assert_eq!(outcome.trace.matches(" accept p0 ").count(), 1);
+    assert_eq!(world.settled(), vec![(7, Some(b"ack".to_vec()))]);
+    outcome
+}
+
+/// The run started after boot and failed on virtual time.
+#[track_caller]
+fn assert_time_overflowed(outcome: &Outcome) {
+    assert!(decisions(&outcome.trace)[0].at > 0);
+    assert_eq!(
+        outcome.failure,
+        Some(Failure::Host("virtual-time-overflow"))
+    );
+    assert_eq!(
+        terminal(&outcome.trace),
+        Some("end failed host:virtual-time-overflow")
+    );
+}
+
+/// The push of the run left nothing in the trace, the queue or the world.
+#[track_caller]
+fn assert_push_not_started(outcome: &Outcome, shared: &Shared, world: &SharedWorld) {
+    for forbidden in [" world push ", " world arrive ", " world expire "] {
+        assert!(
+            !outcome.trace.contains(forbidden),
+            "{forbidden}: {}",
+            outcome.trace
+        );
+    }
+    let state = shared.lock();
+    assert!(state.events.is_empty());
+    assert!(state.pushes.is_empty());
+    assert_eq!(state.next_push, 0);
+    assert_eq!(world.settled(), vec![]);
+}
+
+/// The push of the run was recorded, never arrived and expired.
+#[track_caller]
+fn assert_push_only_expired(outcome: &Outcome, world: &SharedWorld) {
+    assert_eq!(outcome.failure, None, "{}", outcome.trace);
+    assert!(outcome.trace.contains(" world push p0 e0 62726b\n"));
+    assert!(outcome.trace.contains(" world expire p0\n"));
+    assert!(!outcome.trace.contains(" world arrive "));
+    assert_eq!(world.settled(), vec![(7, None)]);
+}
+
+/// The run failed on the operation outside the alphabet.
+#[track_caller]
+fn assert_misused(outcome: &Outcome) {
+    assert_eq!(outcome.failure, Some(Failure::Misuse("op-word")));
+    assert_eq!(terminal(&outcome.trace), Some("end failed misuse:op-word"));
+}
+
+/// A delay past the range of an instant, and one that is past it only when
+/// added to a time after boot.
+const TOO_LONG: [Duration; 2] = [Duration::MAX, Duration::from_nanos(u64::MAX)];
+
+/// Whether an event of `kind` is queued.
+fn queued(state: &State, kind: EventKind) -> bool {
+    state.events.keys().any(|(queued, _)| *queued == kind)
+}
+
+#[test]
+fn push_expiry_overflow_fails_without_recording_or_queueing_push() {
+    let config = Config::new("push-expiry-overflow", 3);
+    for (timeout, attempts) in TOO_LONG.into_iter().flat_map(|t| [(t, 3), (t, 0)]) {
+        let push = Push {
+            attempts,
+            timeout,
+            ..push_to_zero(7)
+        };
+        let (outcome, shared, world) = run_push(&config, 0, &push, None);
+        assert_time_overflowed(&outcome);
+        assert_push_not_started(&outcome, &shared, &world);
+    }
+
+    let mut zero_config = Config::new("push-zero-expiry", 3);
+    zero_config.latency = (0, 0);
+    let zero_expiry = Push {
+        attempts: 0,
+        timeout: Duration::ZERO,
+        ..push_to_zero(7)
+    };
+    let (outcome, _, world) = run_push(&zero_config, 0, &zero_expiry, None);
+    assert_push_only_expired(&outcome, &world);
+}
+
+#[test]
+fn push_retry_interval_overflow_fails_without_queueing_retransmission() {
+    let config = Config::new("push-retry-overflow", 3);
+    for interval in TOO_LONG {
+        let push = Push {
+            interval,
+            ..push_to_zero(7)
+        };
+        let (outcome, shared, world) = run_push(&config, 1, &push, None);
+        assert_time_overflowed(&outcome);
+        assert!(outcome.trace.contains(" world lose p0 try 1\n"));
+        assert!(!outcome.trace.contains(" try 2"), "{}", outcome.trace);
+        assert!(!queued(&shared.lock(), EventKind::Arrive));
+        assert_eq!(world.settled(), vec![]);
+    }
+
+    // With a single attempt, no retry is scheduled, so an unrepresentable
+    // interval never overflows.
+    let single = Push {
+        attempts: 1,
+        interval: Duration::MAX,
+        ..push_to_zero(7)
+    };
+    let (outcome, _, world) = run_push(&config, 1, &single, None);
+    assert!(outcome.trace.contains(" world lose p0 try 1\n"));
+    assert_push_only_expired(&outcome, &world);
+
+    let mut zero_config = Config::new("zero-delay", 3);
+    zero_config.latency = (0, 0);
+    let zero_retry = Push {
+        attempts: 2,
+        interval: Duration::ZERO,
+        ..push_to_zero(7)
+    };
+    assert_retried_push_succeeds(&zero_config, &zero_retry);
+
+    let mut representable_config = Config::new("representable-delay", 3);
+    representable_config.latency = (500_000, 500_000);
+    let representable_retry = Push {
+        attempts: 2,
+        interval: Duration::from_millis(2),
+        ..push_to_zero(7)
+    };
+    let outcome = assert_retried_push_succeeds(&representable_config, &representable_retry);
+    assert!(outcome.trace.contains(" sched time +"), "{}", outcome.trace);
+}
+
+/// Runs a caller that does `before` and then calls a server that answers at
+/// once, over a latency that no instant can hold: nothing is queued, and a
+/// replay repeats the run.
+#[track_caller]
+fn run_undeliverable_call(name: &'static str, before: fn(&TaskCx)) -> Outcome {
+    let mut config = Config::new(name, 3);
+    config.latency = (u64::MAX, u64::MAX);
+    let scenario = |setup: &mut Setup| {
+        setup.server(|_: &[u8]| b"ok".to_vec());
+        setup.task("caller", move |cx: &TaskCx| {
+            before(cx);
+            let _ = cx.call(b"req", boot_in(cx, Duration::from_secs(1)));
+        });
+    };
+    let (outcome, shared) = run_shared(&config, None, None, None, scenario);
+    assert!(shared.lock().events.is_empty());
+    assert_replays(&outcome, |replay| run(&config, None, replay, scenario));
+    outcome
+}
+
+#[test]
+fn task_delivery_and_answer_latency_overflow_fail_without_queueing_event() {
+    let outcome = run_undeliverable_call("delivery-overflow", |_| {});
+    assert_time_overflowed(&outcome);
+    assert!(outcome.trace.contains(" t0 call c0 726571\n"));
+    assert!(!outcome.trace.contains("delivery#"), "{}", outcome.trace);
+    assert!(
+        !outcome.trace.contains(" world reply "),
+        "{}",
+        outcome.trace
+    );
+
+    // The push is in the acceptor's inbox, so its answer meets the overflow.
+    let answerable: fn(&State) -> bool =
+        |state| state.inboxes.values().any(|(_, queue)| !queue.is_empty());
+    let config = Config::new("answer-overflow", 3);
+    let (outcome, shared, world) = run_push(&config, 0, &push_to_zero(7), Some(answerable));
+    assert_time_overflowed(&outcome);
+    assert!(outcome.trace.contains(" respond p0 61636b\n"));
+    assert!(!outcome.trace.contains("answer#"), "{}", outcome.trace);
+    assert!(!outcome.trace.contains(" world answer p0"));
+    assert!(!queued(&shared.lock(), EventKind::Answer));
+    assert_eq!(world.settled(), vec![]);
+}
+
+#[test]
+fn push_first_arrival_latency_overflow_fails_and_zero_attempts_needs_no_arrival() {
+    let config = Config::new("push-arrival-overflow", 3);
+    // The call that starts the push is on its way before the network slows.
+    let called: fn(&State) -> bool = |state| queued(state, EventKind::Delivery);
+    let (outcome, shared, world) = run_push(&config, 0, &push_to_zero(7), Some(called));
+    assert_time_overflowed(&outcome);
+    assert!(outcome.trace.contains(" world reply c0 6f6b\n"));
+    assert_push_not_started(&outcome, &shared, &world);
+
+    // Zero attempts require no arrival instant, so overflowing latency
+    // still lets the push record and expire.
+    let push = Push {
+        attempts: 0,
+        ..push_to_zero(7)
+    };
+    let (outcome, _, world) = run_push(&config, 0, &push, Some(called));
+    assert_push_only_expired(&outcome, &world);
+    assert!(!outcome.trace.contains(" world lose "));
+}
+
+#[test]
+fn virtual_time_overflow_preserves_an_earlier_failure() {
+    let misuse: fn(&TaskCx) = |cx| cx.op("bad word", "x", None);
+    assert_misused(&run_undeliverable_call("first-failure-delivery", misuse));
+
+    let push_config = Config::new("first-failure-push", 3);
+    let push = Push {
+        timeout: Duration::MAX,
+        ..push_to_zero(7)
+    };
+    let (outcome, shared, world) = run_push_into(&push_config, 0, &push, None, || {
+        Some(Box::new(RefuseLine(b" world reply c0 6f6b")))
+    });
+    assert_eq!(outcome.failure, Some(Failure::Host("trace-output")));
+    assert_eq!(
+        terminal(&outcome.trace),
+        Some("end failed host:trace-output")
+    );
+    assert_push_not_started(&outcome, &shared, &world);
+
+    let mut step_config = Config::new("first-failure-step-cost", 3);
+    step_config.step_cost = Duration::MAX;
+    let misuse_alone = |setup: &mut Setup| setup.task("caller", misuse);
+    let outcome = run_with(&step_config, misuse_alone);
+    assert_misused(&outcome);
+    assert_replays(&outcome, |replay| {
+        run(&step_config, None, replay, misuse_alone)
+    });
 }
