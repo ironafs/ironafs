@@ -3,11 +3,13 @@
 
 # Rx transport and the null security class
 
-Status: draft (2026-12-08). Raised in issue #55. The first version was
-written from documents only. This second version records the stage A
-observations of run `P20261208T150938Z-c5e368826004`. ADR 0006's test 14,
-the sender-dependent cases and the keepalive receipt remain due (Q1).
-The `ironafs-rx` crate waits as Q1 says.
+Status: draft (2026-12-24). Raised in issue #55. The first version was
+written from documents only. The second version records the stage A
+observations of run `P20261208T150938Z-c5e368826004`. This version adds
+the runs of a lab prototype (12.1, SB1 to SB7) and gates the
+`ironafs-rx` crate claim by claim (Q1). ADR 0006's test 14, the
+sender-dependent cases and the keepalive receipt remain due, for the
+rows of Q1 that name them.
 
 Kind: protocol. Class: S. Every reply, callback and abort the client
 receives passes through this layer first, any host that can reach the
@@ -25,6 +27,8 @@ plain ACK layout and exchanges, and the idle type-`0x0d` traffic.
 The community draft X1 is a lead under README, "Sources and provenance",
 rules 12 and 14. The rest of the Rx wire facts stay UNVERIFIED. Nothing
 is coded from an UNVERIFIED point ([README](README.md), "Labelling claims").
+Section 13, Q1 says for each group of claims what may be coded, what is
+refused meanwhile, and what waits for which observation.
 
 ## 1. What this implements
 
@@ -890,7 +894,10 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    Bit 31 is clear on connections IronAFS initiates. That leaves 61
    bits in the outgoing identity if X1's reading of the epoch word is
    right `[X1 "Rx Connections": UNVERIFIED]`, and 60 under ADR 0006's
-   caveat otherwise.
+   caveat otherwise. One file service answered calls on connections
+   drawn this way, and kept the word with the bit clear
+   `[SB1, SB2: OBSERVED (12.1 SB1, SB2)]`. The volume location service
+   and other releases remain open (Q4).
 2. **Retirement.** An outgoing connection retires when its user closes
    it, or when it has had no live call for the time its user set when
    opening it. On retirement its epoch and connection id pair is
@@ -2029,7 +2036,7 @@ Every value read from a packet is untrusted (coding standards rule 2).
    | `ReplyTooLarge` | 5.7, point 5 | `sent_any` |
    | `ProtocolViolation` | the machine's own encoder refused a packet (5.5, point 9) | `sent_any` |
    | `IdentityExhausted` | 5.6, point 1 (an open, not a call) | the reason |
-   | `StartRefused` | a keepalive start on a connection with no unused channel (5.6, point 3); nothing was sent | none |
+   | `StartRefused` | a keepalive start on a connection with no unused channel (5.6, point 3), or a start that section 13, Q1 refuses while one of its rows is narrowed or waits; nothing was sent | none |
    | `DeadlineInvalid` | section 6, point 7 | none |
 
 3. **No content in errors** `[OWN]`, from coding standards rule 8: an
@@ -2603,6 +2610,9 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
 - Peer behaviour is OBSERVED only for the cases in 12.1. The remaining
   capture work and reduced fixtures are in Q1.
 - Q26 gates transmit-window and retransmission work on reordered ACKs.
+- The cases and vectors of a claim that waits in Q1 are written with
+  that claim's code, once its row opens. Until then the tests of a
+  narrowed or waiting row assert its refusal.
 - ADR 0006's test 14 is the test cell's, not this crate's.
 - A13 and A14 need the driver and the callback service; until both
   exist they run against the simulator's driver model.
@@ -2690,6 +2700,7 @@ This specification's own choices:
 | D4 | DECISION | [Coding standards](../coding-standards.md), rules 1 to 3, 7, 8, 15 and 20 | 5.2, 5.4, 6, 7, 10 |
 | D5 | DECISION | [xdr.md](xdr.md): the codec the RPC layer runs over Rx's delivered bytes | 2 |
 | SA1–SA28 | OBSERVED | Stage A black-box campaign, 2026-12-08. Venue, run and record locators in 12.1. | 3, 5, 9, 10, 13 |
+| SB1–SB7 | OBSERVED | Five recorded runs of an unshipped lab prototype against released servers, 2026-12-22 and the night after. Records and limits in 12.1. | 5.6, 13 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7, 8, 9, 10 |
 
 No other implementation's source, test data or interface definitions
@@ -2944,16 +2955,129 @@ offsets are decimal, zero-based from the start of the UDP payload.
     Code 8 also occurs during the read (C33,37 / S33,35). These
     cases leave a general cadence and timer rule open (Q15).
 
+**Runs of a lab prototype (SB1 to SB7). EXECUTED.** On 2026-12-22 and
+in the night after it, a program that is never shipped and never
+merges read one known 40-byte file in the same lab: by its identifier
+in two recorded runs, and by its identifier and by a volume and file
+name in three more
+([first record](../reviews/2026-12-22-462-first-file-read.md),
+[second record](../reviews/2026-12-23-462-second-read.md)). Every run
+started from freshly reset machines. The servers were released
+software run as a black box. The sender was IronAFS's own, so only
+what a server accepted or sent is an observation here; the program's
+own bytes show no layout. A separate checker compared each recording
+with the program's log, and no model read a recording. "(program)"
+marks what rests on the program's own checks alone.
+
+The limits are those of the two records. They give the expected server
+release from the lab's build record; the version line of the sessions'
+own logs was not read, so the release is MISSING as fixture
+provenance. The second session's checker had not passed its last
+review, and the maintainer ruled that its result counts. One server
+release, one client address, no loss reported, the null class, no
+reply longer than two packets. Neither record settles ADR 0006's
+test 14 or #236, and neither qualifies a sender.
+
+1. **SB1. A drawn identity is accepted.** In every run the file
+   service served calls on a connection whose epoch and connection id
+   the program had drawn at random (program). In the by-name reads,
+   two connections with different draws were served, by two servers.
+2. **SB2. Bit 31 clear.** In three runs the second file server served
+   three calls on a connection whose epoch word has bit 31 clear. No
+   packet of that connection from either side had the bit set, and
+   the server sent no abort. The volume location service was not
+   tried with the bit clear, and the endpoint was not varied.
+3. **SB3. Call numbers.** Calls numbered from 1 and rising by 1, up
+   to 5, were served on one connection word whose low two bits are
+   clear.
+4. **SB4. Serials.** The program numbered its packets from 1 per
+   connection, rising by 1 (program). Nothing shows that a server
+   checks them.
+5. **SB5. Replies.** Every packet between the program and a server
+   was DATA or ACK and belonged to a known call. Replies of one
+   packet and, for a 2,048-byte directory, of two packets were
+   complete at the packet with the last-packet flag.
+6. **SB6. The acknowledgement of a complete reply.** The program
+   acknowledged each complete reply at once with code 8 (program),
+   and later calls on the same connection were served. Whether a
+   server needs that acknowledgement is not shown.
+7. **SB7. A call from the file server.** Each file server opened a
+   connection of its own to the program and made one call with no
+   arguments, which the program answered in one DATA packet. What the
+   server did with the answer is not shown.
+
 ## 13. Open questions
 
-- **Q1. Capture-backed revision.** Section 12.1 records stage A.
-  ADR 0006's test 14 at the test cell, the sender-dependent cases in
-  #236 and the keepalive receipt on #81 remain due. Record those
-  results, relabel or correct the claims they settle and add reduced,
-  synthetic fixtures with provenance under
-  `crates/ironafs-rx/tests/fixtures/`. #55 and work on the
-  `ironafs-rx` crate wait on this work. Q26 also gates the crate's
-  transmit-window and retransmission work.
+- **Q1. The gate, claim by claim.** Section 12.1 records stage A (SA1
+  to SA28) and the prototype's runs (SB1 to SB7). The table below says
+  what the `ironafs-rx` crate may hold for each group of claims. A row
+  is in one of three states:
+  - **open:** every wire fact its code reads or writes is OBSERVED in
+    12.1, or the row is IronAFS's own choice or an ADR's decision and
+    needs no fact about a peer. Its code may be written and merged.
+  - **narrowed:** part of it is OBSERVED. That part is open. The rest
+    is kept out by the refusal in the row, which is a rule of this
+    specification for as long as the row is narrowed `[OWN]`: each
+    refusal fails closed, and none reads a field or sends a value
+    that rests on an UNVERIFIED claim.
+  - **waits:** no observation covers it. None of it is coded, and the
+    refusal in the row holds meanwhile `[OWN]`.
+
+  A row changes state only by a revision of this specification, at
+  class S, that records the new observation in 12.1 and relabels the
+  claims it settles. Evidence may narrow a refusal. Nothing else may.
+
+  These conditions hold for every row:
+
+  1. An OBSERVED claim holds for its recorded cases: one lab, one
+     server release, the null class (README, "Sources and provenance",
+     rule 4). Code written from it claims no more, and every trigger
+     of section 11 stands.
+  2. Code merges together with a reduced, synthetic fixture for each
+     wire fact it reads or writes, under
+     `crates/ironafs-rx/tests/fixtures/`, inspected by a person before
+     it is added, with its fixture provenance (README, rules 4 and 14;
+     ADR 0001, "Test tools and test data"). Nothing merges from a
+     fact that has no such fixture.
+  3. A fact that rests on SB observations alone also needs the server
+     release read from that session's own log, which 12.1 marks
+     MISSING.
+  4. This gate stands beside README, "Status", and lifts no part of
+     it. A fired "Revisit if" of ADR 0006 keeps the rows it affects
+     waiting until the triggered decision is resolved.
+
+  | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
+  |---|---|---|---|---|---|
+  | 1 | The header: its 28-byte boundary, the offsets of 5.1, point 1, and network byte order; the size checks; peer normalisation (5.4, points 1 to 3, 9 to 11 and 16; 5.5, point 1) | SA1, SA6, SA7, SA15, SA16, SA18; X2 for the mapped prefix | open | none | — |
+  | 2 | The types DATA (1) and ACK (2); the drop of every other type value (5.1, point 2; 5.4, point 4) | SA8, SA27; SB5 | open | none; types 3 to 7 follow row 3 | — |
+  | 3 | BUSY, ABORT, ACKALL, CHALLENGE and RESPONSE: their type values, payloads and contexts, and everything done on receiving or sending one (5.1, points 2 and 4; 5.4, point 5 for these types, and points 13 and 14; 5.5, points 5 and 7; 5.7, points 10 and 15, and point 14's BUSY; 5.8, points 8 and 9; 5.9, points 1 to 8 and 10) | none: SA8's inventory and the SB runs hold no such packet | waits | A received packet of type 3 to 7 is dropped before lookup and counted `unused_type`, as 5.4, point 4 drops types 8 to 13. None is sent: a cancelled or refused call ends locally, and a higher start that 5.7, point 14 would answer with BUSY is dropped and counted `unmatched`. No call ends `Aborted`: a peer's abort costs the call its timeout (5.4, point 13's reason). | For an ABORT with a call number: reads that a server refuses to a stock client (a volume that does not exist, a file another client removed, a refused permission), captured on both sides and each repeated, giving the type, flags, call number, payload length, code and source endpoint. For BUSY, a call-0 ABORT and the answer to an unknown procedure: #236's crafted requests. For CHALLENGE and RESPONSE: a campaign under a class other than null. ACKALL is recorded if a campaign shows one. Test 14 repeats these at the test cell (Q22). |
+  | 4 | The flags on DATA and ACK: direction, request-ack and last-packet. Every other bit is ignored on receipt, a jumbo DATA is dropped, and IronAFS sets none of them but bit 5 on its ACKs (5.1, point 3; 5.4, points 6 and 11; 5.5, points 2, 4 and 6) | SA9 to SA14 | open | none | Q10 and Q20 for the meanings, which no open code depends on |
+  | 5 | The wire identity: the whole epoch word and the whole connection word, the common lookup and the call lookup, the draw and the reservation of ADR 0006 D2.1, and bit 31 clear on outgoing connections (5.5, point 1; 5.6, points 1, 2 and 5 to 7) | SA2, SA3; SB1, SB2 | open | none | Triggers, not a gate: a by-name read with bit 31 clear toward the volume location service; test 14's random identities at the test cell; Q4's endpoint trial |
+  | 6 | The division of the connection word into a 30-bit id and a 2-bit channel, four channels, and one call at a time on each (5.1, point 1; 5.6, points 3 and 7; 5.7, point 1) | only words whose low two bits are clear: SA3, SB3 | narrowed | IronAFS sends only connection words whose low two bits are clear, and runs one call at a time on an outgoing connection; a further call waits inside its deadline or takes another connection. A received packet is matched on the whole connection word. A word that differs only in its low two bits is another connection: unmatched on the outgoing side, and on the incoming side a connection record of its own under the same caps. This is right whether or not X1's division holds. | Overlapping calls from a stock client to one file server, and from a file server to one client, with the connection words compared on both sides (Q17) |
+  | 7 | Call numbers: an ordinary call starts at 1 and each later one adds 1; the checks on an incoming call number (5.6, point 3; 5.4, point 15) | SA4; SB3 | narrowed | The first call number is 1 (Q2). A keepalive start, whose call number would be drawn above 1, is refused with `StartRefused`. | Test 14's keepalive case, whose receipt #81 owes, and its trial of a random first call number |
+  | 8 | Serials: IronAFS's own counter, and no acceptance rule on a received serial (5.6, point 4; 5.4, point 10) | SA7; SB4 | open | none | Q18 for a peer's allocation, which no open code depends on |
+  | 9 | The plain ACK body: its fixed fields, the count, the base table, three octets and up to four trailer words (5.1, point 5; 5.4, point 12, rules 1, 2 and 4) | SA19 to SA24 | narrowed | The extended form waits (5.4, point 12, rule 3; G5; the extended cases of R8 and R8a). Bit 3 is not interpreted on an ACK, as 5.4, point 11 says of a flag not defined for its type, and the body is read by rule 2 whatever that bit holds. If a peer sent the extended form, a trailer word could be misread; 5.7, point 7's bounds apply to it, and under row 11 no send depends on it. | A campaign in which a peer reports a span that needs the extended form, or the record that no stimulus produced one (Q14) |
+  | 10 | Receiving DATA: placement, the receive window, assembly in order, and completion at the last-packet flag (5.4, point 15; 5.7, points 3 to 5 and 8; section 6, point 1) | SA6, SA11, SA26; SB5 | open | none; the feedback ACKs of 5.7, point 8 follow row 12 | — |
+  | 11 | Sending DATA. One packet in a direction: a request, or a reply to an incoming call (5.7, points 1 and 2; point 14's reply). More than one packet, with the transmit window, release by the reports, trailers applied, RTT, retransmission and congestion (5.5, point 8; 5.7, point 2's multi-packet part, point 6's use of the reports, and points 7 and 11) | One packet: SA6, SA11; SB1, SB7. More: none. Every captured request is one packet (SA11), no retransmission was captured, and no negative entry (SA20) | narrowed | A start whose `rx.call.request_max` is above `rx.payload_max` less the class's overhead is refused with `StartRefused`. A service's reply above that size is refused as 5.7, point 14 refuses one over its cap (`reply_refused`). The one packet is sent once and never again: a lost request or reply costs the call its timeout. An accepted ACK is checked by 5.7, point 6's range rules, counts as hearing from the peer and may be answered under row 12; its reports and trailers change no send. | A stock client's store of a file of several packets; one request DATA and one reply DATA dropped at the hop; both sides captured: the resent packet's sequence, serial and flags, and the ACKs around it (Q13, Q19). Then Q26's reordering campaign |
+  | 12a | ACKs IronAFS sends: the plain layout with all four trailers; code 1 with the echo, in answer to DATA that asks for one; code 8 with first packet one past the final sequence and no entries, when a reply is complete; code 7 with the echo, in answer to a code-6 ping (5.5, point 4; 5.7, points 9 and 12) | SA10, SA13, SA21 to SA26; SB6 | open | none. Open questions, not refusals: no server has yet been sent IronAFS's own trailer values (Q12), and no reply longer than two packets has been received by a sender of these ACKs (SB5), while the stock client acknowledged every second to fourth packet with code 9 (SA28). If a peer stops for an ACK IronAFS does not send, the call fails with `Timeout`. | The prototype's reads of the lab's 64 KiB and 1 MiB files with the ACKs of 5.7, point 9 and the trailers of 5.5, point 4 (Q15) |
+  | 12b | The feedback ACKs for a duplicate, a packet beyond a gap and a packet beyond the window, whose codes are X1's alone (5.7, point 8) | none | waits | The classification of 5.7, point 8 stands. No feedback ACK is sent. | The hop campaign of row 11: a stock receiver's ACKs around a hole and around a duplicate (Q13) |
+  | 12c | A ping of IronAFS's own on a silent call, and the 46-byte reachability PING (5.7, point 12, first item; 5.5, point 4's exception; 5.10, point 7) | none: every captured ping came from a file server (SA25) | waits | Neither is sent. A call that hears nothing for T fails with `Timeout`. No incoming peer becomes verified, so what is sent to it stays within `rx.unverified_factor`. | A call kept open and silent over several intervals (Q16); the paired PING forms of Q7 |
+  | 13 | The security-class interface and the null class (5.8, points 1 to 7 and 10; 5.1, point 7) | SA16, SA17 for the null class; the interface is IronAFS's own | open | none; points 8 and 9 follow row 3 | Q11 for other classes, which are not this version's |
+  | 14 | The acceptor role: registration, charges, admission, the overload event, the hold, the pause, deadlines and retirement (5.10, points 1 to 6 and 8 to 10; 5.7, point 14) | SA2, SA4, SA9 and SA11 for calls a file server starts and their header-only final reply; SB7 | open | none of its own: rows 3, 6, 11 and 12c bound what it sends | — |
+  | 15 | IronAFS's own machinery, which reads no fact about a peer: the caps (5.2), ICMP and socket errors as hints (5.9, point 9), counters and events (5.11), the driver interface (5.12), arithmetic (section 6) and outcomes (section 7) | decisions and `[OWN]` points | open | none | Q6 for the operating systems, which gates the driver and not the machine; Q25 and Q27 as they say |
+
+  With rows 1, 2, 4, 5, 8, 10, 12a, 13 and 15 open and rows 6, 7, 9
+  and 11 narrowed, the machine can carry a read-only client's calls
+  without loss: every request of [vl-fs-read.md](vl-fs-read.md), 5.2 is
+  at most 512 bytes and so one DATA packet. It cannot yet report a
+  server's abort, survive a lost packet or run two calls on one
+  connection.
+
+  Still due under this question: ADR 0006's test 14 at the test cell,
+  the sender-dependent cases in #236 and the keepalive receipt on #81.
+  Record those results, relabel or correct the claims they settle and
+  add their fixtures. #55 stays open until they are folded in. Q26
+  keeps gating the waiting part of row 11.
 - **Q2. Random first call number** for calls other than the keepalive
   (ADR 0006, item 4): 1 until the test cell shows peers accept a random
   start; then drawn from `Rng` in 1 to 2³⁰.
@@ -2974,9 +3098,11 @@ offsets are decimal, zero-based from the start of the UDP payload.
   An IronAFS-initiated connection has bit 31 clear. A peer's reply
   that changes only that bit would fail the comparison. The
   unanswered type-`0x0d` probes in the 003 idle interval have bit 31
-  clear (SA27). They leave replies to clear-bit call starts open.
-  Observe those replies. Vary the bit and the endpoint separately
-  in the isolated lab to test the proposed ignore-source meaning.
+  clear (SA27). One file service release answered clear-bit call
+  starts with the word unchanged (SB2). Observe the same toward the
+  volume location service and on another release. Vary the bit and
+  the endpoint separately in the isolated lab to test the proposed
+  ignore-source meaning.
 - **Q5. Rx's own abort codes.** MISSING: X1 names a protocol-error abort
   but gives no code values for it or for Rx's other failures (call dead,
   timeout). The error registry the claim record cites as `[DES-055]`
