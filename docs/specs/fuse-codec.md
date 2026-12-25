@@ -474,8 +474,9 @@ In this order; the first failure is the result.
     - READDIRPLUS is a form of `read_directory` that the contract does not
       offer: an entry carries no attributes (vfs-contract 5.5).
     - An opcode leaves this rule when the codec decodes it (section 13,
-      Q1). A writable mount does not use the answers of the first two
-      rows.
+      Q1). On a writable mount no change is answered by this table, in
+      whichever row it stands; one the contract names is decoded first
+      (vfs-contract 5.6, point 8).
 
     **What the kernel does is not known from a registered source,** and the
     table does not rest on it:
@@ -835,7 +836,7 @@ Section 13, Q1, part 2, says what is missing.
    `InitPending`) gets the request error's `EIO`, and the phase stays
    too.
 4. **Encoder refusals** (data over the size the READ asked for, a link
-   target outside its cap, a configuration over its cap) are errors
+   target outside its cap) are errors
    returned to the layer, which answers `EIO` instead (vfs-contract
    5.12, `Protocol`) [OWN]. For a listing that goes on with no entry
    that fits it answers `EINVAL` (5.5, point 12).

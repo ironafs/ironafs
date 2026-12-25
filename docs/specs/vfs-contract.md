@@ -623,7 +623,8 @@ C13.2, C13.3: Firm].
    application sees the operating system's "invalid argument" for "do not
    replace". Both hold: the POSIX layers present `NotSupported` from a
    rename with flags as `EINVAL`, a per-operation row of 5.12, point 2,
-   and every other `NotSupported` as that table says [ADR 0004 N46.1,
+   and every other `NotSupported` as that table says. Windows would show
+   `STATUS_INVALID_PARAMETER` (proposed; S2 settles) [ADR 0004 N46.1,
    C10.6: Working; OWN: the reconciliation]. `Reserved::RenameFlags`'s
    refusal in `ironafs-vfs` is `NotSupported`, which this keeps.
 
@@ -979,9 +980,10 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    the kernel [OBSERVED: fuse-codec.md 12.1, FM11; other kernels: its 13,
    Q11]. `ENOENT` alone does not prove it: a wrongly encoded notification
    got the same error, and the cached inode stayed cached (FM8). So the
-   sender's acceptance test, on a mount, must tell the two apart: the same
-   encoder, for a node that is cached, is accepted and the next use asks
-   the server again; for one that is not cached it gets `ENOENT` [OWN].
+   sender's acceptance test, on a mount, must tell the two apart for each
+   encoder, of an inode and of an entry: for what is cached it is accepted
+   and the next use asks the server again; for what is not cached it gets
+   `ENOENT` [OWN].
 5. **A purge that fails** is reported, never acknowledged, with
    `purge_failed`, carrying a `PurgeFailed`: either `Node { node,
    revision }`, for a delivery of that node's slot, or `OverflowNode {
