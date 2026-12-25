@@ -189,7 +189,8 @@ quotation, its citation rule 2, and a section and test, rule 4, only of
 an invariant the page keeps): C9,
 point 3; C26, points 2 and 4; C30, points 2 and 3; C31; C37, points 1
 and 3; O41, points 1, 3, 4 and 6; O45, points 2 and 3; O47, point 3;
-O48, point 1; O50, point 11, all Working; and ADR 0005, decision 2, the
+O48, point 1; O50, point 11, all Working; O22, point 3, and N11,
+point 6, both Firm; and ADR 0005, decision 2, the
 closed list of `ironafs-os` sites (**Firm** that it is closed, Working
 in each row).
 
@@ -3131,7 +3132,10 @@ From the working decisions this page rests on:
 - **O48:** "the test cell cannot be run in containers on hosted runners,
   or a case here cannot be automated on a supported OS."
 - **O50:** "a phase's gate fails, a specification route proves
-  unavailable, or an rxgk trigger in point 9 opens a scheduling review."
+  unavailable, an rxgk trigger in point 9 opens a scheduling review, a
+  firm decision is found to need, in an earlier phase, work this order
+  schedules later, or a platform has no step that can create the state
+  directory before each daemon start (point 1)."
 - **ADR 0005, decision 2,** a row: "an operating system ships a safe
   interface that removes it (C5's trigger), a supported release changes
   the item's header or library (point 5.7), or the decision it serves is
@@ -3157,9 +3161,9 @@ This page's own triggers:
 
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
-| S1 | DECISION | ADR 0004 (accepted 2026-11-20, with its amendments to 2026-11-21), [part 1](../adr/0004-architecture-1-core.md): C3, C4, C9, C16, C24, C26 to C32, C37 to C39, C46; Consequences, point 5 | all |
-| S2 | DECISION | ADR 0004, [part 3](../adr/0004-architecture-3-operations.md): O41, O45, O47, O48, O50 | 1, 5.4, 5.5, 5.6, 8, 11 |
-| S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N7, N32 | 1, 5.4, 5.5, 9 |
+| S1 | DECISION | ADR 0004 (accepted 2026-11-20, with its amendments to 2026-12-24), [part 1](../adr/0004-architecture-1-core.md): C3, C4, C9, C16, C24, C26 to C32, C37 to C39, C46; Consequences, point 5 | all |
+| S2 | DECISION | ADR 0004, [part 3](../adr/0004-architecture-3-operations.md): O22, O41, O45, O47, O48, O50 | 1, 5.4, 5.5, 5.6, 8, 11 |
+| S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N7, N11, N32 | 1, 5.4, 5.5, 9 |
 | S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7, 15 and 18 | 1, 5.4, 5.6, 9, 13 |
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
 | S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |

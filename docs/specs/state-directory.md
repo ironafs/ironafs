@@ -6,7 +6,7 @@
 Status: draft (2026-12-21). Raised in issue #61. Amended with the
 `Disk` calls that name the root (issue #71): G02, G03, G09, G16, T03,
 and section 13, Q1 and Q5 (both decided). Amended with O50.1's amendment
-of 2026-12-24: I11, G01 and Q4.
+of 2026-12-24: I11, G01, section 11 and Q4.
 
 Kind: format. Class: S. A wrong generation can reuse a credential or
 serve cached bytes under the wrong identity. Freezing a version is class R.
@@ -191,18 +191,19 @@ discipline and the boundary with whole-directory loss.
 >      generation record (N27, point 6): the audit checkpoint (O10,
 >      point 2), and, for the initialisation and the reset, a durable
 >      audit intent before the effect, which is refused if admission
->      fails (O10, points 8 and 10). The installer or service manager
->      creates the empty state directory without its format marker (N8,
->      point 3) before the daemon starts; the daemon never creates it
->      and refuses to start if it is absent. The initialisation's
->      checkpoint is in that directory, so the order is: write the
->      checkpoint with the intent durably, then write the marker, then
->      record the outcome. A directory found at start without its marker
->      is treated as missing (N11, point 6): any prior intent is
->      reported "outcome uncertain" (O10, point 8), and it is
->      initialised again. A cell whose generation record is lost
->      recovers by the administrator's audited reset (N27, point 6);
->      removing the whole state directory is not the recovery path.
+>      fails (O10, points 8 and 10). The state directory itself comes
+>      from outside the daemon: the installer or the service manager
+>      makes it before the daemon starts, empty and so without a format
+>      marker (N8, point 3). The daemon does not start without it, and
+>      never makes one. The initialisation's checkpoint goes into that
+>      directory, so the daemon's order is: write the checkpoint with
+>      the intent durably, then write the marker, then record the
+>      outcome. A directory found at start without its marker is treated
+>      as missing (N11, point 6): an intent found in it is reported
+>      "outcome uncertain" (O10, point 8), and it is initialised again.
+>      A cell whose generation record is lost recovers by the
+>      administrator's audited reset (N27, point 6); removing the whole
+>      state directory is not the recovery path.
 
 **I12 · N26.3 (Working)**
 
@@ -226,10 +227,12 @@ discipline and the boundary with whole-directory loss.
    callers supply a completed initialisation, a valid supported directory
    marker, exclusive `Disk` construction including the parent sync, the
    effective configuration, positive resolution for a new entry and
-   audit admission. The marker section handles bootstrap and an absent
-   marker (a missing directory refuses the start before G01 and G02,
-   §13 Q5). Host identity, checkpoint, last good policy, authenticated intent, pins and stable object incarnations
-   have their own records. No generation operation writes them directly.
+   audit admission. The marker section handles bootstrap and a directory
+   without a marker. Where there is no directory the daemon does not
+   start, so neither G01 nor G02 is reached (§13 Q5). Host identity,
+   checkpoint, last good policy, authenticated intent, pins and stable
+   object incarnations have their own records. No generation operation
+   writes them directly.
    This separates the owners of directory entries. [I03, I04, I11, OWN]
 2. **G02.** Only the marker section can invoke this hook for a fresh
    initialisation, including reinitialisation after a missing marker.
@@ -1256,9 +1259,10 @@ The following are the working decisions' triggers.
   measurable cost, or a sink gains an acknowledgement the client can
   use.”
 - **O50.** “a phase's gate fails, a specification route proves
-  unavailable, an rxgk trigger in point 9 opens a scheduling review, or a
+  unavailable, an rxgk trigger in point 9 opens a scheduling review, a
   firm decision is found to need, in an earlier phase, work this order
-  schedules later.”
+  schedules later, or a platform has no step that can create the state
+  directory before each daemon start (point 1).”
 - **N26.** “issue #22 is decided, either way; or an item below is shown
   to change a packet, an outcome or a resource budget against an
   existing server.”
@@ -1326,9 +1330,9 @@ and the public cell-list comparison remain evidence to collect.
 - **Q4 (#61, decided).** Two checksummed evidence copies are required.
   Repair one from the survivor by G20. If neither is usable, all
   cells stay closed. A and B cannot reconstruct names or charges.
-  No cell reset, blank index or directory removal is allowed. Only
-  a present markerless directory invokes G02 (a missing directory
-  refuses the start, Q5).
+  No cell reset, blank index or directory removal is allowed. G02
+  runs for one case alone: the directory is there and has no marker.
+  With no directory there is no start (Q5).
 - **Q5 (#61, decided).** The daemon never creates the state directory.
   The installer or the service manager creates it before the daemon
   starts: empty, owned by the daemon's account, open to no other, on

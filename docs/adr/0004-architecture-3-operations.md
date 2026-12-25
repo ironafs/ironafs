@@ -1879,18 +1879,19 @@ and the reasons. It is a plan, and it promises no dates.
      generation record (N27, point 6): the audit checkpoint (O10,
      point 2), and, for the initialisation and the reset, a durable
      audit intent before the effect, which is refused if admission
-     fails (O10, points 8 and 10). The installer or service manager
-     creates the empty state directory without its format marker (N8,
-     point 3) before the daemon starts; the daemon never creates it and
-     refuses to start if it is absent. The initialisation's checkpoint
-     is in that directory, so the order is: write the checkpoint with
-     the intent durably, then write the marker, then record the outcome.
-     A directory found at start without its marker is treated as missing
-     (N11, point 6): any prior intent is reported "outcome uncertain"
-     (O10, point 8), and it is initialised again. A cell whose
-     generation record is lost recovers by the administrator's audited
-     reset (N27, point 6); removing the whole state directory is not the
-     recovery path.
+     fails (O10, points 8 and 10). The state directory itself comes from
+     outside the daemon: the installer or the service manager makes it
+     before the daemon starts, empty and so without a format marker (N8,
+     point 3). The daemon does not start without it, and never makes
+     one. The initialisation's checkpoint goes into that directory, so
+     the daemon's order is: write the checkpoint with the intent
+     durably, then write the marker, then record the outcome. A
+     directory found at start without its marker is treated as missing
+     (N11, point 6): an intent found in it is reported "outcome
+     uncertain" (O10, point 8), and it is initialised again. A cell
+     whose generation record is lost recovers by the administrator's
+     audited reset (N27, point 6); removing the whole state directory is
+     not the recovery path.
    - Linux OS policy (O17, point 4; O19): the envelope, whole-policy
      validation, the four states, reload fencing and the last good
      policy's store, written with the same atomic-file primitive as the

@@ -238,9 +238,9 @@ impl RootReplace {
     }
 }
 
-/// Where a page of [`crate::Disk::list_root`] starts. Either way it asks
-/// for one family; that only its temporaries come back is the driver's
-/// contract.
+/// Where a page of [`crate::Disk::list_root`] starts. Both variants name a
+/// single family. The type does not hold the driver to it: leaving out
+/// every other entry is the driver's contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RootPage {
     /// At the family's first temporary.
@@ -261,9 +261,9 @@ impl RootPage {
 }
 
 /// Whether a family reserved `name` in the root: a record's name, or any
-/// name that starts with a family's temporary prefix. No directory in the
-/// root, a [`crate::StoreDir`]'s first component, takes such a name
-/// ([`crate::StoreDir::parse`]); below the root it is free.
+/// name that starts with a family's temporary prefix.
+/// [`crate::StoreDir::parse`] refuses it as a first component, so a store
+/// cannot use it for a directory of the root; below the root it is free.
 pub(crate) fn is_reserved(name: &str) -> bool {
     RootRecord::ALL.iter().any(|record| record.name() == name)
         || RootFamily::ALL
