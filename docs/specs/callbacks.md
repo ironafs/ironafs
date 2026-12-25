@@ -3,7 +3,7 @@
 
 # The callback service: procedures and the allowlist
 
-Status: draft (2026-11-21). Raised in issue #66. This is the first
+Status: draft (2026-12-25). Raised in issue #66. This is the first
 version, written from documents only. Two revisions follow: one that
 settles the allowlist entries marked "pending" against the test cell
 (#47), and one that adds the request and reply layouts observed in the
@@ -1071,14 +1071,14 @@ point 7). The service never sends a datagram itself.
    | Row | Received | Effect | Reply |
    |---|---|---|---|
    | B1 | CallBack from a known server, within the rate limit | record first: for each named file, the object's break counter rises in every context that holds it, its promise is suspended and its entry is suspect (C24, point 2); a volume read as 5.4, point 6, says: that volume's break counter rises the same way | empty result (5.5, point 1) |
-   | B0 | CallBack from a known server naming no file, within the rate limit | as R1: every key of each server the source could be waits for the tick and advances there, before the reply `[ADR 0004 C31, row 3: Working]` | empty result, after the advance |
+   | B0 | CallBack from a known server naming no file, within the rate limit | every key of each server the source could be waits for the tick and advances there, before the reply `[ADR 0004 C31, row 3: Working]` | empty result, after the advance |
    | B2 | CallBack from a source that matches no known server, within its rate | as B1, for the named files only, in every cell (5.4, point 6) `[ADR 0004 C31, row 2; C34.6: Working]` | empty result |
    | B3 | CallBack from a known server, over the rate limit | waits for the tick: every key of the servers the source could be advances, then the reply (point 7) | empty result, after the advance |
    | B4 | CallBack from a source that matches no known server, over its rate | discarded (5.7, point 3), counted | none |
    | B5 | CallBack naming no file, from a source that matches no known server | counted; nothing else changes, as R2 | empty result |
    | X1 | ExtendedCallBack from a known server | a plain break (N22, point 7): until its layout is captured, as B0 (the widest plain break its source allows, 5.1.2, note 2); its extension part is never used. Over the rate limit, as B3 | empty result, after the advance (5.5, point 1) |
    | X2 | ExtendedCallBack from a source that matches no known server | counted; nothing else changes until its layout is captured, since no file id can be read (C34, point 6's residual, section 8); then as B2 | empty result |
-   | R1 | InitCallBackState, InitCallBackState2 or InitCallBackState3 from a known server | every key of each server the source could be, on both families, waits for the tick and advances there (point 6), before the reply `[ADR 0004 C31, row 3: Working]`. A reset goes to the tick even within the rate limit `[OWN]`, so forged resets move an epoch no more often than a flood does (point 7); the tick runs at once when none ran in the last interval, so a genuine reset waits for nothing. When the call is taken, before that wait, the variant memos of the live connections to those servers are deleted ([vl-fs-read.md](vl-fs-read.md), 5.6, point 2) `[ADR 0004 N19.2: Firm]` | empty result, after the advance |
+   | R1 | InitCallBackState, InitCallBackState2 or InitCallBackState3 from a known server | every key of each server the source could be, on both families, waits for the tick and advances there (point 6), before the reply `[ADR 0004 C31, row 3: Working]`. A reset goes to the tick even within the rate limit `[OWN]`, so forged resets move an epoch no more often than a flood does (point 7); the tick runs at once when none ran in the last interval, so a genuine reset waits for nothing. When the call is taken, before that wait, it counts as a restart hint on every live connection to those servers, for the variant memos of [vl-fs-read.md](vl-fs-read.md), 5.6, point 2; no other row does | empty result, after the advance |
    | R2 | a reset from a source that matches no known server | counted; nothing else changes, since no known server is a server that source could be (C31, row 3; C34, point 6's residual, section 8) | empty result |
    | M1 | a break-class call from a known server that is malformed (5.4, points 4 and 5) | as B3: its key waits for the tick and advances `[ADR 0004 C31.2: Working]` | none: discarded after the tick (5.7, point 3) |
    | M2 | a malformed break-class call from a source that matches no known server | counted | none: discarded |
@@ -1830,10 +1830,10 @@ This specification's own choices:
 | K3 | SPECIFICATION | M. Benjamin, "AFS Callback Extensions", draft-benjamin-extendedcallbackinfo-02, register of editions row E54: §1, §2, §3 (3.1 and 3.2), §4.1, §4.2.1, §4.5's prose before §4.5.1, and §5 to §7. Excluded by name: §4.2.2 to §4.4, §4.5.1, §4.5.2 and Appendix A (the draft's type definitions and constants). A lead only | 5.1, 5.8 |
 | X1 | SPECIFICATION | "Rx protocol specification draft", N. Zeldovich, updated by J. Altman, 24 July 2026, register of editions row E5. Cited by heading: "RPC Layer"; also read: "Introduction". Read only as the mechanically excerpted copy; its section "Historical Implementation Notes" was not read and is not cited (README, "Sources and provenance", rule 12). A lead only | 5.1.1, 5.8 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]` and `[DES-058]`, re-read against their sources' rows on 2026-11-21 (the service list, and the VL database's addresses) | 5.1, 5.4 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A11, A14; C4, C6, C16, C17, C23, C24, C25, C26, C30, C31, C32, C34, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O15, O23, O42 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N19, N21, N22, N23, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A11, A14; C4, C6, C16, C17, C23, C24, C25, C26, C30, C31, C32, C34, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O15, O23, O42 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N21, N22, N23, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md): decision 1, points 5, 6, 8 and 9; decision 2, points 3 and 5; tests 3 and 10 | 1, 5.6, 8, 9, 10 |
 | D3 | DECISION | [rx.md](rx.md): 5.2, 5.4, 5.6, 5.7, 5.9 to 5.12 and section 7; [xdr.md](xdr.md): 5.1, 5.2 and 5.4 | 2, 5, 6, 10 |
-| D4 | DECISION | the VL and FS read specification (#65): its 5.1.3, points 1, 3 and 6 (the file id, the promise words handed here, the UUID's encoding) | 5.1.3, 5.5 |
+| D4 | DECISION | the VL and FS read specification (#65): its 5.1.3, points 1, 3 and 6 (the file id, the promise words handed here, the UUID's encoding), and 5.6, point 2 (the variant memos a reset ends) | 5.1.3, 5.5, 5.6 |
 | D5 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 

@@ -842,9 +842,12 @@ The first failure ends the decode and nothing from the reply is used
      "preferred"; a decoded reply to the preferred procedure deletes the
      memo, and creates nothing: the server has just shown that it knows
      the procedure;
-   - it ends with the connection. When the connection is closed or
-     retires, its record goes, and the memos with it; an abort handed
-     over later finds no record and stores nothing;
+   - it ends with the connection, whether the client closes it or Rx
+     retires it ([rx.md](rx.md), 5.6, points 2 and 3); an abort handed
+     over later stores nothing. Every attempt of a call, a retry
+     included, chooses its procedure from the memos of the connection it
+     is sent on, so a retry on a replacement connection or after a
+     restart hint chooses again;
    - it ends on a hint of a server restart, whichever comes first. The
      hints are code −100 delivered as `Aborted` on this connection (5.9,
      row R4), and a callback reset from an address that this
@@ -868,13 +871,7 @@ The first failure ends the decode and nothing from the reply is used
      most the table's fixed size;
    - it is a hint (N5, point 2): it chooses only between variants that
      keep the same guarantees (N5, point 3), and it never changes a
-     profile, a floor or a pin (N6, point 1). F1's memo therefore
-     chooses only for a fetch that `fs.fetch_data` can carry (5.5, point
-     2). A fetch that ends at 2³¹ or beyond is always sent as
-     `fs.fetch_data64`, and fails with `RangeNotSupported` only when the
-     server refuses that call itself. So no memo can make a read fail,
-     not even one on a connection that Rx has retired and the client has
-     not yet dropped.
+     profile, a floor or a pin (N6, point 1).
 3. **Location cache.** A VL entry replaces the cached entry for that
    volume only when it passes 5.4, points 11 and 12. An abort code that
    asks for a fresh location (5.9) makes the client ask the VL service
@@ -1014,7 +1011,7 @@ No other fallback exists for these procedures (N20, point 2).
 
 | Entry | Preferred | Announced by | Fallback | Same guarantees? | Chosen on |
 |---|---|---|---|---|---|
-| F1 | `fs.fetch_data64` | a decoded reply to it on that connection (5.6, point 2). A capability flag in the file service's capability query also announces it `[V2 §4: UNVERIFIED]` `[V1 cap/viced.txt: UNVERIFIED]`; M2a does not read it (section 2, point 3) | `fs.fetch_data`, for ranges whose end is below 2³¹ (5.5, point 2) | yes, inside that range: the same data, the same status record, the same grant rule. Beyond it there is no fallback: `fs.fetch_data64` is sent whatever the memo says, and its refusal fails the read with `not supported` (`RangeNotSupported`) | a hint: the "unknown procedure" abort (5.9, R6) on `fs.fetch_data64`; nothing else |
+| F1 | `fs.fetch_data64` | a decoded reply to it on that connection (5.6, point 2). A capability flag in the file service's capability query also announces it `[V2 §4: UNVERIFIED]` `[V1 cap/viced.txt: UNVERIFIED]`; M2a does not read it (section 2, point 3) | `fs.fetch_data`, for ranges whose end is below 2³¹ (5.5, point 2) | yes, inside that range: the same data, the same status record, the same grant rule. Beyond it there is no fallback: the read fails with `not supported` (`RangeNotSupported`) | a hint: the "unknown procedure" abort (5.9, R6) on `fs.fetch_data64`; nothing else |
 | F2 | `fs.inline_bulk_status` | a decoded reply to it on that connection | `fs.bulk_status` | yes: every item still counts on its own (C22, point 1), and the reply is checked as a whole (5.4, point 10) | a hint, as F1: the "unknown procedure" abort on `fs.inline_bulk_status`, and nothing else `[ADR 0004 A8]`. Other failures of the inline call go to F3 or to 5.9, as F3 says |
 | F3 | either bulk call: `fs.bulk_status`, or `fs.inline_bulk_status` when its failure is not F2's | always available as a request; no announcement | `fs.fetch_status`, once per file | yes: a single status call is the base case of C22, point 1 | any of: the "unknown procedure" abort on `fs.bulk_status`; `BulkCountMismatch`, `ReplyInvalid` or any rejected item of either bulk reply (5.4, point 10); an abort of either bulk call in rows R5, R8, R21 or R22, which concern one file or the encoding and so may not apply to the others. Every other abort of a bulk call is classified by 5.9 for the whole listing, and the per-file calls are not made: a volume or server failure would fail each of them the same way |
 | V1 | `vl.get_entry_by_name`, `vl.get_entry_by_id` | — | none in M2a | — | — |
@@ -1030,9 +1027,9 @@ On F1: [O40](../adr/0004-architecture-3-operations.md), point 1, makes the
 server lacks" the 64-bit one. That a server lacks it is learned only from
 its abort, and holds for the connection that received it (5.6, point 2);
 that the 64-bit procedures exist beside the 32-bit ones is UNVERIFIED
-(Q3). A forged "unknown procedure" abort can at most fail the one read it
-answers, if that read ends at 2³¹ or beyond, and choose the 32-bit fetch
-for the other reads on that connection while the memo lasts (section 8).
+(Q3). A forged "unknown procedure" abort can at most make reads that end
+at 2³¹ or beyond fail, and choose the 32-bit fetch for the others, on
+that one connection while the memo lasts (section 8).
 
 ### 5.9 Abort codes
 
@@ -1173,7 +1170,7 @@ ADR 0006). They can try:
 | A short or long fetch served as the file | 5.4, point 9, against the reply's own status record |
 | A bulk reply with misaligned or missing items | count check; any rejected item discards the whole reply; per-file fallback (5.4, point 10; 5.8, F3) |
 | A VL reply naming another volume, or steering to loopback, link-local, multicast or reserved addresses | 5.4, points 11 and 12 |
-| A forged "unknown procedure" abort forcing the 32-bit fetch | the fallback keeps the same guarantees inside its range (5.8, F1); later reads on that one connection use it until the connection ends, a restart hint, or `fs.variant_memo_ttl`, whichever comes first; a read beyond the range fails only if its own call is aborted (5.6, point 2). On a connection that is not eligible it has no effect (5.9) |
+| A forged "unknown procedure" abort forcing the 32-bit fetch | the fallback keeps the same guarantees inside its range (5.8, F1); the effect is one connection, where reads beyond that range fail, until the connection ends, a restart hint, or `fs.variant_memo_ttl`, whichever comes first (5.6, point 2). On a connection that is not eligible it has no effect (5.9) |
 | A forged abort code used to make the client drop state or mark a server down | 5.9's preamble and ADR 0006, decision 1, point 5 |
 | A forged VL entry or status over the null class steering a read to a hostile server, or changing data | not stopped in M2a: that is the null class's residual (N5; O23; A13). Nothing from it is cached (C20) or reaches an authenticated path (C19) |
 | A data version that goes backwards to replay old bytes | never assumed monotonic; equality only; C25, point 4 handles a lower version (5.4, point 5) |
@@ -1201,7 +1198,7 @@ ADR 0006). They can try:
 | N38, points 1 to 3 | 5.1.3; 5.4, points 4 and 5 | R11, R12 (10.3); the type checks of the compiler |
 | O40, point 1 | 5.6, point 2; 5.8, F1 | C1, C2 (10.5); the 2 GiB and 4 GiB boundary reads in the simulator (#96) |
 | A8 | 5.8, F2 and F3 | C3 (10.5); Q5's capture |
-| ADR 0006, decision 1, point 5 | 5.6, points 2 and 3; 5.9 | E2 (10.5) |
+| ADR 0006, decision 1, points 2, 5, 6 and 9 | 5.6, points 2 and 3; 5.9 | C2, E2 (10.5) |
 
 ## 10. Tests
 
@@ -1324,37 +1321,41 @@ decoder and site selection, and the others in the simulator (#96).
   `fs.fetch_data64` with code −455 on an eligible connection. Control,
   on that connection: a read below 2³¹ uses `fs.fetch_data` at once, and
   the next one sends no `fs.fetch_data64` first; a read at 2³¹ and one
-  at 2³² each send `fs.fetch_data64` and, refused again, fail with
-  `not supported`; the inline bulk call is still tried first (the memo is
-  per entry). Then the server starts to know the procedure. In each case
-  below, before `fs.variant_memo_ttl` has passed, a read at 2³¹ sends
-  `fs.fetch_data64` and succeeds, and in a second run a read below 2³¹
-  sends `fs.fetch_data64` first:
+  at 2³² send nothing and fail with `not supported`; the inline bulk call
+  is still tried first (the memo is per entry). Then the server starts to
+  know the procedure. In each case below, before `fs.variant_memo_ttl`
+  has passed, a read at 2³¹ sends `fs.fetch_data64` and succeeds:
   - on a replacement connection with the same connection key, after the
-    first is closed;
+    first is closed, and again after Rx retired the first for idleness
+    and the client did not close it;
+  - on a second connection with the same connection key, while the first
+    stays live and keeps its memo;
   - on another context's connection to the same server;
   - on the connection opened after the context's credentials are
     replaced;
   - on the same connection after each of the three callback reset
     procedures from that server's address, before the suspect epoch's
     tick has run;
-  - on the same connection after code −100 ends a call on it.
+  - on the same connection after code −100 ends a call on it. A
+    `fs.fetch_data` call that ends so is itself retried as
+    `fs.fetch_data64`.
 
   The memo stays, and a read below 2³¹ sends `fs.fetch_data` only, after
   a reset from an address that matches no known server, a call-0 ABORT
-  with code −100, code 110, and code −100 on another connection to the
-  server. A −455 for a call sent before a restart hint and handed over
-  after it leaves no memo, and so does one handed over after the
-  connection is closed. A −455 on a fixture connection that is not
-  eligible ends no call and leaves no memo. (C19, point 3; N19; N20;
-  O40, point 1; ADR 0006, decision 1, points 2, 5 and 9.)
+  with code −100, code 110, and code −100 on another live connection
+  with the same connection key. A −455 for a call sent before a restart
+  hint and handed over after it leaves no memo, and so does one handed
+  over after the connection is closed. A −455 on a fixture connection
+  that is not eligible ends no call and leaves no memo. (C19, point 3;
+  N19; N20; O40, point 1; ADR 0006, decision 1, points 2, 5, 6 and 9.)
 - **C3 bulk fallbacks.** A server that answers the inline bulk call with
   −455 gets the bulk call; one that answers both with −455 gets one
   status call per file; one that returns a short bulk list, an
   undecodable one or one with a rejected item gets one status call per
   file; one that answers the bulk call with 103 gets no per-file calls,
-  and the listing follows R9. C2's replacement and restart cases hold for
-  the inline bulk call and its memo. (A8; N19; N20.)
+  and the listing follows R9. Every C2 case on the memo's life holds for
+  the inline bulk call and its memo too, with a listing in place of the
+  read. (A8; N19; N20.)
 - **C5 memo bounds and expiry.** −455 aborts on 2 000 live connections to
   distinct server addresses in one context leave at most
   `fs.variant_memo.per_context_max` memos, and from many contexts at most
