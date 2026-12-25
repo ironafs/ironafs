@@ -983,3 +983,408 @@ anchor: (Answer::None, Event::Acknowledged(NLMSG_NOOP)) => Answer::Accepted,
 change: (_, Event::Acknowledged(NLMSG_NOOP)) => Answer::Accepted,
 package: ironafs-netgen
 test: monitor::tests::attempts::any_other_control_reply_of_the_barrier_s_sequence_refuses_it_before_or_after_its_acknowledgement
+
+# ironafs-os: what the kernel hands back on the route socket and the wake is
+# checked before it is used (ADR 0005, sheet 23; ADR 0014).
+
+guard: a sender address of another length is no kernel
+file: crates/ironafs-os/src/route.rs
+anchor: if received.name_length != rules.name_length || received.family != rules.family {
+change: if received.family != rules.family {
+package: ironafs-os
+test: route::tests::an_address_of_another_length_or_family_is_no_sender
+
+guard: a sender address of another family is no kernel
+file: crates/ironafs-os/src/route.rs
+anchor: if received.name_length != rules.name_length || received.family != rules.family {
+change: if received.name_length != rules.name_length {
+package: ironafs-os
+test: route::tests::an_address_of_another_length_or_family_is_no_sender
+
+guard: a datagram from a port other than 0 is refused
+file: crates/ironafs-os/src/route.rs
+anchor: if port != 0 {
+change: if port == u32::MAX {
+package: ironafs-os
+test: route::tests::a_port_other_than_the_kernel_s_is_refused_after_the_address_checks
+
+guard: another sender is named before its datagram is found truncated
+file: crates/ironafs-os/src/route.rs
+anchor: if port != 0 {
+change: if port != 0 && received.flags & rules.truncated == 0 {
+package: ironafs-os
+test: route::tests::a_truncated_datagram_is_not_returned
+
+guard: a truncated datagram is refused
+file: crates/ironafs-os/src/route.rs
+anchor: if received.flags & rules.truncated != 0 || received.count > received.capacity {
+change: if received.count > received.capacity {
+package: ironafs-os
+test: route::tests::a_truncated_datagram_is_not_returned
+
+guard: a length past the buffer is refused
+file: crates/ironafs-os/src/route.rs
+anchor: if received.flags & rules.truncated != 0 || received.count > received.capacity {
+change: if received.flags & rules.truncated != 0 {
+package: ironafs-os
+test: route::tests::a_truncated_datagram_is_not_returned
+
+guard: an empty datagram is refused
+file: crates/ironafs-os/src/route.rs
+anchor: if received.count == 0 {
+change: if received.count == usize::MAX {
+package: ironafs-os
+test: route::tests::an_empty_datagram_is_an_error_never_a_datagram
+
+guard: dropped notifications are an overflow
+file: crates/ironafs-os/src/route.rs
+anchor: Some(code) if code == rules.overflow => Err(RouteError::Overflow(error)),
+change: Some(code) if code == rules.overflow => Ok(Receipt::NothingQueued),
+package: ironafs-os
+test: route::tests::a_receive_error_tells_nothing_queued_an_interruption_and_an_overflow_apart
+
+guard: a send that would wait is an error
+file: crates/ironafs-os/src/route.rs
+anchor: Some(code) if code == rules.would_block => Err(RouteError::WouldBlock),
+change: Some(code) if code == rules.would_block => Ok(Sent::All),
+package: ironafs-os
+test: route::tests::a_send_error_tells_an_interruption_and_would_block_apart
+
+guard: a short send is refused
+file: crates/ironafs-os/src/route.rs
+anchor: if count == length {
+change: if count <= length {
+package: ironafs-os
+test: route::tests::a_send_of_fewer_bytes_than_the_request_is_short
+
+guard: a timeout is rounded up to a whole millisecond
+file: crates/ironafs-os/src/route.rs
+anchor: timeout.as_nanos().div_ceil(1_000_000)
+change: (timeout.as_nanos() / 1_000_000)
+package: ironafs-os
+test: route::tests::a_timeout_is_rounded_up_to_whole_milliseconds_and_clamped
+
+guard: a timeout past the largest is clamped, never infinite
+file: crates/ironafs-os/src/route.rs
+anchor: .unwrap_or(i32::MAX)
+change: .unwrap_or(-1)
+package: ironafs-os
+test: route::tests::a_timeout_is_rounded_up_to_whole_milliseconds_and_clamped
+
+guard: a wait that reported nothing is not ready
+file: crates/ironafs-os/src/route.rs
+anchor: if count < 1
+change: if count < 0
+package: ironafs-os
+test: route::tests::a_count_that_disagrees_with_the_entries_is_refused
+
+guard: a count other than the entries reported is refused
+file: crates/ironafs-os/src/route.rs
+anchor: || count != reported
+change: || count < reported
+package: ironafs-os
+test: route::tests::a_count_that_disagrees_with_the_entries_is_refused
+
+guard: an unnamed bit on the route socket is refused
+file: crates/ironafs-os/src/route.rs
+anchor: || socket & !named != 0
+change: || socket & !named & rules.invalid != 0
+package: ironafs-os
+test: route::tests::an_invalid_descriptor_a_wake_error_and_an_unnamed_bit_are_refused
+
+guard: any bit but readable on the wake is refused
+file: crates/ironafs-os/src/route.rs
+anchor: || wake & !rules.readable != 0
+change: || wake & !named != 0
+package: ironafs-os
+test: route::tests::an_invalid_descriptor_a_wake_error_and_an_unnamed_bit_are_refused
+
+guard: an error on the route socket is reported
+file: crates/ironafs-os/src/route.rs
+anchor: error: socket & rules.error != 0,
+change: error: false,
+package: ironafs-os
+test: route::tests::each_report_on_the_route_socket_is_kept_apart_and_the_wake_marks_it_signalled
+
+guard: a hangup on the route socket is reported
+file: crates/ironafs-os/src/route.rs
+anchor: hangup: socket & rules.hangup != 0,
+change: hangup: false,
+package: ironafs-os
+test: route::tests::each_report_on_the_route_socket_is_kept_apart_and_the_wake_marks_it_signalled
+
+guard: a failed wait is no timeout
+file: crates/ironafs-os/src/route.rs
+anchor: Err(RouteError::Wait(error))
+change: Ok(Waited::TimedOut)
+package: ironafs-os
+test: route::tests::a_wait_error_tells_an_interruption_apart
+
+guard: a wake transfer of other than 8 bytes is refused
+file: crates/ironafs-os/src/route.rs
+anchor: Ok(bytes) => Err(RouteError::WakeTransfer(bytes)),
+change: Ok(_) => Ok(true),
+package: ironafs-os
+test: route::tests::a_wake_transfer_of_other_than_8_bytes_or_another_error_fails
+
+guard: a wake transfer is made once more only
+file: crates/ironafs-os/src/route.rs
+anchor: if matches!(&outcome, Err(error) if error.raw_os_error() == Some(rules.interrupted)) {
+change: while matches!(&outcome, Err(error) if error.raw_os_error() == Some(rules.interrupted)) {
+package: ironafs-os
+test: route::tests::a_wake_transfer_is_made_once_more_after_one_interruption_and_no_more
+
+# ironafs-net: the monitor's driver: one monitor, no worker left behind, no
+# late answer read and no loss passed over (network-generation.md, 5.8).
+
+guard: a process runs one monitor
+file: crates/ironafs-net/src/monitor/state.rs
+anchor: if flag.swap(true, Ordering::AcqRel) {
+change: if flag.swap(true, Ordering::AcqRel) && flag.load(Ordering::Acquire) != true {
+package: ironafs-net
+test: monitor::tests::startup::a_wake_that_cannot_be_made_aborts_both_workers
+
+guard: the claim is given back with the state
+file: crates/ironafs-net/src/monitor/state.rs
+anchor: self.0.store(false, Ordering::Release);
+change: self.0.store(true, Ordering::Release);
+package: ironafs-net
+test: monitor::tests::startup::a_wake_that_cannot_be_made_aborts_both_workers
+
+guard: a stop asked for in a hold is applied before the lock is released
+file: crates/ironafs-net/src/monitor/state.rs
+anchor: let settled = held.monitor.settle();
+change: let settled: Result<(), Stopped> = Ok(());
+package: ironafs-net
+test: monitor::tests::turns::a_request_to_stop_made_in_a_hold_is_applied_before_the_lock_is_released
+
+guard: a worker whose work changed is signalled
+file: crates/ironafs-net/src/monitor/state.rs
+anchor: let concerned = self.from != Some(side) && before.of(side) != after.of(side);
+change: let concerned = self.from != Some(side) && before.of(side) != after.of(side) && failed;
+package: ironafs-net
+test: monitor::tests::turns::a_move_told_by_neither_worker_signals_only_the_side_whose_work_changed
+
+guard: a failed signal stops the source
+file: crates/ironafs-net/src/monitor/state.rs
+anchor: if failed {
+change: if failed && self.from.is_none() {
+package: ironafs-net
+test: monitor::tests::turns::a_failed_signal_stops_the_source_and_the_unsignalled_worker_ends_at_its_next_turn
+
+guard: only a hook of the same state counts as its own
+file: crates/ironafs-net/src/monitor/state.rs
+anchor: HELD.get() == self.number
+change: HELD.get() != 0
+package: ironafs-net
+test: monitor::tests::turns::a_handle_dropped_under_another_state_s_lock_takes_its_own_and_stops_at_once
+
+guard: a released lock restores the mark of the outer state
+file: crates/ironafs-net/src/monitor/state.rs
+anchor: HELD.set(self.outer);
+change: HELD.set(0);
+package: ironafs-net
+test: monitor::tests::turns::a_handle_dropped_under_another_state_s_lock_takes_its_own_and_stops_at_once
+
+guard: a halt wakes both workers
+file: crates/ironafs-net/src/monitor/state.rs
+anchor: self.signal_both();
+change: let _ = self.signal(Side::Notify);
+package: ironafs-net
+test: monitor::tests::turns::a_hook_that_panics_in_a_hold_halts_the_source_and_signals_both_workers
+
+guard: a hook that unwinds in a hold halts the source
+file: crates/ironafs-net/src/monitor/state.rs
+anchor: if !self.sent {
+change: if !self.sent && self.from.is_some() {
+package: ironafs-net
+test: monitor::tests::turns::a_hook_that_panics_in_a_hold_halts_the_source_and_signals_both_workers
+
+guard: a failed wake signals both workers whatever a hook does
+file: crates/ironafs-net/src/monitor/state.rs
+anchor: let _signals = SignalBoth(self);
+change: let _ = self;
+package: ironafs-net
+test: monitor::tests::turns::a_hook_that_panics_on_the_stop_of_a_failed_signal_leaves_no_worker_unsignalled
+
+guard: a worker takes no turn before the start decision
+file: crates/ironafs-net/src/monitor/startup.rs
+anchor: if *decision.wait() == Decision::Start {
+change: if *decision.wait() == Decision::Abort { let mut worker = Worker::new(side, Arc::clone(&exit.shared), owner); let _ = worker.look().and_then(|look| worker.dispatch(&look)); } else {
+package: ironafs-net
+test: monitor::tests::startup::an_unwind_before_the_start_decision_aborts_and_joins_what_started
+
+guard: an abort joins every thread that started
+file: crates/ironafs-net/src/monitor/startup.rs
+anchor: if self.decision.set(Decision::Abort).is_err() {
+change: if self.decision.set(Decision::Abort).is_ok() {
+package: ironafs-net
+test: monitor::tests::startup::an_unwind_before_the_start_decision_aborts_and_joins_what_started
+
+guard: a resume from a hook is refused without the lock
+file: crates/ironafs-net/src/monitor/startup.rs
+anchor: return Err(Stopped);
+change: return Ok(());
+package: ironafs-net
+test: monitor::tests::turns::a_resume_from_a_hook_is_refused_and_the_snapshot_still_publishes
+
+guard: a handle dropped by a hook asks for the stop
+file: crates/ironafs-net/src/monitor/startup.rs
+anchor: self.shared.ask_to_stop();
+change: let _ = &self.shared;
+package: ironafs-net
+test: monitor::tests::turns::a_handle_dropped_by_a_hook_stops_the_source_before_that_move_is_published
+
+guard: the workers are joined even if a hook unwinds on the stop
+file: crates/ironafs-net/src/monitor/startup.rs
+anchor: let _join = Join(&mut self.workers);
+change: let _ = &mut self.workers;
+package: ironafs-net
+test: monitor::tests::startup::a_hook_that_panics_on_the_drop_s_stop_leaves_no_thread_behind_the_drop
+
+guard: a wake that cannot be cleared stops the source
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: self.shared.wake_failed();
+change: let _ = &self.shared;
+package: ironafs-net
+test: monitor::tests::turns::a_failed_clear_stops_the_source_at_once_and_signals_the_other_worker
+
+guard: no wait is longer than the horizon
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: left.unwrap_or(ROUTE_WAIT_HORIZON).min(ROUTE_WAIT_HORIZON),
+change: left.unwrap_or(ROUTE_WAIT_HORIZON),
+package: ironafs-net
+test: monitor::tests::turns::eight_dumps_never_answered_stop_the_source_after_eight_deadlines
+
+guard: a late dump ends before its answer is read
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: if self.side == Side::Request && !flagged {
+change: if self.side == Side::Notify && !flagged {
+package: ironafs-net
+test: monitor::tests::turns::a_late_attempt_ends_before_the_datagram_that_answers_it_is_read
+
+guard: a barrier whose send failed is held off for a horizon
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: Ok(now) if self.held.is_none() => monitor.commit(self.side, now)?,
+change: Ok(now) => monitor.commit(self.side, now)?,
+package: ironafs-net
+test: monitor::tests::turns::barriers_that_cannot_be_sent_are_a_horizon_apart_however_fast_the_dumps_are
+
+guard: a clock that went back ends the hold of a barrier
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: !left.is_zero() && left <= ROUTE_WAIT_HORIZON
+change: !left.is_zero()
+package: ironafs-net
+test: monitor::tests::turns::an_awake_clock_regression_ends_the_barrier_hold
+
+guard: a clock that went back ends an interrupted pause
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: Some(left) if !left.is_zero() && left <= timeout => timeout = left,
+change: Some(left) if !left.is_zero() => timeout = left,
+package: ironafs-net
+test: monitor::tests::turns::an_awake_clock_regression_ends_an_interrupted_pause
+
+guard: a socket that could not be made is tried again only after a pause
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: return Ok(false);
+change: return Ok(true);
+package: ironafs-net
+test: monitor::tests::turns::a_failed_request_send_or_socket_waits_on_the_wake_alone_before_the_next_try
+
+guard: a request that could not be sent is tried again only after a pause
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: Side::Request => Checked::Pause,
+change: Side::Request => Checked::Renew,
+package: ironafs-net
+test: monitor::tests::turns::a_failed_request_send_or_socket_waits_on_the_wake_alone_before_the_next_try
+
+guard: an interrupted send of an ended attempt is not made again
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: None => return Ok(Dispatched::Ended),
+change: None => {}
+package: ironafs-net
+test: monitor::tests::turns::an_interrupted_send_whose_attempt_was_abandoned_is_followed_by_no_wait
+
+guard: a failed wait ends the attempt and renews the socket
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: state.monitor.wait_failed(self.side)?;
+change: let _ = &state;
+package: ironafs-net
+test: monitor::tests::turns::an_unexplained_flag_or_a_failed_wait_ends_the_live_attempt_and_renews_the_socket
+
+guard: a pending error is recorded before the receive
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: monitor.flagged(self.side, ready.error, ready.hangup);
+change: monitor.flagged(self.side, false, ready.hangup);
+package: ironafs-net
+test: monitor::tests::turns::an_unexplained_error_or_hangup_drops_the_datagram_and_renews_the_socket
+
+guard: a pending hangup is recorded before the receive
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: monitor.flagged(self.side, ready.error, ready.hangup);
+change: monitor.flagged(self.side, ready.error, false);
+package: ironafs-net
+test: monitor::tests::turns::an_unexplained_error_or_hangup_drops_the_datagram_and_renews_the_socket
+
+guard: a socket to be made again is read only to resolve a flag
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: Ok((flagged || !monitor.must_renew(self.side)).then_some(flagged))
+change: Ok(Some(flagged))
+package: ironafs-net
+test: monitor::tests::turns::a_late_attempt_ends_before_the_datagram_that_answers_it_is_read
+
+guard: another sender does not explain a pending flag
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: if received == Received::Foreign && !(index == 0 && flagged) {
+change: if received == Received::Foreign {
+package: ironafs-net
+test: monitor::tests::turns::an_unexplained_error_or_hangup_drops_the_datagram_and_renews_the_socket
+
+guard: a batch of receives ends
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: for index in 0..RECEIVE_BATCH {
+change: for index in 0..RECEIVE_BATCH + 1 {
+package: ironafs-net
+test: monitor::tests::turns::a_notify_socket_that_never_empties_holds_off_neither_a_barrier_nor_an_expiry
+
+guard: a socket to be made again ends the batch
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: if !more || matches!(received, Received::Nothing | Received::Interrupted) {
+change: if matches!(received, Received::Nothing | Received::Interrupted) {
+package: ironafs-net
+test: monitor::tests::turns::an_unexplained_error_or_hangup_drops_the_datagram_and_renews_the_socket
+
+guard: another sender is not told as a failure
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: Err(RouteError::BadSender | RouteError::NotKernel(_)) => Received::Foreign,
+change: Err(RouteError::BadSender | RouteError::NotKernel(_)) => Received::Failed,
+package: ironafs-net
+test: monitor::tests::turns::a_batch_of_foreign_datagrams_without_a_flag_takes_no_clock_sample
+
+guard: an overflow is told to the monitor
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: Err(RouteError::Overflow(_)) => Received::Overflow,
+change: Err(RouteError::Overflow(_)) => Received::Nothing,
+package: ironafs-net
+test: monitor::tests::turns::each_receive_failure_is_told_as_its_own_loss
+
+guard: a truncation is told to the monitor
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: Err(RouteError::Truncated) => Received::Truncated,
+change: Err(RouteError::Truncated) => Received::Nothing,
+package: ironafs-net
+test: monitor::tests::turns::each_receive_failure_is_told_as_its_own_loss
+
+guard: a late attempt ends before the wait
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: state.monitor.expire(self.side, now)?;
+change: let _ = (&state, now);
+package: ironafs-net
+test: monitor::tests::turns::the_eighth_expiry_ends_the_worker_before_its_wait_and_signals_the_other
+
+guard: a pause that failed is told to the monitor
+file: crates/ironafs-net/src/monitor/worker.rs
+anchor: match self.wake.pause(&self.shared.site, timeout) {
+change: match self.wake.pause(&self.shared.site, timeout).or::<RouteError>(Ok(Waited::TimedOut)) {
+package: ironafs-net
+test: monitor::tests::turns::an_interrupted_dump_whose_wait_fails_is_counted_and_the_eighth_stops_the_source

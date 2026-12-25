@@ -4,7 +4,7 @@
 //! The workers' turns, one step or one turn at a time.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1263,6 +1263,28 @@ fn a_hook_panic_on_a_route_change_halts_the_source_before_unlock() {
         rig.told.causes(),
         [Cause::Snapshot, Cause::Changed(Change::Route)]
     );
+}
+
+#[test]
+fn a_hook_that_panics_in_a_hold_halts_the_source_and_signals_both_workers() {
+    let panics = Arc::new(AtomicBool::new(false));
+    let armed = Arc::clone(&panics);
+    let mut rig = Rig::with(move |_| {
+        assert!(!armed.load(Ordering::SeqCst), "a planted panic");
+    });
+    rig.recover();
+    rig.notify.clear().unwrap();
+    rig.request.clear().unwrap();
+    panics.store(true, Ordering::SeqCst);
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        rig.shared.hold(None, |state| state.monitor.resumed())
+    }));
+    assert!(unwound.is_err());
+    for side in SIDES {
+        assert!(rig.script.is_signalled(side), "{side:?}");
+    }
+    assert!(rig.reader.current().is_err());
+    assert_eq!(rig.told.stops(), 0);
 }
 
 #[test]
