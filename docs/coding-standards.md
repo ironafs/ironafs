@@ -316,16 +316,20 @@ number and is marked retired; new rules are appended.
     5.6, point 1). The core never spawns or sleeps.
 
     The core's blocking points are limited by the seams and scheduling
-    specification, section 3, point 2: `Clock::wait`, `Rpc` and `Disk`.
+    specification, section 3, point 2: `Clock::wait`, `Clock::wait_fault`,
+    `Rpc` and `Disk`.
     In `Rpc`, `call` and `accept` block only on their own reply slot
     through `Clock::wait`. `open` and `respond` never block. `close` may wait
     only for one in-progress hold of the connection's send lock, under the
     limits of section 5.4, point 5. `Clock::wait`, `Rpc::call` and `Rpc::accept`
-    take a deadline and a cancel token under their seam contracts. `Disk`
-    calls take neither. If a worker is held in a `Disk` call or an `Rpc`
-    wait, the request's ingress-side completion owner handles expiry
-    independently of that worker under the request contract (section 5.7,
-    point 4).
+    take a deadline and a cancel token under their seam contracts;
+    `Clock::wait_fault` takes no deadline, takes a loop's `LoopStart`, its
+    signal and its cancel token, is permitted only during a clock fault,
+    and returns at once when a full sample of the clock succeeds (section
+    5.3, point 7). `Disk` calls take neither. If a worker is held in a
+    `Disk` call or an `Rpc` wait, the request's ingress-side completion
+    owner handles expiry independently of that worker under the request
+    contract (section 5.7, point 4).
 
     No lock is held across an RPC wait, a disk write or a kernel
     notification. Lock order is server, volume, object, chunk (C39,

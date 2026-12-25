@@ -708,7 +708,15 @@ C13.2, C13.3: Firm].
    it expiry). It waits with `Clock::wait` on the earliest open deadline of
    every in-process binding's table, through a deadline index kept beside
    the tables, and on that index's signal when an earlier deadline is
-   added. When a deadline is reached it attempts the claim for that entry
+   added. When no open entry exists in any table, it builds a horizon
+   deadline from its `LoopStart` via `loop_deadline` (the seams
+   specification, 5.3, point 2) and waits with `Clock::wait` on the
+   index's signal and shutdown cancel. During a clock fault, every open
+   entry's deadline is failed and completed with the deadline's error
+   (point 4), no new horizon deadline is built, and the loop waits with
+   `Clock::wait_fault` using its `LoopStart`, the index's signal and
+   shutdown cancel (the seams specification, 5.3, point 7). When a
+   deadline is reached it attempts the claim for that entry
    (point 4). It never blocks on a device, a `Disk` call or an `Rpc` wait
    [the seams specification, 5.7, point 4; ADR 0004 C39.4: Working]. Its
    completions are bounded by the tables' sizes. An out-of-process
@@ -750,10 +758,16 @@ C13.2, C13.3: Firm].
    deadline's error), so each open request is completed once, never with a
    success. Then they wait until the binding's writing set is empty, so a
    completion another party claimed is written before the binding closes;
-   that wait is bounded by the kernel's acceptance of a reply, and a write
-   that fails empties its place (point 5) [the seams specification, 5.7,
-   point 4; OWN: the writing set]. Teardown also revokes the binding's
-   handles [ADR 0004 C14.3: Working].
+   that wait has no originating request and uses `Clock::wait` on a
+   horizon deadline built from the teardown loop's `LoopStart` via
+   `loop_deadline` (the seams specification, 5.3, point 2) with the
+   writing-set signal and a never-firing cancel token (shutdown's cancel
+   has already fired), or `Clock::wait_fault` with the same `LoopStart`,
+   signal and never-firing cancel token during a clock fault (5.3,
+   point 7). The wait is bounded by the kernel's acceptance of a reply,
+   and a write that fails empties its place (point 5) [the seams
+   specification, 5.7, point 4; OWN: the writing set]. Teardown also
+   revokes the binding's handles [ADR 0004 C14.3: Working].
 10. **Suspend.** A suspend that crosses an open request's boot-clock
     deadline completes the request at the first instant the host runs
     after it, with the deadline's error [the seams specification, 5.6,
@@ -860,15 +874,21 @@ makes it with the fence epoch of C16, point 6, under S1 (point 7).
    the fence table's lock within it, never across a wait or a write.
 4. **The drain.** When the notifier takes an event for a binding, it reads
    the binding's sequence counter, then waits with `Clock::wait`, bounded
-   by the event's deadline (5.10, point 8), until every sequence number
+   by the event's deadline (5.10, point 8, built from the notifier loop's
+   `LoopStart` via `loop_deadline`), until every sequence number
    below that reading is marked done. Only then does it apply the purge
    [ADR 0004 C17.2: Working]. **A drain that reaches the event's deadline
-   with any of those numbers still in flight applies no purge and
-   acknowledges nothing:** the event is treated as `purge_failed` for its
-   node (or, for an overflow, for every node the binding holds), and every
-   later purge on that binding also waits for those numbers [OWN: purging
-   while a reply may still be written would let that reply refill the
-   cache; failing closed is C15, point 6's path]. The writes waited on
+   or fails with a clock fault (`ClockFailed` or a failed deadline
+   construction) with any of those numbers still in flight applies no
+   purge and acknowledges nothing:** the event is treated as
+   `purge_failed` for its node (or, for an overflow, for every node the
+   binding holds), and every later purge on that binding also waits for
+   those numbers [OWN: purging while a reply may still be written would
+   let that reply refill the cache; failing closed is C15, point 6's
+   path]. Between events, the notifier waits on its queue with
+   `Clock::wait` on a horizon built from its `LoopStart` via
+   `loop_deadline`, or with `Clock::wait_fault` during a clock fault
+   (the seams specification, 5.3, points 2 and 7). The writes waited on
    hold no lock, so a drain is bounded by the kernel's acceptance of a
    reply.
 5. **Gated nodes.** From the moment a change is recorded until the binding
@@ -964,7 +984,11 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    C15.6: Firm; C17.5, C17.6: Working]. The core offers the failing binding
    the purge again, as a new delivery widened to every effect, and the
    node's stale state ends when that binding acknowledges it or is torn
-   down [OWN].
+   down [OWN]. Any retry delay before re-offering is timed on the boot
+   clock via `loop_deadline` from the loop's `LoopStart` (the seams
+   specification, 5.3, point 2); during a clock fault no retry deadline
+   is built, the node stays stale and revoked, and the loop waits with
+   `Clock::wait_fault` (5.3, point 7) until recovery, a signal or cancel.
 6. **Reports are untrusted, and one rule covers both kinds.** A report is
    **valid** only if it answers an open delivery to this binding:
    - `Ack::Node` and `PurgeFailed::Node`: the revision equals the node's
@@ -1011,10 +1035,16 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    shared, L5) [ADR 0004 C17.3: Working].
 8. **The event's deadline.** A binding that has neither acknowledged nor
    reported a failure within the request deadline (5.8, point 3) of the
-   event's delivery is treated as having reported `purge_failed` for it
-   [OWN: C16, point 5, gates the node until then; without a bound, a
-   stalled layer would hold a node gated for ever and the core could not
-   say the revocation completed].
+   event's delivery is treated as having reported `purge_failed` for it.
+   Because an invalidation event has no originating request, its deadline
+   is built on the boot clock when the event is delivered, using
+   `loop_deadline` with the delivering loop's `LoopStart` (the seams
+   specification, 5.3, point 2). If a clock fault prevents building that
+   deadline or fails it before acknowledgement, the binding is treated as
+   having reported `purge_failed`, so the node is revoked and stays stale
+   without trusting time [OWN: C16, point 5, gates the node until then;
+   without a bound, a stalled layer would hold a node gated for ever and
+   the core could not say the revocation completed].
 9. **Overflow.** When a binding's pending slots reach their byte bound
    (C39, point 3; proposed: 1 MiB of slot state per binding), the binding
    gets one `Overflow`: every node it holds is gated and purged, or
@@ -1463,7 +1493,7 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
 | ADR 0004 | DECISION | [ADR 0004](../adr/0004-architecture.md), parts 1 to 4, accepted 2026-11-20: the decisions of section 1, and S1, S2 | throughout |
-| Seams | DECISION | [The seams specification](seams-and-scheduling.md), draft (2026-11-21): 4, 5.3, 5.4 point 2, 5.6 points 6 and 7, 5.7 point 4, 5.8, section 13 Q3 | 5.8, 5.9, 5.12 point 7 |
+| Seams | DECISION | [The seams specification](seams-and-scheduling.md), draft (2026-11-21): 4, 5.3, 5.4 point 2, 5.6 points 6 and 7, 5.7 point 4, 5.8, section 13 Q3 | 5.8, 5.9, 5.10, 5.12 point 7 |
 | Callbacks | DECISION | The callback service specification, draft, issue #66 (pull request #119): section 4's terms "Fence tuple", "Fence table" and "Ticket"; 5.6, points 1 to 3 and row P1 of point 9 | 4, 5.9 points 2, 3 and 7, 13 Q9 |
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
 | Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.9 point 7, 13 Q9 |
