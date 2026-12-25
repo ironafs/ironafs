@@ -929,12 +929,13 @@ merge, and which waits for what; the others block the point they name.
   The decoder is one function. It merges when rows 5 and 8 are open, rows
   1 and 3 are open or narrowed, rows 2, 4, 6 and 7 are open or under their
   refusals, and conditions 2, 3 and 5 are met. Today rows 1 to 7 wait:
-  rows 1, 3 and 5 on B2, row 6 on B1, and rows 2, 4 and 7 on new
-  observations. The parts that rest on B2 may be written and tested against this
-  specification, and nothing of the decoder merges. When B2's provenance
-  is complete, its fixtures are in place, condition 5 is met and row 5 is
-  open, the decoder may merge for one-page directories whose names are at
-  most 15 octets and lie one to a chain. Rows 1 to 5 need crafted
+  rows 1 and 3 on B2, row 5 on B2 and on new observations (Q5), row 6 on
+  B1, and rows 2, 4 and 7 on new observations. The parts of rows 1 and 3 that
+  rest on B2 may be written and tested against this specification; 5.4,
+  point 11 is not coded before Q5 is settled. Nothing of the decoder merges.
+  When B2's provenance is complete, its fixtures are in place, condition 5 is
+  met and row 5 is open, the decoder may merge for one-page directories whose
+  names are at most 15 octets and lie one to a chain. Rows 1 to 5 need crafted
   directories, and one campaign can serve them all.
 
   **What stage B still owes.** Reduced black-box fixtures of:
