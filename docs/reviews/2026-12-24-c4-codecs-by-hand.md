@@ -58,7 +58,8 @@ decoded types; the judgement on finding 57, below, says why that was wrong.
 - the fuzz manifest gains a target for each decoder.
 
 **Sweep.** Changed: C4, points 1 and 3; the XDR profile (sections 1 to 3,
-4, 5.2, points 5, 9 and 10, 8 and 9, 10.6, 11, 13) and its index row; the
+4, 5.1, points 4 and 8, 5.2, points 1, 5, 9 and 10, 6 to 9, 10.6, 11, 13)
+and its index row; the
 test strategy (sections 1, 3 and 9; 5.3, point 2; 5.4, point 1; 5.5, point
 9; 10.5; 11); the row quoted in the directory format; the memory budget
 sentence and the test paths of the volume location and file service
@@ -83,12 +84,26 @@ specification, which already follow coding standards rule 20.
   parts, the coding standards, the workflow, the `wire-format` skill, the
   sources of `ironafs-xdr`, and nine specifications: XDR, test strategy,
   volume location and file service, directory format, DNS client, callback,
-  wire time, keepalive and Rx. No hit still calls these codecs generated.
-- **MISSING:** the ADR README also asks that each file that stated the old
-  rule is read in full. No such read is on record. The files are part 1 of
-  ADR 0004; the XDR, test strategy, volume location and file service,
-  directory format and DNS client specifications; and `lib.rs`,
-  `decode.rs`, `encode.rs` and `spec.rs` of `ironafs-xdr`.
+  wire time, keepalive and Rx. It missed what the next read found (U2).
+- **Generator only, and the depth check:** in fix round 10, searched
+  "generator", "generated", "emit", "does not build", "build time",
+  "compile time", "nest", "deeper" and "levels" in `docs/`, but for dated
+  records and research, and in `ironafs-xdr`. Each sentence that took a
+  generator for granted, or gave the compiler a check of the real nesting,
+  is changed. Left as they are: the duties that 5.1 and 5.2 of the XDR
+  profile give "the generator", which its section 2 passes to the author
+  or to review; what is about the IPC and event codecs; the generator's
+  own tests; and the panic text "nested deeper than xdr.depth_max", which
+  is code.
+- **Read in full,** as the ADR README asks for each file that stated the
+  old rule. By the seat of the read at `c6d6241a`, by its own report: part
+  1 of ADR 0004; the XDR and test strategy specifications; and `lib.rs`,
+  `decode.rs`, `encode.rs` and `spec.rs` of `ironafs-xdr`. It found T1's
+  claim again in `decode.rs`, and five paraphrases in the XDR profile (U1
+  and U2). It only searched the volume location and file service,
+  directory format and DNS client specifications; the author of this
+  change read these three in full in fix round 10, and found no
+  paraphrase.
 
 ## Where this change comes from
 
@@ -111,6 +126,7 @@ Commits named below that are not on this branch are the bundle's.
 | After the split: fix round 6, this whole change, and its security review | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `492d95a0`, base `96f9cf8a` | (this change alone) | 57 and 58 fixed. FAIL: 0, 3, 3: accept with named changes, S1 to S6 |
 | 7, fixes, and this whole change | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `4cb2616e`, base `96f9cf8a` | (this change alone) | S1 to S6 fixed. FAIL: 0, 2, 1: V1 to V3 |
 | 8, fixes, and this whole change | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `af53a34f`, base `96f9cf8a` | (this change alone) | V1 to V3 fixed. FAIL: 0, 3, 2: T1 to T5 |
+| 9, fixes, and this whole change | Gemini, `gemini-4-neon-high` (uncalibrated on IronAFS), a new conversation | `c6d6241a`, base `96f9cf8a` | (this change alone) | T2 to T4 fixed, T1 and T5 partly. FAIL: 0, 1, 1: U1 and U2 |
 
 Counts are blockers, majors and minors. Round 2 was not on the strongest
 row, which the [ADR README](../adr/README.md) asks for an amendment to an
@@ -128,31 +144,37 @@ count of five.
 | 6 | in `fdb541e6` and `492d95a0` | 57 and 58 |
 | 7 | `4cb2616e` | S1 to S6 |
 | 8 | `40e42569`, `af53a34f` | the judgement on 57; V1 to V3 |
-| 9 | `77a42802`, `e406776c` (rule text and comments) and the later commits (this record) | T1 to T5; not yet verified |
+| 9 | `77a42802`, `e406776c` (rule text and comments) and the later commits (this record) | T1 to T5 |
+| 10 | `8e6113f1` (specification text and comments) and the commit after it (this record) | U1 and U2; not yet verified |
 
-**Permission.** MISSING for fix rounds 3 to 9. For none of them was the
-owner asked first, with the convergence note and a recommendation. Rounds
+**Permission.** MISSING for fix rounds 3 to 10. For none of 3 to 9 was the
+owner asked first, with the convergence note and a recommendation; for
+10 this record has no request. Rounds
 3 to 5 rest on general words of the owner, 2026-12-24: "you can run fixes
 more then twice, you can do it as many times as you think it's needed".
 The controller's check of the note came late for round 3; none is recorded
-before rounds 5 to 9.
+before rounds 5 to 10.
 
 **Convergence of this part**, read by read (Gemini: the bundle's five, then
-`492d95a0`, `4cb2616e` and `af53a34f`; `codex`: its two of the bundle):
+`492d95a0`, `4cb2616e`, `af53a34f` and `c6d6241a`; `codex`: its two of the
+bundle):
 
 | | Gemini | `codex` |
 |---|---|---|
-| Blockers and majors | 2, 0, 1, 0, 1, 3, 2, 3 | 1, 2 |
-| Correctness or contract findings, any severity | 1, 1, 1, 0, 1, 3, 2, 4 | 1, 2 |
+| Blockers and majors | 2, 0, 1, 0, 1, 3, 2, 3, 1 | 1, 2 |
+| Correctness or contract findings, any severity | 1, 1, 1, 0, 1, 3, 2, 4, 1 | 1, 2 |
 
-- **Introduced by the last fix:** parts of two of five at `af53a34f` (T4
+- **Introduced by the last fix:** none at `c6d6241a`, where both findings
+  are what fix round 9 left of T1 and T5; parts of two of five at
+  `af53a34f` (T4
   and T5); one of three, and parts of the two others, at `4cb2616e`; three
   of six at `492d95a0`, one of them in part, and the narrowed 64-byte rule.
   Not recorded for the bundle's fix round 5, but 57 came from it.
 - **Drift:** the three findings at `4cb2616e` were about this record and the
   three texts. Four of the five at `af53a34f` are about the rules and the
   comments again, most of them from the first text.
-- **What follows:** the counts do not fall. The workflow (§3, step 7) then
+- **What follows:** the last count is lower, after one that rose, so there
+  is still no steady fall. The workflow (§3, step 7) then
   does not let the controller recommend another fix round.
 
 **Whole-change reads** (workflow, §3, step 8). After the split, against the
@@ -186,6 +208,16 @@ given the diffs, the earlier findings and the three texts.
   files of `reuse_report`; ADR 0004, its part 1 and the index; the coding
   standards, the `rust-review` skill, `fuzz/decoders.tsv`, and the seams,
   test strategy and XDR specifications.
+- `c6d6241a2f70cb6c60dbfe2abe8a43c265d4a827`, tree
+  `0283cd8f5e619ea7c62f97f4e33f9c7430cc778e`, read with the diffs of the
+  amendment on the production clock. Read whole, by the seat's own report:
+  `clippy.toml`; in `ironafs-xdr`, `clippy.toml`, `decode.rs`, `encode.rs`,
+  `lib.rs`, `limits.rs` and `spec.rs`; `deps.rs` of `xtask`; part 1 of ADR
+  0004, the ADR index and the docs README; the coding standards, the
+  workflow, the `wire-format` skill, and the seams, test strategy and XDR
+  specifications; this record, as a diff; and files that only the clock
+  amendment concerns. Searched: the rest of `docs/`, the skills, `crates/`
+  and `fuzz/`.
 
 The bundle, against `6f362e30` (tree `01975870`):
 
@@ -210,8 +242,8 @@ The bundle, against `6f362e30` (tree `01975870`):
   index, the coding standards, the bundle's record, nine specifications and
   the workflow.
 
-None is carried forward: fix round 9 changes rule text, and the base is not
-`main` and will move.
+None is carried forward: fix round 10 changes specification text, and the
+base is not `main` and will move.
 
 **The judgement on 57.** The workflow sends a lone major of one seat to the
 judgement seat before it is fixed. Fix round 6 fixed 57 first; the seat
@@ -250,7 +282,10 @@ own words, and also those where a phrase of Gemini's had been taken over.
 Compared with the reports, the lines added up to fix round 8 share no run
 of ten or more words, but for words that were on the base before. The rule
 text of fix round 9 was compared with the read at `af53a34f` only; three
-phrases taken over in `77a42802` were reworded in `e406776c`. So both
+phrases taken over in `77a42802` were reworded in `e406776c`. The text of
+fix round 10 shares one such run with the read at `c6d6241a`, on the
+inline size of a held type; its words stood in the XDR profile, 10.6,
+before that read. So both
 families may hold a required seat, if the controller agrees.
 
 ## Findings on this part
@@ -304,7 +339,8 @@ read at `af53a34f`:
 | V2 | major | This record counted the compared reports wrongly, gave an incomplete convergence note, left out the pins and files of the whole-change reads, and one label "uncalibrated" | fix round 7; the older parts: the split | contract | Fixed above |
 | V3 | minor | The pull request text left out the owner's decision and the edits at acceptance; the issue left out that the controller's family may not take the consistency pass; this record miscounted the sets of fixes and lacked two severities, the evidence for S3, S4 and S6, and a word on quota | fix round 7; the older parts: the split | contract | Fixed in those texts and above |
 
-The read at `af53a34f`; answered in fix round 9, not yet verified:
+The read at `af53a34f`; answered in fix round 9. The read at `c6d6241a`
+found T1 and T5 fixed in part, the others fixed:
 
 | # | Severity | Finding | Origin | Kind | Disposition and evidence |
 |---|---|---|---|---|---|
@@ -313,6 +349,13 @@ The read at `af53a34f`; answered in fix round 9, not yet verified:
 | T3 | major | Nothing checks that `ironafs-proto` gets the allocation bans, and this record said that nothing changes in `xtask` | fix round 7; the record: the split | contract | Fixed: `check-bans` is extended by the change that creates the crate (the XDR profile, section 2), a review item until then (10.6), and "`xtask`, with the code" above |
 | T4 | minor | The XDR profile, 10.6, overstated what the sizing pass refuses and had no review item for array elements of zero width; `limits.rs` did not say heap storage | fix rounds 1 to 6; `limits.rs`: fix round 8 | correctness | Fixed in both. One part differs from the finding: an empty array counts as a level too (`Sizer::array` in `encode.rs`), so the text says "in the value it visits" |
 | T5 | minor | The owner's text left out that 57 was fixed before its judgement, the controller's missing confirmation, the checks before fix rounds 3 and 5, and what fix round 7 brought in; the sweep did not say which files were read in full | fix rounds 7 and 8 | other | Fixed in that text. The sweep now says that the full read is MISSING |
+
+The read at `c6d6241a`; answered in fix round 10, not yet verified:
+
+| # | Severity | Finding | Origin | Kind | Disposition and evidence |
+|---|---|---|---|---|---|
+| U1 | major | The comment of `decode`, which `decode_traced` refers to, still said that a type nested too deep does not build, as did those of `profile_fit` and `proven` | pre-existing; missed in fix round 9 | correctness | Fixed in `decode.rs`: these comments, and those of `Decode::DEPTH`, `decode_traced` and `ProfileFit`, speak of the depth a type states and of its own inline size, which is all that `profile_fit` compares |
+| U2 | minor | Five sentences of the XDR profile (5.1, points 4 and 8, twice; 6, A8; 7, point 2) still took a generator for granted, and the full read of the sweep was MISSING here and in the ADR's Review entry | the first text; the sweep: fix round 9 | consistency | Fixed, with six more places in the profile (5.1, point 8, the descriptor; 5.2, points 1, 5, 9.3 and 9.5; 6, A12) and two comments of the test types. The read is under "Sweep" and in the Review entry |
 
 The numbers and the "Amendment" column are the bundle's, continued.
 Findings 3, 4, 10 and 20 to 23 come from the first texts. The commits they
@@ -324,12 +367,13 @@ record and its texts for the owner, which this change replaces. Of these,
 
 ## Consistency of the code
 
-`cargo xtask reuse-report` from the base: no added or changed definition,
-four manual rows (`decode.rs`, `encode.rs`, `lib.rs` and `limits.rs`) and
-one context row (`spec.rs:53`, `Message`, floor 40, cap 5, cut 0), all in
-`crates/ironafs-xdr/src/`, where only comments change. So no verdict line
-is due. The pass itself is: for class S, two families that wrote none of
-the change, and not the controller's, compare the five files (workflow,
+`cargo xtask reuse-report` from the base: no definition to label; four
+manual rows (`encode.rs`, `lib.rs`, `limits.rs` and `tests/it/types.rs`)
+and two context rows (`decode.rs:333`, `ProfileFit`, and `spec.rs:53`,
+`Message`, both floor 40, cap 5, cut 0), all in `crates/ironafs-xdr/`,
+where only comments change. So no verdict line is due. The pass itself is:
+for class S, two families that wrote none of
+the change, and not the controller's, compare the six files (workflow,
 §3, step 5). MISSING.
 
 ## Checks
@@ -340,6 +384,11 @@ All on macOS, 2026-12-24.
   warning; its 166 tests and 23 doc-tests; `check-length`, `check-deps`,
   `check-seams`, `cargo fmt --all --check` and `reuse lint`. All passed.
   `check-pure` passed at `fdb541e6`.
+- At `8e6113f1`: clippy, the 166 tests and 23 doc-tests, `check-length`,
+  `check-deps`, `check-seams`, `cargo fmt --all --check` and `reuse lint`
+  again, all passed. In Rust only comments change. The reuse report of the
+  round lists two manual rows, `decode.rs` and `tests/it/types.rs`, and no
+  definition.
 - At `e406776c`: all of the first item again, all passed. In Rust only
   comments change. The reuse reports of the round list three manual rows,
   `decode.rs`, `lib.rs` and `limits.rs`, and no definition.
@@ -349,14 +398,13 @@ NOT RUN: the full `cargo xtask check`.
 ## Still owed
 
 - an issue, and the owner's decision;
-- the owner's ruling on fix rounds 3 to 9;
+- the owner's ruling on fix rounds 3 to 10;
 - the controller's ruling whether the seat that judged 57 was eligible,
   and its own check of the facts the ruling rests on;
-- the verification of fix round 9, by the seat that found T1 to T5;
-- the full read of each file that stated the old rule (see "Sweep");
+- the verification of fix round 10, by the seat that found U1 and U2;
 - the verification by `codex` of the fixes of its findings 46, 47, 49 and
   50, which only Gemini has read;
-- the consistency pass on the five files, by two families that did not
+- the consistency pass on the six files, by two families that did not
   write the change, and not the controller's;
 - a new whole-change read, security included, in a fresh session, on the
   strongest row, against the base it will land on;
