@@ -88,7 +88,8 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
    READ, READDIR, RELEASE, RELEASEDIR, FLUSH, STATFS, ACCESS, INTERRUPT,
    DESTROY); the replies to them except READDIR's, each reachable only
    through its request's reply token; the mapping of the contract's errors
-   to Linux error numbers.
+   to Linux error numbers; and the error a read-only mount answers each
+   opcode that is not decoded (5.4, point 12).
 2. **Not covered yet, and still this specification's** (section 13,
    Q1): the READDIR reply's records, the invalidation notifications,
    GETXATTR, LISTXATTR, FSYNC, FSYNCDIR and LSEEK, the requests that
@@ -357,7 +358,8 @@ In this order; the first failure is the result.
 9. **Opcodes.** An opcode of E70's table that this specification does not
    decode yet is returned as "known, not decoded" with its name; an opcode
    not in the table is returned as unknown with its number. Neither is an
-   error of the codec. The layer answers both with `EOPNOTSUPP`, never
+   error of the codec. The layer answers an unknown one with `EOPNOTSUPP`
+   and a known one as point 12 says, never with
    `ENOSYS` (N43; L2, point 4) [OWN: neither E72 nor E73 says how to answer
    an opcode a daemon does not know; `ENOSYS` is permanent for some kinds
    (ADR 0004 part 2, context point 4), and a per-operation error never
@@ -383,6 +385,35 @@ In this order; the first failure is the result.
     below 7.39, where E70 does not define it, is refused before its token
     is made, with `EOPNOTSUPP` (`Malformed::AboveMinor`), the per-operation
     "not supported" error of N43 [OWN].
+12. **A known opcode that is not decoded, on a read-only mount.** M2a's
+    mount is read-only (ADR 0004, O50, point 1). Its answer needs the
+    opcode alone, never the body:
+
+    | Opcodes | Contract value | Linux |
+    |---|---|---|
+    | SETATTR, SYMLINK, MKNOD, MKDIR, UNLINK, RMDIR, RENAME, RENAME2, LINK, WRITE, CREATE | `ReadOnly` | `EROFS` |
+    | every other opcode of E70's table | `NotSupported` | `EOPNOTSUPP` |
+
+    - The first row holds the requests that change a volume through an
+      operation the contract offers (vfs-contract 5.4 and 5.5): on this
+      mount each is refused because the mount is read-only, and "not
+      supported" would name the wrong cause. MKNOD is there as the create
+      of a file; for any other kind of node the refusal is as true. A
+      RENAME2 is refused whatever its flags: `ReadOnly` is not the refusal
+      of a flag, so vfs-contract 5.6, point 9, does not apply.
+    - The changes the contract reserves stay `NotSupported`, as N46, point
+      1, and vfs-contract 5.6, point 8, say: FALLOCATE, COPY_FILE_RANGE,
+      COPY_FILE_RANGE_64, SETXATTR and REMOVEXATTR. So does TMPFILE, for
+      which the contract has no operation.
+    - Nothing reaches the core, and no field of the body is used, so there
+      is no value to check first and the answer says nothing of the node.
+    - An opcode leaves this rule when the codec decodes it (section 13,
+      Q1). A writable mount does not use it.
+
+    `errno::for_read_only_mount` is this table, by an exhaustive match, so
+    an opcode added to the table does not compile until it is placed. An
+    opcode the codec decodes has its own reply; asked for one, the
+    function says `EOPNOTSUPP` [OWN].
 
 ### 5.5 Encoding
 
@@ -595,6 +626,8 @@ each is a condition the core decides, and each fails, never succeeds.
 `PastEnd` is `ENXIO` because point 2 chooses lseek(2)'s answer for data
 or a hole past the end, and `Protocol` shares `EIO` with `NotYetStored`
 by point 2, which leaves telling them apart to the side channel.
+`errno::for_read_only_mount` takes an opcode, not a contract error: it is
+5.4, point 12's table, and answers through `for_error`.
 `errno::for_rename_with_flags` is the one per-operation row:
 `NotSupported` is `EINVAL` there (vfs-contract 5.6, point 9), and every
 other value, the seven included, maps as the table says. The codec
@@ -693,6 +726,7 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
 | One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `requests_without_a_reply_take_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
 | INIT answered from its own offer, in its major's shape | 5.3, point 1 | `session::tests::init_answers_in_the_shape_its_major_allows`; `reply::tests::init_major_only_reply_for_a_newer_major`, `init_refusal_is_eproto` |
+| L2, point 4; N43; O50, point 1: a request that is not decoded | 5.4, point 12 | `errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause`; `request::tests::a_change_that_is_not_decoded_is_answered_erofs` |
 | N43 for an opcode above the minor | 5.4, point 11 | `session::tests::statx_needs_7_39` |
 | L5, points 1 to 3 | 5.5, point 7 | `reply::tests::entry_and_attr_timeouts_are_zero`, `open_reply_is_direct_io_only`, `opendir_reply_sets_no_cache_flag` |
 | vfs-contract 5.6, point 9 | 5.7 | `errno::tests::rename_flags_is_einval` |
@@ -799,17 +833,43 @@ None yet. Section 13 lists what is to be observed.
 
 - **Q1. The rest of the codec.** Each opcode a kernel may send at the
   negotiated minor must be decoded and answered, or refused per operation,
-  before the Linux layer ships (5.4, point 10); STATX is done. READDIR's reply records need the
-  directory-entry type values, which no registered source gives yet (the
-  uapi headers do not define them). They are settled by registering an
-  allowed source that gives them (ADR 0007, decision 1, point 2), or by
-  observation: a READDIR reply that carries each candidate value, and the
-  entry type a program on the mount then reads back. The notifications, the extended
-  attribute, sync and seek requests, the requests that change a volume, and
-  the reserved operations follow. They block the Linux layer's read path
-  (M2a-30), not this part. The kernel's answer to a notification for an
-  uncached entry (vfs-contract 5.10, point 4) is observed with the
-  notification encoders.
+  before the Linux layer ships (5.4, point 10). STATX is done, and 5.4,
+  point 12, refuses the rest on a read-only mount. That is not enough for
+  a useful mount: directories cannot be listed until READDIR has a reply.
+  What each remaining part needs, in the order the mount needs it:
+  1. **READDIR's reply records.** MISSING: the record's layout and
+     padding, from row E70, "the structures", and its size at 7.23 from
+     row E71; section 5.1 does not state it. MISSING too: the values of
+     the record's entry type, which no registered source gives (the uapi
+     headers do not define them). They are settled by registering an
+     allowed source that gives them (ADR 0007, decision 1, point 2), or by
+     observation: a READDIR reply that carries each candidate value, and
+     the entry type a program on the mount then reads back. How a listing
+     ends is to be found in a registered passage, or observed: a program
+     lists a directory whose last reply is empty.
+  2. **The invalidation notifications**, for an inode and for an entry.
+     MISSING: their codes and layouts, from E70 and E71, with the rule for
+     the header's `unique` and `error` fields in a notification. The
+     kernel's answer to a notification for an uncached entry (vfs-contract
+     5.10, point 4) is observed with the encoders: each notification is
+     written for an entry never looked up and for one forgotten, and the
+     result of the device write is recorded.
+  3. **GETXATTR and LISTXATTR.** MISSING: the request's layout and the
+     size-only reply's, from E70 and E71; and the values of Linux's two
+     limits, from `limits.h` in row E74, which vfs-contract Q6 waits for.
+     POSIX ACL names are then refused by name (N42, point 7).
+  4. **LSEEK.** MISSING: the request's and the reply's layouts, from E70.
+     E71 cannot have them if the opcode came with 7.24, as the claim
+     record's DES-033 says. A kernel may send it below 7.24 (ADR 0004,
+     part 2, context, point 9; its source is pending under #287), so its
+     minor alone must not refuse it (L2, point 3), unlike 5.4, point 11's
+     STATX. The values of `whence` need a registered source.
+  5. **FSYNC and FSYNCDIR.** MISSING: the request's layout and its flag,
+     from E70 and E71.
+  6. **The requests that change a volume, and the reserved operations,**
+     wait for the first writable mount (M3).
+
+  Parts 1 and 2 block the Linux layer's read path (M2a-30).
 - **Q2. Export below 7.40.** On a kernel that does not offer
   `FUSE_NO_EXPORT_SUPPORT`, a process allowed to call `open_by_handle_at`
   may reach a node without a LOOKUP. Whether the kernel offers export on a
@@ -824,11 +884,8 @@ None yet. Section 13 lists what is to be observed.
   sending it (M2a-30), so the outcome does not depend on the answer. To
   be observed at the first mount (M2a-30): an error reply written to
   INIT, and what the device write and the mount then return.
-- **Q5. Fuzzing.** #247 adds `ironafs-fuse_codec` with the 4,096-byte
-  harness budget for fuzz inputs only (10.4). Until then the property of
-  10.2 is the only random-input check. Its bound is registered in
-  `fuzz/decoders.tsv`, enforced by `check-fuzz-manifest` and `xtask
-  fuzz`; the scheduled job is pending #75.
+- **Q5. Fuzzing.** The target `ironafs-fuse_codec` exists, with its bound
+  in `fuzz/decoders.tsv` (10.4). The scheduled job is pending #75.
 - **Q6. Register rows.** E73 and E72 overlap rows E62 and E63 of
   vfs-contract's register entries; when both land, the duplicates are
   merged into one row each.
@@ -836,6 +893,14 @@ None yet. Section 13 lists what is to be observed.
   row against the documented errors of the operations M2a serves
   (`stat`, `open`, `read`, `readlink`, `access`), once those pages are
   registered. It can change a row of 5.7, not the codec's structure.
+- **Q8. CREATE for a name that exists.** 5.4, point 12, answers every
+  CREATE with `EROFS`. If the kernel sends one for a file that exists, an
+  open for reading only that also asks to create would fail where a
+  read-only file system need not refuse it. No registered passage says
+  when CREATE is sent. To be observed at the first mount (M2a-30): such an
+  open of an existing file, on a mount with the read-only option and on
+  one without it, and which requests arrive. If a CREATE arrives, it is
+  decoded, and the layer looks the name up before it refuses.
 
 ## 14. Review
 
