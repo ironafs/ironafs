@@ -216,17 +216,22 @@ methods of one trait the core implements, `Core`, which each layer calls,
 and one trait each binding implements, `Binding`, which the core calls to
 submit replies and push events [ADR 0004 C7.1: Working].
 
-1. **Request envelope.** Every contract request carries, beside its
-   operation's payload: the `BindingId`; the `Ingress` record (its
+1. **Request envelope.** Every request that gets a completion (5.6,
+   point 6) carries, beside its operation's payload: the `BindingId`; the `Ingress` record (its
    `RequestId`, its arrival `Stamp`, its cancel `WatchRef`); and an
    `Extensions` list [ADR 0004 N41.7: Firm]. No operation carries a second
-   list in its payload. Binding operations carry the envelope and no
-   capability to act with; `release` and `release_directory` take the
-   `HandleCap` they end, by value (5.6, point 1).
-2. **Completion envelope.** Every completion is `Result<Reply, VfsError>`
-   for one `RequestId`, plus, for an out-of-process binding, the fence
-   epoch of C16, point 6. No completion is both; no `Reply` carries an
-   error code [ADR 0004 C46.4: Working].
+   list in its payload. The six binding operations with no completion
+   (`forget`, `release`, `release_directory`, `cancel`, `acknowledge` and
+   `purge_failed`) carry no envelope: they take the `BindingId` and what
+   they name (5.6, point 1). They carry no extensions, because they give
+   no reply that could name an ignored tag [OWN].
+2. **Completion envelope.** Every completion is
+   `Result<Answered, VfsError>` for one `RequestId`, plus, for an
+   out-of-process binding, the fence epoch of C16, point 6. `Answered` is
+   the `Reply` and the tags of the request's extensions that the core
+   ignored (5.6, point 5): at most 16, each once, as in the request's own
+   list (5.2, point 5) [ADR 0004 N41.9: Firm]. No completion is both; no
+   `Reply` carries an error code [ADR 0004 C46.4: Working].
 3. **Ids.** `BindingId`, `ContextId`, `CredentialGeneration`, `HandleId`,
    `NodeId`, `RequestId` and `Revision` are 64-bit unsigned. Capability
    nonces are 128-bit, drawn by the core from its `Rng` [OWN: 128 bits make
@@ -247,7 +252,7 @@ named, and nothing else happens.
 | An extension list | 16 extensions, 4,096 payload bytes in all, each tag once | `NotSupported` for the request | [OWN] proposal, point 5 |
 | Read length | 1,048,576 bytes | `OutOfRange` | [OWN] point 3 |
 | Write payload | 1,048,576 bytes | `OutOfRange` | [OWN] point 3 |
-| Read-directory budget | 1,048,576 bytes of encoded entries | `OutOfRange` | [OWN] point 3 |
+| Read-directory budget | 1,048,576 bytes of entries, counted as 5.5, point 3, says | `OutOfRange` | [OWN] point 3 |
 | Offset, and offset plus length | at most `i64::MAX`, by checked addition | `OutOfRange` | [OWN] point 4; [ADR 0004 C38.3: Working] |
 | Lock range | start and end at most `i64::MAX`, by checked addition; length 0 means "to the end" | `OutOfRange` | [OWN] point 4 |
 | Symbolic-link target (symlink) | 1 to 4,095 bytes, no NUL | `OutOfRange` | [OWN] point 6 |
@@ -487,7 +492,13 @@ C13.2, C13.3: Firm].
    reported [ADR 0004 C46.4: Working; OWN: a partial count lets an
    application believe a prefix is stored when nothing is].
 3. **`read_directory`** returns whole entries until the budget is reached;
-   an entry that does not fit ends the reply. A listing that fails after
+   an entry that does not fit ends the reply. Every entry counts as **24
+   bytes plus its name's length rounded up to a multiple of four**,
+   whatever the system: the XDR size of its fields, which are the name's
+   length (4), the node (8), the kind (4), the next cookie (8) and the
+   padded name. The core knows no system's record size (C2, point 3). A
+   layer whose own records are larger stops when its buffer is full and
+   continues from the cookie of the last entry it used [OWN]. A listing that fails after
    entries were returned in earlier replies fails its next call; a cookie
    the core did not issue for this handle, or one from before the
    directory changed, fails with `Stale` [OWN; ADR 0004 C46.4: Working].
@@ -523,13 +534,15 @@ C13.2, C13.3: Firm].
 1. **Binding operations** take the `BindingId` and what they name, and no
    capability to act with: never a `CallerCap`, never a `&HandleCap`.
    `release` and `release_directory` take the `HandleCap` they end, by
-   value, so the layer holds no copy afterwards [ADR 0004 C7.4: Working]:
+   value, so the layer holds no copy afterwards [ADR 0004 C7.4: Working].
+   The six with no completion (point 6) need no arrival sample, so a layer
+   can release, forget or cancel when its clock sample failed [OWN]:
 
    | Operation | Request payload | Completion payload |
    |---|---|---|
    | `forget` | node, count | none: it has no reply |
-   | `release` | `HandleCap` by value | nothing; it never fails |
-   | `release_directory` | `HandleCap` by value | nothing; it never fails |
+   | `release` | `HandleCap` by value | none: it has no reply, and never fails |
+   | `release_directory` | `HandleCap` by value | none: it has no reply, and never fails |
    | `reclaim` | node | nothing |
    | `cancel` | `RequestId` | none: it has no reply |
    | `volume_sync` | node (any node of the volume), or the whole binding | nothing, or the commit errors of 5.12, point 6 |
@@ -553,8 +566,10 @@ C13.2, C13.3: Firm].
    another mint's, or one already released) is counted as a layer fault.
    An out-of-process release whose handle identifier differs from the one
    recorded for its nonce is also counted as a layer fault. In either
-   case the release leaves the records alone and answers success
+   case the release leaves the records alone and reports no error
    [OWN: release's contract is "the layer holds nothing now", which holds].
+   A layer whose operating system waits for an answer to a release answers
+   it with success itself, once the call has returned [OWN].
 3. **Binding operations change no data.** `volume_sync` flushes, through
    the commit path, only what the binding's handles already hold dirty,
    and is the one binding operation that waits: it has a request-table
@@ -569,9 +584,9 @@ C13.2, C13.3: Firm].
    critical tag the core does not know is refused whole with
    `NotSupported` before any effect; the reply to a request with unknown
    non-critical tags names them as ignored [ADR 0004 N41.4, N41.9: Firm].
-6. **One completion.** Every request except `forget`, `cancel`,
-   `acknowledge` and `purge_failed` gets exactly one completion (5.8). The
-   four without a reply get none, and a layer never waits for one [OWN;
+6. **One completion.** Every request except `forget`, `release`,
+   `release_directory`, `cancel`, `acknowledge` and `purge_failed` gets
+   exactly one completion (5.8). The six without a reply get none, and a layer never waits for one [OWN;
    for FUSE, a FUSE_INTERRUPT "requires no response" `[E61: CONFIRMED]`].
 7. **No made-up values.** A completion's every field comes from the core's
    state; a field the core cannot fill fails the operation rather than
@@ -612,7 +627,8 @@ C13.2, C13.3: Firm].
    L30), access, modification and change times (C38's 64-bit wall time),
    creation time with whether the server supplied it (N47, point 6), the
    data version, the status-change token (N47, point 1; "none" under
-   `afs3`), the coherency promise's kind and scope (N47, point 2), and
+   `afs3`), the coherency promise's kind and scope (N47, point 2; no scope
+   where the kind is "none"), and
    `Extensions` [ADR 0004 N41.1: Firm]. Its full field list is fixed with
    the file service's specification (issue #65).
 2. **`SetAttributes`:** each of mode, size, access time, modification time
@@ -622,7 +638,8 @@ C13.2, C13.3: Firm].
    displayed owner grants nothing (L30, point 1), so no local id can be
    taken as an AFS owner].
 3. **`FsStatistics`:** block size, total, free and available blocks,
-   total and free files, the name cap. Where the server gives no figure,
+   total and free files, the name cap, and `Extensions` [ADR 0004 N41.1:
+   Firm]. Where the server gives no figure,
    the operation fails; it never reports zero or a guess [ADR 0004 C46.4:
    Working].
 4. **`LockRequest`:** kind (shared, exclusive, unlock), range (5.2),
@@ -667,7 +684,8 @@ C13.2, C13.3: Firm].
    (point 6) [OWN]. An ingress whose clock sample failed records no arrival
    and completes the request at once with `TimedOut`, never entering it in
    the table: no deadline is set without a valid sample [ADR 0004 C37.5:
-   Working].
+   Working]. A binding operation that carries no envelope (5.1, point 1)
+   needs no sample and goes to the core all the same.
 3. **The request deadline.** One value for every caller and handle
    operation and for `volume_sync`: 60 seconds by default, configurable
    from 1 to 3,600 seconds [OWN proposal: long enough for a fetch over a
@@ -1253,8 +1271,8 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    episode; it is never counted against another binding or against a
    credential context. Whether repeated faults tear a binding down is S1's
    for an out-of-process binding and the FUSE layer's for FUSE [OWN].
-4. A failed clock sample at ingress completes the request with `TimedOut`
-   at once (5.8, point 2); a failed sample at the claim treats the
+4. A failed clock sample at ingress completes a request that carries an
+   envelope with `TimedOut` at once (5.8, point 2); a failed sample at the claim treats the
    deadline as passed [the seams specification, 5.3, point 4].
 5. Every failure path fails closed: an uncertain fence, an unacknowledged
    purge, a drain that did not finish, an unreadable deadline and an
