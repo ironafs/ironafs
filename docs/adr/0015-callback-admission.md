@@ -5,7 +5,7 @@
 
 Status: proposed (2026-12-24). Its design issue is not filed yet. Class S. If
 accepted, it partly supersedes firm lines of [ADR 0004](0004-architecture.md),
-for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1
+for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1, 3
 and 5; and O23, whose residuals it adds to. "What it supersedes" gives them.
 Numbers 0012 to 0014 are held by drafts that have not landed.
 
@@ -66,13 +66,12 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
      and that server's addresses are known there as its own.
 
 4. **Admission closes when nothing is permitted to anyone.** That is when the
-   policy in force, with the refusals below, permits no fileserver connection
-   to any context, whatever credential it might hold, or when there is no
-   policy in force. The refusals are the client's own that hold for every
-   context: a cell it refuses (N3, point 4; N8, points 2 and 4), and
-   anonymous access while the marker store is unreadable (N4, point 10).
-   Nothing else closes admission: not the end of a promise, of a server's
-   callback record, of a token or of a login.
+   policy in force and the client's own refusals together permit no fileserver
+   connection to any context, whatever credential it might hold, or when there
+   is no policy in force. Every refusal counts that holds for all contexts,
+   such as those of N4, point 10, N8, points 2 and 4, N11, point 5, and N27,
+   point 6. Nothing else closes admission: not the end of a promise, of a
+   server's callback record, of a token or of a login.
 
 5. **Nothing old survives a closing.**
    - When admission is closed, every connection the client opened that is no
@@ -102,14 +101,6 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
      opened again. This is about the client's own state; a later packet that
      carries the old connection's numbers is rx.md's to judge (row 4).
 
-**How to read point 4 today.** `fips = "require"` permits no connection (O31,
-point 4), so it closes admission. So does `fips = "auto"` with the host's FIPS
-switch on, until rxgk exists, where no cell can be reached anonymously: the
-marker store is unreadable, or the machine-wide default and every configured
-cell have `anonymous = "deny"` or are refused. So does a refusal of every
-cell, such as a machine-wide `min_class = "rxgk"` until rxgk exists.
-`anonymous = "deny"` alone does not: a context with a token is permitted.
-
 ### Why this is safe
 
 - **No promise without an open door.** A promise is earned only by a call on
@@ -136,7 +127,10 @@ Each gate is **closed unless its full evidence is recorded and reviewed.**
 cell can reach an open admission. To gather evidence, and only for that, code
 may pass every gate inside the simulator, and gates 3, 4, 5, 6b and 7 in a
 build for the lab or the test cell that is cut off from all other hosts. Such
-a build uses a host UUID made for the test and thrown away after it.
+a build uses a host UUID made for the test and thrown away after it. What the
+simulator cannot show, such as threads that contend for a lock, code may show
+past gates 1, 1a and 2 with real threads inside one process, over a transport
+that no other host reaches.
 Letters name follow-up issues, not filed yet.
 
 | | Property that must be shown | Supplied by | Closed until then |
@@ -146,10 +140,15 @@ Letters name follow-up issues, not filed yet.
 | 2 | A closing always ends, within a stated bound. If its progress fails, nothing new is permitted or sent | D | any code that opens admission |
 | 3 | The work, packets and bytes that incoming peers can cause are bounded in total: strangers, peers that Rx has verified, known servers and local ones. Under a stated load from strangers, and beside one hostile known server, the breaks of other servers and the replies to our own calls still arrive in time. A sender that is not on the path cannot verify itself by guessing the number in Rx's reachability test, or what it can then draw towards a forged address is bounded and stated | C: rx.md, 5.10 (its point 7 names this residual), and its load test | reachable admission |
 | 4 | The first call to a fileserver completes when the server calls back first, at the start, after a rebind and after a reopening on the same endpoint, on every path the build can take. A path it cannot tell apart, such as NAT64, counts | B: [callbacks.md](../specs/callbacks.md), TC1, TC3 and TC5 (#47). D: what rx.md does with a packet whose connection is from before a closing. If B needs the host UUID sent to an address the client cannot match, the owner decides that first | reachable admission |
-| 5 | For each server release, mode and callback path: after a break that we dropped, and after one lost before Rx, the server gives the promise up, and the client's next completed call to it shows this (A14). A reset makes what it covers suspect. An error that ADR 0006, decision 1, points 5 and 6, lets count ends trust without a cap, and no later keepalive brings it back for entries from before the loss. Tested with a live promise, a fresh entry and keepalives that succeed | A: callbacks.md, TC2 (#47) | trust without a cap (C32, point 3) for that release, mode and path |
+| 5 | For each server release, mode and callback path: after a break that we dropped, and after one lost before Rx, the server gives the promise up, and the client's next completed call to it shows this (A14). By the time that call returns, a reset that has arrived has made what it covers suspect, also while the reset still waits for its answer, and an error that ADR 0006, decision 1, points 5 and 6, lets count has ended trust without a cap. No later keepalive brings that trust back for entries from before the loss. Tested with a live promise, a fresh entry, keepalives that succeed, and a read between that call and the answer to the reset | A: callbacks.md, TC2 (#47) | trust without a cap (C32, point 3) for that release, mode and path |
 | 6a | A keepalive runs in a credential context, on a connection N7 permits. Its reply raises trust only while that permit still stands, and only for contexts that N5, C19 and O22 allow. Tested as row 1 | F: [keepalive-and-server-time.md](../specs/keepalive-and-server-time.md), 5.6 | any code that sends a keepalive |
 | 6b | A released fileserver answers keepalives in this mode: a security profile, or anonymous | F: its TK1 (#47; with keys, #353) | callback trust for that server release in that mode |
 | 7 | How long another client's write waits for a silent client is known for each supported server, in every silent state and after an address change, and is accepted by the owner | E: two clients in the test cell (#47; with keys, #353) | release |
+
+**What the client cannot tell apart counts as one** in rows 5 and 6b: while one
+release, mode or path that it cannot distinguish from others is unproved, none
+of them is proved, and the client stays with bounded revalidation (C32, point
+2). A version that a server reports decides nothing (O23, rule 2).
 
 A release needs every row for what it ships. If the callback specification or
 TC2 refutes A14, trust without a cap does not ship and C32 is reopened, as A14
@@ -167,6 +166,7 @@ line in this table stands.
 | N1, point 3 | "It is decided by the choke point (N7) under its own switch (N3)." | points 3 and 4 decide it. rxnull stays "not a profile" |
 | N7, point 1 | "Every connection is created through one pure function." | point 3 |
 | N7, point 1 | "rxnull is reached only through it." | point 3 |
+| N7, point 3 | "Point 6 runs at every connection (point 2)" | point 1: it has no context to run point 6 for |
 | N7, point 5 | "**no packet leaves on a connection the predicate does not permit.**" | point 6: only while admission is open, and only on what this open period admitted |
 | N7, point 5 | "rxnull packets leave only when `anonymous = "allow"` and the context has neither a token nor authenticated intent for that cell (point 1)." | the same |
 
@@ -176,10 +176,9 @@ ADR 0006 did for unprotected Rx packets. Nobody enters or leaves its scope:
 - **A network attacker, at every security class** until protected callbacks
   exist. On the path: it can hide a break ("Why this is safe"), forge any
   callback call and read the host UUID in our answers. Elsewhere: the second
-  bullet under "Consequences".
-- **A hostile fileserver:** the third bullet there, and the host UUID without
-  a login.
-- **Another local user:** the fourth bullet there.
+  and third bullets under "Consequences".
+- **A hostile fileserver:** the third and fourth bullets there.
+- **Another local user:** the fifth bullet there.
 
 The defences are points 4 to 6, C31's limits and prerequisites 3 and 5. O23,
 rule 3, applies: the administrator's guide states each of these. O23's table
@@ -191,7 +190,8 @@ opening; point 5 repeats N7, point 2, for a closing. Points 2, 4 and 5 add to
 O19, points 3 and 7, which block users' requests and fence grants. Points 5
 and 6 stay inside C15, C16, C19, C24 and N5. N7, points 2 and 6, are about
 connections the client opens: rxnull is no profile (N1, point 3), so no floor
-or pin can lie above an incoming connection.
+or pin can lie above an incoming connection. N5, point 5, is about the floor
+for a user's token, and an incoming connection has none.
 
 ## Consequences
 
@@ -206,9 +206,13 @@ or pin can lie above an incoming connection.
   not on the path may verify itself with a forged address, and so turn our
   answers on somebody else (rx.md, 5.10, point 7). A host that knows a file's
   id can break that file again and again, until a read gives up and fails.
-- **A hostile server that the client knows** can do the same to all it holds,
-  and is held to fewer limits. A server the client has called can ask for the
-  host UUID without a login.
+- **Whoever calls from an address that the client holds for a server** can get
+  the host UUID, which does not change, without a login. That is any address
+  that the location database lists for a server the client has called
+  (callbacks.md, sections 4 and 5.5), also one the client never called itself.
+  The address does not prove who calls, or that it is still the server's.
+- **A hostile server that the client knows** can break again and again all that
+  the client holds from it, and is held to fewer limits.
 - **Any local user who may use a permitted cell can open admission** for the
   whole machine, and a remote host can notice that it has opened. A local user
   can also reach the port from the machine itself, behind any outside
@@ -338,17 +342,19 @@ refutation seat has not ruled on that yet, so those four findings stay open
 (docs/workflow.md, section 3, step 7). Gates 1 to 3 hold back what depends on
 the first and the last; the cost of the second is stated.
 
-**The sweep for superseded rules,** done again for this text on 2026-12-25.
-The whole tree was searched for "choke point", "under its own switch", "no
-packet leaves", "every connection is created", "one pure function", "keyed by
-one daemon-issued", "rxnull is reached", "rxnull packets leave", "security
-index 0", "O23", "N1, point 3" and "C40, point", outside the review records
-and research notes. The places that state a changed rule in full:
+**The sweep for superseded rules,** done again for this text on 2026-12-25. The
+whole tree was searched for "choke point", "under its own switch", "no packet
+leaves", "every connection is created", "one pure function", "keyed by one
+daemon-issued", "rxnull is reached", "rxnull packets leave", "every connection",
+"security index 0", "O23", "N1, point 3" and "C40, point", outside the review
+records and research notes. The places that state a changed rule in full:
 
-- ADR 0004: C40, points 1 and 7; N1, point 3; N7, points 1 and 5; O23. Each
+- ADR 0004: C40, points 1 and 7; N1, point 3; N7, points 1, 3 and 5; O23. Each
   gets a note when this ADR is accepted.
 - rx.md, section 1 (its quotation of N7, point 5), its row for that point and
-  its section 8; callbacks.md, 5.1.1, point 2. Follow-up D changes them.
+  its section 8; callbacks.md, 5.1.1, point 2; and the simulator's list in ADR
+  0004, part 4 ("the predicate of N7, point 6"), which is about connections the
+  client opens. Follow-up D says so in each.
 - ADR 0006 adds to O23 for other packets, and its decision 1, point 8, and
   decision 2, point 3, already treat incoming calls apart. It stays as it is.
 - The other places name the choke point or O23 for connections the client
@@ -386,11 +392,13 @@ stays closed until then. A redesign starts a new count of rounds
 | 9, the fixes of round 8, at `4efecaf9d0bb7b74ee7f019e12fccb8aa89bc34c` | the same | FAIL 2/2/1 | all confirmed; see the table below |
 | 10, the fixes of round 9, at `7fd4fbe1be77a6f9b33b79dc5ab77400609f5d06` | the same | FAIL 0/0/1 | the note on convergence gives the counts by seat |
 | 11, the whole text in a fresh session, at `350f481aaee8cc8e02b7f02c69141253cd10ad31` | `gemini:gemini-4-neon-high` | FAIL 0/7/1 | all confirmed; see "Round 11" |
+| 12, the fixes of round 11 and the whole text in a fresh session, at `e8130ebe57fae178ebd44933c70e1d5a9e307ee6` | `codex:gpt-6.3-astra` | FAIL 1/6/2 | all confirmed; see "Round 12" |
 
 Rounds 1 to 6 read drafts that were not committed, so they have no commit.
 `codex:gpt-6.2-sol` ran through the codex CLI at effort xhigh. That is the pin
 for ordinary class S reviews; docs/workflow.md, section 2, names
-`gpt-6.3-astra` for the strongest tier, and no round up to 11 used it.
+`gpt-6.3-astra` for the strongest tier. Round 12 is the first that used it, by
+the same route and effort.
 `gemini:gemini-4-neon-high` verdicts on fixes and on whole texts at the
 strongest tier are uncalibrated on IronAFS. That seat did not read the text
 between rounds 6 and 11.
@@ -448,5 +456,32 @@ rounds on single fixes had not:
 | This record claimed more than it showed | major | other | the paragraph under the table of rounds; the claim that the kinds had narrowed is taken out |
 | Point 5 left out entries of the shared pool | minor | correctness | point 5, second bullet |
 
-So the count of `gemini:gemini-4-neon-high` is 6, 0, 1, 1, 0 and 7. All eight
-were in the text or the record before round 10; none came from its fix.
+So the count of `gemini:gemini-4-neon-high` is 6, 0, 1, 1, 0 and 7. One part of
+the finding on this record came from the fix of round 10; the rest was there
+before.
+
+**Round 12.** `codex:gpt-6.3-astra` had not read the text before. It found five
+of round 11's eight repairs right and three partly right (point 4, the sweep,
+this record), and:
+
+| Finding | Severity | Kind | Repair |
+|---|---|---|---|
+| Row 5 did not say by when a reset or an error takes effect | blocker | correctness | row 5 |
+| Point 4 listed some of the refusals and read as if it listed all; "How to read point 4 today" was wrong for a cell with its own setting | major | correctness | point 4 names the rule, with examples; the paragraph is deleted |
+| N7, point 3, also changes for incoming connections | major | contract | "What it supersedes", the status line, the index row |
+| Rows 1, 1a and 2 forbade the runs with real threads that they need | major | contract | the paragraph before the table |
+| Rows 5 and 6b did not cover servers that the client cannot tell apart | major | correctness | the paragraph after the table |
+| Who can get the host UUID was understated | major | correctness | the consequences |
+| This record gave no new decision after the counts rose | major | other | below |
+| It said that nothing in round 11 came from round 10's fix | minor | other | above |
+| The note for the owner gave a wrong reason, and too narrow a scope for the two proofs | minor | contract | the note |
+
+**The decision to go on, 2026-12-25.** The counts rose twice: when the second
+family first read this text (round 7) and when the whole text was read afresh
+(rounds 11 and 12). The owner's words above leave the choice to the session. It
+chose to go on. Correctness and contract findings of any severity were 0, 5 and
+7 in rounds 10 to 12, but the kind has changed: points 1, 2, 3 and 6 stand
+unchanged since the fixes of round 7, and point 5 has lost words only. What the last two
+rounds changed is the statement of what remains, the gates' evidence, and which
+refusals count in point 4. A further reading that finds a blocker or a major in
+points 1 to 6 stops the rounds, and the ADR is cut down instead.

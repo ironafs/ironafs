@@ -21,7 +21,7 @@ decides anything that is hard to change later.
 | [0009](0009-bind-macos-cell-host-guard-to-directory-descriptors.md) | Bind the macOS cell host guard to directory descriptors | accepted 2026-12-08 by the owner (#356) |
 | [0010](0010-linux-role-id-and-capability-validators.md) | Fuzz the Linux role ID and capability read-back validators | accepted 2026-12-14 by the owner (#403) |
 | [0011](0011-linux-abi-headers-before-implementation.md) | Mirror approved Linux ABI headers before implementation | accepted 2026-12-14 by the owner (#401); partly supersedes [0005](0005-ironafs-os.md), points 2 and 6.7 |
-| [0015](0015-callback-admission.md) | When the client answers a fileserver's callbacks | proposed 2026-12-24; if accepted, partly supersedes [0004](0004-architecture.md) (C40, points 1 and 7; N1, point 3; N7, points 1 and 5; O23, what remains), for incoming connections only |
+| [0015](0015-callback-admission.md) | When the client answers a fileserver's callbacks | proposed 2026-12-24; if accepted, partly supersedes [0004](0004-architecture.md) (C40, points 1 and 7; N1, point 3; N7, points 1, 3 and 5; O23, what remains), for incoming connections only |
 
 ## How an ADR is made
 
