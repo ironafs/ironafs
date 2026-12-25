@@ -151,6 +151,7 @@ pub(super) enum SendHook {
 struct DeviceHooks {
     eintr_once: bool,
     by_unique: BTreeMap<u64, SendHook>,
+    min_receive_buffer: Option<usize>,
 }
 
 /// In-memory message-channel [`Device`]. When its [`ChannelPeer`] drops,
@@ -188,12 +189,25 @@ impl ChannelDevice {
             .by_unique
             .insert(unique, hook);
     }
+
+    pub(super) fn min_receive_buffer(&self) -> Option<usize> {
+        self.hooks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .min_receive_buffer
+    }
 }
 
 impl Device for ChannelDevice {
     fn receive(&self, buffer: &mut [u8]) -> io::Result<usize> {
         let inject_eintr = {
             let mut hooks = self.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            let offered = buffer.len();
+            let min = match hooks.min_receive_buffer {
+                Some(seen) => seen.min(offered),
+                None => offered,
+            };
+            hooks.min_receive_buffer = Some(min);
             let value = hooks.eintr_once;
             hooks.eintr_once = false;
             value
@@ -759,6 +773,27 @@ pub(super) fn destroy_frame(unique: u64) -> Vec<u8> {
 
 pub(super) fn statfs_frame(unique: u64, node: u64) -> Vec<u8> {
     frame(17, unique, node, 0, &[])
+}
+
+pub(super) fn readlink_frame(unique: u64, node: u64, uid: u32) -> Vec<u8> {
+    frame(5, unique, node, uid, &[])
+}
+
+pub(super) fn setxattr_frame(
+    unique: u64,
+    node: u64,
+    uid: u32,
+    name: &[u8],
+    value: &[u8],
+) -> Vec<u8> {
+    let size = u32::try_from(value.len()).unwrap();
+    let mut body = Vec::with_capacity(8 + name.len() + 1 + value.len());
+    body.extend_from_slice(&size.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.extend_from_slice(name);
+    body.push(0);
+    body.extend_from_slice(value);
+    frame(21, unique, node, uid, &body)
 }
 
 pub(super) fn notify_reply_frame(unique: u64, body: &[u8]) -> Vec<u8> {

@@ -8,19 +8,18 @@ use core::num::NonZeroU32;
 use ironafs_time::WallTime;
 use ironafs_vfs::{
     AccessMask, AccessMode, Attributes, ByteRange, Cookie, DirectoryEntry, Displayed, Disposition,
-    EntryName, Extensions, FileSize, FsStatistics, Listing as VfsListing, MAX_LISTING_BYTES,
-    MAX_NAME_BYTES, Mode, Name, NodeId, NodeKind, Open as VfsOpen, OpenFlags, OpenTarget, Promise,
-    ShareAccess, StatusChange, VfsError,
+    EntryName, Extensions, FileSize, Listing as VfsListing, MAX_LISTING_BYTES, Mode, Name, NodeId,
+    NodeKind, Open as VfsOpen, OpenFlags, OpenTarget, Promise, ShareAccess, StatusChange, VfsError,
 };
 
 use super::{
     BLOCK_UNIT, EntryValues, MIN_LISTING_BUDGET, PREFERRED_IO_SIZE, StatxValues, UNMAPPED_ID,
     access_mask, attributes_to_attr, attributes_to_entry, attributes_to_statx, check_opendir,
     displayed_id, encode_error_to_errno, listing_budget, listing_entries, node_kind, open_request,
-    read_range, readdir_request, shown_permissions, statistics_to_statfs, vfs_error_to_errno,
+    read_range, readdir_request, shown_permissions, vfs_error_to_errno,
 };
 use crate::reply::{
-    Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, ReplyTo, StatFs, Timestamp, shape,
+    Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, ReplyTo, Timestamp, shape,
 };
 use crate::request::{Open as FuseOpen, Read as FuseRead};
 use crate::{Errno, MAX_DATA, errno};
@@ -554,46 +553,6 @@ fn listing_entries_maps_special_and_unknown_kind_to_none() {
             ],
             "{ended}"
         );
-    }
-}
-
-#[test]
-fn statistics_to_statfs_maps_fields_and_rejects_invalid_figures() {
-    let valid = FsStatistics {
-        block_size: 1024,
-        total_blocks: 100,
-        free_blocks: 60,
-        available_blocks: 50,
-        total_files: 1000,
-        free_files: 750,
-        name_bytes: u32::try_from(MAX_NAME_BYTES).unwrap(),
-        extensions: Extensions::new(),
-    };
-    let statfs = statistics_to_statfs(&valid).unwrap();
-    assert_eq!(
-        statfs,
-        StatFs {
-            blocks: 100,
-            bfree: 60,
-            bavail: 50,
-            files: 1000,
-            ffree: 750,
-            bsize: 1024,
-            frsize: 1024,
-        }
-    );
-    let reply = ReplyTo::<shape::Statfs>::new(0, 7, 0).statfs(&statfs);
-    assert_eq!(reply.as_bytes().len(), 96);
-
-    let mut zero_block = valid.clone();
-    zero_block.block_size = 0;
-    assert_eq!(statistics_to_statfs(&zero_block), Err(Errno::EIO));
-
-    for bad_name_bytes in [0, 254, 256] {
-        let mut wrong_namelen = valid.clone();
-        wrong_namelen.name_bytes = bad_name_bytes;
-        let got = statistics_to_statfs(&wrong_namelen);
-        assert_eq!(got, Err(Errno::EIO), "{bad_name_bytes}");
     }
 }
 

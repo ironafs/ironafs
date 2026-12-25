@@ -11,20 +11,20 @@ use std::sync::Arc;
 
 use ironafs_test_support::ScriptedCore;
 use ironafs_vfs::{
-    AccessMask, Attestation, BindingId, CallerCap, Completion, ContextId, Core, Ingress, Name,
-    NodeId, NodeKind, RequestId, VfsError,
+    AccessMask, Attestation, BindingId, CallerCap, Completion, ContextId, Core, Ingress,
+    LinkTarget, Name, NodeId, NodeKind, RequestId, VfsError,
 };
 
 use super::driver_support::{
     ChannelDevice, ChannelPeer, ENODEV_CODE, Gate, SendHook, ServeHandle, TestAttachment,
     access_frame, destroy_frame, forget_frame, getattr_frame, init_frame, interrupt_frame,
     lookup_frame, make_attrs, negotiate_default, notify_reply_frame, open_frame, opendir_frame,
-    parse_dirents, read_frame, readdir_frame, release_frame, releasedir_frame, reply_header,
-    statfs_frame, statx_frame,
+    parse_dirents, read_frame, readdir_frame, readlink_frame, release_frame, releasedir_frame,
+    reply_header, setxattr_frame, statfs_frame, statx_frame,
 };
 use super::{Attachment, Device, DriverError, EndReason, serve};
-use crate::Errno;
 use crate::init::{ALLOWED, DIRECT_IO_ALLOW_MMAP, INIT_EXT, NEVER};
+use crate::{Errno, MAX_DATA};
 
 const ROOT: NodeId = NodeId(100);
 const FILE: NodeId = NodeId(2);
@@ -55,6 +55,12 @@ fn setup_basic_tree() -> (
 #[test]
 fn full_session_walks_init_to_destroy_and_leaves_clean_core() {
     let (core, binding, _, peer, handle) = setup_basic_tree();
+    let link = NodeId(3);
+    let link_attrs = make_attrs(link, NodeKind::SymbolicLink, 0o777);
+    let target = LinkTarget::new(b"hello.txt").unwrap();
+    core.script_symlink(link_attrs, target).unwrap();
+    let link_name = Name::new(b"link").unwrap();
+    core.script_link(ROOT, link_name, link).unwrap();
     peer.device().arm_eintr_once();
     negotiate_default(&peer);
 
@@ -82,10 +88,12 @@ fn full_session_walks_init_to_destroy_and_leaves_clean_core() {
     let reply = peer.recv_reply();
     assert_eq!(reply_header(&reply).1, 0);
     let entries = parse_dirents(&reply);
-    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].3, b"hello.txt");
     assert_eq!(entries[0].2, 8);
-    let next_cookie = entries[0].1;
+    assert_eq!(entries[1].3, b"link");
+    assert_eq!(entries[1].2, 10);
+    let next_cookie = entries[1].1;
 
     peer.send_request(readdir_frame(6, 1, 1000, dir_fh, next_cookie, 4096));
     let reply = peer.recv_reply();
@@ -94,7 +102,7 @@ fn full_session_walks_init_to_destroy_and_leaves_clean_core() {
     peer.send_request(releasedir_frame(7, 1, dir_fh));
     assert_eq!(reply_header(&peer.recv_reply()), (16, 0, 7));
 
-    // OPEN + READ + RELEASE + FORGET on file.
+    // OPEN + READ + RELEASE on file.
     peer.send_request(open_frame(8, file_ino, 1000, 0));
     let reply = peer.recv_reply();
     assert_eq!(reply_header(&reply), (32, 0, 8));
@@ -109,7 +117,20 @@ fn full_session_walks_init_to_destroy_and_leaves_clean_core() {
     peer.send_request(release_frame(10, file_ino, file_fh));
     assert_eq!(reply_header(&peer.recv_reply()), (16, 0, 10));
 
+    // LOOKUP + READLINK on symlink.
+    peer.send_request(lookup_frame(15, 1, 1000, b"link"));
+    let reply = peer.recv_reply();
+    assert_eq!(reply_header(&reply), (144, 0, 15));
+    let link_ino = u64::from_le_bytes(reply[16..24].try_into().unwrap());
+    assert_eq!(link_ino, link.0);
+
+    peer.send_request(readlink_frame(16, link_ino, 1000));
+    let reply = peer.recv_reply();
+    assert_eq!(reply_header(&reply), (25, 0, 16));
+    assert_eq!(&reply[16..], b"hello.txt");
+
     peer.send_request(forget_frame(11, file_ino, 1));
+    peer.send_request(forget_frame(17, link_ino, 1));
     peer.send_request(notify_reply_frame(14, b"ignored"));
     // Synchronize past FORGET and NOTIFY_REPLY with one GETATTR before checking core state.
     peer.send_request(getattr_frame(12, 1, 1000, None));
@@ -117,6 +138,7 @@ fn full_session_walks_init_to_destroy_and_leaves_clean_core() {
 
     assert_eq!(core.held_refs(binding, ROOT), 1);
     assert_eq!(core.held_refs(binding, FILE), 0);
+    assert_eq!(core.held_refs(binding, link), 0);
     assert_eq!(core.open_handles(binding), 0);
     assert_eq!(core.open_requests(binding), [] as [RequestId; 0]);
     assert_eq!(core.layer_faults(binding), 0);
@@ -129,6 +151,63 @@ fn full_session_walks_init_to_destroy_and_leaves_clean_core() {
     assert_eq!(core.held_refs(binding, ROOT), 0);
     assert_eq!(core.open_handles(binding), 0);
     assert_eq!(core.open_requests(binding), [] as [RequestId; 0]);
+}
+
+#[test]
+fn init_reply_sets_driver_limits() {
+    let (_, _, _, peer, handle) = setup_basic_tree();
+    // Kernel offers max_readahead 131_072; the driver must settle 0, 64, 48, MAX_DATA, 1.
+    let flags = u32::try_from(INIT_EXT.bits()).unwrap();
+    peer.send_request(init_frame(1, 46, flags, 1 << 6));
+    let reply = peer.recv_reply();
+    assert_eq!(reply_header(&reply), (80, 0, 1));
+
+    // Offsets after the 16-byte reply header follow fuse_init_out (docs/specs/fuse-codec.md 5.1).
+    let max_readahead = u32::from_le_bytes(reply[24..28].try_into().unwrap());
+    let max_background = u16::from_le_bytes(reply[32..34].try_into().unwrap());
+    let congestion_threshold = u16::from_le_bytes(reply[34..36].try_into().unwrap());
+    let max_write = u32::from_le_bytes(reply[36..40].try_into().unwrap());
+    let time_gran = u32::from_le_bytes(reply[40..44].try_into().unwrap());
+    assert_eq!(max_readahead, 0);
+    assert_eq!(max_background, 64);
+    assert_eq!(congestion_threshold, 48);
+    assert_eq!(max_write, MAX_DATA);
+    assert_eq!(time_gran, 1);
+
+    peer.send_request(destroy_frame(2));
+    assert_eq!(reply_header(&peer.recv_reply()), (16, 0, 2));
+    assert_eq!(handle.join().unwrap().reason, EndReason::Destroy);
+}
+
+#[test]
+fn large_setxattr_answers_not_supported_and_next_request_works() {
+    let (_, _, _, peer, handle) = setup_basic_tree();
+    negotiate_default(&peer);
+
+    let value = vec![b'x'; 65_536];
+    let xattr = setxattr_frame(2, 1, 1000, b"user.ironafs_probe", &value);
+    peer.send_request(xattr);
+    assert_eq!(
+        reply_header(&peer.recv_reply()),
+        (16, -Errno::EOPNOTSUPP.get(), 2)
+    );
+
+    peer.send_request(getattr_frame(3, 1, 1000, None));
+    assert_eq!(reply_header(&peer.recv_reply()), (120, 0, 3));
+
+    let offered = peer
+        .device()
+        .min_receive_buffer()
+        .expect("device receive must have been called");
+    let expected_min = usize::try_from(MAX_DATA).unwrap() + 4096;
+    assert!(
+        offered >= expected_min,
+        "receive buffer {offered} is smaller than {expected_min}"
+    );
+
+    peer.send_request(destroy_frame(4));
+    assert_eq!(reply_header(&peer.recv_reply()), (16, 0, 4));
+    assert_eq!(handle.join().unwrap().reason, EndReason::Destroy);
 }
 
 #[test]

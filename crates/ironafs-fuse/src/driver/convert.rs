@@ -12,12 +12,11 @@
 
 use ironafs_vfs::{
     AccessMask, AccessMode, Attributes, ByteRange, Cookie, Displayed, Disposition,
-    ENTRY_FIXED_BYTES, EntryName, FsStatistics, Listing as VfsListing, ListingBudget,
-    MAX_NAME_BYTES, Mode, NodeId, NodeKind, Open as VfsOpen, OpenFlags, OpenTarget, ShareAccess,
-    VfsError,
+    ENTRY_FIXED_BYTES, EntryName, Listing as VfsListing, ListingBudget, MAX_NAME_BYTES, Mode,
+    NodeId, NodeKind, Open as VfsOpen, OpenFlags, OpenTarget, ShareAccess, VfsError,
 };
 
-use crate::reply::{Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, StatFs, Timestamp};
+use crate::reply::{Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, Timestamp};
 use crate::{Errno, errno, request};
 
 #[cfg(test)]
@@ -392,28 +391,4 @@ pub fn listing_entries(listing: &VfsListing) -> Result<(Vec<DirEntry<'_>>, FuseL
         FuseListing::Continues
     };
     Ok((entries, state))
-}
-
-/// Translates contract [`FsStatistics`] into the codec's [`StatFs`]
-/// (vfs-contract.md 5.7, point 3; fuse-codec.md 5.5, point 8; ADR 0004,
-/// L1, point 2).
-///
-/// # Errors
-///
-/// [`Errno::EIO`] (`VfsError::Protocol`) if `stats.block_size` is `0` or
-/// `stats.name_bytes` does not match `MAX_NAME_BYTES` (255), which the
-/// codec writes as `namelen`.
-pub fn statistics_to_statfs(stats: &FsStatistics) -> Result<StatFs, Errno> {
-    if stats.block_size == 0 || usize::try_from(stats.name_bytes).ok() != Some(MAX_NAME_BYTES) {
-        return Err(errno::for_error(VfsError::Protocol));
-    }
-    Ok(StatFs {
-        blocks: stats.total_blocks,
-        bfree: stats.free_blocks,
-        bavail: stats.available_blocks,
-        files: stats.total_files,
-        ffree: stats.free_files,
-        bsize: stats.block_size,
-        frsize: stats.block_size,
-    })
 }
