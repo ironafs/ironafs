@@ -141,9 +141,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
      a named item of the codec's review, checked against its cap table.
      10.6 says what no check covers. `ironafs-proto` is created with the
      allocation bans of this crate's Clippy configuration (5.2, point
-     9.2), since the workspace's own configuration has none. The change
-     that creates it also has `check-bans` refuse the crate without a
-     `clippy.toml` that holds every one of them.
+     9.2), since the workspace's own configuration has none. `check-bans`
+     asks no crate for them today. The change that creates the crate
+     extends it to check the configuration that Clippy in fact reads for
+     the crate, for every one of these bans, those on macros included.
 3. **Not part of the profile:** the types in 5.1, point 3.
 
 ## 3. The design in short
@@ -1854,8 +1855,9 @@ are its tests.
   checks, so review does:
   - the nesting depth of every message, decoded or only encoded, counted
     from its definition (5.2, point 10.3);
-  - until `check-bans` does (section 2), that `ironafs-proto` has its own
-    `clippy.toml` with every allocation ban of this crate's;
+  - until `check-bans` does (section 2), that the configuration Clippy
+    reads for `ironafs-proto` has every allocation ban of this crate's,
+    on macros too, and that no `.clippy.toml` is read in its place;
   - that no decoder allocates outside the ledger (5.2, point 9.2) in a way
     the Clippy bans miss, such as `Vec::from`, or a `push` onto a buffer
     that was not reserved;

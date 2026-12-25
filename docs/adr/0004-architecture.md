@@ -623,11 +623,13 @@ invariant.
     counted a generator for `ironafs-proto` among `xtask`'s. The codecs
     are now written by hand from the specifications, and carry the caps,
     assertions and tests a generator would have emitted.
-  - Evidence. The generator's notation is undecided (the XDR profile,
-    section 13, Q4), and no specification of it exists. M2a plans nine
-    volume location and file service reads, the keepalive, and at most nine
-    callback procedures. Each codec still waits for the captures its own
-    specification asks for.
+  - Evidence. Nobody has specified a generator for the codecs of
+    `ironafs-proto`, or the definitions it would read. The generator that
+    the local IPC specification describes is for the IPC definitions, and
+    their notation is itself open (the XDR profile, section 13, Q4). M2a
+    plans nine volume location and file service reads, the keepalive, and
+    at most nine callback procedures. Each codec still waits for the
+    captures its own specification asks for.
   - Unchanged: C44, point 1 (Firm), which has `xtask` generate the IPC
     codecs; C6 and N31 (Firm), which decide where a wire fact comes from;
     and the inline and depth limits that the owner closed as Q7 of the XDR

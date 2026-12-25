@@ -617,7 +617,9 @@ Everything in 5.2.1, plus:
    the generated tests that ran; a missing one fails, shown by a planted
    omission in the generator. The census takes from the definitions
    whether each message has a decoder, an encoder or both, so an
-   encode-only message is not counted as missing its decoder tests. Golden
+   encode-only message is not counted as missing its decoder tests. All
+   this is asked of a generator and a census still to be written: no CI
+   job and no step of `cargo xtask check` does any of it yet. Golden
    vectors are never generated: their bytes must be independent of the
    code.
    The codecs of `ironafs-proto` are written by hand (ADR 0004, C4,
@@ -1325,9 +1327,12 @@ How each step of the procedure is checked:
 1. **Start:** a pull request deletes a test, adds none, and adds no line
    for it to `tests/inventory/removed.txt`. **Result:** the inventory job
    fails and names the test.
-2. **Start:** a codec change stops checking a padding byte. **Result:** the
-   message's D6 test, generated or handwritten, fails at that byte's
-   offset.
+2. **Start:** a codec change stops checking a padding byte that a D6 case
+   covers. **Result:** that case, generated or handwritten, fails. It
+   expects the byte's offset in the error only for a message whose errors
+   carry one ([XDR profile](xdr.md), 7, point 2). A handwritten test
+   without a case for the byte does not fail; review looks for that (5.3,
+   point 2).
 3. **Start:** a new refusal error variant with no test. **Result:** the
    refusal-coverage check fails and names it.
 4. **Start:** a race scenario whose seeds never bring its meeting events

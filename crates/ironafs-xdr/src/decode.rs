@@ -101,11 +101,13 @@ pub struct Mark(usize);
 
 /// The decoder's state for one input: the bounded cursor and the ledger.
 ///
-/// In a secret-bearing message the protocol's codec borrows every opaque,
+/// The codec of a secret-bearing message has to borrow every opaque,
 /// string and integer from the input ([`Decoder::opaque`],
 /// [`Decoder::fixed_opaque`], [`Decoder::word`], [`Decoder::hyper_word`])
-/// and copies nothing (5.1, point 8); the decoder then builds every error
-/// without a position.
+/// and copy none of them (5.1, point 8). The decoder does not check that,
+/// nor that a type which can hold a secret is marked so: the codec's
+/// review does. For a message whose type is marked secret, the decoder
+/// builds every error without a position.
 pub struct Decoder<'a, 'h> {
     input: &'a [u8],
     offset: usize,
