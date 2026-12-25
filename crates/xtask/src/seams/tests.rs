@@ -36,8 +36,9 @@ fn verdict_deadline(clock: &dyn Clock, budget: Duration) -> Result<Deadline, Dea
     let now = clock.sample().map_err(DeadlineError::Clock)?;
     Deadline::verdict_after(&now, budget)
 }
-pub fn abandon(clock: &dyn Clock, budget: Duration) -> Result<Deadline, DeadlineError> {
-    verdict_deadline(clock, budget)
+pub fn abandon(clock: &dyn Clock, slot: &Slot, budget: Duration) -> Result<Waited, DeadlineError> {
+    let deadline = verdict_deadline(clock, budget)?;
+    Ok(slot.wait(clock, &deadline))
 }
 ";
 

@@ -730,8 +730,7 @@ encoding is the simulator's specification's.
        `Deadline::boot_after(&now, from, ...)` or
        `Deadline::awake_after(&now, from, ...)` (with `from` the origin
        function's own `from` parameter) and the verdict constructor
-       called after it as `Deadline::verdict_after(&now, ...)` (with no
-       `from` parameter). The binding's name (and `from`, in an origin
+       called after it as `Deadline::verdict_after(&now, ...)`. The binding's name (and `from`, in an origin
        sampling function) appears nowhere else in the body (no parameter,
        pattern, shadowing, use or assignment of either), the `Clock`
        parameter's name appears in it only as the sample's receiver (so
@@ -745,11 +744,13 @@ encoding is the simulator's specification's.
        ingress records) or the `first_sent` of a `Reply` (5.4, point 1),
        unwrapped from its `Option`. Anything else (a fresh `sample()`, a
        `Stamp` literal, a local built from either) fails. A verdict
-       sampling helper has no `from` parameter, and may be named only as
-       a direct call inside its own module file: calling or importing it
-       from another module or crate, renaming it with `as`, or passing it
-       as a value all fail, so ordinary deadlines cannot use the
-       post-wake start rule.
+       sampling helper may be named only as a direct call inside its own
+       module file: naming it in another module or crate, in any `use`,
+       or as a value fails. That file may name `Deadline` only inside
+       the helper and in an import that does not rename it, so no other
+       function there can declare that it returns one: the caller waits
+       on the deadline in that file, and code that names `Deadline` for
+       another purpose lives in another module.
      - **The lists are read as the compiler splits them, or refused.** The
        `from` argument is the one at the position of the sampling
        function's `from` parameter. Both lists are split at their own
@@ -862,8 +863,10 @@ encoding is the simulator's specification's.
        outside its definition, and in a non-canary crate; `boot_after`
        and `awake_after` called inside a verdict helper; a second allowed
        function in the verdict helper's crate; the verdict helper called
-       from another module, renamed on import, passed as a value, or
-       defined in another module; and inside the verdict helper a kept
+       from another module, renamed on import, re-exported, passed as a
+       value, or defined in another module; its deadline returned by a
+       wrapper in its module file, and `Deadline` renamed on import there;
+       and inside the verdict helper a kept
        `now`, no fresh sample, a reassigned `now`, `verdict_after` before
        the binding, inside a macro call, or carried out by a closure or a
        function pointer.
@@ -884,10 +887,16 @@ encoding is the simulator's specification's.
        named `from` in scope of the sampling function's definition
        makes its `from` parameter a constant pattern the check reads as
        the binding (the `non_upper_case_globals` lint warns on such a
-       name; review covers it). The planted self-tests include a forged
+       name; review covers it). In a verdict helper's module file the
+       check cannot tell a verdict wait from an ordinary one, nor see a
+       deadline handed on without the name `Deadline` (through an alias
+       from another module, a generic or a callback): review covers that
+       every call of the helper there is a verdict wait of W + M whose
+       deadline stays in that file. The planted self-tests include a forged
        `from` with a count equal to `now`'s and an earlier instant,
-       written through each of the first two limits, and a constant named
-       `from` beside the sampling function, to show that the check does
+       written through each of the first two limits, a constant named
+       `from` beside the sampling function, and an ordinary wait in the
+       verdict helper's module file, to show that the check does
        not catch them (they are expected passes, recorded as the limits,
        not failures).
      - **Scope.** The check sees only the workspace's own crates. Every

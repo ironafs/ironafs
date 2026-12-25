@@ -42,14 +42,17 @@ const SAMPLING: &[Sampling] = &[
 
 /// An authorised verdict sampling helper and its call-owner caller.
 const VERDICT_CONTROL: &str = "
+use ironafs_time::{Clock, Deadline, DeadlineError};
+
 #[expect(clippy::disallowed_methods, reason = \"the authorised verdict sampling helper\")]
 fn verdict_deadline(clock: &dyn Clock, budget: Duration) -> Result<Deadline, DeadlineError> {
     let now = clock.sample().map_err(DeadlineError::Clock)?;
     Deadline::verdict_after(&now, budget)
 }
 
-pub fn wait_for_verdict(clock: &dyn Clock, budget: Duration) -> Result<Deadline, DeadlineError> {
-    verdict_deadline(clock, budget)
+pub fn wait_for_verdict(clock: &dyn Clock, slot: &Slot, budget: Duration) -> Result<Waited, DeadlineError> {
+    let deadline = verdict_deadline(clock, budget)?;
+    Ok(slot.wait(clock, &deadline))
 }
 ";
 
@@ -1224,6 +1227,36 @@ const CASES: &[Case] = &[
         at: Some("table"),
     },
     Case {
+        name: "the verdict helper re-exported by its own module",
+        files: || {
+            call_owner(&format!(
+                "{VERDICT_CONTROL}\npub use self::{{verdict_deadline, reexported}};\n"
+            ))
+        },
+        kind: |found| matches!(found, Violation::AsValue { .. }),
+        at: Some("reexported"),
+    },
+    Case {
+        name: "the verdict helper's deadline handed on by a wrapper in its own module",
+        files: || {
+            call_owner(&format!(
+                "{VERDICT_CONTROL}\npub fn wrapper(clock: &dyn Clock, d: Duration) -> Result<Deadline, DeadlineError> {{ verdict_deadline(clock, d) }}\n"
+            ))
+        },
+        kind: |found| matches!(found, Violation::VerdictTypeNamed { .. }),
+        at: Some("wrapper"),
+    },
+    Case {
+        name: "`Deadline` renamed on import in the verdict helper's module",
+        files: || {
+            call_owner(&format!(
+                "{VERDICT_CONTROL}\nuse ironafs_time::Deadline as Horizon;\n"
+            ))
+        },
+        kind: |found| matches!(found, Violation::VerdictTypeNamed { .. }),
+        at: Some("Horizon"),
+    },
+    Case {
         name: "a verdict helper with a kept `now`",
         files: || {
             call_owner(&VERDICT_CONTROL.replace(
@@ -1353,28 +1386,28 @@ fn renamed_members() -> Vec<Member> {
 }
 
 /// A recorded limit: its name, and its whole planted source.
-type Limit = (&'static str, fn() -> String);
+type Limit = (&'static str, fn() -> Fixture);
 
 /// The recorded limits (5.3, point 2, "Limits"): a forged `from` with a
 /// count equal to `now`'s and an earlier instant, written through each of
-/// the two field names the check trusts, and a constant named `from`. They
-/// pass, and the self-test fails if one stops passing, so the limits stay
-/// as written.
+/// the two field names the check trusts, a constant named `from`, and an
+/// ordinary wait in the verdict helper's module file. They pass, and the
+/// self-test fails if one stops passing, so the limits stay as written.
 const LIMITS: &[Limit] = &[
     (
         "a forged equal-count `from` through a forged `.arrival` (recorded limit)",
         || {
-            format!(
+            core(&format!(
                 "{CONTROL}\npub fn forged_request(clock: &dyn Clock, kept: Stamp, d: Duration) -> Result<Deadline, DeadlineError> {{\n    let forged = Request {{ arrival: Stamp {{ boot: earlier, ..kept }} }};\n    deadline_after(clock, ClockKind::Boot, &forged.arrival, d)\n}}\n"
-            )
+            ))
         },
     ),
     (
         "a forged equal-count `from` through a forged `Reply` (recorded limit)",
         || {
-            format!(
+            core(&format!(
                 "{CONTROL}\npub fn forged_reply(clock: &dyn Clock, kept: Stamp, d: Duration) -> Option<Deadline> {{\n    let reply = Reply {{ bytes: Vec::new(), first_sent: Some(Stamp {{ boot: earlier, ..kept }}), via }};\n    deadline_after(clock, ClockKind::Boot, reply.first_sent.as_ref()?, d).ok()\n}}\n"
-            )
+            ))
         },
     ),
     (
@@ -1383,10 +1416,18 @@ const LIMITS: &[Limit] = &[
         // the parameter compiles (rustc --edition 2024); a constant of
         // `&Stamp` would be a refutable pattern, which the compiler rejects.
         || {
-            format!(
+            core(&format!(
                 "{}\n#[expect(non_upper_case_globals, reason = \"the planted limit\")]\nconst from: () = ();\n",
                 CONTROL.replace("    from: &Stamp,\n", "    from: (),\n")
-            )
+            ))
+        },
+    ),
+    (
+        "an ordinary wait in the verdict helper's own module file (recorded limit)",
+        || {
+            call_owner(&format!(
+                "{VERDICT_CONTROL}\npub fn ordinary(clock: &dyn Clock, slot: &Slot, d: Duration) -> Option<Waited> {{\n    let deadline = verdict_deadline(clock, d).ok()?;\n    Some(slot.wait(clock, &deadline))\n}}\n"
+            ))
         },
     ),
 ];
@@ -1400,6 +1441,7 @@ fn location(found: &Violation) -> Option<(&Path, usize)> {
         | Violation::IncludeMacro { file, line }
         | Violation::ProvidedMethod { file, line, .. }
         | Violation::VerdictCallerOutside { file, line, .. }
+        | Violation::VerdictTypeNamed { file, line }
         | Violation::Outside { file, line, .. }
         | Violation::AsValue { file, line, .. }
         | Violation::Renamed { file, line }
@@ -1548,7 +1590,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     report(format!("caught: {RENAMED}, and only the pure one"))?;
 
     for (name, source) in LIMITS {
-        let files = read(name, core(&source()))?;
+        let files = read(name, source())?;
         let found = check(&files, SAMPLING);
         if files.is_empty() || !found.is_empty() {
             return Err(Error::self_test_findings(CHECK, name, &found));

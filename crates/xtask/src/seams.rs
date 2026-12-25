@@ -39,9 +39,10 @@
 //!   anywhere else in the body; every call of it passes, as its `from`, a
 //!   request's recorded `.arrival` or a reply's `first_sent` unwrapped with
 //!   `.as_ref()`. A verdict sampling helper calls only
-//!   `Deadline::verdict_after(&now, ...)`, has no `from` parameter, keeps
-//!   `now` out of the rest of the body, and is used only as a direct call
-//!   in its own module file. Neither kind holds a closure, a nested
+//!   `Deadline::verdict_after(&now, ...)`, keeps `now` out of the rest of
+//!   the body, and is used only as a direct call in its own module file,
+//!   which names `Deadline` only in the helper and in imports that do not
+//!   rename it. Neither kind holds a closure, a nested
 //!   function, or a constructor inside a macro call. An allowance of
 //!   `clippy::disallowed_methods` sits on no module, `impl` or trait of a
 //!   crate that names a constructor, and on no other function that does.
@@ -258,6 +259,9 @@ pub(crate) enum Violation {
         line: usize,
         path: &'static str,
     },
+    /// `Deadline` named in a verdict helper's module file outside the
+    /// helper and a plain import.
+    VerdictTypeNamed { file: PathBuf, line: usize },
     /// A constructor outside the crate's sampling function.
     Outside {
         file: PathBuf,
@@ -379,6 +383,14 @@ impl fmt::Display for Violation {
                     "verdict sampling helper {path} used outside its own module: ordinary \
                      deadlines must use the origin sampling function (seams spec 5.3, point 2; \
                      5.4, point 9)"
+                )
+            }
+            Self::VerdictTypeNamed { file, line } => {
+                at(formatter, file, line)?;
+                formatter.write_str(
+                    "a verdict sampling helper's module file names `Deadline` outside the helper, \
+                     which could hand its deadline on: wait on it there, and move other deadlines \
+                     to another module (seams spec 5.3, point 2)",
                 )
             }
             Self::Outside { file, line, name } => {
@@ -1711,6 +1723,11 @@ fn deadline_built_from_a_fresh_sample(
             .iter()
             .map(|(found, kind)| (found.body, *kind))
             .collect();
+        let holds_verdict_helper = sampling.iter().any(|listed| {
+            listed.kind == SamplingKind::Verdict
+                && file.krate == listed.krate
+                && listed.in_module_file(file)
+        });
         let builds = mentions_constructor(tokens);
         let crate_builds = builds
             || files
@@ -1733,6 +1750,20 @@ fn deadline_built_from_a_fresh_sample(
                     file: file.path.clone(),
                     line: line(tokens, index),
                     name,
+                });
+            }
+            // `Deadline` in a verdict helper's module file, outside the
+            // helper and a plain import: a wrapper could hand the deadline on.
+            if is_ident(tokens, index, "Deadline")
+                && holds_verdict_helper
+                && !found.iter().any(|(found, kind)| {
+                    *kind == SamplingKind::Verdict && found.at < index && index < found.body.1
+                })
+                && (!in_use_item(tokens, index) || is_ident(tokens, index + 1, "as"))
+            {
+                violations.push(Violation::VerdictTypeNamed {
+                    file: file.path.clone(),
+                    line: line(tokens, index),
                 });
             }
             // Allowances of the constructors' lint.
@@ -1790,7 +1821,7 @@ fn deadline_built_from_a_fresh_sample(
                             line: at_line,
                             path: listed.path,
                         });
-                    } else if !is_punct(tokens, index + 1, '(') && !in_use_item(tokens, index) {
+                    } else if !is_punct(tokens, index + 1, '(') {
                         violations.push(Violation::AsValue {
                             file: shown,
                             line: at_line,
