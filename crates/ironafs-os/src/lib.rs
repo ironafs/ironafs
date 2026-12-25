@@ -117,7 +117,7 @@ mod unix_nodump;
 #[cfg(all(test, not(miri)))]
 mod tests;
 #[cfg(all(test, not(miri)))]
-use tests::determinism;
+use tests::{bytes, determinism};
 
 pub use clock::{ClockError, OsClock};
 pub use dump::DumpError;

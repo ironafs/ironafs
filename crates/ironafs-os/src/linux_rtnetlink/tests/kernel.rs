@@ -7,7 +7,7 @@
 //! socket, ending in `NLMSG_DONE`; an address dump of every family
 //! returning the host's addresses; a dump datagram read into a buffer too
 //! small for it, refused as truncated; a notify socket joins its groups;
-//! and the wait: with nothing ready it times out; a wake signalled from
+//! the descriptors are close-on-exec and closed when dropped; and the wait: with nothing ready it times out; a wake signalled from
 //! another thread ends a blocked wait; a wake signalled before the wait
 //! ends it at once; two signals are cleared by one clear; a receive with
 //! nothing queued returns "nothing queued" without blocking; a timeout
@@ -36,12 +36,14 @@
 
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::os::fd::AsRawFd as _;
 use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
 
-use super::super::{RouteSocket, Wake};
+use super::super::{GROUPS, RouteSocket, Wake};
 use crate::clock::OsClock;
+use crate::descriptors::open_descriptors;
 use crate::dump::harness::Command;
 use crate::linux_clock::read_clock;
 use crate::route::{Ready, Receipt, RouteError, Waited};
@@ -331,9 +333,59 @@ fn a_dump_datagram_larger_than_the_buffer_is_truncated() {
     ));
 }
 
+/// The groups the kernel lists for `socket` in `/proc/net/netlink`, found
+/// there by its inode.
+fn joined(socket: &RouteSocket) -> u32 {
+    let descriptor = socket.socket.as_raw_fd();
+    let link = std::fs::read_link(format!("/proc/self/fd/{descriptor}")).unwrap();
+    let link = link.to_str().unwrap();
+    let inode = link
+        .strip_prefix("socket:[")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap();
+    let table = std::fs::read_to_string("/proc/net/netlink").unwrap();
+    let mut lines = table.lines();
+    let columns: Vec<_> = lines.next().unwrap().split_whitespace().collect();
+    let column = |name| columns.iter().position(|column| *column == name).unwrap();
+    let (groups, inodes) = (column("Groups"), column("Inode"));
+    let groups = lines
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|fields| fields.get(inodes) == Some(&inode))
+        .map(|fields| fields[groups].to_owned())
+        .unwrap_or_else(|| panic!("no row of inode {inode} in {table}"));
+    u32::from_str_radix(&groups, 16).unwrap()
+}
+
 #[test]
-fn a_notify_socket_joins_its_groups_without_privilege() {
-    RouteSocket::notify().unwrap();
+fn a_notify_socket_joins_its_groups_without_privilege_and_a_request_socket_none() {
+    assert_eq!(joined(&RouteSocket::notify().unwrap()), GROUPS);
+    assert_eq!(joined(&RouteSocket::request().unwrap()), 0);
+}
+
+/// `O_CLOEXEC` in `/proc/self/fdinfo`'s octal `flags`.
+const O_CLOEXEC: u32 = 0o2_000_000;
+
+#[test]
+fn both_sockets_and_a_wake_are_close_on_exec_and_their_drop_leaves_none_open() {
+    let before = open_descriptors();
+    let sockets = [
+        RouteSocket::notify().unwrap(),
+        RouteSocket::request().unwrap(),
+    ];
+    let wake = Wake::new().unwrap();
+    assert_eq!(open_descriptors(), before + 3);
+    let [notify, request] = sockets.each_ref().map(|socket| socket.socket.as_raw_fd());
+    for descriptor in [notify, request, wake.descriptor.as_raw_fd()] {
+        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{descriptor}")).unwrap();
+        let flags = info
+            .lines()
+            .find_map(|line| line.strip_prefix("flags:"))
+            .map(|flags| u32::from_str_radix(flags.trim(), 8).unwrap())
+            .unwrap();
+        assert_eq!(flags & O_CLOEXEC, O_CLOEXEC, "{info}");
+    }
+    drop((sockets, wake));
+    assert_eq!(open_descriptors(), before);
 }
 
 #[test]

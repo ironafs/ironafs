@@ -8,36 +8,8 @@ use std::mem::{Discriminant, discriminant};
 use std::rc::Rc;
 
 use super::held::{Log, adopter};
+use crate::bytes::Bytes;
 use crate::fdpass::{FdPassError, LINUX, Received, Rules, accept};
-
-/// The input, read front to back; past its end every byte reads as zero.
-struct Bytes<'a>(&'a [u8]);
-
-impl Bytes<'_> {
-    fn take<const N: usize>(&mut self) -> [u8; N] {
-        let mut out = [0; N];
-        let (head, rest) = self.0.split_at(self.0.len().min(N));
-        for (slot, byte) in out.iter_mut().zip(head) {
-            *slot = *byte;
-        }
-        self.0 = rest;
-        out
-    }
-
-    fn byte(&mut self) -> u8 {
-        let [byte] = self.take();
-        byte
-    }
-
-    fn int(&mut self) -> i32 {
-        i32::from_le_bytes(self.take())
-    }
-
-    /// A length: any `u64`, the largest kept where `usize` is narrower.
-    fn length(&mut self) -> usize {
-        usize::try_from(u64::from_le_bytes(self.take())).unwrap_or(usize::MAX)
-    }
-}
 
 /// The rules: sheet 14's Linux values if the first byte is even, else
 /// rules the input picks within their invariants (a one-bit truncation

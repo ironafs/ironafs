@@ -125,6 +125,23 @@ fn an_empty_reply_is_an_error() {
 }
 
 #[test]
+fn a_buffer_or_a_request_of_no_byte_is_passed_as_it_is() {
+    let socket = RouteSocket::request().unwrap();
+    reply(from_kernel(&[1; 8]));
+    assert!(matches!(
+        socket.receive(&mut []),
+        Err(RouteError::Truncated)
+    ));
+    assert_eq!(socket.receive(&mut []).unwrap(), Receipt::NothingQueued);
+    let _ = calls();
+    assert_eq!(socket.send(&[]).unwrap(), Sent::All);
+    assert_eq!(
+        calls(),
+        [Call::Send(Vec::new(), MSG_DONTWAIT, netlink(0, 0), 12)]
+    );
+}
+
+#[test]
 fn a_short_sender_address_and_a_wrong_family_are_no_sender() {
     let socket = RouteSocket::notify().unwrap();
     let mut short = from_kernel(&[1; 8]);
@@ -376,12 +393,25 @@ fn pollnval_on_either_entry_and_pollerr_on_the_wake_are_errors() {
 #[test]
 fn a_count_that_disagrees_with_the_entries_is_an_error() {
     let (socket, wake) = pair();
-    for (count, on_socket, on_wake) in [(2, POLLIN, 0), (1, POLLIN, POLLIN), (1, 0, 0)] {
+    for (count, on_socket, on_wake) in [
+        (2, POLLIN, 0),
+        (1, POLLIN, POLLIN),
+        (1, 0, 0),
+        // A count of 0 is a timeout only with nothing reported.
+        (0, POLLIN, 0),
+        (0, POLLERR, 0),
+        (0, 0, POLLIN),
+        (0, 0, POLLNVAL),
+    ] {
         answer(Answer::Report(count, on_socket, on_wake));
-        assert!(matches!(
-            socket.wait(&wake, Duration::from_secs(1)),
-            Err(RouteError::Readiness { .. })
-        ));
+        assert!(
+            matches!(
+                socket.wait(&wake, Duration::from_secs(1)),
+                Err(RouteError::Readiness { count: c, socket: s, wake: w })
+                    if (c, s, w) == (count, on_socket, on_wake)
+            ),
+            "{count} {on_socket} {on_wake}"
+        );
     }
 }
 

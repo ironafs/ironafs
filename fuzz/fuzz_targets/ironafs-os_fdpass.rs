@@ -32,6 +32,8 @@ use libfuzzer_sys::fuzz_target;
 )]
 mod fdpass;
 
+#[path = "../../crates/ironafs-os/src/tests/bytes.rs"]
+mod bytes;
 #[path = "../../crates/ironafs-os/src/tests/determinism.rs"]
 mod determinism;
 

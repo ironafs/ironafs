@@ -10,6 +10,7 @@
 //! ready).
 
 use std::cell::Cell;
+use std::error::Error as _;
 use std::io;
 use std::time::Duration;
 
@@ -17,6 +18,15 @@ use super::{
     LINUX, LINUX_POLL, PollRules, Ready, Receipt, Received, RouteError, Rules, Sent, Waited,
     checked, judged, milliseconds, receive_failed, send_failed, sent, transferred, wait_failed,
 };
+
+#[cfg(not(miri))]
+mod revents;
+// The replay reads files from the checkout. The tests below run under Miri
+// isolation with in-memory inputs.
+#[cfg(not(miri))]
+mod seed_replay;
+#[cfg(not(miri))]
+mod sender;
 
 const RULES: Rules = LINUX;
 
@@ -386,6 +396,112 @@ fn the_sweep_of_reports_accepts_exactly_what_the_sheet_allows() {
             }
         }
     }
+}
+
+#[test]
+fn a_report_is_of_the_socket_unless_it_is_only_the_wake_s() {
+    let none = Ready::default();
+    assert!(!none.socket());
+    assert!(
+        !Ready {
+            woken: true,
+            ..none
+        }
+        .socket()
+    );
+    for ready in [
+        Ready {
+            readable: true,
+            ..none
+        },
+        Ready {
+            error: true,
+            ..none
+        },
+        Ready {
+            hangup: true,
+            ..none
+        },
+    ] {
+        assert!(ready.socket(), "{ready:?}");
+        assert!(
+            Ready {
+                woken: true,
+                ..ready
+            }
+            .socket()
+        );
+    }
+}
+
+#[test]
+fn every_error_reads_in_lowercase_without_a_period_and_keeps_its_source() {
+    let with_source: [fn(io::Error) -> RouteError; 9] = [
+        RouteError::Open,
+        RouteError::Bind,
+        RouteError::Send,
+        RouteError::Receive,
+        RouteError::Overflow,
+        RouteError::WakeOpen,
+        RouteError::WakeSignal,
+        RouteError::WakeClear,
+        RouteError::Wait,
+    ];
+    let without = [
+        (RouteError::WouldBlock, None),
+        (
+            RouteError::ShortSend {
+                sent: 19,
+                length: 20,
+            },
+            Some("19 of 20"),
+        ),
+        (RouteError::Truncated, None),
+        (RouteError::Empty, None),
+        (RouteError::BadSender, None),
+        (RouteError::NotKernel(4242), Some("4242")),
+        (RouteError::WakeTransfer(4), Some("4")),
+        (
+            RouteError::Readiness {
+                count: 3,
+                socket: 32,
+                wake: 0,
+            },
+            Some("3"),
+        ),
+    ];
+    let mut texts = Vec::new();
+    for make in with_source {
+        let error = make(io::Error::other("the planted cause"));
+        assert_eq!(
+            error.source().map(ToString::to_string).as_deref(),
+            Some("the planted cause"),
+            "{error:?}"
+        );
+        let text = error.to_string();
+        assert!(text.ends_with("the planted cause"), "{text}");
+        texts.push(text);
+    }
+    for (error, carried) in without {
+        assert!(error.source().is_none(), "{error:?}");
+        let text = error.to_string();
+        assert!(
+            carried.is_none_or(|carried| text.contains(carried)),
+            "{text}"
+        );
+        texts.push(text);
+    }
+    for text in &texts {
+        assert!(
+            text.starts_with(|first: char| first.is_ascii_lowercase()),
+            "{text}"
+        );
+        assert!(!text.ends_with('.'), "{text}");
+    }
+    // No two of them read the same.
+    texts.sort();
+    texts.dedup();
+    assert_eq!(texts.len(), 17);
 }
 
 /// A transfer that answers each call with the next of `answers`, and

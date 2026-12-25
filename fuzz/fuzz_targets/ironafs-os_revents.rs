@@ -28,114 +28,28 @@ use libfuzzer_sys::fuzz_target;
     reason = "the target drives the wait's validator; the send's, the receive's and the wake's \
               helpers are the site's, and the outcome and error types are public there"
 )]
+// The file expects its checks to be dead code off Linux, where no site calls
+// them; this target calls them on every system.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        clippy::allow_attributes,
+        reason = "an unfulfilled expectation cannot itself be expected"
+    ),
+    allow(unfulfilled_lint_expectations)
+)]
 mod route;
 
-use route::{LINUX_POLL, PollRules, Ready, RouteError, judged};
+#[path = "../../crates/ironafs-os/src/tests/bytes.rs"]
+#[expect(dead_code, reason = "no field of this fixture is a length")]
+mod bytes;
+#[path = "../../crates/ironafs-os/src/tests/determinism.rs"]
+mod determinism;
 
-/// The input, read front to back; past its end every byte reads as zero.
-struct Bytes<'a>(&'a [u8]);
-
-impl Bytes<'_> {
-    fn take<const N: usize>(&mut self) -> [u8; N] {
-        let mut out = [0; N];
-        let (head, rest) = self.0.split_at(self.0.len().min(N));
-        for (slot, byte) in out.iter_mut().zip(head) {
-            *slot = *byte;
-        }
-        self.0 = rest;
-        out
-    }
-
-    fn byte(&mut self) -> u8 {
-        let [byte] = self.take();
-        byte
-    }
-
-    fn short(&mut self) -> i16 {
-        i16::from_le_bytes(self.take())
-    }
-
-    fn int(&mut self) -> i32 {
-        i32::from_le_bytes(self.take())
-    }
-}
-
-/// The bits: sheet 23's Linux values if the first byte is even, else four
-/// distinct single bits the input picks.
-fn rules(bytes: &mut Bytes<'_>) -> PollRules {
-    if bytes.byte() % 2 == 0 {
-        return LINUX_POLL;
-    }
-    let bit = |shift: u8| 1_i16 << (shift % 16);
-    let picked = PollRules {
-        readable: bit(bytes.byte()),
-        error: bit(bytes.byte()),
-        hangup: bit(bytes.byte()),
-        invalid: bit(bytes.byte()),
-    };
-    let all = [picked.readable, picked.error, picked.hangup, picked.invalid];
-    if all.iter().fold(0, |sum, bit| sum | bit).count_ones() == 4 {
-        picked
-    } else {
-        LINUX_POLL
-    }
-}
-
-/// Judges one input once.
-fn check(input: &[u8]) -> Result<Ready, (i32, i16, i16)> {
-    let mut bytes = Bytes(input);
-    let rules = rules(&mut bytes);
-    let count = bytes.int();
-    let socket = bytes.short();
-    let wake = bytes.short();
-    let entries = i32::from(socket != 0) + i32::from(wake != 0);
-    let named = rules.readable | rules.error | rules.hangup;
-    let expected_ok = count >= 1
-        && count == entries
-        && socket & rules.invalid == 0
-        && wake & rules.invalid == 0
-        && socket & !named == 0
-        && wake & !rules.readable == 0;
-
-    let result = judged(rules, count, socket, wake);
-    assert!(
-        result.is_ok() == expected_ok,
-        "a report sheet 23 refuses was accepted, or one it allows refused"
-    );
-    match result {
-        Ok(ready) => {
-            assert!(
-                ready
-                    == Ready {
-                        readable: socket & rules.readable != 0,
-                        error: socket & rules.error != 0,
-                        hangup: socket & rules.hangup != 0,
-                        woken: wake & rules.readable != 0,
-                    },
-                "a report was merged, dropped or invented"
-            );
-            Ok(ready)
-        }
-        Err(error) => {
-            let carried = match error {
-                RouteError::Readiness {
-                    count: c,
-                    socket: s,
-                    wake: w,
-                } => Some((c, s, w)),
-                _ => None,
-            };
-            assert!(
-                carried == Some((count, socket, wake)),
-                "the validator returned another error, or one that carried other values"
-            );
-            Err((count, socket, wake))
-        }
-    }
-}
+/// The tests' per-input checks, from their own file.
+#[path = "../../crates/ironafs-os/src/route/tests/revents.rs"]
+mod invariants;
 
 fuzz_target!(|input: &[u8]| {
-    let first = check(input);
-    let second = check(input);
-    assert!(first == second, "the same input gave another result");
+    let _result = invariants::check_input(input);
 });

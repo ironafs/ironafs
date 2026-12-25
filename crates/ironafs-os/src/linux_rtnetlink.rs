@@ -230,7 +230,7 @@ impl RouteSocket {
     /// allow. An interrupted wait is [`Waited::Interrupted`].
     pub fn wait(&self, wake: &Wake, timeout: Duration) -> Result<Waited, RouteError> {
         match poll_on(self.socket.as_fd(), wake.descriptor.as_fd(), timeout) {
-            Ok((0, _, _)) => Ok(Waited::TimedOut),
+            Ok((0, 0, 0)) => Ok(Waited::TimedOut),
             Ok((count, socket, woken)) => {
                 judged(POLL_RULES, count, socket, woken).map(Waited::Ready)
             }

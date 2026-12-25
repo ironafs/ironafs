@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests of the determinism check shared by the validators' fixtures.
+//! Tests of the determinism check shared by the validators' fixtures, and
+//! the reader their fuzz inputs share.
 
 use std::panic::{self, AssertUnwindSafe};
 
+pub(crate) mod bytes;
 pub(crate) mod determinism;
 
 use determinism::check_twice;
