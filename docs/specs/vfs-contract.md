@@ -510,7 +510,8 @@ value (5.7, point 1).
    by. So attaching a binding tells the layer the id of its root, a
    directory, and makes the binding hold that node for every rule of this
    page, from then until teardown (5.8, point 9). `forget` and `reclaim` do
-   not end this hold. `open_directory` on the root needs no earlier lookup
+   not end this hold, and a layer keeps the id until teardown whatever its
+   system forgets. `open_directory` on the root needs no earlier lookup
    by its caller. Every other rule for a directory that the caller looked
    up applies, those of 5.9 and 5.10 included. Rights, routing, status and
    entries are the ones that the caller's own context obtains (C18, point 1;
@@ -1572,9 +1573,11 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     the right to list the directory the result is `Access`.
     On the binding's root, `open_directory` succeeds for each of two
     callers who looked nothing up and may list it, and gives `Access` to
-    a third who may not. A `forget` of the root is counted as a fault and
-    changes nothing. On another binding, after a failed purge, and after
-    teardown, it gives `Stale`.
+    a third who may not. A `forget` of the root with a count above zero is
+    counted as a fault and changes nothing. On a binding with another
+    root, after a failed purge, and after teardown, it gives `Stale`. An
+    `open` by node of the root gives `Stale` to a caller who did not look
+    it up.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
@@ -1792,10 +1795,12 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   (5.10, point 5); the core's operation handlers; and a layer's locking
   around its calls and its completions. Only the types and the trait
   `Core` of `ironafs-vfs` are free. **Excepted:** the scripted core of
-  `ironafs-test-support`, and a layer that only tests use with it. Such a
-  layer does not ship, since the scripted core ends each request in one
-  step and so shows none of the races above. When Q11 is settled, the
-  layer is checked against the answer.
+  `ironafs-test-support`, and code of a read-only layer that is compiled
+  for tests alone (`tests/`, or a module under `#[cfg(test)]`) and used
+  with that core. The scripted core ends each request in one step and has
+  no clock, so such tests show none of the races above and no deadline.
+  The code leaves the tests when Q11 is settled and it was checked against
+  the answer.
 - **Q12. `open` by node and `open_directory` on a shared binding.**
   How does the node table record which credential contexts looked a node
   up, at which generation and by which volume routing, so that 5.4,

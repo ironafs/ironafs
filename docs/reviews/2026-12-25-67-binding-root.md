@@ -3,7 +3,7 @@
 
 # The root node of a binding (#67)
 
-Class S. Part of [#67](https://github.com/ironafs/ironafs/issues/67). It changes [vfs-contract.md](../specs/vfs-contract.md) 5.4, point 6, 5.6, point 4, section 8 and Q12, and two comments of the trait `Core`.
+Class S. Part of [#67](https://github.com/ironafs/ironafs/issues/67). It changes [vfs-contract.md](../specs/vfs-contract.md) 5.2, 5.4, point 6, 5.6, point 4, 5.8 with its point 9, 5.10, point 5, section 8, 10.5, test 19, Q11 and Q12, two comments of the trait `Core`, and an open question of [fuse-codec.md](../specs/fuse-codec.md).
 
 ## What was open
 
@@ -12,7 +12,7 @@ An open of a directory needs an earlier lookup of it by the same caller. A FUSE 
 ## What is decided
 
 - A binding holds its root from attach to teardown, for every rule of the contract, and `open_directory` on it needs no earlier lookup. Everything else is as for a directory the caller looked up, with the caller's own context. This is for a root that is one node in every context; the other case stays in Q12.
-- The tests' scripted core may open by node, and a layer may be written and tested against it. Q11 says so. Such a layer does not ship before Q11 is settled. `ironafs-client` may do neither until Q11 and Q12 are settled, as before.
+- The tests' scripted core may open by node, and the code of a read-only layer may be written and tested against it. Q11 says so. That code is compiled for tests alone until Q11 is settled, so no shipped build can hold it. `ironafs-client` may do neither until Q11 and Q12 are settled, as before.
 
 No Firm line of ADR 0004 changes: C18, point 1, and C19, point 1, are kept, since rights, routing, status and entries come from the caller's own context.
 
@@ -21,7 +21,8 @@ No Firm line of ADR 0004 changes: C18, point 1, and C19, point 1, are kept, sinc
 | Round | Seat | Commit | Verdict (blocker/major/minor) |
 | --- | --- | --- | --- |
 | 1 | `gemini:gemini-4-neon-high`, with a security review; uncalibrated on IronAFS for documents of this kind | `9c9097ff0f8e49d4bed6ffb0f01aadc23c4569da` | FAIL 1/4/2 |
-| 2 | MISSING | | |
+| 2 | the same seat | `1ea2b64e8f9619dda5f588ef2f98d788befc481a` | FAIL 0/2/1 |
+| 3 | MISSING | the whole change with the fixes of round 2 | MISSING |
 
 Round 1, by what was done:
 
@@ -32,3 +33,9 @@ Round 1, by what was done:
 5. Major: the table of section 8 excepted `open` by node too. Fixed.
 6. Minor: teardown did not end the hold. Fixed.
 7. Minor: no acceptance case. Fixed: 10.5, test 19.
+
+Round 2, `gemini:gemini-4-neon-high`:
+
+1. Major: "a layer that only tests use" had nothing that keeps it out of a shipped crate. Fixed: the exception is for code that is compiled for tests alone, which the compiler enforces. Q11 also says that such tests show no deadline. Completions out of order they do show: the scripted core can hold them back.
+2. Major: item 4 above was refused with a wrong reason: if a kernel forgets its root, a layer that passes this on makes the core count faults on a healthy mount. Fixed: a layer keeps the root's id whatever its system forgets, and fuse-codec.md, section 13, asks what kernels do. Test 19 counts a fault only for a count above zero.
+3. Minor: this record's list of changed sections, and two gaps in test 19. Fixed.
