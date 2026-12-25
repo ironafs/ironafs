@@ -6,8 +6,10 @@
 //! bind with the nexthop bit and what it then receives; Q7, the round trip
 //! of each dump and of the barrier behind a backlog, with the caps' worst
 //! case of links and addresses; Q8, every wait's report with the receive
-//! that followed, over overflows and churn; and Q9, the duration of each
-//! send while another process keeps the routing tables busy.
+//! that followed, over overflows and churn; Q9, the duration of each send
+//! while another process keeps the routing tables busy; and Q10, the
+//! sequence and the port id in the notification of a change another process
+//! made.
 //!
 //! Each is an ignored test, run as root in a network namespace of its own
 //! (`unshare --net`), one at a time, with `--nocapture`: it prints one
@@ -16,7 +18,10 @@
 //! be made. Counts and durations come from `IRONAFS_MEASURE_ROUNDS` (Q7 and
 //! Q9; 1–1,000, default 1,000) and `IRONAFS_MEASURE_SECONDS` (Q8;
 //! 1–4,800, default 3,600). Q7 and Q9 run both churn modes by default.
-//! `IRONAFS_MEASURE_CHURN` selects only `none` or `routes`.
+//! `IRONAFS_MEASURE_CHURN` selects only `none` or `routes`. Q7 takes the
+//! size of a new socket's receive buffer from
+//! `IRONAFS_MEASURE_RECEIVE_BUFFER`, read outside the namespace, where the
+//! namespace does not show it.
 //! Times are read from the awake clock (`CLOCK_MONOTONIC`), in
 //! nanoseconds.
 
@@ -32,11 +37,11 @@ use std::time::Duration;
 
 use super::super::super::{RouteSocket, Wake};
 use super::{
-    AF_INET, AF_INET6, HEADER, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR, RTM_GETADDR, RTM_GETLINK,
-    RTM_NEWADDR, RTM_NEWLINK, RTM_NEWROUTE, RTM_NEWRULE, batch, dump, events, ip, messages, now,
-    object,
+    AF_INET, AF_INET6, Event, FRA_SRC, HEADER, IFA_ADDRESS, IFLA_MTU, NLM_F_REQUEST, NLMSG_DONE,
+    NLMSG_ERROR, RTA_DST, RTM_GETADDR, RTM_GETLINK, RTM_NEWADDR, RTM_NEWLINK, RTM_NEWROUTE,
+    RTM_NEWRULE, batch, dump, events, ip, link_mtu, listed, messages, now, object, whole_messages,
 };
-use crate::dump::harness::Command;
+use crate::dump::harness::{Command, command, role, run};
 use crate::route::{Ready, Receipt, RouteError, Waited};
 
 /// `NLMSG_NOOP`, and `NLM_F_ACK`: the barrier is a no-op that asks for an
@@ -286,13 +291,26 @@ fn queued(descriptor: i32) -> Option<u64> {
     })
 }
 
-/// The notify socket's receive buffer, as the kernel sizes it.
+/// The notify socket's receive buffer: the size the kernel gives a new
+/// socket (`rmem_default`, socket(7)), as the row leaves it. Some kernels
+/// show that file only in the first network namespace (Linux
+/// 6.8.0-147-generic does), so a run in another is told the value read
+/// outside.
 fn receive_buffer() -> u64 {
-    fs::read_to_string("/proc/sys/net/core/rmem_default")
-        .expect("read the notify receive-buffer size")
-        .trim()
-        .parse()
-        .expect("parse the notify receive-buffer size")
+    let shown = fs::read_to_string("/proc/sys/net/core/rmem_default")
+        .ok()
+        .and_then(|size| size.trim().parse().ok());
+    let size = setting(
+        "IRONAFS_MEASURE_RECEIVE_BUFFER",
+        shown.unwrap_or_default(),
+        u64::from(u32::MAX),
+    );
+    assert!(
+        size > 0,
+        "this namespace does not show /proc/sys/net/core/rmem_default: set \
+         IRONAFS_MEASURE_RECEIVE_BUFFER to what it holds outside"
+    );
+    size
 }
 
 /// What a wait reported and the receive that followed show: `None` if the
@@ -373,7 +391,7 @@ fn q5_the_notify_socket_binds_with_the_nexthop_bit_and_receives_each_kind() {
             "links",
             "link set lo mtu 1500",
             "link set lo mtu 65536",
-            super::link_mtu(1500),
+            link_mtu(1500),
         ),
         (
             "addresses",
@@ -634,6 +652,7 @@ fn q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case() {
         Err(std::env::VarError::NotPresent) => &[false, true],
         _ => panic!("IRONAFS_MEASURE_CHURN must be none or routes"),
     };
+    let receive_buffer = receive_buffer();
     worst_case();
     let kernel = kernel();
     let request_socket = RouteSocket::request().unwrap();
@@ -641,7 +660,6 @@ fn q7_and_q9_each_round_trip_and_send_at_the_caps_worst_case() {
     let wake = Wake::new().unwrap();
     let mut buffer = vec![0_u8; BUFFER];
 
-    let receive_buffer = receive_buffer();
     let target = receive_buffer
         .checked_mul(3)
         .map(|bytes| bytes / 4)
@@ -807,4 +825,272 @@ fn q8_every_report_is_explained_by_its_receive_over_overflows_and_churn() {
     for report in unexplained_reports.iter().take(20) {
         println!("measure q8 unexplained {report}");
     }
+}
+
+/// The entry test the other process of Q10 runs, and its role.
+const OTHER_PROCESS: &str =
+    "linux_rtnetlink::tests::kernel::measure::q10_the_other_process_makes_its_changes";
+const OTHER_PROCESS_ROLE: &str = "q10-changes";
+
+/// The first link of a network namespace, its loopback.
+const LOOPBACK: u32 = 1;
+
+/// `NLM_F_REQUEST | NLM_F_ACK`, and `NLM_F_CREATE | NLM_F_EXCL` for a new
+/// object (`netlink(7)`).
+const CHANGE: u16 = NLM_F_REQUEST | NLM_F_ACK;
+const CREATE: u16 = CHANGE | 0x600;
+
+/// `IFA_LOCAL` and `RTA_OIF` (`rtnetlink(7)`).
+const IFA_LOCAL: u16 = 2;
+const RTA_OIF: u16 = 4;
+
+/// One change the other process of Q10 makes.
+struct Change {
+    name: &'static str,
+    /// The sequence of the request, chosen so that no notification has it
+    /// by chance.
+    sequence: u32,
+    request: Vec<u8>,
+    /// The notification of the change.
+    wanted: Event,
+}
+
+impl Change {
+    fn new(
+        name: &'static str,
+        sequence: u32,
+        (kind, flags): (u16, u16),
+        fixed: &[u8],
+        attributes: &[(u16, &[u8])],
+        wanted: Event,
+    ) -> Self {
+        let mut body = fixed.to_vec();
+        for (tag, value) in attributes {
+            body.extend(u16::try_from(4 + value.len()).unwrap().to_ne_bytes());
+            body.extend(tag.to_ne_bytes());
+            body.extend(*value);
+        }
+        // Every value here is a multiple of four bytes: nothing is padded.
+        let length = u32::try_from(HEADER + body.len()).unwrap();
+        let mut request = length.to_ne_bytes().to_vec();
+        request.extend(kind.to_ne_bytes());
+        request.extend(flags.to_ne_bytes());
+        request.extend(sequence.to_ne_bytes());
+        request.extend(0_u32.to_ne_bytes());
+        request.extend(body);
+        Self {
+            name,
+            sequence,
+            request,
+            wanted,
+        }
+    }
+}
+
+/// Q10's changes, those of Q5: the loopback's MTU, an address on it, a route
+/// through it and a policy rule, each a message of `rtnetlink(7)`.
+fn q10_changes() -> [Change; 4] {
+    let index = LOOPBACK.to_ne_bytes();
+    // `struct ifinfomsg`: only the index is set, and no flag changes.
+    let mut link = [0; 16];
+    link[4..8].copy_from_slice(&index);
+    // `struct ifaddrmsg`: family, prefix length, flags, scope, index.
+    let mut address = [AF_INET, 24, 0, 0, 0, 0, 0, 0];
+    address[4..].copy_from_slice(&index);
+    // `struct rtmsg`: family, destination and source lengths, TOS, table,
+    // protocol, scope, type, then the flags: the main table (254), protocol
+    // "static" (4), everywhere (0), unicast (1).
+    let route = [AF_INET6, 64, 0, 0, 254, 4, 0, 1, 0, 0, 0, 0];
+    // A rule's is the same structure: look in table 100 (type unicast).
+    let rule = [AF_INET, 0, 24, 0, 100, 0, 0, 1, 0, 0, 0, 0];
+    let destination = object(RTM_NEWROUTE, AF_INET6, "2001:db8:2::", 64);
+    [
+        Change::new(
+            "links",
+            0x5100_0001,
+            (RTM_NEWLINK, CHANGE),
+            &link,
+            &[(IFLA_MTU, &1500_u32.to_ne_bytes())],
+            link_mtu(1500),
+        ),
+        Change::new(
+            "addresses",
+            0x5100_0002,
+            (RTM_NEWADDR, CREATE),
+            &address,
+            &[(IFA_LOCAL, &[192, 0, 2, 1]), (IFA_ADDRESS, &[192, 0, 2, 1])],
+            object(RTM_NEWADDR, AF_INET, "192.0.2.1", 24),
+        ),
+        Change::new(
+            "routes",
+            0x5100_0003,
+            (RTM_NEWROUTE, CREATE),
+            &route,
+            &[(RTA_DST, &destination.address), (RTA_OIF, &index)],
+            object(RTM_NEWROUTE, AF_INET6, "2001:db8:2::", 64),
+        ),
+        Change::new(
+            "rules",
+            0x5100_0004,
+            (RTM_NEWRULE, CREATE),
+            &rule,
+            &[(FRA_SRC, &[203, 0, 113, 0])],
+            object(RTM_NEWRULE, AF_INET, "203.0.113.0", 24),
+        ),
+    ]
+}
+
+/// The type, the sequence and the port id of a whole message's header.
+fn header(message: &[u8]) -> (u16, u32, u32) {
+    (
+        u16::from_ne_bytes(message[4..6].try_into().unwrap()),
+        u32::from_ne_bytes(message[8..12].try_into().unwrap()),
+        u32::from_ne_bytes(message[12..16].try_into().unwrap()),
+    )
+}
+
+#[test]
+fn each_request_of_q10_names_the_object_whose_notification_it_waits_for() {
+    for change in q10_changes() {
+        // One whole message, whose length and attributes the reader checks.
+        assert_eq!(whole_messages(&change.request), [&change.request[..]]);
+        assert_eq!(events(&change.request), [change.wanted], "{}", change.name);
+        assert_eq!(header(&change.request).1, change.sequence);
+    }
+}
+
+/// The other process of Q10: makes each change with a socket of its own and
+/// prints the kernel's answer to each (0, or the error), and its port id.
+#[test]
+#[ignore = "run only as a child of Q10's measurement, which selects its role"]
+fn q10_the_other_process_makes_its_changes() {
+    if role().as_deref() != Some(OTHER_PROCESS_ROLE) {
+        return;
+    }
+    let socket = RouteSocket::request().unwrap();
+    let wake = Wake::new().unwrap();
+    let mut buffer = vec![0_u8; BUFFER];
+    // The harness has begun a line of its own.
+    println!();
+    for change in q10_changes() {
+        socket.send(&change.request).unwrap();
+        let started = now();
+        let mut answer = None;
+        while answer.is_none() && now() - started < 5_000_000_000 {
+            if let Got::Datagram(count) =
+                waited_receive(&socket, &wake, &mut buffer, Duration::from_secs(1))
+            {
+                answer = answers(&buffer[..count])
+                    .into_iter()
+                    .find_map(|(error, echoed)| (echoed == change.sequence).then_some(error));
+            }
+        }
+        match answer {
+            Some(error) => println!("{}={error}", change.name),
+            None => println!("{}=unanswered", change.name),
+        }
+    }
+    println!("port={}", listed(&socket, "Pid"));
+}
+
+/// Receives on `socket` until nothing comes for a second, for at most ten:
+/// the messages, each whole.
+fn received_until_quiet(socket: &RouteSocket, wake: &Wake) -> Vec<Vec<u8>> {
+    let mut buffer = vec![0_u8; BUFFER];
+    let mut found = Vec::new();
+    let started = now();
+    while now() - started < 10_000_000_000 {
+        match waited_receive(socket, wake, &mut buffer, Duration::from_secs(1)) {
+            Got::Datagram(count) => found.extend(
+                whole_messages(&buffer[..count])
+                    .into_iter()
+                    .map(<[u8]>::to_vec),
+            ),
+            Got::Error(error) => panic!("the notify socket failed: {error}"),
+            Got::Nothing => break,
+        }
+    }
+    found
+}
+
+#[test]
+#[ignore = "a measurement (spec Q10): as root in a network namespace of its own, with iproute2"]
+fn q10_what_a_notification_of_another_process_s_change_carries() {
+    ip("link set lo up");
+    let socket = RouteSocket::notify().unwrap();
+    let wake = Wake::new().unwrap();
+    // What bringing the loopback up still tells is not Q10's.
+    received_until_quiet(&socket, &wake);
+    let other = run(&mut command(OTHER_PROCESS, OTHER_PROCESS_ROLE));
+    assert!(other.status.success(), "the other process: {other:?}");
+    let told = received_until_quiet(&socket, &wake);
+    let mut line = format!(
+        "measure q10 kernel={} own_port={} other_port={}",
+        kernel(),
+        listed(&socket, "Pid"),
+        other.value("port").unwrap()
+    );
+    let changes = q10_changes();
+    for change in &changes {
+        // Every notification of the object: its sequence and its port id.
+        let carried: Vec<String> = told
+            .iter()
+            .filter(|message| events(message).contains(&change.wanted))
+            .map(|message| {
+                let (_, sequence, port) = header(message);
+                format!("{sequence}:{port}")
+            })
+            .collect();
+        let name = change.name;
+        write!(
+            line,
+            " {name}={} {name}_answer={} {name}_sent={} {name}_carried={}",
+            if carried.is_empty() { "missed" } else { "seen" },
+            other.value(name).unwrap(),
+            change.sequence,
+            if carried.is_empty() {
+                "none".to_owned()
+            } else {
+                carried.join(",")
+            }
+        )
+        .unwrap();
+    }
+    // Whether a control reply to the other process reaches this socket too.
+    let control = told
+        .iter()
+        .filter(|message| matches!(header(message).0, NLMSG_ERROR | NLMSG_DONE))
+        .count();
+    // This socket's own barrier, for the port id its acknowledgement carries.
+    socket.send(&request(NLMSG_NOOP, CHANGE, 7)).unwrap();
+    let own = received_until_quiet(&socket, &wake)
+        .iter()
+        .filter(|message| answers(message).contains(&(0, 7)))
+        .map(|message| header(message))
+        .map(|(_, sequence, port)| format!("{sequence}:{port}"))
+        .collect::<Vec<_>>();
+    write!(
+        line,
+        " records={} control_replies={control} noop_ack={} noop_carried={}",
+        told.len(),
+        if own.is_empty() { "no" } else { "yes" },
+        if own.is_empty() {
+            "none".to_owned()
+        } else {
+            own.join(",")
+        }
+    )
+    .unwrap();
+    // Undone where it was made, for the tests that share the namespace.
+    for (name, undo) in [
+        ("links", "link set lo mtu 65536"),
+        ("addresses", "address del 192.0.2.1/24 dev lo"),
+        ("routes", "-6 route del 2001:db8:2::/64 dev lo"),
+        ("rules", "rule del from 203.0.113.0/24 table 100"),
+    ] {
+        if other.value(name) == Some("0") {
+            ip(undo);
+        }
+    }
+    println!("{line}");
 }

@@ -48,7 +48,7 @@ use crate::dump::harness::Command;
 use crate::linux_clock::read_clock;
 use crate::route::{Ready, Receipt, RouteError, Waited};
 
-// The measurements of the specification's section 13, Q5, Q7 to Q9.
+// The measurements of the specification's section 13, Q5 and Q7 to Q10.
 mod measure;
 
 /// How long a test waits for what it expects before it fails.
@@ -122,12 +122,11 @@ fn dump(kind: u16) -> Vec<u8> {
     request
 }
 
-/// The messages of one datagram, each its type and its payload (the
-/// bytes after the header, to its length), each message's length checked
-/// against what is left of the datagram. The next message starts at the
-/// length rounded up to four bytes, or at the datagram's end if that is
-/// past it.
-fn messages(datagram: &[u8]) -> Vec<(u16, &[u8])> {
+/// The messages of one datagram, each whole (its header and its payload, to
+/// its length), each message's length checked against what is left of the
+/// datagram. The next message starts at the length rounded up to four
+/// bytes, or at the datagram's end if that is past it.
+fn whole_messages(datagram: &[u8]) -> Vec<&[u8]> {
     let mut found = Vec::new();
     let mut rest = datagram;
     while rest.len() >= HEADER {
@@ -137,11 +136,22 @@ fn messages(datagram: &[u8]) -> Vec<(u16, &[u8])> {
             "a message of {length} bytes in {} left",
             rest.len()
         );
-        let kind = u16::from_ne_bytes(rest[4..6].try_into().unwrap());
-        found.push((kind, &rest[HEADER..length]));
+        found.push(&rest[..length]);
         rest = &rest[((length + 3) & !3).min(rest.len())..];
     }
     found
+}
+
+/// The messages of one datagram, each its type and its payload (the bytes
+/// after the header).
+fn messages(datagram: &[u8]) -> Vec<(u16, &[u8])> {
+    whole_messages(datagram)
+        .into_iter()
+        .map(|message| {
+            let kind = u16::from_ne_bytes(message[4..6].try_into().unwrap());
+            (kind, &message[HEADER..])
+        })
+        .collect()
 }
 
 /// The message types in one datagram.
@@ -333,9 +343,9 @@ fn a_dump_datagram_larger_than_the_buffer_is_truncated() {
     ));
 }
 
-/// The groups the kernel lists for `socket` in `/proc/net/netlink`, found
-/// there by its inode.
-fn joined(socket: &RouteSocket) -> u32 {
+/// What the kernel lists for `socket` in `/proc/net/netlink`'s column
+/// `name`, in the row found by the socket's inode.
+fn listed(socket: &RouteSocket, name: &str) -> String {
     let descriptor = socket.socket.as_raw_fd();
     let link = std::fs::read_link(format!("/proc/self/fd/{descriptor}")).unwrap();
     let link = link.to_str().unwrap();
@@ -347,14 +357,19 @@ fn joined(socket: &RouteSocket) -> u32 {
     let mut lines = table.lines();
     let columns: Vec<_> = lines.next().unwrap().split_whitespace().collect();
     let column = |name| columns.iter().position(|column| *column == name).unwrap();
-    let (groups, inodes) = (column("Groups"), column("Inode"));
+    let (wanted, inodes) = (column(name), column("Inode"));
     let row = lines
         .map(|line| line.split_whitespace().collect::<Vec<_>>())
         .find(|fields| fields.get(inodes) == Some(&inode));
     let Some(row) = row else {
         panic!("no row of inode {inode} in {table}");
     };
-    u32::from_str_radix(row[groups], 16).unwrap()
+    row[wanted].to_owned()
+}
+
+/// The groups the kernel lists for `socket`.
+fn joined(socket: &RouteSocket) -> u32 {
+    u32::from_str_radix(&listed(socket, "Groups"), 16).unwrap()
 }
 
 #[test]

@@ -14,7 +14,8 @@
 //! returns -1 with `EAGAIN`, as a receive with `MSG_DONTWAIT` does; `poll`
 //! reads every entry and writes the `revents` and the count of an answer a
 //! test queued ([`answer`]), which may be any values, those sheet 23
-//! refuses included; a call with one entry is a wake's.
+//! refuses included. It takes two entries, the first with descriptor -1 for
+//! a wait on a wake alone.
 //! Each records the call, in order, on this thread. A test can [`plan`]
 //! the next `sendto` and `recvmsg` answers instead: interrupted by a
 //! signal some number of times (-1 with `EINTR`), or failed once with an
