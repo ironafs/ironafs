@@ -1581,9 +1581,8 @@ All six passed:
 They show that the bind with the nexthop bit succeeds there and that each
 kind of change arrives. The same six passed again on that kernel at
 `4a6c1798`, one run each, in a private network namespace. They are not the
-measurements of Q7, Q8 or Q10, which are reported below. The code of the monitor's
-workers has changed since that commit too, so the tests run again on
-Linux before the change lands.
+measurements of Q7, Q8 or Q10, which are reported below. The six passed
+once more at `68a4e32f`, one run each, with the monitor's code as it is now.
 
 **Q5. The nexthop bit.** On `4.19.0-27-arm64`,
 which has no nexthop objects (`ip nexthop add` fails), the notify
@@ -1591,8 +1590,8 @@ socket's bind with the nexthop bit succeeds, and the socket then
 receives a link, an address, a route and a rule change, each seen; the
 barrier's no-op is acknowledged. On `7.1.4-200.fc44.aarch64` the same,
 with nexthop objects present. On Ubuntu 24.04 x86-64
-(`6.8.0-147-generic`, EXECUTED 2026-12-24 at `4a6c1798`) the same: the
-bind succeeds, the link, address, route and rule changes are each seen,
+(`6.8.0-147-generic`, EXECUTED 2026-12-24 at `4a6c1798` and again at
+`68a4e32f`) the same: the bind succeeds, the link, address, route and rule changes are each seen,
 the no-op is acknowledged and nexthop objects are present, which settles
 Q5 there. Ubuntu 24.04 on Arm64, and 26.04: pending.
 
@@ -1606,32 +1605,42 @@ round of 1,000 failed and none overflowed:
 | none | address dump | 0 | 1.18 ms | 1.55 ms | 1.90 ms |
 | none | barrier | 0 | 0.54 ms | 0.71 ms | 0.83 ms |
 
-Under churn, at `08e3656d`, 150 rounds of each, not 1,000. The longest of so
-few is all the table gives beside the median:
+Under churn, at `68a4e32f` (EXECUTED 2026-12-24, the same buffer), 1,000
+rounds of each, in 12.7 seconds:
 
-| Churn | Round trip | Failed | p50 | Max |
-|---|---|---|---|---|
-| routes | link dump | 0 of 150 | 4.14 ms | 15.22 ms |
-| routes | address dump | 0 of 150 | 1.34 ms | 11.15 ms |
-| routes | barrier | 28 of 150 | 0.61 ms | 2.41 ms (of 122) |
+| Churn | Round trip | Failed | p50 | p99 | Max |
+|---|---|---|---|---|---|
+| routes | link dump | 0 | 4.08 ms | 10.30 ms | 21.89 ms |
+| routes | address dump | 0 | 1.34 ms | 1.67 ms | 11.39 ms |
+| routes | barrier | 288 | 0.58 ms | 0.75 ms | 0.84 ms (of 712) |
 
-- **Every round trip that ended** is under a tenth of its deadline.
-- **The 28 failed rounds are explained.** In each the socket overflowed, and
-  in each the queue was already full when the barrier was sent (212,160 of
-  212,992 bytes). No round without an overflow failed, and none of the 122
-  others had a full queue.
+- **Every round trip that ended** is far under a tenth of its deadline,
+  which is 1 second. The longest, 21.89 ms, is a link dump.
+- **The 288 failed rounds are explained.** In each, a receive returned the
+  overflow error, and the round ended there. The queue held 212,160 bytes
+  of 212,992 when the barrier was sent in 280 of them, and at least 205,440
+  in the other 8. No round failed without an overflow. Whether the kernel
+  would still have acknowledged such a barrier is not known, and the
+  monitor does not wait to see.
 - **How often is the test's doing.** It leaves the queue unread until it is
   three quarters full, while routes change all the time. The monitor reads
-  all the time. So 28 of 150 is no rate to expect of it.
+  all the time. So 288 of 1,000 is no rate to expect of it.
 - **What the monitor does** at such an overflow: it withholds the
   generation, tells every consumer, makes the notify socket again and takes
   a fresh snapshot (5.7, point 6). The barrier is abandoned at once, not at
   its deadline, and nothing is counted (section 7), so overflows alone never
   stop the source. While they go on, nothing is readable.
-- **So** the measurement gives no reason to change either duration on this
-  kernel. It does not settle the question there: that takes 1,000 rounds
-  under churn. This run waited the full 10 seconds after each overflow, 280
-  of its 282 seconds; the test no longer does.
+- **So Q7 is settled for this kernel:** both durations stand, by the
+  question's own rule.
+- **What this does not show.** It is one virtual machine, one kernel build
+  and one run of each mode. It says nothing of Ubuntu 24.04 on Arm64 or of
+  26.04, which the question asks for too; nor of a slower or busier host,
+  another receive buffer, or churn of links and addresses. The longest of
+  1,000 rounds is no bound. The test times the socket site, not the monitor.
+
+An earlier run at `08e3656d`, 150 rounds of each, agrees: no dump failed
+(at most 15.22 ms), 122 barriers were acknowledged (at most 2.41 ms) and 28
+overflowed.
 
 Two earlier runs under churn, at `3badc252` and at `29847bc0`, gave nothing:
 the churn was then one `ip` process for the whole run, which grew to about
@@ -1703,20 +1712,21 @@ The longest send, 337 µs, is the evidence 5.8, point 3, names for this
 kernel: no send waited for longer than that.
 
 On `6.8.0-147-generic` (x86-64, EXECUTED 2026-12-24 at `3badc252`), 1,000 of
-each without churn; under churn, at `08e3656d`, 150 of each:
+each without churn; under churn, at `68a4e32f`, 1,000 of each:
 
 | Churn | Send | p50 | Max |
 |---|---|---|---|
 | none | link dump request | 71 µs | 252 µs |
 | none | address dump request | 17 µs | 130 µs |
 | none | barrier | 8 µs | 155 µs |
-| routes | link dump request | 83 µs | 172 µs |
-| routes | address dump request | 29 µs | 9.54 ms |
-| routes | barrier | 6 µs | 15 µs |
+| routes | link dump request | 82 µs | 354 µs |
+| routes | address dump request | 28 µs | 8.83 ms |
+| routes | barrier | 6 µs | 14 µs |
 
-The longest send, 9.54 ms, is one of the 150; whether it waited inside the
-kernel or the thread was not running is not known. It is far below a
-deadline or a horizon. The 1,000 sends under churn are pending, as for Q7.
+The longest send of these is 8.83 ms, an address dump request; in the
+earlier run at `08e3656d` it was 9.54 ms, one of 150 of the same request.
+Whether they waited inside the kernel or the thread was not running is not
+known. Both are far below a deadline or a horizon.
 
 **Q10. What a notification carries.** On `6.8.0-147-generic` (x86-64,
 EXECUTED 2026-12-24 at `3badc252`), each of the other process's four
