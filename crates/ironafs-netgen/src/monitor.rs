@@ -210,6 +210,7 @@ impl Monitor {
             Side::Request => {
                 self.request.renew = true;
                 self.request.pause = false;
+                self.request.counted = true;
                 self.snapshot_failed(Loss::Failed)
             }
         }
@@ -389,6 +390,7 @@ impl Monitor {
         // socket. A late acknowledgement of a barrier matches nothing.
         if matches!(attempt.kind, Kind::Dump(_)) && outcome != Outcome::Completed {
             self.request.renew = true;
+            self.request.counted = matches!(outcome, Outcome::Failed(_));
         }
         match outcome {
             Outcome::Completed | Outcome::Abandoned => Ok(()),
@@ -419,8 +421,9 @@ impl Monitor {
     }
 
     /// A failed wait counts once as a failed snapshot, whether or not it
-    /// ends an attempt. For a wait on the wake alone, report failure here
-    /// only after an uncounted loss ([`Monitor::must_pause`]).
+    /// ends an attempt. After a failure of the request socket that was
+    /// counted, and until that socket is made again, it adds nothing: the
+    /// worker then waits on the wake alone, and that is one failure.
     ///
     /// # Errors
     ///
@@ -430,8 +433,12 @@ impl Monitor {
         // On the notify socket the failed receive is itself the count, and
         // with a dump live, that dump's end.
         if side == Side::Request && self.request.attempt.is_none() {
+            if self.request.counted {
+                return Ok(());
+            }
             self.request.renew = true;
             self.request.pause = false;
+            self.request.counted = true;
             return self.snapshot_failed(Loss::Failed);
         }
         self.faulted(side, Loss::Failed)
@@ -499,6 +506,7 @@ impl Monitor {
             (Side::Request, None) => {
                 self.request.renew = true;
                 self.request.pause = true;
+                self.request.counted = false;
                 self.recover(loss)
             }
         }

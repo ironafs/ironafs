@@ -980,9 +980,10 @@ the measurements required before use (point 8) and the group set (point
      again. After a failed send or a socket that could not be made, that
      failure was counted, and the failed wait adds nothing. After an
      interrupted dump or a loss of the request socket with no dump live,
-     nothing was counted. The worker reports the failed wait in either
-     case and it counts once, so repeated failures cannot keep the
-     worker retrying without a pause or a stop.
+     nothing was counted, and the failed wait counts once. The worker
+     reports the failed wait in either case, and the monitor, which knows
+     whether the failure was counted, decides. So repeated failures cannot
+     keep the worker retrying without a pause or a stop.
    - **Error and hangup.** On either socket the site checks the sender
      address length, family and port id in that order before `MSG_TRUNC`
      and the byte count (ADR 0005, sheet 23). A nonzero port id
@@ -992,6 +993,8 @@ the measurements required before use (point 8) and the group set (point
      steps 7 and 8, require the first receive to
      resolve pending flags under the lock. The worker cannot defer
      `POLLERR` to another receive in the batch.
+     Exactly one row of this table decides, by the flags pending and the
+     outcome of that receive:
 
      | Flags pending | First receive's outcome | Path |
      |---|---|---|
