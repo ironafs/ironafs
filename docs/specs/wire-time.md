@@ -3,7 +3,7 @@
 
 # Wire time fields
 
-Status: draft (2026-11-21). Raised in issue #82. This is the first
+Status: draft (2026-12-24). Raised in issue #82. This is the first
 version, written from the participating specifications and documents
 only. A capture-backed revision fills in the widths, signedness, epochs
 and granularities that the observation lab's records settle (#51), and
@@ -21,11 +21,13 @@ so on) are in section 12. Row ids (WT1, WR1 and so on) and the ids of
 the disagreements in 5.5 (G1 and so on) are this specification's own
 and stay stable once reviewed.
 
-**Nothing here is coded yet.** No admissible document gives the width,
+**No time field is converted yet.** No admissible document gives the width,
 signedness, epoch or granularity of any AFS time field that M2a reads
 (section 12, "What was not used"). Every such cell is MISSING, and the
 converter of 5.3 has no entry for a row until its cells are filled
-(ADR 0004, C6, point 4). What this version fixes is everything that does
+(ADR 0004, C6, point 4). Section 13, Q1 says for each group of claims
+what may be coded, what is refused meanwhile, and what waits for which
+observation. What this version fixes is everything that does
 not depend on those bytes: which fields exist, who owns each, which way
 each travels, what IronAFS does with each, the conversion rules every
 entry will follow, the refusal for each, and the tests.
@@ -790,7 +792,21 @@ adds no row to the register of editions.
 
 ### 12.1 Observed behaviour
 
-None yet. The capture-backed revision records here, or takes from the
+None yet. The recorded reads of 2026-12-22 and the night after it
+([first record](../reviews/2026-12-22-462-first-file-read.md),
+[second record](../reviews/2026-12-23-462-second-read.md)) read no time
+field.
+
+**Place kept: readings of the lab's recordings (#51).** Nothing is
+recorded here yet, and nothing is assumed. A revision that reads the
+recorded status replies writes here, with run, window and packet
+positions: where each time stands in the record, its width and byte
+order, the known time it was compared with and that time's source in the
+lab's own log, and how many cases bear it out. Rows 2 and 4 of section
+13, Q1 change only by such a revision. Row 3 cannot change by a reading
+of values below 2³¹ alone (Q2).
+
+The capture-backed revision records here, or takes from the
 participating specifications' records, the lab's fixtures for each row
 (#51): a test venue with synthetic cell names, users, keys and data; raw
 bytes first; each with its venue, server release, date, the values set
@@ -798,28 +814,88 @@ and the evidence label EXECUTED.
 
 ## 13. Open questions
 
-- **Q1. The capture-backed revision** (#51). Every cell marked MISSING in
-  5.1.1: the width, signedness, epoch, unit and granularity of WT1, WT2,
-  WT3 and WT5, and whether WT3 is a span or a timestamp. Method, per
-  field, varying one value at a time: for WT1 and WT2, files whose times
-  are set to known values through a released client of the test venue,
-  including 2³¹ − 1 seconds, the latest the venue accepts, and one
-  before 1970 if it accepts one; for WT3, two calls at known intervals,
-  which tells a span (the same value) from a timestamp (a value that
-  grows with the server's clock), and, if it is a timestamp, the same
-  calls with the server's clock set to known values, including past
-  2038-01-19T03:14:07Z where the venue allows it: the server chooses the
-  expiry, so its width, epoch and signedness show only through how the
-  value follows the server's clock, and, past the signed boundary,
-  through what the server does with the promise it granted: whether it
-  still breaks it before its stated end, treats it as already expired,
-  refuses to grant, or sends a saturated value. The word itself cannot
-  tell, since both readings give the same bits (5.3, point 7). If the
-  venue cannot be set past 2038, WT3's signedness stays open, and Q2's
-  rule applies to it; for WT5, the server's clock set to
-  known values (S2's TK1). Blocks: every converter entry, and so every
-  code path that reads a server time. Recommendation: one campaign with
-  S1's Q1, S2's Q1 and S3's Q1.
+- **Q1. The gate, claim by claim.** Section 12.1 holds no observation of
+  a time field. The table below says what code written from this table may
+  hold for each group of claims. A row is in one of three states:
+  - **open:** every wire fact its code reads or writes is OBSERVED in
+    12.1, or the row is IronAFS's own choice or an ADR's decision and
+    needs no fact about a peer. Its code may be written, and merged
+    under the conditions below.
+  - **narrowed:** part of it is OBSERVED. That part is open. The rest
+    is kept out by the refusal in the row, which is a rule of this
+    specification for as long as the row is narrowed `[OWN]`: each
+    refusal fails closed, and none reads a field or sends a value that
+    rests on a MISSING or UNVERIFIED claim.
+  - **waits:** no observation covers it, or this specification does not
+    state it. None of it is coded, and the refusal in the row holds
+    meanwhile `[OWN]`.
+
+  A row changes state only by a revision of this specification, at class
+  S, that records the new observation in 12.1 and fills and labels the
+  cells of 5.1.1 it settles. Evidence may narrow a refusal. Nothing else
+  may.
+
+  These conditions hold for every row:
+
+  1. An OBSERVED claim holds for its recorded cases: one lab, one
+     server release, the null class (README, "Sources and provenance",
+     rule 4). Code written from it claims no more, and every trigger of
+     section 11 stands.
+  2. Code merges together with a reduced, synthetic fixture for each
+     wire fact it reads or writes, under
+     `crates/ironafs-proto/tests/fixtures/`, inspected by a person before
+     it is added, with its fixture provenance (README, rules 4 and 14;
+     ADR 0001, "Test tools and test data"). Nothing merges from a fact
+     that has no such fixture.
+  3. An entry of the converter needs every cell of its row (5.3, point
+     2). A cell filled for one row fills no other row's, though the values
+     look alike.
+  4. This gate stands beside README, "Status", and beside ADR 0004, C6,
+     point 3 (Firm), and lifts no part of either. By that point the code
+     of `ironafs-proto` waits until this table is written and reviewed.
+     An open row is not that review.
+
+  | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
+  |---|---|---|---|---|---|
+  | 1 | The converter's own rules, which hold for every entry: one module, explicit widening, no wrap, no guessed era, sub-second parts, conversion at receipt, no clock read (5.3, points 1 to 4, 6 and 8 to 10); the arithmetic of section 6, points 1 to 5 and 7; the error and its counter (section 7). Tested with the synthetic rows of 10.2 and 10.3 | decisions, `[OWN]` points and `[DES-019]`'s arithmetic | open | none. The table of real entries is empty. | — |
+  | 2 | WT1 and WT2: the position of each in the status record and which is which, width, epoch, unit and granularity (5.1.1) | none: the recorded reads by a lab prototype read a status record's type and length and no other field ([second record](../reviews/2026-12-23-462-second-read.md), with the first it continues) | waits | No entry. The words go nowhere (5.3, point 2), and the attribute fails: an operation that needs a modification time gets out of range (5.1.2). No time is made up (C46, point 4). | Status replies for files whose two times are known and differ, one time varied at a time: a file whose client time was set by the stock client to a known value, stored at another known time. Files already recorded may serve where the lab's own log gives their times (12.1, "Place kept") |
+  | 3 | WT1 and WT2: signedness (5.1.1; 5.3, point 7) | none, and no reading of a word below 2³¹ can give any | waits | As row 2. When row 2 is settled and this row is not, the one narrowing foreseen is Q2's: an entry for 0 to 2³¹ − 1 that refuses every other value with out of range. It needs the revision Q2 describes. | A file given a time before 1970, and one given a time past 2038-01-19T03:14:07Z, through a released client: what the server stores, returns and lets its own published tools display (Q2) |
+  | 4 | WT3: the expiry's position, width, signedness, epoch, unit and granularity, and whether it is a span or a timestamp (5.1.1; 5.4, point 2) | none | waits | No entry, so no reply grants a promise ([callbacks.md](callbacks.md), 5.1.3, point 2) and every read is revalidated. | Two status calls for one file at a known interval: a span repeats, a timestamp grows with the server's clock. Recordings that hold two such calls may serve |
+  | 5 | A timestamp expiry turned into a span, with the skew correction (5.3, point 5; section 6, point 6; Q3, Q4) | none | waits | Not coded. If row 4 shows a timestamp, it still grants no promise until Q3 is decided. | Row 4; not needed if WT3 is a span |
+  | 6 | What is never converted: WT4 (5.1.2), the fields of 5.2.1, and no time in any request of M2a (5.1.1, "Outbound") | IronAFS's own choices | open | none. The bounds of WT4's words follow [callbacks.md](callbacks.md), Q1, row 8. | — |
+  | 7 | WT5: its layout, and the procedure that carries it (5.1.1; 5.4, point 4) | none | waits | As S2, 5.7, point 1 says: server time is "not measured", and no value is shown. | The keepalive's reply with the server's clock set to known values (S2's TK1) |
+  | 8 | The reserved rows WR1 to WR4 (5.2.2) | none | waits | No entry, and no procedure of M2a carries one. | Each row's own specification |
+
+  So today the open code is the converter's rules over synthetic rows. It
+  converts no field of a real reply.
+
+  **What a first `ls` and `cat` without a login needs of this table.**
+  Rows 1, 2 and 6, and row 3 or its narrowing. On Linux both programs need
+  a file's attributes, and the contract's attributes carry a modification
+  time that no layer may fill with a default
+  ([vfs-contract.md](vfs-contract.md), 5.6, point 7 and 5.7, point 1).
+  Which of WT1 and WT2 it is, is Q5. Rows 4 and 5 are not needed: without
+  a promise every read asks the server. Rows 7 and 8 are not needed.
+
+  **The method of the captures** (#51), per field, varying one value at a
+  time: for WT1 and WT2, files whose times are set to known values
+  through a released client of the test venue, including 2³¹ − 1 seconds,
+  the latest the venue accepts, and one before 1970 if it accepts one;
+  for WT3, two calls at known intervals, which tells a span (the same
+  value) from a timestamp (a value that grows with the server's clock),
+  and, if it is a timestamp, the same calls with the server's clock set
+  to known values, including past 2038-01-19T03:14:07Z where the venue
+  allows it: the server chooses the expiry, so its width, epoch and
+  signedness show only through how the value follows the server's clock,
+  and, past the signed boundary, through what the server does with the
+  promise it granted: whether it still breaks it before its stated end,
+  treats it as already expired, refuses to grant, or sends a saturated
+  value. The word itself cannot tell, since both readings give the same
+  bits (5.3, point 7). If the venue cannot be set past 2038, WT3's
+  signedness stays open, and Q2's rule applies to it; for WT5, the
+  server's clock set to known values (S2's TK1). Recommendation: one
+  campaign with S1's Q1, S2's Q1 and S3's Q1. #82 stays open until that
+  revision is accepted.
 - **Q2. Signedness, which bytes cannot show.** A 32-bit word means the
   same bits under either reading (5.3, point 7), so a capture settles a
   field's signedness only through what the server does at the boundary:
@@ -889,4 +965,6 @@ and the evidence label EXECUTED.
 ## 14. Review
 
 [Review record](../reviews/2026-11-21-m2a-07-wire-time.md).
+The gate by claim (section 13, Q1) has its own record,
+[2026-12-24-66-82-gates-by-claim](../reviews/2026-12-24-66-82-gates-by-claim.md).
 Reconciliation record: [2026-12-05-277-skew-reconcile](../reviews/2026-12-05-277-skew-reconcile.md).
