@@ -33,12 +33,13 @@ fn parse_requires_hooks_subcommand() {
 
 #[test]
 fn parse_pre_push_takes_no_argument() {
-    let parsed = |args: &[&str]| parse(args.iter().map(OsString::from));
-    assert_eq!(parsed(&["pre-push"]), Ok(Task::PrePush));
-    assert_eq!(
-        parsed(&["pre-push", "origin"]),
-        Err(UsageError::UnexpectedArgument("origin".into()))
-    );
+    parses([
+        (&["pre-push"], Ok(Task::PrePush)),
+        (
+            &["pre-push", "origin"],
+            Err(UsageError::UnexpectedArgument("origin".into())),
+        ),
+    ]);
 }
 
 #[test]
