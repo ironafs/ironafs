@@ -89,23 +89,27 @@ impl From<Metadata> for Status {
 }
 
 /// The calls. A `name` is one component, never `.` or `..`. None follows a
-/// link at `name`: a production `open_dir` and `open_file` refuse one in the
-/// open itself, and say so with [`Refused::Link`] whatever error the system
+/// link at `name`: a production `open_above`, `open_dir` and `open_file`
+/// refuse one in the open itself, and say so with [`Refused::Link`] whatever error the system
 /// gives for it. The driver compares the opened handle's identity with the
 /// entry's as a second barrier only: nothing holds the entry between the
-/// look and the open, so its number can be used again.
+/// look and the open, so its number can be used again. Every open is
+/// close-on-exec.
 pub(crate) trait Host: Send + Sync {
     /// An open directory, closed when dropped.
     type Dir: Send + Sync;
 
     /// The account the daemon runs as.
     fn account(&self) -> u32;
-    /// Opens the top directory, `/`.
+    /// Opens the top directory, `/`, as `open_above` does.
     fn open_top(&self) -> io::Result<Self::Dir>;
     /// Takes the exclusive lock on an open directory, without waiting.
     fn try_lock(&self, dir: &Self::Dir) -> Result<(), TryLockError>;
-    /// Opens a directory and nothing else, without waiting on what is
-    /// there.
+    /// Opens a directory above the state directory, and nothing else, only
+    /// to search it: the daemon may have no right to read it.
+    fn open_above(&self, dir: &Self::Dir, name: &str) -> Result<Self::Dir, Refused>;
+    /// Opens a directory and nothing else for reading, without waiting on
+    /// what is there.
     fn open_dir(&self, dir: &Self::Dir, name: &str) -> Result<Self::Dir, Refused>;
     fn dir_status(&self, dir: &Self::Dir) -> io::Result<Status>;
     fn entry(&self, dir: &Self::Dir, name: &str) -> io::Result<Status>;

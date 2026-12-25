@@ -162,7 +162,7 @@ pub trait Disk: Send + Sync {
     fn create(&self, path: &StorePath, bytes: &[u8]) -> Result<(), DiskError>;
 
     /// Creates a directory exclusively, open only to the daemon's account
-    /// from its creation, whatever its parent's rights.
+    /// from its creation.
     ///
     /// # Errors
     ///
@@ -274,11 +274,11 @@ pub trait RootWriter: Send {
     ///
     /// # Errors
     ///
-    /// `NoSpace`, `IsLink`, or `Io` with `CreateDir`, also if something that
-    /// is no directory has the name, or with `SyncDir`. After a failed
-    /// creation that may have been applied the root is synced too, and the
-    /// creation's error returned. The clean cache then stays off for this
-    /// start.
+    /// `NoSpace`, `IsLink`, or `Io` with `CreateDir`, also if what has the
+    /// name is no directory, or fails the checks of 5.5, point 6, or with
+    /// `SyncDir`. After a failed creation that may have been applied the
+    /// root is synced too, and the creation's error returned. The clean
+    /// cache then stays off for this start.
     fn make_clean(&mut self) -> Result<(), DiskError>;
 }
 

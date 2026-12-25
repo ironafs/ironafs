@@ -3,13 +3,14 @@
 
 //! The driver's construction (seams and scheduling specification, 5.5,
 //! point 6): the walk to the state directory by open handles, the checks of
-//! who may reach it, its lock, and the sync of its parent.
+//! who may reach it, and its lock.
 //!
 //! It makes, changes and repairs nothing.
 //!
-//! TODO(#99): the probes of the root's volume (O41, point 3), and what an
-//! access list grants beside the mode (section 13, Q16), are not checked
-//! yet.
+//! TODO(#99): these checks wait for their calls in `ironafs-os` (section 13,
+//! Q17): the access lists of the directories and of `clean`, and on macOS
+//! the filesystem's id and whether it is local and respects ownership; and
+//! the probes of O41, point 3. An error in reading one is a refusal.
 
 use std::error::Error;
 use std::fmt;
@@ -17,7 +18,7 @@ use std::fs::TryLockError;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
-use super::{State, enter};
+use super::{Opened, State, identify};
 use crate::host::{Host, Kind, Refused, Status};
 
 /// The administrator's account.
@@ -29,12 +30,18 @@ const OTHERS_WRITE: u32 = 0o022;
 /// Every right of the group and of all others.
 const OTHERS_ANY: u32 = 0o077;
 
-/// Why the state directory was not opened. The daemon does not start.
+/// Why the state directory was not opened. `Missing` can pass; any
+/// other ends the start.
 #[derive(Debug)]
 pub(crate) enum OpenError {
+    /// The daemon runs as the administrator (O24, point 1).
+    Administrator,
     /// The path is not one from the top, made of plain names, to a
     /// directory below it.
     Path(PathBuf),
+    /// The directory at this path, the state directory or one above it, is
+    /// not there now.
+    Missing(PathBuf, Cause),
     /// The directory at this path, the state directory or one above it, is
     /// not usable.
     Place(PathBuf, Fault),
@@ -42,21 +49,28 @@ pub(crate) enum OpenError {
     Locked,
     /// The lock cannot be taken, for a reason other than its holder.
     Lock(io::Error),
-    /// The state directory's parent cannot be synced.
-    Parent(io::Error),
+}
+
+/// Why a directory counts as missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// Nothing has its name.
+    Absent,
+    /// The directory opened is not the one just seen under its name.
+    Exchanged,
 }
 
 /// What is wrong with a directory on the way, or with the state directory.
 #[derive(Debug)]
 pub(crate) enum Fault {
-    /// It cannot be opened or looked at, or is not there.
+    /// It cannot be opened or looked at.
     Io(io::Error),
     /// It is a symbolic link.
     Link,
     /// It is something else that is not a directory.
     NotDirectory,
-    /// It was exchanged between the look and the open.
-    Exchanged,
+    /// The state directory is on another volume than its parent.
+    Volume,
     /// An account it must not belong to owns it.
     Owner,
     /// Another account has a right to it that none may have.
@@ -85,7 +99,9 @@ impl fmt::Display for Fault {
             Self::Io(error) => write!(formatter, "it cannot be opened: {error}"),
             Self::Link => formatter.write_str("it is a symbolic link"),
             Self::NotDirectory => formatter.write_str("it is not a directory"),
-            Self::Exchanged => formatter.write_str("it was exchanged while it was opened"),
+            Self::Volume => formatter.write_str(
+                "it is on another volume than its parent; mount the volume on the parent",
+            ),
             Self::Owner => formatter.write_str("it belongs to another account"),
             Self::Access => formatter.write_str("other accounts have too many rights to it"),
         }
@@ -95,6 +111,16 @@ impl fmt::Display for Fault {
 impl fmt::Display for OpenError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Administrator => {
+                formatter.write_str("the daemon must not run as the administrator")
+            }
+            Self::Missing(path, cause) => {
+                let cause = match cause {
+                    Cause::Absent => "it is not there",
+                    Cause::Exchanged => "it was exchanged while it was opened",
+                };
+                write!(formatter, "missing {}: {cause}", path.display())
+            }
             Self::Path(path) => write!(
                 formatter,
                 "the state directory's path is not absolute and plain: {}",
@@ -105,10 +131,6 @@ impl fmt::Display for OpenError {
             }
             Self::Locked => formatter.write_str("another process holds the state directory"),
             Self::Lock(error) => write!(formatter, "locking the state directory failed: {error}"),
-            Self::Parent(error) => write!(
-                formatter,
-                "syncing the state directory's parent failed: {error}"
-            ),
         }
     }
 }
@@ -116,60 +138,60 @@ impl fmt::Display for OpenError {
 impl Error for OpenError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Place(_, Fault::Io(error)) | Self::Lock(error) | Self::Parent(error) => {
-                Some(error)
-            }
-            Self::Path(_) | Self::Place(..) | Self::Locked => None,
+            Self::Place(_, Fault::Io(error)) | Self::Lock(error) => Some(error),
+            Self::Administrator
+            | Self::Missing(..)
+            | Self::Path(_)
+            | Self::Place(..)
+            | Self::Locked => None,
         }
     }
 }
 
-/// Opens the state directory at `path` in the four steps of 5.5, point 6.
+/// Opens the state directory at `path` in the steps of 5.5, point 6.
 pub(super) fn construct<H: Host>(host: H, path: &Path) -> Result<State<H>, OpenError> {
+    let account = host.account();
+    if account == ADMINISTRATOR {
+        return Err(OpenError::Administrator);
+    }
     let names = plain_names(path).ok_or_else(|| OpenError::Path(path.to_owned()))?;
     let Some((name, above)) = names.split_last() else {
         return Err(OpenError::Path(path.to_owned()));
     };
-    let account = host.account();
-    // Above the state directory no other account may exchange the next name
-    // or, in the parent, add one. The state directory is the daemon's alone.
-    let above_it = |status| check(status, &[ADMINISTRATOR, account], OTHERS_WRITE);
-    let itself = |status| check(status, &[account], OTHERS_ANY);
+    // Above the state directory nobody but the administrator may exchange
+    // the next name or add one. The state directory is the daemon's alone.
+    let above_it = |status| check(status, ADMINISTRATOR, OTHERS_WRITE);
 
-    // 1. The walk, each directory checked before the next name is looked up.
+    // The walk, each directory checked before the next name is looked up.
     let mut at = PathBuf::from("/");
     let place = |at: &Path, fault: Fault| OpenError::Place(at.to_owned(), fault);
     let mut parent = host.open_top().map_err(|error| place(&at, error.into()))?;
-    let status = host
+    let mut held = host
         .dir_status(&parent)
         .map_err(|error| place(&at, error.into()))?;
-    above_it(status).map_err(|fault| place(&at, fault))?;
+    above_it(held).map_err(|fault| place(&at, fault))?;
     for name in above {
         at.push(name);
-        let (dir, status) = step(&host, &parent, name).map_err(|fault| place(&at, fault))?;
-        above_it(status).map_err(|fault| place(&at, fault))?;
-        parent = dir;
+        (parent, held) = step(&host, &parent, name, &at, H::open_above)?;
+        above_it(held).map_err(|fault| place(&at, fault))?;
     }
 
-    // 2. The state directory itself.
+    // The state directory itself.
     at.push(name);
-    let (root, status) = step(&host, &parent, name).map_err(|fault| place(&at, fault))?;
-    itself(status).map_err(|fault| place(&at, fault))?;
+    let (root, status) = step(&host, &parent, name, &at, H::open_dir)?;
+    let device = status.identity.device;
+    if device != held.identity.device {
+        return Err(place(&at, Fault::Volume));
+    }
+    check_own(status, account).map_err(|fault| place(&at, fault))?;
 
-    // 3. The lock, on the directory just checked.
+    // The lock, on the directory just checked.
     host.try_lock(&root).map_err(|error| match error {
         TryLockError::WouldBlock => OpenError::Locked,
         TryLockError::Error(error) => OpenError::Lock(error),
     })?;
 
-    // 4. The state directory's own entry.
-    host.sync_dir(&parent).map_err(OpenError::Parent)?;
-
-    Ok(State {
-        host,
-        root,
-        device: status.identity.device,
-    })
+    Ok(State { host, root, device })
 }
 
 /// The names of `path` from the top down, or `None` if it does not start
@@ -187,24 +209,50 @@ fn plain_names(path: &Path) -> Option<Vec<&str>> {
         .collect()
 }
 
-/// Opens the directory `name` in `dir`, and says what it is.
-fn step<H: Host>(host: &H, dir: &H::Dir, name: &str) -> Result<(H::Dir, Status), Fault> {
-    let entry = host.entry(dir, name)?;
+/// Opens the directory `name` in `dir`, whose path is `at`, with `open`,
+/// and says what it is.
+fn step<H: Host>(
+    host: &H,
+    dir: &H::Dir,
+    name: &str,
+    at: &Path,
+    open: impl Fn(&H, &H::Dir, &str) -> Result<H::Dir, Refused>,
+) -> Result<(H::Dir, Status), OpenError> {
+    let place = |fault| OpenError::Place(at.to_owned(), fault);
+    let missing = |cause| OpenError::Missing(at.to_owned(), cause);
+    let failed = |refused| match refused {
+        Refused::Io(error) if error.kind() == ErrorKind::NotFound => missing(Cause::Absent),
+        refused => place(refused.into()),
+    };
+    let entry = host
+        .entry(dir, name)
+        .map_err(|error| failed(error.into()))?;
     match entry.kind {
-        Kind::Dir => enter(host, dir, name, entry.identity)?.ok_or(Fault::Exchanged),
-        Kind::Link => Err(Fault::Link),
-        Kind::File | Kind::Special => Err(Fault::NotDirectory),
+        Kind::Dir => {}
+        Kind::Link => return Err(place(Fault::Link)),
+        Kind::File | Kind::Special => return Err(place(Fault::NotDirectory)),
+    }
+    let opened = open(host, dir, name).map_err(failed)?;
+    match identify(host, opened, entry.identity).map_err(|error| place(error.into()))? {
+        Opened::Same(dir, status) => Ok((dir, status)),
+        Opened::NoDirectory => Err(place(Fault::NotDirectory)),
+        Opened::Another => Err(missing(Cause::Exchanged)),
     }
 }
 
-/// Refuses a directory that none of `owners` owns, or to which the mode
+/// Refuses a directory that `owner` does not own, or to which the mode
 /// gives the group or all others one of the rights `forbidden`.
-fn check(status: Status, owners: &[u32], forbidden: u32) -> Result<(), Fault> {
-    if !owners.contains(&status.owner) {
+fn check(status: Status, owner: u32, forbidden: u32) -> Result<(), Fault> {
+    if status.owner != owner {
         return Err(Fault::Owner);
     }
     if status.mode & forbidden != 0 {
         return Err(Fault::Access);
     }
     Ok(())
+}
+
+/// Checks that the directory a handle has as `status` is `account`'s alone.
+pub(super) fn check_own(status: Status, account: u32) -> Result<(), Fault> {
+    check(status, account, OTHERS_ANY)
 }

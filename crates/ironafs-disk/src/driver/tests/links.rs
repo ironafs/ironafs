@@ -143,7 +143,7 @@ fn a_directory_on_another_volume_is_not_opened() {
     let (driver, recorder) = scratch.recorded();
     driver.create_dir(&dir("d")).unwrap();
     driver.create_dir(&dir("d/mounted")).unwrap();
-    recorder.elsewhere("mounted");
+    recorder.elsewhere(&["mounted"]);
     recorder.take();
     assert_eq!(
         driver.create(&file("d/mounted", "a"), b"x"),
@@ -231,7 +231,7 @@ fn an_entry_on_another_volume_is_refused_by_every_call() {
     driver.create_dir(&dir("d/mounted")).unwrap();
     put(&driver, &file("d", "a"), b"x");
     put(&driver, &file("d", "b"), b"x");
-    recorder.elsewhere("mounted");
+    recorder.elsewhere(&["mounted"]);
     let io = |op| Err(DiskError::Io { op });
     let (inside, below) = (file("d/mounted", "a"), dir("d/mounted/e"));
     let mounted = dir("d/mounted");
@@ -253,7 +253,7 @@ fn an_entry_on_another_volume_is_refused_by_every_call() {
     assert_eq!(driver.remove_dir(&mounted), io(DiskOp::RemoveDir));
     assert!(scratch.at("d/mounted").is_dir());
     // A single file mounted over one.
-    recorder.elsewhere("a");
+    recorder.elsewhere(&["a"]);
     let path = file("d", "a");
     assert_eq!(driver.read(&path, WHOLE).map(|_| ()), io(DiskOp::Read));
     assert_eq!(driver.remove(&path), io(DiskOp::Remove));

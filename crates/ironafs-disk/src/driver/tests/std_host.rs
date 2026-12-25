@@ -20,6 +20,8 @@ pub(crate) struct HeldDir {
     file: File,
     /// The path the directory was opened by.
     path: PathBuf,
+    /// Whether it was opened as one above the state directory.
+    above: bool,
 }
 
 impl HeldDir {
@@ -27,7 +29,14 @@ impl HeldDir {
         Ok(Self {
             file: File::open(path)?,
             path: path.to_owned(),
+            above: false,
         })
+    }
+
+    fn open_above(path: &Path) -> io::Result<Self> {
+        let mut dir = Self::open(path)?;
+        dir.above = true;
+        Ok(dir)
     }
 
     /// The path of `name` in this directory. Once another directory, or
@@ -90,11 +99,15 @@ impl Host for StdHost {
     }
 
     fn open_top(&self) -> io::Result<HeldDir> {
-        HeldDir::open(Path::new("/"))
+        HeldDir::open_above(Path::new("/"))
     }
 
     fn try_lock(&self, dir: &HeldDir) -> Result<(), TryLockError> {
         dir.file.try_lock()
+    }
+
+    fn open_above(&self, dir: &HeldDir, name: &str) -> Result<HeldDir, Refused> {
+        Ok(HeldDir::open_above(&dir.at(name)?)?)
     }
 
     fn open_dir(&self, dir: &HeldDir, name: &str) -> Result<HeldDir, Refused> {
@@ -103,7 +116,9 @@ impl Host for StdHost {
 
     /// The system's directory for temporary files is open to every account.
     /// The driver rightly refuses to work below it, so it is shown here as
-    /// closed: it is the one with the sticky bit.
+    /// closed: it is the one with the sticky bit. A directory above the
+    /// state directory that belongs to the tests' account is shown as the
+    /// administrator's, because only the administrator could make it so.
     fn dir_status(&self, dir: &HeldDir) -> io::Result<Status> {
         const STICKY: u32 = 0o1000;
         let metadata = dir.file.metadata()?;
@@ -111,6 +126,9 @@ impl Host for StdHost {
         let mut status = Status::from(metadata);
         if open_to_all {
             status.mode &= !0o022;
+        }
+        if dir.above && status.owner == self.account() {
+            status.owner = 0;
         }
         Ok(status)
     }

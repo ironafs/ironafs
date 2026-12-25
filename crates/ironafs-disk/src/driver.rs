@@ -11,7 +11,7 @@
 //! - **One handle is kept, the root's,** open from the construction on. So
 //!   every sync of the root goes through a handle that was open when each
 //!   change was made (5.5, point 3). Nothing else is ever synced but the
-//!   temporary of [`RootWriter::replace_root`], and the root's parent once.
+//!   temporary of [`RootWriter::replace_root`].
 //! - **One volume.** An entry on another volume than the root's is not
 //!   used, so the free space of the root's is that of every write (5.5,
 //!   point 10).
@@ -36,7 +36,7 @@ use crate::host::{Host, Identity, Kind, Refused, Status};
 
 mod construction;
 
-use construction::OpenError;
+use construction::{OpenError, check_own};
 
 #[cfg(test)]
 mod tests;
@@ -115,9 +115,8 @@ pub(crate) struct RootHandle<H: Host> {
 
 impl<H: Host> Driver<H> {
     /// Opens the state directory at `path` for this process alone, checks
-    /// that no other account can reach or exchange it, and syncs its parent,
-    /// so that its own entry is durable before anything in it is
-    /// ([`construction`]). The lock lasts as long as either half. It makes
+    /// that no other account can reach or exchange it ([`construction`]).
+    /// The lock lasts as long as either half. It makes
     /// nothing, neither the state directory nor anything in it.
     ///
     /// # Errors
@@ -144,19 +143,20 @@ impl<H: Host> State<H> {
     /// The directory `names` leads to from the clean tree's top, checked at
     /// every component.
     fn walk(&self, names: &[StoreName]) -> Result<H::Dir, Miss> {
-        let mut current = self.enter(&self.root, CLEAN_DIR)?;
+        let (mut current, _) = self.enter(&self.root, CLEAN_DIR)?;
         for name in names {
-            current = self.enter(&current, name.as_str())?;
+            (current, _) = self.enter(&current, name.as_str())?;
         }
         Ok(current)
     }
 
-    /// Opens the directory `name` in `dir`.
-    fn enter(&self, dir: &H::Dir, name: &str) -> Result<H::Dir, Miss> {
+    /// Opens the directory `name` in `dir`, and says what the handle is.
+    fn enter(&self, dir: &H::Dir, name: &str) -> Result<(H::Dir, Status), Miss> {
         let entry = self.directory(dir, name)?;
-        match enter(&self.host, dir, name, entry.identity)? {
-            Some((opened, _)) => Ok(opened),
-            None => Err(Miss::Unusable),
+        let opened = self.host.open_dir(dir, name)?;
+        match identify(&self.host, opened, entry.identity)? {
+            Opened::Same(opened, status) => Ok((opened, status)),
+            Opened::NoDirectory | Opened::Another => Err(Miss::Unusable),
         }
     }
 
@@ -323,20 +323,25 @@ impl<H: Host> State<H> {
     }
 }
 
-/// Opens the directory `name` in `dir` that a look saw as `seen`, and says
-/// what the handle is. `None` if that is another object.
-fn enter<H: Host>(
-    host: &H,
-    dir: &H::Dir,
-    name: &str,
-    seen: Identity,
-) -> Result<Option<(H::Dir, Status)>, Refused> {
-    let opened = host.open_dir(dir, name)?;
+/// What a handle just opened is, against the directory the look saw.
+enum Opened<D> {
+    Same(D, Status),
+    NoDirectory,
+    Another,
+}
+
+/// Compares `opened` with the directory that a look saw as `seen`.
+fn identify<H: Host>(host: &H, opened: H::Dir, seen: Identity) -> io::Result<Opened<H::Dir>> {
     let status = host.dir_status(&opened)?;
     // The number alone is not enough: one freed since the look can be given
     // to an object of another kind.
-    let same = status.kind == Kind::Dir && status.identity == seen;
-    Ok(same.then_some((opened, status)))
+    Ok(if status.kind != Kind::Dir {
+        Opened::NoDirectory
+    } else if status.identity == seen {
+        Opened::Same(opened, status)
+    } else {
+        Opened::Another
+    })
 }
 
 /// Refuses what is not a regular file, for a call named `op`.
@@ -528,11 +533,11 @@ impl<H: Host> RootWriter for RootHandle<H> {
         let State { host, root, .. } = &*self.state;
         match host.make_dir(root, CLEAN_DIR) {
             Ok(()) => self.sync(),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => self
-                .state
-                .directory(root, CLEAN_DIR)
-                .map(|_| ())
-                .map_err(|miss| miss.of_new(OP)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                let entered = self.state.enter(root, CLEAN_DIR);
+                let (_, status) = entered.map_err(|miss| miss.of_new(OP))?;
+                check_own(status, host.account()).map_err(|_| DiskError::Io { op: OP })
+            }
             Err(error) => {
                 let failure = full_or(&error, OP);
                 if matches!(failure, DiskError::Io { .. }) {

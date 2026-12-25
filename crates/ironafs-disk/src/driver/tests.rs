@@ -152,8 +152,10 @@ struct Script {
     owner: Option<(&'static str, u32)>,
     /// Each open file's number, by its descriptor.
     files: BTreeMap<RawFd, u32>,
-    /// The entry shown as on another volume.
-    elsewhere: Option<&'static str>,
+    /// The entries and directories shown as on another volume.
+    elsewhere: Vec<String>,
+    /// The account the daemon is shown to run as.
+    account: Option<u32>,
 }
 
 /// The key of `keys` that means the call `call` with `operands`.
@@ -210,9 +212,16 @@ impl Recorder {
         self.script.lock().unwrap().fail.insert(call, kind);
     }
 
-    /// Shows the entries named `name` as on another volume from now on.
-    fn elsewhere(&self, name: &'static str) {
-        self.script.lock().unwrap().elsewhere = Some(name);
+    /// Shows what is named one of `names`, and nothing else, as on another
+    /// volume from now on.
+    fn elsewhere(&self, names: &[&str]) {
+        self.script.lock().unwrap().elsewhere =
+            names.iter().map(|name| (*name).to_owned()).collect();
+    }
+
+    /// Shows the daemon as running as `account`.
+    fn runs_as(&self, account: u32) {
+        self.script.lock().unwrap().account = Some(account);
     }
 
     /// Runs `action` just before the next `call`.
@@ -271,6 +280,16 @@ impl Recorder {
         if let Some((_, owner)) = script.owner.filter(|(name, _)| *name == operands) {
             status.owner = owner;
         }
+        drop(script);
+        self.placed(operands, status)
+    }
+
+    /// `status` of what is named `name`, on the volume it is shown on.
+    fn placed(&self, name: &str, mut status: Status) -> Status {
+        let script = self.script.lock().unwrap();
+        if script.elsewhere.iter().any(|shown| shown == name) {
+            status.identity.device += 1;
+        }
         status
     }
 
@@ -305,7 +324,8 @@ impl Host for Recorder {
     type Dir = Named;
 
     fn account(&self) -> u32 {
-        StdHost.account()
+        let shown = self.script.lock().unwrap().account;
+        shown.unwrap_or_else(|| StdHost.account())
     }
 
     fn open_top(&self) -> io::Result<Named> {
@@ -316,6 +336,13 @@ impl Host for Recorder {
     fn try_lock(&self, dir: &Named) -> Result<(), TryLockError> {
         self.note("lock", &dir.name).map_err(TryLockError::Error)?;
         StdHost.try_lock(&dir.dir)
+    }
+
+    fn open_above(&self, dir: &Named, name: &str) -> Result<Named, Refused> {
+        self.note_open("open-above", &format!("{} {name}", dir.name))?;
+        StdHost
+            .open_above(&dir.dir, name)
+            .map(|dir| self.named(dir, name))
     }
 
     fn open_dir(&self, dir: &Named, name: &str) -> Result<Named, Refused> {
@@ -333,11 +360,8 @@ impl Host for Recorder {
 
     fn entry(&self, dir: &Named, name: &str) -> io::Result<Status> {
         self.note("entry", &format!("{} {name}", dir.name))?;
-        let mut status = StdHost.entry(&dir.dir, name)?;
-        if self.script.lock().unwrap().elsewhere == Some(name) {
-            status.identity.device += 1;
-        }
-        Ok(status)
+        let status = StdHost.entry(&dir.dir, name)?;
+        Ok(self.placed(name, status))
     }
 
     fn open_file(&self, dir: &Named, name: &str) -> Result<File, Refused> {

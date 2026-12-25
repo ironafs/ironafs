@@ -4,7 +4,7 @@
 //! The calls on the entries of the root (seams and scheduling
 //! specification, 5.5, points 1 and 2, and the cases of 10.5, point 1).
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,8 @@ use ironafs_cache::{
 };
 
 use super::failures::io;
-use super::{Driver, Recorder, RootHandle, Scratch, WHOLE, dir, make_pipe};
+use super::{Driver, Recorder, RootHandle, Scratch, StdHost, WHOLE, dir, make_pipe};
+use crate::host::{Host, Kind};
 
 /// The name of [`temp`].
 pub(super) const TEMP: &str = "cfggen-t-07070707070707070707070707070707-0000000000000003";
@@ -248,12 +249,12 @@ fn a_record_exchanged_for_a_directory_before_its_open_is_refused_as_one() {
 fn an_entry_of_the_root_on_another_volume_is_not_used() {
     let mut root = Root::new();
     fs::write(&root.record, b"x").unwrap();
-    root.recorder.elsewhere(A);
+    root.recorder.elsewhere(&[A]);
     assert_eq!(root.read(WHOLE), Err(io(DiskOp::Read)));
     let rename = Err(io(DiskOp::Rename));
     assert_eq!(root.writer.replace_root(replace(), b"y"), rename);
     fs::remove_file(&root.temp).unwrap();
-    root.recorder.elsewhere(TEMP);
+    root.recorder.elsewhere(&[TEMP]);
     assert_eq!(root.writer.replace_root(replace(), b"y"), rename);
     assert_eq!(root.writer.remove_root(temp()), Err(io(DiskOp::Remove)));
     assert_eq!(fs::read(&root.record).unwrap(), b"x");
@@ -304,7 +305,12 @@ fn make_clean_syncs_the_root_only_when_it_made_the_directory() {
     writer.make_clean().unwrap();
     assert_eq!(
         recorder.take(),
-        ["make-dir state clean", "entry state clean"]
+        [
+            "make-dir state clean",
+            "entry state clean",
+            "open-dir state clean",
+            "dir-status clean",
+        ]
     );
     assert!(scratch.at("kept").exists());
     let mode = fs::metadata(scratch.at("")).unwrap().permissions().mode();
@@ -339,16 +345,56 @@ fn make_clean_returns_each_of_its_errors() {
     recorder.fail("sync-dir", ErrorKind::StorageFull);
     assert_eq!(writer.make_clean(), Err(io(DiskOp::SyncDir)));
     // What has the name, and is no directory of this volume.
-    recorder.elsewhere("clean");
+    recorder.elsewhere(&["clean"]);
     assert_eq!(writer.make_clean(), Err(create));
     let at = scratch.root().join("clean");
     fs::remove_dir(&at).unwrap();
     fs::write(&at, b"").unwrap();
-    recorder.elsewhere("other");
+    recorder.elsewhere(&["other"]);
     assert_eq!(writer.make_clean(), Err(create));
     fs::remove_file(&at).unwrap();
     symlink(&scratch.base, &at).unwrap();
     assert_eq!(writer.make_clean(), Err(DiskError::IsLink));
+}
+
+#[test]
+fn make_clean_refuses_a_directory_that_is_not_the_daemons_alone() {
+    let scratch = Scratch::new();
+    let (_driver, mut writer, recorder) = opened(&scratch);
+    writer.make_clean().unwrap();
+    let clean = scratch.at("");
+    let refused = |writer: &mut RootHandle<Recorder>| {
+        recorder.take();
+        assert_eq!(writer.make_clean(), Err(io(DiskOp::CreateDir)));
+        let calls = recorder.take();
+        assert!(
+            !calls.iter().any(|call| call.starts_with("sync")),
+            "{calls:?}"
+        );
+    };
+    for right in [0o040, 0o020, 0o010, 0o004, 0o002, 0o001] {
+        fs::set_permissions(&clean, Permissions::from_mode(0o700 | right)).unwrap();
+        refused(&mut writer);
+        // Refused, never repaired.
+        let mode = fs::metadata(&clean).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700 | right);
+    }
+    fs::set_permissions(&clean, Permissions::from_mode(0o700)).unwrap();
+    for owner in [0, StdHost.account() + 1] {
+        recorder.owned("clean", owner);
+        refused(&mut writer);
+    }
+    recorder.owned("clean", StdHost.account());
+    recorder.elsewhere(&["clean"]);
+    refused(&mut writer);
+    recorder.elsewhere(&[]);
+    // Exchanged for a link after the look, and a handle that is something
+    // else.
+    recorder.link("open-dir clean");
+    assert_eq!(writer.make_clean(), Err(DiskError::IsLink));
+    recorder.show("dir-status clean", Kind::Special);
+    refused(&mut writer);
+    writer.make_clean().unwrap();
 }
 
 #[test]
