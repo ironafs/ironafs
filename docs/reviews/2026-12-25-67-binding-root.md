@@ -23,7 +23,8 @@ No Firm line of ADR 0004 changes: C18, point 1, and C19, point 1, are kept, sinc
 | 1 | `gemini:gemini-4-neon-high`, with a security review; uncalibrated on IronAFS for documents of this kind | `9c9097ff0f8e49d4bed6ffb0f01aadc23c4569da` | FAIL 1/4/2 |
 | 2 | the same seat | `1ea2b64e8f9619dda5f588ef2f98d788befc481a` | FAIL 0/2/1 |
 | 3 | the first seat | `081d7862db97111b90206c59bf1c01c767ad6a54` | FAIL 0/0/1 |
-| 3 | `glm:glm-5.3` at max, uncalibrated likewise, the whole change | the same | MISSING |
+| 3 | `glm:glm-5.3` at max, uncalibrated likewise, the whole change with its security | the same | PASS 0/0/4 |
+| 4 | both seats, on what changed since round 3 | MISSING | MISSING |
 
 Round 1, by what was done:
 
@@ -42,3 +43,10 @@ Round 2, `gemini:gemini-4-neon-high`:
 3. Minor: this record's list of changed sections, and two gaps in test 19. Fixed.
 
 Round 3, `gemini:gemini-4-neon-high`: minor: Q11 and this record disagreed on whether tests on the scripted core show completions out of order. Fixed: they do only if a test holds completions back, and Q11 asks a layer's tests to do so.
+
+Round 3, `glm:glm-5.3`:
+
+1. Minor: the same disagreement as the first seat's finding, and fixed with it.
+2. Minor: 5.4, point 6, said that the scripted core opens by node, which it does not do yet. Fixed: it may.
+3. Minor: the text did not say whether a caller without a login may list the root, which is the common case of a public cell. Fixed: it may, by the rights that its context obtains; test 19 has the case.
+4. Minor: Q11 could also say that tests on the scripted core never show `Busy`, `Interrupted` or a failed reply write. Not taken: the operations of that core ([#98](https://github.com/ironafs/ironafs/issues/98)) answer the first two, and a failed write is the layer's own device, which its tests can make fail.
