@@ -3,11 +3,11 @@
 
 # 0015: When the client answers a fileserver's callbacks
 
-Status: proposed (2026-12-24). Its design issue is not filed yet. Class S.
-If accepted, it partly supersedes firm lines of
-[ADR 0004](0004-architecture.md), for incoming connections only: C40,
-points 1 and 7; N1, point 3; N7, points 1 and 5; and O23, whose residuals it
-adds to. "What it supersedes" gives them. Numbers 0012 to 0014 are held by drafts that have not landed.
+Status: proposed (2026-12-24). Its design issue is not filed yet. Class S. If
+accepted, it partly supersedes firm lines of [ADR 0004](0004-architecture.md),
+for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1
+and 5; and O23, whose residuals it adds to. "What it supersedes" gives them.
+Numbers 0012 to 0014 are held by drafts that have not landed.
 
 ## Context
 
@@ -76,9 +76,11 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
 
 5. **Nothing old survives a closing.**
    - When admission is closed, every connection the client opened that is no
-     longer permitted has ended, and nothing more is sent on it (N7, point 2). With no policy in force, that is all of them.
-   - No server has callback trust. Every cached fileserver entry is suspect (C24, point 2), every grant on one is revoked, and its
-     invalidation is recorded as for a break (C16; C17).
+     longer permitted has ended, and nothing more is sent on it (N7, point 2).
+     With no policy in force, that is all of them.
+   - No server has callback trust. Every cached fileserver entry is suspect
+     (C24, point 2), every grant on one is revoked, and its invalidation is
+     recorded as for a break (C16; C17).
    - A reply to a fileserver call made before the closing that had not left
      the core installs nothing, answers no request and raises no trust.
    - No later policy permits a connection before all of this holds.
@@ -149,10 +151,9 @@ Letters name follow-up issues, not filed yet.
 | 6b | A released fileserver answers keepalives in this mode: a security profile, or anonymous | F: its TK1 (#47; with keys, #353) | callback trust for that server release in that mode |
 | 7 | How long another client's write waits for a silent client is known for each supported server, in every silent state and after an address change, and is accepted by the owner | E: two clients in the test cell (#47; with keys, #353) | release |
 
-A release needs every row for what it ships. If the callback specification or TC2
-refutes A14, trust without a cap does not ship and C32 is reopened, as A14
-says. If row 7 is not accepted, "Admit from the start" below
-is taken up again.
+A release needs every row for what it ships. If the callback specification or
+TC2 refutes A14, trust without a cap does not ship and C32 is reopened, as A14
+says. If row 7 is not accepted, "Admit from the start" below is taken up again.
 
 ### What it supersedes
 
@@ -219,8 +220,9 @@ or pin can lie above an incoming connection.
 - **A policy that cannot be used for a moment** costs a new check of every
   cached fileserver entry.
 - **When this is accepted,** ADR 0004's status lines (overview and parts 1, 3
-  and 4), its index row and notes under C40, N1, N7 and O23 name this ADR. The specifications in the table
-  change before their gate opens; D lists the places.
+  and 4), its index row and notes under C40, N1, N7 and O23 name this ADR. The
+  specifications in the table change before their gate opens; D lists the
+  places.
 
 ## Alternatives considered
 
@@ -412,9 +414,10 @@ repository.
 | A refuted A14 lets the uncapped branch ship elsewhere (8, from the fix of round 7; contract) | - | B | B | the paragraph after the table of gates, now in A14's own terms |
 | A break that was answered is tested as a lost one (8, from the fix of round 7; correctness) | - | M | M | draft A |
 
-One minor finding of round 1 was refuted in part, by the controller. The callback epoch need not always
-rise in a closing: it stays only when no call has recorded it since the last
-rise, and then every entry is suspect already and no reply can pass.
+One minor finding of round 1 was refuted in part, by the controller. The
+callback epoch need not always rise in a closing: it stays only when no call has
+recorded it since the last rise, and then every entry is suspect already and no
+reply can pass.
 
 **Fix rounds past the second.** The maintainer left them to the session on
 2026-12-24: "if we need more then 2, you can decide if you think a few more
