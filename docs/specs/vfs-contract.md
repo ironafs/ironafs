@@ -478,14 +478,15 @@ value (5.7, point 1).
    too-small error from the names [OWN]. A list whose names, counted as
    each name's bytes plus one, pass 65,536 bytes fails with `Protocol`
    (5.2).
-6. **`open` by node and `open_directory`** are only for a layer whose system
-   asks for a lookup by the caller before each open by name (L5, point 1).
-   A FUSE open names only a node ([fuse-codec.md](fuse-codec.md), 5.1).
-   This target is an addition to ADR 0004's C7, point 2, which names only
-   an open's disposition and share access [OWN]. How the binding's
-   reference is checked at the claim is open (section 13, Q10), and so is
-   how a lookup is recorded (Q11). Until both are settled, no core opens
-   a file or directory by node.
+6. **`open` by node and `open_directory`.** `open` by node is only for a
+   layer whose system asks for a lookup by the caller before each open by
+   name (L5, point 1). A FUSE open names only a node
+   ([fuse-codec.md](fuse-codec.md), 5.1). This target is an addition to
+   ADR 0004's C7, point 2, which names only an open's disposition and share
+   access [OWN]. `open_directory` takes a node from every layer. The rules
+   below hold for both. How the binding's reference is checked at the claim
+   is open (section 13, Q10), and so is how a lookup is recorded (Q11).
+   Until both are settled, no core opens a file or directory by node.
 
    The binding must hold a reference to the node at admission and still
    hold one when the open claims its reply. Otherwise the core refuses
@@ -496,6 +497,7 @@ value (5.7, point 1).
    The id grants no rights. The caller's own credential context, at its
    current generation, must have looked the node up on this binding (C18,
    point 1; C19, point 1); otherwise the open is refused with `Stale`.
+   What holds for the binding's root node is open (section 13, Q11).
    The open uses the volume routing of that lookup (C11, point 9). The
    core checks the caller's effective AFS rights on the node and the
    node's kind. Rights on the directories above the node were checked at

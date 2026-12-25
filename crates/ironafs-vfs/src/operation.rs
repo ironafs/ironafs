@@ -406,8 +406,9 @@ pub trait Core {
     ///
     /// As for an open by node, the binding must hold a reference at
     /// admission and claim, and the caller's own context must have looked
-    /// up the node on this binding (5.4, point 6). No core opens a
-    /// directory by node until section 13's Q10 and Q11 are settled.
+    /// up the node on this binding (5.4, point 6). What holds for the
+    /// binding's root node is open. No core opens a directory by node
+    /// until section 13's Q10 and Q11 are settled.
     fn open_directory(&self, envelope: Envelope, caller: &CallerCap, node: NodeId);
 
     /// Caller operation: the target of the symbolic link `node`. Completes
