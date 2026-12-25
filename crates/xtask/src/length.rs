@@ -17,7 +17,7 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::Error;
-use crate::fuzz::{git_ls_files, staged_file};
+use crate::fuzz::{git_ls_files_text, staged_file};
 use crate::{repository, rust_source};
 
 #[cfg(test)]
@@ -65,10 +65,8 @@ fn staged(listing: &str) -> Result<BTreeMap<&str, &str>, Error> {
 /// Only staged bytes determine counts and notes. Compare the working
 /// bytes directly, since Git can skip paths marked assume-unchanged.
 fn scan(root: &Path, scratch: &Path, files: &mut BTreeMap<String, usize>) -> Result<(), Error> {
-    let bytes = git_ls_files(root, &["--stage"], Path::new("*.rs"))?;
-    let listing =
-        std::str::from_utf8(&bytes).map_err(|_| Error::UnexpectedOutput("git ls-files"))?;
-    let blobs = staged(listing)?;
+    let listing = git_ls_files_text(root, &["--stage"], Path::new("*.rs"))?;
+    let blobs = staged(&listing)?;
     if blobs.is_empty() {
         return Err(Error::rule(CHECK, "no Rust files in the git index"));
     }
