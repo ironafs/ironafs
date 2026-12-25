@@ -400,7 +400,7 @@ In this order; the first failure is the result.
    not in the table is returned as unknown with its number. Neither is an
    error of the codec. NOTIFY_REPLY is known too, and its body is not read;
    it takes no reply, so it is returned as itself and not answered (5.6,
-   point 3). The layer answers an unknown opcode with `EOPNOTSUPP`
+   point 1). The layer answers an unknown opcode with `EOPNOTSUPP`
    and a "known, not decoded" one as point 12 says, never
    with `ENOSYS` (N43; L2, point 4) [OWN: neither E72 nor E73 says how to answer
    an opcode a daemon does not know; `ENOSYS` is permanent for some kinds
