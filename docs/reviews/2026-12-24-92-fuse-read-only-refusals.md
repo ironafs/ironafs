@@ -272,7 +272,7 @@ All four are pre-existing and hold; none concerns what the codec accepts or answ
 
 EXECUTED on macOS, arm64, on 2026-12-25, at `1d66e2c40e8fac397857363b90bb866988a4a6ef`: `cargo nextest run -p ironafs-fuse`, 110 passed. The change to `reply.rs` is one comment and one message; no caller reads the message.
 
-The same seat checked the fixes there (0/0/4). It asked for the two verdict lines of `EncodeError` and its `Display`, which it wrote again; for the same limit in the caps table of fuse-codec.md, section 5.2; for this record to name round 13 throughout; and for the index row in finding 2. All four are done. MISSING: a second family's check of the two lines.
+The same seat checked the fixes there (0/0/4). It asked for the two verdict lines of `EncodeError` and its `Display`, which it wrote again; for the same limit in the caps table of fuse-codec.md, section 5.2; for this record to name round 13 throughout; and for the index row in finding 2. All four are done. `codex:gpt-6.2-sol` at high then checked the two lines and the caps row against the code at `40425b6085f2f997ccdcb12cce3f7a577a0bd7e7`: PASS 0/0/0.
 
 ## Convergence
 
