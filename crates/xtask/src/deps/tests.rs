@@ -10,6 +10,7 @@ use super::{
     dependency_table_violations, edition_violations, graph_violations, inherits_workspace_edition,
     inherits_workspace_lints, kind_of, lint_violations, own_lints_differences,
 };
+use crate::finding_lines;
 use crate::metadata::{Declaration, Member, Package, Workspace};
 
 /// A workspace of the named members, each under `crates/`; every other
@@ -493,12 +494,94 @@ fn graph_violations_keep_layers_and_drivers_to_their_lists_and_the_core_off_driv
         graph_violations_of(&graph),
         [
             edge("ironafs-fuse", &[], "ironafs-auth", Rule::LayerOutsideList),
+            edge(
+                "ironafs-fuse",
+                &["ironafs-os"],
+                "ironafs-proto",
+                Rule::LayerBypassesCore
+            ),
             edge("ironafs-os", &[], "ironafs-proto", Rule::DriverOutsideList),
             edge("ironafs-net", &[], "ironafs-cache", Rule::DriverOutsideList),
             edge("ironafs-client", &[], "ironafs-smb", Rule::CoreOnDriver),
             edge("ironafs-sim", &[], "xtask", Rule::OnAutomation),
         ]
     );
+}
+
+#[test]
+fn graph_violations_refuse_a_layer_on_ironafs_time_but_not_through_ironafs_vfs() {
+    let direct = workspace(&[("ironafs-fuse", &["ironafs-time"]), ("ironafs-time", &[])]);
+    let found = graph_violations_of(&direct);
+    assert_eq!(
+        found,
+        [edge(
+            "ironafs-fuse",
+            &[],
+            "ironafs-time",
+            Rule::LayerOutsideList
+        )]
+    );
+    let expected = "ironafs-fuse depends on ironafs-time: of the workspace a layer crate depends \
+                    only on ironafs-vfs, ironafs-events, ironafs-ipc, ironafs-crypto and its \
+                    operating-system bindings, ironafs-os (ADR 0004, C4, point 4, and L1)";
+    assert_eq!(finding_lines(&found), [expected]);
+
+    let through_vfs = workspace(&[
+        ("ironafs-fuse", &["ironafs-vfs"]),
+        ("ironafs-vfs", &["ironafs-time"]),
+        ("ironafs-time", &[]),
+    ]);
+    assert_eq!(graph_violations_of(&through_vfs), []);
+}
+
+#[test]
+fn graph_violations_keep_a_layer_off_each_protocol_client_once_but_let_xdr_through_ipc() {
+    for protocol in [
+        "ironafs-rx",
+        "ironafs-rxkad",
+        "ironafs-rxgk",
+        "ironafs-proto",
+    ] {
+        let through_ipc = workspace(&[
+            ("ironafs-fuse", &["ironafs-ipc"]),
+            ("ironafs-ipc", &[protocol]),
+            (protocol, &[]),
+        ]);
+        assert_eq!(
+            graph_violations_of(&through_ipc),
+            [edge(
+                "ironafs-fuse",
+                &["ironafs-ipc"],
+                protocol,
+                Rule::LayerBypassesCore
+            )],
+            "{protocol}"
+        );
+
+        // A direct edge is reported once, not also as outside the list.
+        let direct = workspace(&[("ironafs-fuse", &[protocol]), (protocol, &[])]);
+        let found = graph_violations_of(&direct);
+        assert_eq!(
+            found,
+            [edge("ironafs-fuse", &[], protocol, Rule::LayerBypassesCore)],
+            "{protocol}"
+        );
+        let expected = format!(
+            "ironafs-fuse depends on {protocol}: no layer crate reaches ironafs-client, \
+             ironafs-cache, ironafs-disk or the protocol clients (ironafs-rx, ironafs-rxkad, \
+             ironafs-rxgk, ironafs-proto) through normal or build dependencies, directly or \
+             through other crates (ADR 0004, C4, point 4, and L1)"
+        );
+        assert_eq!(finding_lines(&found), [expected], "{protocol}");
+    }
+
+    // The IPC messages are XDR, so a layer reaches it through ironafs-ipc.
+    let xdr_through_ipc = workspace(&[
+        ("ironafs-fuse", &["ironafs-ipc"]),
+        ("ironafs-ipc", &["ironafs-xdr"]),
+        ("ironafs-xdr", &[]),
+    ]);
+    assert_eq!(graph_violations_of(&xdr_through_ipc), []);
 }
 
 #[test]
