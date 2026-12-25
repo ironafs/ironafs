@@ -1463,6 +1463,19 @@ fn read(name: &'static str, fixture: Fixture) -> Result<Vec<SourceFile>, Error> 
     }
 }
 
+/// Sources the check passes, each with its name.
+fn controls() -> [(&'static str, Fixture); 4] {
+    [
+        ("the sampling-function control", core(CONTROL)),
+        ("the verdict-helper control", call_owner(VERDICT_CONTROL)),
+        ("the pure-crate control", pure_control()),
+        (
+            "check-bans' canary planting every constructor",
+            canary_in("ironafs-bans-canary"),
+        ),
+    ]
+}
+
 /// Runs the controls, every planted case, the planted manifest and the
 /// recorded limits.
 ///
@@ -1474,15 +1487,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         writeln!(output, "{line}").map_err(Error::io("report check-seams self-test"))
     };
 
-    for (name, files) in [
-        ("the sampling-function control", core(CONTROL)),
-        ("the verdict-helper control", call_owner(VERDICT_CONTROL)),
-        ("the pure-crate control", pure_control()),
-        (
-            "check-bans' canary planting every constructor",
-            canary_in("ironafs-bans-canary"),
-        ),
-    ] {
+    for (name, files) in controls() {
         let files = read(name, files)?;
         if files.is_empty() {
             return Err(Error::self_test(CHECK, name, Vec::new()));
