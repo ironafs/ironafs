@@ -1340,7 +1340,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 | A buggy or compromised layer | to act for a caller it does not serve | 5.3: no minting outside the core, the record check per binding (C8, point 2; C45, point 4) |
 | The same | to use a capability of another binding | 5.3, point 3 |
 | The same, or a local user on a shared binding | to open a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: the binding's reference at admission and claim, the lookup by the caller's own context, and the caller's rights on the node |
-| The same | to exhaust the daemon's memory with large values or many requests | 5.2's caps, the bounded table (5.8, point 1), the bounded slots (5.10, point 9) |
+| A buggy or compromised layer | to exhaust the daemon's memory with large values or many requests | 5.2's caps, the bounded table (5.8, point 1), the bounded slots (5.10, point 9) |
 | The same | to clear an invalidation it never applied | 5.10, points 3 and 6: an acknowledgement clears only up to its revision; a forged one only hides the purge in its own operating system, which it already controls |
 | The same | to revoke other users' handles, in other bindings, with forged failure reports | 5.10, point 6: a report naming no delivery the core made to this binding changes nothing and is counted |
 | The same | to hold locks or subscriptions without limit | 5.2, point 9 |
