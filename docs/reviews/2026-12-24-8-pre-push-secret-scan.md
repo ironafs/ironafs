@@ -238,7 +238,7 @@ Neon was asked about each of the eleven points of round 18 and for a fresh read 
 
 ### Round 20, the new verdict lines, the texts and fix round 14
 
-Sol checked all 132 verdict lines and compared this record and the draft of the squash message with the code. It found nothing in fix round 14 and no push that sends a secret unseen. The author checked each point against the code, and all of them hold.
+Sol checked all 132 verdict lines and compared this record and the draft of the squash message with the code. It names no defect in fix round 14. It was not asked for a fresh read of the scan. The author checked each point against the code, and all of them hold.
 
 On the verdict lines:
 
